@@ -1,102 +1,194 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { parseCapacityPayload, type PlanUsageSnapshot } from '../utils/planUsagePace';
+import { useEffect, useState } from 'react';
+import { sendBridgeEvent } from '../utils/bridge';
+import { clampPercent, type CapacityWindow, type PlanUsageSnapshot } from '../utils/planUsagePace';
 
-export type GeminiPlanUsageState = {
+const BUCKET_IDS = ['gemini-5h', 'gemini-weekly', 'gemini-argon-wtu-weekly', '3p-5h', '3p-weekly'] as const;
+// Allow for cold Node discovery and the bounded bridge probe before treating the reply as lost.
+const REQUEST_TIMEOUT_MS = 90_000;
+// Context-bar refresh cadence. Queries ride the shared Java QuotaReader, which
+// dedupes overlapping consumers and pauses 10 minutes after a legacy model turn.
+const BAR_POLL_MS = 120_000;
+
+type BucketId = typeof BUCKET_IDS[number];
+
+export interface GeminiQuotaWindow {
+  id: BucketId;
+  remainingPercent: number;
+  resetsAt?: number;
+}
+
+export type GeminiQuotaSnapshot =
+  | { status: 'ok'; fetchedAt: number; windows: GeminiQuotaWindow[] }
+  | { status: 'unavailable'; reasonCode: string; minimumVersion?: string };
+
+const UNAVAILABLE: GeminiQuotaSnapshot = { status: 'unavailable', reasonCode: 'query_failed' };
+const pending = new Map<string, (json: string) => void>();
+let nextRequestId = 0;
+
+function isTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(new Date(value).getTime());
+}
+
+function parseSnapshot(json: string): GeminiQuotaSnapshot {
+  const data = JSON.parse(json);
+  if (data?.status === 'unavailable' && typeof data.reasonCode === 'string') {
+    const minimumVersion = typeof data.minimumVersion === 'string' && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(data.minimumVersion)
+      ? data.minimumVersion : undefined;
+    if (data.reasonCode === 'cli_outdated' && !minimumVersion) return UNAVAILABLE;
+    return { status: 'unavailable', reasonCode: data.reasonCode, minimumVersion };
+  }
+  if (data?.status !== 'ok' || !isTimestamp(data.fetchedAt) || !Array.isArray(data.windows)) {
+    return UNAVAILABLE;
+  }
+  const byId = new Map<string, GeminiQuotaWindow>();
+  for (const row of data.windows) {
+    if (!row || !BUCKET_IDS.includes(row.id) || byId.has(row.id)
+      || !Number.isFinite(row.remainingPercent) || row.remainingPercent < 0 || row.remainingPercent > 100) continue;
+    byId.set(row.id, {
+      id: row.id,
+      remainingPercent: row.remainingPercent,
+      resetsAt: isTimestamp(row.resetsAt) ? row.resetsAt : undefined,
+    });
+  }
+  const windows = [...byId.values()];
+  return windows.length ? { status: 'ok', fetchedAt: data.fetchedAt, windows } : UNAVAILABLE;
+}
+
+function receiveQuota(requestId: string, json: string) {
+  pending.get(requestId)?.(json);
+}
+
+export interface GeminiPlanUsageOptions {
+  /** Query at most once when omitted; re-query at this interval otherwise. */
+  pollMs?: number;
+  /** Skip querying entirely (the context bar polls only for the gemini provider). */
+  enabled?: boolean;
+}
+
+/** Ask for quota only while the Antigravity panel is open. */
+export function useGeminiPlanUsage(options: GeminiPlanUsageOptions = {}) {
+  const { pollMs, enabled = true } = options;
+  const [quota, setQuota] = useState<GeminiQuotaSnapshot | null>(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    window.updateGeminiPlanUsage = receiveQuota;
+    const cleanups: Array<() => void> = [];
+    let disposed = false;
+
+    const request = () => {
+      const id = String(++nextRequestId);
+      const timer = window.setTimeout(() => finish({ status: 'unavailable', reasonCode: 'timeout' }), REQUEST_TIMEOUT_MS);
+      const finish = (snapshot: GeminiQuotaSnapshot) => {
+        if (!pending.delete(id)) return;
+        window.clearTimeout(timer);
+        if (!disposed) setQuota(snapshot);
+      };
+      pending.set(id, (json) => {
+        try {
+          finish(parseSnapshot(json));
+        } catch {
+          finish(UNAVAILABLE);
+        }
+      });
+      if (!sendBridgeEvent('get_gemini_plan_usage', id)) finish(UNAVAILABLE);
+      cleanups.push(() => {
+        pending.delete(id);
+        window.clearTimeout(timer);
+      });
+    };
+
+    request();
+    if (pollMs && pollMs > 0) {
+      const interval = window.setInterval(request, pollMs);
+      cleanups.push(() => window.clearInterval(interval));
+    }
+    return () => {
+      disposed = true;
+      cleanups.forEach((run) => run());
+    };
+  }, [enabled, pollMs]);
+
+  return quota;
+}
+
+/**
+ * Billing family of an Antigravity model slug. `claude-*`/`gpt-*` slugs bill
+ * the third-party family; unknown, `auto` or empty follow the CLI's default
+ * Gemini routing, so third-party numbers never leak into the bar.
+ */
+export function geminiBillingFamily(selectedModel?: string): 'gemini' | '3p' {
+  const slug = (selectedModel ?? '').trim().toLowerCase();
+  return slug.startsWith('claude-') || slug.startsWith('gpt-') ? '3p' : 'gemini';
+}
+
+/**
+ * Project the account-wide remaining-percent payload onto the shared
+ * PlanUsageSnapshot of the context bar: only the selected model's billing
+ * family is shown, and remaining becomes used (used = 100 − remaining).
+ */
+export function planUsageSnapshotFromQuota(quota: GeminiQuotaSnapshot, selectedModel?: string): PlanUsageSnapshot {
+  if (quota.status !== 'ok') {
+    return { present: false, message: 'Antigravity quota unavailable' };
+  }
+  const family = geminiBillingFamily(selectedModel);
+  const windows: CapacityWindow[] = quota.windows
+    .filter((window) => window.id.startsWith(family))
+    .map((window) => ({
+      id: window.id,
+      usedPct: clampPercent(100 - window.remainingPercent),
+      resetAt: typeof window.resetsAt === 'number' ? new Date(window.resetsAt).toISOString() : null,
+      // Short period keeps tooltip labels readable and drives the pace time budget.
+      periodType: window.id.endsWith('-5h') ? '5h' : 'weekly',
+    }));
+  // The 5h window binds the bar when reported; otherwise the reported window stands in.
+  const binding = windows.find((window) => window.id.endsWith('-5h')) ?? windows[0];
+  return {
+    present: windows.length > 0,
+    capacityPct: binding?.usedPct,
+    resetAt: binding?.resetAt ?? null,
+    periodType: binding?.periodType ?? null,
+    windows,
+    provider: 'gemini',
+    source: 'antigravity',
+  };
+}
+
+export type GeminiPlanUsageIndicatorState = {
   status: 'idle' | 'loading' | 'ready' | 'unavailable';
   snapshot: PlanUsageSnapshot | null;
 };
 
-const EMPTY: GeminiPlanUsageState = { status: 'idle', snapshot: null };
+const INDICATOR_HIDDEN: GeminiPlanUsageIndicatorState = { status: 'idle', snapshot: null };
 
 /**
- * Apply one poll result. Until the first present payload the bar stays hidden:
- * backends without quota data (CLI absent, not logged in, probe errors) would
- * otherwise show a permanent "Usage —" dash.
+ * Context-bar feed for the shared PlanUsageIndicator. Stays hidden until the
+ * first usable payload (installs without quota must not show a permanent
+ * dash); once data has been shown, a failed refresh degrades to unavailable.
  */
-function applySnapshot(
-  prev: GeminiPlanUsageState,
-  snap: PlanUsageSnapshot,
-): GeminiPlanUsageState {
-  if (snap.present) {
-    return { status: 'ready', snapshot: snap };
-  }
-  if (!prev.snapshot?.present) {
-    return EMPTY;
-  }
-  return { status: 'unavailable', snapshot: snap };
-}
-
-/**
- * Gemini (Antigravity CLI) plan usage for ContextBar via the Java bridge
- * ({@code get_gemini_plan_usage:<slug>} → zero-cost {@code agy -p "/usage"}
- * probe resolved for the selected model's billing family). The selected model
- * slug rides the poll so the Java cache keys the snapshot by billing family
- * and a family switch re-probes instead of serving the other family's quota.
- */
-export function useGeminiPlanUsage(currentProvider: string, selectedModel?: string) {
-  const [state, setState] = useState<GeminiPlanUsageState>(EMPTY);
-  const genRef = useRef(0);
-  const handlerRef = useRef<((json: string) => void) | null>(null);
-
-  const refresh = useCallback(() => {
-    if (currentProvider !== 'gemini') {
-      setState(EMPTY);
-      return;
-    }
-    const gen = ++genRef.current;
-    // Keep the last data while re-polling; stay hidden until the first payload.
-    setState((prev) => (prev.snapshot?.present ? prev : EMPTY));
-
-    const w = window as unknown as {
-      updateGeminiPlanUsage?: (json: string) => void;
-      sendToJava?: (cmd: string) => void;
-    };
-
-    const handler = (jsonStr: string) => {
-      if (gen !== genRef.current) return;
-      try {
-        const data = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
-        setState((prev) => applySnapshot(prev, parseCapacityPayload(data)));
-      } catch {
-        setState((prev) =>
-          applySnapshot(prev, { present: false, message: 'Usage unavailable' }));
-      }
-    };
-
-    handlerRef.current = handler;
-    w.updateGeminiPlanUsage = (json: string) => {
-      if (handlerRef.current) {
-        handlerRef.current(json);
-      }
-    };
-
-    try {
-      w.sendToJava?.(`get_gemini_plan_usage:${selectedModel ?? ''}`);
-    } catch {
-      if (gen === genRef.current) {
-        setState((prev) =>
-          applySnapshot(prev, { present: false, message: 'Usage unavailable' }));
-      }
-    }
-  }, [currentProvider, selectedModel]);
+export function useGeminiPlanUsageIndicator(currentProvider: string, selectedModel?: string): GeminiPlanUsageIndicatorState {
+  const isGemini = currentProvider === 'gemini';
+  const quota = useGeminiPlanUsage(isGemini ? { pollMs: BAR_POLL_MS } : { enabled: false });
+  const [state, setState] = useState<GeminiPlanUsageIndicatorState>(INDICATOR_HIDDEN);
 
   useEffect(() => {
-    void refresh();
-    if (currentProvider !== 'gemini') {
-      return () => {
-        genRef.current += 1;
-      };
+    if (!isGemini) {
+      setState(INDICATOR_HIDDEN);
+      return;
     }
-    const id = window.setInterval(() => {
-      void refresh();
-    }, 120_000);
-    return () => {
-      window.clearInterval(id);
-      genRef.current += 1;
-    };
-  }, [currentProvider, refresh]);
+    // Keep the current state while the first query is in flight.
+    if (quota === null) return;
+    const snapshot = planUsageSnapshotFromQuota(quota, selectedModel);
+    setState((prev) => {
+      if (snapshot.present) {
+        return { status: 'ready', snapshot };
+      }
+      if (!prev.snapshot?.present) {
+        return INDICATOR_HIDDEN;
+      }
+      return { status: 'unavailable', snapshot };
+    });
+  }, [quota, isGemini, selectedModel]);
 
-  return { ...state, refresh };
+  return state;
 }
-
-export type UseGeminiPlanUsageReturn = ReturnType<typeof useGeminiPlanUsage>;

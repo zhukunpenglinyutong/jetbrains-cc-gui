@@ -116,7 +116,11 @@ export function buildPlanUsageTooltip({
   const period = display?.periodType || display?.windowId || 'limit';
   const lines = [snapshot?.provider === 'grok'
     ? t('chat.planUsage.grokTitle', { defaultValue: 'Grok plan usage' })
-    : t('chat.planUsage.title', { defaultValue: 'Claude plan usage' })];
+    : snapshot?.provider === 'gemini'
+      // Gemini quotas ride the shared indicator; without this branch the
+      // Claude-branded title labels Antigravity numbers.
+      ? t('chat.planUsage.geminiTitle', { defaultValue: 'Antigravity plan usage' })
+      : t('chat.planUsage.title', { defaultValue: 'Claude plan usage' })];
   if (snapshot?.level) {
     lines.push(snapshot.level.toUpperCase());
   }

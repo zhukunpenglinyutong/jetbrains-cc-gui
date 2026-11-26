@@ -4,7 +4,7 @@ import { ContextBar } from './ContextBar';
 
 const w = window as unknown as {
   sendToJava?: (cmd: string) => void;
-  updateGeminiPlanUsage?: (json: string) => void;
+  updateGeminiPlanUsage?: (requestId: string, json: string) => void;
 };
 
 const baseProps = {
@@ -17,42 +17,50 @@ afterEach(() => {
   delete w.updateGeminiPlanUsage;
 });
 
+function sentCommands(): string[] {
+  return (w.sendToJava as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0] as string);
+}
+
 /**
- * Review L7: the gemini gate + `selectedModel` pass-through are string
- * contracts — `selectedModel` is optional, so TS alone cannot catch a dropped
- * wire (the hook would silently poll with an empty slug → wrong billing
- * family). These tests pin the actual wiring end to end.
+ * Review round 2: the bar keeps the v0.6.7 plan usage indicator, fed by the
+ * account-wide bridge probe. These tests pin the wiring end to end — the
+ * gemini gate, the requestId contract and the remaining→used family display.
  */
-describe('ContextBar gemini plan-usage wiring', () => {
-  it('polls get_gemini_plan_usage with the selected model slug when provider is gemini', () => {
+describe('ContextBar Antigravity quota', () => {
+  it('polls get_gemini_plan_usage with a request id when provider is gemini', () => {
     w.sendToJava = vi.fn();
     render(<ContextBar {...baseProps} currentProvider="gemini" />);
 
-    expect(w.sendToJava).toHaveBeenCalledWith('get_gemini_plan_usage:gemini-3.7-flash-high');
+    expect(sentCommands()).toEqual([expect.stringMatching(/^get_gemini_plan_usage:\d+$/)]);
   });
 
-  it('renders the pushed gemini snapshot through the shared PlanUsageIndicator', () => {
+  it('renders the selected model billing family as used percent', () => {
     w.sendToJava = vi.fn();
     render(<ContextBar {...baseProps} currentProvider="gemini" />);
+    const command = sentCommands()[0];
 
     act(() => {
-      w.updateGeminiPlanUsage?.(JSON.stringify({
-        present: true,
-        provider: 'gemini',
-        capacity_pct: 58,
-        period_type: '5h',
-        windows: [{ id: 'gemini-5h', used_pct: 58, reset_at: '2026-09-08T18:15:00Z', period_type: '5h' }],
+      w.updateGeminiPlanUsage?.(command.slice('get_gemini_plan_usage:'.length), JSON.stringify({
+        status: 'ok',
+        fetchedAt: 1_790_000_000_000,
+        windows: [
+          { id: 'gemini-5h', remainingPercent: 42 },
+          { id: 'gemini-weekly', remainingPercent: 10 },
+          { id: '3p-5h', remainingPercent: 0 },
+          { id: '3p-weekly', remainingPercent: 0 },
+        ],
       }));
     });
+    // Used = 100 − remaining of the gemini family 5h window; 3p rows stay out of the bar.
     expect(screen.getByText('58%')).toBeTruthy();
+    expect(screen.queryByText('100%')).toBeNull();
+    expect(screen.getByRole('group').getAttribute('data-tooltip')).toContain('Antigravity plan usage');
   });
 
   it('never polls gemini usage for other providers', () => {
     w.sendToJava = vi.fn();
     render(<ContextBar {...baseProps} currentProvider="claude" />);
 
-    expect(w.sendToJava).not.toHaveBeenCalledWith(
-      expect.stringContaining('get_gemini_plan_usage'),
-    );
+    expect(sentCommands().filter((command) => command.startsWith('get_gemini_plan_usage'))).toEqual([]);
   });
 });

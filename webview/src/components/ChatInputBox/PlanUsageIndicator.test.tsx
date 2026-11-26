@@ -154,6 +154,27 @@ describe('PlanUsageIndicator', () => {
     expect(tooltip.textContent).not.toContain('refresh failed');
   });
 
+  it('titles an Antigravity reading without borrowing the Claude label', async () => {
+    render(<PlanUsageIndicator status="ready" snapshot={{
+      present: true,
+      capacityPct: 58,
+      periodType: '5h',
+      provider: 'gemini',
+      windows: [
+        { id: 'gemini-5h', usedPct: 58, resetAt: '2026-10-13T07:30:00Z', periodType: '5h' },
+        { id: 'gemini-weekly', usedPct: 90, resetAt: '2026-10-20T07:30:00Z', periodType: 'weekly' },
+      ],
+    }} />);
+
+    fireEvent.mouseEnter(screen.getByRole('group'));
+    const tooltip = await screen.findByRole('tooltip');
+
+    expect(tooltip.textContent).toContain('Antigravity plan usage');
+    expect(tooltip.textContent).not.toContain('Claude');
+    expect(tooltip.textContent).toContain('5h · 58% used');
+    expect(tooltip.textContent).toContain('gemini-weekly · 90% used');
+  });
+
   it('applies pace color class from TP vs TT', () => {
     // end far future, start far past → TT high → TP low → green
     const far = new Date();

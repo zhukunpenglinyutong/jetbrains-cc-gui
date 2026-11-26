@@ -1,7 +1,7 @@
 import React, { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useClaudePlanUsage } from '../../hooks/useClaudePlanUsage';
-import { useGeminiPlanUsage } from '../../hooks/useGeminiPlanUsage';
+import { useGeminiPlanUsageIndicator } from '../../hooks/useGeminiPlanUsage';
 import { useGrokPlanUsage } from '../../hooks/useGrokPlanUsage';
 import { useOmpPlanUsage } from '../../hooks/useOmpPlanUsage';
 import { PlanUsageIndicator } from './PlanUsageIndicator';
@@ -31,7 +31,7 @@ export const ContextToolsRight: React.FC<ContextToolsRightProps> = memo(({
   const isGrok = currentProvider === 'grok';
   const isOmp = currentProvider === 'omp';
   const claudePlanUsage = useClaudePlanUsage(currentProvider);
-  const geminiPlanUsage = useGeminiPlanUsage(currentProvider, selectedModel);
+  const geminiPlanUsage = useGeminiPlanUsageIndicator(currentProvider, selectedModel);
   const grokPlanUsage = useGrokPlanUsage(currentProvider);
   const ompPlanUsage = useOmpPlanUsage(currentProvider, selectedModel ?? '');
 
