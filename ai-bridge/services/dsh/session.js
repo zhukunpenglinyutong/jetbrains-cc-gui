@@ -240,23 +240,30 @@ function openFollowSnapshot(client, sessionId, maxMessages, timeoutMs = FOLLOW_S
 
 async function modernHistoryPage(client, sessionId, maxMessages, beforeSeq, timeoutMs) {
   const key = historyCursorKey(client, sessionId);
-  const cachedCursor = historyCursors.get(key);
-  if (beforeSeq === null || beforeSeq === undefined || cachedCursor === undefined) {
+  const newestPage = beforeSeq === null || beforeSeq === undefined;
+  const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+  let cursor = historyCursors.get(key);
+  if (newestPage || cursor === undefined) {
     const snapshot = await openFollowSnapshot(client, sessionId, maxMessages, timeoutMs);
     rememberHistoryCursor(key, snapshot.cursor);
-    return {
-      events: snapshot.records,
-      hasMore: snapshot.hasMore === true,
-    };
+    if (newestPage) {
+      return {
+        events: snapshot.records,
+        hasMore: snapshot.hasMore === true,
+      };
+    }
+    // Other reads evicted the cursor mid-way: still fetch the older page asked for,
+    // returning the newest one again would duplicate events.
+    cursor = snapshot.cursor;
   }
   let value;
   try {
     value = await client.call('session.page', {
       address: { kind: 'session', sessionId },
-      throughSeq: cachedCursor,
+      throughSeq: cursor,
       ...(Number.isInteger(beforeSeq) ? { beforeSeq } : {}),
       ...(Number.isInteger(maxMessages) && maxMessages > 0 ? { maxMessages } : {}),
-    }, timeoutMs);
+    }, deadline === undefined ? undefined : Math.max(1, deadline - Date.now()));
   } catch (error) {
     // A stale cursor (host restarted, session compacted) would fail every
     // later page the same way; drop it so the next read re-snapshots.

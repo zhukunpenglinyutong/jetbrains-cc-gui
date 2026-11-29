@@ -365,6 +365,20 @@ test('attachImageData stops asking once its time budget is spent', async () => {
   assert.equal(toClaudeMessages(folded)[0].message.content[0].type, 'attachment');
 });
 
+test('attachImageData keeps the newest images when a load holds too many bytes', async () => {
+  const big = (name) => ({ type: 'image', attachment: { ...imageRef, name, bytes: 15 * 1024 * 1024 } });
+  const asked = [];
+  const folded = await attachImageData(
+    foldHistoryEvents([promptWith([big('old.png')]), promptWith([big('new.png')])]),
+    async (ref) => {
+      asked.push(ref.name);
+      return 'QUJD';
+    }
+  );
+  assert.deepEqual(asked, ['new.png']);
+  assert.deepEqual(toClaudeMessages(folded).map((message) => message.message.content[0].type), ['attachment', 'image']);
+});
+
 test('injected context with an image stays hidden', () => {
   assert.deepEqual(foldHistoryEvents([promptWith([imageBlock], 'agent-instructions')]), []);
 });

@@ -24,6 +24,10 @@ const COUNT_CONCURRENCY = 4;
 const COUNT_BUDGET_MS = 10_000;
 // Reading images shares the Java reader's 45s with the history itself.
 const IMAGE_BUDGET_MS = 15_000;
+// History plus images must end before that 45s does, or nothing is shown at all.
+const LOAD_BUDGET_MS = 35_000;
+// Every restored image is sent to the webview inline.
+const IMAGE_TOTAL_BYTES = 20 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Injected-context filtering (AGENTS.md / skills / runtime snapshot / goal XML)
@@ -377,29 +381,34 @@ function toAttachmentBlock({ type, attachment, data }) {
   };
 }
 
-/** Add the stored bytes to image blocks; an image stays without them if unreadable. */
+/**
+ * Add the stored bytes to image blocks, newest rows first. An image stays without
+ * them if it is unreadable or past the time or size budget.
+ */
 export async function attachImageData(folded, readImage, budgetMs = IMAGE_BUDGET_MS) {
   const deadline = Date.now() + budgetMs;
-  const rows = [];
-  for (const row of folded) {
-    if (!row.attachments) {
-      rows.push(row);
+  const rows = [...folded];
+  let loadedBytes = 0;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (!rows[index].attachments) {
       continue;
     }
     const attachments = [];
-    for (const block of row.attachments) {
+    for (const block of rows[index].attachments) {
       const remaining = deadline - Date.now();
+      const size = Number(block.attachment.bytes) || 0;
       let data = '';
-      if (block.type === 'image' && remaining > 0) {
+      if (block.type === 'image' && remaining > 0 && loadedBytes + size <= IMAGE_TOTAL_BYTES) {
         try {
           data = await readImage(block.attachment, remaining);
         } catch {
           // Shown as a named attachment instead.
         }
       }
+      loadedBytes += data ? size : 0;
       attachments.push(data ? { ...block, data } : block);
     }
-    rows.push({ ...row, attachments });
+    rows[index] = { ...rows[index], attachments };
   }
   return rows;
 }
@@ -632,12 +641,14 @@ export async function listSessionsCommand({ cwd }) {
 export async function loadSessionCommand({ sessionId }) {
   const settings = runtimeSettingsFromEnv();
   const id = sessionIdFromThread(sessionId);
+  const startedAt = Date.now();
   try {
     const { client } = await connectExisting(settings);
     const { events, lastPage } = await loadHistoryPages(client, id);
     const folded = await attachImageData(
       foldHistoryEvents(events),
-      (attachment, timeoutMs) => readImageAttachment(client, id, attachment, timeoutMs)
+      (attachment, timeoutMs) => readImageAttachment(client, id, attachment, timeoutMs),
+      Math.min(IMAGE_BUDGET_MS, LOAD_BUDGET_MS - (Date.now() - startedAt))
     );
     const messages = toClaudeMessages(folded);
     const tokenUsage = lastPage && lastPage.projections && lastPage.projections.values
