@@ -20,26 +20,45 @@ export interface CodexSubscriptionQuotaSnapshot {
   fetchedAt: number;
   source?: string;
   error?: string;
+  /** Cached reading returned after a failed refresh. */
+  stale?: boolean;
   /** Machine-readable reason for unavailability, e.g. 'api_key_mode'. */
   reasonCode?: string;
+  /** Plan tier reported by the account, shown in the usage tooltip. */
+  planType?: string;
   windows: {
     fiveHour: CodexSubscriptionQuotaWindow;
     weekly: CodexSubscriptionQuotaWindow;
   };
 }
 
-type QuotaListener = (snapshot: CodexSubscriptionQuotaSnapshot) => void;
+type QuotaListener = (snapshot: CodexSubscriptionQuotaSnapshot | null) => void;
 
-const listeners = new Set<QuotaListener>();
+interface QuotaRequest {
+  id: string;
+  listeners: Set<QuotaListener>;
+  timeout: number;
+}
 
-function emit(value: CodexSubscriptionQuotaSnapshot): void {
-  Array.from(listeners).forEach((listener) => {
+const REQUEST_TIMEOUT_MS = 60_000;
+let nextRequestId = 0;
+let pending: QuotaRequest | undefined;
+
+function release(request: QuotaRequest): void {
+  window.clearTimeout(request.timeout);
+  pending = undefined;
+}
+
+function finish(request: QuotaRequest, snapshot: CodexSubscriptionQuotaSnapshot | null): void {
+  if (pending !== request) return;
+  release(request);
+  for (const listener of request.listeners) {
     try {
-      listener(value);
+      listener(snapshot);
     } catch (error) {
       console.error('[codexSubscriptionQuotaCapabilities] Listener threw:', error);
     }
-  });
+  }
 }
 
 function safeParseSnapshot(json: string): CodexSubscriptionQuotaSnapshot | null {
@@ -58,27 +77,34 @@ function safeParseSnapshot(json: string): CodexSubscriptionQuotaSnapshot | null 
   }
 }
 
-export function installCodexSubscriptionQuotaDispatchers(): void {
-  window.updateCodexSubscriptionQuota = (json: string) => {
-    const snapshot = safeParseSnapshot(json);
-    if (snapshot) emit(snapshot);
-  };
+function receiveQuota(json: string, requestId?: string): void {
+  const request = pending;
+  if (request && request.id === requestId) finish(request, safeParseSnapshot(json));
 }
 
-function ensureInstalled(): void {
-  if (typeof window === 'undefined') return;
-  if (window.updateCodexSubscriptionQuota) return;
-  installCodexSubscriptionQuotaDispatchers();
-}
-
-export function subscribeCodexSubscriptionQuota(listener: QuotaListener): () => void {
-  ensureInstalled();
-  listeners.add(listener);
+/** Share an in-flight read, returning no cleanup when the bridge refuses dispatch. */
+export function requestCodexSubscriptionQuota(listener: QuotaListener): (() => void) | undefined {
+  window.updateCodexSubscriptionQuota = receiveQuota;
+  let request = pending;
+  if (request) {
+    request.listeners.add(listener);
+  } else {
+    const id = String(++nextRequestId);
+    const next: QuotaRequest = {
+      id,
+      listeners: new Set([listener]),
+      timeout: window.setTimeout(() => finish(next, null), REQUEST_TIMEOUT_MS),
+    };
+    request = pending = next;
+    if (!sendBridgeEvent('get_codex_subscription_quota', id)) {
+      finish(next, null);
+      return undefined;
+    }
+  }
   return () => {
-    listeners.delete(listener);
+    if (pending !== request) return;
+    request.listeners.delete(listener);
+    // A reopened view should start a fresh read once all previous viewers have left.
+    if (request.listeners.size === 0) release(request);
   };
-}
-
-export function fetchCodexSubscriptionQuota(): void {
-  sendBridgeEvent('get_codex_subscription_quota');
 }
