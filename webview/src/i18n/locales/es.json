@@ -87,18 +87,6 @@
     "optional": "Optional"
   },
   "chat": {
-    "planUsage": {
-      "unavailable": "Uso no disponible",
-      "dash": "Uso —",
-      "loading": "Cargando uso…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · Reinicia {{value}}",
-      "clickToSwitch": "Haga clic para cambiar de ventana",
-      "switchWindowHint": "Haga clic en la etiqueta de período para cambiar de ventana",
-      "worstHint": "El punto muestra la peor ventana ({{color}})",
-      "worstDot": "Peor ventana: {{color}}",
-      "stale": "Los datos pueden estar desactualizados (fallo al actualizar)"
-    },
     "sendMessage": "Enviar mensaje a {{provider}}",
     "createNewSession": "Crear nueva sesión",
     "confirmNewSession": "La sesión actual tiene mensajes, ¿estás seguro de que quieres crear una nueva sesión?",
@@ -264,10 +252,30 @@
       "other": "Tarea"
     },
     "planUsage": {
-      "codexTitle": "Uso del plan de Codex",
+      "title": "Uso del plan de Claude",
       "balanceLabel": "Saldo: ",
       "balanceRemaining": "Saldo: {{value}}",
-      "balanceDetail": "Total {{total}} · Usado {{used}}"
+      "balanceDetail": "Total {{total}} · Usado {{used}}",
+      "grokTitle": "Uso del plan de Grok",
+      "geminiTitle": "Uso del plan de Antigravity",
+      "codexTitle": "Uso del plan de Codex",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude y GPT",
+      "staleIdle": "Última lectura. Se actualizará la próxima vez que uses Grok",
+      "loading": "Cargando uso…",
+      "unavailable": "Uso no disponible",
+      "dash": "Uso —",
+      "tooltipWindow": "{{period}} · {{percent}} usado",
+      "tooltipReset": "Se reinicia: {{value}} (hora local)",
+      "clickToSwitch": "Haga clic para cambiar de ventana",
+      "worstHint": "El punto muestra la peor ventana ({{color}})",
+      "paceColors": {
+        "green": "verde",
+        "yellow": "amarillo",
+        "red": "rojo",
+        "neutral": "desconocido"
+      },
+      "stale": "Los datos pueden estar desactualizados (fallo al actualizar)"
     }
   },
   "settings": {
@@ -1453,17 +1461,34 @@
       "empty": "No hay proveedores disponibles",
       "switched": "Cambiado a {{provider}}"
     },
-    "codexQuota": {
-      "title": "Cuota de Codex",
+    "antigravityQuota": {
+      "title": "Cuota de Antigravity",
+      "cliMissing": "Instala Antigravity CLI (agy) para consultar la cuota.",
+      "cliOutdated": "Se necesita Antigravity CLI {{version}} o posterior. Ejecuta agy update.",
+      "noQuota": "No se recibió ninguna cuota. Comprueba qué cuenta tiene la sesión iniciada en agy.",
+      "timeout": "La consulta de cuota agotó el tiempo de espera. Vuelve a abrir este panel para reintentar.",
+      "queryFailed": "No se pudo consultar la cuota. Vuelve a abrir este panel para reintentar.",
+      "buckets": {
+        "gemini-5h": "Gemini · 5 horas",
+        "gemini-weekly": "Gemini · Semanal",
+        "gemini-argon-wtu-weekly": "Gemini Argon · Semanal",
+        "3p-5h": "Claude y GPT · 5 horas",
+        "3p-weekly": "Claude y GPT · Semanal"
+      }
+    },
+    "providerQuota": {
       "loading": "Cargando cuota...",
       "unavailable": "Cuota no disponible",
       "lastUpdated": "Actualizado {{value}}",
-      "fiveHour": "Uso de 5 h",
-      "weekly": "Uso semanal",
       "windowRemainingPercent": "{{percent}}% restante",
       "windowRemainingPercentWithReset": "{{percent}}% restante · Se restablece {{value}}",
       "windowUsedOnly": "{{used}} usado",
-      "windowUnavailable": "No disponible",
+      "windowUnavailable": "No disponible"
+    },
+    "codexQuota": {
+      "title": "Cuota de Codex",
+      "fiveHour": "Uso de 5 h",
+      "weekly": "Uso semanal",
       "apiKeyMode": "El modo de clave de API no tiene cuota de suscripción"
     },
     "nodeProcesses": {

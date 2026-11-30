@@ -102,9 +102,20 @@ public final class CodexSubscriptionQuotaService {
     }
 
     private static void attachPlanType(JsonObject payload, JsonObject source) {
-        String planType = readStringNullable(source, "plan_type", "planType");
-        if (planType != null && !planType.isBlank()) {
-            payload.addProperty("planType", planType.trim());
+        if (source == null) {
+            return;
+        }
+        // Optional account metadata must not invalidate the quota windows.
+        for (String key : new String[]{"plan_type", "planType"}) {
+            JsonElement value = source.get(key);
+            if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                continue;
+            }
+            String planType = value.getAsString().strip();
+            if (!planType.isEmpty()) {
+                payload.addProperty("planType", planType);
+                return;
+            }
         }
     }
 

@@ -8,6 +8,14 @@ export type PaceColor = 'green' | 'yellow' | 'red' | 'neutral';
 /** One rate/billing window from a capacity payload windows[]. */
 export interface CapacityWindow {
   id: string;
+  /** Optional display caption for windows identified by a machine key. */
+  label?: string;
+  /**
+   * Model family this window bills, e.g. Antigravity's `gemini` and `3p` pools.
+   * Vendors that report one pool per family need it: a bare `7d` caption cannot
+   * tell a Gemini week from a Claude/GPT week.
+   */
+  series?: string;
   usedPct: number;
   resetAt?: string | null;
   periodType?: string | null;
@@ -346,45 +354,51 @@ export function formatBalance(amount: number, unit?: string | null): string {
   return cents < 0 ? `-${prefix}${abs}` : `${prefix}${abs}`;
 }
 
+export interface PlanUsageDisplay {
+  windowId: string | null;
+  label?: string;
+  capacityPct: number;
+  resetAt: string | null | undefined;
+  periodType: string | null | undefined;
+}
+
 /** Prefer stored window id if present; else binding top-level; else first window. */
 export function resolveDisplayWindow(
   snapshot: PlanUsageSnapshot,
   preferredWindowId?: string | null,
-): {
-  windowId: string | null;
-  capacityPct: number;
-  resetAt: string | null | undefined;
-  periodType: string | null | undefined;
-} {
+): PlanUsageDisplay {
   const windows = snapshot.windows ?? [];
+  const capacityPct = snapshot.capacityPct;
+  const binding = typeof capacityPct === 'number'
+    ? windows.find(
+        (w) =>
+          Math.abs(w.usedPct - capacityPct) < 0.05
+          && (w.resetAt === snapshot.resetAt || !snapshot.resetAt),
+      )
+      ?? (snapshot.periodType
+        ? windows.find((w) =>
+          (w.periodType || w.id).toLowerCase().includes(String(snapshot.periodType).toLowerCase())
+          || String(snapshot.periodType).toLowerCase().includes((w.periodType || w.id).toLowerCase()),
+        )
+        : undefined)
+    : undefined;
   const preferred = (preferredWindowId || '').trim();
   const hit = preferred ? windows.find((w) => w.id === preferred) : undefined;
   if (hit) {
     return {
       windowId: hit.id,
+      label: hit.label,
       capacityPct: hit.usedPct,
-      resetAt: hit.resetAt ?? snapshot.resetAt,
+      // The top-level reset applies only to the binding window.
+      resetAt: hit.resetAt ?? (hit === binding ? snapshot.resetAt : null),
       periodType: hit.periodType ?? hit.id,
     };
   }
-  // No preferred match: keep binding top-level fields when present
-  if (typeof snapshot.capacityPct === 'number') {
-    const bindingId =
-      windows.find(
-        (w) =>
-          Math.abs(w.usedPct - snapshot.capacityPct!) < 0.05
-          && (w.resetAt === snapshot.resetAt || !snapshot.resetAt),
-      )?.id
-      ?? (snapshot.periodType
-        ? windows.find((w) =>
-          (w.periodType || w.id).toLowerCase().includes(String(snapshot.periodType).toLowerCase())
-          || String(snapshot.periodType).toLowerCase().includes((w.periodType || w.id).toLowerCase()),
-        )?.id
-        : null)
-      ?? null;
+  if (typeof capacityPct === 'number') {
     return {
-      windowId: bindingId,
-      capacityPct: snapshot.capacityPct,
+      windowId: binding?.id ?? null,
+      label: binding?.label,
+      capacityPct,
       resetAt: snapshot.resetAt,
       periodType: snapshot.periodType,
     };
@@ -392,6 +406,7 @@ export function resolveDisplayWindow(
   if (windows[0]) {
     return {
       windowId: windows[0].id,
+      label: windows[0].label,
       capacityPct: windows[0].usedPct,
       resetAt: windows[0].resetAt,
       periodType: windows[0].periodType ?? windows[0].id,
@@ -414,18 +429,18 @@ export function windowShortLabel(idOrType?: string | null): string {
   return t.length > 4 ? t.slice(0, 4) : t;
 }
 
-export function readStoredWindowId(): string | null {
+export function readStoredWindowId(key = PLAN_USAGE_WINDOW_STORAGE_KEY): string | null {
   try {
-    const v = localStorage.getItem(PLAN_USAGE_WINDOW_STORAGE_KEY);
+    const v = localStorage.getItem(key);
     return v && v.trim() ? v.trim() : null;
   } catch {
     return null;
   }
 }
 
-export function writeStoredWindowId(id: string): void {
+export function writeStoredWindowId(id: string, key = PLAN_USAGE_WINDOW_STORAGE_KEY): void {
   try {
-    localStorage.setItem(PLAN_USAGE_WINDOW_STORAGE_KEY, id);
+    localStorage.setItem(key, id);
   } catch {
     // ignore quota / private mode
   }

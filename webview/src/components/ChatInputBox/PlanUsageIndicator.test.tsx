@@ -154,6 +154,83 @@ describe('PlanUsageIndicator', () => {
     expect(tooltip.textContent).not.toContain('refresh failed');
   });
 
+  it('titles an Antigravity reading without borrowing the Claude label', async () => {
+    const fiveHourReset = '2026-10-13T07:30:00Z';
+    render(<PlanUsageIndicator status="ready" snapshot={{
+      present: true,
+      capacityPct: 58,
+      periodType: '5h',
+      provider: 'gemini',
+      resetAt: fiveHourReset,
+      windows: [
+        { id: 'gemini-5h', label: '5h', series: 'gemini', usedPct: 58, resetAt: fiveHourReset, periodType: '5h' },
+        { id: 'gemini-weekly', label: '7d', series: 'gemini', usedPct: 90, resetAt: '2026-10-20T07:30:00Z', periodType: 'weekly' },
+        { id: 'gemini-argon-wtu-weekly', label: 'Argon', usedPct: 20, resetAt: null, periodType: 'weekly' },
+      ],
+    }} />);
+
+    fireEvent.mouseEnter(screen.getByRole('group'));
+    const tooltip = await screen.findByRole('tooltip');
+
+    expect(tooltip.textContent).toContain('Antigravity plan usage');
+    expect(tooltip.textContent).not.toContain('Claude plan usage');
+    // Bucket slugs are display-hostile; both weekly pools must stay distinguishable.
+    expect(tooltip.textContent).toContain('Gemini · 5h · 58% used');
+    expect(tooltip.textContent).toContain('Gemini · 7d · 90% used');
+    // Argon is its own family caption, so it needs no series prefix.
+    expect(tooltip.textContent).toContain('Argon · 20% used');
+    expect(tooltip.textContent).not.toContain('gemini-argon-wtu-weekly');
+
+    const windowSwitch = screen.getByRole('button', { name: 'Click period label to switch window' });
+    fireEvent.click(windowSwitch);
+    expect(windowSwitch.textContent).toBe('7d');
+    fireEvent.click(windowSwitch);
+    expect(windowSwitch.textContent).toBe('Argon');
+    expect(screen.getByRole('tooltip').textContent?.split('\n').slice(1, 3)).toEqual(['Argon · 20% used', '']);
+  });
+
+  it('names the third-party family so its week is not read as a Gemini week', async () => {
+    render(<PlanUsageIndicator status="ready" snapshot={{
+      present: true,
+      capacityPct: 92,
+      periodType: 'weekly',
+      provider: 'gemini',
+      resetAt: '2026-10-20T07:30:00Z',
+      // Both families caption their pools `5h`/`7d`; only the family tells them apart.
+      windows: [
+        { id: '3p-5h', label: '5h', series: '3p', usedPct: 40, resetAt: null, periodType: '5h' },
+        { id: '3p-weekly', label: '7d', series: '3p', usedPct: 92, resetAt: '2026-10-20T07:30:00Z', periodType: 'weekly' },
+      ],
+    }} />);
+
+    fireEvent.mouseEnter(screen.getByRole('group'));
+    const tooltip = await screen.findByRole('tooltip');
+
+    expect(tooltip.textContent).toContain('Claude and GPT · 7d · 92% used');
+    expect(tooltip.textContent).toContain('Claude and GPT · 5h · 40% used');
+    expect(tooltip.textContent).not.toContain('Gemini');
+  });
+
+  it('keeps the percent sign out of the template in a non-English locale', async () => {
+    // The caller formats the share as `96%`, so a template that appends `%`
+    // renders `96%%` — the shape every locale has to share.
+    await i18n.changeLanguage('es');
+    render(<PlanUsageIndicator status="ready" snapshot={{
+      present: true,
+      capacityPct: 96,
+      periodType: '5h',
+      provider: 'gemini',
+      resetAt: '2026-10-13T07:30:00Z',
+      windows: [{ id: 'gemini-5h', label: '5h', series: 'gemini', usedPct: 96, resetAt: '2026-10-13T07:30:00Z', periodType: '5h' }],
+    }} />);
+
+    fireEvent.mouseEnter(screen.getByRole('group'));
+    const tooltip = await screen.findByRole('tooltip');
+
+    expect(tooltip.textContent).toContain('Gemini · 5h · 96% usado');
+    expect(tooltip.textContent).not.toContain('%%');
+  });
+
   it('applies pace color class from TP vs TT', () => {
     // end far future, start far past → TT high → TP low → green
     const far = new Date();
