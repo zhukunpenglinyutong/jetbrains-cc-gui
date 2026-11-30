@@ -1453,6 +1453,8 @@
       "lastUpdated": "{{value}} に更新",
       "fiveHour": "5時間の使用量",
       "weekly": "週間使用量",
+      "monthly": "月間使用量",
+      "periodUsage": "{{period}}の使用量",
       "windowRemainingPercent": "残り {{percent}}%",
       "windowRemainingPercentWithReset": "残り {{percent}}% · {{value}} にリセット",
       "windowUsedOnly": "使用済み {{used}}",

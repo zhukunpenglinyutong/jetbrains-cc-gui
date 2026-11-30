@@ -9,6 +9,7 @@ vi.mock('../../shared/ProviderModelIcon', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, options?: string | Record<string, unknown>) => {
       const map: Record<string, string> = {
         'providers.claude.label': 'Claude Code',
@@ -203,6 +204,30 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(within(providerDropdown).getByText(/32% remaining \u00b7 Resets /)).toBeTruthy();
     expect(screen.queryByText(/Source:/)).toBeNull();
     expect(screen.queryByText(/Balance refreshed at/)).toBeNull();
+  });
+
+  it.each([
+    [720, 168, 'Monthly usage', 'Weekly usage'],
+    [5, 720, '5h usage', 'Monthly usage'],
+    [24, 12, 'Usage over 1 day', 'Usage over 12 hours'],
+    [undefined, undefined, '5h usage', 'Weekly usage'],
+  ] as const)('labels each row by its reported window (%s, %s hours)', (primary, secondary, firstLabel, secondLabel) => {
+    render(<ProviderSelect value="claude" />);
+    fireEvent.click(screen.getByRole('button'));
+    fireEvent.mouseEnter(screen.getByRole('menuitemradio', { name: 'Codex' }));
+    act(() => {
+      window.updateCodexSubscriptionQuota?.(JSON.stringify({
+        status: 'ok', fetchedAt: 1710000000000,
+        windows: {
+          fiveHour: { windowHours: primary, remainingPercent: 20 },
+          weekly: { windowHours: secondary, remainingPercent: 70 },
+        },
+      }));
+    });
+
+    const rows = within(screen.getByRole('tooltip'));
+    expect(rows.getByText(firstLabel).parentElement?.textContent).toContain('20% remaining');
+    expect(rows.getByText(secondLabel).parentElement?.textContent).toContain('70% remaining');
   });
 
   it('shows unavailable rows when quota windows have no values', async () => {

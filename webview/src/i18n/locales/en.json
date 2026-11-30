@@ -1907,6 +1907,8 @@
       "lastUpdated": "Updated {{value}}",
       "fiveHour": "5h usage",
       "weekly": "Weekly usage",
+      "monthly": "Monthly usage",
+      "periodUsage": "Usage over {{period}}",
       "windowRemainingPercent": "{{percent}}% remaining",
       "windowRemainingPercentWithReset": "{{percent}}% remaining · Resets {{value}}",
       "windowUsedOnly": "{{used}} used",
