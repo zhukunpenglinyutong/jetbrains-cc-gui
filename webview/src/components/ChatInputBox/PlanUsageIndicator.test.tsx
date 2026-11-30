@@ -155,14 +155,17 @@ describe('PlanUsageIndicator', () => {
   });
 
   it('titles an Antigravity reading without borrowing the Claude label', async () => {
+    const fiveHourReset = '2026-10-13T07:30:00Z';
     render(<PlanUsageIndicator status="ready" snapshot={{
       present: true,
       capacityPct: 58,
       periodType: '5h',
       provider: 'gemini',
+      resetAt: fiveHourReset,
       windows: [
-        { id: 'gemini-5h', usedPct: 58, resetAt: '2026-10-13T07:30:00Z', periodType: '5h' },
-        { id: 'gemini-weekly', usedPct: 90, resetAt: '2026-10-20T07:30:00Z', periodType: 'weekly' },
+        { id: 'gemini-5h', label: '5h', usedPct: 58, resetAt: fiveHourReset, periodType: '5h' },
+        { id: 'gemini-weekly', label: '7d', usedPct: 90, resetAt: '2026-10-20T07:30:00Z', periodType: 'weekly' },
+        { id: 'gemini-argon-wtu-weekly', label: 'Argon', usedPct: 20, resetAt: null, periodType: 'weekly' },
       ],
     }} />);
 
@@ -171,8 +174,18 @@ describe('PlanUsageIndicator', () => {
 
     expect(tooltip.textContent).toContain('Antigravity plan usage');
     expect(tooltip.textContent).not.toContain('Claude');
+    // Bucket slugs are display-hostile; both weekly pools must stay distinguishable.
     expect(tooltip.textContent).toContain('5h · 58% used');
-    expect(tooltip.textContent).toContain('gemini-weekly · 90% used');
+    expect(tooltip.textContent).toContain('7d · 90% used');
+    expect(tooltip.textContent).toContain('Argon · 20% used');
+    expect(tooltip.textContent).not.toContain('gemini-argon-wtu-weekly');
+
+    const windowSwitch = screen.getByRole('button', { name: 'Click period label to switch window' });
+    fireEvent.click(windowSwitch);
+    expect(windowSwitch.textContent).toBe('7d');
+    fireEvent.click(windowSwitch);
+    expect(windowSwitch.textContent).toBe('Argon');
+    expect(screen.getByRole('tooltip').textContent?.split('\n').slice(1, 3)).toEqual(['Argon · 20% used', '']);
   });
 
   it('applies pace color class from TP vs TT', () => {

@@ -154,6 +154,8 @@ describe('planUsageSnapshotFromQuota', () => {
     expect(snapshot.windows?.[1].usedPct).toBe(90);
     expect(snapshot.windows?.[0].resetAt).toBe(new Date(1_790_000_100_000).toISOString());
     expect(snapshot.provider).toBe('gemini');
+    // The bar shows captions, not bucket slugs; the two weekly pools must differ.
+    expect(snapshot.windows?.map((window) => window.label)).toEqual(['5h', '7d', 'Argon']);
   });
 
   it('follows claude and gpt slugs to the third-party family numbers', () => {
@@ -221,6 +223,32 @@ describe('useGeminiPlanUsageIndicator', () => {
     respond({ status: 'unavailable', reasonCode: 'query_failed' });
     expect(result.current.status).toBe('unavailable');
     expect(result.current.snapshot?.present).toBe(false);
+
+    advance();
+    respond({ status: 'unavailable', reasonCode: 'timeout' });
+    expect(result.current.status).toBe('unavailable');
+
+    advance();
+    respond(SNAPSHOT);
+    expect(result.current.status).toBe('ready');
+  });
+
+  it('waits for a fresh reply after switching back to Antigravity', () => {
+    const send = vi.fn();
+    window.sendToJava = send;
+    const { result, rerender } = renderHook(
+      ({ provider }) => useGeminiPlanUsageIndicator(provider, 'gemini-3-pro'),
+      { initialProps: { provider: 'gemini' } },
+    );
+    act(() => reply(send.mock.calls[0][0], SNAPSHOT));
+    expect(result.current.status).toBe('ready');
+
+    rerender({ provider: 'claude' });
+    rerender({ provider: 'gemini' });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(result.current.status).toBe('idle');
+    act(() => reply(send.mock.calls[1][0], ACCOUNT_QUOTA));
+    expect(result.current.snapshot?.capacityPct).toBe(58);
   });
 
   it('re-reads the billing family from the held payload when the model switches', () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import en from '../../../i18n/locales/en.json';
 import { ProviderSelect } from './ProviderSelect';
@@ -49,7 +49,7 @@ describe('ProviderSelect Codex quota submenu', () => {
     { width: 393, height: 851, menu: { x: 92, y: 420, width: 200, height: 310 }, minHeight: 120 },
     { width: 393, height: 365, menu: { x: 8, y: 8, width: 200, height: 300 }, minHeight: 120 },
     { width: 393, height: 365, menu: { x: 49, y: 8, width: 200, height: 310 }, minHeight: 120 },
-  ])('keeps quota beside the menu without covering its rows in $width × $height', ({ width, height, menu, minHeight }) => {
+  ])('keeps quota beside the menu without covering its rows in $width × $height', async ({ width, height, menu, minHeight }) => {
     vi.stubGlobal('innerWidth', width);
     vi.stubGlobal('innerHeight', height);
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
@@ -62,7 +62,7 @@ describe('ProviderSelect Codex quota submenu', () => {
     render(<ProviderSelect value="claude" />);
     fireEvent.click(screen.getByRole('button'), { detail: 1 });
     fireEvent.mouseEnter(screen.getByRole('menuitemradio', { name: 'Codex' }));
-    const panel = screen.getByRole('region', { name: /quota$/ });
+    const panel = await screen.findByRole('region', { name: /quota$/ });
     const left = menu.x + Number.parseFloat(panel.style.left);
     const top = menu.y + Number.parseFloat(panel.style.top);
     const panelWidth = Number.parseFloat(panel.style.width);
@@ -79,13 +79,35 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(overlapWidth <= 0 || overlapHeight <= 0).toBe(true);
   });
 
-  it('only subscribes while quota is visible and requests fresh data on reopening', () => {
+  it('waits for the pointer to settle before querying quota', () => {
+    vi.useFakeTimers();
+    try {
+      render(<ProviderSelect value="claude" />);
+      fireEvent.click(screen.getByRole('button'), { detail: 1 });
+      const codex = screen.getByRole('menuitemradio', { name: 'Codex' });
+      fireEvent.mouseEnter(codex);
+      fireEvent.mouseLeave(codex);
+      act(() => vi.advanceTimersByTime(250));
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(screen.queryByRole('region', { name: /quota$/ })).toBeNull();
+
+      fireEvent.mouseEnter(codex);
+      act(() => vi.advanceTimersByTime(250));
+      expect(window.sendToJava).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('region', { name: /quota$/ })).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it('only subscribes while quota is visible and requests fresh data on reopening', async () => {
     render(<ProviderSelect value="claude" />);
     expect(window.updateCodexSubscriptionQuota).toBeUndefined();
     fireEvent.click(screen.getByRole('button'), { detail: 1 });
     const codex = screen.getByRole('menuitemradio', { name: 'Codex' });
     fireEvent.mouseEnter(codex);
-    expect(window.sendToJava).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(window.sendToJava).toHaveBeenCalledTimes(1));
     fireEvent.mouseEnter(codex);
     expect(window.sendToJava).toHaveBeenCalledTimes(1);
 
@@ -100,7 +122,7 @@ describe('ProviderSelect Codex quota submenu', () => {
       }));
     });
     fireEvent.mouseEnter(codex);
-    expect(window.sendToJava).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(window.sendToJava).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('region', { name: /quota$/ }).textContent).toContain('Loading...');
     expect(screen.queryByText(/20% remaining/)).toBeNull();
   });
@@ -132,13 +154,13 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('keeps quota open and leaves scrolling keys to its focused contents', () => {
+  it('keeps quota open and leaves scrolling keys to its focused contents', async () => {
     render(<div tabIndex={0}><ProviderSelect value="claude" /></div>);
     const trigger = screen.getByRole('button');
     act(() => trigger.focus());
     fireEvent.click(trigger, { detail: 1 });
     fireEvent.mouseEnter(screen.getByRole('menuitemradio', { name: 'Codex' }));
-    const quota = screen.getByRole('region', { name: /quota$/ });
+    const quota = await screen.findByRole('region', { name: /quota$/ });
     act(() => quota.focus());
     expect(document.activeElement).toBe(quota);
     fireEvent.mouseLeave(document.querySelector('.provider-dropdown')!);
@@ -161,7 +183,7 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(codexRow.querySelector('.codicon-chevron-right')).toBeTruthy();
 
     fireEvent.mouseEnter(codexRow);
-    expect(window.sendToJava).toHaveBeenCalledWith('get_codex_subscription_quota:');
+    await waitFor(() => expect(window.sendToJava).toHaveBeenCalledWith('get_codex_subscription_quota:'));
 
     act(() => {
       window.updateCodexSubscriptionQuota?.(JSON.stringify({
@@ -217,6 +239,8 @@ describe('ProviderSelect Codex quota submenu', () => {
     fireEvent.click(screen.getByRole('button'));
     const codexRow = screen.getByText('Codex').closest('.selector-option')!;
     fireEvent.mouseEnter(codexRow);
+    // The reply callback exists only once the panel is mounted.
+    await screen.findByRole('region', { name: /quota$/ });
 
     act(() => {
       window.updateCodexSubscriptionQuota?.(JSON.stringify({
@@ -260,6 +284,8 @@ describe('ProviderSelect Codex quota submenu', () => {
     fireEvent.click(screen.getByRole('button'));
     const codexRow = screen.getByText('Codex').closest('.selector-option')!;
     fireEvent.mouseEnter(codexRow);
+    // The reply callback exists only once the panel is mounted.
+    await screen.findByRole('region', { name: /quota$/ });
 
     act(() => {
       window.updateCodexSubscriptionQuota?.(JSON.stringify({
@@ -298,6 +324,8 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(within(providerDropdown).getByText('API key mode has no subscription quota')).toBeTruthy();
     expect(within(providerDropdown).queryByText('5h usage')).toBeNull();
     expect(within(providerDropdown).queryByText('Weekly usage')).toBeNull();
+    // "Unavailable" next to a row would be noise no window can ever fill.
+    expect(within(providerDropdown).queryByText('Unavailable')).toBeNull();
   });
 });
 
@@ -323,10 +351,11 @@ describe('ProviderSelect Antigravity quota submenu', () => {
     expect(send).not.toHaveBeenCalled();
     const antigravity = screen.getByRole('menuitemradio', { name: 'Antigravity CLI' });
     fireEvent.mouseEnter(antigravity);
+    expect(send).not.toHaveBeenCalled();
+    const panel = await screen.findByRole('region', { name: /quota$/ });
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith(expect.stringMatching(/^get_gemini_plan_usage:\d+$/));
     expect(onChange).not.toHaveBeenCalled();
-    const panel = screen.getByRole('region', { name: /quota$/ });
     expect(antigravity.getAttribute('aria-describedby')).toBe(panel.id);
     expect(screen.getByRole('menuitemradio', { name: 'Codex' }).hasAttribute('aria-describedby')).toBe(false);
     expect(panel.textContent).toContain('Loading...');
@@ -358,6 +387,23 @@ describe('ProviderSelect Antigravity quota submenu', () => {
     expect(antigravity.hasAttribute('aria-describedby')).toBe(false);
   });
 
+  it('starts no probe when the pointer only crosses Antigravity', () => {
+    vi.useFakeTimers();
+    try {
+      render(<ProviderSelect value="claude" />);
+      fireEvent.click(screen.getByRole('button'), { detail: 1 });
+      const antigravity = screen.getByRole('menuitemradio', { name: 'Antigravity CLI' });
+      fireEvent.mouseEnter(antigravity);
+      fireEvent.mouseLeave(antigravity);
+      act(() => vi.advanceTimersByTime(250));
+      expect(send).not.toHaveBeenCalled();
+      expect(screen.queryByRole('region', { name: /quota$/ })).toBeNull();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps quota when crossing another provider and preserves a keyboard-focused panel', () => {
     vi.useFakeTimers();
     try {
@@ -366,6 +412,8 @@ describe('ProviderSelect Antigravity quota submenu', () => {
       const antigravity = screen.getByRole('menuitemradio', { name: 'Antigravity CLI' });
       const codex = screen.getByRole('menuitemradio', { name: 'Codex' });
       fireEvent.mouseEnter(antigravity);
+      expect(send).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(250));
       const panel = screen.getByRole('region', { name: /quota$/ });
       fireEvent.mouseEnter(codex);
       fireEvent.mouseLeave(codex, { relatedTarget: panel });
@@ -376,6 +424,13 @@ describe('ProviderSelect Antigravity quota submenu', () => {
       act(() => antigravity.focus());
       fireEvent.keyDown(antigravity, { key: 'ArrowRight' });
       fireEvent.mouseEnter(codex);
+      act(() => vi.advanceTimersByTime(250));
+      expect(document.activeElement).toBe(panel);
+      expect(screen.queryByText('Codex quota')).toBeNull();
+
+      act(() => antigravity.focus());
+      fireEvent.mouseEnter(codex);
+      act(() => panel.focus());
       act(() => vi.advanceTimersByTime(250));
       expect(document.activeElement).toBe(panel);
       expect(screen.queryByText('Codex quota')).toBeNull();

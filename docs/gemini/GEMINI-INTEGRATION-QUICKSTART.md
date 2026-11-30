@@ -37,19 +37,22 @@ The plugin does not install or configure the Gemini CLI.
 
 ## Subscription Quota
 
-Open the chat toolbar's provider menu and hover over or focus **Antigravity CLI**
-(without selecting it). The panel shows the remaining percentage and local reset
-time for each available Gemini, Gemini Argon, and shared Claude/GPT window. Use
-Right Arrow to focus the panel and Left Arrow to return to the provider row.
+Open the chat toolbar's provider menu and hover over **Antigravity CLI** to open
+the quota panel. Hover waits briefly before starting the CLI query, so moving
+away before the delay expires cancels it. Keyboard focus on the provider row
+opens the panel immediately. The panel shows the remaining percentage and local
+reset time for each available Gemini, Gemini Argon, and shared Claude/GPT window.
+Use Right Arrow to focus the panel and Left Arrow to return to the provider row.
 The selected chat model does not filter this account-wide view. Missing windows,
 out-of-range fractions, and invalid reset times are not shown. 0% is distinct
 from a nonzero remainder below 1%.
 
 The context bar in an Antigravity chat shows the same data reduced to the
 selected model's billing family: remaining becomes used (100 − remaining), and
-the 5h window binds the compact bar when the CLI reports it. It refreshes every
-120 seconds while the provider is active and degrades to "unavailable" only
-after a reading has already been shown.
+the 5h window binds the compact bar when the CLI reports it. The context bar
+queries when you select Antigravity and refreshes every 120 seconds while it is
+active. After the first reading, a failed refresh shows "unavailable" until a
+usable reading returns.
 
 The AI Bridge runs `agy --print /usage --output-format json` in the same native
 or WSL runtime used for chat, reusing the chat CLI lookup (including explicit

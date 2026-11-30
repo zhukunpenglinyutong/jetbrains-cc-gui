@@ -3,6 +3,7 @@ import { APP_VERSION } from '../src/version/version';
 
 type BridgeWindow = Window & typeof globalThis & {
   sendToJava?: (message: string) => void;
+  quotaRequests?: string[];
 };
 
 const NODE_PROCESS_SNAPSHOT = {
@@ -338,6 +339,39 @@ test('Antigravity quota stays open as the pointer crosses the menu border', asyn
   await page.mouse.move(edge - 8, y, { steps: 12 });
   await page.mouse.move(edge + 8, y, { steps: 16 });
   await expect(panel.getByText('Antigravity quota')).toBeVisible();
+});
+
+test('clicking Antigravity only requests quota for the selected chat', async ({ page }) => {
+  // Boots the full app and waits for the context bar to receive quota, so it needs
+  // more headroom than the default 30s under parallel project workers.
+  test.slow();
+  await page.goto('/');
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  await page.evaluate(() => {
+    const bridge = window as BridgeWindow;
+    const send = bridge.sendToJava;
+    const quotaRequests: string[] = [];
+    bridge.quotaRequests = quotaRequests;
+    bridge.sendToJava = (message) => {
+      if (message.startsWith('get_gemini_plan_usage:')) quotaRequests.push(message);
+      send?.(message);
+    };
+  });
+
+  // Dispatch the click without a real pointer hover so the request count is
+  // deterministic. A pointer that rests on the row longer than the panel's settle
+  // delay legitimately opens the menu panel and starts its own probe, which makes a
+  // real .click() timing-dependent. That pointer-crossing path is pinned by the
+  // fake-timer unit tests, so here we prove selection itself issues a single query
+  // for the selected chat and never leaves the menu panel behind.
+  await page.getByRole('menuitemradio', { name: 'Antigravity CLI' }).dispatchEvent('click');
+
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'gemini');
+  await expect(page.locator('.provider-dropdown')).toHaveCount(0);
+  await expect(page.locator('.plan-usage')).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => (window as BridgeWindow).quotaRequests?.length ?? 0))
+    .toBe(1);
 });
 
 test('Antigravity quota remains reachable and scrollable in a narrow, short tool window', async ({ page }) => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { sendBridgeEvent } from '../utils/bridge';
 import { clampPercent, type CapacityWindow, type PlanUsageSnapshot } from '../utils/planUsagePace';
 
@@ -10,6 +10,19 @@ const REQUEST_TIMEOUT_MS = 90_000;
 const BAR_POLL_MS = 120_000;
 
 type BucketId = typeof BUCKET_IDS[number];
+
+/**
+ * Compact labels for the context bar, whose chip and tooltip lines are far
+ * narrower than bucket slugs. Two weekly pools coexist (Gemini and Gemini
+ * Argon), so a shared `7d` label would hide which one the bar is showing.
+ */
+const BUCKET_LABELS: Record<BucketId, string> = {
+  'gemini-5h': '5h',
+  'gemini-weekly': '7d',
+  'gemini-argon-wtu-weekly': 'Argon',
+  '3p-5h': '5h',
+  '3p-weekly': '7d',
+};
 
 export interface GeminiQuotaWindow {
   id: BucketId;
@@ -65,47 +78,56 @@ export interface GeminiPlanUsageOptions {
   enabled?: boolean;
 }
 
-/** Ask for quota only while the Antigravity panel is open. */
+/** Read quota for an open panel or poll it while Antigravity is selected. */
 export function useGeminiPlanUsage(options: GeminiPlanUsageOptions = {}) {
   const { pollMs, enabled = true } = options;
   const [quota, setQuota] = useState<GeminiQuotaSnapshot | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      // The shared reader owns the cache. Wait for it to validate the runtime and age on return.
+      setQuota(null);
+      return;
+    }
     window.updateGeminiPlanUsage = receiveQuota;
-    const cleanups: Array<() => void> = [];
-    let disposed = false;
+    // Keep timers only for in-flight requests so polling doesn't accumulate cleanup work.
+    const timers = new Map<string, number>();
+
+    const finish = (id: string, snapshot: GeminiQuotaSnapshot) => {
+      const timer = timers.get(id);
+      if (timer === undefined) return;
+      pending.delete(id);
+      window.clearTimeout(timer);
+      timers.delete(id);
+      setQuota(snapshot);
+    };
 
     const request = () => {
       const id = String(++nextRequestId);
-      const timer = window.setTimeout(() => finish({ status: 'unavailable', reasonCode: 'timeout' }), REQUEST_TIMEOUT_MS);
-      const finish = (snapshot: GeminiQuotaSnapshot) => {
-        if (!pending.delete(id)) return;
-        window.clearTimeout(timer);
-        if (!disposed) setQuota(snapshot);
-      };
+      timers.set(id, window.setTimeout(
+        () => finish(id, { status: 'unavailable', reasonCode: 'timeout' }),
+        REQUEST_TIMEOUT_MS,
+      ));
       pending.set(id, (json) => {
         try {
-          finish(parseSnapshot(json));
+          finish(id, parseSnapshot(json));
         } catch {
-          finish(UNAVAILABLE);
+          finish(id, UNAVAILABLE);
         }
       });
-      if (!sendBridgeEvent('get_gemini_plan_usage', id)) finish(UNAVAILABLE);
-      cleanups.push(() => {
-        pending.delete(id);
-        window.clearTimeout(timer);
-      });
+      if (!sendBridgeEvent('get_gemini_plan_usage', id)) finish(id, UNAVAILABLE);
     };
 
     request();
-    if (pollMs && pollMs > 0) {
-      const interval = window.setInterval(request, pollMs);
-      cleanups.push(() => window.clearInterval(interval));
-    }
+    const interval = pollMs && pollMs > 0 ? window.setInterval(request, pollMs) : undefined;
     return () => {
-      disposed = true;
-      cleanups.forEach((run) => run());
+      if (interval !== undefined) window.clearInterval(interval);
+      // The pending map is shared with the quota panel, so release only our own ids.
+      timers.forEach((timer, id) => {
+        pending.delete(id);
+        window.clearTimeout(timer);
+      });
+      timers.clear();
     };
   }, [enabled, pollMs]);
 
@@ -129,16 +151,19 @@ export function geminiBillingFamily(selectedModel?: string): 'gemini' | '3p' {
  */
 export function planUsageSnapshotFromQuota(quota: GeminiQuotaSnapshot, selectedModel?: string): PlanUsageSnapshot {
   if (quota.status !== 'ok') {
-    return { present: false, message: 'Antigravity quota unavailable' };
+    // No `message`: the shared tooltip already has a translated "unavailable"
+    // line, and a hardcoded English sentence would ignore the user's locale.
+    return { present: false };
   }
   const family = geminiBillingFamily(selectedModel);
   const windows: CapacityWindow[] = quota.windows
     .filter((window) => window.id.startsWith(family))
     .map((window) => ({
       id: window.id,
+      label: BUCKET_LABELS[window.id],
       usedPct: clampPercent(100 - window.remainingPercent),
       resetAt: typeof window.resetsAt === 'number' ? new Date(window.resetsAt).toISOString() : null,
-      // Short period keeps tooltip labels readable and drives the pace time budget.
+      // Drives the pace time budget; the visible caption comes from BUCKET_LABELS.
       periodType: window.id.endsWith('-5h') ? '5h' : 'weekly',
     }));
   // The 5h window binds the bar when reported; otherwise the reported window stands in.
@@ -165,30 +190,37 @@ const INDICATOR_HIDDEN: GeminiPlanUsageIndicatorState = { status: 'idle', snapsh
  * Context-bar feed for the shared PlanUsageIndicator. Stays hidden until the
  * first usable payload (installs without quota must not show a permanent
  * dash); once data has been shown, a failed refresh degrades to unavailable.
+ *
+ * The snapshot is derived during render: it is a pure function of the held
+ * quota and the selected model. Only "a reading was already shown" needs to
+ * survive renders, so it is the single piece of state here.
  */
 export function useGeminiPlanUsageIndicator(currentProvider: string, selectedModel?: string): GeminiPlanUsageIndicatorState {
   const isGemini = currentProvider === 'gemini';
   const quota = useGeminiPlanUsage(isGemini ? { pollMs: BAR_POLL_MS } : { enabled: false });
-  const [state, setState] = useState<GeminiPlanUsageIndicatorState>(INDICATOR_HIDDEN);
+  const snapshot = useMemo(
+    () => (isGemini && quota !== null ? planUsageSnapshotFromQuota(quota, selectedModel) : null),
+    [isGemini, quota, selectedModel],
+  );
+  const [hasShownReading, setHasShownReading] = useState(false);
 
   useEffect(() => {
+    // Leaving Antigravity forgets the reading so the next visit starts hidden.
     if (!isGemini) {
-      setState(INDICATOR_HIDDEN);
+      setHasShownReading(false);
       return;
     }
-    // Keep the current state while the first query is in flight.
-    if (quota === null) return;
-    const snapshot = planUsageSnapshotFromQuota(quota, selectedModel);
-    setState((prev) => {
-      if (snapshot.present) {
-        return { status: 'ready', snapshot };
-      }
-      if (!prev.snapshot?.present) {
-        return INDICATOR_HIDDEN;
-      }
-      return { status: 'unavailable', snapshot };
-    });
-  }, [quota, isGemini, selectedModel]);
+    if (snapshot?.present) {
+      setHasShownReading(true);
+    }
+  }, [isGemini, snapshot?.present]);
 
-  return state;
+  // Waiting for the first reply (or viewing another provider) keeps the bar hidden.
+  if (!isGemini || !snapshot) {
+    return INDICATOR_HIDDEN;
+  }
+  if (snapshot.present) {
+    return { status: 'ready', snapshot };
+  }
+  return hasShownReading ? { status: 'unavailable', snapshot } : INDICATOR_HIDDEN;
 }

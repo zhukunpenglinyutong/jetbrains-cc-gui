@@ -46,6 +46,10 @@ export const ProviderOptionRow = ({
       aria-disabled={!provider.enabled || undefined}
       aria-describedby={quotaId}
       tabIndex={-1}
+      onMouseDown={quotaProvider ? (event) => {
+        // Selection restores the trigger's focus. Pointer focus here would query quota before the click.
+        if (event.button === 0) event.preventDefault();
+      } : undefined}
       onClick={() => onSelect(provider.id)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {

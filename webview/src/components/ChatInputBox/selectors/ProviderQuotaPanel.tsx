@@ -11,6 +11,9 @@ const ROW_STYLE: React.CSSProperties = {
 const SECTION_STYLE: React.CSSProperties = { padding: '6px 12px' };
 const DIVIDER_STYLE: React.CSSProperties = { height: '1px', background: 'var(--dropdown-border)' };
 
+// Provider-neutral quota strings still live under `config.codexQuota`: they were
+// written for the first quota panel, and every locale already carries them, so
+// renaming the namespace would duplicate strings for no user-visible gain.
 export function formatQuotaRemaining(t: TFunction, percent: number | string, resetsAt?: number | null): string {
   const reset = typeof resetsAt === 'number' ? new Date(resetsAt) : null;
   return reset && Number.isFinite(reset.getTime())

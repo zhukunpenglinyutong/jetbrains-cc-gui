@@ -9,16 +9,9 @@ import {
   worstPaceColor,
   type CapacityWindow,
   type PaceColor,
+  type PlanUsageDisplay,
   type PlanUsageSnapshot,
 } from '../../utils/planUsagePace';
-
-/** Window resolved for display (selected window or binding top-level). */
-export interface PlanUsageDisplay {
-  windowId: string | null;
-  capacityPct: number;
-  resetAt: string | null | undefined;
-  periodType: string | null | undefined;
-}
 
 export interface PlanUsageBalanceView {
   /** Formatted remaining amount, e.g. "¥42.50". */
@@ -62,7 +55,7 @@ export function derivePlanUsageView(
   const color = present ? paceColor(tp, tt) : 'neutral';
   const worstColor = present && snapshot ? worstPaceColor(snapshot) : 'neutral';
   const fullReset = present ? formatFullReset(display!.resetAt, language) : '';
-  const winLabel = windowShortLabel(display?.windowId || display?.periodType);
+  const winLabel = display?.label ?? windowShortLabel(display?.windowId || display?.periodType);
   const balance = snapshot?.balance;
   const balanceView: PlanUsageBalanceView | null =
     balance && (snapshot?.windows ?? []).length === 0
@@ -113,7 +106,7 @@ export function buildPlanUsageTooltip({
     return snapshot?.message
       || t('chat.planUsage.unavailable', { defaultValue: 'Usage unavailable' });
   }
-  const period = display?.periodType || display?.windowId || 'limit';
+  const period = display?.label || display?.periodType || display?.windowId || 'limit';
   const lines = [snapshot?.provider === 'grok'
     ? t('chat.planUsage.grokTitle', { defaultValue: 'Grok plan usage' })
     : snapshot?.provider === 'gemini'
@@ -144,7 +137,7 @@ export function buildPlanUsageTooltip({
     for (const window of windows) {
       if (window.id === display?.windowId) continue;
       lines.push('');
-      appendWindow(window.id, window.usedPct, formatFullReset(window.resetAt, language));
+      appendWindow(window.label ?? window.id, window.usedPct, formatFullReset(window.resetAt, language));
     }
     if (worstColor !== color && worstColor !== 'neutral' && worstColor !== 'green') {
       lines.push(

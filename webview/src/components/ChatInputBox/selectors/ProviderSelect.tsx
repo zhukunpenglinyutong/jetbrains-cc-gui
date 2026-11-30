@@ -20,7 +20,7 @@ const DROPDOWN_STYLE: React.CSSProperties = {
   maxWidth: 'calc(100vw - 16px)',
 };
 const TOAST_STYLE: React.CSSProperties = { zIndex: 20000 };
-const QUOTA_SWITCH_DELAY_MS = 180;
+const QUOTA_HOVER_DELAY_MS = 180;
 
 interface ProviderSelectProps {
   value: string;
@@ -249,12 +249,14 @@ export const ProviderSelect = ({ value, onChange, compact = false, onOpenCliSett
     if (!providerId || providerId === activeQuota) return;
     // Pointer movement must not remove a panel while someone is scrolling it with the keyboard.
     if (quotaHasFocus()) return;
-    if (!activeQuota) {
-      setActiveQuota(providerId);
-    } else {
-      // A stacked panel can be reached only by crossing other menu rows.
-      pendingQuotaSwitch.current = window.setTimeout(() => setActiveQuota(providerId), QUOTA_SWITCH_DELAY_MS);
-    }
+    // Opening a panel starts a quota query, which for Antigravity runs a real CLI.
+    // A brief settle keeps a pointer that merely crosses the row on its way to
+    // another provider from starting one: leaving the row cancels the pending
+    // switch. The same delay lets a stacked panel be reached by crossing rows.
+    pendingQuotaSwitch.current = window.setTimeout(() => {
+      pendingQuotaSwitch.current = undefined;
+      if (!quotaHasFocus()) setActiveQuota(providerId);
+    }, QUOTA_HOVER_DELAY_MS);
   };
 
   return (
