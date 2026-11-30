@@ -1900,6 +1900,8 @@
       "lastUpdated": "更新于 {{value}}",
       "fiveHour": "5 小时用量",
       "weekly": "每周用量",
+      "monthly": "每月用量",
+      "periodUsage": "{{period}}用量",
       "windowRemainingPercent": "剩余 {{percent}}%",
       "windowRemainingPercentWithReset": "剩余 {{percent}}% · 重置于 {{value}}",
       "windowUsedOnly": "已用 {{used}}",

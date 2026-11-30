@@ -85,7 +85,7 @@ public class CodexSubscriptionQuotaServiceTest {
         JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
         rateLimits.addProperty("plan_type", "pro");
 
-        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, 1710000000000L);
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, BASE_NOW, BASE_NOW);
         JsonObject windows = payload.getAsJsonObject("windows");
 
         assertEquals("session_event", payload.get("source").getAsString());
@@ -140,14 +140,61 @@ public class CodexSubscriptionQuotaServiceTest {
                 """).getAsJsonObject();
 
         JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(
-                rateLimits,
-                1710000000000L
+                rateLimits, BASE_NOW, BASE_NOW
         );
         JsonObject windows = payload.getAsJsonObject("windows");
 
         assertTrue(windows.getAsJsonObject("fiveHour").get("usedPercent").isJsonNull());
         assertEquals(2.0, windows.getAsJsonObject("weekly").get("usedPercent").getAsDouble(), 0.001);
         assertEquals(168, windows.getAsJsonObject("weekly").get("windowHours").getAsInt());
+    }
+
+    @Test
+    public void expiresLegacySessionWindowsFromTheRecordedEventTime() {
+        long now = System.currentTimeMillis();
+        long recordedAt = now - 2 * 60 * 60 * 1000L;
+        Path sessions = newSessionsDir();
+        var limits = JsonParser.parseString("""
+                {
+                  "primary": {"used_percent": 98, "resets_in_seconds": 3600},
+                  "secondary": {"used_percent": 20, "resets_in_seconds": 86400}
+                }
+                """);
+        writeSessionFile(sessions.resolve("legacy.jsonl"), """
+                {"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":%s}}
+                """.formatted(Instant.ofEpochMilli(recordedAt), limits));
+        var service = newService(CodemossSettingsService.CODEX_RUNTIME_ACCESS_INACTIVE,
+                null, token -> { throw new AssertionError("Unexpected API call"); }, sessions, new AtomicLong(now));
+
+        JsonObject snapshot = service.getQuotaSnapshot().join();
+        JsonObject windows = snapshot.getAsJsonObject("windows");
+        assertTrue(snapshot.get("stale").getAsBoolean());
+        assertEquals(recordedAt + 3_600_000L, windows.getAsJsonObject("fiveHour").get("resetsAt").getAsLong());
+        assertEquals(recordedAt + 86_400_000L, windows.getAsJsonObject("weekly").get("resetsAt").getAsLong());
+        var visible = CodexPlanUsageService.toCapacityPayload(snapshot).getAsJsonArray("windows");
+        assertEquals(1, visible.size());
+        assertEquals("7d", visible.get(0).getAsJsonObject().get("id").getAsString());
+    }
+
+    @Test
+    public void prefersAbsoluteResetsAndRequiresValidInputsForRelativeResets() {
+        JsonObject limits = JsonParser.parseString("""
+                {"primary":{"resets_at":1780658406,"resets_in_seconds":3600},"secondary":{"resets_in_seconds":0}}
+                """).getAsJsonObject();
+        JsonObject windows = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(limits, BASE_NOW, BASE_NOW)
+                .getAsJsonObject("windows");
+        assertEquals(1780658406000L, windows.getAsJsonObject("fiveHour").get("resetsAt").getAsLong());
+        assertEquals(BASE_NOW, windows.getAsJsonObject("weekly").get("resetsAt").getAsLong());
+
+        windows = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(limits, 0, BASE_NOW)
+                .getAsJsonObject("windows");
+        assertTrue(windows.getAsJsonObject("weekly").get("resetsAt").isJsonNull());
+        for (long invalid : new long[]{-1, Long.MAX_VALUE}) {
+            limits.getAsJsonObject("secondary").addProperty("resets_in_seconds", invalid);
+            windows = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(limits, BASE_NOW, BASE_NOW)
+                    .getAsJsonObject("windows");
+            assertTrue(windows.getAsJsonObject("weekly").get("resetsAt").isJsonNull());
+        }
     }
 
     @Test

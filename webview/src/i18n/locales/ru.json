@@ -1476,6 +1476,8 @@
       "lastUpdated": "Обновлено {{value}}",
       "fiveHour": "Использование за 5 ч",
       "weekly": "Недельное использование",
+      "monthly": "Использование за месяц",
+      "periodUsage": "Использование за {{period}}",
       "windowRemainingPercent": "Осталось {{percent}}%",
       "windowRemainingPercentWithReset": "Осталось {{percent}}% · Сброс {{value}}",
       "windowUsedOnly": "Использовано {{used}}",

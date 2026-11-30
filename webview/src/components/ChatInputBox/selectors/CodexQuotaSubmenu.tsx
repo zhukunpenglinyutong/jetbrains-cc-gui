@@ -42,7 +42,7 @@ interface QuotaPanelPosition {
  * CodexQuotaSubmenu - Codex subscription quota panel.
  */
 export const CodexQuotaSubmenu = ({ id, anchorRef }: CodexQuotaSubmenuProps) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
   const [quota, setQuota] = useState<CodexSubscriptionQuotaSnapshot | null>(null);
   const [position, setPosition] = useState<QuotaPanelPosition | null>(null);
@@ -113,11 +113,25 @@ export const CodexQuotaSubmenu = ({ id, anchorRef }: CodexQuotaSubmenuProps) => 
   // so the window rows would only ever show "Unavailable" noise.
   const isApiKeyMode = quota?.reasonCode === 'api_key_mode';
 
+  const windowUsageLabel = (hours: number) => {
+    if (hours === 5) return t('config.codexQuota.fiveHour', { defaultValue: '5h usage' });
+    if (hours === 168) return t('config.codexQuota.weekly', { defaultValue: 'Weekly usage' });
+    if (hours === 720) return t('config.codexQuota.monthly', { defaultValue: 'Monthly usage' });
+
+    const wholeDays = hours % 24 === 0;
+    const period = new Intl.NumberFormat(i18n.language, {
+      style: 'unit', unit: wholeDays ? 'day' : 'hour', unitDisplay: 'long',
+    }).format(wholeDays ? hours / 24 : hours);
+    return t('config.codexQuota.periodUsage', { period, defaultValue: 'Usage over {{period}}' });
+  };
+
   const renderWindowRow = (
-    label: string,
+    defaultHours: number,
     window: CodexSubscriptionQuotaSnapshot['windows']['fiveHour'] | undefined,
     isLast: boolean,
   ) => {
+    const hours = window?.windowHours;
+    const label = windowUsageLabel(typeof hours === 'number' && Number.isFinite(hours) && hours > 0 ? hours : defaultHours);
     const hasLimit = typeof window?.limitTokens === 'number' && Number.isFinite(window.limitTokens);
     const hasRemaining = typeof window?.remainingTokens === 'number' && Number.isFinite(window.remainingTokens);
     const limitTokens = typeof window?.limitTokens === 'number' ? window.limitTokens : undefined;
@@ -203,8 +217,8 @@ export const CodexQuotaSubmenu = ({ id, anchorRef }: CodexQuotaSubmenuProps) => 
       {!isApiKeyMode && (
         <>
           <div style={SUBMENU_DIVIDER_STYLE} />
-          {renderWindowRow(t('config.codexQuota.fiveHour', { defaultValue: '5h usage' }), fiveHour, false)}
-          {renderWindowRow(t('config.codexQuota.weekly', { defaultValue: 'Weekly usage' }), weekly, true)}
+          {renderWindowRow(5, fiveHour, false)}
+          {renderWindowRow(168, weekly, true)}
         </>
       )}
     </div>

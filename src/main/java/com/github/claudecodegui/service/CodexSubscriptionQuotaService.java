@@ -90,13 +90,13 @@ public final class CodexSubscriptionQuotaService {
     }
 
     static JsonObject buildPayloadFromUsage(JsonObject usage, long now) {
-        JsonObject payload = buildPayloadFromRateLimit(pickFirstObject(usage, "rate_limit"), now, "wham_usage");
+        JsonObject payload = buildPayloadFromRateLimit(pickFirstObject(usage, "rate_limit"), now, "wham_usage", 0);
         attachPlanType(payload, usage);
         return payload;
     }
 
-    static JsonObject buildPayloadFromSessionRateLimits(JsonObject rateLimits, long now) {
-        JsonObject payload = buildPayloadFromRateLimit(rateLimits, now, "session_event");
+    static JsonObject buildPayloadFromSessionRateLimits(JsonObject rateLimits, long recordedAt, long now) {
+        JsonObject payload = buildPayloadFromRateLimit(rateLimits, now, "session_event", recordedAt);
         attachPlanType(payload, rateLimits);
         return payload;
     }
@@ -116,8 +116,8 @@ public final class CodexSubscriptionQuotaService {
         payload.addProperty("error", reason != null ? reason : "unavailable");
 
         JsonObject windows = new JsonObject();
-        windows.add("fiveHour", toWindow("5h", 5, null, "none", now));
-        windows.add("weekly", toWindow("weekly", 7 * 24, null, "none", now));
+        windows.add("fiveHour", toWindow("5h", 5, null, "none", now, 0));
+        windows.add("weekly", toWindow("weekly", 7 * 24, null, "none", now, 0));
         payload.add("windows", windows);
         return payload;
     }
@@ -134,7 +134,7 @@ public final class CodexSubscriptionQuotaService {
         return payload;
     }
 
-    private static JsonObject buildPayloadFromRateLimit(JsonObject rateLimit, long now, String source) {
+    private static JsonObject buildPayloadFromRateLimit(JsonObject rateLimit, long now, String source, long recordedAt) {
         JsonObject payload = new JsonObject();
         payload.addProperty("status", "ok");
         payload.addProperty("fetchedAt", now);
@@ -156,8 +156,8 @@ public final class CodexSubscriptionQuotaService {
         }
 
         JsonObject windows = new JsonObject();
-        windows.add("fiveHour", toWindow("5h", 5, fiveHourWindow, source, now));
-        windows.add("weekly", toWindow("weekly", 7 * 24, weeklyWindow, source, now));
+        windows.add("fiveHour", toWindow("5h", 5, fiveHourWindow, source, now, recordedAt));
+        windows.add("weekly", toWindow("weekly", 7 * 24, weeklyWindow, source, now, recordedAt));
         payload.add("windows", windows);
         return payload;
     }
@@ -185,7 +185,9 @@ public final class CodexSubscriptionQuotaService {
         return durationSeconds > 0 ? Math.max(1, durationSeconds / 60) : 0;
     }
 
-    private static JsonObject toWindow(String label, int defaultHours, JsonObject source, String payloadSource, long now) {
+    private static JsonObject toWindow(
+            String label, int defaultHours, JsonObject source, String payloadSource, long now, long recordedAt
+    ) {
         JsonObject window = new JsonObject();
         window.addProperty("windowLabel", label);
         int durationMinutes = readWindowDurationMinutes(source);
@@ -208,11 +210,7 @@ public final class CodexSubscriptionQuotaService {
         }
 
         Long resetsAtMs = readEpochMillisNullable(source, "reset_at", "resets_at");
-        if (resetsAtMs != null) {
-            window.addProperty("resetsAt", resetsAtMs);
-        } else {
-            window.add("resetsAt", JsonNull.INSTANCE);
-        }
+        window.addProperty("resetsAt", resetsAtMs != null ? resetsAtMs : readLegacyResetAt(source, recordedAt));
 
         window.addProperty("usedTokens", 0);
         window.add("limitTokens", JsonNull.INSTANCE);
@@ -321,6 +319,19 @@ public final class CodexSubscriptionQuotaService {
             }
         }
         return null;
+    }
+
+    private static Long readLegacyResetAt(JsonObject window, long recordedAt) {
+        JsonElement delay = window == null ? null : window.get("resets_in_seconds");
+        if (recordedAt <= 0 || delay == null || !delay.isJsonPrimitive() || !delay.getAsJsonPrimitive().isNumber()) {
+            return null;
+        }
+        try {
+            long seconds = delay.getAsBigDecimal().longValueExact();
+            return seconds < 0 ? null : Math.addExact(recordedAt, Math.multiplyExact(seconds, 1000L));
+        } catch (ArithmeticException | NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static long parseTimestamp(String timestamp) {
@@ -444,7 +455,7 @@ public final class CodexSubscriptionQuotaService {
         }
         long timestamp = parseTimestamp(message.timestamp);
         long now = now();
-        return new Snapshot(buildPayloadFromSessionRateLimits(rateLimits, now), timestamp, now);
+        return new Snapshot(buildPayloadFromSessionRateLimits(rateLimits, timestamp, now), timestamp, now);
     }
 
     private JsonObject refreshQuotaSnapshot() {

@@ -1460,6 +1460,8 @@
       "lastUpdated": "{{value}} को अपडेट किया गया",
       "fiveHour": "5 घंटे का उपयोग",
       "weekly": "साप्ताहिक उपयोग",
+      "monthly": "मासिक उपयोग",
+      "periodUsage": "{{period}} का उपयोग",
       "windowRemainingPercent": "{{percent}}% शेष",
       "windowRemainingPercentWithReset": "{{percent}}% शेष · {{value}} को रीसेट",
       "windowUsedOnly": "{{used}} उपयोग किया गया",

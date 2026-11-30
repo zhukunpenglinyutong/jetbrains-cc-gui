@@ -1480,6 +1480,8 @@
       "lastUpdated": "更新於 {{value}}",
       "fiveHour": "5 小時用量",
       "weekly": "每週用量",
+      "monthly": "每月用量",
+      "periodUsage": "{{period}}用量",
       "windowRemainingPercent": "剩餘 {{percent}}%",
       "windowRemainingPercentWithReset": "剩餘 {{percent}}% · 重置於 {{value}}",
       "windowUsedOnly": "已用 {{used}}",

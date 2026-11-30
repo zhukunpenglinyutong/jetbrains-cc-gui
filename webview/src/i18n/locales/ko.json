@@ -1543,6 +1543,8 @@
       "lastUpdated": "{{value}}에 업데이트됨",
       "fiveHour": "5시간 사용량",
       "weekly": "주간 사용량",
+      "monthly": "월간 사용량",
+      "periodUsage": "{{period}} 사용량",
       "windowRemainingPercent": "{{percent}}% 남음",
       "windowRemainingPercentWithReset": "{{percent}}% 남음 · {{value}}에 초기화",
       "windowUsedOnly": "{{used}} 사용됨",

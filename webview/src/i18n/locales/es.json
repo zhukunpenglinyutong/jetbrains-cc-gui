@@ -1460,6 +1460,8 @@
       "lastUpdated": "Actualizado {{value}}",
       "fiveHour": "Uso de 5 h",
       "weekly": "Uso semanal",
+      "monthly": "Uso mensual",
+      "periodUsage": "Uso en {{period}}",
       "windowRemainingPercent": "{{percent}}% restante",
       "windowRemainingPercentWithReset": "{{percent}}% restante · Se restablece {{value}}",
       "windowUsedOnly": "{{used}} usado",
