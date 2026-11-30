@@ -73,6 +73,11 @@ export function derivePeriodStart(
 ): Date | null {
   // Accept raw enums too, e.g. USAGE_PERIOD_TYPE_WEEKLY from xAI billing.
   const t = (periodType || '').toUpperCase();
+  const duration = /^(\d+)([HD])$/.exec(t);
+  if (duration) {
+    const hours = Number(duration[1]) * (duration[2] === 'D' ? 24 : 1);
+    return new Date(resetAt.getTime() - hours * 60 * 60 * 1000);
+  }
   if (t === '5H' || t === '5HR' || t.includes('5H')) {
     return new Date(resetAt.getTime() - 5 * 60 * 60 * 1000);
   }
@@ -401,6 +406,7 @@ export function resolveDisplayWindow(
 export function windowShortLabel(idOrType?: string | null): string {
   const t = (idOrType || '').toLowerCase();
   if (!t) return '·';
+  if (/^\d+[hd]$/.test(t)) return t;
   if (t === '5h' || t.includes('5h')) return '5h';
   if (t === '7d' || t === '7day' || t.includes('7d')) return '7d';
   if (t.includes('week')) return '7d';

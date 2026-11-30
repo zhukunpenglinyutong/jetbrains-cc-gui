@@ -94,9 +94,10 @@ public final class CodexPlanUsageService {
             return unavailable("Codex usage unavailable", null);
         }
 
+        long now = System.currentTimeMillis();
         JsonArray windows = new JsonArray();
-        JsonObject fiveHour = toCapacityWindow("5h", readObject(rawWindows, "fiveHour"));
-        JsonObject weekly = toCapacityWindow("7d", readObject(rawWindows, "weekly"));
+        JsonObject fiveHour = toCapacityWindow("5h", readObject(rawWindows, "fiveHour"), now);
+        JsonObject weekly = toCapacityWindow("7d", readObject(rawWindows, "weekly"), now);
         if (fiveHour != null) {
             windows.add(fiveHour);
         }
@@ -143,7 +144,7 @@ public final class CodexPlanUsageService {
         return out;
     }
 
-    private static JsonObject toCapacityWindow(String id, JsonObject raw) {
+    private static JsonObject toCapacityWindow(String fallbackId, JsonObject raw, long now) {
         if (raw == null) {
             return null;
         }
@@ -151,17 +152,31 @@ public final class CodexPlanUsageService {
         if (usedPercent == null || !Double.isFinite(usedPercent)) {
             return null;
         }
+        Long resetsAtMs = readLong(raw, "resetsAt");
+        if (resetsAtMs != null && resetsAtMs > 0 && resetsAtMs <= now) {
+            return null;
+        }
+        String id = periodId(readLong(raw, "windowHours"), fallbackId);
         double clamped = Math.max(0.0, Math.min(100.0, usedPercent));
         JsonObject window = new JsonObject();
         window.addProperty("id", id);
         window.addProperty("used_pct", clamped);
         window.addProperty("period_type", id);
 
-        Long resetsAtMs = readLong(raw, "resetsAt");
         if (resetsAtMs != null && resetsAtMs > 0) {
             window.addProperty("reset_at", Instant.ofEpochMilli(resetsAtMs).toString());
         }
         return window;
+    }
+
+    private static String periodId(Long hours, String fallbackId) {
+        if (hours == null || hours <= 0) {
+            return fallbackId;
+        }
+        if (hours == 30 * 24) {
+            return "monthly";
+        }
+        return hours % 24 == 0 ? hours / 24 + "d" : hours + "h";
     }
 
     private static JsonObject pickBindingWindow(JsonArray windows) {

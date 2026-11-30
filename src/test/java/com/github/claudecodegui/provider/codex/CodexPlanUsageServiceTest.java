@@ -25,11 +25,13 @@ public class CodexPlanUsageServiceTest {
 
         JsonObject fiveHour = new JsonObject();
         fiveHour.addProperty("usedPercent", 31.0);
-        fiveHour.addProperty("resetsAt", 1735401600000L);
+        long now = System.currentTimeMillis();
+        fiveHour.addProperty("resetsAt", now + TimeUnit.HOURS.toMillis(4));
 
         JsonObject weekly = new JsonObject();
         weekly.addProperty("usedPercent", 58.0);
-        weekly.addProperty("resetsAt", 1735920000000L);
+        long weeklyReset = now + TimeUnit.DAYS.toMillis(6);
+        weekly.addProperty("resetsAt", weeklyReset);
 
         JsonObject windows = new JsonObject();
         windows.add("fiveHour", fiveHour);
@@ -44,7 +46,7 @@ public class CodexPlanUsageServiceTest {
         assertEquals("plus", payload.get("level").getAsString());
         assertEquals(58.0, payload.get("capacity_pct").getAsDouble(), 0.001);
         assertEquals("7d", payload.get("period_type").getAsString());
-        assertEquals(Instant.ofEpochMilli(1735920000000L).toString(), payload.get("reset_at").getAsString());
+        assertEquals(Instant.ofEpochMilli(weeklyReset).toString(), payload.get("reset_at").getAsString());
 
         JsonArray outWindows = payload.getAsJsonArray("windows");
         assertEquals(2, outWindows.size());
@@ -68,7 +70,8 @@ public class CodexPlanUsageServiceTest {
 
         JsonObject weekly = new JsonObject();
         weekly.addProperty("usedPercent", 0.0);
-        weekly.addProperty("resetsAt", 1796276809000L);
+        long weeklyReset = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1);
+        weekly.addProperty("resetsAt", weeklyReset);
 
         JsonObject windows = new JsonObject();
         windows.add("fiveHour", fiveHour);
@@ -82,11 +85,36 @@ public class CodexPlanUsageServiceTest {
         assertEquals("pro", payload.get("level").getAsString());
         assertEquals(0.0, payload.get("capacity_pct").getAsDouble(), 0.001);
         assertEquals("7d", payload.get("period_type").getAsString());
-        assertEquals(Instant.ofEpochMilli(1796276809000L).toString(), payload.get("reset_at").getAsString());
+        assertEquals(Instant.ofEpochMilli(weeklyReset).toString(), payload.get("reset_at").getAsString());
 
         JsonArray outWindows = payload.getAsJsonArray("windows");
         assertEquals(1, outWindows.size());
         assertEquals("7d", outWindows.get(0).getAsJsonObject().get("id").getAsString());
+    }
+
+    @Test
+    public void excludesExpiredWindowsBeforeSelectingTheBindingWindow() {
+        long now = System.currentTimeMillis();
+        JsonObject quota = new JsonObject();
+        quota.addProperty("status", "ok");
+        quota.addProperty("stale", true);
+        JsonObject windows = new JsonObject();
+        quota.add("windows", windows);
+        JsonObject expired = new JsonObject();
+        expired.addProperty("usedPercent", 98);
+        expired.addProperty("resetsAt", now - TimeUnit.DAYS.toMillis(2));
+        windows.add("fiveHour", expired);
+        assertFalse(CodexPlanUsageService.toCapacityPayload(quota).get("present").getAsBoolean());
+
+        JsonObject monthly = new JsonObject();
+        monthly.addProperty("windowHours", 720);
+        monthly.addProperty("usedPercent", 10);
+        monthly.addProperty("resetsAt", now + TimeUnit.DAYS.toMillis(20));
+        windows.add("weekly", monthly);
+        JsonObject result = CodexPlanUsageService.toCapacityPayload(quota);
+        assertEquals(1, result.getAsJsonArray("windows").size());
+        assertEquals("monthly", result.get("period_type").getAsString());
+        assertEquals(10, result.get("capacity_pct").getAsInt());
     }
 
     @Test
