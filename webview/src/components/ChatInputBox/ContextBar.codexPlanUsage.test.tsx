@@ -55,6 +55,7 @@ function replyToPoll(command: string) {
     fetchedAt: 1_790_000_000_000,
     source: 'session_event',
     stale: true,
+    planType: 'pro',
     windows: {
       fiveHour: { windowLabel: '5h', windowHours: 5, usedPercent: 30, resetsAt: 1_790_000_100_000, usedTokens: 0 },
       weekly: { windowLabel: 'weekly', windowHours: 168, usedPercent: 10, usedTokens: 0 },
@@ -85,6 +86,7 @@ describe('ContextBar Codex quota', () => {
     expect(screen.getByText('30%')).toBeTruthy();
     const tooltip = screen.getByRole('group').getAttribute('data-tooltip');
     expect(tooltip).toContain('Codex plan usage');
+    expect(tooltip).toContain('PRO');
     expect(tooltip).toContain('Data may be outdated');
 
     rerender(contextBar({ ...session, busy: true, supplierId: MANAGED }));

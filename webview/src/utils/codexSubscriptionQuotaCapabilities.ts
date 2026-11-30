@@ -24,6 +24,8 @@ export interface CodexSubscriptionQuotaSnapshot {
   stale?: boolean;
   /** Machine-readable reason for unavailability, e.g. 'api_key_mode'. */
   reasonCode?: string;
+  /** Plan tier reported by the account, shown in the usage tooltip. */
+  planType?: string;
   windows: {
     fiveHour: CodexSubscriptionQuotaWindow;
     weekly: CodexSubscriptionQuotaWindow;
@@ -80,8 +82,8 @@ function receiveQuota(json: string, requestId?: string): void {
   if (request && request.id === requestId) finish(request, safeParseSnapshot(json));
 }
 
-/** Share an in-flight read while the menu or input bar is waiting for the same account. */
-export function requestCodexSubscriptionQuota(listener: QuotaListener): () => void {
+/** Share an in-flight read, returning no cleanup when the bridge refuses dispatch. */
+export function requestCodexSubscriptionQuota(listener: QuotaListener): (() => void) | undefined {
   window.updateCodexSubscriptionQuota = receiveQuota;
   let request = pending;
   if (request) {
@@ -94,7 +96,10 @@ export function requestCodexSubscriptionQuota(listener: QuotaListener): () => vo
       timeout: window.setTimeout(() => finish(next, null), REQUEST_TIMEOUT_MS),
     };
     request = pending = next;
-    if (!sendBridgeEvent('get_codex_subscription_quota', id)) finish(next, null);
+    if (!sendBridgeEvent('get_codex_subscription_quota', id)) {
+      finish(next, null);
+      return undefined;
+    }
   }
   return () => {
     if (pending !== request) return;

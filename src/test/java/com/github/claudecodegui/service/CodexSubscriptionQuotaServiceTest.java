@@ -64,6 +64,7 @@ public class CodexSubscriptionQuotaServiceTest {
                 """).getAsJsonObject();
 
         JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromUsage(usage, 1710000000000L);
+        assertEquals("plus", payload.get("planType").getAsString());
         JsonObject windows = payload.getAsJsonObject("windows");
         JsonObject fiveHour = windows.getAsJsonObject("fiveHour");
         JsonObject weekly = windows.getAsJsonObject("weekly");
@@ -81,11 +82,13 @@ public class CodexSubscriptionQuotaServiceTest {
     @Test
     public void mapsSessionRateLimitsSnapshotToQuotaPayload() {
         JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.addProperty("plan_type", "pro");
 
         JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, 1710000000000L);
         JsonObject windows = payload.getAsJsonObject("windows");
 
         assertEquals("session_event", payload.get("source").getAsString());
+        assertEquals("pro", payload.get("planType").getAsString());
         assertEquals(53.0, windows.getAsJsonObject("fiveHour").get("usedPercent").getAsDouble(), 0.001);
         assertEquals(47.0, windows.getAsJsonObject("fiveHour").get("remainingPercent").getAsDouble(), 0.001);
         assertEquals(5, windows.getAsJsonObject("fiveHour").get("windowHours").getAsInt());
@@ -144,6 +147,42 @@ public class CodexSubscriptionQuotaServiceTest {
         assertTrue(windows.getAsJsonObject("fiveHour").get("usedPercent").isJsonNull());
         assertEquals(2.0, windows.getAsJsonObject("weekly").get("usedPercent").getAsDouble(), 0.001);
         assertEquals(168, windows.getAsJsonObject("weekly").get("windowHours").getAsInt());
+    }
+
+    /** An account that reports no tier leaves the tooltip badge absent instead of showing an empty level. */
+    @Test
+    public void omitsPlanTypeWhenTheAccountDoesNotReportOne() {
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(
+                sessionRateLimits(53.0, 24.0),
+                BASE_NOW
+        );
+
+        assertFalse(payload.has("planType"));
+    }
+
+    /** Quota windows remain usable when the optional tier has the wrong JSON type. */
+    @Test
+    public void keepsQuotaWindowsWhenPlanTypeIsMalformed() {
+        JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.add("plan_type", new JsonObject());
+        rateLimits.addProperty("planType", 42);
+
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, BASE_NOW);
+
+        assertFalse(payload.has("planType"));
+        assertEquals(53.0, payload.getAsJsonObject("windows").getAsJsonObject("fiveHour").get("usedPercent").getAsDouble(), 0.001);
+    }
+
+    /** A blank primary spelling leaves the compatibility alias available. */
+    @Test
+    public void readsCamelCasePlanTypeWhenSnakeCaseIsBlank() {
+        JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.addProperty("plan_type", " ");
+        rateLimits.addProperty("planType", " pro ");
+
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, BASE_NOW);
+
+        assertEquals("pro", payload.get("planType").getAsString());
     }
 
     @Test

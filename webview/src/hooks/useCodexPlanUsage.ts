@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
 import {
   requestCodexSubscriptionQuota,
   type CodexSubscriptionQuotaSnapshot,
@@ -66,6 +67,8 @@ export function planUsageSnapshotFromCodexQuota(quota: CodexSubscriptionQuotaSna
     provider: 'codex',
     source: quota.source,
     stale: quota.stale,
+    // The shared tooltip uses the level field for the account tier.
+    level: quota.planType,
   };
 }
 
@@ -82,14 +85,20 @@ export function useCodexSubscriptionQuota(pollMs?: number) {
 
   useEffect(() => {
     let cancel = requestCodexSubscriptionQuota(setQuota);
-    if (pollMs === undefined) return cancel;
-    const interval = window.setInterval(() => {
-      cancel();
+    const poll = () => {
+      cancel?.();
       cancel = requestCodexSubscriptionQuota(setQuota);
-    }, pollMs);
+    };
+    const onBridgeReady = () => {
+      // Replacing a dispatched poll would discard its matching reply.
+      if (!cancel) poll();
+    };
+    window.addEventListener(BRIDGE_READY_EVENT, onBridgeReady);
+    const interval = pollMs === undefined ? undefined : window.setInterval(poll, pollMs);
     return () => {
-      window.clearInterval(interval);
-      cancel();
+      if (interval !== undefined) window.clearInterval(interval);
+      window.removeEventListener(BRIDGE_READY_EVENT, onBridgeReady);
+      cancel?.();
     };
   }, [pollMs]);
 

@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
 import type { CodexSubscriptionQuotaSnapshot } from '../utils/codexSubscriptionQuotaCapabilities';
 import { planUsageSnapshotFromCodexQuota, useCodexPlanUsageIndicator, useCodexSubscriptionQuota } from './useCodexPlanUsage';
 
@@ -81,6 +82,11 @@ describe('planUsageSnapshotFromCodexQuota', () => {
     expect(planUsageSnapshotFromCodexQuota(snapshotWith({ stale: true }))).toMatchObject({
       present: true, capacityPct: 30, stale: true,
     });
+  });
+
+  it('carries the plan tier as the tooltip level and omits it when unreported', () => {
+    expect(planUsageSnapshotFromCodexQuota(snapshotWith({ planType: 'pro' })).level).toBe('pro');
+    expect(planUsageSnapshotFromCodexQuota(snapshotWith()).level).toBeUndefined();
   });
 });
 
@@ -186,5 +192,52 @@ describe('useCodexPlanUsageIndicator', () => {
     unmount();
     act(() => vi.advanceTimersByTime(120_000));
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares the retry when the bridge handshake completes after the menu and bar mount', () => {
+    const send = vi.fn<(command: string) => void>();
+    delete window.sendToJava;
+    const menu = renderHook(() => useCodexSubscriptionQuota());
+    const bar = renderHook(useCodexPlanUsageIndicator);
+
+    window.sendToJava = send;
+    act(() => window.dispatchEvent(new Event(BRIDGE_READY_EVENT)));
+    expect(send).toHaveBeenCalledTimes(1);
+
+    const quota = snapshotWith();
+    act(() => reply(quota, requestId(send.mock.calls[0][0])));
+    expect(menu.result.current).toEqual(quota);
+    expect(bar.result.current.snapshot?.capacityPct).toBe(30);
+
+    menu.unmount();
+    bar.unmount();
+    act(() => window.dispatchEvent(new Event(BRIDGE_READY_EVENT)));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the original poll when readiness follows a successful dispatch', () => {
+    const send = vi.fn<(command: string) => void>();
+    window.sendToJava = send;
+    const bar = renderHook(useCodexPlanUsageIndicator);
+
+    act(() => window.dispatchEvent(new Event(BRIDGE_READY_EVENT)));
+    expect(send).toHaveBeenCalledTimes(1);
+
+    act(() => reply(snapshotWith(), requestId(send.mock.calls[0][0])));
+    expect(bar.result.current.status).toBe('ready');
+  });
+
+  it('retries a poll the bridge refused before readiness', () => {
+    window.sendToJava = () => false;
+    const menu = renderHook(() => useCodexSubscriptionQuota());
+    expect(menu.result.current).toBeNull();
+
+    const send = vi.fn<(command: string) => void>();
+    window.sendToJava = send;
+    act(() => window.dispatchEvent(new Event(BRIDGE_READY_EVENT)));
+    expect(send).toHaveBeenCalledTimes(1);
+    const quota = snapshotWith();
+    act(() => reply(quota, requestId(send.mock.calls[0][0])));
+    expect(menu.result.current).toEqual(quota);
   });
 });

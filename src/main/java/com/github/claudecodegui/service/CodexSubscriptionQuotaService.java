@@ -90,11 +90,33 @@ public final class CodexSubscriptionQuotaService {
     }
 
     static JsonObject buildPayloadFromUsage(JsonObject usage, long now) {
-        return buildPayloadFromRateLimit(pickFirstObject(usage, "rate_limit"), now, "wham_usage");
+        JsonObject payload = buildPayloadFromRateLimit(pickFirstObject(usage, "rate_limit"), now, "wham_usage");
+        attachPlanType(payload, usage);
+        return payload;
     }
 
     static JsonObject buildPayloadFromSessionRateLimits(JsonObject rateLimits, long now) {
-        return buildPayloadFromRateLimit(rateLimits, now, "session_event");
+        JsonObject payload = buildPayloadFromRateLimit(rateLimits, now, "session_event");
+        attachPlanType(payload, rateLimits);
+        return payload;
+    }
+
+    private static void attachPlanType(JsonObject payload, JsonObject source) {
+        if (source == null) {
+            return;
+        }
+        // Optional account metadata must not invalidate the quota windows.
+        for (String key : new String[]{"plan_type", "planType"}) {
+            JsonElement value = source.get(key);
+            if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                continue;
+            }
+            String planType = value.getAsString().strip();
+            if (!planType.isEmpty()) {
+                payload.addProperty("planType", planType);
+                return;
+            }
+        }
     }
 
     public static JsonObject buildUnavailablePayload(String reason, long now) {
