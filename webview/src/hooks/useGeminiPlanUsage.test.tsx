@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
 import {
   geminiBillingFamily,
   planUsageSnapshotFromQuota,
@@ -98,6 +99,32 @@ describe('useGeminiPlanUsage', () => {
     window.sendToJava = vi.fn(() => false);
     const { result } = renderHook(useGeminiPlanUsage);
     expect(result.current).toEqual({ status: 'unavailable', reasonCode: 'query_failed' });
+  });
+
+  it('re-queries once the bridge handshake completes after a refused mount', () => {
+    window.sendToJava = vi.fn(() => false);
+    const { result } = renderHook(useGeminiPlanUsage);
+    expect(result.current).toEqual({ status: 'unavailable', reasonCode: 'query_failed' });
+
+    const send = vi.fn();
+    window.sendToJava = send;
+    act(() => window.dispatchEvent(new Event(BRIDGE_READY_EVENT)));
+    expect(send).toHaveBeenCalledTimes(1);
+    act(() => reply(send.mock.calls[0][0], SNAPSHOT));
+    expect(result.current).toEqual(SNAPSHOT);
+  });
+
+  it('keeps the in-flight request when readiness follows a successful dispatch', () => {
+    const send = vi.fn();
+    window.sendToJava = send;
+    const { result } = renderHook(useGeminiPlanUsage);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    act(() => window.dispatchEvent(new Event(BRIDGE_READY_EVENT)));
+    expect(send).toHaveBeenCalledTimes(1);
+
+    act(() => reply(send.mock.calls[0][0], SNAPSHOT));
+    expect(result.current).toEqual(SNAPSHOT);
   });
 
   it('times out if Java never replies, without polling or accepting the late response', () => {

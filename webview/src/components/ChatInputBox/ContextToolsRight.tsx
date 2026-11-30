@@ -69,6 +69,7 @@ export const ContextToolsRight: React.FC<ContextToolsRightProps> = memo(({
         <PlanUsageIndicator
           snapshot={geminiPlanUsage.snapshot}
           status={geminiPlanUsage.status}
+          windowStorageKey="ccgui.planUsage.gemini.windowId"
         />
       )}
       {isGrok && (

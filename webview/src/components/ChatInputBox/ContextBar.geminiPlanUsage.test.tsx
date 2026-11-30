@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ContextBar } from './ContextBar';
 
@@ -15,6 +15,7 @@ const baseProps = {
 afterEach(() => {
   delete w.sendToJava;
   delete w.updateGeminiPlanUsage;
+  localStorage.clear();
 });
 
 function sentCommands(): string[] {
@@ -55,6 +56,27 @@ describe('ContextBar Antigravity quota', () => {
     expect(screen.getByText('58%')).toBeTruthy();
     expect(screen.queryByText('100%')).toBeNull();
     expect(screen.getByRole('group').getAttribute('data-tooltip')).toContain('Antigravity plan usage');
+  });
+
+  it('keeps its window choice under the gemini storage key, apart from Claude', () => {
+    w.sendToJava = vi.fn();
+    render(<ContextBar {...baseProps} currentProvider="gemini" />);
+    const command = sentCommands()[0];
+
+    act(() => {
+      w.updateGeminiPlanUsage?.(command.slice('get_gemini_plan_usage:'.length), JSON.stringify({
+        status: 'ok',
+        fetchedAt: 1_790_000_000_000,
+        windows: [
+          { id: 'gemini-5h', remainingPercent: 42 },
+          { id: 'gemini-weekly', remainingPercent: 10 },
+        ],
+      }));
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Click to switch between windows' }));
+    expect(localStorage.getItem('ccgui.planUsage.gemini.windowId')).toBe('gemini-weekly');
+    expect(localStorage.getItem('ccgui.planUsage.windowId')).toBeNull();
   });
 
   it('never polls gemini usage for other providers', () => {

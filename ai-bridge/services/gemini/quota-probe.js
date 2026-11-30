@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 import { buildCliSpawnEnv, decodeCliOutput, resolveCliSpawn, resolveGeminiCliPath } from '../../utils/cli-path.js';
 import { killChildTree } from '../../utils/cli-spawn.js';
+import { isMainEntryModule } from '../../utils/path-utils.js';
 import { compareSemver, parseSemver } from './agy-binary-verifier.js';
 
 const MIN_VERSION = '1.1.11';
@@ -94,6 +94,6 @@ export async function probeAntigravityQuota({ findCli = resolveGeminiCliPath, ru
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainEntryModule(import.meta.url)) {
   process.stdout.write(JSON.stringify(await probeAntigravityQuota()));
 }

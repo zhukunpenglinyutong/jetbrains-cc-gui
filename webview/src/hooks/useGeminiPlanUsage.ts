@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { sendBridgeEvent } from '../utils/bridge';
+import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
 import { clampPercent, type CapacityWindow, type PlanUsageSnapshot } from '../utils/planUsagePace';
 import { usePlanUsageIndicatorState, type PlanUsageIndicatorState } from './usePlanUsageIndicatorState';
 
@@ -131,10 +132,18 @@ export function useGeminiPlanUsage(options: GeminiPlanUsageOptions = {}) {
       if (!sendBridgeEvent('get_gemini_plan_usage', id)) finish(id, UNAVAILABLE);
     };
 
+    // A mount-time request refused before the bridge handshake is lost; the
+    // ready event re-issues it so the bar does not wait a full poll cycle.
+    const onBridgeReady = () => {
+      // Skip while a dispatched request is still awaiting its reply.
+      if (timers.size === 0) request();
+    };
+    window.addEventListener(BRIDGE_READY_EVENT, onBridgeReady);
     request();
     const interval = pollMs && pollMs > 0 ? window.setInterval(request, pollMs) : undefined;
     return () => {
       if (interval !== undefined) window.clearInterval(interval);
+      window.removeEventListener(BRIDGE_READY_EVENT, onBridgeReady);
       // The pending map is shared with the quota panel, so release only our own ids.
       timers.forEach((timer, id) => {
         pending.delete(id);
