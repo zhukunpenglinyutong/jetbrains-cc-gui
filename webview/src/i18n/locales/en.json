@@ -110,18 +110,6 @@
     "optional": "Optional"
   },
   "chat": {
-    "planUsage": {
-      "unavailable": "Usage unavailable",
-      "dash": "Usage —",
-      "loading": "Loading usage…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · Resets {{value}}",
-      "clickToSwitch": "Click to switch between windows",
-      "switchWindowHint": "Click period label to switch window",
-      "worstHint": "Dot shows worst window ({{color}})",
-      "worstDot": "Worst window: {{color}}",
-      "stale": "Data may be outdated (refresh failed)"
-    },
     "sendMessage": "Send message to {{provider}}",
     "createNewSession": "Create New Session",
     "confirmNewSession": "Current session has messages. Are you sure you want to create a new session?",
@@ -170,6 +158,9 @@
       "balanceDetail": "Total {{total}} · Used {{used}}",
       "grokTitle": "Grok plan usage",
       "geminiTitle": "Antigravity plan usage",
+      "codexTitle": "Codex plan usage",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude and GPT",
       "staleIdle": "Last reading. It refreshes the next time you use Grok",
       "loading": "Loading usage…",
       "unavailable": "Usage unavailable",
@@ -1915,17 +1906,19 @@
         "3p-weekly": "Claude and GPT · Weekly"
       }
     },
-    "codexQuota": {
-      "title": "Codex quota",
+    "providerQuota": {
       "loading": "Loading quota...",
       "unavailable": "Quota unavailable",
       "lastUpdated": "Updated {{value}}",
-      "fiveHour": "5h usage",
-      "weekly": "Weekly usage",
       "windowRemainingPercent": "{{percent}}% remaining",
       "windowRemainingPercentWithReset": "{{percent}}% remaining · Resets {{value}}",
       "windowUsedOnly": "{{used}} used",
-      "windowUnavailable": "Unavailable",
+      "windowUnavailable": "Unavailable"
+    },
+    "codexQuota": {
+      "title": "Codex quota",
+      "fiveHour": "5h usage",
+      "weekly": "Weekly usage",
       "apiKeyMode": "API key mode has no subscription quota"
     },
     "nodeProcesses": {

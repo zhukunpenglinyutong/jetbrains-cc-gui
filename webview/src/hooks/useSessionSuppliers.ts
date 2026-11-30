@@ -41,6 +41,8 @@ export interface SessionSupplierState {
   provider: string;
   suppliers: SupplierEntry[];
   supplierId?: string;
+  /** A live turn keeps this supplier even if the next turn's selection changes. */
+  activeSupplierId?: string;
   bindingToken?: string;
   pending: boolean;
   busy: boolean;
@@ -192,10 +194,12 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     };
   }, [provider, currentSessionId, currentView, request, supported, finishRequest]);
 
+  // A same-provider history switch can render before the effect requests the next binding.
+  const current = snapshot?.provider === provider && (snapshot.sessionId ?? null) === currentSessionId ? snapshot : null;
   const thinkingSettings = useMemo<SessionThinkingSettings | null>(() => (
-    provider === 'claude' && snapshot?.provider === provider && typeof snapshot.thinkingEnabled === 'boolean'
-      ? { enabled: snapshot.thinkingEnabled, onChange: enabled => { void request(undefined, enabled); } } : null
-  ), [provider, snapshot, request]);
+    provider === 'claude' && typeof current?.thinkingEnabled === 'boolean'
+      ? { enabled: current.thinkingEnabled, onChange: enabled => { void request(undefined, enabled); } } : null
+  ), [provider, current, request]);
 
   useEffect(() => {
     const changed = previousBusy.current !== busy;
@@ -207,15 +211,15 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const selectSupplier = useCallback((supplierId: string) => request(supplierId), [request]);
 
   return useMemo(() => {
-    const current = snapshot?.provider === provider ? snapshot : null;
     const suppliers = current?.suppliers ?? [];
     const supplierId = current?.supplierId;
     return {
-      provider, suppliers, supplierId, bindingToken: current?.bindingToken, pending, error,
+      provider, suppliers, supplierId, activeSupplierId: current?.activeSupplierId,
+      bindingToken: current?.bindingToken, pending, error,
       busy: Boolean(busy || current?.busy),
       missing: !suppliers.some(entry => entry.id === supplierId && entry.available),
       deferred: Boolean((busy || current?.busy) && current?.activeSupplierId !== supplierId),
       refresh, selectSupplier, thinkingSettings,
     };
-  }, [provider, snapshot, pending, error, busy, refresh, selectSupplier, thinkingSettings]);
+  }, [provider, current, pending, error, busy, refresh, selectSupplier, thinkingSettings]);
 }

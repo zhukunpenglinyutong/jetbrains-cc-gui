@@ -87,18 +87,6 @@
     "optional": "Opcional"
   },
   "chat": {
-    "planUsage": {
-      "unavailable": "Uso indisponível",
-      "dash": "Uso —",
-      "loading": "Carregando uso…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · Reinicia em {{value}}",
-      "clickToSwitch": "Clique para alternar entre janelas",
-      "switchWindowHint": "Clique no rótulo do período para alternar a janela",
-      "worstHint": "O ponto mostra a pior janela ({{color}})",
-      "worstDot": "Pior janela: {{color}}",
-      "stale": "Os dados podem estar desatualizados (falha na atualização)"
-    },
     "sendMessage": "Enviar mensagem para {{provider}}",
     "createNewSession": "Criar Nova Sessão",
     "confirmNewSession": "A sessão atual possui mensagens. Tem certeza que deseja criar uma nova sessão?",
@@ -264,9 +252,30 @@
       "other": "Tarefa"
     },
     "planUsage": {
+      "title": "Uso do plano Claude",
       "balanceLabel": "Saldo: ",
       "balanceRemaining": "Saldo: {{value}}",
-      "balanceDetail": "Total {{total}} · Usado {{used}}"
+      "balanceDetail": "Total {{total}} · Usado {{used}}",
+      "grokTitle": "Uso do plano Grok",
+      "geminiTitle": "Uso do plano Antigravity",
+      "codexTitle": "Uso do plano Codex",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude e GPT",
+      "staleIdle": "Última leitura. Ela será atualizada na próxima vez que você usar o Grok",
+      "loading": "Carregando uso…",
+      "unavailable": "Uso indisponível",
+      "dash": "Uso —",
+      "tooltipWindow": "{{period}} · {{percent}} usado",
+      "tooltipReset": "Reinicia em {{value}} (horário local)",
+      "clickToSwitch": "Clique para alternar entre janelas",
+      "worstHint": "O ponto mostra a pior janela ({{color}})",
+      "paceColors": {
+        "green": "verde",
+        "yellow": "amarelo",
+        "red": "vermelho",
+        "neutral": "desconhecido"
+      },
+      "stale": "Os dados podem estar desatualizados (falha na atualização)"
     }
   },
   "settings": {
@@ -1606,17 +1615,19 @@
         "3p-weekly": "Claude e GPT · Semanal"
       }
     },
-    "codexQuota": {
-      "title": "Cota do Codex",
+    "providerQuota": {
       "loading": "Carregando cota...",
       "unavailable": "Cota indisponível",
       "lastUpdated": "Atualizado {{value}}",
-      "fiveHour": "Uso de 5 h",
-      "weekly": "Uso semanal",
       "windowRemainingPercent": "{{percent}}% restante",
       "windowRemainingPercentWithReset": "{{percent}}% restante · Reinicia {{value}}",
       "windowUsedOnly": "{{used}} usados",
-      "windowUnavailable": "Indisponível",
+      "windowUnavailable": "Indisponível"
+    },
+    "codexQuota": {
+      "title": "Cota do Codex",
+      "fiveHour": "Uso de 5 h",
+      "weekly": "Uso semanal",
       "apiKeyMode": "O modo de chave de API não tem cota de assinatura"
     },
     "nodeProcesses": {

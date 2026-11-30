@@ -1,0 +1,109 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  requestCodexSubscriptionQuota,
+  type CodexSubscriptionQuotaSnapshot,
+  type CodexSubscriptionQuotaWindow,
+} from '../utils/codexSubscriptionQuotaCapabilities';
+import { clampPercent, type CapacityWindow, type PlanUsageSnapshot } from '../utils/planUsagePace';
+import { usePlanUsageIndicatorState, type PlanUsageIndicatorState } from './usePlanUsageIndicatorState';
+
+const BAR_POLL_MS = 120_000;
+/** A failed or expired read keeps the bar visible with no numbers. */
+const UNAVAILABLE: PlanUsageSnapshot = { present: false };
+
+/** Bar windows in display order; the five-hour window binds the top level. */
+const BAR_WINDOWS = [
+  { key: 'fiveHour', id: 'codex-5h', label: '5h', periodType: '5h' },
+  { key: 'weekly', id: 'codex-weekly', label: '7d', periodType: 'weekly' },
+] as const;
+
+/** The short window is the one that runs out first, so it owns the top-level number. */
+const BINDING_WINDOW_ID = 'codex-5h';
+
+function toIsoReset(resetsAt: CodexSubscriptionQuotaWindow['resetsAt']): string | null {
+  if (typeof resetsAt !== 'number') return null;
+  const reset = new Date(resetsAt);
+  return Number.isFinite(reset.getTime()) ? reset.toISOString() : null;
+}
+
+function usedPercentOf(entry: CodexSubscriptionQuotaWindow): number | null {
+  if (typeof entry.usedPercent === 'number' && Number.isFinite(entry.usedPercent)) {
+    return clampPercent(entry.usedPercent);
+  }
+  // Older snapshots only carry the remaining share.
+  if (typeof entry.remainingPercent === 'number' && Number.isFinite(entry.remainingPercent)) {
+    return clampPercent(100 - entry.remainingPercent);
+  }
+  return null;
+}
+
+/**
+ * Project the subscription payload onto the shared context-bar indicator.
+ */
+export function planUsageSnapshotFromCodexQuota(quota: CodexSubscriptionQuotaSnapshot): PlanUsageSnapshot {
+  if (quota.status !== 'ok' || quota.reasonCode === 'api_key_mode') return UNAVAILABLE;
+
+  const windows: CapacityWindow[] = [];
+  for (const spec of BAR_WINDOWS) {
+    const entry = quota.windows[spec.key];
+    const usedPct = usedPercentOf(entry);
+    if (usedPct === null) continue;
+    windows.push({
+      id: spec.id,
+      label: spec.label,
+      usedPct,
+      resetAt: toIsoReset(entry.resetsAt),
+      periodType: spec.periodType,
+    });
+  }
+  const binding = windows.find((candidate) => candidate.id === BINDING_WINDOW_ID) ?? windows[0];
+  return {
+    present: windows.length > 0,
+    capacityPct: binding?.usedPct,
+    resetAt: binding?.resetAt ?? null,
+    periodType: binding?.periodType ?? null,
+    windows,
+    provider: 'codex',
+    source: quota.source,
+    stale: quota.stale,
+  };
+}
+
+/**
+ * Read once for the open menu or refresh while the input bar is mounted.
+ *
+ * Returns three states on purpose: `undefined` until the first reply arrives,
+ * `null` when a read failed or expired, and the snapshot otherwise. The bar
+ * needs that difference to stay hidden before it has ever shown a number
+ * while still degrading to "unavailable" once it has.
+ */
+export function useCodexSubscriptionQuota(pollMs?: number) {
+  const [quota, setQuota] = useState<CodexSubscriptionQuotaSnapshot | null>();
+
+  useEffect(() => {
+    let cancel = requestCodexSubscriptionQuota(setQuota);
+    if (pollMs === undefined) return cancel;
+    const interval = window.setInterval(() => {
+      cancel();
+      cancel = requestCodexSubscriptionQuota(setQuota);
+    }, pollMs);
+    return () => {
+      window.clearInterval(interval);
+      cancel();
+    };
+  }, [pollMs]);
+
+  return quota;
+}
+
+/** Poll while the current conversation can use the Codex CLI subscription. */
+export function useCodexPlanUsageIndicator(): PlanUsageIndicatorState {
+  const quota = useCodexSubscriptionQuota(BAR_POLL_MS);
+  const snapshot = useMemo(() => {
+    if (quota === undefined || quota?.reasonCode === 'api_key_mode') return null;
+    return quota === null ? UNAVAILABLE : planUsageSnapshotFromCodexQuota(quota);
+  }, [quota]);
+
+  // API-key mode forgets any previous reading because it has no subscription.
+  return usePlanUsageIndicatorState(snapshot !== null, snapshot);
+}

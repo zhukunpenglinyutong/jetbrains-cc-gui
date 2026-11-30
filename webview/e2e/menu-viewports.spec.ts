@@ -1,9 +1,11 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { SPECIAL_PROVIDER_IDS } from '../src/types/provider';
 import { APP_VERSION } from '../src/version/version';
 
 type BridgeWindow = Window & typeof globalThis & {
   sendToJava?: (message: string) => void;
   quotaRequests?: string[];
+  codexQuotaRequests?: string[];
 };
 
 const NODE_PROCESS_SNAPSHOT = {
@@ -58,7 +60,7 @@ const CLAUDE_PROVIDERS_PAYLOAD = [
 ];
 
 const CODEX_PROVIDERS_PAYLOAD = [
-  { id: 'codex-cli-login', name: 'Use local Codex config', isActive: true },
+  { id: SPECIAL_PROVIDER_IDS.CODEX_CLI_LOGIN, name: 'Use local Codex config', isActive: true },
   { id: 'codex-proxy', name: 'Codex Proxy', remark: 'workspace config', isActive: false },
 ];
 
@@ -143,6 +145,10 @@ async function installBridgeMocks(page: Page, customModels = [LONG_MODEL]) {
             { id: '3p-weekly', remainingPercent: 10, resetsAt: Date.now() + 604_800_000 },
           ],
         }));
+      }
+      if (message.startsWith('get_codex_subscription_quota:')) {
+        const requestId = message.slice('get_codex_subscription_quota:'.length);
+        ((window as BridgeWindow).codexQuotaRequests ??= []).push(requestId);
       }
       if (message.startsWith('get_session_suppliers:')) {
         const request = JSON.parse(message.slice('get_session_suppliers:'.length));
@@ -268,6 +274,18 @@ test('footer selector menus render inside the viewport', async ({ page }) => {
   expect(significantErrors(errors)).toEqual([]);
 });
 
+async function replyToCodexQuota(page: Page, requestIndex = 0) {
+  await page.waitForFunction((index) => Boolean((window as BridgeWindow).codexQuotaRequests?.[index]), requestIndex);
+  await page.evaluate((index) => window.updateCodexSubscriptionQuota?.(JSON.stringify({
+    status: 'ok',
+    fetchedAt: Date.now(),
+    windows: {
+      fiveHour: { remainingPercent: 20, resetsAt: Date.now() + 3_600_000 },
+      weekly: { remainingPercent: 32, resetsAt: Date.now() + 86_400_000 },
+    },
+  }), (window as BridgeWindow).codexQuotaRequests?.[index]), requestIndex);
+}
+
 async function expectCodexQuotaToLeaveRowsClickable(page: Page) {
   await page.goto('/');
   const providerButton = page.locator('.button-area-left .selector-button').nth(1);
@@ -283,17 +301,10 @@ async function expectCodexQuotaToLeaveRowsClickable(page: Page) {
   await expectInsideViewport(page, providerDropdown, 'provider dropdown with Codex quota');
 
   const quotaPanel = providerDropdown.locator('.provider-quota-panel');
-  await expect(quotaPanel).toBeVisible();
+  await expect(quotaPanel.getByText('Loading quota...')).toBeVisible();
   await expectInsideViewport(page, quotaPanel, 'loading Codex quota');
 
-  await page.evaluate(() => window.updateCodexSubscriptionQuota?.(JSON.stringify({
-    status: 'ok',
-    fetchedAt: Date.now(),
-    windows: {
-      fiveHour: { usedTokens: 80, remainingPercent: 20, resetsAt: Date.now() + 3_600_000 },
-      weekly: { usedTokens: 68, remainingPercent: 32, resetsAt: Date.now() + 86_400_000 },
-    },
-  })));
+  await replyToCodexQuota(page);
   await expect(quotaPanel.getByText(/20% remaining/)).toBeVisible();
   await expectInsideViewport(page, quotaPanel, 'loaded Codex quota');
   const quotaBox = await quotaPanel.boundingBox();
@@ -311,6 +322,14 @@ async function expectCodexQuotaToLeaveRowsClickable(page: Page) {
   // Click where the pointer entered, not a locator that follows a displaced row.
   await page.mouse.click(codexBox!.x + codexBox!.width - 4, codexBox!.y + codexBox!.height / 2);
   await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
+  // A Codex session bound to CLI login reads the subscription quota in the input bar.
+  await replyToCodexQuota(page, 1);
+  const indicator = page.locator('.plan-usage');
+  await expect(indicator.locator('.plan-usage-pct')).toHaveText('80%');
+  await expectInsideViewport(page, indicator, 'Codex usage indicator');
+  await indicator.getByRole('button').click();
+  await expect(indicator.locator('.plan-usage-window')).toHaveText('7d');
+  await expect(indicator.locator('.plan-usage-pct')).toHaveText('68%');
 }
 
 test('Codex quota stays within the viewport without moving provider rows', async ({ page }) => {
@@ -447,10 +466,7 @@ for (const fontSizeLevel of [3, 6]) {
     await codexRow.hover();
     const quotaPanel = providerDropdown.locator('.provider-quota-panel');
     await expect(quotaPanel).toBeVisible();
-    await page.evaluate(() => window.updateCodexSubscriptionQuota?.(JSON.stringify({
-      status: 'ok', fetchedAt: Date.now(),
-      windows: { fiveHour: { remainingPercent: 20 }, weekly: { remainingPercent: 32 } },
-    })));
+    await replyToCodexQuota(page);
     await expect(quotaPanel.getByText(/20% remaining/)).toBeAttached();
     const quotaBox = await quotaPanel.boundingBox();
     expect(quotaBox).not.toBeNull();

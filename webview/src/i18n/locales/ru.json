@@ -91,18 +91,6 @@
     "optional": "Необязательно"
   },
   "chat": {
-    "planUsage": {
-      "unavailable": "Данные о расходе недоступны",
-      "dash": "Расход —",
-      "loading": "Загрузка расхода…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · сброс {{value}}",
-      "clickToSwitch": "Нажмите, чтобы переключить окно",
-      "switchWindowHint": "Нажмите на метку периода, чтобы переключить окно",
-      "worstHint": "Точка показывает худшее окно ({{color}})",
-      "worstDot": "Худшее окно: {{color}}",
-      "stale": "Данные могут быть устаревшими (не удалось обновить)"
-    },
     "sendMessage": "Отправить сообщение в {{provider}}",
     "createNewSession": "Начать новый чат",
     "confirmNewSession": "В текущем чате есть сообщения. Начать новый?",
@@ -268,9 +256,30 @@
       "other": "Задача"
     },
     "planUsage": {
+      "title": "Расход плана Claude",
       "balanceLabel": "Баланс: ",
       "balanceRemaining": "Баланс: {{value}}",
-      "balanceDetail": "Всего {{total}} · Использовано {{used}}"
+      "balanceDetail": "Всего {{total}} · Использовано {{used}}",
+      "grokTitle": "Расход плана Grok",
+      "geminiTitle": "Расход плана Antigravity",
+      "codexTitle": "Расход плана Codex",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude и GPT",
+      "staleIdle": "Это последнее считанное значение. Оно обновится при следующем использовании Grok",
+      "loading": "Загрузка расхода…",
+      "unavailable": "Данные о расходе недоступны",
+      "dash": "Расход —",
+      "tooltipWindow": "{{period}} · использовано {{percent}}",
+      "tooltipReset": "Сброс: {{value}} (местное время)",
+      "clickToSwitch": "Нажмите, чтобы переключить окно",
+      "worstHint": "Точка показывает худшее окно ({{color}})",
+      "paceColors": {
+        "green": "зелёный",
+        "yellow": "жёлтый",
+        "red": "красный",
+        "neutral": "неизвестно"
+      },
+      "stale": "Данные могут быть устаревшими (не удалось обновить)"
     }
   },
   "settings": {
@@ -1483,17 +1492,19 @@
         "3p-weekly": "Claude и GPT · Неделя"
       }
     },
-    "codexQuota": {
-      "title": "Квота Codex",
+    "providerQuota": {
       "loading": "Загрузка квоты...",
       "unavailable": "Квота недоступна",
       "lastUpdated": "Обновлено {{value}}",
-      "fiveHour": "Использование за 5 ч",
-      "weekly": "Недельное использование",
       "windowRemainingPercent": "Осталось {{percent}}%",
       "windowRemainingPercentWithReset": "Осталось {{percent}}% · Сброс {{value}}",
       "windowUsedOnly": "Использовано {{used}}",
-      "windowUnavailable": "Недоступно",
+      "windowUnavailable": "Недоступно"
+    },
+    "codexQuota": {
+      "title": "Квота Codex",
+      "fiveHour": "Использование за 5 ч",
+      "weekly": "Недельное использование",
       "apiKeyMode": "В режиме API-ключа квота подписки отсутствует"
     },
     "nodeProcesses": {

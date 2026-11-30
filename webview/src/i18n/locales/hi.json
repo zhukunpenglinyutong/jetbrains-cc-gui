@@ -87,18 +87,6 @@
     "optional": "Optional"
   },
   "chat": {
-    "planUsage": {
-      "unavailable": "उपयोग अनुपलब्ध",
-      "dash": "उपयोग —",
-      "loading": "उपयोग लोड हो रहा है…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · रीसेट {{value}}",
-      "clickToSwitch": "विंडो बदलने के लिए क्लिक करें",
-      "switchWindowHint": "विंडो बदलने के लिए अवधि लेबल पर क्लिक करें",
-      "worstHint": "बिंदु सबसे खराब विंडो दिखाता है ({{color}})",
-      "worstDot": "सबसे खराब विंडो: {{color}}",
-      "stale": "डेटा पुराना हो सकता है (रीफ्रेश विफल)"
-    },
     "sendMessage": "{{provider}} को संदेश भेजें",
     "createNewSession": "नया सत्र बनाएं",
     "confirmNewSession": "वर्तमान सत्र में संदेश हैं, क्या आप नया सत्र बनाना चाहते हैं?",
@@ -264,9 +252,30 @@
       "other": "कार्य"
     },
     "planUsage": {
+      "title": "Claude प्लान का उपयोग",
       "balanceLabel": "शेष राशि: ",
       "balanceRemaining": "शेष राशि: {{value}}",
-      "balanceDetail": "कुल {{total}} · उपयोग किया गया {{used}}"
+      "balanceDetail": "कुल {{total}} · उपयोग किया गया {{used}}",
+      "grokTitle": "Grok प्लान का उपयोग",
+      "geminiTitle": "Antigravity प्लान का उपयोग",
+      "codexTitle": "Codex प्लान का उपयोग",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude और GPT",
+      "staleIdle": "यह पिछली बार पढ़ा गया मान है। अगली बार Grok उपयोग करने पर यह रीफ्रेश होगा",
+      "loading": "उपयोग लोड हो रहा है…",
+      "unavailable": "उपयोग अनुपलब्ध",
+      "dash": "उपयोग —",
+      "tooltipWindow": "{{period}} · {{percent}} उपयोग किया गया",
+      "tooltipReset": "रीसेट: {{value}} (स्थानीय समय)",
+      "clickToSwitch": "विंडो बदलने के लिए क्लिक करें",
+      "worstHint": "बिंदु सबसे खराब विंडो दिखाता है ({{color}})",
+      "paceColors": {
+        "green": "हरा",
+        "yellow": "पीला",
+        "red": "लाल",
+        "neutral": "अज्ञात"
+      },
+      "stale": "डेटा पुराना हो सकता है (रीफ्रेश विफल)"
     }
   },
   "settings": {
@@ -1467,17 +1476,19 @@
         "3p-weekly": "Claude और GPT · साप्ताहिक"
       }
     },
-    "codexQuota": {
-      "title": "Codex कोटा",
+    "providerQuota": {
       "loading": "कोटा लोड हो रहा है...",
       "unavailable": "कोटा उपलब्ध नहीं है",
       "lastUpdated": "{{value}} को अपडेट किया गया",
-      "fiveHour": "5 घंटे का उपयोग",
-      "weekly": "साप्ताहिक उपयोग",
       "windowRemainingPercent": "{{percent}}% शेष",
       "windowRemainingPercentWithReset": "{{percent}}% शेष · {{value}} को रीसेट",
       "windowUsedOnly": "{{used}} उपयोग किया गया",
-      "windowUnavailable": "अनुपलब्ध",
+      "windowUnavailable": "अनुपलब्ध"
+    },
+    "codexQuota": {
+      "title": "Codex कोटा",
+      "fiveHour": "5 घंटे का उपयोग",
+      "weekly": "साप्ताहिक उपयोग",
       "apiKeyMode": "API कुंजी मोड में सदस्यता कोटा नहीं है"
     },
     "nodeProcesses": {

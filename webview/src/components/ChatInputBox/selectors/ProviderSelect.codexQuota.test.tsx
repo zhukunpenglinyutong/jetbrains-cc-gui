@@ -20,9 +20,11 @@ vi.mock('react-i18next', () => ({
       const defaultValue = options && typeof options === 'object' && 'defaultValue' in options
         ? String((options as Record<string, unknown>).defaultValue)
         : '';
-      const translated = key.startsWith('config.antigravityQuota.')
-        ? key.split('.').slice(2).reduce<unknown>((value, part) =>
-            (value as Record<string, unknown> | undefined)?.[part], en.config.antigravityQuota)
+      // Resolve every `config.*` key from the real locale so a renamed or
+      // mistyped quota key surfaces as a raw key instead of a default value.
+      const translated = key.startsWith('config.')
+        ? key.split('.').slice(1).reduce<unknown>((value, part) =>
+            (value as Record<string, unknown> | undefined)?.[part], en.config)
         : undefined;
       const interpolated = (typeof translated === 'string' ? translated : defaultValue).replace(/\{\{(\w+)\}\}/g, (_, token: string) => {
         const value = options && typeof options === 'object' ? (options as Record<string, unknown>)[token] : undefined;
@@ -32,6 +34,12 @@ vi.mock('react-i18next', () => ({
     },
   }),
 }));
+
+function replyCodexQuota(payload: unknown, requestIndex = -1) {
+  const request = vi.mocked(window.sendToJava!).mock.calls.at(requestIndex)?.[0];
+  expect(request).toMatch(/^get_codex_subscription_quota:\d+$/);
+  act(() => window.updateCodexSubscriptionQuota?.(JSON.stringify(payload), request?.split(':')[1]));
+}
 
 describe('ProviderSelect Codex quota submenu', () => {
   beforeEach(() => {
@@ -115,16 +123,42 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(screen.getByRole('region', { name: /quota$/ })).toBeTruthy();
     fireEvent.mouseLeave(document.querySelector('.provider-dropdown')!);
     expect(screen.queryByRole('region', { name: /quota$/ })).toBeNull();
-    act(() => {
-      window.updateCodexSubscriptionQuota?.(JSON.stringify({
-        status: 'ok', fetchedAt: 1710000000000,
-        windows: { fiveHour: { remainingPercent: 20 }, weekly: { remainingPercent: 32 } },
-      }));
-    });
     fireEvent.mouseEnter(codex);
     await waitFor(() => expect(window.sendToJava).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole('region', { name: /quota$/ }).textContent).toContain('Loading...');
+    const quota = {
+      status: 'ok', fetchedAt: 1710000000000,
+      windows: { fiveHour: { remainingPercent: 20 }, weekly: { remainingPercent: 32 } },
+    };
+    replyCodexQuota(quota, 0);
+    expect(screen.getByRole('region', { name: /quota$/ }).textContent).toContain('Loading quota...');
     expect(screen.queryByText(/20% remaining/)).toBeNull();
+    replyCodexQuota(quota);
+    expect(screen.getByText(/20% remaining/)).toBeTruthy();
+  });
+
+  it('ends loading when the bridge refuses a request or a reply times out', () => {
+    vi.useFakeTimers();
+    try {
+      window.sendToJava = vi.fn().mockReturnValueOnce(false);
+      render(<ProviderSelect value="claude" />);
+      fireEvent.click(screen.getByRole('button'), { detail: 1 });
+      const codex = screen.getByRole('menuitemradio', { name: 'Codex' });
+      fireEvent.mouseEnter(codex);
+      act(() => vi.advanceTimersByTime(250));
+      const dropdown = document.querySelector<HTMLElement>('.provider-dropdown')!;
+      expect(within(dropdown).queryByText('Loading quota...')).toBeNull();
+
+      fireEvent.mouseLeave(dropdown);
+      fireEvent.mouseEnter(codex);
+      act(() => vi.advanceTimersByTime(250));
+      expect(within(dropdown).getByText('Loading quota...')).toBeTruthy();
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(within(dropdown).getByText('Quota unavailable')).toBeTruthy();
+      expect(within(dropdown).getAllByText('Unavailable')).toHaveLength(2);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it('opens quota with keyboard focus and restores the trigger on Escape or selection', () => {
@@ -183,44 +217,42 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(codexRow.querySelector('.codicon-chevron-right')).toBeTruthy();
 
     fireEvent.mouseEnter(codexRow);
-    await waitFor(() => expect(window.sendToJava).toHaveBeenCalledWith('get_codex_subscription_quota:'));
+    await waitFor(() => expect(window.sendToJava).toHaveBeenCalled());
 
-    act(() => {
-      window.updateCodexSubscriptionQuota?.(JSON.stringify({
-        status: 'ok',
-        fetchedAt: 1710000000000,
-        source: 'local_history',
-        windows: {
-          fiveHour: {
-            windowLabel: '5h',
-            windowHours: 5,
-            usedPercent: 80,
-            remainingPercent: 20,
-            resetsAt: 1748676960000,
-            usedTokens: 0,
-            limitTokens: null,
-            remainingTokens: null,
-            usedCost: 1.2,
-            sessionCount: 3,
-            lastUpdated: 1710000000000,
-            source: 'local_history',
-          },
-          weekly: {
-            windowLabel: 'weekly',
-            windowHours: 168,
-            usedPercent: 68,
-            remainingPercent: 32,
-            resetsAt: 1748763360000,
-            usedTokens: 0,
-            limitTokens: null,
-            remainingTokens: null,
-            usedCost: 3.4,
-            sessionCount: 9,
-            lastUpdated: 1710000000000,
-            source: 'local_history',
-          },
+    replyCodexQuota({
+      status: 'ok',
+      fetchedAt: 1710000000000,
+      source: 'local_history',
+      windows: {
+        fiveHour: {
+          windowLabel: '5h',
+          windowHours: 5,
+          usedPercent: 80,
+          remainingPercent: 20,
+          resetsAt: 1748676960000,
+          usedTokens: 0,
+          limitTokens: null,
+          remainingTokens: null,
+          usedCost: 1.2,
+          sessionCount: 3,
+          lastUpdated: 1710000000000,
+          source: 'local_history',
         },
-      }));
+        weekly: {
+          windowLabel: 'weekly',
+          windowHours: 168,
+          usedPercent: 68,
+          remainingPercent: 32,
+          resetsAt: 1748763360000,
+          usedTokens: 0,
+          limitTokens: null,
+          remainingTokens: null,
+          usedCost: 3.4,
+          sessionCount: 9,
+          lastUpdated: 1710000000000,
+          source: 'local_history',
+        },
+      },
     });
 
     const submenu = await screen.findByText('Codex quota');
@@ -242,38 +274,37 @@ describe('ProviderSelect Codex quota submenu', () => {
     // The reply callback exists only once the panel is mounted.
     await screen.findByRole('region', { name: /quota$/ });
 
-    act(() => {
-      window.updateCodexSubscriptionQuota?.(JSON.stringify({
-        status: 'unavailable',
-        fetchedAt: 1710000000000,
-        windows: {
-          fiveHour: {
-            windowLabel: '5h',
-            windowHours: 5,
-            usedPercent: null,
-            remainingPercent: null,
-            resetsAt: null,
-            usedTokens: 0,
-            limitTokens: null,
-            remainingTokens: null,
-          },
-          weekly: {
-            windowLabel: 'weekly',
-            windowHours: 168,
-            usedPercent: null,
-            remainingPercent: null,
-            resetsAt: null,
-            usedTokens: 0,
-            limitTokens: null,
-            remainingTokens: null,
-          },
+    replyCodexQuota({
+      status: 'unavailable',
+      fetchedAt: 1710000000000,
+      windows: {
+        fiveHour: {
+          windowLabel: '5h',
+          windowHours: 5,
+          usedPercent: null,
+          remainingPercent: null,
+          resetsAt: null,
+          usedTokens: 0,
+          limitTokens: null,
+          remainingTokens: null,
         },
-      }));
+        weekly: {
+          windowLabel: 'weekly',
+          windowHours: 168,
+          usedPercent: null,
+          remainingPercent: null,
+          resetsAt: null,
+          usedTokens: 0,
+          limitTokens: null,
+          remainingTokens: null,
+        },
+      },
     });
 
     const providerDropdown = document.querySelector('.provider-dropdown') as HTMLElement;
     expect(await within(providerDropdown).findByText('Codex quota')).toBeTruthy();
-    expect(within(providerDropdown).getAllByText('Unavailable')).toHaveLength(3);
+    expect(within(providerDropdown).getByText('Quota unavailable')).toBeTruthy();
+    expect(within(providerDropdown).getAllByText('Unavailable')).toHaveLength(2);
     expect(screen.queryByText('0 used')).toBeNull();
     expect(screen.queryByText(/Resets /)).toBeNull();
   });
@@ -287,36 +318,34 @@ describe('ProviderSelect Codex quota submenu', () => {
     // The reply callback exists only once the panel is mounted.
     await screen.findByRole('region', { name: /quota$/ });
 
-    act(() => {
-      window.updateCodexSubscriptionQuota?.(JSON.stringify({
-        status: 'unavailable',
-        fetchedAt: 1710000000000,
-        source: 'none',
-        reasonCode: 'api_key_mode',
-        error: 'API key mode has no subscription quota',
-        windows: {
-          fiveHour: {
-            windowLabel: '5h',
-            windowHours: 5,
-            usedPercent: null,
-            remainingPercent: null,
-            resetsAt: null,
-            usedTokens: 0,
-            limitTokens: null,
-            remainingTokens: null,
-          },
-          weekly: {
-            windowLabel: 'weekly',
-            windowHours: 168,
-            usedPercent: null,
-            remainingPercent: null,
-            resetsAt: null,
-            usedTokens: 0,
-            limitTokens: null,
-            remainingTokens: null,
-          },
+    replyCodexQuota({
+      status: 'unavailable',
+      fetchedAt: 1710000000000,
+      source: 'none',
+      reasonCode: 'api_key_mode',
+      error: 'API key mode has no subscription quota',
+      windows: {
+        fiveHour: {
+          windowLabel: '5h',
+          windowHours: 5,
+          usedPercent: null,
+          remainingPercent: null,
+          resetsAt: null,
+          usedTokens: 0,
+          limitTokens: null,
+          remainingTokens: null,
         },
-      }));
+        weekly: {
+          windowLabel: 'weekly',
+          windowHours: 168,
+          usedPercent: null,
+          remainingPercent: null,
+          resetsAt: null,
+          usedTokens: 0,
+          limitTokens: null,
+          remainingTokens: null,
+        },
+      },
     });
 
     const providerDropdown = document.querySelector('.provider-dropdown') as HTMLElement;
@@ -358,7 +387,7 @@ describe('ProviderSelect Antigravity quota submenu', () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(antigravity.getAttribute('aria-describedby')).toBe(panel.id);
     expect(screen.getByRole('menuitemradio', { name: 'Codex' }).hasAttribute('aria-describedby')).toBe(false);
-    expect(panel.textContent).toContain('Loading...');
+    expect(panel.textContent).toContain('Loading quota...');
 
     reply({
       status: 'ok', fetchedAt: 1_790_000_000_000,

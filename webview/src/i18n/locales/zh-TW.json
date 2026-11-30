@@ -86,19 +86,30 @@
   },
   "chat": {
     "planUsage": {
-      "unavailable": "用量無法使用",
-      "dash": "用量 —",
-      "loading": "正在載入用量…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · {{value}} 重設",
-      "clickToSwitch": "點擊切換時間視窗",
-      "switchWindowHint": "點擊期間標籤以切換時間視窗",
-      "worstHint": "圓點顯示最差視窗（{{color}}）",
-      "worstDot": "最差視窗：{{color}}",
-      "stale": "資料可能已過期（重新整理失敗）",
+      "title": "Claude 額度詳情",
       "balanceLabel": "餘額：",
       "balanceRemaining": "餘額：{{value}}",
-      "balanceDetail": "總額 {{total}} · 已用 {{used}}"
+      "balanceDetail": "總額 {{total}} · 已用 {{used}}",
+      "grokTitle": "Grok 額度詳情",
+      "geminiTitle": "Antigravity 額度詳情",
+      "codexTitle": "Codex 額度詳情",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude 和 GPT",
+      "staleIdle": "這是上次讀取的額度，下次使用 Grok 時會自動重新整理",
+      "loading": "正在載入用量…",
+      "unavailable": "用量無法使用",
+      "dash": "用量 —",
+      "tooltipWindow": "{{period}} · 已用 {{percent}}",
+      "tooltipReset": "重設時間：{{value}}（本地時間）",
+      "clickToSwitch": "點擊切換時間視窗",
+      "worstHint": "圓點顯示最差視窗（{{color}}）",
+      "paceColors": {
+        "green": "綠色",
+        "yellow": "黃色",
+        "red": "紅色",
+        "neutral": "未知"
+      },
+      "stale": "資料可能已過期（重新整理失敗）"
     },
     "sendMessage": "給 {{provider}} 發送訊息",
     "createNewSession": "建立新會話",
@@ -1487,17 +1498,19 @@
         "3p-weekly": "Claude 和 GPT · 每週"
       }
     },
-    "codexQuota": {
-      "title": "Codex 配額",
+    "providerQuota": {
       "loading": "正在載入配額...",
       "unavailable": "配額不可用",
       "lastUpdated": "更新於 {{value}}",
-      "fiveHour": "5 小時用量",
-      "weekly": "每週用量",
       "windowRemainingPercent": "剩餘 {{percent}}%",
       "windowRemainingPercentWithReset": "剩餘 {{percent}}% · 重置於 {{value}}",
       "windowUsedOnly": "已用 {{used}}",
-      "windowUnavailable": "不可用",
+      "windowUnavailable": "不可用"
+    },
+    "codexQuota": {
+      "title": "Codex 配額",
+      "fiveHour": "5 小時用量",
+      "weekly": "每週用量",
       "apiKeyMode": "API 金鑰模式無訂閱配額"
     },
     "nodeProcesses": {

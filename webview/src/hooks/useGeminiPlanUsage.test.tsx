@@ -156,12 +156,15 @@ describe('planUsageSnapshotFromQuota', () => {
     expect(snapshot.provider).toBe('gemini');
     // The bar shows captions, not bucket slugs; the two weekly pools must differ.
     expect(snapshot.windows?.map((window) => window.label)).toEqual(['5h', '7d', 'Argon']);
+    // Only the two Gemini pools need a family caption; Argon already names itself.
+    expect(snapshot.windows?.map((window) => window.series)).toEqual(['gemini', 'gemini', undefined]);
   });
 
   it('follows claude and gpt slugs to the third-party family numbers', () => {
     for (const slug of ['claude-sonnet-4-6', 'gpt-5.1']) {
       const snapshot = planUsageSnapshotFromQuota(ACCOUNT_QUOTA, slug);
       expect(snapshot.windows?.map((window) => window.id)).toEqual(['3p-5h', '3p-weekly']);
+      expect(snapshot.windows?.map((window) => window.series)).toEqual(['3p', '3p']);
       expect(snapshot.capacityPct).toBe(100);
       expect(snapshot.windows?.[1].usedPct).toBe(92.5);
     }

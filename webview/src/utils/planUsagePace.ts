@@ -10,6 +10,12 @@ export interface CapacityWindow {
   id: string;
   /** Optional display caption for windows identified by a machine key. */
   label?: string;
+  /**
+   * Model family this window bills, e.g. Antigravity's `gemini` and `3p` pools.
+   * Vendors that report one pool per family need it: a bare `7d` caption cannot
+   * tell a Gemini week from a Claude/GPT week.
+   */
+  series?: string;
   usedPct: number;
   resetAt?: string | null;
   periodType?: string | null;
@@ -417,18 +423,18 @@ export function windowShortLabel(idOrType?: string | null): string {
   return t.length > 4 ? t.slice(0, 4) : t;
 }
 
-export function readStoredWindowId(): string | null {
+export function readStoredWindowId(key = PLAN_USAGE_WINDOW_STORAGE_KEY): string | null {
   try {
-    const v = localStorage.getItem(PLAN_USAGE_WINDOW_STORAGE_KEY);
+    const v = localStorage.getItem(key);
     return v && v.trim() ? v.trim() : null;
   } catch {
     return null;
   }
 }
 
-export function writeStoredWindowId(id: string): void {
+export function writeStoredWindowId(id: string, key = PLAN_USAGE_WINDOW_STORAGE_KEY): void {
   try {
-    localStorage.setItem(PLAN_USAGE_WINDOW_STORAGE_KEY, id);
+    localStorage.setItem(key, id);
   } catch {
     // ignore quota / private mode
   }

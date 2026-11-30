@@ -16,9 +16,9 @@ export function GeminiQuotaSubmenu({ id, anchorRef }: ProviderQuotaPanelAnchor) 
   const quota = useGeminiPlanUsage();
   let description: string;
   if (quota === null) {
-    description = t('config.codexQuota.loading', { defaultValue: 'Loading...' });
+    description = t('config.providerQuota.loading', { defaultValue: 'Loading quota...' });
   } else if (quota.status === 'ok') {
-    description = t('config.codexQuota.lastUpdated', {
+    description = t('config.providerQuota.lastUpdated', {
       value: new Date(quota.fetchedAt).toLocaleString(),
       defaultValue: 'Updated {{value}}',
     });

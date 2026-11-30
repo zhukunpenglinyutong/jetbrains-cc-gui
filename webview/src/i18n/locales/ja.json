@@ -85,18 +85,6 @@
     "optional": "Optional"
   },
   "chat": {
-    "planUsage": {
-      "unavailable": "使用量を取得できません",
-      "dash": "使用量 —",
-      "loading": "使用量を読み込み中…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · {{value}} にリセット",
-      "clickToSwitch": "クリックで期間を切り替え",
-      "switchWindowHint": "期間ラベルをクリックしてウィンドウを切り替え",
-      "worstHint": "ドットは最も悪いウィンドウを示します（{{color}}）",
-      "worstDot": "最も悪いウィンドウ: {{color}}",
-      "stale": "データが古い可能性があります（更新失敗）"
-    },
     "sendMessage": "{{provider}}にメッセージを送信",
     "createNewSession": "新規セッションを作成",
     "confirmNewSession": "現在のセッションにメッセージがあります。新規セッションを作成してもよろしいですか?",
@@ -262,9 +250,30 @@
       "other": "タスク"
     },
     "planUsage": {
+      "title": "Claude のプラン使用量",
       "balanceLabel": "残高：",
       "balanceRemaining": "残高：{{value}}",
-      "balanceDetail": "合計 {{total}} · 使用済み {{used}}"
+      "balanceDetail": "合計 {{total}} · 使用済み {{used}}",
+      "grokTitle": "Grok のプラン使用量",
+      "geminiTitle": "Antigravity のプラン使用量",
+      "codexTitle": "Codex のプラン使用量",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude と GPT",
+      "staleIdle": "前回取得した値です。次回 Grok を使用すると更新されます",
+      "loading": "使用量を読み込み中…",
+      "unavailable": "使用量を取得できません",
+      "dash": "使用量 —",
+      "tooltipWindow": "{{period}} · {{percent}} 使用済み",
+      "tooltipReset": "リセット: {{value}}（現地時刻）",
+      "clickToSwitch": "クリックで期間を切り替え",
+      "worstHint": "ドットは最も悪いウィンドウを示します（{{color}}）",
+      "paceColors": {
+        "green": "緑",
+        "yellow": "黄",
+        "red": "赤",
+        "neutral": "不明"
+      },
+      "stale": "データが古い可能性があります（更新失敗）"
     }
   },
   "settings": {
@@ -1460,17 +1469,19 @@
         "3p-weekly": "Claude と GPT · 週間"
       }
     },
-    "codexQuota": {
-      "title": "Codex クォータ",
+    "providerQuota": {
       "loading": "クォータを読み込み中...",
       "unavailable": "クォータを利用できません",
       "lastUpdated": "{{value}} に更新",
-      "fiveHour": "5時間の使用量",
-      "weekly": "週間使用量",
       "windowRemainingPercent": "残り {{percent}}%",
       "windowRemainingPercentWithReset": "残り {{percent}}% · {{value}} にリセット",
       "windowUsedOnly": "使用済み {{used}}",
-      "windowUnavailable": "利用不可",
+      "windowUnavailable": "利用不可"
+    },
+    "codexQuota": {
+      "title": "Codex クォータ",
+      "fiveHour": "5時間の使用量",
+      "weekly": "週間使用量",
       "apiKeyMode": "API キーモードではサブスクリプションのクォータはありません"
     },
     "nodeProcesses": {

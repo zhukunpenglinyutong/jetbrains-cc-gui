@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { sendBridgeEvent } from '../utils/bridge';
 import { clampPercent, type CapacityWindow, type PlanUsageSnapshot } from '../utils/planUsagePace';
+import { usePlanUsageIndicatorState, type PlanUsageIndicatorState } from './usePlanUsageIndicatorState';
 
 const BUCKET_IDS = ['gemini-5h', 'gemini-weekly', 'gemini-argon-wtu-weekly', '3p-5h', '3p-weekly'] as const;
 // Allow for cold Node discovery and the bounded bridge probe before treating the reply as lost.
@@ -22,6 +23,18 @@ const BUCKET_LABELS: Record<BucketId, string> = {
   'gemini-argon-wtu-weekly': 'Argon',
   '3p-5h': '5h',
   '3p-weekly': '7d',
+};
+
+/**
+ * Billing family captioned in the tooltip. The two weekly pools are both `7d`,
+ * so the family is the only thing that distinguishes a Gemini week from a
+ * Claude/GPT week. Argon keeps its own caption and needs no prefix.
+ */
+const BUCKET_SERIES: Partial<Record<BucketId, string>> = {
+  'gemini-5h': 'gemini',
+  'gemini-weekly': 'gemini',
+  '3p-5h': '3p',
+  '3p-weekly': '3p',
 };
 
 export interface GeminiQuotaWindow {
@@ -161,6 +174,7 @@ export function planUsageSnapshotFromQuota(quota: GeminiQuotaSnapshot, selectedM
     .map((window) => ({
       id: window.id,
       label: BUCKET_LABELS[window.id],
+      series: BUCKET_SERIES[window.id],
       usedPct: clampPercent(100 - window.remainingPercent),
       resetAt: typeof window.resetsAt === 'number' ? new Date(window.resetsAt).toISOString() : null,
       // Drives the pace time budget; the visible caption comes from BUCKET_LABELS.
@@ -179,48 +193,17 @@ export function planUsageSnapshotFromQuota(quota: GeminiQuotaSnapshot, selectedM
   };
 }
 
-export type GeminiPlanUsageIndicatorState = {
-  status: 'idle' | 'loading' | 'ready' | 'unavailable';
-  snapshot: PlanUsageSnapshot | null;
-};
-
-const INDICATOR_HIDDEN: GeminiPlanUsageIndicatorState = { status: 'idle', snapshot: null };
-
 /**
- * Context-bar feed for the shared PlanUsageIndicator. Stays hidden until the
- * first usable payload (installs without quota must not show a permanent
- * dash); once data has been shown, a failed refresh degrades to unavailable.
- *
- * The snapshot is derived during render: it is a pure function of the held
- * quota and the selected model. Only "a reading was already shown" needs to
- * survive renders, so it is the single piece of state here.
+ * Context-bar feed for the shared PlanUsageIndicator. The snapshot is derived
+ * during render: it is a pure function of the held quota and the selected
+ * model. Visibility and failure degradation live in the shared state machine.
  */
-export function useGeminiPlanUsageIndicator(currentProvider: string, selectedModel?: string): GeminiPlanUsageIndicatorState {
+export function useGeminiPlanUsageIndicator(currentProvider: string, selectedModel?: string): PlanUsageIndicatorState {
   const isGemini = currentProvider === 'gemini';
   const quota = useGeminiPlanUsage(isGemini ? { pollMs: BAR_POLL_MS } : { enabled: false });
   const snapshot = useMemo(
     () => (isGemini && quota !== null ? planUsageSnapshotFromQuota(quota, selectedModel) : null),
     [isGemini, quota, selectedModel],
   );
-  const [hasShownReading, setHasShownReading] = useState(false);
-
-  useEffect(() => {
-    // Leaving Antigravity forgets the reading so the next visit starts hidden.
-    if (!isGemini) {
-      setHasShownReading(false);
-      return;
-    }
-    if (snapshot?.present) {
-      setHasShownReading(true);
-    }
-  }, [isGemini, snapshot?.present]);
-
-  // Waiting for the first reply (or viewing another provider) keeps the bar hidden.
-  if (!isGemini || !snapshot) {
-    return INDICATOR_HIDDEN;
-  }
-  if (snapshot.present) {
-    return { status: 'ready', snapshot };
-  }
-  return hasShownReading ? { status: 'unavailable', snapshot } : INDICATOR_HIDDEN;
+  return usePlanUsageIndicatorState(isGemini, snapshot);
 }
