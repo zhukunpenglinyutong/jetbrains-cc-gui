@@ -1,6 +1,7 @@
 package com.github.claudecodegui.service;
 
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
+import com.github.claudecodegui.provider.codex.CodexPlanUsageService;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -64,6 +65,7 @@ public class CodexSubscriptionQuotaServiceTest {
                 """).getAsJsonObject();
 
         JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromUsage(usage, 1710000000000L);
+        assertEquals("plus", payload.get("planType").getAsString());
         JsonObject windows = payload.getAsJsonObject("windows");
         JsonObject fiveHour = windows.getAsJsonObject("fiveHour");
         JsonObject weekly = windows.getAsJsonObject("weekly");
@@ -81,11 +83,13 @@ public class CodexSubscriptionQuotaServiceTest {
     @Test
     public void mapsSessionRateLimitsSnapshotToQuotaPayload() {
         JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.addProperty("plan_type", "pro");
 
         JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, 1710000000000L);
         JsonObject windows = payload.getAsJsonObject("windows");
 
         assertEquals("session_event", payload.get("source").getAsString());
+        assertEquals("pro", payload.get("planType").getAsString());
         assertEquals(53.0, windows.getAsJsonObject("fiveHour").get("usedPercent").getAsDouble(), 0.001);
         assertEquals(47.0, windows.getAsJsonObject("fiveHour").get("remainingPercent").getAsDouble(), 0.001);
         assertEquals(5, windows.getAsJsonObject("fiveHour").get("windowHours").getAsInt());
@@ -162,6 +166,36 @@ public class CodexSubscriptionQuotaServiceTest {
 
         assertEquals(30.0, windows.getAsJsonObject("fiveHour").get("usedPercent").getAsDouble(), 0.001);
         assertEquals(40.0, windows.getAsJsonObject("weekly").get("usedPercent").getAsDouble(), 0.001);
+    }
+
+    @Test
+    public void indicatorUsesWhamWindowDurationsInEitherSlot() {
+        assertIndicatorPeriods(86400, null, "1d");
+        assertIndicatorPeriods(2592000, null, "monthly");
+        assertIndicatorPeriods(18000, 2592000, "5h", "monthly");
+        assertIndicatorPeriods(604800, 2592000, "monthly", "7d");
+    }
+
+    private static void assertIndicatorPeriods(int primarySeconds, Integer secondarySeconds, String... expected) {
+        JsonObject rateLimit = new JsonObject();
+        JsonObject primary = new JsonObject();
+        primary.addProperty("used_percent", 10);
+        primary.addProperty("limit_window_seconds", primarySeconds);
+        rateLimit.add("primary_window", primary);
+        if (secondarySeconds != null) {
+            JsonObject secondary = primary.deepCopy();
+            secondary.addProperty("limit_window_seconds", secondarySeconds);
+            rateLimit.add("secondary_window", secondary);
+        }
+        JsonObject usage = new JsonObject();
+        usage.add("rate_limit", rateLimit);
+        JsonObject snapshot = CodexSubscriptionQuotaService.buildPayloadFromUsage(usage, BASE_NOW);
+        var windows = CodexPlanUsageService.toCapacityPayload(snapshot).getAsJsonArray("windows");
+        assertEquals(expected.length, windows.size());
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], windows.get(i).getAsJsonObject().get("id").getAsString());
+            assertEquals(expected[i], windows.get(i).getAsJsonObject().get("period_type").getAsString());
+        }
     }
 
     @Test
@@ -330,12 +364,21 @@ public class CodexSubscriptionQuotaServiceTest {
 
     @Test
     public void ignoresTokenCountWithoutRateLimitsAndFallsBackToWhamUsage() {
+        assertFallsBackToApiForTokenCount("");
+    }
+
+    @Test
+    public void ignoresFreshTokenCountWithTwoNullWindows() {
+        assertFallsBackToApiForTokenCount(",\"rate_limits\":{\"primary\":null,\"secondary\":null}");
+    }
+
+    private void assertFallsBackToApiForTokenCount(String rateLimitsField) {
         AtomicLong now = new AtomicLong(BASE_NOW);
         AtomicInteger fetchCount = new AtomicInteger();
         Path sessionsDir = newSessionsDir();
         writeSessionFile(sessionsDir.resolve("session.jsonl"),
-                "{\"timestamp\":\"%s\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}"
-                        .formatted(Instant.ofEpochMilli(now.get() - 1_000).toString()));
+                "{\"timestamp\":\"%s\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"%s}}"
+                        .formatted(Instant.ofEpochMilli(now.get() - 1_000).toString(), rateLimitsField));
         CodexSubscriptionQuotaService service = newService(
                 CodemossSettingsService.CODEX_RUNTIME_ACCESS_CLI_LOGIN,
                 authWithToken(),

@@ -90,11 +90,22 @@ public final class CodexSubscriptionQuotaService {
     }
 
     static JsonObject buildPayloadFromUsage(JsonObject usage, long now) {
-        return buildPayloadFromRateLimit(pickFirstObject(usage, "rate_limit"), now, "wham_usage");
+        JsonObject payload = buildPayloadFromRateLimit(pickFirstObject(usage, "rate_limit"), now, "wham_usage");
+        attachPlanType(payload, usage);
+        return payload;
     }
 
     static JsonObject buildPayloadFromSessionRateLimits(JsonObject rateLimits, long now) {
-        return buildPayloadFromRateLimit(rateLimits, now, "session_event");
+        JsonObject payload = buildPayloadFromRateLimit(rateLimits, now, "session_event");
+        attachPlanType(payload, rateLimits);
+        return payload;
+    }
+
+    private static void attachPlanType(JsonObject payload, JsonObject source) {
+        String planType = readStringNullable(source, "plan_type", "planType");
+        if (planType != null && !planType.isBlank()) {
+            payload.addProperty("planType", planType.trim());
+        }
     }
 
     public static JsonObject buildUnavailablePayload(String reason, long now) {
@@ -137,11 +148,11 @@ public final class CodexSubscriptionQuotaService {
         // Older payloads may omit duration metadata. Preserve the original positional
         // mapping for those responses, without misclassifying a duration-identified
         // weekly primary window as the five-hour window.
-        if (fiveHourWindow == null && primaryWindow != weeklyWindow) {
-            fiveHourWindow = primaryWindow;
+        if (fiveHourWindow == null) {
+            fiveHourWindow = weeklyWindow != null && primaryWindow == weeklyWindow ? secondaryWindow : primaryWindow;
         }
-        if (weeklyWindow == null && secondaryWindow != fiveHourWindow) {
-            weeklyWindow = secondaryWindow;
+        if (weeklyWindow == null) {
+            weeklyWindow = fiveHourWindow != null && secondaryWindow == fiveHourWindow ? primaryWindow : secondaryWindow;
         }
 
         JsonObject windows = new JsonObject();
@@ -426,6 +437,9 @@ public final class CodexSubscriptionQuotaService {
         var rateLimits = pickFirstObject(message.payload, "rate_limits");
         if (rateLimits == null) {
             LOG.warn("Session message with token_count event does not contain rate_limits object");
+            return null;
+        }
+        if (pickFirstObject(rateLimits, "primary_window", "primary", "secondary_window", "secondary") == null) {
             return null;
         }
         long timestamp = parseTimestamp(message.timestamp);
