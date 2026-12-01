@@ -2253,6 +2253,7 @@
     "editGroupProgress": "{{completed}}/{{total}} finished",
     "editGroupAllCompleted": "All Completed",
     "editGroupFailed": "Failed: {{count}}",
+    "editGroupEditCount": "{{count}} edits",
     "searchBatchTitle": "Batch Search",
     "editPrefix": "Edit: {{fileName}}",
     "lineRange": "Lines {{start}}-{{end}}",

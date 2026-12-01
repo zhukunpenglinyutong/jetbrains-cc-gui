@@ -1826,6 +1826,7 @@
     "editGroupProgress": "已結束 {{completed}}/{{total}}",
     "editGroupAllCompleted": "全部完成",
     "editGroupFailed": "{{count}} 項失敗",
+    "editGroupEditCount": "{{count}} 次編輯",
     "searchBatchTitle": "批量搜尋",
     "editPrefix": "編輯: {{fileName}}",
     "lineRange": "第 {{start}}-{{end}} 行",

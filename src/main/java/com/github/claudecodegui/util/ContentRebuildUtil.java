@@ -32,6 +32,11 @@ public final class ContentRebuildUtil {
             String newString = edit.has("newString") ? edit.get("newString").getAsString() : "";
             boolean replaceAll = edit.has("replaceAll") && edit.get("replaceAll").getAsBoolean();
 
+            if (newString.isEmpty()) {
+                // An empty string matches everywhere: the deleted text would land at the top of the file.
+                LOG.warn("rebuildBeforeContent: a deletion has no recorded location, skipping operation");
+                continue;
+            }
             if (replaceAll) {
                 content = reverseReplaceAll(content, oldString, newString);
             } else {
