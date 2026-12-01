@@ -450,8 +450,9 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
 
   // Parse all items
   const { editItems, opaqueItems } = useMemo(() => collectEditItems(items), [items]);
-  // One row per file; the header keeps counting edit operations.
-  const rows = useMemo(() => groupEditRows(editItems), [editItems]);
+  // One row per file; the header keeps counting edit operations. Not memoized:
+  // the denied set lives outside React, so rows re-read it like the header does.
+  const rows = groupEditRows(editItems);
 
   // Auto-refresh completed files in IDEA
   useEffect(() => {
@@ -514,12 +515,13 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
       setPreviewKey(previous => previous === row.key ? null : row.key);
       return;
     }
-    // Failed and denied edits never changed the file, so they have no place in
-    // the before/after pair.
-    const appliedEdits = row.edits.filter(edit => !edit.isError && !isDeniedEdit(edit));
+    // Failed, denied and still-running edits have not changed the file, so they
+    // have no place in the before/after pair.
+    const appliedEdits = row.edits.filter(edit => edit.isCompleted && !edit.isError && !isDeniedEdit(edit));
     if (appliedEdits.length > 1) {
       // The IDE side reads the file and reverses this batch's edits to build the
-      // "before" side, so every change of the file lands in one diff window.
+      // "before" side, so every change of the file lands in one diff window. When
+      // an edit cannot be placed in the file, it shows the edits alone instead.
       showMultiEditDiff(row.openPath, appliedEdits.map(edit => ({
         oldString: edit.oldString, newString: edit.newString, replaceAll: edit.replaceAll,
       })));

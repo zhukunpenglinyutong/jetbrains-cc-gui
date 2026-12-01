@@ -286,6 +286,37 @@ describe('EditToolGroupBlock collapse preference', () => {
     expect(container.querySelectorAll('.file-list-item')).toHaveLength(1);
   });
 
+  it('leaves still-running edits out of a merged diff', () => {
+    const { getAllByTitle } = render(<EditToolGroupBlock items={[
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'a', new_string: 'b' }, result: { type: 'tool_result', content: 'done' } },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'c', new_string: 'd' }, result: { type: 'tool_result', content: 'done' } },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'e', new_string: 'f' } },
+    ]} />);
+    fireEvent.click(getAllByTitle('tools.showDiffInIdea')[0]);
+    expect(showMultiEditDiff).toHaveBeenCalledExactlyOnceWith('/project/one.md', [
+      { oldString: 'a', newString: 'b', replaceAll: undefined },
+      { oldString: 'c', newString: 'd', replaceAll: undefined },
+    ]);
+  });
+
+  it('shows a denial on the merged row as soon as the group re-renders', () => {
+    const sameFileEdits: typeof items = [
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'a', new_string: 'b' }, result: { type: 'tool_result', content: 'done' }, toolId: 'first' },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'c', new_string: 'd' }, toolId: 'second' },
+    ];
+    const { container, rerender } = render(<EditToolGroupBlock items={sameFileEdits} />);
+    const rowStatus = () => container.querySelector('.file-list-item .tool-status-indicator')?.className;
+    expect(rowStatus()).toContain('pending');
+    window.__deniedToolIds = new Set(['second']);
+    try {
+      // Same items: the row must re-read the denied set like the header does.
+      rerender(<EditToolGroupBlock items={sameFileEdits} />);
+      expect(rowStatus()).toContain('error');
+    } finally {
+      window.__deniedToolIds = undefined;
+    }
+  });
+
   it('leaves failed edits out of a merged diff instead of hiding it behind them', () => {
     const { getAllByTitle } = render(<EditToolGroupBlock items={[
       { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'a', new_string: 'b' }, result: { type: 'tool_result', content: 'done' } },
