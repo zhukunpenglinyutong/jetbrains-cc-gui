@@ -15,7 +15,6 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -373,16 +372,10 @@ public class MiniMaxHistoryReaderTest {
 
         MiniMaxHistoryReader reader = new MiniMaxHistoryReader(home, new Gson());
 
-        // Listing: no workspace persisted, yet the session must surface in a
-        // project-filtered list, with the stripped first prompt as its title.
-        List<MiniMaxHistoryReader.SessionInfo> listed =
-                reader.listSessionsForProject("E:\\some\\other\\project");
-        assertEquals(1, listed.size());
-        assertEquals("mvs_new123", listed.get(0).sessionId);
-        assertEquals("定制客运梳理", listed.get(0).title);
-        assertNull(listed.get(0).cwd);
-        assertEquals(6, listed.get(0).messageCount);
-        assertEquals(2000L, listed.get(0).lastTimestamp);
+        // Without a runtime database there is no trusted workspace/visibility
+        // metadata, so a new-layout session must not leak into every project.
+        assertTrue(reader.listSessionsForProject("E:\\some\\other\\project").isEmpty());
+        assertEquals(1, reader.listAllSessions().size());
 
         // Loading: restored transcript, cleaned and in order.
         List<JsonObject> messages_loaded = reader.getSessionMessages("mvs_new123", "E:\\some\\other\\project");

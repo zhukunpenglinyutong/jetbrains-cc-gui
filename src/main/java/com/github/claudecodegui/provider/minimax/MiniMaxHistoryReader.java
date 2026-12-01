@@ -10,7 +10,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.intellij.openapi.diagnostic.Logger;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
@@ -27,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
-import java.util.regex.Pattern;
 
 /**
  * Reads MiniMax Code (mcode) session history from its on-disk v2 layout.
@@ -37,8 +35,8 @@ import java.util.regex.Pattern;
  *   <li>mcode 0.7.x "v2-final-dated-session": the dir name suffix
  *       {@code session_&lt;base64-of-sessionId&gt;} identifies the session and the dir holds
  *       {@code manifest.json} (sessionId + timestamps) plus {@code messages.jsonl}
- *       (raw transcript; user prompts may arrive prefixed with injected reminder/context
- *       blocks, and workspace/cwd is not persisted).</li>
+ *       (canonical raw transcript). Workspace/title/visibility live in
+ *       {@code v2/sqlite/runtime-state.sqlite}, not in the session directory.</li>
  *   <li>mcode 0.2.x legacy: {@code snapshot.json} (record + displayMessages) plus
  *       {@code display.jsonl} (event log fallback).</li>
  * </ul>
@@ -66,29 +64,19 @@ public class MiniMaxHistoryReader {
     private static final Logger LOG = Logger.getInstance(MiniMaxHistoryReader.class);
     private static final int MAX_TITLE_CHARS = 80;
     private static final int MAX_TOOL_RESULT_CHARS = 20_000;
-    private static final int MAX_TITLE_SCAN_LINES = 200;
-
-    /**
-     * Matches a balanced XML-ish block at the very start of a text: injected
-     * reminder/context wrappers ({@code <system-reminder>…</system-reminder>},
-     * {@code <plugin-hook-context>…</plugin-hook-context>}, …). The real user
-     * prompt follows these leading blocks; repeated application strips them all.
-     */
-    private static final Pattern LEADING_XML_BLOCK =
-            Pattern.compile("^<([A-Za-z][\\w-]*)(?:\\s[^>]*)?>[\\s\\S]*?</\\1>\\s*");
 
     private final Gson gson;
-    private final Path minimaxHome;
     private final Path sessionsRoot;
+    private final MiniMaxSessionIndex sessionIndex;
 
     public MiniMaxHistoryReader() {
         this(defaultMiniMaxHome(), new Gson());
     }
 
     MiniMaxHistoryReader(Path minimaxHome, Gson gson) {
-        this.minimaxHome = minimaxHome;
         this.sessionsRoot = minimaxHome.resolve(Paths.get("v2", "sessions"));
         this.gson = gson;
+        this.sessionIndex = new MiniMaxSessionIndex(minimaxHome);
     }
 
     private static Path defaultMiniMaxHome() {
@@ -123,6 +111,7 @@ public class MiniMaxHistoryReader {
         public String cwd;
         public long fileSize;
         public String provider = "minimax";
+        boolean newLayout;
     }
 
     public String getSessionsForProjectAsJson(String projectPath) {
@@ -152,8 +141,11 @@ public class MiniMaxHistoryReader {
         }
         List<SessionInfo> filtered = new ArrayList<>();
         for (SessionInfo session : all) {
-            // 0.7.x layouts persist no workspace, so their sessions carry no cwd;
-            // filtering them out would keep the new transcript layout invisible.
+            // New-layout sessions must have a visible database row. If no runtime
+            // database exists, retain legacy snapshot-only behavior instead.
+            if (session.cwd == null && session.newLayout) {
+                continue;
+            }
             if (session.cwd == null || pathsMatch(session.cwd, projectPath)) {
                 filtered.add(session);
             }
@@ -192,7 +184,11 @@ public class MiniMaxHistoryReader {
             }
         }
         sessions.sort(Comparator.comparingLong((SessionInfo s) -> s.lastTimestamp).reversed());
-        return sessions;
+        Map<String, SessionInfo> unique = new LinkedHashMap<>();
+        for (SessionInfo session : sessions) {
+            unique.putIfAbsent(session.sessionId, session);
+        }
+        return new ArrayList<>(unique.values());
     }
 
     private void collectSessionDirs(Path dayDir, List<SessionInfo> out) {
@@ -214,14 +210,24 @@ public class MiniMaxHistoryReader {
     private SessionInfo readSessionSummary(Path sessionDir) {
         try {
             Path snapshotPath = sessionDir.resolve("snapshot.json");
-            if (!Files.isRegularFile(snapshotPath)) {
-                return readManifestSummary(sessionDir);
+            Path manifestPath = sessionDir.resolve("manifest.json");
+            boolean newLayout = !Files.isRegularFile(snapshotPath);
+            JsonObject record;
+            if (newLayout) {
+                if (!Files.isRegularFile(manifestPath)) {
+                    return null;
+                }
+                record = JsonParser.parseString(Files.readString(manifestPath, StandardCharsets.UTF_8))
+                        .getAsJsonObject();
+            } else {
+                JsonObject snapshot = JsonParser.parseString(Files.readString(snapshotPath, StandardCharsets.UTF_8))
+                        .getAsJsonObject();
+                record = snapshot.has("record") && snapshot.get("record").isJsonObject()
+                        ? snapshot.getAsJsonObject("record").deepCopy() : null;
+                if (record != null && snapshot.has("displayMessages")) {
+                    record.add("displayMessages", snapshot.get("displayMessages"));
+                }
             }
-            JsonObject snapshot = JsonParser
-                    .parseString(Files.readString(snapshotPath, StandardCharsets.UTF_8))
-                    .getAsJsonObject();
-            JsonObject record = snapshot.has("record") && snapshot.get("record").isJsonObject()
-                    ? snapshot.getAsJsonObject("record") : null;
             if (record == null) {
                 return null;
             }
@@ -230,31 +236,55 @@ public class MiniMaxHistoryReader {
                 return null;
             }
 
+            MiniMaxSessionIndex.Metadata metadata = sessionIndex.get(sessionId);
+            // When the runtime index exists, its row is authoritative: a missing
+            // row or an internal/hidden session must not leak into history.
+            if (newLayout && sessionIndex.isAvailable()
+                    && (metadata == null || !metadata.isUserVisible())) {
+                return null;
+            }
+            if (metadata != null && !metadata.isUserVisible()) {
+                return null;
+            }
+
             SessionInfo info = new SessionInfo();
             info.sessionId = sessionId;
-            info.cwd = text(record, "workspaceDir");
-            info.title = truncate(firstNonBlank(
-                    text(record, "title"),
-                    deriveTitleFromSnapshot(snapshot)
-            ), MAX_TITLE_CHARS);
-            info.firstTimestamp = longVal(record, "createdAtMs", 0L);
-            info.lastTimestamp = longVal(record, "updatedAtMs", info.firstTimestamp);
+            info.newLayout = newLayout;
+            info.cwd = metadata != null ? metadata.workspaceDir : text(record, "workspaceDir");
+            String title = metadata != null ? metadata.title : text(record, "title");
+            if (title == null || title.isBlank()) {
+                title = newLayout ? MiniMaxTranscriptReader.read(sessionDir, () -> false).firstUserText()
+                        : deriveTitleFromRecord(record);
+            }
+            info.title = truncate(title, MAX_TITLE_CHARS);
+            info.firstTimestamp = metadata != null && metadata.createdAtMs > 0
+                    ? metadata.createdAtMs : longVal(record, "createdAtMs", 0L);
+            info.lastTimestamp = metadata != null && metadata.updatedAtMs > 0
+                    ? metadata.updatedAtMs : longVal(record, "updatedAtMs", info.firstTimestamp);
             if (info.lastTimestamp <= 0) {
                 try {
-                    info.lastTimestamp = Files.getLastModifiedTime(snapshotPath).toMillis();
+                    info.lastTimestamp = Files.getLastModifiedTime(
+                            newLayout ? manifestPath : snapshotPath).toMillis();
                 } catch (IOException ignored) {
                 }
             }
 
-            JsonArray displayMessages = snapshot.has("displayMessages")
-                    && snapshot.get("displayMessages").isJsonArray()
-                    ? snapshot.getAsJsonArray("displayMessages") : null;
-            info.messageCount = displayMessages != null ? displayMessages.size() : 0;
-
-            info.fileSize = Files.size(snapshotPath);
-            Path displayPath = sessionDir.resolve("display.jsonl");
-            if (Files.isRegularFile(displayPath)) {
-                info.fileSize += Files.size(displayPath);
+            Path messagesPath = sessionDir.resolve("messages.jsonl");
+            if (Files.isRegularFile(messagesPath)) {
+                // messages.jsonl is canonical after migration; count only user/
+                // assistant display messages, not tool results or control records.
+                info.messageCount = MiniMaxTranscriptReader.read(sessionDir, () -> false).messageCount();
+                info.fileSize = Files.size(messagesPath);
+            } else {
+                JsonArray displayMessages = record.has("displayMessages")
+                        && record.get("displayMessages").isJsonArray()
+                        ? record.getAsJsonArray("displayMessages") : null;
+                info.messageCount = displayMessages != null ? displayMessages.size() : 0;
+                info.fileSize = Files.size(snapshotPath);
+                Path displayPath = sessionDir.resolve("display.jsonl");
+                if (Files.isRegularFile(displayPath)) {
+                    info.fileSize += Files.size(displayPath);
+                }
             }
             return info;
         } catch (Exception e) {
@@ -263,172 +293,10 @@ public class MiniMaxHistoryReader {
         }
     }
 
-    /**
-     * Reads a mcode 0.7.x "v2-final-dated-session" directory. The manifest
-     * carries the session id and timestamps; the transcript (messages.jsonl)
-     * supplies the title. The layout does not persist the workspace, so
-     * {@code cwd} stays null and such sessions are surfaced in every project
-     * list (see {@link #listSessionsForProject}).
-     */
-    private SessionInfo readManifestSummary(Path sessionDir) {
-        Path manifestPath = sessionDir.resolve("manifest.json");
-        if (!Files.isRegularFile(manifestPath)) {
-            return null;
-        }
-        try {
-            JsonObject manifest = JsonParser
-                    .parseString(Files.readString(manifestPath, StandardCharsets.UTF_8))
-                    .getAsJsonObject();
-            String sessionId = text(manifest, "sessionId");
-            if (sessionId == null || sessionId.isBlank()) {
-                return null;
-            }
-
-            SessionInfo info = new SessionInfo();
-            info.sessionId = sessionId;
-            info.cwd = null;
-            info.title = truncate(stripInjectedContext(firstUserText(sessionDir)), MAX_TITLE_CHARS);
-            info.firstTimestamp = longVal(manifest, "createdAtMs", 0L);
-            info.lastTimestamp = longVal(manifest, "updatedAtMs", info.firstTimestamp);
-            if (info.lastTimestamp <= 0) {
-                try {
-                    info.lastTimestamp = Files.getLastModifiedTime(manifestPath).toMillis();
-                } catch (IOException ignored) {
-                }
-            }
-
-            MessageScan scan = scanMessagesFile(sessionDir.resolve("messages.jsonl"));
-            info.messageCount = scan.lineCount;
-            info.fileSize = Files.size(manifestPath);
-            Path messagesPath = sessionDir.resolve("messages.jsonl");
-            if (Files.isRegularFile(messagesPath)) {
-                info.fileSize += Files.size(messagesPath);
-            }
-            return info;
-        } catch (Exception e) {
-            LOG.warn("[MiniMaxHistoryReader] Failed to read manifest summary " + sessionDir + ": " + e.getMessage());
-            return null;
-        }
-    }
-
-    /** The first user prompt of the transcript with injected context stripped. */
-    private static String firstUserText(Path sessionDir) {
-        Path messagesPath = sessionDir.resolve("messages.jsonl");
-        if (!Files.isRegularFile(messagesPath)) {
-            return "";
-        }
-        try (BufferedReader reader = Files.newBufferedReader(messagesPath, StandardCharsets.UTF_8)) {
-            String rawLine;
-            int scanned = 0;
-            while (scanned < MAX_TITLE_SCAN_LINES && (rawLine = reader.readLine()) != null) {
-                scanned++;
-                String line = rawLine.trim();
-                if (line.isEmpty()) {
-                    continue;
-                }
-                JsonObject msg = messageOf(line);
-                if (msg == null || !"user".equals(text(msg, "role"))) {
-                    continue;
-                }
-                String stripped = stripInjectedContext(joinedTextBlocks(msg));
-                if (!stripped.isBlank()) {
-                    return stripped;
-                }
-            }
-        } catch (Exception e) {
-            LOG.warn("[MiniMaxHistoryReader] Failed to derive title from " + messagesPath + ": " + e.getMessage());
-        }
-        return "";
-    }
-
-    private static final class MessageScan {
-        final int lineCount;
-
-        MessageScan(int lineCount) {
-            this.lineCount = lineCount;
-        }
-    }
-
-    /** Counts non-blank transcript lines without parsing the JSON. */
-    private static MessageScan scanMessagesFile(Path messagesPath) {
-        if (!Files.isRegularFile(messagesPath)) {
-            return new MessageScan(0);
-        }
-        int lines = 0;
-        try (BufferedReader reader = Files.newBufferedReader(messagesPath, StandardCharsets.UTF_8)) {
-            String rawLine;
-            while ((rawLine = reader.readLine()) != null) {
-                if (!rawLine.isBlank()) {
-                    lines++;
-                }
-            }
-        } catch (IOException e) {
-            LOG.warn("[MiniMaxHistoryReader] Failed to count messages in " + messagesPath + ": " + e.getMessage());
-        }
-        return new MessageScan(lines);
-    }
-
-    /** Parses one messages.jsonl line into its inner {@code message} object, or null. */
-    private static JsonObject messageOf(String line) {
-        try {
-            JsonObject obj = JsonParser.parseString(line).getAsJsonObject();
-            return obj.has("message") && obj.get("message").isJsonObject()
-                    ? obj.getAsJsonObject("message") : null;
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    /** Joins the {@code text} blocks of a message, skipping non-object entries. */
-    private static String joinedTextBlocks(JsonObject msg) {
-        StringBuilder sb = new StringBuilder();
-        JsonArray content = msg.has("content") && msg.get("content").isJsonArray()
-                ? msg.getAsJsonArray("content") : null;
-        if (content == null) {
-            return "";
-        }
-        for (JsonElement el : content) {
-            if (!el.isJsonObject()) {
-                continue;
-            }
-            String t = text(el.getAsJsonObject(), "text");
-            if (t != null && !t.isEmpty()) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
-                sb.append(t);
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
-     * Removes leading balanced XML blocks (mcode-injected reminders/context)
-     * from a user prompt, e.g. {@code <system-reminder>…</system-reminder>
-     * <plugin-hook-context>…</plugin-hook-context>\n\nreal prompt} →
-     * {@code real prompt}. A prompt that itself starts with XML-ish text loses
-     * its first balanced block — accepted trade-off, since every CCGUI-spawned
-     * session's first message is context-prefixed.
-     */
-    static String stripInjectedContext(String userText) {
-        if (userText == null) {
-            return "";
-        }
-        String stripped = userText.trim();
-        while (!stripped.isEmpty()) {
-            var matcher = LEADING_XML_BLOCK.matcher(stripped);
-            if (!matcher.find()) {
-                break;
-            }
-            stripped = stripped.substring(matcher.end()).trim();
-        }
-        return stripped;
-    }
-
-    private static String deriveTitleFromSnapshot(JsonObject snapshot) {
-        JsonArray messages = snapshot.has("displayMessages")
-                && snapshot.get("displayMessages").isJsonArray()
-                ? snapshot.getAsJsonArray("displayMessages") : null;
+    private static String deriveTitleFromRecord(JsonObject record) {
+        JsonArray messages = record.has("displayMessages")
+                && record.get("displayMessages").isJsonArray()
+                ? record.getAsJsonArray("displayMessages") : null;
         if (messages == null) {
             return "";
         }
@@ -464,6 +332,15 @@ public class MiniMaxHistoryReader {
         HistoryCancellation.check(cancellation);
         SessionLookup lookup = lookupSessionDir(sessionId, cwd, cancellation);
         Path sessionDir = lookup.dir();
+        MiniMaxSessionIndex.Metadata metadata = sessionIndex.get(sessionId == null ? null : sessionId.trim());
+        if (metadata != null && !metadata.isUserVisible()) {
+            return new ArrayList<>();
+        }
+        if (sessionDir != null && sessionIndex.isAvailable()
+                && Files.isRegularFile(sessionDir.resolve("messages.jsonl"))
+                && !canAccessMetadata(metadata, cwd)) {
+            return new ArrayList<>();
+        }
         if (sessionDir == null) {
             if (failMissing) {
                 if (lookup.inconclusive()) {
@@ -481,7 +358,15 @@ public class MiniMaxHistoryReader {
     /** Reads one resolved session directory; strict reads never report an existing directory as missing. */
     List<JsonObject> readSessionDirectory(Path sessionDir, String sessionId, BooleanSupplier cancellation,
                                           boolean failMissing) throws IOException {
-        // Preferred source: snapshot.json displayMessages.
+        // messages.jsonl is canonical in 0.7.x, including migrated sessions where
+        // snapshot.json/display.jsonl are stale leftovers retained for cleanup.
+        Path messagesPath = sessionDir.resolve("messages.jsonl");
+        if (Files.isRegularFile(messagesPath)) {
+            return buildMessages(MiniMaxTranscriptReader.read(sessionDir, cancellation).displayMessages(),
+                    cancellation);
+        }
+
+        // Legacy preferred source: snapshot.json displayMessages.
         Path snapshotPath = sessionDir.resolve("snapshot.json");
         boolean snapshotReadable = false;
         if (Files.isRegularFile(snapshotPath)) {
@@ -503,18 +388,12 @@ public class MiniMaxHistoryReader {
             }
         }
 
-        // Preferred source for the 0.7.x layout: the raw messages.jsonl transcript.
-        boolean manifestReadable = isReadableManifest(sessionDir.resolve("manifest.json"));
-        Path messagesPath = sessionDir.resolve("messages.jsonl");
-        if (Files.isRegularFile(messagesPath)) {
-            return parseMessagesJsonl(messagesPath, cancellation);
-        }
-
         // Fallback: replay display.jsonl events, deduplicating upserts by msg_id.
         Path displayPath = sessionDir.resolve("display.jsonl");
         if (Files.isRegularFile(displayPath)) {
             return parseDisplayJsonl(displayPath, cancellation);
         }
+        boolean manifestReadable = isReadableManifest(sessionDir.resolve("manifest.json"));
         if (failMissing && !snapshotReadable && !manifestReadable) {
             // The session directory exists, so an unreadable transcript is retryable, never a retirement signal.
             throw new IOException("MiniMax session history is not readable yet: " + sessionId);
@@ -561,11 +440,23 @@ public class MiniMaxHistoryReader {
         if (!Files.isDirectory(sessionsRoot)) {
             return new SessionLookup(null, false);
         }
-        // Fast path: 0.7.x dir names embed the session id as base64
-        // ("…-session_<base64(sessionId)>"), and their manifest carries no
-        // workspace to filter on — a name match is authoritative regardless of
-        // cwd. Falls through to the snapshot scan below for legacy layouts.
-        Path dated = findSessionDirByName(wanted);
+        // The runtime index records the dated relative directory directly.
+        MiniMaxSessionIndex.Metadata metadata = sessionIndex.get(wanted);
+        if (metadata != null) {
+            if (cwd != null && !cwd.isBlank() && metadata.workspaceDir != null
+                    && !pathsMatch(metadata.workspaceDir, cwd)) {
+                return new SessionLookup(null, false);
+            }
+            if (metadata.historyRelativeDir != null && !metadata.historyRelativeDir.isBlank()) {
+                Path resolved = sessionsRoot.resolve(metadata.historyRelativeDir).normalize();
+                if (resolved.startsWith(sessionsRoot) && Files.isDirectory(resolved)) {
+                    return new SessionLookup(resolved, false);
+                }
+            }
+        }
+        // Fast path: 0.7.x dir names embed the session id as base64url.
+        // Prefer the database workspace when duplicate directories exist.
+        Path dated = findSessionDirByName(wanted, cwd, cancellation, metadata);
         if (dated != null) {
             return new SessionLookup(dated, false);
         }
@@ -611,6 +502,9 @@ public class MiniMaxHistoryReader {
                                             if (ws != null && pathsMatch(ws, cwd)) {
                                                 return new SessionLookup(sessionDir, false);
                                             }
+                                            if (ws != null) {
+                                                continue;
+                                            }
                                         }
                                         if (best == null) {
                                             best = sessionDir;
@@ -631,25 +525,40 @@ public class MiniMaxHistoryReader {
      * {@code …-session_<base64(sessionId)>} dir names; null when no dir name
      * decodes to the wanted id (legacy layouts fall back to the snapshot scan).
      */
-    private Path findSessionDirByName(String wantedSessionId) throws IOException {
+    private Path findSessionDirByName(String wantedSessionId, String cwd, BooleanSupplier cancellation,
+                                      MiniMaxSessionIndex.Metadata metadata) throws IOException {
+        Path best = null;
         try (DirectoryStream<Path> years = Files.newDirectoryStream(sessionsRoot)) {
             for (Path year : years) {
+                HistoryCancellation.check(cancellation);
                 if (!Files.isDirectory(year)) {
                     continue;
                 }
                 try (DirectoryStream<Path> months = Files.newDirectoryStream(year)) {
                     for (Path month : months) {
+                        HistoryCancellation.check(cancellation);
                         if (!Files.isDirectory(month)) {
                             continue;
                         }
                         try (DirectoryStream<Path> days = Files.newDirectoryStream(month)) {
                             for (Path day : days) {
+                                HistoryCancellation.check(cancellation);
                                 if (!Files.isDirectory(day)) {
                                     continue;
                                 }
                                 try (DirectoryStream<Path> sessionDirs = Files.newDirectoryStream(day)) {
                                     for (Path sessionDir : sessionDirs) {
-                                        if (wantedSessionId.equals(decodeSessionId(sessionDir))) {
+                                        HistoryCancellation.check(cancellation);
+                                        if (!wantedSessionId.equals(decodeSessionId(sessionDir))) {
+                                            continue;
+                                        }
+                                        if (best == null || lastModified(sessionDir) > lastModified(best)) {
+                                            best = sessionDir;
+                                        }
+                                        String workspace = metadata != null ? metadata.workspaceDir
+                                                : text(readSessionRecord(sessionDir, cancellation), "workspaceDir");
+                                        if (cwd != null && !cwd.isBlank() && workspace != null
+                                                && pathsMatch(workspace, cwd)) {
                                             return sessionDir;
                                         }
                                     }
@@ -660,7 +569,19 @@ public class MiniMaxHistoryReader {
                 }
             }
         }
-        return null;
+        return best;
+    }
+
+    private static long lastModified(Path sessionDir) {
+        Path marker = Files.isRegularFile(sessionDir.resolve("messages.jsonl"))
+                ? sessionDir.resolve("messages.jsonl")
+                : sessionDir.resolve(Files.isRegularFile(sessionDir.resolve("manifest.json"))
+                        ? "manifest.json" : "snapshot.json");
+        try {
+            return Files.getLastModifiedTime(marker).toMillis();
+        } catch (IOException e) {
+            return 0;
+        }
     }
 
     /** Decodes the base64-encoded session id embedded in a dated session dir name. */
@@ -673,7 +594,7 @@ public class MiniMaxHistoryReader {
         String encoded = name.substring(idx + "session_".length());
         try {
             int padding = (4 - encoded.length() % 4) % 4;
-            return new String(Base64.getDecoder().decode(encoded + "=".repeat(padding)),
+            return new String(Base64.getUrlDecoder().decode(encoded + "=".repeat(padding)),
                     StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
             return null;
@@ -738,7 +659,8 @@ public class MiniMaxHistoryReader {
      *
      * <p>Also maps the last assistant {@code usage} object from the on-disk
      * snapshot into the generated assistant message's top-level {@code usage}
-     * field so the context-usage status bar can read it.</p>
+     * field so the context-usage status bar can read it. The 0.7.x transcript
+     * reader normalizes camelCase usage keys before reaching this pipeline.</p>
      */
     private static List<JsonObject> buildMessages(JsonArray displayMessages) {
         return buildMessages(displayMessages, () -> false);
@@ -834,10 +756,10 @@ public class MiniMaxHistoryReader {
                         String resultData = firstNonBlank(text(call, "tool_call_result_data"),
                                 text(call, "toolCallResultData"));
                         String resultText = extractToolResultText(resultData);
-                        if (!resultText.isBlank()) {
+                        boolean resultError = isErrorResult(resultData);
+                        if (resultData != null) {
                             messages.add(buildToolResultMessage(
-                                    callId, truncate(resultText, MAX_TOOL_RESULT_CHARS),
-                                    isErrorResult(resultData)));
+                                    callId, truncate(resultText, MAX_TOOL_RESULT_CHARS), resultError));
                         }
                     }
                 }
@@ -872,6 +794,18 @@ public class MiniMaxHistoryReader {
         if (usage.has("cache_read") && usage.get("cache_read").isJsonPrimitive()
                 && usage.get("cache_read").getAsInt() > 0) {
             mapped.addProperty("cache_read_input_tokens", usage.get("cache_read").getAsInt());
+        }
+        if (usage.has("cache_read_input_tokens") && usage.get("cache_read_input_tokens").isJsonPrimitive()
+                && usage.get("cache_read_input_tokens").getAsInt() > 0) {
+            mapped.addProperty("cache_read_input_tokens", usage.get("cache_read_input_tokens").getAsInt());
+        }
+        if (usage.has("cache_creation_input_tokens") && usage.get("cache_creation_input_tokens").isJsonPrimitive()
+                && usage.get("cache_creation_input_tokens").getAsInt() > 0) {
+            mapped.addProperty("cache_creation_input_tokens", usage.get("cache_creation_input_tokens").getAsInt());
+        }
+        if (usage.has("model_context_window") && usage.get("model_context_window").isJsonPrimitive()
+                && usage.get("model_context_window").getAsInt() > 0) {
+            mapped.addProperty("model_context_window", usage.get("model_context_window").getAsInt());
         }
         if (usage.has("context_window") && usage.get("context_window").isJsonPrimitive()
                 && usage.get("context_window").getAsInt() > 0) {
@@ -937,162 +871,33 @@ public class MiniMaxHistoryReader {
         return buildMessages(ordered, cancellation);
     }
 
-    /**
-     * Parses the mcode 0.7.x {@code messages.jsonl} raw transcript. Each line is
-     * converted to the legacy displayMessage shape and fed through
-     * {@link #buildMessages}, so thinking / text / tool_use / tool_result and
-     * usage mapping behave exactly as with the 0.2.x layout. Injected
-     * reminder/context prefixes are stripped from user prompts; tool results
-     * arrive as separate {@code toolResult} lines and are re-paired with their
-     * tool calls by id afterwards.
-     */
-    private List<JsonObject> parseMessagesJsonl(Path messagesPath, BooleanSupplier cancellation) throws IOException {
-        JsonArray display = new JsonArray();
-        // tool_call display objects in file order — tool results are looked up later.
-        Map<String, JsonObject> toolCallsByCallId = new LinkedHashMap<>();
-        Map<String, String> resultDataByCallId = new HashMap<>();
-        try (BufferedReader reader = Files.newBufferedReader(messagesPath, StandardCharsets.UTF_8)) {
-            String rawLine;
-            while ((rawLine = reader.readLine()) != null) {
-                HistoryCancellation.check(cancellation);
-                String line = rawLine.trim();
-                if (line.isEmpty()) {
-                    continue;
-                }
-                JsonObject msg = messageOf(line);
-                if (msg == null) {
-                    continue;
-                }
-                String role = text(msg, "role");
-                JsonArray content = msg.has("content") && msg.get("content").isJsonArray()
-                        ? msg.getAsJsonArray("content") : null;
-                if ("toolResult".equals(role)) {
-                    String callId = firstNonBlank(text(msg, "toolCallId"), text(msg, "tool_call_id"));
-                    String joined = joinedTextBlocks(msg);
-                    if (callId != null && !joined.isBlank()) {
-                        JsonObject data = new JsonObject();
-                        JsonArray blocks = new JsonArray();
-                        JsonObject textBlock = new JsonObject();
-                        textBlock.addProperty("type", "text");
-                        textBlock.addProperty("text", joined);
-                        blocks.add(textBlock);
-                        data.add("content", blocks);
-                        resultDataByCallId.put(callId, data.toString());
-                    }
-                    continue;
-                }
-                if ("user".equals(role)) {
-                    String stripped = stripInjectedContext(joinedTextBlocks(msg));
-                    if (stripped.isBlank()) {
-                        continue;
-                    }
-                    JsonObject displayMsg = new JsonObject();
-                    displayMsg.addProperty("role", "user");
-                    displayMsg.addProperty("msg_content", stripped);
-                    display.add(displayMsg);
-                    continue;
-                }
-                if ("assistant".equals(role)) {
-                    JsonObject displayMsg = new JsonObject();
-                    displayMsg.addProperty("role", "assistant");
-                    String thinking = joinedBlocks(msg, content, "thinking");
-                    if (!thinking.isBlank()) {
-                        displayMsg.addProperty("thinking_content", thinking);
-                    }
-                    String textContent = joinedBlocks(msg, content, "text");
-                    if (!textContent.isBlank()) {
-                        displayMsg.addProperty("msg_content", textContent);
-                    }
-                    JsonArray toolCalls = toolCallEntries(msg, content, toolCallsByCallId);
-                    if (toolCalls.size() > 0) {
-                        displayMsg.add("tool_calls", toolCalls);
-                    }
-                    if (msg.has("usage") && msg.get("usage").isJsonObject()) {
-                        displayMsg.add("usage", msg.getAsJsonObject("usage").deepCopy());
-                    }
-                    if (displayMsg.size() > 1) {
-                        display.add(displayMsg);
-                    }
-                }
-                // Other roles (e.g. "custom" internal messages) are not displayable.
-            }
+    private boolean canAccessMetadata(MiniMaxSessionIndex.Metadata metadata, String cwd) {
+        if (!sessionIndex.isAvailable()) {
+            return true;
         }
-        // Re-pair tool results with their calls (separate toolResult lines upstream).
-        for (Map.Entry<String, JsonObject> entry : toolCallsByCallId.entrySet()) {
-            String resultData = resultDataByCallId.get(entry.getKey());
-            if (resultData != null) {
-                entry.getValue().addProperty("tool_call_result_data", resultData);
-            }
+        if (metadata == null) {
+            return false;
         }
-        return buildMessages(display, cancellation);
-    }
-
-    /** Joins the string payload of every block of {@code blockType} in a message. */
-    private static String joinedBlocks(JsonObject msg, JsonArray content, String blockType) {
-        StringBuilder sb = new StringBuilder();
-        if (content == null) {
-            return "";
+        if (cwd == null || cwd.isBlank()) {
+            return true;
         }
-        for (JsonElement el : content) {
-            if (!el.isJsonObject()) {
-                continue;
-            }
-            JsonObject block = el.getAsJsonObject();
-            if (!blockType.equals(text(block, "type"))) {
-                continue;
-            }
-            String t = text(block, blockType.equals("thinking") ? "thinking" : "text");
-            if (t != null && !t.isEmpty()) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
-                sb.append(t);
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
-     * Collects {@code toolCall} blocks into legacy {@code tool_calls} entries and
-     * registers them by call id so later {@code toolResult} lines can pair up.
-     */
-    private static JsonArray toolCallEntries(JsonObject msg, JsonArray content,
-                                             Map<String, JsonObject> toolCallsByCallId) {
-        JsonArray entries = new JsonArray();
-        if (content == null) {
-            return entries;
-        }
-        for (JsonElement el : content) {
-            if (!el.isJsonObject()) {
-                continue;
-            }
-            JsonObject block = el.getAsJsonObject();
-            if (!"toolCall".equals(text(block, "type"))) {
-                continue;
-            }
-            String callId = firstNonBlank(text(block, "id"), text(block, "tool_call_id"));
-            if (callId == null || callId.isBlank()) {
-                continue;
-            }
-            String name = firstNonBlank(text(block, "name"), text(block, "tool_name"));
-            JsonObject entry = new JsonObject();
-            entry.addProperty("tool_call_id", callId);
-            entry.addProperty("tool_name", name != null ? name : "tool");
-            JsonElement args = block.get("arguments");
-            if (args != null && args.isJsonObject()) {
-                entry.addProperty("tool_call_args", args.getAsJsonObject().toString());
-            } else if (args != null && args.isJsonPrimitive()) {
-                entry.addProperty("tool_call_args", args.getAsString());
-            } else {
-                entry.addProperty("tool_call_args", "{}");
-            }
-            entries.add(entry);
-            toolCallsByCallId.put(callId, entry);
-        }
-        return entries;
+        return metadata.workspaceDir != null && pathsMatch(metadata.workspaceDir, cwd);
     }
 
     public boolean deleteSession(String sessionId, String projectPath) throws IOException {
+        MiniMaxSessionIndex.Metadata metadata = sessionIndex.get(sessionId == null ? null : sessionId.trim());
+        if (sessionIndex.isAvailable() && !canAccessMetadata(metadata, projectPath)) {
+            return false;
+        }
+        if (metadata != null) {
+            if (!metadata.isUserVisible()) {
+                return false;
+            }
+            if (projectPath != null && !projectPath.isBlank() && metadata.workspaceDir != null
+                    && !pathsMatch(metadata.workspaceDir, projectPath)) {
+                return false;
+            }
+        }
         Path sessionDir = resolveSessionDir(sessionId, projectPath);
         if (sessionDir == null) {
             return false;
