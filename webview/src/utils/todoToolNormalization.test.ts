@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { extractAccumulatedTasks } from './todoToolNormalization';
+import { extractAccumulatedTasks, extractTodosFromToolUse } from './todoToolNormalization';
 import type { ClaudeMessage, ClaudeContentBlock } from '../types';
 
 // getContentBlocks stub: assistant blocks are stashed on a test-only field.
@@ -95,5 +95,37 @@ describe('extractAccumulatedTasks', () => {
       extractAccumulatedTasks([assistant([toolUse('x', 'Read', { file_path: 'a.ts' })])], getBlocks),
     ).toEqual([]);
     expect(extractAccumulatedTasks([], getBlocks)).toEqual([]);
+  });
+});
+
+describe('extractTodosFromToolUse', () => {
+  const plan = (name: string, input: Record<string, unknown>): ClaudeContentBlock =>
+    ({ type: 'tool_use', id: `plan-${name}`, name, input });
+
+  it("maps agy's update_steps list onto todo items, keeping terminal-but-not-done states", () => {
+    const todos = extractTodosFromToolUse(plan('update_steps', {
+      steps: [
+        { title: 'Review local changes', status: 'done' },
+        { title: 'Fix Java logic defects', status: 'in_progress' },
+        { title: 'Expand unit tests', status: 'pending' },
+        { title: 'Verify tests', status: 'skipped' },
+        { title: 'Fix flaky build', status: 'failed' },
+      ],
+    }));
+    expect(todos).toEqual([
+      { content: 'Review local changes', status: 'completed' },
+      { content: 'Fix Java logic defects', status: 'in_progress' },
+      { content: 'Expand unit tests', status: 'pending' },
+      { content: 'Verify tests', status: 'skipped' },
+      { content: 'Fix flaky build', status: 'failed' },
+    ]);
+  });
+
+  it('returns an empty list for an empty steps array so the panel can clear', () => {
+    expect(extractTodosFromToolUse(plan('update_steps', { steps: [] }))).toEqual([]);
+  });
+
+  it('ignores an update_steps call without a steps array', () => {
+    expect(extractTodosFromToolUse(plan('update_steps', { plan: [] }))).toBeNull();
   });
 });

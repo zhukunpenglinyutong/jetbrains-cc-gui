@@ -498,3 +498,56 @@ describe('Claude Keep All through the real ledger', () => {
     expect(reloaded.result.current.files.map(file => file.filePath)).toEqual(['/bg.ts']);
   });
 });
+
+describe('Gemini (agy) operation-key checkpoints', () => {
+  afterEach(() => localStorage.clear());
+  const agyEdit = (id: string, path: string, oldText: string, newText: string): ClaudeMessage => ({
+    type: 'assistant', raw: { message: { content: [{ type: 'tool_use', id, name: 'edit_file',
+      input: { Path: path, Target: oldText, Replacement: newText } }] } },
+  });
+  const getContentBlocks = (message: ClaudeMessage): ClaudeContentBlock[] =>
+    typeof message.raw === 'object' && Array.isArray(message.raw.message?.content)
+      ? message.raw.message.content as ClaudeContentBlock[] : [];
+  const findToolResult = (id?: string): ToolResultBlock | null => id
+    ? { type: 'tool_result', tool_use_id: id, content: 'ok' } : null;
+
+  const useGeminiEdits = ({ messages }: { messages: ClaudeMessage[] }) => {
+    const sessionRef = useRef<string | null>('agy-session');
+    const fileChangesRef = useRef<FileChangeSummary[]>([]);
+    const management = useFileChangesManagement({ currentSessionId: 'agy-session', currentSessionIdRef: sessionRef,
+      currentProvider: 'gemini', messages, fileChangesRef, getContentBlocks, findToolResult });
+    const files = useFileChanges({ messages, currentSessionId: 'agy-session', currentProvider: 'gemini',
+      getContentBlocks, findToolResult, confirmedEditKeys: management.confirmedEditKeys });
+    fileChangesRef.current = files;
+    return { ...management, files };
+  };
+
+  it('keeps future edits to the same path visible after handleDiscardAll, handleUndoFile fallback, and handleRemoveFileFromEdits', () => {
+    const first = [agyEdit('1', '/a.ts', 'v1', 'v2'), agyEdit('2', '/b.ts', 'x1', 'x2')];
+    const { result, rerender } = renderHook(useGeminiEdits, { initialProps: { messages: first } });
+    expect(result.current.files).toHaveLength(2);
+
+    act(() => result.current.handleDiscardAll(result.current.files));
+    expect(result.current.files).toEqual([]);
+    expect(localStorage.getItem('processed-files-agy-session')).toBeNull();
+
+    const second = [...first, agyEdit('3', '/a.ts', 'v2', 'v3')];
+    rerender({ messages: second });
+    expect(result.current.files).toMatchObject([{ filePath: '/a.ts', operations: [{ newString: 'v3' }] }]);
+
+    act(() => result.current.handleUndoFile('/a.ts'));
+    expect(result.current.files).toEqual([]);
+
+    const third = [...second, agyEdit('4', '/a.ts', 'v3', 'v4')];
+    rerender({ messages: third });
+    expect(result.current.files).toMatchObject([{ filePath: '/a.ts', operations: [{ newString: 'v4' }] }]);
+
+    act(() => window.handleRemoveFileFromEdits?.(JSON.stringify({ filePath: '/a.ts' })));
+    expect(result.current.files).toEqual([]);
+    expect(localStorage.getItem('processed-files-agy-session')).toBeNull();
+
+    const fourth = [...third, agyEdit('5', '/a.ts', 'v4', 'v5')];
+    rerender({ messages: fourth });
+    expect(result.current.files).toMatchObject([{ filePath: '/a.ts', operations: [{ newString: 'v5' }] }]);
+  });
+});

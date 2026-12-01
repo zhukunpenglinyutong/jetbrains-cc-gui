@@ -1,16 +1,17 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { memo, useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openFile, showDiff, refreshFile } from '../../utils/bridge';
 import { getFileIcon } from '../../utils/fileIcons';
 import { resolveToolTarget, getToolLineInfo } from '../../utils/toolPresentation';
-import { normalizeToolInput } from '../../utils/toolInputNormalization';
+import { hasIncompleteEditPair, normalizeToolInput } from '../../utils/toolInputNormalization';
 import { useResolvedFileLinkTooltip } from '../../hooks/useResolvedFileLinkTooltip';
 import { useIsToolDenied } from '../../hooks/useIsToolDenied';
 import { readPatchFiles, readPatchOutcome } from '../../utils/codexPatch';
 import { PATCH_TOOL_NAMES, isToolName } from '../../utils/toolConstants';
+import { diffLineStats } from '../../utils/sessionFileLedger';
 import { editGroupCollapsePreference } from '../../utils/editGroupCollapsePreference';
 import { usePreferredExpanded } from '../../hooks/usePreferredExpanded';
-import EditDiffView, { type DiffResult } from './EditDiffView';
+import EditDiffView, { computeChunkedEditDiff, type DiffResult } from './EditDiffView';
 import GenericToolBlock from './GenericToolBlock';
 import ToolDetailsAccordion from './ToolDetailsAccordion';
 import type { EditToolItem } from './EditToolBlock';
@@ -126,57 +127,6 @@ const FILE_LIST_ITEM_STYLE: React.CSSProperties = {
 };
 
 /**
- * Compute diff statistics (additions and deletions count)
- */
-function computeDiffStats(oldString: string, newString: string): { additions: number; deletions: number } {
-  const oldLines = oldString ? oldString.split('\n') : [];
-  const newLines = newString ? newString.split('\n') : [];
-
-  if (oldLines.length === 0 && newLines.length === 0) {
-    return { additions: 0, deletions: 0 };
-  }
-  if (oldLines.length === 0) {
-    return { additions: newLines.length, deletions: 0 };
-  }
-  if (newLines.length === 0) {
-    return { additions: 0, deletions: oldLines.length };
-  }
-
-  // Simple LCS-based diff count
-  const m = oldLines.length;
-  const n = newLines.length;
-  const dp: number[][] = Array(m + 1).fill(null).map(() => Array(n + 1).fill(0));
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (oldLines[i - 1] === newLines[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
-    }
-  }
-
-  let additions = 0;
-  let deletions = 0;
-  let i = m, j = n;
-
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      i--; j--;
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      additions++;
-      j--;
-    } else {
-      deletions++;
-      i--;
-    }
-  }
-
-  return { additions, deletions };
-}
-
-/**
  * Parse item to EditItem
  */
 function parseEditItem(item: EditToolItem): EditItem | null {
@@ -184,13 +134,7 @@ function parseEditItem(item: EditToolItem): EditItem | null {
   const input = item.input ? normalizeToolInput(item.name, item.input) : item.input;
   if (!input) return null;
 
-  const target = resolveToolTarget({
-    ...input,
-    file_path: (typeof input.file_path === 'string' ? input.file_path : undefined) ??
-      (typeof input.filePath === 'string' ? input.filePath : undefined),
-    target_file: (typeof input.target_file === 'string' ? input.target_file : undefined) ??
-      (typeof input.targetFile === 'string' ? input.targetFile : undefined),
-  }, item.name);
+  const target = resolveToolTarget(input, item.name);
 
   if (!target) return null;
 
@@ -203,7 +147,10 @@ function parseEditItem(item: EditToolItem): EditItem | null {
     (typeof input.newString === 'string' ? input.newString : undefined) ??
     '';
 
-  const { additions, deletions } = computeDiffStats(oldString, newString);
+  // A sparse event cannot prove that the absent side is empty.
+  const incompletePair = hasIncompleteEditPair(item.name, input);
+  const diff = computeChunkedEditDiff(input) ?? (incompletePair ? { lines: [], additions: 0, deletions: 0 } : undefined);
+  const { additions, deletions } = diff ?? diffLineStats(oldString, newString);
   const lineInfo = getToolLineInfo(input, target, result);
   const isCompleted = result !== undefined && result !== null;
   const isError = isCompleted && result?.is_error === true;
@@ -222,6 +169,8 @@ function parseEditItem(item: EditToolItem): EditItem | null {
     isCompleted,
     isError,
     toolId: item.toolId,
+    diff,
+    errorOutput: result?.content,
   };
 }
 
@@ -232,6 +181,7 @@ function collectEditItems(items: EditToolItem[]) {
     if (!isToolName(item.name, PATCH_TOOL_NAMES)) {
       const edit = parseEditItem(item);
       if (edit) editItems.push(edit);
+      else opaqueItems.push(item);
       continue;
     }
     const files = readPatchFiles(item.input);
@@ -270,16 +220,32 @@ function previewKeyOf(item: EditItem): string {
   return `${item.toolId ?? ''}:${item.filePath}`;
 }
 
+/**
+ * A row toggles its own inline preview when the ledger supplied a diff, or when
+ * a failed/denied call has error output but no old/new pair to hand to the IDE.
+ * Both the click handler and the button title read this one predicate.
+ */
+function canPreviewInline(item: EditItem, denied: boolean): boolean {
+  return Boolean(item.diff) || ((item.isError || denied) && item.errorOutput != null);
+}
+
 interface EditFileItemProps {
   item: EditItem;
   onFileClick: (item: EditItem, e: React.MouseEvent) => void;
-  onShowDiff: (item: EditItem, e: React.MouseEvent) => void;
+  onShowDiff: (item: EditItem, e: React.MouseEvent, denied: boolean) => void;
   onRefresh: (filePath: string, e: React.MouseEvent) => void;
   t: (key: string, opts?: Record<string, unknown>) => string;
   previewExpanded: boolean;
 }
 
-const EditFileItem = ({ item, onFileClick, onShowDiff, onRefresh, t, previewExpanded }: EditFileItemProps) => {
+const EditFileItem = memo(function EditFileItem({
+  item,
+  onFileClick,
+  onShowDiff,
+  onRefresh,
+  t,
+  previewExpanded,
+}: EditFileItemProps) {
   const fileLinkTooltip = useResolvedFileLinkTooltip(item.filePath, item.displayPath);
   const denied = useIsToolDenied(item.toolId);
   const isError = item.isError || denied;
@@ -303,9 +269,9 @@ const EditFileItem = ({ item, onFileClick, onShowDiff, onRefresh, t, previewExpa
         {item.displayPath}
       </span>
 
-      {(item.lineStart || item.additions > 0 || item.deletions > 0) && (
+      {(Boolean(item.lineStart) || item.additions > 0 || item.deletions > 0) && (
         <span className="code-font-surface" style={ITEM_STATS_STYLE}>
-          {item.lineStart && (
+          {Boolean(item.lineStart) && (
             <span style={LINE_INFO_STYLE}>
               {item.lineEnd && item.lineEnd !== item.lineStart
                 ? t('tools.lineRange', { start: item.lineStart, end: item.lineEnd })
@@ -320,8 +286,8 @@ const EditFileItem = ({ item, onFileClick, onShowDiff, onRefresh, t, previewExpa
 
       <div style={ACTIONS_STYLE}>
         <button
-          onClick={(e) => onShowDiff(item, e)}
-          title={t('tools.showDiffInIdea')}
+          onClick={(e) => onShowDiff(item, e, denied)}
+          title={t(canPreviewInline(item, denied) ? 'tools.diffButton' : 'tools.showDiffInIdea')}
           className="edit-group-action-btn"
         >
           <span className="codicon codicon-diff" style={ACTION_ICON_STYLE} />
@@ -347,7 +313,7 @@ const EditFileItem = ({ item, onFileClick, onShowDiff, onRefresh, t, previewExpa
       otherParams={[[t('tools.errorOutput'), item.errorOutput]]} resultImages={[]} />}
     </div>
   );
-};
+});
 
 const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
   const { expanded, toggleExpanded } = usePreferredExpanded(editGroupCollapsePreference);
@@ -416,14 +382,14 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
     overflowX: 'hidden',
   };
 
-  const handleFileClick = (item: EditItem, e: React.MouseEvent) => {
+  const handleFileClick = useCallback((item: EditItem, e: React.MouseEvent) => {
     e.stopPropagation();
     openFile(item.openPath, item.lineStart, item.lineEnd);
-  };
+  }, []);
 
-  const handleShowDiff = (item: EditItem, e: React.MouseEvent) => {
+  const handleShowDiff = useCallback((item: EditItem, e: React.MouseEvent, denied: boolean) => {
     e.stopPropagation();
-    if (item.diff) {
+    if (canPreviewInline(item, denied)) {
       // Track the row key: an index drifts when native snapshots insert or
       // reorder rows, and the item object itself is rebuilt on every update.
       const key = previewKeyOf(item);
@@ -431,13 +397,13 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
       return;
     }
     showDiff(item.openPath, item.oldString, item.newString, t('tools.editPrefix', { fileName: item.fileName }));
-  };
+  }, [t]);
 
-  const handleRefresh = (filePath: string, e: React.MouseEvent) => {
+  const handleRefresh = useCallback((filePath: string, e: React.MouseEvent) => {
     e.stopPropagation();
     refreshFile(filePath);
     window.addToast?.(t('tools.refreshFileInIdeaSuccess'), 'success');
-  };
+  }, [t]);
 
   const batch = editItems.length > 0 ? (
     <div className="task-container" style={CONTAINER_STYLE}>

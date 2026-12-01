@@ -227,4 +227,76 @@ describe('GenericToolBlock', () => {
     expect(img).toBeTruthy();
     expect(img.src).toBe('data:image/png;base64,iVBORw0KGgo=');
   });
+
+  it('reads agy PascalCase arguments: the file path becomes the card summary', () => {
+    const { container } = render(<GenericToolBlock name="read_file" input={{ Path: '/proj/app.yml' }} />);
+    expect(screen.getByText('tools.readFile')).toBeTruthy();
+    expect(container.textContent).toContain('app.yml');
+  });
+
+  it('keeps manage_task as a background-task card instead of a plan entry', () => {
+    const { container } = render(<GenericToolBlock name="manage_task"
+      input={{ Action: 'status', TaskId: 'conv-1/task-58' }} />);
+    expect(screen.getByText('Manage Task')).toBeTruthy();
+    fireEvent.click(container.querySelector('.task-header') as HTMLElement);
+    expect(container.textContent).toContain('TaskId');
+  });
+
+  it('summarizes an agy grep_search by its query without a folder icon and shows the scope on expansion', () => {
+    const { container } = render(<GenericToolBlock name="grep_search"
+      input={{ SearchDirectory: '/proj/config.d', Query: 'checkstyleMain' }} />);
+    const query = screen.getByText('checkstyleMain');
+    expect(query.classList.contains('clickable-file')).toBe(false);
+    expect(query.querySelector('svg')).toBeNull();
+    expect(container.textContent).not.toContain('Query');
+    fireEvent.click(container.querySelector('.task-header') as HTMLElement);
+    expect(container.textContent).toContain('/proj/config.d');
+    expect(container.textContent).not.toContain('Query');
+  });
+
+  it('falls back to the directory summary with folder icon when grep_search has no Query', () => {
+    const { container } = render(<GenericToolBlock name="grep_search"
+      input={{ SearchDirectory: '/proj/config.d' }} />);
+    const summary = container.querySelector('.task-summary-text');
+    expect(summary?.textContent).toContain('config.d');
+    expect(summary?.querySelector('svg')).toBeTruthy();
+  });
+
+  it('retains PascalCase arguments on unrelated tool cards', () => {
+    const { container } = render(<GenericToolBlock name="custom_tool"
+      input={{ Path: '/proj', Query: 'main', Content: 'snippet' }} />);
+    fireEvent.click(container.querySelector('.task-header') as HTMLElement);
+    expect(container.textContent).toContain('Path');
+    expect(container.textContent).toContain('Query');
+    expect(container.textContent).toContain('Content');
+  });
+
+  it('shows the agy web URL as the read_url_content card summary and keeps long URLs in details', () => {
+    const shortUrl = 'https://example.com/docs';
+    const { container: shortContainer } = render(<GenericToolBlock name="read_url_content"
+      input={{ Url: shortUrl }} />);
+    expect(shortContainer.textContent).toContain(shortUrl);
+    expect(shortContainer.textContent).toContain('tools.webFetch');
+    expect(shortContainer.querySelector('.task-details-accordion')).toBeNull();
+
+    const longUrl = `https://example.com/docs/${'segment/'.repeat(12)}page`;
+    const { container: longContainer } = render(<GenericToolBlock name="read_url_content"
+      input={{ Url: longUrl }} />);
+    fireEvent.click(longContainer.querySelector('.task-header') as HTMLElement);
+    expect(longContainer.querySelector('.task-details-accordion')?.textContent).toContain(longUrl);
+  });
+
+  it('treats empty extensionless agy write_file calls as clickable files instead of directories', () => {
+    render(<GenericToolBlock name="write_file" input={{ Path: '/proj/custom-script', Content: '' }} />);
+    const fileLink = screen.getByText('custom-script');
+    expect(fileLink.classList.contains('clickable-file')).toBe(true);
+    fireEvent.click(fileLink);
+    expect(hookMocks.openFile).toHaveBeenCalledWith('/proj/custom-script', undefined, undefined);
+  });
+
+  it('normalizes prefixed agy tool names for display title and icon', () => {
+    const { container } = render(<GenericToolBlock name="tools.run_command" input={{ CommandLine: 'echo hi' }} />);
+    expect(screen.getByText('tools.runCommand')).toBeTruthy();
+    expect(container.querySelector('.codicon-terminal')).toBeTruthy();
+  });
 });

@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { ToolInput } from '../types';
+import { normalizeToolInput } from './toolInputNormalization';
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -23,11 +24,14 @@ function unwrapShellCommand(command: string): string {
 }
 
 /** Native actions describe observable work; they do not explain the model's intent. */
-export function presentCommand(input: ToolInput | undefined, t: TFunction) {
-  const command = text(input?.command) || text(input?.cmd);
+export function presentCommand(input: ToolInput | undefined, t: TFunction, name?: string) {
+  // agy (Antigravity) sends `CommandLine` / `toolSummary`; a snake_case provider
+  // input passes through unchanged, so normalizing here covers both call sites.
+  const normalized = normalizeToolInput(name, input) ?? input;
+  const command = text(normalized?.command) || text(normalized?.cmd);
   const displayCommand = unwrapShellCommand(command);
-  const explicit = text(input?.description) || text(input?.summary) || text(input?.title);
-  const actions = Array.isArray(input?.commandActions) ? input.commandActions : [];
+  const explicit = text(normalized?.description) || text(normalized?.summary) || text(normalized?.title);
+  const actions = Array.isArray(normalized?.commandActions) ? normalized.commandActions : [];
   const labels = actions.flatMap((value) => {
     if (!value || typeof value !== 'object') return [];
     const action = value as Record<string, unknown>;
@@ -42,6 +46,6 @@ export function presentCommand(input: ToolInput | undefined, t: TFunction) {
   });
   const description = explicit && explicit !== command ? explicit
     : labels.length ? [...new Set(labels)].join(' · ') : displayCommand;
-  const justification = text(input?.approvalReason) || text(input?.justification);
+  const justification = text(normalized?.approvalReason) || text(normalized?.justification);
   return { command, displayCommand, description, justification };
 }

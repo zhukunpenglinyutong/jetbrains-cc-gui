@@ -26,7 +26,7 @@ import {
   selectLatestSubagentTurn,
   sliceLatestConversationTurn,
 } from '../utils/turnScope';
-import { FILE_MODIFY_TOOL_NAMES, isToolName } from '../utils/toolConstants';
+import { FILE_MODIFY_TOOL_NAMES, isToolName, normalizeToolName } from '../utils/toolConstants';
 import { extractSubagentsFromMessages, useSubagents } from './useSubagents';
 import { useCodexSubagentStatusPolling } from './useCodexSubagentStatusPolling';
 import { useFileChanges } from './useFileChanges';
@@ -137,6 +137,7 @@ export function deriveTodosForTurn(
   getContentBlocks: (message: ClaudeMessage) => ClaudeContentBlock[],
   streamingActive: boolean,
   currentProvider: string,
+  getToolResult?: (toolId: string) => ToolResultBlock | undefined,
 ): TodoItem[] {
   const scopedMessages = currentProvider === 'codex'
     ? sliceLatestConversationTurn(turnMessages)
@@ -149,17 +150,28 @@ export function deriveTodosForTurn(
     const blocks = getContentBlocks(msg);
     for (let j = blocks.length - 1; j >= 0; j--) {
       const block = blocks[j];
+      if (block.type !== 'tool_use') continue;
       const todos = extractTodosFromToolUse(block);
-      const input = block.type === 'tool_use' ? block.input : undefined;
-      const isExplicitEmptySnapshot = Boolean(input) && (
-        (Array.isArray(input?.todos) && input.todos.length === 0)
-        || (Array.isArray(input?.plan) && input.plan.length === 0)
-      );
-      if (todos && todos.length > 0) {
+      if (!todos) continue;
+
+      const input = block.input;
+      const isAgySnapshot = normalizeToolName(block.name ?? '') === 'update_steps';
+      if (isAgySnapshot) {
+        if (getToolResult) {
+          const result = block.id ? getToolResult(block.id) : undefined;
+          if (!result || result.is_error) continue;
+        }
+        // A successful empty step list clears the plan, including across turns.
+        if (Array.isArray(input?.steps) && input.steps.length === 0) return [];
+      }
+      if (todos.length > 0) {
         latestTodos = todos;
         break;
       }
-      if (todos && isExplicitEmptySnapshot) {
+      if (!isAgySnapshot && (
+        (Array.isArray(input?.todos) && input.todos.length === 0)
+        || (Array.isArray(input?.plan) && input.plan.length === 0)
+      )) {
         if (currentProvider === 'codex') {
           latestTodos = todos;
           break;
@@ -258,12 +270,14 @@ export function useChatComputations({
     // Sidechain Edit/Write from Agent/Task tools must appear in the Edits tab too
     subagentHistories,
     currentSessionId,
+    currentProvider,
   });
   fileChangesRef.current = fileChanges;
 
   const filteredFileChanges = useMemo(() => {
     if (fileChangeMgmt.processedFiles.length === 0) return fileChanges;
-    return fileChanges.filter((fc) => !fileChangeMgmt.processedFiles.includes(fc.filePath));
+    const processedSet = new Set(fileChangeMgmt.processedFiles);
+    return fileChanges.filter((fc) => !processedSet.has(fc.filePath));
   }, [fileChanges, fileChangeMgmt.processedFiles]);
 
   const latestTurnMessages = useMemo(() => sliceLatestConversationTurn(messages), [messages]);
@@ -302,11 +316,10 @@ export function useChatComputations({
     return computeStatusScopeMessages(streamingActive, asyncAgentPresence, latestTurnMessages, messages, latestTurnHasToolUse);
   }, [streamingActive, asyncAgentPresence, latestTurnMessages, messages, getContentBlocks]);
 
-  // Plans belong to the current user turn while streaming. Unlike subagents,
-  // a text-only new turn must not temporarily revive a previous turn's plan.
-  // Settled/history views scan the full transcript for Claude; Codex is always
-  // narrowed to its latest user turn inside deriveTodosForTurn.
-  const todoScopeMessages = streamingActive ? latestTurnMessages : messages;
+  // agy replaces a session-wide checklist when an update succeeds. Other
+  // providers focus on the current turn while streaming, and Codex keeps that
+  // scope after the turn settles.
+  const todoScopeMessages = streamingActive && currentProvider !== 'gemini' ? latestTurnMessages : messages;
 
   const extractedSubagents = useSubagents({
     messages: currentProvider === 'codex' ? messages : statusScopeMessages,
@@ -331,8 +344,9 @@ export function useChatComputations({
   useCodexSubagentStatusPolling({ subagents, currentSessionId, currentProvider });
 
   const globalTodos = useMemo(() => {
-    return deriveTodosForTurn(todoScopeMessages, getContentBlocks, streamingActive, currentProvider);
-  }, [todoScopeMessages, getContentBlocks, streamingActive, currentProvider]);
+    return deriveTodosForTurn(todoScopeMessages, getContentBlocks, streamingActive, currentProvider,
+      (id) => toolResults.get(id)?.result);
+  }, [todoScopeMessages, getContentBlocks, streamingActive, currentProvider, toolResults]);
 
   const canRewindFromMessageIndex = useCallback(
     (userMessageIndex: number) => {

@@ -6,10 +6,14 @@ import {
   getToolLineInfo,
   resolveToolTarget,
 } from '../../utils/toolPresentation';
-import { normalizeToolInput } from '../../utils/toolInputNormalization';
-import { computeDiff } from './EditDiffView';
+import { hasIncompleteEditPair, normalizeToolInput } from '../../utils/toolInputNormalization';
+import { computeChunkedEditDiff, computeTextDiff, type DiffResult } from './EditDiffView';
 import type { EditToolItem } from './EditToolBlock';
 import { PATCH_TOOL_NAMES, isToolName } from '../../utils/toolConstants';
+
+const EMPTY_DIFF: DiffResult = { lines: [], additions: 0, deletions: 0 };
+const EMPTY_DIFF_RESULT = { diff: EMPTY_DIFF, chunked: false };
+const EMPTY_LINE_INFO: { start?: number; end?: number } = {};
 
 /** First string value among the candidates, or undefined. */
 function firstString(...values: unknown[]): string | undefined {
@@ -17,21 +21,6 @@ function firstString(...values: unknown[]): string | undefined {
     if (typeof value === 'string') return value;
   }
   return undefined;
-}
-
-function resolveEditTarget(
-  normalizedInput: EditToolItem['input'],
-  name: string | undefined,
-) {
-  if (!normalizedInput) return undefined;
-  return resolveToolTarget(
-    {
-      ...normalizedInput,
-      file_path: firstString(normalizedInput.file_path, normalizedInput.filePath),
-      target_file: firstString(normalizedInput.target_file, normalizedInput.targetFile),
-    },
-    name,
-  );
 }
 
 /**
@@ -59,11 +48,15 @@ export function useEditToolState(items: EditToolItem[]) {
   const input = firstItem?.input;
   const result = firstItem?.result;
   const toolId = firstItem?.toolId;
+  const isSingle = items.length === 1;
   const isPatch = isToolName(name, PATCH_TOOL_NAMES);
 
   const isDenied = useIsToolDenied(toolId);
 
-  const normalizedInput = input ? normalizeToolInput(name, input) : input;
+  const normalizedInput = useMemo(
+    () => (isSingle ? normalizeToolInput(name, input) : undefined),
+    [isSingle, name, input],
+  );
 
   // Determine tool call status based on result
   // If denied, treat as completed (show error state)
@@ -71,39 +64,48 @@ export function useEditToolState(items: EditToolItem[]) {
   // If denied, show as error state
   const isError = isDenied || (isCompleted && result?.is_error === true);
 
-  const target = resolveEditTarget(normalizedInput, name);
+  const target = useMemo(
+    () => (isSingle && !isPatch && normalizedInput ? resolveToolTarget(normalizedInput, name) : undefined),
+    [isSingle, isPatch, normalizedInput, name],
+  );
   const filePath = target?.openPath;
 
-  const oldString = firstString(normalizedInput?.old_string, normalizedInput?.oldString) ?? '';
-  const newString = firstString(normalizedInput?.new_string, normalizedInput?.newString) ?? '';
+  const oldText = firstString(normalizedInput?.old_string, normalizedInput?.oldString);
+  const newText = firstString(normalizedInput?.new_string, normalizedInput?.newString);
+  const hasIncompletePair = hasIncompleteEditPair(name, normalizedInput);
+  const oldString = oldText ?? '';
+  const newString = newText ?? '';
 
-  const diff = useMemo(() => {
+  const { diff, chunked } = useMemo(() => {
     // When delegating to the grouped view (items.length > 1) the diff is never
     // rendered, so skip the O(m*n) LCS pass for the first item - the early
     // return in the component hands off to EditToolGroupBlock before this
     // result is used.
-    if (items.length !== 1 || isPatch) {
-      return { lines: [], additions: 0, deletions: 0 };
+    if (!isSingle || isPatch || hasIncompletePair) {
+      return EMPTY_DIFF_RESULT;
     }
-    const oldLines = oldString ? oldString.split('\n') : [];
-    const newLines = newString ? newString.split('\n') : [];
-    return computeDiff(oldLines, newLines);
-  }, [items.length, isPatch, oldString, newString]);
+    const chunkDiff = computeChunkedEditDiff(normalizedInput);
+    if (chunkDiff) return { diff: chunkDiff, chunked: true };
+    return { diff: computeTextDiff(oldString, newString), chunked: false };
+  }, [isSingle, isPatch, hasIncompletePair, normalizedInput, oldString, newString]);
 
   // Auto-refresh file in IDEA when the tool call completes successfully
   const hasRefreshed = useRef(false);
   useEffect(() => {
     // Only the single-item view refreshes here; the grouped view runs its own
     // refresh effect, so skip when delegating to avoid duplicate refreshes.
-    if (items.length !== 1 || isPatch) return;
+    if (!isSingle || isPatch) return;
     if (filePath && isCompleted && !isError && !hasRefreshed.current) {
       hasRefreshed.current = true;
       refreshFile(filePath);
     }
-  }, [items.length, isPatch, filePath, isCompleted, isError]);
+  }, [isSingle, isPatch, filePath, isCompleted, isError]);
 
-  const lineInfo = normalizedInput && target ? getToolLineInfo(normalizedInput, target, result) : {};
-  const editCount = normalizedInput ? getToolEditCount(normalizedInput) : 0;
+  const lineInfo = useMemo(
+    () => (isSingle && !isPatch && normalizedInput && target ? getToolLineInfo(normalizedInput, target, result) : EMPTY_LINE_INFO),
+    [isSingle, isPatch, normalizedInput, target, result],
+  );
+  const editCount = isSingle && !isPatch && normalizedInput ? getToolEditCount(normalizedInput) : 0;
   const extraEditCount = editCount > 1 ? editCount - 1 : 0;
 
   return {
@@ -118,6 +120,8 @@ export function useEditToolState(items: EditToolItem[]) {
     oldString,
     newString,
     diff,
+    chunked,
+    hasIncompletePair,
     isCompleted,
     isError,
     lineInfo,

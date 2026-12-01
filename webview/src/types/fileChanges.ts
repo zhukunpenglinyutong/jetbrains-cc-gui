@@ -11,6 +11,7 @@ export interface EditOperation {
   ledgerKey?: string;
   /** Keep All fingerprint of this operation, set by useFileChanges */
   editKey?: string;
+  /** False when the recorded edit lacks enough context to reverse safely. */
   oldStringKnown?: boolean;
   fileChangeKind?: 'add' | 'update' | 'delete';
   moveFrom?: string;
@@ -30,13 +31,9 @@ export interface FileChangeSummary {
   filePath: string;
   fileName: string;
   status: FileChangeStatus;
-  /**
-   * Net additions for the session: diff(baseline, current), not sum of ops.
-   */
+  /** Added lines from the net diff, or from recorded edits when the baseline is unknown. */
   additions: number;
-  /**
-   * Net deletions for the session: diff(baseline, current), not sum of ops.
-   */
+  /** Deleted lines from the net diff, or from recorded edits when the baseline is unknown. */
   deletions: number;
   /** True when ≥2 agents in this session touched the file */
   multiAgent?: boolean;

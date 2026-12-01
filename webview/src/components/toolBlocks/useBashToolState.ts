@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { ToolInput, ToolResultBlock } from '../../types';
 import { useIsToolDenied } from '../../hooks/useIsToolDenied';
 import { stripAnsi } from '../../utils/stripAnsi';
@@ -5,15 +6,19 @@ import { useTranslation } from 'react-i18next';
 import { presentCommand } from '../../utils/commandPresentation';
 
 interface UseBashToolStateArgs {
+  name?: string;
   input?: ToolInput;
   result?: ToolResultBlock | null;
   toolId?: string;
 }
 
-export function useBashToolState({ input, result, toolId }: UseBashToolStateArgs) {
+export function useBashToolState({ name, input, result, toolId }: UseBashToolStateArgs) {
   const isDenied = useIsToolDenied(toolId);
   const { t } = useTranslation();
-  const { command, description, justification } = presentCommand(input, t);
+  const { command, description, justification } = useMemo(
+    () => presentCommand(input, t, name),
+    [input, t, name],
+  );
 
   // Determine tool call status based on result
   // If denied, treat as completed (show error state)
@@ -21,17 +26,17 @@ export function useBashToolState({ input, result, toolId }: UseBashToolStateArgs
   // If denied, show as error state
   const isError = isDenied || (isCompleted && result?.is_error === true);
 
-  let output = '';
-
-  if (result) {
+  const output = useMemo(() => {
+    if (!result) return '';
     const content = result.content;
+    let rawOutput = '';
     if (typeof content === 'string') {
-      output = content;
+      rawOutput = content;
     } else if (Array.isArray(content)) {
-      output = content.map((block) => block.text ?? '').join('\n');
+      rawOutput = content.map((block) => block.text ?? '').join('\n');
     }
-    output = stripAnsi(output);
-  }
+    return stripAnsi(rawOutput);
+  }, [result]);
 
   return { command, description, justification, isCompleted, isError, output };
 }

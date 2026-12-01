@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import EditToolBlock from './EditToolBlock';
 import EditToolGroupBlock from './EditToolGroupBlock';
+import { computeDiff } from './EditDiffView';
 import { openFile, refreshFile, showDiff } from '../../utils/bridge';
 import {
   EDIT_GROUP_COLLAPSED_KEY,
@@ -36,6 +37,57 @@ const success = { type: 'tool_result' as const, content: 'Success' };
 describe('shared edit batches', () => {
   beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
   afterEach(cleanup);
+
+  const chunkedEdit = {
+    name: 'multi_replace_file_content',
+    input: { TargetFile: 'a.ts', ReplacementChunks: [
+      { TargetContent: 'old first chunk', ReplacementContent: 'new first chunk' },
+      { TargetContent: 'old second chunk', ReplacementContent: 'new second chunk' },
+    ] },
+    result: success,
+    toolId: 'agy-edit',
+  };
+
+  it('previews every recorded chunk in a single agy edit card', () => {
+    render(<EditToolBlock items={[chunkedEdit]} />);
+    fireEvent.click(screen.getByTitle('tools.diffButton'));
+    expect(screen.getByText('new first chunk')).toBeTruthy();
+    expect(screen.getByText('new second chunk')).toBeTruthy();
+    expect(showDiff).not.toHaveBeenCalled();
+  });
+
+  it('does not preview a missing Replacement as a deletion while inputs are enriched', () => {
+    const partial = { name: 'edit_file', input: { Path: 'a.ts', Target: 'before' }, toolId: 'partial' };
+    const { container, rerender } = render(<EditToolBlock items={[partial]} />);
+    expect(container.querySelector('.edit-file-card')).toBeNull();
+    rerender(<EditToolBlock items={[partial, { ...partial, toolId: 'other', input: { Path: 'b.ts', Target: 'before' } }]} />);
+    expect(container.querySelector('.task-header')?.textContent).not.toContain('-1');
+    expect(container.querySelector('.task-header')?.textContent).not.toContain('-2');
+  });
+
+  it('keeps all chunks and failed write output available in a batch', () => {
+    const { container } = render(<EditToolBlock items={[
+      chunkedEdit,
+      { name: 'write_file', input: { Path: 'b.ts', Content: 'new file' }, toolId: 'agy-write',
+        result: { ...success, content: 'Target already exists', is_error: true } },
+    ]} />);
+    const rows = container.querySelectorAll('.file-list-item');
+    fireEvent.click(rows[0].querySelector('button')!);
+    expect(screen.getByText('new first chunk')).toBeTruthy();
+    expect(screen.getByText('new second chunk')).toBeTruthy();
+    fireEvent.click(rows[1].querySelector('button')!);
+    expect(screen.getByText('Target already exists')).toBeTruthy();
+    expect(showDiff).not.toHaveBeenCalled();
+  });
+
+  it('previews a large replacement while retaining its unchanged boundaries', () => {
+    const oldLines = ['shared start', ...Array.from({ length: 2000 }, (_, index) => `old ${index}`), 'shared end'];
+    const newLines = ['shared start', ...Array.from({ length: 2000 }, (_, index) => `new ${index}`), 'shared end'];
+    const diff = computeDiff(oldLines, newLines);
+    expect(diff).toMatchObject({ additions: 2000, deletions: 2000 });
+    expect(diff.lines[0]).toEqual({ type: 'unchanged', content: 'shared start' });
+    expect(diff.lines.at(-1)).toEqual({ type: 'unchanged', content: 'shared end' });
+  });
 
   it('batches every patch file with Claude edits and previews supplied hunks', () => {
     const { container } = render(<EditToolBlock items={[
@@ -289,5 +341,44 @@ describe('EditToolGroupBlock collapse preference', () => {
     fireEvent.click(getAllByTitle('tools.showDiffInIdea')[0]);
     expect(showDiff).toHaveBeenCalledWith('/project/one.ts', 'old', 'new', 'tools.editPrefix');
     expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+  });
+
+  it('updates header and per-row line stats when edit_file parameters are enriched mid-stream', () => {
+    editGroupCollapsePreference.set(false);
+    const { container, rerender } = render(<EditToolGroupBlock items={[
+      { name: 'edit_file', input: { Path: '/project/one.ts' }, toolId: 'e1' },
+      { name: 'edit_file', input: { Path: '/project/two.ts' }, toolId: 'e2' },
+    ]} />);
+
+    const headerBefore = container.querySelector('.task-header')?.textContent ?? '';
+    expect(headerBefore).toContain('(2)');
+    expect(headerBefore).not.toMatch(/\+\d+/);
+    expect(headerBefore).not.toMatch(/-\d+/);
+
+    rerender(<EditToolGroupBlock items={[
+      {
+        name: 'edit_file',
+        input: { Path: '/project/one.ts', Target: 'old a', Replacement: 'new a1\nnew a2' },
+        result: { type: 'tool_result' as const, content: 'done' },
+        toolId: 'e1',
+      },
+      {
+        name: 'edit_file',
+        input: { Path: '/project/two.ts', Target: 'old b', Replacement: 'new b' },
+        result: { type: 'tool_result' as const, content: 'done' },
+        toolId: 'e2',
+      },
+    ]} />);
+
+    const headerAfter = container.querySelector('.task-header')?.textContent ?? '';
+    expect(headerAfter).toContain('+3');
+    expect(headerAfter).toContain('-2');
+
+    const rows = container.querySelectorAll('.file-list-item');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('+2');
+    expect(rows[0].textContent).toContain('-1');
+    expect(rows[1].textContent).toContain('+1');
+    expect(rows[1].textContent).toContain('-1');
   });
 });
