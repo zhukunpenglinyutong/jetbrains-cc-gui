@@ -1914,6 +1914,7 @@
       "weekly": "每周用量",
       "monthly": "每月用量",
       "periodUsage": "{{period}}用量",
+      "reset": "配额已重置。下次请求 Codex 后，重新打开菜单即可查看最新用量。",
       "apiKeyMode": "API key 模式无订阅配额"
     },
     "nodeProcesses": {

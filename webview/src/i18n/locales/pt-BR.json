@@ -1630,6 +1630,7 @@
       "weekly": "Uso semanal",
       "monthly": "Uso mensal",
       "periodUsage": "Uso em {{period}}",
+      "reset": "A cota foi redefinida. Reabra o menu após a próxima solicitação ao Codex para ver o uso atualizado.",
       "apiKeyMode": "O modo de chave de API não tem cota de assinatura"
     },
     "nodeProcesses": {

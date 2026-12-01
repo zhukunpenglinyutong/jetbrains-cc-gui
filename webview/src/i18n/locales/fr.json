@@ -1491,6 +1491,7 @@
       "weekly": "Utilisation hebdomadaire",
       "monthly": "Utilisation mensuelle",
       "periodUsage": "Utilisation sur {{period}}",
+      "reset": "Le quota a été réinitialisé. Rouvrez le menu après la prochaine requête à Codex pour voir la consommation à jour.",
       "apiKeyMode": "Le mode clé API n'a pas de quota d'abonnement"
     },
     "nodeProcesses": {

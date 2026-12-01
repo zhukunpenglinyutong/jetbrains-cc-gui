@@ -1574,6 +1574,7 @@
       "weekly": "주간 사용량",
       "monthly": "월간 사용량",
       "periodUsage": "{{period}} 사용량",
+      "reset": "쿼터가 초기화되었습니다. 다음 Codex 요청 후 메뉴를 다시 열면 최신 사용량을 확인할 수 있습니다.",
       "apiKeyMode": "API 키 모드에서는 구독 쿼터가 없습니다"
     },
     "nodeProcesses": {

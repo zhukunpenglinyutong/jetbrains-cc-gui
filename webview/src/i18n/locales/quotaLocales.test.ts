@@ -99,8 +99,12 @@ describe('plan usage tooltip i18n', () => {
 describe('provider quota panel i18n', () => {
   const reference = namespaceOf(LOCALES.en, ['config', 'providerQuota']);
   for (const [locale, dict] of Object.entries(LOCALES)) {
-    it(`${locale}: carries every shared quota string with its placeholders`, () => {
+    it(`${locale}: carries every shared and provider-specific quota string with its placeholders`, () => {
       expectCarriesEveryLeaf(reference, namespaceOf(dict, ['config', 'providerQuota']), 'config.providerQuota', locale);
+      for (const provider of PROVIDER_NAMESPACES) {
+        const path = ['config', provider];
+        expectCarriesEveryLeaf(namespaceOf(LOCALES.en, path), namespaceOf(dict, path), path.join('.'), locale);
+      }
     });
   }
 
