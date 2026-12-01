@@ -18,6 +18,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -29,10 +30,16 @@ import java.util.function.BooleanSupplier;
 /**
  * Reads MiniMax Code (mcode) session history from its on-disk v2 layout.
  *
- * <p>Layout (mcode 0.2.x):
- * {@code ~/.minimax/v2/sessions/YYYY/MM/DD/&lt;HH-mm-ss-ms&gt;-session_&lt;base64&gt;/}
- * containing {@code snapshot.json} (record + displayMessages) plus
- * {@code display.jsonl} (event log fallback).
+ * <p>Layouts:
+ * <ul>
+ *   <li>mcode 0.7.x "v2-final-dated-session": the dir name suffix
+ *       {@code session_&lt;base64-of-sessionId&gt;} identifies the session and the dir holds
+ *       {@code manifest.json} (sessionId + timestamps) plus {@code messages.jsonl}
+ *       (canonical raw transcript). Workspace/title/visibility live in
+ *       {@code v2/sqlite/runtime-state.sqlite}, not in the session directory.</li>
+ *   <li>mcode 0.2.x legacy: {@code snapshot.json} (record + displayMessages) plus
+ *       {@code display.jsonl} (event log fallback).</li>
+ * </ul>
  *
  * <p>{@code snapshot.json} shape:
  * <pre>
@@ -59,17 +66,17 @@ public class MiniMaxHistoryReader {
     private static final int MAX_TOOL_RESULT_CHARS = 20_000;
 
     private final Gson gson;
-    private final Path minimaxHome;
     private final Path sessionsRoot;
+    private final MiniMaxSessionIndex sessionIndex;
 
     public MiniMaxHistoryReader() {
         this(defaultMiniMaxHome(), new Gson());
     }
 
     MiniMaxHistoryReader(Path minimaxHome, Gson gson) {
-        this.minimaxHome = minimaxHome;
         this.sessionsRoot = minimaxHome.resolve(Paths.get("v2", "sessions"));
         this.gson = gson;
+        this.sessionIndex = new MiniMaxSessionIndex(minimaxHome);
     }
 
     private static Path defaultMiniMaxHome() {
@@ -104,6 +111,7 @@ public class MiniMaxHistoryReader {
         public String cwd;
         public long fileSize;
         public String provider = "minimax";
+        boolean newLayout;
     }
 
     public String getSessionsForProjectAsJson(String projectPath) {
@@ -133,7 +141,12 @@ public class MiniMaxHistoryReader {
         }
         List<SessionInfo> filtered = new ArrayList<>();
         for (SessionInfo session : all) {
-            if (session.cwd != null && pathsMatch(session.cwd, projectPath)) {
+            // New-layout sessions must have a visible database row. If no runtime
+            // database exists, retain legacy snapshot-only behavior instead.
+            if (session.cwd == null && session.newLayout) {
+                continue;
+            }
+            if (session.cwd == null || pathsMatch(session.cwd, projectPath)) {
                 filtered.add(session);
             }
         }
@@ -171,7 +184,11 @@ public class MiniMaxHistoryReader {
             }
         }
         sessions.sort(Comparator.comparingLong((SessionInfo s) -> s.lastTimestamp).reversed());
-        return sessions;
+        Map<String, SessionInfo> unique = new LinkedHashMap<>();
+        for (SessionInfo session : sessions) {
+            unique.putIfAbsent(session.sessionId, session);
+        }
+        return new ArrayList<>(unique.values());
     }
 
     private void collectSessionDirs(Path dayDir, List<SessionInfo> out) {
@@ -193,14 +210,24 @@ public class MiniMaxHistoryReader {
     private SessionInfo readSessionSummary(Path sessionDir) {
         try {
             Path snapshotPath = sessionDir.resolve("snapshot.json");
-            if (!Files.isRegularFile(snapshotPath)) {
-                return null;
+            Path manifestPath = sessionDir.resolve("manifest.json");
+            boolean newLayout = !Files.isRegularFile(snapshotPath);
+            JsonObject record;
+            if (newLayout) {
+                if (!Files.isRegularFile(manifestPath)) {
+                    return null;
+                }
+                record = JsonParser.parseString(Files.readString(manifestPath, StandardCharsets.UTF_8))
+                        .getAsJsonObject();
+            } else {
+                JsonObject snapshot = JsonParser.parseString(Files.readString(snapshotPath, StandardCharsets.UTF_8))
+                        .getAsJsonObject();
+                record = snapshot.has("record") && snapshot.get("record").isJsonObject()
+                        ? snapshot.getAsJsonObject("record").deepCopy() : null;
+                if (record != null && snapshot.has("displayMessages")) {
+                    record.add("displayMessages", snapshot.get("displayMessages"));
+                }
             }
-            JsonObject snapshot = JsonParser
-                    .parseString(Files.readString(snapshotPath, StandardCharsets.UTF_8))
-                    .getAsJsonObject();
-            JsonObject record = snapshot.has("record") && snapshot.get("record").isJsonObject()
-                    ? snapshot.getAsJsonObject("record") : null;
             if (record == null) {
                 return null;
             }
@@ -209,31 +236,55 @@ public class MiniMaxHistoryReader {
                 return null;
             }
 
+            MiniMaxSessionIndex.Metadata metadata = sessionIndex.get(sessionId);
+            // When the runtime index exists, its row is authoritative: a missing
+            // row or an internal/hidden session must not leak into history.
+            if (newLayout && sessionIndex.isAvailable()
+                    && (metadata == null || !metadata.isUserVisible())) {
+                return null;
+            }
+            if (metadata != null && !metadata.isUserVisible()) {
+                return null;
+            }
+
             SessionInfo info = new SessionInfo();
             info.sessionId = sessionId;
-            info.cwd = text(record, "workspaceDir");
-            info.title = truncate(firstNonBlank(
-                    text(record, "title"),
-                    deriveTitleFromSnapshot(snapshot)
-            ), MAX_TITLE_CHARS);
-            info.firstTimestamp = longVal(record, "createdAtMs", 0L);
-            info.lastTimestamp = longVal(record, "updatedAtMs", info.firstTimestamp);
+            info.newLayout = newLayout;
+            info.cwd = metadata != null ? metadata.workspaceDir : text(record, "workspaceDir");
+            String title = metadata != null ? metadata.title : text(record, "title");
+            if (title == null || title.isBlank()) {
+                title = newLayout ? MiniMaxTranscriptReader.read(sessionDir, () -> false).firstUserText()
+                        : deriveTitleFromRecord(record);
+            }
+            info.title = truncate(title, MAX_TITLE_CHARS);
+            info.firstTimestamp = metadata != null && metadata.createdAtMs > 0
+                    ? metadata.createdAtMs : longVal(record, "createdAtMs", 0L);
+            info.lastTimestamp = metadata != null && metadata.updatedAtMs > 0
+                    ? metadata.updatedAtMs : longVal(record, "updatedAtMs", info.firstTimestamp);
             if (info.lastTimestamp <= 0) {
                 try {
-                    info.lastTimestamp = Files.getLastModifiedTime(snapshotPath).toMillis();
+                    info.lastTimestamp = Files.getLastModifiedTime(
+                            newLayout ? manifestPath : snapshotPath).toMillis();
                 } catch (IOException ignored) {
                 }
             }
 
-            JsonArray displayMessages = snapshot.has("displayMessages")
-                    && snapshot.get("displayMessages").isJsonArray()
-                    ? snapshot.getAsJsonArray("displayMessages") : null;
-            info.messageCount = displayMessages != null ? displayMessages.size() : 0;
-
-            info.fileSize = Files.size(snapshotPath);
-            Path displayPath = sessionDir.resolve("display.jsonl");
-            if (Files.isRegularFile(displayPath)) {
-                info.fileSize += Files.size(displayPath);
+            Path messagesPath = sessionDir.resolve("messages.jsonl");
+            if (Files.isRegularFile(messagesPath)) {
+                // messages.jsonl is canonical after migration; count only user/
+                // assistant display messages, not tool results or control records.
+                info.messageCount = MiniMaxTranscriptReader.read(sessionDir, () -> false).messageCount();
+                info.fileSize = Files.size(messagesPath);
+            } else {
+                JsonArray displayMessages = record.has("displayMessages")
+                        && record.get("displayMessages").isJsonArray()
+                        ? record.getAsJsonArray("displayMessages") : null;
+                info.messageCount = displayMessages != null ? displayMessages.size() : 0;
+                info.fileSize = Files.size(snapshotPath);
+                Path displayPath = sessionDir.resolve("display.jsonl");
+                if (Files.isRegularFile(displayPath)) {
+                    info.fileSize += Files.size(displayPath);
+                }
             }
             return info;
         } catch (Exception e) {
@@ -242,10 +293,10 @@ public class MiniMaxHistoryReader {
         }
     }
 
-    private static String deriveTitleFromSnapshot(JsonObject snapshot) {
-        JsonArray messages = snapshot.has("displayMessages")
-                && snapshot.get("displayMessages").isJsonArray()
-                ? snapshot.getAsJsonArray("displayMessages") : null;
+    private static String deriveTitleFromRecord(JsonObject record) {
+        JsonArray messages = record.has("displayMessages")
+                && record.get("displayMessages").isJsonArray()
+                ? record.getAsJsonArray("displayMessages") : null;
         if (messages == null) {
             return "";
         }
@@ -281,6 +332,15 @@ public class MiniMaxHistoryReader {
         HistoryCancellation.check(cancellation);
         SessionLookup lookup = lookupSessionDir(sessionId, cwd, cancellation);
         Path sessionDir = lookup.dir();
+        MiniMaxSessionIndex.Metadata metadata = sessionIndex.get(sessionId == null ? null : sessionId.trim());
+        if (metadata != null && !metadata.isUserVisible()) {
+            return new ArrayList<>();
+        }
+        if (sessionDir != null && sessionIndex.isAvailable()
+                && Files.isRegularFile(sessionDir.resolve("messages.jsonl"))
+                && !canAccessMetadata(metadata, cwd)) {
+            return new ArrayList<>();
+        }
         if (sessionDir == null) {
             if (failMissing) {
                 if (lookup.inconclusive()) {
@@ -298,7 +358,15 @@ public class MiniMaxHistoryReader {
     /** Reads one resolved session directory; strict reads never report an existing directory as missing. */
     List<JsonObject> readSessionDirectory(Path sessionDir, String sessionId, BooleanSupplier cancellation,
                                           boolean failMissing) throws IOException {
-        // Preferred source: snapshot.json displayMessages.
+        // messages.jsonl is canonical in 0.7.x, including migrated sessions where
+        // snapshot.json/display.jsonl are stale leftovers retained for cleanup.
+        Path messagesPath = sessionDir.resolve("messages.jsonl");
+        if (Files.isRegularFile(messagesPath)) {
+            return buildMessages(MiniMaxTranscriptReader.read(sessionDir, cancellation).displayMessages(),
+                    cancellation);
+        }
+
+        // Legacy preferred source: snapshot.json displayMessages.
         Path snapshotPath = sessionDir.resolve("snapshot.json");
         boolean snapshotReadable = false;
         if (Files.isRegularFile(snapshotPath)) {
@@ -325,12 +393,26 @@ public class MiniMaxHistoryReader {
         if (Files.isRegularFile(displayPath)) {
             return parseDisplayJsonl(displayPath, cancellation);
         }
-        if (failMissing && !snapshotReadable) {
+        boolean manifestReadable = isReadableManifest(sessionDir.resolve("manifest.json"));
+        if (failMissing && !snapshotReadable && !manifestReadable) {
             // The session directory exists, so an unreadable transcript is retryable, never a retirement signal.
             throw new IOException("MiniMax session history is not readable yet: " + sessionId);
         }
-        // A readable snapshot without display messages is a valid empty session.
+        // A readable snapshot/manifest without messages is a valid empty session.
         return new ArrayList<>();
+    }
+
+    /** True when a manifest.json exists and parses into a JSON object. */
+    private static boolean isReadableManifest(Path manifestPath) {
+        if (!Files.isRegularFile(manifestPath)) {
+            return false;
+        }
+        try {
+            JsonParser.parseString(Files.readString(manifestPath, StandardCharsets.UTF_8));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private Path resolveSessionDir(String sessionId, String cwd) throws IOException {
@@ -357,6 +439,26 @@ public class MiniMaxHistoryReader {
         boolean inconclusive = false;
         if (!Files.isDirectory(sessionsRoot)) {
             return new SessionLookup(null, false);
+        }
+        // The runtime index records the dated relative directory directly.
+        MiniMaxSessionIndex.Metadata metadata = sessionIndex.get(wanted);
+        if (metadata != null) {
+            if (cwd != null && !cwd.isBlank() && metadata.workspaceDir != null
+                    && !pathsMatch(metadata.workspaceDir, cwd)) {
+                return new SessionLookup(null, false);
+            }
+            if (metadata.historyRelativeDir != null && !metadata.historyRelativeDir.isBlank()) {
+                Path resolved = sessionsRoot.resolve(metadata.historyRelativeDir).normalize();
+                if (resolved.startsWith(sessionsRoot) && Files.isDirectory(resolved)) {
+                    return new SessionLookup(resolved, false);
+                }
+            }
+        }
+        // Fast path: 0.7.x dir names embed the session id as base64url.
+        // Prefer the database workspace when duplicate directories exist.
+        Path dated = findSessionDirByName(wanted, cwd, cancellation, metadata);
+        if (dated != null) {
+            return new SessionLookup(dated, false);
         }
         // Session dirs are dated mcode-internal names; match by the sessionId
         // inside snapshot.json instead of guessing the dir naming scheme.
@@ -400,6 +502,9 @@ public class MiniMaxHistoryReader {
                                             if (ws != null && pathsMatch(ws, cwd)) {
                                                 return new SessionLookup(sessionDir, false);
                                             }
+                                            if (ws != null) {
+                                                continue;
+                                            }
                                         }
                                         if (best == null) {
                                             best = sessionDir;
@@ -413,6 +518,87 @@ public class MiniMaxHistoryReader {
             }
         }
         return new SessionLookup(best, best == null && inconclusive);
+    }
+
+    /**
+     * Locates a 0.7.x session directory by decoding the base64 suffix of
+     * {@code …-session_<base64(sessionId)>} dir names; null when no dir name
+     * decodes to the wanted id (legacy layouts fall back to the snapshot scan).
+     */
+    private Path findSessionDirByName(String wantedSessionId, String cwd, BooleanSupplier cancellation,
+                                      MiniMaxSessionIndex.Metadata metadata) throws IOException {
+        Path best = null;
+        try (DirectoryStream<Path> years = Files.newDirectoryStream(sessionsRoot)) {
+            for (Path year : years) {
+                HistoryCancellation.check(cancellation);
+                if (!Files.isDirectory(year)) {
+                    continue;
+                }
+                try (DirectoryStream<Path> months = Files.newDirectoryStream(year)) {
+                    for (Path month : months) {
+                        HistoryCancellation.check(cancellation);
+                        if (!Files.isDirectory(month)) {
+                            continue;
+                        }
+                        try (DirectoryStream<Path> days = Files.newDirectoryStream(month)) {
+                            for (Path day : days) {
+                                HistoryCancellation.check(cancellation);
+                                if (!Files.isDirectory(day)) {
+                                    continue;
+                                }
+                                try (DirectoryStream<Path> sessionDirs = Files.newDirectoryStream(day)) {
+                                    for (Path sessionDir : sessionDirs) {
+                                        HistoryCancellation.check(cancellation);
+                                        if (!wantedSessionId.equals(decodeSessionId(sessionDir))) {
+                                            continue;
+                                        }
+                                        if (best == null || lastModified(sessionDir) > lastModified(best)) {
+                                            best = sessionDir;
+                                        }
+                                        String workspace = metadata != null ? metadata.workspaceDir
+                                                : text(readSessionRecord(sessionDir, cancellation), "workspaceDir");
+                                        if (cwd != null && !cwd.isBlank() && workspace != null
+                                                && pathsMatch(workspace, cwd)) {
+                                            return sessionDir;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static long lastModified(Path sessionDir) {
+        Path marker = Files.isRegularFile(sessionDir.resolve("messages.jsonl"))
+                ? sessionDir.resolve("messages.jsonl")
+                : sessionDir.resolve(Files.isRegularFile(sessionDir.resolve("manifest.json"))
+                        ? "manifest.json" : "snapshot.json");
+        try {
+            return Files.getLastModifiedTime(marker).toMillis();
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+    /** Decodes the base64-encoded session id embedded in a dated session dir name. */
+    static String decodeSessionId(Path sessionDir) {
+        String name = sessionDir.getFileName().toString();
+        int idx = name.indexOf("session_");
+        if (idx < 0) {
+            return null;
+        }
+        String encoded = name.substring(idx + "session_".length());
+        try {
+            int padding = (4 - encoded.length() % 4) % 4;
+            return new String(Base64.getUrlDecoder().decode(encoded + "=".repeat(padding)),
+                    StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /**
@@ -473,7 +659,8 @@ public class MiniMaxHistoryReader {
      *
      * <p>Also maps the last assistant {@code usage} object from the on-disk
      * snapshot into the generated assistant message's top-level {@code usage}
-     * field so the context-usage status bar can read it.</p>
+     * field so the context-usage status bar can read it. The 0.7.x transcript
+     * reader normalizes camelCase usage keys before reaching this pipeline.</p>
      */
     private static List<JsonObject> buildMessages(JsonArray displayMessages) {
         return buildMessages(displayMessages, () -> false);
@@ -569,10 +756,10 @@ public class MiniMaxHistoryReader {
                         String resultData = firstNonBlank(text(call, "tool_call_result_data"),
                                 text(call, "toolCallResultData"));
                         String resultText = extractToolResultText(resultData);
-                        if (!resultText.isBlank()) {
+                        boolean resultError = isErrorResult(resultData);
+                        if (resultData != null) {
                             messages.add(buildToolResultMessage(
-                                    callId, truncate(resultText, MAX_TOOL_RESULT_CHARS),
-                                    isErrorResult(resultData)));
+                                    callId, truncate(resultText, MAX_TOOL_RESULT_CHARS), resultError));
                         }
                     }
                 }
@@ -607,6 +794,18 @@ public class MiniMaxHistoryReader {
         if (usage.has("cache_read") && usage.get("cache_read").isJsonPrimitive()
                 && usage.get("cache_read").getAsInt() > 0) {
             mapped.addProperty("cache_read_input_tokens", usage.get("cache_read").getAsInt());
+        }
+        if (usage.has("cache_read_input_tokens") && usage.get("cache_read_input_tokens").isJsonPrimitive()
+                && usage.get("cache_read_input_tokens").getAsInt() > 0) {
+            mapped.addProperty("cache_read_input_tokens", usage.get("cache_read_input_tokens").getAsInt());
+        }
+        if (usage.has("cache_creation_input_tokens") && usage.get("cache_creation_input_tokens").isJsonPrimitive()
+                && usage.get("cache_creation_input_tokens").getAsInt() > 0) {
+            mapped.addProperty("cache_creation_input_tokens", usage.get("cache_creation_input_tokens").getAsInt());
+        }
+        if (usage.has("model_context_window") && usage.get("model_context_window").isJsonPrimitive()
+                && usage.get("model_context_window").getAsInt() > 0) {
+            mapped.addProperty("model_context_window", usage.get("model_context_window").getAsInt());
         }
         if (usage.has("context_window") && usage.get("context_window").isJsonPrimitive()
                 && usage.get("context_window").getAsInt() > 0) {
@@ -672,7 +871,33 @@ public class MiniMaxHistoryReader {
         return buildMessages(ordered, cancellation);
     }
 
+    private boolean canAccessMetadata(MiniMaxSessionIndex.Metadata metadata, String cwd) {
+        if (!sessionIndex.isAvailable()) {
+            return true;
+        }
+        if (metadata == null) {
+            return false;
+        }
+        if (cwd == null || cwd.isBlank()) {
+            return true;
+        }
+        return metadata.workspaceDir != null && pathsMatch(metadata.workspaceDir, cwd);
+    }
+
     public boolean deleteSession(String sessionId, String projectPath) throws IOException {
+        MiniMaxSessionIndex.Metadata metadata = sessionIndex.get(sessionId == null ? null : sessionId.trim());
+        if (sessionIndex.isAvailable() && !canAccessMetadata(metadata, projectPath)) {
+            return false;
+        }
+        if (metadata != null) {
+            if (!metadata.isUserVisible()) {
+                return false;
+            }
+            if (projectPath != null && !projectPath.isBlank() && metadata.workspaceDir != null
+                    && !pathsMatch(metadata.workspaceDir, projectPath)) {
+                return false;
+            }
+        }
         Path sessionDir = resolveSessionDir(sessionId, projectPath);
         if (sessionDir == null) {
             return false;
