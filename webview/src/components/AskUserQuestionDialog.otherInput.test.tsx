@@ -186,15 +186,15 @@ describe('AskUserQuestionDialog prefilled answer', () => {
     expect(onSubmit).toHaveBeenCalledWith('prefilled-kept', { Q: '30' });
   });
 
-  it('keeps a prefilled text longer than the typing limit whole while it is edited', () => {
+  it('lets a prefilled text longer than the typing limit be edited and made longer', () => {
     const draft = 'x'.repeat(2500);
     const { onSubmit } = renderDialog(
       [{ question: 'Q', header: 'H', multiSelect: false, options: [], defaultText: draft }],
       'prefilled-long',
     );
 
-    fireEvent.change(customBox(), { target: { value: `y${draft.slice(1)}` } });
+    fireEvent.change(customBox(), { target: { value: `${draft} and more` } });
     submit();
-    expect(onSubmit).toHaveBeenCalledWith('prefilled-long', { Q: `y${draft.slice(1)}` });
+    expect(onSubmit).toHaveBeenCalledWith('prefilled-long', { Q: `${draft} and more` });
   });
 });

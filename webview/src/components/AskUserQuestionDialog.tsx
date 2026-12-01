@@ -39,6 +39,8 @@ export interface Question {
   choiceOnly?: boolean;
   /** Text the answer box of a question without options opens with, like a prefilled form input. */
   defaultText?: string;
+  /** Hint the empty answer box shows instead of the usual one, like a form input's placeholder. */
+  placeholder?: string;
   /**
    * Supporting detail rendered with the question but kept out of the option
    * labels — DSH carries the plan under review here, so dropping it left the

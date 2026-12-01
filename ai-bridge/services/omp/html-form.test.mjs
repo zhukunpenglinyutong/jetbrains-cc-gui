@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formEntries, formQuestion, formValue } from './html-form.js';
+import { formAnswer, formEntries, formQuestion } from './html-form.js';
 
 test('a form is read with OMP\'s HTML rules: implied end tags, character references, detached labels', () => {
   const entries = formEntries(`
@@ -29,8 +29,31 @@ fix: retry</textarea>
     { question: 'Commit message', header: '', options: [], multiSelect: false, required: true, defaultText: 'fix: retry' },
   ]);
   // A label is shown, the option's value is sent; without a `value` the option text is the value.
-  assert.equal(formValue(entries[0], ['EU West']), 'eu&west');
-  assert.equal(formValue(entries[0], ['US East']), 'US East');
+  assert.equal(formAnswer(entries[0], ['EU West']).value, 'eu&west');
+  assert.equal(formAnswer(entries[0], ['US East']).value, 'US East');
+});
+
+test('a label that wraps its control and also points at it with `for` still gives a field', () => {
+  const entries = formEntries(`<form>
+    <label for="v">Version <input id="v" name="version" value="1.2.3" required placeholder="e.g.
+      2.0.0"></label>
+    <label for="n">Notes</label><textarea id="n" name="notes"></textarea>
+  </form>`);
+
+  assert.deepEqual(entries.map((entry) => formQuestion(entry)), [
+    {
+      question: 'Version',
+      header: '',
+      options: [],
+      multiSelect: false,
+      required: true,
+      defaultText: '1.2.3',
+      // A placeholder is one line.
+      placeholder: 'e.g. 2.0.0',
+    },
+    // A label that only points at its control is that control's label, and no text of the form.
+    { question: 'Notes', header: '', options: [], multiSelect: false, required: false },
+  ]);
 });
 
 test('the form text around a field is its detail, as Markdown that shows the text literally', () => {
@@ -41,7 +64,9 @@ test('the form text around a field is its detail, as Markdown that shows the tex
       <ul><li>fast<li>safe</ul>
       <pre>
 - old
-+ new</pre>
+</pre>
+      <pre class="mermaid">flowchart LR
+  old --> new</pre>
       <table><tr><th>Plan<th>Cost</tr><tr><td>A|B<td><code>1|2</code></table>
       <label>Go? <input name="go"></label>
       <p>Thanks</p>
@@ -52,7 +77,9 @@ test('the form text around a field is its detail, as Markdown that shows the tex
     '**Rollout**',
     'Run `npm test` first&#46;  \n2&#46; Costs &#42;nothing&#42;',
     '- fast\n- safe',
-    '```\n- old\n+ new\n```',
+    '```\n- old\n```',
+    // The dialog draws a diagram from its source.
+    '```mermaid\nflowchart LR\n  old --> new\n```',
     '| Plan | Cost |\n| --- | --- |\n| A&#124;B | `1\\|2` |',
     // The last field also carries the text after it.
     'Thanks',
@@ -65,11 +92,29 @@ test('typed text joins a checkbox group as its "Other" answer, and text that spe
     <label><input type="checkbox" name="tools" value="docs"> Docs</label>
   </form>`);
 
-  assert.deepEqual(formValue(entry, ['CI', 'terraform']), ['ci', 'terraform']);
-  assert.deepEqual(formValue(entry, ['CI', 'docs']), ['ci', 'docs']);
+  assert.deepEqual(formAnswer(entry, ['CI', 'terraform']).value, ['ci', 'terraform']);
+  assert.deepEqual(formAnswer(entry, ['CI', 'docs']).value, ['ci', 'docs']);
   // OMP rejects a value that comes twice.
-  assert.deepEqual(formValue(entry, ['CI', 'ci']), ['ci']);
-  assert.deepEqual(formValue(entry, []), []);
+  assert.deepEqual(formAnswer(entry, ['CI', 'ci']).value, ['ci']);
+  assert.deepEqual(formAnswer(entry, []).value, []);
+});
+
+test('typed text that spells an option that cannot be chosen is left out, and the answer is flagged', () => {
+  const [entry] = formEntries(`<form>
+    <label><input type="checkbox" name="db" value="pg"> Postgres</label>
+    <label><input type="checkbox" name="db" value="sqlite"> SQLite</label>
+    <label><input type="checkbox" name="db" value="redis" disabled> Redis</label>
+  </form>`);
+
+  // OMP fails the whole answer when it names a disabled option.
+  assert.deepEqual(formAnswer(entry, ['Postgres', 'redis']), { value: ['pg'], error: '"redis" cannot be chosen' });
+});
+
+test('a prefilled text the dialog sends back trimmed goes to OMP as the form has it', () => {
+  const [entry] = formEntries('<form><textarea name="patch">\n  if (ready) {\n    run();\n  }\n</textarea></form>');
+
+  assert.equal(formAnswer(entry, ['if (ready) {\n    run();\n  }']).value, '  if (ready) {\n    run();\n  }\n');
+  assert.equal(formAnswer(entry, ['run();']).value, 'run();');
 });
 
 test('a group that offers its own "Other" option takes no typed answer', () => {
@@ -79,5 +124,5 @@ test('a group that offers its own "Other" option takes no typed answer', () => {
   </form>`);
 
   assert.equal(formQuestion(entry).choiceOnly, true);
-  assert.equal(formValue(entry, ['MySQL']), undefined);
+  assert.equal(formAnswer(entry, ['MySQL']).value, undefined);
 });

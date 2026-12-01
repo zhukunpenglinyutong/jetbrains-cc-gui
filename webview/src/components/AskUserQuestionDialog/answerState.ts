@@ -9,9 +9,9 @@ export const normalizeQuestions = (rawQuestions: unknown): Question[] =>
       return question === null ? [] : [question];
     });
 
-/** How much text a question's answer box holds: a prefilled answer longer than the usual limit stays whole. */
+/** How much text a question's answer box holds: the usual room, on top of the text it opens with. */
 export const customInputLimit = (question: Question | undefined): number =>
-  Math.max(MAX_CUSTOM_INPUT_LENGTH, question?.defaultText?.length ?? 0);
+  MAX_CUSTOM_INPUT_LENGTH + (question?.defaultText?.length ?? 0);
 
 export const buildInitialAnswerState = (request: AskUserQuestionRequest) => {
   const questions = normalizeQuestions(request.questions);

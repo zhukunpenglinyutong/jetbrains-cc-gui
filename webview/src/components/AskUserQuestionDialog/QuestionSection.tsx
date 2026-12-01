@@ -94,7 +94,7 @@ const QuestionSection = ({
             className={`custom-input${question.isSecret ? ' secret-input' : ''}`}
             value={customInput}
             onChange={(e) => onCustomInputChange(e.target.value)}
-            placeholder={t('askUserQuestion.customInputPlaceholder', '请输入您的答案...')}
+            placeholder={question.placeholder || t('askUserQuestion.customInputPlaceholder', '请输入您的答案...')}
             aria-label={t('askUserQuestion.customInputPlaceholder', '请输入您的答案...')}
             rows={3}
             maxLength={customInputLimit(question)}

@@ -6,7 +6,7 @@
  * and extension prompts go to the question dialog. Both dialogs are reached
  * over the file IPC in permission-ipc.js.
  *
- * From omp 19 on the `ask` tool sends its whole HTML form in one `form`
+ * From omp 19.1 on the `ask` tool sends its whole HTML form in one `form`
  * request; the dialog asks one question per field (see `handleForm` and
  * html-form.js). Older versions and extension prompts send `select` /
  * `confirm` / `input` / `editor`, one request per answer.
@@ -16,7 +16,7 @@
  * multi-select question (see `handleCheckboxRound`).
  */
 
-import { fieldError, formEntries, formQuestion, formValue } from './html-form.js';
+import { formAnswer, formEntries, formQuestion } from './html-form.js';
 import { absolutePath, isPlainFilePath } from './tool-mapping.js';
 
 const APPROVAL_TITLE_PREFIX = 'Allow tool: ';
@@ -485,12 +485,13 @@ export function createUiBridge({
   };
 
   /**
-   * The `ask` tool's form: one dialog with a question per named field,
-   * answered with the field values by control name.
+   * The `ask` tool's form: one dialog with a question per named field and per
+   * card, answered with the values by control name.
    *
-   * OMP fails the whole `ask` call on a value that breaks a field's
-   * constraints, so such an answer is asked again, with the reason, until it
-   * fits or the dialog is dismissed.
+   * OMP takes an answer that breaks its field's constraints (`required`,
+   * `min`, `pattern`, ...): its own form flags such an answer and leaves it to
+   * the user. So does this one: those answers are asked once more, with what
+   * is wrong, and then go as they are given.
    */
   const handleForm = async (frame) => {
     const entries = formEntries(typeof frame.html === 'string' ? frame.html : '');
@@ -500,32 +501,37 @@ export function createUiBridge({
       return;
     }
     const ids = new Map(entries.map((entry, index) => [entry, `${frame.id}:${index}`]));
-    const values = new Map();
-    let asking = entries.map((entry) => ({ entry }));
-    while (asking.length > 0) {
+    /** One dialog for `asking`; resolves the answer of each of its entries, or null when it was dismissed. */
+    const askEntries = async (asking) => {
       const answers = await requestAnswers({
-        questions: asking.map(({ entry, rejected }) => ({ id: ids.get(entry), ...formQuestion(entry, rejected) })),
+        questions: asking.map(({ entry, flagged }) => ({ id: ids.get(entry), ...formQuestion(entry, flagged) })),
         provider: 'omp',
       });
       // A submitted dialog names every question it asked, the blank ones too.
-      if (!answers || typeof answers !== 'object' || Object.keys(answers).length === 0) {
-        reply(frame.id, { cancelled: true });
-        return;
-      }
-      asking = asking.flatMap(({ entry }) => {
-        const answer = answerLabels(answers[ids.get(entry)]);
-        const value = formValue(entry, answer);
-        values.set(entry, value);
-        const error = fieldError(entry.field, value);
-        return error ? [{ entry, rejected: { error, text: answer[0] ?? '' } }] : [];
-      });
-      // OMP gave up on the form meanwhile: there is nothing left to correct.
-      if (withdrawn.has(frame.id)) break;
+      if (!answers || typeof answers !== 'object' || Object.keys(answers).length === 0) return null;
+      return new Map(asking.map(({ entry }) => [entry, answerLabels(answers[ids.get(entry)])]));
+    };
+
+    const given = await askEntries(entries.map((entry) => ({ entry })));
+    if (given === null) {
+      reply(frame.id, { cancelled: true });
+      return;
     }
-    // A field without a value (no option chosen) is left out, as a browser leaves it out.
+    const answered = new Map(entries.map((entry) => [entry, formAnswer(entry, given.get(entry))]));
+    const review = entries.flatMap((entry) => {
+      const { error } = answered.get(entry);
+      return error ? [{ entry, flagged: { error, answer: given.get(entry) } }] : [];
+    });
+    // Once OMP gave up on the form there is nothing left to look at again.
+    if (review.length > 0 && !withdrawn.has(frame.id)) {
+      // Dismissing this dialog cancels nothing: the answers stay as they were given.
+      const corrected = await askEntries(review);
+      for (const [entry, answer] of corrected ?? []) answered.set(entry, formAnswer(entry, answer));
+    }
+    // A field without a value (no option chosen, a skipped card) is left out, as a browser leaves it out.
     reply(frame.id, {
       data: Object.fromEntries(entries.flatMap((entry) => {
-        const value = values.get(entry);
+        const { value } = answered.get(entry);
         return value === undefined ? [] : [[entry.field.name, value]];
       })),
     });

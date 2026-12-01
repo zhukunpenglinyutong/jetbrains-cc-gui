@@ -1,18 +1,20 @@
 /**
  * OMP's `ask` form as questions for the plugin's dialog.
  *
- * From omp 19 on, the `ask` tool sends its whole HTML form in one `form`
+ * From omp 19.1 on, the `ask` tool sends its whole HTML form in one `form`
  * request and takes the submitted values back by control name. The plugin's
  * dialog asks questions, so every named field becomes one: a radio group or a
  * `<select>` a single choice, a checkbox group a multi-select, an input or a
- * textarea a typed answer. The form text around a field goes along as the
- * question's detail.
+ * textarea a typed answer, a card of a `<booldeck>` a yes/no choice. The form
+ * text around a field goes along as the question's detail.
  *
  * The HTML is read with OMP's own rules: its `packages/utils/src/dom/parser.ts`,
  * and `parse.ts` and `data.ts` under `packages/coding-agent/src/tools/html-form`.
- * OMP checks an answer against its own reading of the form and fails the whole
- * `ask` call on a mismatch, so both sides must find the same fields, option
- * values and value shapes. Keep this file in step with those three.
+ * OMP checks the names and the value shapes of an answer against its own
+ * reading of the form and fails the whole `ask` call on a mismatch, so both
+ * sides must find the same fields, option values and value shapes. Keep this
+ * file in step with those three: it follows omp 19.4. omp 19.1 and 19.2 read
+ * one form differently (see `addLabel`), and have no decks.
  */
 
 // ---- HTML, as OMP's parser reads it ----
@@ -273,7 +275,7 @@ const BLOCK = new Set([
 ]);
 const HEADING = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'summary']);
 const STYLE_OF = new Map([
-  ['b', 'strong'], ['code', 'code'], ['em', 'em'], ['i', 'em'], ['kbd', 'code'], ['samp', 'code'],
+  ['b', 'strong'], ['code', 'code'], ['em', 'em'], ['i', 'em'], ['kbd', 'code'], ['mark', 'mark'], ['samp', 'code'],
   ['strong', 'strong'], ['tt', 'code'],
 ]);
 const IGNORED_INPUTS = new Set(['button', 'file', 'image', 'reset', 'submit']);
@@ -310,18 +312,20 @@ function numberAttribute(element, name) {
 }
 
 /**
- * @typedef {{ text: string, style?: 'code'|'strong'|'em' }} FormSpan
+ * @typedef {{ text: string, style?: 'code'|'strong'|'em'|'mark' }} FormSpan
  * @typedef {{ value: string, label: FormSpan[], checked: boolean, disabled: boolean }} ChoiceOption
  * @typedef {{ kind: 'choice', name: string, multi: boolean, select: boolean, other: boolean, label: FormSpan[],
  *   options: ChoiceOption[], required: boolean }} ChoiceField
  *   a radio group, a checkbox group (`multi`) or a `<select>`; `other`: free text is an answer too
- * @typedef {{ kind: 'text', name: string, type: string, label: FormSpan[], value: string, required: boolean,
- *   min?: number, max?: number, pattern?: string, minLength?: number, maxLength?: number }} TextField
+ * @typedef {{ kind: 'text', name: string, type: string, label: FormSpan[], value: string, placeholder: string,
+ *   required: boolean, min?: number, max?: number, pattern?: string, minLength?: number, maxLength?: number }} TextField
  *   an `<input>` of that `type`, or a `textarea`
  * @typedef {ChoiceField|TextField} FormField
+ * @typedef {{ name: string, blocks: object[], yes: string, no: string }} SwipeCard
+ *   one yes/no question of a `<booldeck>`: its content, and what its two answers are called
  *
  * @param {string} html
- * @returns {{ sections: { title: FormSpan[], blocks: object[] }[], fields: FormField[] }}
+ * @returns {{ sections: { title: FormSpan[], blocks: object[] }[], fields: FormField[], cards: SwipeCard[] }}
  *   a section is a top-level `<fieldset>`, titled by its legend, or the content between two
  */
 function parseHtmlForm(html) {
@@ -329,6 +333,9 @@ function parseHtmlForm(html) {
   // Content outside the first `<form>` is ignored when there is one.
   const root = descendants(document, named('form'))[0] ?? document;
   const fields = [];
+  const cards = [];
+  // Inside a `<card>`: content only, no controls and no sections.
+  let inCard = false;
   // Radio and checkbox groups by type and name, with the section and the block of their first option.
   const groups = new Map();
   // `<label for>` elements by the id of the control they name.
@@ -372,8 +379,17 @@ function parseHtmlForm(html) {
         addLabel(node, style);
         return;
       case 'fieldset':
+        // A card has no sections: a fieldset in one is a plain block.
+        if (inCard) break;
         addFieldset(node);
         return;
+      case 'booldeck':
+        if (!inCard) addDeck(node);
+        return;
+      case 'card':
+        // A card inside a card is a card of the deck on its own.
+        if (inCard) return;
+        break;
       case 'legend':
         flush(false);
         walkChildren(node, style);
@@ -383,10 +399,17 @@ function parseHtmlForm(html) {
       case 'ol':
         addList(node, tag === 'ol');
         return;
-      case 'pre':
+      case 'pre': {
         flush(false);
-        section.blocks.push({ kind: 'pre', text: textContent(node).replace(/^\n/, '').trimEnd() });
+        // A Mermaid diagram: `<pre class="mermaid">` or `<pre><code class="language-mermaid">`.
+        const elements = node.children.filter(isElement);
+        const code = elements.length === 1 && elements[0].name === 'code' ? elements[0] : undefined;
+        const classes = `${node.attributes.get('class') ?? ''} ${code?.attributes.get('class') ?? ''}`;
+        section.blocks.push(/(?:^|\s)(?:language-)?mermaid(?:\s|$)/i.test(classes)
+          ? { kind: 'mermaid', source: textContent(node).trim() }
+          : { kind: 'pre', text: textContent(node).replace(/^\n/, '').trimEnd() });
         return;
+      }
       case 'table':
         addTable(node);
         return;
@@ -406,7 +429,7 @@ function parseHtmlForm(html) {
       }
       default:
     }
-    if (HEADING.has(tag) || BLOCK.has(tag)) {
+    if (HEADING.has(tag) || BLOCK.has(tag) || tag === 'fieldset') {
       flush(false);
       walkChildren(node, style);
       flush(HEADING.has(tag));
@@ -441,11 +464,36 @@ function parseHtmlForm(html) {
     return normalizeSpans(spans);
   }
 
+  /** A `<booldeck>`: each `<card>` in it is a yes/no question; anything else inside is dropped. */
+  function addDeck(deck) {
+    flush(false);
+    const sideLabel = (element, side) => element.attributes.get(side)?.replace(/\s+/g, ' ').trim() || undefined;
+    const yes = sideLabel(deck, 'yes') ?? 'Yes';
+    const no = sideLabel(deck, 'no') ?? 'No';
+    const outer = section;
+    inCard = true;
+    for (const card of descendants(deck, named('card'))) {
+      section = { title: [], blocks: [] };
+      walkChildren(card, undefined);
+      flush(false);
+      cards.push({
+        name: card.attributes.get('name') ?? '',
+        blocks: section.blocks,
+        yes: sideLabel(card, 'yes') ?? yes,
+        no: sideLabel(card, 'no') ?? no,
+      });
+    }
+    inCard = false;
+    section = outer;
+  }
+
   function addLabel(label, style) {
-    const target = label.attributes.get('for');
-    if (target && labelFor.get(target) === label) return;
     const controls = controlsIn(label);
     if (controls.length === 0) {
+      // The text of a `<label for>` belongs to its control, which is elsewhere. A label that
+      // also wraps its control is read here: omp 19.1 and 19.2 skip it, and its field with it.
+      const target = label.attributes.get('for');
+      if (target && labelFor.get(target) === label) return;
       walkChildren(label, style);
       return;
     }
@@ -548,6 +596,7 @@ function parseHtmlForm(html) {
   /** @param {FormSpan[]|undefined} wrapping the text of the `<label>` (or table cell) the control sits in */
   function addControl(control, wrapping) {
     flush(false);
+    if (inCard) return;
     let label = wrapping ?? [];
     if (label.length === 0) {
       // A control outside any label: `<label for>`, then `aria-label`, then `title`.
@@ -560,6 +609,8 @@ function parseHtmlForm(html) {
     const required = control.attributes.has('required');
     // Last resort: the control name, `sentry_dsn` as `sentry dsn`.
     const nameLabel = name ? [{ text: name.replace(/[_-]+/g, ' ') }] : [];
+    // A placeholder is one hint row: its line breaks collapse to single spaces.
+    const placeholder = (control.attributes.get('placeholder') ?? '').replace(/[^\S\n]*\r?\n\s*/g, ' ');
     if (control.name === 'select') {
       const multi = control.attributes.has('multiple');
       const options = descendants(control, named('option')).map((option) => {
@@ -586,6 +637,7 @@ function parseHtmlForm(html) {
         type: 'textarea',
         label: label.length > 0 ? label : nameLabel,
         value: textContent(control).replace(/^\r?\n/, ''),
+        placeholder,
         required,
         minLength: numberAttribute(control, 'minlength'),
         maxLength: numberAttribute(control, 'maxlength'),
@@ -626,6 +678,7 @@ function parseHtmlForm(html) {
       type,
       label: label.length > 0 ? label : nameLabel,
       value: value ?? '',
+      placeholder,
       required,
       min: numberAttribute(control, 'min'),
       max: numberAttribute(control, 'max'),
@@ -648,7 +701,7 @@ function parseHtmlForm(html) {
       field.other = !field.options.some((option) => /^\s*other\b/i.test(spansText(option.label)));
     }
   }
-  return { sections: sections.filter((part) => part.blocks.length > 0 || part.title.length > 0), fields };
+  return { sections: sections.filter((part) => part.blocks.length > 0 || part.title.length > 0), fields, cards };
 }
 
 // ---- Values, as OMP's `data.ts` shapes and checks them ----
@@ -657,13 +710,14 @@ function parseHtmlForm(html) {
 const isArrayChoice = (field) => field.multi && field.options.length > 1;
 
 /**
- * Why `value` is not an acceptable answer for `field`, or undefined when it is.
+ * What is wrong with `value` as an answer for `field`, or undefined when nothing is.
+ * OMP's own form flags such an answer and takes it all the same.
  *
  * @param {FormField} field
  * @param {string|number|string[]|undefined} value
  * @returns {string|undefined}
  */
-export function fieldError(field, value) {
+function fieldError(field, value) {
   if (field.kind === 'choice') {
     const empty = value === undefined || (Array.isArray(value) && value.length === 0);
     if (!field.required || !empty) return undefined;
@@ -724,6 +778,12 @@ function tableMarkdown({ rows, headerRows }) {
   return [row(header), `|${' --- |'.repeat(width)}`, ...body.map(row)].join('\n');
 }
 
+/** `text` as a fenced code block, with a fence longer than any run of backticks in it. */
+function fencedBlock(text, language = '') {
+  const fence = '`'.repeat(Math.max(3, ...Array.from(text.matchAll(/`+/g), ([run]) => run.length + 1)));
+  return `${fence}${language}\n${text}\n${fence}`;
+}
+
 /**
  * A block of form text for the question's detail, which the dialog renders as
  * Markdown; `text` is its plain text. Null for a block with nothing to show.
@@ -741,11 +801,11 @@ function contextPart(block) {
           .map((item, index) => `${block.ordered ? `${index + 1}.` : '-'} ${inlineMarkdown(item)}`)
           .join('\n'),
       };
-    case 'pre': {
-      if (block.text.trim() === '') return null;
-      const fence = '`'.repeat(Math.max(3, ...Array.from(block.text.matchAll(/`+/g), ([run]) => run.length + 1)));
-      return { text: block.text, markdown: `${fence}\n${block.text}\n${fence}` };
-    }
+    case 'pre':
+      return block.text.trim() === '' ? null : { text: block.text, markdown: fencedBlock(block.text) };
+    case 'mermaid':
+      // The dialog draws the diagram.
+      return block.source === '' ? null : { text: block.source, markdown: fencedBlock(block.source, 'mermaid') };
     case 'table':
       return { text: block.rows.map((cells) => cells.map(spansText).join(' | ')).join('\n'), markdown: tableMarkdown(block) };
     case 'image':
@@ -792,6 +852,9 @@ function fieldQuestions(form) {
  * text since the previous asked field, text between the field's own options
  * (unless another asked field sits among them) and, for the last field, the
  * text after it. Text that already is the field's question is left out.
+ *
+ * @returns {{ contexts: Map<FormField, string>, rest: string }} Markdown; `rest` is the form's
+ *   text when no field was there to take it
  */
 function fieldContexts(form, questions, asked) {
   const parts = new Map();
@@ -822,60 +885,103 @@ function fieldContexts(form, questions, asked) {
       else pending.push(part);
     }
   }
+  const rest = last ? [] : pending;
   last?.push(...pending);
-  return new Map(Array.from(parts, ([field, own]) => [field, own.map((part) => part.markdown).join('\n\n')]));
+  const markdown = (own) => own.map((part) => part.markdown).join('\n\n');
+  return { contexts: new Map(Array.from(parts, ([field, own]) => [field, markdown(own)])), rest: markdown(rest) };
+}
+
+/** The options of `field` that can be picked, by the label the dialog shows: it tells options apart by their label. */
+function fieldChoices(field) {
+  const taken = new Set();
+  return field.options.flatMap((option, index) => {
+    if (option.disabled) return [];
+    const text = flattenLine(spansText(option.label)) || option.value || `Option ${index + 1}`;
+    let label = text;
+    for (let copy = 2; taken.has(label); copy += 1) label = `${text} (${copy})`;
+    taken.add(label);
+    return [{ label, index }];
+  });
 }
 
 /**
- * The form's named fields, in form order, each ready to be asked.
+ * What the form asks, in the order it is asked: its named fields in form
+ * order, then the named cards of its `<booldeck>` decks.
  *
  * @param {string} html the `html` of a `form` request
  * @returns {{ field: FormField, question: string, context: string,
  *   choices: { label: string, index: number }[] }[]}
- *   `context` is Markdown; `choices` are the options that can be picked, by the label the dialog shows
+ *   `context` is Markdown; `choices` are the options that can be picked. A card comes as a
+ *   choice field whose options have the values `true`, `false` and, for "Skip", none.
  */
 export function formEntries(html) {
   const form = parseHtmlForm(html);
   const questions = fieldQuestions(form);
   const entries = form.fields.flatMap((field) => {
     if (!field.name) return [];
-    const entry = { field, question: questions.get(field) || field.name, context: '', choices: [] };
-    if (field.kind === 'text') return [entry];
-    // The dialog tells options apart by their label.
-    const taken = new Set();
-    field.options.forEach((option, index) => {
-      if (option.disabled) return;
-      const text = flattenLine(spansText(option.label)) || option.value || `Option ${index + 1}`;
-      let label = text;
-      for (let copy = 2; taken.has(label); copy += 1) label = `${text} (${copy})`;
-      taken.add(label);
-      entry.choices.push({ label, index });
-    });
+    const choices = field.kind === 'choice' ? fieldChoices(field) : [];
     // Nothing can be picked: OMP keeps the field as the form has it.
-    return entry.choices.length > 0 ? [entry] : [];
+    if (field.kind === 'choice' && choices.length === 0) return [];
+    return [{ field, question: questions.get(field) || field.name, context: '', choices }];
   });
   // The text around a field that is not asked stays with the ones that are.
-  const contexts = fieldContexts(form, questions, new Set(entries.map((entry) => entry.field)));
+  const { contexts, rest } = fieldContexts(form, questions, new Set(entries.map((entry) => entry.field)));
   for (const entry of entries) entry.context = contexts.get(entry.field) ?? '';
+
+  // The first card carries the form's text when no field does.
+  let intro = rest;
+  const side = (value, text) => ({ value, label: [{ text }], checked: false, disabled: false });
+  for (const card of form.cards) {
+    // An answer goes back under the card's name.
+    if (!card.name) continue;
+    // The card's question is its first text, else what its first picture shows.
+    const title = card.blocks.findIndex((block) => block.kind === 'text');
+    const picture = card.blocks.find((block) => (block.kind === 'image' || block.kind === 'svg') && block.alt);
+    const question = title >= 0 ? spansText(card.blocks[title].spans) : picture?.alt ?? '';
+    const own = card.blocks.flatMap((block, index) => {
+      const part = index === title ? null : contextPart(block);
+      return part ? [part.markdown] : [];
+    });
+    const field = {
+      kind: 'choice',
+      name: card.name,
+      multi: false,
+      select: false,
+      other: false,
+      label: [],
+      // OMP takes `true` or `false` for a card and nothing for one that was skipped.
+      options: [side(true, card.yes), side(false, card.no), side(undefined, 'Skip')],
+      required: false,
+    };
+    entries.push({
+      field,
+      question: flattenLine(question) || card.name,
+      context: [intro, ...own].filter(Boolean).join('\n\n'),
+      choices: fieldChoices(field),
+    });
+    intro = '';
+  }
   return entries;
 }
 
 /**
  * One entry as a question of the plugin's dialog (everything but its `id`).
  *
- * @param {{ error: string, text: string }} [rejected] the answer given before and why it does not fit
+ * @param {{ error: string, answer: string[] }} [flagged] the answer given before and what is wrong
+ *   with it: the question opens with that answer
  */
-export function formQuestion({ field, question, context, choices }, rejected) {
-  const detail = [rejected ? `**${escapeMarkdown(rejected.error)}**` : '', context].filter(Boolean).join('\n\n');
+export function formQuestion({ field, question, context, choices }, flagged) {
+  const detail = [flagged ? `**${escapeMarkdown(flagged.error)}**` : '', context].filter(Boolean).join('\n\n');
   const shared = { question, header: '', ...(detail ? { detail } : {}) };
   if (field.kind === 'text') {
-    const text = rejected ? rejected.text : field.value;
+    const text = flagged ? flagged.answer[0] ?? '' : field.value;
     return {
       ...shared,
       options: [],
       multiSelect: false,
       required: field.required,
       ...(text ? { defaultText: text } : {}),
+      ...(field.placeholder ? { placeholder: field.placeholder } : {}),
       ...(field.type === 'password' ? { isSecret: true } : {}),
     };
   }
@@ -884,7 +990,7 @@ export function formQuestion({ field, question, context, choices }, rejected) {
     options: choices.map(({ label, index }) => ({
       label,
       description: '',
-      ...(field.options[index].checked ? { selected: true } : {}),
+      ...((flagged ? flagged.answer.includes(label) : field.options[index].checked) ? { selected: true } : {}),
     })),
     multiSelect: field.multi,
     // A single `<select>` always holds one of its options.
@@ -894,19 +1000,25 @@ export function formQuestion({ field, question, context, choices }, rejected) {
 }
 
 /**
- * The value a field submits for the dialog's answer: one option value for a
- * radio group, a single `<select>` or a lone checkbox (undefined when nothing
- * is chosen), an array for a checkbox group or a multi-select, the text of a
- * text field, as a number for a `number` or `range` input.
+ * What a field submits for the dialog's answer, and what is wrong with that
+ * answer, if anything.
+ *
+ * `value` is one option value for a radio group, a single `<select>` or a lone
+ * checkbox (undefined when nothing is chosen), an array for a checkbox group
+ * or a multi-select, the text of a text field (a number for a `number` or
+ * `range` input), `true` or `false` for a card (undefined when it was skipped).
  *
  * @param {string[]} answer the chosen labels and the typed text, without blanks
- * @returns {string|number|string[]|undefined}
+ * @returns {{ value: string|number|boolean|string[]|undefined, error: string|undefined }}
  */
-export function formValue({ field, choices }, answer) {
+export function formAnswer({ field, choices }, answer) {
   if (field.kind === 'text') {
-    const text = answer[0] ?? '';
+    const typed = answer[0] ?? '';
+    // The dialog trims what it submits: a prefilled text that comes back trimmed was left as it is.
+    const text = typed === field.value.trim() ? field.value : typed;
     const number = (field.type === 'number' || field.type === 'range') && text.trim() !== '' ? Number(text) : NaN;
-    return Number.isFinite(number) ? number : text;
+    const value = Number.isFinite(number) ? number : text;
+    return { value, error: fieldError(field, value) };
   }
   const checked = new Set();
   let typed;
@@ -915,12 +1027,19 @@ export function formValue({ field, choices }, answer) {
     if (choice) checked.add(choice.index);
     else if (field.other) typed = label.trim();
   }
-  // To OMP, text that spells an option's value is that option.
-  const spelled = field.options.findIndex((option) => !option.disabled && option.value === typed);
-  if (spelled >= 0) checked.add(spelled);
-  if (field.options.some((option) => option.value === typed)) typed = undefined;
+  // To OMP, text that spells an option's value is that option, and a disabled option is no answer.
+  let unavailable;
+  if (typed !== undefined && field.options.some((option) => option.value === typed)) {
+    const spelled = field.options.findIndex((option) => !option.disabled && option.value === typed);
+    if (spelled >= 0) checked.add(spelled);
+    else unavailable = typed;
+    typed = undefined;
+  }
   // OMP takes each value once, also when two options share it.
   const values = [...new Set(field.options.flatMap((option, index) => (checked.has(index) ? [option.value] : [])))];
-  if (isArrayChoice(field)) return typed ? [...values, typed] : values;
-  return typed || values[0];
+  const value = isArrayChoice(field) ? (typed ? [...values, typed] : values) : typed || values[0];
+  return {
+    value,
+    error: unavailable === undefined ? fieldError(field, value) : `${JSON.stringify(unavailable)} cannot be chosen`,
+  };
 }

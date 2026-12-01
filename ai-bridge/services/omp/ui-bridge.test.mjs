@@ -821,7 +821,7 @@ test('a select, a lone checkbox and a blank text field go back in the shapes OMP
   assert.deepEqual(sent.map((frame) => frame.data), [{ region: 'eu', notes: '' }]);
 });
 
-test('an answer that breaks its field is asked again with the reason, and only that field', async () => {
+test('an answer that breaks its field is asked once more with the reason, and only that field', async () => {
   const rounds = [fillingIn({ 'Session lifetime (days)': '0' }), fillingIn({ 'Session lifetime (days)': '7' })];
   const { bridge, sent, asked, idle } = harness({ answers: (input) => rounds.shift()(input) });
   bridge.handle({ type: 'extension_ui_request', id: 'ui-1', method: 'form', html: ASK_FORM });
@@ -835,21 +835,113 @@ test('an answer that breaks its field is asked again with the reason, and only t
     options: [],
     multiSelect: false,
     required: false,
-    // The rejected answer is there to be corrected.
+    // The answer is there to be corrected.
     defaultText: '0',
   }]);
   assert.deepEqual(sent.map((frame) => frame.data), [{ store: 'sqlite', extras: ['ci'], ttl_days: 7 }]);
 });
 
-test('a dismissed form is cancelled, also while an answer is being corrected', async () => {
+test('an answer that still breaks its field the second time is sent as it is given', async () => {
+  // No number fits these limits, and OMP takes a value that breaks them.
+  const html = '<form><label>Replicas <input type="number" name="replicas" min="10" max="5"></label></form>';
+  const { bridge, sent, asked, idle } = harness({ answers: fillingIn({ Replicas: '7' }) });
+  bridge.handle({ type: 'extension_ui_request', id: 'ui-1', method: 'form', html });
+  await idle();
+
+  assert.deepEqual(asked.answers.map((input) => input.questions[0].detail), [undefined, '**Must be at least 10**']);
+  assert.deepEqual(sent, [{ type: 'extension_ui_response', id: 'ui-1', data: { replicas: 7 } }]);
+});
+
+test('dismissing the form cancels it; dismissing the second look at an answer keeps what was given', async () => {
   const dismissed = harness({ answers: async () => ({}) });
   dismissed.bridge.handle({ type: 'extension_ui_request', id: 'ui-1', method: 'form', html: ASK_FORM });
   await dismissed.idle();
   assert.deepEqual(dismissed.sent, [{ type: 'extension_ui_response', id: 'ui-1', cancelled: true }]);
 
-  const rounds = [fillingIn({ 'Session lifetime (days)': 'soon' }), async () => null];
-  const corrected = harness({ answers: (input) => rounds.shift()(input) });
-  corrected.bridge.handle({ type: 'extension_ui_request', id: 'ui-2', method: 'form', html: ASK_FORM });
-  await corrected.idle();
-  assert.deepEqual(corrected.sent, [{ type: 'extension_ui_response', id: 'ui-2', cancelled: true }]);
+  const rounds = [
+    fillingIn({ 'Session store': 'Redis: shared', 'Session lifetime (days)': 'soon' }),
+    async () => null,
+  ];
+  const kept = harness({ answers: (input) => rounds.shift()(input) });
+  kept.bridge.handle({ type: 'extension_ui_request', id: 'ui-2', method: 'form', html: ASK_FORM });
+  await kept.idle();
+  assert.deepEqual(kept.sent, [{
+    type: 'extension_ui_response',
+    id: 'ui-2',
+    data: { store: 'redis', extras: ['ci'], ttl_days: 'soon' },
+  }]);
+});
+
+test('the cards of a deck are yes/no questions, answered with true and false; a skipped card is left out', async () => {
+  const { bridge, sent, asked, idle } = harness({
+    answers: fillingIn({
+      'N+1 queries in /orders': 'Fix',
+      'Badge count lags after logout': 'Ignore',
+      'Flaky upload test': 'Skip',
+    }),
+  });
+  bridge.handle({
+    type: 'extension_ui_request',
+    id: 'ui-1',
+    method: 'form',
+    html: `<form>
+      <p>Which findings should I fix?</p>
+      <booldeck yes="Fix" no="Ignore">
+        <card name="n_plus_one"><p>N+1 queries in /orders</p><p>One query per row</p></card>
+        <card name="stale_badge"><img src="shots/badge.png" alt="Badge after logout"><p>Badge count lags after logout</p></card>
+        <card name="flaky_upload"><p>Flaky upload test</p></card>
+        <card name="old_docs" no="Later"><p>Docs describe the old API</p></card>
+      </booldeck>
+    </form>`,
+  });
+  await idle();
+
+  const sides = (...labels) => labels.map((label) => ({ label, description: '' }));
+  assert.deepEqual(asked.answers[0].questions, [
+    {
+      id: 'ui-1:0',
+      question: 'N+1 queries in /orders',
+      header: '',
+      // The first card carries the form's own text, then what the card says besides its question.
+      detail: 'Which findings should I fix&#63;\n\nOne query per row',
+      options: sides('Fix', 'Ignore', 'Skip'),
+      multiSelect: false,
+      required: false,
+      choiceOnly: true,
+    },
+    {
+      id: 'ui-1:1',
+      question: 'Badge count lags after logout',
+      header: '',
+      detail: '&#91;Picture&#58; Badge after logout&#93;',
+      options: sides('Fix', 'Ignore', 'Skip'),
+      multiSelect: false,
+      required: false,
+      choiceOnly: true,
+    },
+    {
+      id: 'ui-1:2',
+      question: 'Flaky upload test',
+      header: '',
+      options: sides('Fix', 'Ignore', 'Skip'),
+      multiSelect: false,
+      required: false,
+      choiceOnly: true,
+    },
+    {
+      id: 'ui-1:3',
+      question: 'Docs describe the old API',
+      header: '',
+      options: sides('Fix', 'Later', 'Skip'),
+      multiSelect: false,
+      required: false,
+      choiceOnly: true,
+    },
+  ]);
+  // "Skip" and a card left blank both submit nothing.
+  assert.deepEqual(sent, [{
+    type: 'extension_ui_response',
+    id: 'ui-1',
+    data: { n_plus_one: true, stale_badge: false },
+  }]);
 });
