@@ -73,6 +73,26 @@ public class GeminiPlanUsageServiceTest {
         assertFalse(windows.get(0).has("resetsAt"));
     }
 
+    /** An unused window reports the Unix epoch as its reset; only a future reset is shown. */
+    @Test
+    public void dropsResetTimesThatAreNotAfterTheFetch() {
+        long fetchedAt = Instant.parse("2026-10-21T04:16:37Z").toEpochMilli();
+        JsonObject snapshot = GeminiPlanUsageService.parseBridgePayload(parse("""
+                {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
+                  {"id":"3p-5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+                  {"id":"3p-weekly","remaining_fraction":0.5,"reset_time":"2026-10-21T04:16:37Z"},
+                  {"id":"gemini-5h","remaining_fraction":0.9,"reset_time":"2026-10-21T04:16:38Z"}
+                ]}]}}}
+                """), fetchedAt);
+        List<JsonObject> windows = windows(snapshot);
+        assertEquals(List.of("gemini-5h", "3p-5h", "3p-weekly"),
+                windows.stream().map(row -> row.get("id").getAsString()).toList());
+        assertEquals(fetchedAt + 1000, windows.get(0).get("resetsAt").getAsLong());
+        assertFalse(windows.get(1).has("resetsAt"));
+        assertFalse(windows.get(2).has("resetsAt"));
+        assertEquals(100, windows.get(1).get("remainingPercent").getAsDouble(), 0.001);
+    }
+
     /** Keeps execution failure distinct from a successful query with no known quota. */
     @Test
     public void distinguishesBrokenRepliesFromEmptyQuota() {

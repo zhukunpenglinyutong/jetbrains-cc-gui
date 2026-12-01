@@ -57,7 +57,7 @@ function replyToPoll(command: string) {
     stale: true,
     planType: 'pro',
     windows: {
-      fiveHour: { windowLabel: '5h', windowHours: 5, usedPercent: 30, resetsAt: 1_790_000_100_000, usedTokens: 0 },
+      fiveHour: { windowLabel: '5h', windowHours: 5, usedPercent: 30, resetsAt: 4_102_444_800_000, usedTokens: 0 },
       weekly: { windowLabel: 'weekly', windowHours: 168, usedPercent: 10, usedTokens: 0 },
     },
   }), requestId);

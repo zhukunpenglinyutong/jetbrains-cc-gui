@@ -4,13 +4,16 @@ import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
 import type { CodexSubscriptionQuotaSnapshot } from '../utils/codexSubscriptionQuotaCapabilities';
 import { planUsageSnapshotFromCodexQuota, useCodexPlanUsageIndicator, useCodexSubscriptionQuota } from './useCodexPlanUsage';
 
+// The bar compares resets with the real clock, so fixtures must stay in its future.
+const FUTURE_RESET = 4_102_444_800_000;
+
 function snapshotWith(overrides: Partial<CodexSubscriptionQuotaSnapshot> = {}): CodexSubscriptionQuotaSnapshot {
   return {
     status: 'ok',
     fetchedAt: 1_790_000_000_000,
     source: 'session',
     windows: {
-      fiveHour: { windowLabel: '5h', windowHours: 5, usedPercent: 30, resetsAt: 1_790_000_100_000, usedTokens: 0 },
+      fiveHour: { windowLabel: '5h', windowHours: 5, usedPercent: 30, resetsAt: FUTURE_RESET, usedTokens: 0 },
       weekly: { windowLabel: 'weekly', windowHours: 168, usedPercent: 10, usedTokens: 0 },
     },
     ...overrides,
@@ -53,8 +56,33 @@ describe('planUsageSnapshotFromCodexQuota', () => {
     expect(snapshot.present).toBe(true);
     expect(snapshot.capacityPct).toBe(30);
     expect(snapshot.periodType).toBe('5h');
-    expect(snapshot.resetAt).toBe(new Date(1_790_000_100_000).toISOString());
+    expect(snapshot.resetAt).toBe(new Date(FUTURE_RESET).toISOString());
     expect(snapshot.windows?.map((window) => [window.id, window.label])).toEqual([['codex-5h', '5h'], ['codex-weekly', '7d']]);
+  });
+
+  it('drops a window whose reset has passed so a stale reading cannot bind the bar', () => {
+    const now = 1_790_000_200_000;
+    const snapshot = planUsageSnapshotFromCodexQuota(snapshotWith({
+      stale: true,
+      windows: {
+        fiveHour: { windowLabel: '5h', windowHours: 5, usedPercent: 95, resetsAt: now, usedTokens: 0 },
+        weekly: { windowLabel: 'weekly', windowHours: 168, usedPercent: 40, resetsAt: now + 1, usedTokens: 0 },
+      },
+    }), now);
+    expect(snapshot.windows?.map((window) => window.id)).toEqual(['codex-weekly']);
+    expect(snapshot.capacityPct).toBe(40);
+  });
+
+  it('labels and paces each window by the span the payload reports', () => {
+    const snapshot = planUsageSnapshotFromCodexQuota(snapshotWith({
+      windows: {
+        fiveHour: { windowLabel: '5h', windowHours: 720, usedPercent: 30, usedTokens: 0 },
+        weekly: { windowLabel: 'weekly', windowHours: 0, usedPercent: 10, usedTokens: 0 },
+      },
+    }));
+    // A missing span keeps the slot's default.
+    expect(snapshot.windows?.map((window) => [window.label, window.periodType])).toEqual([['30d', '30d'], ['7d', '7d']]);
+    expect(snapshot.periodType).toBe('30d');
   });
 
   it('derives used from the remaining share when usedPercent is missing', () => {

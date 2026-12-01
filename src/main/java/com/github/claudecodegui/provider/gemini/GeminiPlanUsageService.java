@@ -180,7 +180,7 @@ public final class GeminiPlanUsageService {
         // The CLI may rename or reorder groups. Billing identity lives on the bucket, not the display name.
         for (JsonElement group : arrayField(objectField(command, "data"), "groups")) {
             for (JsonElement bucket : arrayField(asObject(group), "buckets")) {
-                JsonObject row = parseBucket(asObject(bucket));
+                JsonObject row = parseBucket(asObject(bucket), fetchedAt);
                 if (row != null) {
                     byId.putIfAbsent(row.get("id").getAsString(), row);
                 }
@@ -202,7 +202,7 @@ public final class GeminiPlanUsageService {
         return payload;
     }
 
-    private static JsonObject parseBucket(JsonObject bucket) {
+    private static JsonObject parseBucket(JsonObject bucket, long fetchedAt) {
         String id = stringField(bucket, "id");
         if (id == null || !BUCKET_ORDER.contains(id)) {
             return null;
@@ -221,7 +221,11 @@ public final class GeminiPlanUsageService {
         String resetsAt = stringField(bucket, "reset_time");
         if (resetsAt != null) {
             try {
-                row.addProperty("resetsAt", Instant.parse(resetsAt).toEpochMilli());
+                long resetsAtMs = Instant.parse(resetsAt).toEpochMilli();
+                // An unused window reports the Unix epoch; a reset that already passed is not a schedule.
+                if (resetsAtMs > fetchedAt) {
+                    row.addProperty("resetsAt", resetsAtMs);
+                }
             } catch (DateTimeParseException | ArithmeticException ignored) {
                 // A bad timestamp does not invalidate a known remaining fraction.
             }

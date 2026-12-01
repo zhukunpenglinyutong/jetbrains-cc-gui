@@ -44,7 +44,8 @@ opens the panel immediately. The panel shows the remaining percentage and local
 reset time for each available Gemini, Gemini Argon, and shared Claude/GPT window.
 Use Right Arrow to focus the panel and Left Arrow to return to the provider row.
 The selected chat model does not filter this account-wide view. Missing windows,
-out-of-range fractions, and invalid reset times are not shown. 0% is distinct
+out-of-range fractions, and invalid or already-passed reset times (an unused
+window reports the Unix epoch) are not shown. 0% is distinct
 from a nonzero remainder below 1%.
 
 The context bar in an Antigravity chat shows the same data reduced to the

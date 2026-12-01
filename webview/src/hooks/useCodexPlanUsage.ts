@@ -14,8 +14,8 @@ const UNAVAILABLE: PlanUsageSnapshot = { present: false };
 
 /** Bar windows in display order; the five-hour window binds the top level. */
 const BAR_WINDOWS = [
-  { key: 'fiveHour', id: 'codex-5h', label: '5h', periodType: '5h' },
-  { key: 'weekly', id: 'codex-weekly', label: '7d', periodType: 'weekly' },
+  { key: 'fiveHour', id: 'codex-5h', defaultHours: 5 },
+  { key: 'weekly', id: 'codex-weekly', defaultHours: 168 },
 ] as const;
 
 /** The short window is the one that runs out first, so it owns the top-level number. */
@@ -25,6 +25,12 @@ function toIsoReset(resetsAt: CodexSubscriptionQuotaWindow['resetsAt']): string 
   if (typeof resetsAt !== 'number') return null;
   const reset = new Date(resetsAt);
   return Number.isFinite(reset.getTime()) ? reset.toISOString() : null;
+}
+
+/** The span the payload reports (5h, 7d, 30d); the API can resize a slot's window. */
+function periodOf(windowHours: number | undefined, defaultHours: number): string {
+  const hours = typeof windowHours === 'number' && Number.isFinite(windowHours) && windowHours > 0 ? windowHours : defaultHours;
+  return hours % 24 === 0 ? `${hours / 24}d` : `${hours}h`;
 }
 
 function usedPercentOf(entry: CodexSubscriptionQuotaWindow): number | null {
@@ -41,7 +47,7 @@ function usedPercentOf(entry: CodexSubscriptionQuotaWindow): number | null {
 /**
  * Project the subscription payload onto the shared context-bar indicator.
  */
-export function planUsageSnapshotFromCodexQuota(quota: CodexSubscriptionQuotaSnapshot): PlanUsageSnapshot {
+export function planUsageSnapshotFromCodexQuota(quota: CodexSubscriptionQuotaSnapshot, now = Date.now()): PlanUsageSnapshot {
   if (quota.status !== 'ok' || quota.reasonCode === 'api_key_mode') return UNAVAILABLE;
 
   const windows: CapacityWindow[] = [];
@@ -49,12 +55,15 @@ export function planUsageSnapshotFromCodexQuota(quota: CodexSubscriptionQuotaSna
     const entry = quota.windows[spec.key];
     const usedPct = usedPercentOf(entry);
     if (usedPct === null) continue;
+    // A window that has already reset starts from zero; a cached reading of it would overstate usage.
+    if (typeof entry.resetsAt === 'number' && entry.resetsAt > 0 && entry.resetsAt <= now) continue;
+    const period = periodOf(entry.windowHours, spec.defaultHours);
     windows.push({
       id: spec.id,
-      label: spec.label,
+      label: period,
       usedPct,
       resetAt: toIsoReset(entry.resetsAt),
-      periodType: spec.periodType,
+      periodType: period,
     });
   }
   const binding = windows.find((candidate) => candidate.id === BINDING_WINDOW_ID) ?? windows[0];
