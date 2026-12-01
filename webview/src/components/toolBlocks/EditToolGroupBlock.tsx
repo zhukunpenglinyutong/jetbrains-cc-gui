@@ -1,16 +1,15 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { openFile, showDiff, refreshFile } from '../../utils/bridge';
+import { openFile, showDiff, showMultiEditDiff, refreshFile } from '../../utils/bridge';
 import { getFileIcon } from '../../utils/fileIcons';
 import { resolveToolTarget, getToolLineInfo } from '../../utils/toolPresentation';
 import { normalizeToolInput } from '../../utils/toolInputNormalization';
 import { useResolvedFileLinkTooltip } from '../../hooks/useResolvedFileLinkTooltip';
-import { useIsToolDenied } from '../../hooks/useIsToolDenied';
 import { readPatchFiles, readPatchOutcome } from '../../utils/codexPatch';
 import { PATCH_TOOL_NAMES, isToolName } from '../../utils/toolConstants';
 import { editGroupCollapsePreference } from '../../utils/editGroupCollapsePreference';
 import { usePreferredExpanded } from '../../hooks/usePreferredExpanded';
-import EditDiffView, { type DiffResult } from './EditDiffView';
+import EditDiffView, { computeDiff, type DiffResult } from './EditDiffView';
 import GenericToolBlock from './GenericToolBlock';
 import ToolDetailsAccordion from './ToolDetailsAccordion';
 import type { EditToolItem } from './EditToolBlock';
@@ -34,6 +33,29 @@ interface EditItem {
   errorOutput?: unknown;
   patchKind?: 'add' | 'delete' | 'update' | 'move';
   sourcePath?: string;
+  /** The edit replaced every occurrence, which matters when the batch diff is rebuilt. */
+  replaceAll?: boolean;
+}
+
+/** One list row: every edit of the batch that targets the same file. */
+interface EditRow {
+  /** Row identity across re-parses: a merged row must not close while edits stream in. */
+  key: string;
+  filePath: string;
+  openPath: string;
+  displayPath: string;
+  fileName: string;
+  edits: EditItem[];
+  additions: number;
+  deletions: number;
+  /** First location any edit of the file reported; the click-to-open target of the row. */
+  lineStart?: number;
+  lineEnd?: number;
+  /** Settled only once every edit settled; a denied edit counts as settled. */
+  isCompleted: boolean;
+  isError: boolean;
+  isUnknown: boolean;
+  errorOutputs: unknown[];
 }
 
 interface EditToolGroupBlockProps {
@@ -222,6 +244,8 @@ function parseEditItem(item: EditToolItem): EditItem | null {
     isCompleted,
     isError,
     toolId: item.toolId,
+    replaceAll: typeof input.replace_all === 'boolean' ? input.replace_all
+      : typeof input.replaceAll === 'boolean' ? input.replaceAll : undefined,
   };
 }
 
@@ -265,69 +289,132 @@ function getFileIconSvg(fileName: string): string {
   return getFileIcon(extension ?? '', fileName);
 }
 
-/** Stable row identity across re-parses: one tool can patch several files. */
-function previewKeyOf(item: EditItem): string {
-  return `${item.toolId ?? ''}:${item.filePath}`;
+/** A denied tool never ran: it counts as failed, like the row status indicator shows. */
+function isDeniedEdit(item: EditItem): boolean {
+  return item.toolId ? window.__deniedToolIds?.has(item.toolId) ?? false : false;
+}
+
+/** Separator-only path differences must not split one file into two rows. */
+function editRowKey(item: EditItem): string {
+  return item.openPath.replace(/\\/g, '/');
+}
+
+/** Supplied hunks preview inline; plain string edits open the IDEA diff instead. */
+function hasHunkPreview(row: EditRow): boolean {
+  return row.edits.some(edit => edit.diff);
+}
+
+/** Merge every edit of one file into a single row so their changes can be diffed at once. */
+function groupEditRows(editItems: EditItem[]): EditRow[] {
+  const rows: EditRow[] = [];
+  const rowByKey = new Map<string, EditRow>();
+  for (const item of editItems) {
+    const isError = item.isError || isDeniedEdit(item);
+    const key = editRowKey(item);
+    const existing = rowByKey.get(key);
+    if (existing) {
+      existing.edits.push(item);
+      existing.additions += item.additions;
+      existing.deletions += item.deletions;
+      if (!existing.lineStart) {
+        existing.lineStart = item.lineStart;
+        existing.lineEnd = item.lineEnd;
+      }
+      existing.isCompleted = existing.isCompleted && (item.isCompleted || isError);
+      existing.isError = existing.isError || isError;
+      existing.isUnknown = existing.isUnknown || (!isError && !!item.isUnknown);
+      if (item.errorOutput != null) existing.errorOutputs.push(item.errorOutput);
+      continue;
+    }
+    const row: EditRow = {
+      key,
+      filePath: item.filePath,
+      openPath: item.openPath,
+      displayPath: item.displayPath,
+      fileName: item.fileName,
+      edits: [item],
+      additions: item.additions,
+      deletions: item.deletions,
+      lineStart: item.lineStart,
+      lineEnd: item.lineEnd,
+      isCompleted: item.isCompleted || isError,
+      isError,
+      isUnknown: !isError && !!item.isUnknown,
+      errorOutputs: item.errorOutput != null ? [item.errorOutput] : [],
+    };
+    rowByKey.set(key, row);
+    rows.push(row);
+  }
+  return rows;
 }
 
 interface EditFileItemProps {
-  item: EditItem;
-  onFileClick: (item: EditItem, e: React.MouseEvent) => void;
-  onShowDiff: (item: EditItem, e: React.MouseEvent) => void;
+  row: EditRow;
+  onFileClick: (row: EditRow, e: React.MouseEvent) => void;
+  onShowDiff: (row: EditRow, e: React.MouseEvent) => void;
   onRefresh: (filePath: string, e: React.MouseEvent) => void;
   t: (key: string, opts?: Record<string, unknown>) => string;
   previewExpanded: boolean;
 }
 
-const EditFileItem = ({ item, onFileClick, onShowDiff, onRefresh, t, previewExpanded }: EditFileItemProps) => {
-  const fileLinkTooltip = useResolvedFileLinkTooltip(item.filePath, item.displayPath);
-  const denied = useIsToolDenied(item.toolId);
-  const isError = item.isError || denied;
-  const description = item.patchKind
-    ? `${t(`tools.patchKind.${item.patchKind}`)}: ${item.sourcePath}${item.patchKind === 'move' ? ` → ${item.openPath}` : ''}`
+const EditFileItem = ({ row, onFileClick, onShowDiff, onRefresh, t, previewExpanded }: EditFileItemProps) => {
+  const fileLinkTooltip = useResolvedFileLinkTooltip(row.filePath, row.displayPath);
+  const isError = row.isError;
+  const isMerged = row.edits.length > 1;
+  const describedEdit = row.edits.find(edit => edit.patchKind);
+  const description = describedEdit?.patchKind
+    ? `${t(`tools.patchKind.${describedEdit.patchKind}`)}: ${describedEdit.sourcePath}${describedEdit.patchKind === 'move' ? ` → ${describedEdit.openPath}` : ''}`
     : undefined;
+  // A string edit merged into a row with hunks previews its own replacement.
+  const previews = previewExpanded ? row.edits.map(edit => edit.diff
+    ?? computeDiff(edit.oldString ? edit.oldString.split('\n') : [], edit.newString ? edit.newString.split('\n') : [])) : [];
 
   return (
-    <div data-tool-id={item.toolId}>
+    <div data-tool-id={row.edits[0].toolId}>
     <div className="file-list-item" style={FILE_LIST_ITEM_STYLE} title={description}>
       <span
         style={FILE_ICON_STYLE}
-        dangerouslySetInnerHTML={{ __html: getFileIconSvg(item.fileName) }}
+        dangerouslySetInnerHTML={{ __html: getFileIconSvg(row.fileName) }}
       />
       <span
         className="clickable-file"
-        onClick={(e) => onFileClick(item, e)}
+        onClick={(e) => onFileClick(row, e)}
         style={FILE_NAME_STYLE}
         {...fileLinkTooltip}
       >
-        {item.displayPath}
+        {row.displayPath}
       </span>
 
-      {(item.lineStart || item.additions > 0 || item.deletions > 0) && (
+      {(row.lineStart || isMerged || row.additions > 0 || row.deletions > 0) && (
         <span className="code-font-surface" style={ITEM_STATS_STYLE}>
-          {item.lineStart && (
+          {isMerged && (
             <span style={LINE_INFO_STYLE}>
-              {item.lineEnd && item.lineEnd !== item.lineStart
-                ? t('tools.lineRange', { start: item.lineStart, end: item.lineEnd })
-                : t('tools.lineSingle', { line: item.lineStart })}
+              {t('tools.editGroupEditCount', { count: row.edits.length })}
             </span>
           )}
-          {item.additions > 0 && <span style={ADDED_TEXT_STYLE}>+{item.additions}</span>}
-          {item.additions > 0 && item.deletions > 0 && <span style={ITEM_STATS_SPACER_STYLE} />}
-          {item.deletions > 0 && <span style={DELETED_TEXT_STYLE}>-{item.deletions}</span>}
+          {!isMerged && row.lineStart && (
+            <span style={LINE_INFO_STYLE}>
+              {row.lineEnd && row.lineEnd !== row.lineStart
+                ? t('tools.lineRange', { start: row.lineStart, end: row.lineEnd })
+                : t('tools.lineSingle', { line: row.lineStart })}
+            </span>
+          )}
+          {row.additions > 0 && <span style={ADDED_TEXT_STYLE}>+{row.additions}</span>}
+          {row.additions > 0 && row.deletions > 0 && <span style={ITEM_STATS_SPACER_STYLE} />}
+          {row.deletions > 0 && <span style={DELETED_TEXT_STYLE}>-{row.deletions}</span>}
         </span>
       )}
 
       <div style={ACTIONS_STYLE}>
         <button
-          onClick={(e) => onShowDiff(item, e)}
+          onClick={(e) => onShowDiff(row, e)}
           title={t('tools.showDiffInIdea')}
           className="edit-group-action-btn"
         >
           <span className="codicon codicon-diff" style={ACTION_ICON_STYLE} />
         </button>
         <button
-          onClick={(e) => onRefresh(item.openPath, e)}
+          onClick={(e) => onRefresh(row.openPath, e)}
           title={t('tools.refreshFileInIdea')}
           className="edit-group-action-btn"
         >
@@ -336,15 +423,17 @@ const EditFileItem = ({ item, onFileClick, onShowDiff, onRefresh, t, previewExpa
       </div>
 
       <div
-        className={`tool-status-indicator ${isError ? 'error' : item.isUnknown ? 'unknown' : item.isCompleted ? 'completed' : 'pending'}`}
-        title={item.isUnknown && !isError ? t('tools.resultUnknown') : undefined}
+        className={`tool-status-indicator ${isError ? 'error' : row.isUnknown ? 'unknown' : row.isCompleted ? 'completed' : 'pending'}`}
+        title={row.isUnknown && !isError ? t('tools.resultUnknown') : undefined}
         style={STATUS_INDICATOR_STYLE}
       />
     </div>
-    {previewExpanded && item.diff && (item.diff.lines.length ? <EditDiffView diff={item.diff} />
-      : <div className="edit-empty-diff">{t('tools.patchNoDiff')}</div>)}
-    {previewExpanded && isError && item.errorOutput != null && <ToolDetailsAccordion expanded
-      otherParams={[[t('tools.errorOutput'), item.errorOutput]]} resultImages={[]} />}
+    {previews.map((diff, index) => diff.lines.length ? <EditDiffView key={index} diff={diff} />
+      : <div key={index} className="edit-empty-diff">{t('tools.patchNoDiff')}</div>)}
+    {previewExpanded && isError && row.errorOutputs.map((output, index) => (
+      <ToolDetailsAccordion key={index} expanded
+        otherParams={[[t('tools.errorOutput'), output]]} resultImages={[]} />
+    ))}
     </div>
   );
 };
@@ -361,6 +450,8 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
 
   // Parse all items
   const { editItems, opaqueItems } = useMemo(() => collectEditItems(items), [items]);
+  // One row per file; the header keeps counting edit operations.
+  const rows = useMemo(() => groupEditRows(editItems), [editItems]);
 
   // Auto-refresh completed files in IDEA
   useEffect(() => {
@@ -384,14 +475,8 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
   // Calculate totals
   const totalAdditions = editItems.reduce((sum, item) => sum + item.additions, 0);
   const totalDeletions = editItems.reduce((sum, item) => sum + item.deletions, 0);
-  // Match EditFileItem's error semantics: a denied tool counts as failed.
-  const isItemDenied = (item: EditItem) => item.toolId
-    ? window.__deniedToolIds?.has(item.toolId) ?? false
-    : false;
-  // A denied row is terminal (the user rejected it): count it as settled so the
-  // header progress does not stick below total forever.
-  const completedCount = editItems.filter(item => item.isCompleted || isItemDenied(item)).length;
-  const errorCount = editItems.filter(item => item.isError || isItemDenied(item)).length;
+  const completedCount = editItems.filter(item => item.isCompleted || isDeniedEdit(item)).length;
+  const errorCount = editItems.filter(item => item.isError || isDeniedEdit(item)).length;
   const allSucceeded = completedCount === editItems.length && errorCount === 0
     && editItems.every(item => !item.isUnknown);
 
@@ -416,21 +501,32 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
     overflowX: 'hidden',
   };
 
-  const handleFileClick = (item: EditItem, e: React.MouseEvent) => {
+  const handleFileClick = (row: EditRow, e: React.MouseEvent) => {
     e.stopPropagation();
-    openFile(item.openPath, item.lineStart, item.lineEnd);
+    openFile(row.openPath, row.lineStart, row.lineEnd);
   };
 
-  const handleShowDiff = (item: EditItem, e: React.MouseEvent) => {
+  const handleShowDiff = (row: EditRow, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (item.diff) {
+    if (hasHunkPreview(row)) {
       // Track the row key: an index drifts when native snapshots insert or
       // reorder rows, and the item object itself is rebuilt on every update.
-      const key = previewKeyOf(item);
-      setPreviewKey(previous => previous === key ? null : key);
+      setPreviewKey(previous => previous === row.key ? null : row.key);
       return;
     }
-    showDiff(item.openPath, item.oldString, item.newString, t('tools.editPrefix', { fileName: item.fileName }));
+    // Failed and denied edits never changed the file, so they have no place in
+    // the before/after pair.
+    const appliedEdits = row.edits.filter(edit => !edit.isError && !isDeniedEdit(edit));
+    if (appliedEdits.length > 1) {
+      // The IDE side reads the file and reverses this batch's edits to build the
+      // "before" side, so every change of the file lands in one diff window.
+      showMultiEditDiff(row.openPath, appliedEdits.map(edit => ({
+        oldString: edit.oldString, newString: edit.newString, replaceAll: edit.replaceAll,
+      })));
+      return;
+    }
+    const edit = appliedEdits[0] ?? row.edits[0];
+    showDiff(edit.openPath, edit.oldString, edit.newString, t('tools.editPrefix', { fileName: edit.fileName }));
   };
 
   const handleRefresh = (filePath: string, e: React.MouseEvent) => {
@@ -498,15 +594,15 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
           className="task-details file-list-container"
           style={detailsStyle}
         >
-          {editItems.map((item, index) => (
+          {rows.map(row => (
             <EditFileItem
-              key={index}
-              item={item}
+              key={row.key}
+              row={row}
               onFileClick={handleFileClick}
               onShowDiff={handleShowDiff}
               onRefresh={handleRefresh}
               t={t}
-              previewExpanded={previewKey === previewKeyOf(item)}
+              previewExpanded={hasHunkPreview(row) && previewKey === row.key}
             />
           ))}
         </div>
