@@ -92,6 +92,7 @@ const GroupedBlockView = memo(function GroupedBlockView({
       return (
         <div className="content-block">
           <ReadToolBlock
+            name={readItems[0].name}
             input={readItems[0].input}
             result={readItems[0].result}
             toolId={readItems[0].toolId}

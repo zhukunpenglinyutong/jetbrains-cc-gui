@@ -72,10 +72,15 @@ public class GeminiHistoryReader {
     /** Same whitelist the shared delete service enforces before any path is resolved. */
     private static final String SAFE_ID_PATTERN = "^[A-Za-z0-9._-]+$";
 
-    // Live step_type enum values (integer column, verified against agy 1.1.22).
+    // Live step_type enum values (integer column, verified against agy 1.1.22, extended 2026-12-01).
     private static final int STEP_TYPE_USER = 14;
     private static final int STEP_TYPE_AGENT = 15;
+    private static final int STEP_TYPE_ERROR = 17;
+    private static final int STEP_TYPE_CHECKPOINT = 23;
     private static final int STEP_TYPE_TOOL = 132;
+    /** The CLI wraps a checkpoint summary in this element; the webview wants plain Markdown. */
+    private static final String COMPACT_SUMMARY_OPEN = "<summary>";
+    private static final String COMPACT_SUMMARY_CLOSE = "</summary>";
 
     private static final int MAX_SCAN_CACHE_ENTRIES = 2048;
     private static final Map<Path, CachedScanMeta> SCAN_META_CACHE = new ConcurrentHashMap<>();
@@ -730,10 +735,19 @@ public class GeminiHistoryReader {
                     }
                     continue;
                 }
+                if (role == StepRole.IGNORED) {
+                    continue;
+                }
                 byte[] payload = rs.getBytes("step_payload");
                 boolean stepIsError = hasStatusColumn && isErrorStepStatus(rs.getObject("status"));
                 List<JsonObject> envelopes = decodeCurrentStep(
                         role, payload, ++counter, emittedToolUseIds, stepIsError);
+                if (role == StepRole.CHECKPOINT) {
+                    // A compaction checkpoint is a boundary, not a turn: it must not
+                    // touch turn accounting (the preserved steps around it already do).
+                    messages.addAll(envelopes);
+                    continue;
+                }
                 JsonObject stepUsage = (role == StepRole.AGENT && hasMetadataColumn)
                         ? decodeStepUsage(rs.getBytes("metadata"))
                         : null;
@@ -811,14 +825,25 @@ public class GeminiHistoryReader {
         return usage;
     }
 
-    private enum StepRole { USER, AGENT, TOOL }
+    private enum StepRole {
+        USER, AGENT, TOOL, CHECKPOINT,
+        /**
+         * A recognised step that carries no user-visible transcript content. It is
+         * skipped without being reported as an unknown step type, so the
+         * "unknown step_type" log line keeps pointing at genuinely new shapes.
+         */
+        IGNORED
+    }
 
     /**
-     * The step_type column is an integer enum in live databases (14/15/132; 101 and
-     * 17/23/90/98 among other values are CLI-injected/context bookkeeping, not
-     * conversation turns — skipped deliberately, summarized in one log line per
-     * load). Fixture databases and future CLI revisions may carry the role as text
-     * instead.
+     * The step_type column is an integer enum in live databases. Conversation turns
+     * are 14 (user), 15 (agent) and 132 (tool); 23 is the CHECKPOINT the CLI writes
+     * when it compacts the conversation (decoded into the compact-summary card);
+     * 17 (error_message) records a retried API failure, which the live stream also
+     * receives but never renders — it is skipped on purpose so history matches what
+     * the turn showed. Remaining values (101, 90, 98, …) are CLI bookkeeping and are
+     * summarised in one log line per load. Fixture databases and future CLI
+     * revisions may carry the role as text instead.
      */
     private static StepRole roleOf(Object stepType) {
         if (stepType instanceof Number) {
@@ -832,16 +857,26 @@ public class GeminiHistoryReader {
             if (value == STEP_TYPE_TOOL) {
                 return StepRole.TOOL;
             }
+            if (value == STEP_TYPE_CHECKPOINT) {
+                return StepRole.CHECKPOINT;
+            }
+            if (value == STEP_TYPE_ERROR) {
+                return StepRole.IGNORED;
+            }
             return null;
         }
         if (stepType instanceof String) {
-            switch (((String) stepType).trim().toLowerCase()) {
+            switch (((String) stepType).trim().toLowerCase(Locale.ROOT)) {
                 case "user":
                     return StepRole.USER;
                 case "agent":
                     return StepRole.AGENT;
                 case "tool":
                     return StepRole.TOOL;
+                case "checkpoint":
+                    return StepRole.CHECKPOINT;
+                case "error_message":
+                    return StepRole.IGNORED;
                 default:
                     return null;
             }
@@ -1020,6 +1055,14 @@ public class GeminiHistoryReader {
                             out.add(buildToolResultMessage(callId, truncate(summary, MAX_TOOL_RESULT_CHARS)));
                         }
                     }
+                }
+                break;
+            }
+            case CHECKPOINT: {
+                String summary = decodeCheckpointSummary(fields);
+                if (summary != null && !summary.isBlank()) {
+                    out.add(buildCompactSummaryMessage(summary, decodeStepTimestamp(fields),
+                            "gemini-compact-" + counter));
                 }
                 break;
             }
@@ -1346,6 +1389,58 @@ public class GeminiHistoryReader {
         return null;
     }
 
+    /**
+     * Field 30 carries the CHECKPOINT payload the CLI writes when it compacts the
+     * conversation; 30.5 is the summary text wrapped in a {@code <summary>} element
+     * that the terminal renders as a card. The wrapper is stripped because the
+     * webview renders the body as Markdown, where a bare {@code <summary>} line
+     * would read as markup instead of text.
+     */
+    private static String decodeCheckpointSummary(ProtoFields fields) {
+        ProtoFields checkpoint = fields.firstMessage(30);
+        String summary = checkpoint != null ? checkpoint.string(5) : null;
+        if (summary == null || summary.isBlank()) {
+            // Flat fixture shape: the summary rides on field 1/2 like a turn would.
+            summary = fields.string(1);
+            if (summary == null || summary.isBlank()) {
+                summary = fields.string(2);
+            }
+        }
+        if (summary == null) {
+            return null;
+        }
+        String body = summary.trim();
+        if (body.startsWith(COMPACT_SUMMARY_OPEN)) {
+            body = body.substring(COMPACT_SUMMARY_OPEN.length());
+            // The wrapper closes before any trailing text, so drop its last close tag only.
+            int close = body.lastIndexOf(COMPACT_SUMMARY_CLOSE);
+            if (close >= 0) {
+                body = body.substring(0, close) + body.substring(close + COMPACT_SUMMARY_CLOSE.length());
+            }
+        }
+        return body.trim();
+    }
+
+    /**
+     * Field 5.1 is the step timestamp ({@code seconds} 1, {@code nanos} 2) the CLI
+     * recorded for the step — the only clock the checkpoint payload carries.
+     *
+     * @return epoch milliseconds, or null when the payload has no usable timestamp
+     */
+    private static Long decodeStepTimestamp(ProtoFields fields) {
+        ProtoFields step = fields.firstMessage(5);
+        ProtoFields timestamp = step != null ? step.firstMessage(1) : null;
+        if (timestamp == null) {
+            return null;
+        }
+        long seconds = timestamp.varints.getOrDefault(1, 0L);
+        if (seconds <= 0) {
+            return null;
+        }
+        long nanos = timestamp.varints.getOrDefault(2, 0L);
+        return seconds * 1000L + nanos / 1_000_000L;
+    }
+
     // ── Envelope builders (shared Claude-compatible load format) ─────────────
 
     private static JsonObject buildUserTextMessage(String text, String uuid) {
@@ -1358,6 +1453,42 @@ public class GeminiHistoryReader {
         JsonObject block = new JsonObject();
         block.addProperty("type", "text");
         block.addProperty("text", text);
+        content.add(block);
+        message.add("content", content);
+        root.add("message", message);
+        return root;
+    }
+
+    /**
+     * A compaction checkpoint as the shared compact-summary envelope.
+     *
+     * <p>The webview renders any message whose raw carries {@code isCompactSummary} as
+     * the collapsible {@code CompactSummaryBlock} Claude and Codex already use, so the
+     * shape stays Claude-compatible on purpose: the summary sits where a user turn
+     * would, and the metadata reports the compaction as native — the CLI wrote it, the
+     * plugin only decoded it. No summarized-count is reported: the payload exposes step
+     * indices, and the card's label counts messages, so a number here would be a
+     * different unit wearing the wrong name.
+     */
+    private static JsonObject buildCompactSummaryMessage(String summary, Long timestampMs, String uuid) {
+        JsonObject root = new JsonObject();
+        root.addProperty("type", "user");
+        root.addProperty("uuid", uuid);
+        root.addProperty("isCompactSummary", true);
+        JsonObject metadata = new JsonObject();
+        metadata.addProperty("native", true);
+        metadata.addProperty("status", "completed");
+        if (timestampMs != null && timestampMs > 0) {
+            metadata.addProperty("timestamp", timestampMs);
+            metadata.addProperty("timestampSource", "item");
+        }
+        root.add("summarizeMetadata", metadata);
+        JsonObject message = new JsonObject();
+        message.addProperty("role", "user");
+        JsonArray content = new JsonArray();
+        JsonObject block = new JsonObject();
+        block.addProperty("type", "text");
+        block.addProperty("text", summary);
         content.add(block);
         message.add("content", content);
         root.add("message", message);

@@ -62,7 +62,7 @@ const ToolSummarySection = ({
           ))}
         </span>
       )}
-      {lineInfo.start && (
+      {Boolean(lineInfo.start) && (
         <span className="tool-title-summary" style={LINE_INFO_STYLE}>
           {lineInfo.end && lineInfo.end !== lineInfo.start
             ? t('tools.lineRange', { start: lineInfo.start, end: lineInfo.end })

@@ -14,7 +14,7 @@ export interface ReadToolDerivedState {
 
 /**
  * Derives all render-time state for ReadToolBlock from its props.
- * Pure extraction of the previous inline computation — no behavior change.
+ * Accepts normalized arguments so agy and the shared read tools show the same line ranges.
  */
 export const deriveReadToolState = (
   input: ToolInput,
@@ -38,6 +38,8 @@ export const deriveReadToolState = (
     key !== 'file_path' &&
     key !== 'target_file' &&
     key !== 'path' &&
+    key !== 'Path' &&
+    key !== 'AbsolutePath' &&
     key !== 'command' &&    // Omit Codex command field
     key !== 'workdir' &&    // Omit Codex workdir field
     key !== 'description'   // Omit Codex description field

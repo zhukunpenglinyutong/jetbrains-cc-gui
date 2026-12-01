@@ -59,6 +59,10 @@ describe('finalizeTodosForSettledTurn', () => {
     expect(finalizeTodosForSettledTurn(todos, false, 'codex')).toEqual(todos);
   });
 
+  it('keeps agy update_steps state authoritative when the main turn settles', () => {
+    expect(finalizeTodosForSettledTurn(todos, false, 'gemini')).toEqual(todos);
+  });
+
   it('keeps the existing Claude settled-task behavior', () => {
     expect(finalizeTodosForSettledTurn(todos, false, 'claude')).toEqual([
       { content: 'Implement', status: 'completed' },

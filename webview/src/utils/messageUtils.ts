@@ -751,9 +751,14 @@ export function mergeConsecutiveAssistantMessages(
 
     // For messages without __turnId (loaded from history), allow merging across
     // tool_use boundary so that tool-execution and final answer appear as one block.
-    // For streaming messages (with __turnId), keep tool_use separated from answer.
+    // Inter-turn follow-up steps sharing one __turnId behave identically to history
+    // rows so multi-step background turns stay in a single bubble instead of splitting
+    // every text/tool round with message dividers.
+    // For regular streaming messages (with __turnId), keep tool_use separated from answer.
     const bothLackTurnId = prevTurnId === undefined && nextTurnId === undefined;
-    if (!bothLackTurnId && previousSummary.hasToolUse !== nextSummary.hasToolUse) {
+    const sameInterTurnFollowUp =
+      previous.__interTurn === true && next.__interTurn === true && prevTurnId === nextTurnId;
+    if (!bothLackTurnId && !sameInterTurnFollowUp && previousSummary.hasToolUse !== nextSummary.hasToolUse) {
       return false;
     }
 

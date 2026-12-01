@@ -1,7 +1,7 @@
-import { cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { TFunction } from 'i18next';
-import type { ClaudeContentBlock, ClaudeMessage } from '../types';
+import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../types';
 import { sliceLatestConversationTurn } from '../utils/turnScope';
 import { deriveSessionTitle, deriveTodosForTurn, useChatComputations } from './useChatComputations';
 
@@ -37,11 +37,11 @@ describe('session tool result snapshots', () => {
   };
   const histories = {};
   const sessionRef = { current: 'session-a' };
-  const mount = (messages: ClaudeMessage[]) => renderHook(
+  const mount = (messages: ClaudeMessage[], currentProvider = 'claude') => renderHook(
     ({ messages: current, sessionId }) => useChatComputations({
       t: translate, messages: current, mergedMessages: current,
       subagentHistories: histories, customSessionTitle: null, restoredSessionTitle: null,
-      streamingActive: true, currentProvider: 'claude', currentSessionId: sessionId,
+      streamingActive: true, currentProvider, currentSessionId: sessionId,
       currentSessionIdRef: sessionRef, getMessageText: text, getContentBlocks: blocks,
     }),
     { initialProps: { messages, sessionId: 'session-a' } },
@@ -103,9 +103,123 @@ describe('session tool result snapshots', () => {
     rerender({ messages: [resultMessage('tool', 'older history'), original, unrelated, revised], sessionId: 'session-a' });
     expect(result.current.findToolResult('tool', 0)?.content).toBe('denied');
   });
+
+  it('keeps the agy checklist through a new turn until an update succeeds', () => {
+    const plan = (id: string, steps: unknown[]): ClaudeMessage => ({
+      type: 'assistant', raw: { content: [toolUse(id, 'update_steps', { steps })] },
+    });
+    const first = [user('Plan the work'), plan('initial', [{ title: 'Review output', status: 'pending' }]),
+      resultMessage('initial', 'Saved')];
+    const { result, rerender } = mount(first, 'gemini');
+    const oldPlan = [{ content: 'Review output', status: 'pending' }];
+    expect(result.current.globalTodos).toEqual(oldPlan);
+
+    const attemptedClear = [...first, user('Clear the plan'), plan('clear', [])];
+    rerender({ messages: attemptedClear, sessionId: 'session-a' });
+    expect(result.current.globalTodos).toEqual(oldPlan);
+    rerender({ messages: [...attemptedClear, resultMessage('clear', 'Denied', true)], sessionId: 'session-a' });
+    expect(result.current.globalTodos).toEqual(oldPlan);
+    rerender({ messages: [...attemptedClear, resultMessage('clear', 'Cleared')], sessionId: 'session-a' });
+    expect(result.current.globalTodos).toEqual([]);
+  });
+
+  it('remembers only the agy edit reviewed by the user, even after tool IDs change on reload', () => {
+    const path = '/project/review.txt';
+    const edit = (id: string, oldText: string, newText: string): ClaudeMessage[] => [
+      { type: 'assistant', raw: { content: [toolUse(id, 'edit_file', { Path: path, Target: oldText, Replacement: newText })] } },
+      resultMessage(id, 'Edited'),
+    ];
+    const original = edit('10', 'before', 'first edit');
+    const later = edit('14', 'first edit', 'second edit');
+    const { result, rerender, unmount } = mount(original, 'gemini');
+    try {
+      const operations = result.current.filteredFileChanges[0].operations;
+      expect(operations).toHaveLength(1);
+      rerender({ messages: [...original, ...later], sessionId: 'session-a' });
+      act(() => window.handleDiffResult?.(JSON.stringify({
+        filePath: path, action: 'APPLY', provider: 'gemini', sessionId: 'session-a',
+        ledgerKeys: operations.map(({ ledgerKey }) => ledgerKey),
+      })));
+      expect(result.current.filteredFileChanges[0].operations.map(({ newString }) => newString)).toEqual(['second edit']);
+      unmount();
+
+      const restored = mount([...edit('stored-10', 'before', 'first edit'),
+        ...edit('stored-14', 'first edit', 'second edit')], 'gemini');
+      expect(restored.result.current.filteredFileChanges[0].operations.map(({ newString }) => newString)).toEqual(['second edit']);
+    } finally {
+      localStorage.removeItem('confirmed-edits-session-a');
+    }
+  });
+
+  it('populates file change counts once thin streaming edit_file parameters are enriched from DB', () => {
+    const thinEdit: ClaudeMessage = {
+      type: 'assistant',
+      raw: { content: [toolUse('edit-live-1', 'edit_file', { Path: '/project/live.ts' })] },
+    };
+    const res = resultMessage('edit-live-1', 'ok');
+    const { result, rerender } = mount([user('update live.ts'), thinEdit, res], 'gemini');
+    expect(result.current.filteredFileChanges).toEqual([]);
+
+    const enrichedEdit: ClaudeMessage = {
+      type: 'assistant',
+      raw: {
+        content: [toolUse('edit-live-1', 'edit_file', {
+          Path: '/project/live.ts',
+          Target: 'old line',
+          Replacement: 'new line 1\nnew line 2',
+        })],
+      },
+    };
+    rerender({ messages: [user('update live.ts'), enrichedEdit, res], sessionId: 'session-a' });
+    expect(result.current.filteredFileChanges).toHaveLength(1);
+    expect(result.current.filteredFileChanges[0]).toMatchObject({
+      filePath: '/project/live.ts',
+      additions: 2,
+      deletions: 1,
+    });
+  });
 });
 
 describe('deriveTodosForTurn', () => {
+  it('clears the agy plan when the latest snapshot has no steps', () => {
+    const messages = [
+      user('First request'),
+      assistant([toolUse('old', 'update_steps', { steps: [{ title: 'Old task', status: 'done' }] })]),
+      user('Clear the task list'),
+      assistant([toolUse('clear', 'update_steps', { steps: [] })]),
+    ];
+
+    const getToolResult = (id: string): ToolResultBlock => ({ type: 'tool_result', tool_use_id: id });
+    expect(deriveTodosForTurn(messages, getContentBlocks, true, 'gemini', getToolResult)).toEqual([]);
+    expect(deriveTodosForTurn(messages, getContentBlocks, false, 'gemini', getToolResult)).toEqual([]);
+  });
+
+  it('retains the previous agy plan when an attempted replacement fails', () => {
+    const messages = [
+      user('Track the task'),
+      assistant([toolUse('old', 'update_steps', { steps: [{ title: 'Original task', status: 'in_progress' }] })]),
+      assistant([toolUse('failed', 'update_steps', { steps: [] })]),
+    ];
+    const getToolResult = (id: string): ToolResultBlock => ({
+      type: 'tool_result', tool_use_id: id, is_error: id === 'failed',
+    });
+
+    expect(deriveTodosForTurn(messages, getContentBlocks, false, 'gemini', getToolResult)).toEqual([
+      { content: 'Original task', status: 'in_progress' },
+    ]);
+  });
+
+  it('keeps agy update_steps entries when deriveTodosForTurn is called without a tool-result resolver', () => {
+    const messages = [
+      user('Track the task'),
+      assistant([toolUse('step-1', 'update_steps', { steps: [{ title: 'Inspect files', status: 'in_progress' }] })]),
+    ];
+
+    expect(deriveTodosForTurn(messages, getContentBlocks, false, 'gemini')).toEqual([
+      { content: 'Inspect files', status: 'in_progress' },
+    ]);
+  });
+
   it('does not carry a completed plan into a new user turn', () => {
     const messages = [
       user('previous request'),

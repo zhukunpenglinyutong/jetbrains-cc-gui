@@ -47,6 +47,12 @@ function readReviewCheckpoint(storageKey: string): string[] {
   }
 }
 
+function collectReviewEditKeys(files: FileChange[]): string[] {
+  return files.flatMap(file => (file.operations ?? [])
+    .map((op: { editKey?: string; ledgerKey?: string }) => op.editKey ?? op.ledgerKey)
+    .filter((key: string | undefined): key is string => Boolean(key)));
+}
+
 /** Merge two acknowledgement lists, keeping order and dropping duplicates. */
 function mergeAcknowledged(existing: string[], added: string[]): string[] {
   const merged = new Set(existing);
@@ -142,6 +148,26 @@ export function useFileChangesManagement({
     processedFilesRef.current = processedFiles;
   }, [processedFiles]);
 
+  const rememberEdits = useCallback((operationKeys: string[], sessionId: string | null, targetsCurrent: boolean) => {
+    if (operationKeys.length === 0) return;
+    const storageKey = sessionId ? `${CONFIRMED_EDITS_PREFIX}${sessionId}` : null;
+    const previous = targetsCurrent ? confirmedEditsRef.current
+      : storageKey ? readReviewCheckpoint(storageKey) : [];
+    const next = mergeAcknowledged(previous, operationKeys);
+    if (targetsCurrent) {
+      confirmedEditsRef.current = next;
+      setConfirmedEdits(next);
+      pendingConfirmedEditsRef.current = sessionId ? null : next;
+    }
+    if (storageKey) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch (e) {
+        console.error('Failed to persist reviewed edits:', e);
+      }
+    }
+  }, []);
+
   // Callback after file undo success (triggered from StatusPanel)
   const handleUndoFile = useCallback((filePath: string, reviewedKeys?: string[], origin?: {
     sessionId: string | null; provider: string;
@@ -152,6 +178,17 @@ export function useFileChangesManagement({
     if (provider === 'codex') {
       reviewChanges(reviewedKeys ? [{ filePath, operations: reviewedKeys.map(ledgerKey => ({ ledgerKey })) }]
         : targetsCurrent ? (fileChangesRef?.current ?? []).filter(file => file.filePath === filePath) : [], sessionId);
+      return;
+    }
+    if (provider === 'gemini') {
+      const keys = reviewedKeys?.length
+        ? reviewedKeys
+        : targetsCurrent
+          ? collectReviewEditKeys((fileChangesRef?.current ?? []).filter(file => file.filePath === filePath))
+          : [];
+      if (keys.length > 0) {
+        rememberEdits(keys, sessionId ?? (targetsCurrent ? currentSessionIdRef.current : null), targetsCurrent);
+      }
       return;
     }
     const prev = targetsCurrent ? processedFilesRef.current
@@ -175,12 +212,17 @@ export function useFileChangesManagement({
         console.error('Failed to persist processed files:', e);
       }
     }
-  }, [currentSessionId, currentProvider, fileChangesRef, reviewChanges]);
+  }, [currentSessionId, currentSessionIdRef, currentProvider, fileChangesRef, reviewChanges, rememberEdits]);
 
   // Helper to add a file to the processed list with localStorage persistence
   const addFileToProcessed = useCallback((filePath: string) => {
     if (currentProvider === 'codex') {
       reviewChanges((fileChangesRef?.current ?? []).filter(file => file.filePath === filePath));
+      return;
+    }
+    if (currentProvider === 'gemini') {
+      const keys = collectReviewEditKeys((fileChangesRef?.current ?? []).filter(file => file.filePath === filePath));
+      rememberEdits(keys, currentSessionIdRef.current, true);
       return;
     }
     const prev = processedFilesRef.current;
@@ -201,11 +243,15 @@ export function useFileChangesManagement({
         console.error('Failed to persist processed files:', e);
       }
     }
-  }, [currentSessionIdRef, currentProvider, fileChangesRef, reviewChanges]);
+  }, [currentSessionIdRef, currentProvider, fileChangesRef, reviewChanges, rememberEdits]);
 
   // Callback after batch undo success (Discard All)
   const handleDiscardAll = useCallback((filteredFileChanges: FileChange[]) => {
     if (currentProvider === 'codex') { reviewChanges(filteredFileChanges); return; }
+    if (currentProvider === 'gemini') {
+      rememberEdits(collectReviewEditKeys(filteredFileChanges), currentSessionId, true);
+      return;
+    }
     const prev = processedFilesRef.current;
     const filesToAdd = filteredFileChanges.map(fc => fc.filePath);
     const newList = [...prev, ...filesToAdd.filter(f => !prev.includes(f))];
@@ -223,7 +269,7 @@ export function useFileChangesManagement({
         console.error('Failed to persist processed files:', e);
       }
     }
-  }, [currentSessionId, currentProvider, reviewChanges]);
+  }, [currentSessionId, currentProvider, reviewChanges, rememberEdits]);
 
   // Callback for Keep All - acknowledge the given operations so the ledger
   // rebuilds without them (the remaining changes start from a fresh baseline).
@@ -235,31 +281,10 @@ export function useFileChangesManagement({
     // a Keep All with nothing new to acknowledge still clears those marks.
     clearPersistedProcessedFiles(currentSessionIdRef.current);
 
-    if (operationKeys.length === 0) return;
-
-    const next = mergeAcknowledged(confirmedEditsRef.current, operationKeys);
-    confirmedEditsRef.current = next;
-    setConfirmedEdits(next);
-
     // Read the id from the ref: a freshly created session receives its id from
     // the backend asynchronously, so the state value can still be stale here.
-    const sessionId = currentSessionIdRef.current;
-    if (sessionId) {
-      try {
-        localStorage.setItem(
-          `${CONFIRMED_EDITS_PREFIX}${sessionId}`,
-          JSON.stringify(next)
-        );
-      } catch (e) {
-        console.error('Failed to persist Keep All state:', e);
-      }
-      pendingConfirmedEditsRef.current = null;
-      return;
-    }
-    // No id yet (a new session before the backend reports one). Hold the list so
-    // the acknowledgement is not lost when the session is reopened from history.
-    pendingConfirmedEditsRef.current = next;
-  }, [currentSessionIdRef]);
+    rememberEdits(operationKeys, currentSessionIdRef.current, true);
+  }, [currentSessionIdRef, rememberEdits]);
 
   // Callback for Keep All - acknowledge everything the ledger currently holds, so
   // the ledger rebuilds from whatever comes after. Codex records the ledger keys
@@ -270,9 +295,7 @@ export function useFileChangesManagement({
   const handleKeepAll = useCallback(() => {
     const files = fileChangesRef?.current ?? [];
     if (currentProvider === 'codex') { reviewChanges(files); return; }
-    const keys = files.flatMap(file => (file.operations ?? [])
-      .map((op: { editKey?: string }) => op.editKey)
-      .filter((key: string | undefined): key is string => Boolean(key)));
+    const keys = collectReviewEditKeys(files);
     // A finished agent's sidechain is only fetched once its card is expanded, so
     // its edits may be missing from the ledger; acknowledge the agent itself.
     // shortcut: background agents are skipped because their end is not known here;

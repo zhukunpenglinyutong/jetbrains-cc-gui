@@ -3,13 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { openFile, showDiff, showMultiEditDiff, refreshFile } from '../../utils/bridge';
 import { getFileIcon } from '../../utils/fileIcons';
 import { resolveToolTarget, getToolLineInfo } from '../../utils/toolPresentation';
-import { normalizeToolInput } from '../../utils/toolInputNormalization';
+import { hasIncompleteEditPair, normalizeToolInput } from '../../utils/toolInputNormalization';
 import { useResolvedFileLinkTooltip } from '../../hooks/useResolvedFileLinkTooltip';
 import { readPatchFiles, readPatchOutcome } from '../../utils/codexPatch';
 import { PATCH_TOOL_NAMES, isToolName } from '../../utils/toolConstants';
+import { diffLineStats } from '../../utils/sessionFileLedger';
 import { editGroupCollapsePreference } from '../../utils/editGroupCollapsePreference';
 import { usePreferredExpanded } from '../../hooks/usePreferredExpanded';
-import EditDiffView, { computeDiff, type DiffResult } from './EditDiffView';
+import EditDiffView, { computeChunkedEditDiff, computeTextDiff, type DiffResult } from './EditDiffView';
 import GenericToolBlock from './GenericToolBlock';
 import ToolDetailsAccordion from './ToolDetailsAccordion';
 import type { EditToolItem } from './EditToolBlock';
@@ -148,57 +149,6 @@ const FILE_LIST_ITEM_STYLE: React.CSSProperties = {
 };
 
 /**
- * Compute diff statistics (additions and deletions count)
- */
-function computeDiffStats(oldString: string, newString: string): { additions: number; deletions: number } {
-  const oldLines = oldString ? oldString.split('\n') : [];
-  const newLines = newString ? newString.split('\n') : [];
-
-  if (oldLines.length === 0 && newLines.length === 0) {
-    return { additions: 0, deletions: 0 };
-  }
-  if (oldLines.length === 0) {
-    return { additions: newLines.length, deletions: 0 };
-  }
-  if (newLines.length === 0) {
-    return { additions: 0, deletions: oldLines.length };
-  }
-
-  // Simple LCS-based diff count
-  const m = oldLines.length;
-  const n = newLines.length;
-  const dp: number[][] = Array(m + 1).fill(null).map(() => Array(n + 1).fill(0));
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (oldLines[i - 1] === newLines[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
-    }
-  }
-
-  let additions = 0;
-  let deletions = 0;
-  let i = m, j = n;
-
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      i--; j--;
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      additions++;
-      j--;
-    } else {
-      deletions++;
-      i--;
-    }
-  }
-
-  return { additions, deletions };
-}
-
-/**
  * Parse item to EditItem
  */
 function parseEditItem(item: EditToolItem): EditItem | null {
@@ -206,13 +156,7 @@ function parseEditItem(item: EditToolItem): EditItem | null {
   const input = item.input ? normalizeToolInput(item.name, item.input) : item.input;
   if (!input) return null;
 
-  const target = resolveToolTarget({
-    ...input,
-    file_path: (typeof input.file_path === 'string' ? input.file_path : undefined) ??
-      (typeof input.filePath === 'string' ? input.filePath : undefined),
-    target_file: (typeof input.target_file === 'string' ? input.target_file : undefined) ??
-      (typeof input.targetFile === 'string' ? input.targetFile : undefined),
-  }, item.name);
+  const target = resolveToolTarget(input, item.name);
 
   if (!target) return null;
 
@@ -225,7 +169,10 @@ function parseEditItem(item: EditToolItem): EditItem | null {
     (typeof input.newString === 'string' ? input.newString : undefined) ??
     '';
 
-  const { additions, deletions } = computeDiffStats(oldString, newString);
+  // A sparse event cannot prove that the absent side is empty.
+  const incompletePair = hasIncompleteEditPair(item.name, input);
+  const diff = computeChunkedEditDiff(input) ?? (incompletePair ? { lines: [], additions: 0, deletions: 0 } : undefined);
+  const { additions, deletions } = diff ?? diffLineStats(oldString, newString);
   const lineInfo = getToolLineInfo(input, target, result);
   const isCompleted = result !== undefined && result !== null;
   const isError = isCompleted && result?.is_error === true;
@@ -244,6 +191,8 @@ function parseEditItem(item: EditToolItem): EditItem | null {
     isCompleted,
     isError,
     toolId: item.toolId,
+    diff,
+    errorOutput: result?.content,
     replaceAll: typeof input.replace_all === 'boolean' ? input.replace_all
       : typeof input.replaceAll === 'boolean' ? input.replaceAll : undefined,
   };
@@ -256,6 +205,7 @@ function collectEditItems(items: EditToolItem[]) {
     if (!isToolName(item.name, PATCH_TOOL_NAMES)) {
       const edit = parseEditItem(item);
       if (edit) editItems.push(edit);
+      else opaqueItems.push(item);
       continue;
     }
     const files = readPatchFiles(item.input);
@@ -302,6 +252,21 @@ function editRowKey(item: EditItem): string {
 /** Supplied hunks preview inline; plain string edits open the IDEA diff instead. */
 function hasHunkPreview(row: EditRow): boolean {
   return row.edits.some(edit => edit.diff);
+}
+
+/** Failed, denied and still-running edits have not changed the file. */
+function appliedEdits(row: EditRow): EditItem[] {
+  return row.edits.filter(edit => edit.isCompleted && !edit.isError && !isDeniedEdit(edit));
+}
+
+/**
+ * A row toggles its inline preview when it has hunks, or when only failed/denied
+ * edits with error output remain, so there is no applied pair to hand to the IDE.
+ * The click handler, the button title and the expanded state share this check.
+ */
+function canPreviewInline(row: EditRow): boolean {
+  return hasHunkPreview(row)
+    || (row.isError && row.errorOutputs.length > 0 && appliedEdits(row).length === 0);
 }
 
 /** Merge every edit of one file into a single row so their changes can be diffed at once. */
@@ -367,7 +332,7 @@ const EditFileItem = ({ row, onFileClick, onShowDiff, onRefresh, t, previewExpan
     : undefined;
   // A string edit merged into a row with hunks previews its own replacement.
   const previews = previewExpanded ? row.edits.map(edit => edit.diff
-    ?? computeDiff(edit.oldString ? edit.oldString.split('\n') : [], edit.newString ? edit.newString.split('\n') : [])) : [];
+    ?? computeTextDiff(edit.oldString, edit.newString)) : [];
 
   return (
     <div data-tool-id={row.edits[0].toolId}>
@@ -385,14 +350,14 @@ const EditFileItem = ({ row, onFileClick, onShowDiff, onRefresh, t, previewExpan
         {row.displayPath}
       </span>
 
-      {(row.lineStart || isMerged || row.additions > 0 || row.deletions > 0) && (
+      {(Boolean(row.lineStart) || isMerged || row.additions > 0 || row.deletions > 0) && (
         <span className="code-font-surface" style={ITEM_STATS_STYLE}>
           {isMerged && (
             <span style={LINE_INFO_STYLE}>
               {t('tools.editGroupEditCount', { count: row.edits.length })}
             </span>
           )}
-          {!isMerged && row.lineStart && (
+          {!isMerged && Boolean(row.lineStart) && (
             <span style={LINE_INFO_STYLE}>
               {row.lineEnd && row.lineEnd !== row.lineStart
                 ? t('tools.lineRange', { start: row.lineStart, end: row.lineEnd })
@@ -408,7 +373,7 @@ const EditFileItem = ({ row, onFileClick, onShowDiff, onRefresh, t, previewExpan
       <div style={ACTIONS_STYLE}>
         <button
           onClick={(e) => onShowDiff(row, e)}
-          title={t('tools.showDiffInIdea')}
+          title={t(canPreviewInline(row) ? 'tools.diffButton' : 'tools.showDiffInIdea')}
           className="edit-group-action-btn"
         >
           <span className="codicon codicon-diff" style={ACTION_ICON_STYLE} />
@@ -509,25 +474,24 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
 
   const handleShowDiff = (row: EditRow, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (hasHunkPreview(row)) {
+    if (canPreviewInline(row)) {
       // Track the row key: an index drifts when native snapshots insert or
       // reorder rows, and the item object itself is rebuilt on every update.
       setPreviewKey(previous => previous === row.key ? null : row.key);
       return;
     }
-    // Failed, denied and still-running edits have not changed the file, so they
-    // have no place in the before/after pair.
-    const appliedEdits = row.edits.filter(edit => edit.isCompleted && !edit.isError && !isDeniedEdit(edit));
-    if (appliedEdits.length > 1) {
+    // Only applied edits belong in the before/after pair.
+    const applied = appliedEdits(row);
+    if (applied.length > 1) {
       // The IDE side reads the file and reverses this batch's edits to build the
       // "before" side, so every change of the file lands in one diff window. When
       // an edit cannot be placed in the file, it shows the edits alone instead.
-      showMultiEditDiff(row.openPath, appliedEdits.map(edit => ({
+      showMultiEditDiff(row.openPath, applied.map(edit => ({
         oldString: edit.oldString, newString: edit.newString, replaceAll: edit.replaceAll,
       })));
       return;
     }
-    const edit = appliedEdits[0] ?? row.edits[0];
+    const edit = applied[0] ?? row.edits[0];
     showDiff(edit.openPath, edit.oldString, edit.newString, t('tools.editPrefix', { fileName: edit.fileName }));
   };
 
@@ -604,7 +568,7 @@ const EditToolGroupBlock = ({ items }: EditToolGroupBlockProps) => {
               onShowDiff={handleShowDiff}
               onRefresh={handleRefresh}
               t={t}
-              previewExpanded={hasHunkPreview(row) && previewKey === row.key}
+              previewExpanded={canPreviewInline(row) && previewKey === row.key}
             />
           ))}
         </div>

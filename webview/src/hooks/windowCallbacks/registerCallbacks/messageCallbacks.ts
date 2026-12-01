@@ -34,6 +34,7 @@ import {
 import { clearDeferredTransitionUpdateMessages, releaseSessionTransition } from '../sessionTransition';
 import { parseSequence } from '../parseSequence';
 import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstruction';
+import { isToolResultOnlyUserMessage } from '../../../utils/turnScope';
 import { collectUnresolvedToolUseIds } from './streamingCallbacks';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
@@ -54,7 +55,8 @@ function interTurnBlockKey(block: unknown): string {
  * (thinking / tool_use / text) while a follow-up turn streams, so the live
  * forward arrives as several increments sharing one `message.id`. Appending a
  * fresh bubble per increment would fragment a single answer across many
- * bubbles; appending only unseen blocks keeps one bubble per message.
+ * bubbles; appending only unseen blocks keeps one bubble per message while
+ * retaining terminal metadata from later increments.
  */
 function mergeInterTurnRaw(prevRaw: ClaudeRawMessage, nextRaw: ClaudeRawMessage): ClaudeRawMessage {
   const prevBlocks = Array.isArray(prevRaw?.message?.content) ? prevRaw.message.content : [];
@@ -67,7 +69,7 @@ function mergeInterTurnRaw(prevRaw: ClaudeRawMessage, nextRaw: ClaudeRawMessage)
     if (key) seen.add(key);
     merged.push(block);
   }
-  return { ...prevRaw, message: { ...prevRaw?.message, content: merged } };
+  return { ...prevRaw, message: { ...prevRaw?.message, ...nextRaw?.message, content: merged } };
 }
 
 /** Extract the plain-text body from an inter-turn assistant raw message. */
@@ -104,6 +106,30 @@ function hasRenderableInterTurnBlock(raw: ClaudeRawMessage): boolean {
     const type = (block as { type?: unknown }).type;
     return type === 'text' || type === 'thinking' || type === 'tool_use';
   });
+}
+
+/**
+ * Find the shared __turnId of an active background follow-up turn at the end of
+ * the message list, skipping trailing tool_result-only user carrier rows.
+ */
+function findTrailingInterTurnId(messages: ClaudeMessage[]): number | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const candidate = messages[i];
+    if (candidate?.type === 'user' && isToolResultOnlyUserMessage(candidate)) {
+      continue;
+    }
+    if (
+      candidate?.type === 'assistant'
+      && candidate.__interTurn === true
+      && typeof candidate.__turnId === 'number'
+    ) {
+      const raw = candidate.raw;
+      if (raw && typeof raw === 'object' && raw.message?.stop_reason === 'end_turn') return null;
+      return candidate.__turnId;
+    }
+    return null;
+  }
+  return null;
 }
 
 /** Build a bounded signature for a structural JSON value. */
@@ -283,6 +309,12 @@ export function registerMessageCallbacks(
   let pendingUpdateJson: string | null = null;
   let pendingUpdateTimer: number | null = null;
   let pendingUpdateSequence: number | null = null;
+  // Capture explicit boundaries outside React updaters. The committed message
+  // tail owns grouping so replayed records cannot reset a newer follow-up.
+  let minimumInterTurnId = 0;
+  window.__resetActiveInterTurnId = () => {
+    minimumInterTurnId = turnIdCounterRef.current + 1;
+  };
   const pendingCodexHistoryPages = new Map<string, {
     sessionId: string;
     mode: 'replace' | 'prepend';
@@ -1021,6 +1053,7 @@ export function registerMessageCallbacks(
     window.__lastAcceptedMessageCount = undefined;
     window.__pendingHistoryRefreshMessageCount = undefined;
     window.__historySurfaceRefreshEpoch = (window.__historySurfaceRefreshEpoch ?? 0) + 1;
+    window.__resetActiveInterTurnId?.();
     if (!committedTransition) resetTransientUiState();
     closeContextUsageDialog();
     setMessages([]);
@@ -1328,6 +1361,7 @@ export function registerMessageCallbacks(
 
   window.addUserMessage = (content: string) => {
     if (window.__sessionTransitioning) return;
+    window.__resetActiveInterTurnId?.();
     const userMessage: ClaudeMessage = {
       type: 'user',
       content: content || '',
@@ -1388,6 +1422,8 @@ export function registerMessageCallbacks(
       const raw = payload.message as ClaudeRawMessage | undefined;
       if (!raw || typeof raw !== 'object') return;
       const rawType = (raw as { type?: unknown }).type;
+      const endsFollowUp = rawType === 'assistant' && raw.message?.stop_reason === 'end_turn';
+      let hasRenderableBlocks = hasRenderableInterTurnBlock(raw);
 
       // User rows must never render as a bubble. MessageParser labels a
       // tool_result-only user row "[tool_result]" and the list filters that
@@ -1400,10 +1436,13 @@ export function registerMessageCallbacks(
       } else if (rawType === 'assistant') {
         content = extractInterTurnText(raw);
         // The CLI's "no response needed" placeholder is filtered out of history
-        // (MessageParser), so it must not enter the live list either; the same
-        // applies to rows that only carry a stop reason and no renderable block.
-        if (content.trim() === 'No response requested.') return;
-        if (!hasRenderableInterTurnBlock(raw)) return;
+        // (MessageParser), so it must not enter the live list either.
+        if (content.trim() === 'No response requested.') {
+          hasRenderableBlocks = false;
+          if (!endsFollowUp) return;
+        }
+        // A metadata-only terminal record still closes the existing follow-up.
+        if (!hasRenderableBlocks && !endsFollowUp) return;
       } else {
         return;
       }
@@ -1417,14 +1456,15 @@ export function registerMessageCallbacks(
       // Read the viewport anchor before mutating: a background report must not
       // yank a user who is reading earlier history back to the bottom.
       const shouldScroll = isUserAtBottomRef.current;
-      // Take the turn id OUTSIDE the setMessages updater — updaters must stay
-      // pure because React StrictMode double-invokes them. Only assistant rows
-      // need the tag; user tool_result rows survive shrink via hasUserTail.
-      const turnId = rawType === 'assistant' ? ++turnIdCounterRef.current : 0;
+      // Reserve IDs outside the updater; unused IDs are harmless. Tail recovery
+      // happens inside the pure updater, including when React batches deliveries.
+      const fallbackTurnId = rawType === 'assistant' ? ++turnIdCounterRef.current : 0;
+      const minimumTurnId = minimumInterTurnId;
       setMessages((prev) => {
         const appendedUuid = getRawUuid(appended);
         // The exact same SDK record forwarded twice: nothing new to fold.
-        if (appendedUuid && prev.some((message) => getRawUuid(message) === appendedUuid)) {
+        if (appendedUuid && prev.some((message) => getRawUuid(message) === appendedUuid
+          || message.__interTurnEndUuid === appendedUuid)) {
           return prev;
         }
         if (rawType === 'user') {
@@ -1445,13 +1485,31 @@ export function registerMessageCallbacks(
             const existingRaw = typeof existing.raw === 'object' && existing.raw
               ? existing.raw as ClaudeRawMessage
               : {};
-            const mergedRaw = mergeInterTurnRaw(existingRaw, raw);
+            const mergedRaw = mergeInterTurnRaw(existingRaw, hasRenderableBlocks
+              ? raw : { ...raw, message: { ...raw.message, content: [] } });
             const next = [...prev];
-            next[index] = { ...existing, raw: mergedRaw, content: extractInterTurnText(mergedRaw) };
+            next[index] = { ...existing, raw: mergedRaw, content: extractInterTurnText(mergedRaw),
+              ...(endsFollowUp ? { __interTurnEndUuid: appendedUuid } : {}) };
             return next;
           }
         }
-        return [...prev, { ...appended, __turnId: turnId }];
+        const trailingTurnId = findTrailingInterTurnId(prev);
+        const activeTurnId = trailingTurnId !== null && trailingTurnId >= minimumTurnId ? trailingTurnId : null;
+        if (!hasRenderableBlocks) {
+          if (!endsFollowUp || activeTurnId === null) return prev;
+          // Keep an invisible terminal's receipt on the last assistant row so
+          // duplicate delivery cannot close the next follow-up or add a bubble.
+          let index = prev.length - 1;
+          while (prev[index].type !== 'assistant' || prev[index].__turnId !== activeTurnId) index -= 1;
+          const existing = prev[index];
+          const existingRaw = typeof existing.raw === 'object' && existing.raw ? existing.raw : {};
+          const next = [...prev];
+          next[index] = { ...existing, __interTurnEndUuid: appendedUuid,
+            raw: { ...existingRaw, message: { ...existingRaw.message, stop_reason: 'end_turn' } } };
+          return next;
+        }
+        const turnId = activeTurnId ?? fallbackTurnId;
+        return [...prev, { ...appended, __turnId: turnId, __interTurn: true }];
       });
       if (shouldScroll) {
         requestAnimationFrame(() => {

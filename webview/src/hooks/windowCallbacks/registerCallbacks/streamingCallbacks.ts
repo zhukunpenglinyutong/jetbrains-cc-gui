@@ -291,6 +291,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions): 
 
     // FIX: Always reset streamingMessageIndexRef regardless of backend streaming mode
     streamingMessageIndexRef.current = -1;
+    window.__resetActiveInterTurnId?.();
     turnIdCounterRef.current += 1;
     streamingTurnIdRef.current = turnIdCounterRef.current;
     setMessages((prev) => {

@@ -90,4 +90,26 @@ describe('useResolvedFileLinkTooltip', () => {
 
     expect(document.querySelector('.file-link-tooltip')).toBeNull();
   });
+
+  it('clears a pending hover when its target changes without disrupting stable rerenders', () => {
+    const callbacks: Array<(result: string | null) => void> = [];
+    bridgeMocks.resolveFilePathWithCallback.mockImplementation((_path: string, callback: (result: string | null) => void) => {
+      callbacks.push(callback);
+    });
+    const { result, rerender, unmount } = renderHook(
+      ({ path }) => useResolvedFileLinkTooltip(path, path), { initialProps: { path: 'before.ts' } },
+    );
+    act(() => result.current.onMouseEnter({ clientX: 12, clientY: 24 } as React.MouseEvent));
+    const handlers = result.current;
+    rerender({ path: 'before.ts' });
+    expect(result.current).toBe(handlers);
+    expect(document.querySelector('.file-link-tooltip')?.textContent).toBe('before.ts');
+    rerender({ path: 'after.ts' });
+    act(() => callbacks[0]('resolved-before.ts'));
+    expect(document.querySelector('.file-link-tooltip')).toBeNull();
+    act(() => result.current.onMouseEnter({ clientX: 12, clientY: 24 } as React.MouseEvent));
+    act(() => callbacks[1]('resolved-after.ts'));
+    expect(document.querySelector('.file-link-tooltip')?.textContent).toBe('resolved-after.ts');
+    unmount();
+  });
 });

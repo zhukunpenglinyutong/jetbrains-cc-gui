@@ -106,7 +106,7 @@ const EditFileHeader = function EditFileHeader({
           />
           {displayPath}
         </span>
-        {lineInfo.start && (
+        {Boolean(lineInfo.start) && (
           <span className="tool-title-summary code-font-surface" style={LINE_INFO_STYLE}>
             {lineInfo.end && lineInfo.end !== lineInfo.start
               ? t('tools.lineRange', { start: lineInfo.start, end: lineInfo.end })

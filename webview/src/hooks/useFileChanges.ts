@@ -137,8 +137,8 @@ function extractFilePath(input: Record<string, unknown>): string | null {
   const notebookPathValue = input.notebook_path;
 
   return (
-    (typeof input.filePath === 'string' ? input.filePath : undefined)
-    ?? (typeof filePathValue === 'string' ? filePathValue : undefined)
+    (typeof filePathValue === 'string' ? filePathValue : undefined)
+    ?? (typeof input.filePath === 'string' ? input.filePath : undefined)
     ?? (typeof pathValue === 'string' ? pathValue : undefined)
     ?? (typeof targetFileValue === 'string' ? targetFileValue : undefined)
     ?? (typeof targetFileValue2 === 'string' ? targetFileValue2 : undefined)
@@ -158,11 +158,13 @@ function pairFromRecord(record: Record<string, unknown>): StringPair {
   const oldString =
     (typeof record.old_string === 'string' ? record.old_string : undefined)
     ?? (typeof record.oldString === 'string' ? record.oldString : undefined)
+    ?? (typeof record.old_str === 'string' ? record.old_str : undefined)
     ?? (typeof record.oldText === 'string' ? record.oldText : undefined)
     ?? '';
   const newString =
     (typeof record.new_string === 'string' ? record.new_string : undefined)
     ?? (typeof record.newString === 'string' ? record.newString : undefined)
+    ?? (typeof record.new_str === 'string' ? record.new_str : undefined)
     ?? (typeof record.newText === 'string' ? record.newText : undefined)
     ?? (typeof record.content === 'string' ? record.content : undefined)
     ?? '';
@@ -305,11 +307,42 @@ function collectEditOps(
   const defaultPath = extractFilePath(normalized);
   const pairs = extractEditPairs(normalized);
   const lineInfo = getToolLineInfo(normalized, undefined, result);
+  const isWrite = isWriteTool(toolName);
+  const agyWritePath = toolName === 'write_file' ? input.Path
+    : toolName === 'write_to_file' ? input.TargetFile : undefined;
+  const agyWriteContent = toolName === 'write_file' ? input.Content : input.CodeContent;
+  const isAgyWrite = typeof agyWritePath === 'string';
+  const agyEdit = toolName === 'replace_file_content' || toolName === 'multi_replace_file_content'
+    || (toolName === 'edit_file' && (typeof input.Path === 'string' || Array.isArray(input.Edits)));
+  // Missing arguments are still awaiting enrichment; only an explicit empty
+  // replacement proves a deletion. Do not fabricate a reversible edit.
+  if (agyEdit && (!Array.isArray(normalized.edits) || normalized.edits.length === 0)
+    && (typeof normalized.old_string !== 'string' || typeof normalized.new_string !== 'string')) return;
+  const rawChunks = input.ReplacementChunks ?? input.Edits;
+  const incompleteChunks = agyEdit && !Array.isArray(input.edits) && Array.isArray(rawChunks)
+    && (!Array.isArray(normalized.edits) || normalized.edits.length !== rawChunks.length);
+  // Only an explicit `false` (or no flag) proves a plain create; Undo deletes those.
+  const flagSet = (value: unknown) => value !== undefined && value !== null && value !== false;
+  const mayOverwrite = isWrite && (normalized.overwrite === true || normalized.append === true
+    || (isAgyWrite && (flagSet(input.Overwrite) || flagSet(input.Append))));
 
   for (const pair of pairs) {
     const filePath = pair.filePath || defaultPath;
     if (!filePath) continue;
-    if (pair.oldString === '' && pair.newString === '' && !keepEmptyWrite) continue;
+    // Undo deletes an added file, so require the original agy path and contents
+    // to agree with the normalized values and the write to refuse existing files.
+    const agyCreate = isAgyWrite && !mayOverwrite && filePath === agyWritePath
+      && typeof agyWriteContent === 'string' && pair.newString === agyWriteContent;
+    // `toolName === 'write_file'` covers calls whose path arrived through a
+    // canonical alias instead of `Path`, so isAgyWrite alone is not enough.
+    const existingContentUnknown = mayOverwrite
+      || (!agyCreate && (isAgyWrite || toolName === 'write_file'));
+    if (!pair.oldString && !pair.newString && !keepEmptyWrite && !agyCreate
+      && !(existingContentUnknown && normalized.new_string === '')) continue;
+    // AllowMultiple describes the forward edit only. Matching replacement text
+    // might already have existed at other positions in the file.
+    const cannotLocateOriginal = agyEdit && (pair.replaceAll === true || pair.oldString === '' || incompleteChunks);
+    const fileChangeKind = agyCreate ? 'add' : existingContentUnknown || agyEdit ? 'update' : undefined;
 
     out.push({
       sourceId,
@@ -322,6 +355,8 @@ function collectEditOps(
       agentId,
       lineStart: lineInfo.start,
       lineEnd: lineInfo.end,
+      fileChangeKind,
+      ...(existingContentUnknown || cannotLocateOriginal ? { oldStringKnown: false } : {}),
     });
   }
 }
@@ -480,6 +515,7 @@ interface UseFileChangesParams {
   subagentHistories?: Record<string, SubagentHistoryResponse>;
   /** Current chat tab session id — for cross-tab multi-agent marks */
   currentSessionId?: string | null;
+  currentProvider?: string;
 }
 
 /**
@@ -534,6 +570,7 @@ export function useFileChanges({
   confirmedEditKeys,
   subagentHistories,
   currentSessionId = null,
+  currentProvider,
 }: UseFileChangesParams): FileChangeSummary[] {
   // Two-stage memo (inputs → ops → summaries) with structural caching so that
   // streaming text updates do not rebuild the ledger.
@@ -619,9 +656,21 @@ export function useFileChanges({
       if (!confirmedEditKeys?.has(editKey)) visibleOps.push({ ...op, editKey });
     }
     const entries = buildSessionFileLedger(visibleOps);
-    const summaries = ledgerEntriesToSummaries(entries);
+    const builtSummaries = ledgerEntriesToSummaries(entries);
+    // Live step indices differ from restored tool IDs. Publish the same content
+    // fingerprint Keep All uses as the ledger key so diff and undo receipts stay
+    // valid across a reload. Rebuilt rather than mutated: the memoized ledger is
+    // shared with readers that must not observe rewritten operations.
+    const summaries = currentProvider === 'gemini'
+      ? builtSummaries.map((summary) => ({
+        ...summary,
+        operations: summary.operations.map((operation) => (
+          { ...operation, ledgerKey: operation.editKey ?? operation.ledgerKey }
+        )),
+      }))
+      : builtSummaries;
     return { summaries };
-  }, [ops, confirmedEditKeys]);
+  }, [ops, confirmedEditKeys, currentProvider]);
 
   const [enriched, setEnriched] = useState<FileChangeSummary[]>(base.summaries);
   const recorded = useRef({

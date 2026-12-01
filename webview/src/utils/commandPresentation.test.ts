@@ -46,3 +46,17 @@ describe('command descriptions', () => {
     expect(presentCommand(undefined, t)).toEqual({ command: '', displayCommand: '', description: '', justification: '' });
   });
 });
+
+describe('agy (Antigravity) run_command arguments', () => {
+  it('presents CommandLine as the command and toolSummary as the description', () => {
+    const input = { CommandLine: 'git status && git diff --stat', WaitMsBeforeAsync: 5000, toolSummary: 'Check git status and diff stat' };
+    const result = presentCommand(input, t, 'run_command');
+    expect(result.command).toBe('git status && git diff --stat');
+    expect(result.displayCommand).toBe('git status && git diff --stat');
+    expect(result.description).toBe('Check git status and diff stat');
+  });
+
+  it('leaves a snake_case provider command untouched when no name is given', () => {
+    expect(presentCommand({ command: 'pwd' }, t).command).toBe('pwd');
+  });
+});

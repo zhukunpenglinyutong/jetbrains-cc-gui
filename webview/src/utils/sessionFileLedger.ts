@@ -1,10 +1,10 @@
 /**
- * Session file-change ledger: net baseline → current per file (not sum of ops).
+ * Session file-change ledger: net baseline → current per file when reconstructable.
  *
  * Rules:
  * - First successful edit of a file locks a reconstructed "before" baseline
  * - Later edits only advance "current"
- * - +N/-M = diff(baseline, current) once per file
+ * - +N/-M = diff(baseline, current), or the recorded counts if a baseline is unavailable
  * - multiAgent when ≥2 distinct agents touched the file
  * - Rebuildable from message tool ops so history restore does not drop stats
  */
@@ -105,7 +105,7 @@ export function isWriteTool(toolName: string): boolean {
 export interface ReconstructResult {
   current: string;
   baseline: string;
-  /** False when some non-overlapping Edit snippets could not be applied in sequence */
+  /** False when the recorded operations cannot reconstruct both sides of the diff. */
   fullyApplied: boolean;
 }
 
@@ -125,7 +125,13 @@ export function reconstructBaselineAndCurrent(ops: LedgerOp[]): ReconstructResul
 
   for (const op of ops) {
     if (op.moveFrom && !op.oldString && !op.newString) continue;
-    if (isWriteTool(op.toolName)) {
+    const isWrite = isWriteTool(op.toolName);
+    // Undo can also be refused for an unresolved path. Keep reconstructing
+    // those snippets when the content and replacement count are known.
+    if (op.oldStringKnown === false && ((isWrite && op.fileChangeKind !== 'add') || op.replaceAll)) {
+      fullyApplied = false;
+    }
+    if (isWrite) {
       content = op.newString;
       continue;
     }
@@ -303,7 +309,8 @@ export function buildSessionFileLedger(ops: LedgerOp[]): SessionFileLedgerEntry[
   byPath.forEach((fileOps, filePath) => {
     if (fileOps[0].fileChangeKind === 'add' && fileOps[fileOps.length - 1].fileChangeKind === 'delete') return;
     const operations: EditOperation[] = fileOps.map((o) => {
-      const fullFile = o.fileChangeKind === 'add' || o.fileChangeKind === 'delete';
+      const writeWithoutBaseline = isWriteTool(o.toolName) && o.oldStringKnown === false;
+      const fullFile = o.fileChangeKind === 'add' || o.fileChangeKind === 'delete' || writeWithoutBaseline;
       const patchLines = o.patch?.split('\n');
       const perOp = patchLines ? { additions: patchLines.filter(line => line.startsWith('+')).length,
         deletions: patchLines.filter(line => line.startsWith('-')).length } : diffLineStats(o.oldString, o.newString, fullFile);
@@ -339,7 +346,7 @@ export function buildSessionFileLedger(ops: LedgerOp[]): SessionFileLedgerEntry[
       additions = net.additions;
       deletions = net.deletions;
     } else {
-      // Non-overlapping MultiEdit snippets without full file: sum per-op (legacy-safe)
+      // Without a complete baseline, report stats for the recorded operations.
       additions = operations.reduce((sum, op) => sum + (op.additions || 0), 0);
       deletions = operations.reduce((sum, op) => sum + (op.deletions || 0), 0);
       baseline = '';

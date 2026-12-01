@@ -45,7 +45,7 @@ function parseBashItem(
   const { input, result, toolId } = item;
   if (!input) return null;
 
-  const { command, displayCommand, description, justification } = presentCommand(input, t);
+  const { command, displayCommand, description, justification } = presentCommand(input, t, item.name);
   if (!command.trim() && !description.trim()) return null;
 
   let output = '';
