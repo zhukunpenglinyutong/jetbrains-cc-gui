@@ -4915,6 +4915,95 @@ for (const order of [[2, 3], [3, 2]]) {
   });
 }
 
+test('Live streaming hands a same-file fallback back when another tool row claims its call', async () => {
+  const home = makeTempDir('gemini-fallback-reclaim-');
+  const convId = 'e1200000-0000-4000-8000-000000000006';
+  const inputA = { Path: '/proj/shared.ts', Target: 'A old', Replacement: 'A new' };
+  const inputB = { Path: '/proj/shared.ts', Target: 'B old', Replacement: 'B new' };
+  const blobA = buildCallBlob({ callId: 'call-a', name: 'edit_file', args: inputA });
+  const blobB = buildCallBlob({ callId: 'call-b', name: 'edit_file', args: inputB });
+  // No tool rows yet: stdout opens 3 before 2, so both start on agent-row guesses.
+  createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.from('user') },
+    { idx: 1, stepType: 15, payload: buildAgentToolStepPayload([blobA, blobB]) },
+  ]);
+  const step = (step_index, state) => ({ event: 'step_update', step_update: {
+    conversation_id: convId, step_index, state, step_type: 'tool', tool_name: 'edit_file',
+    tool_info: { parameters: { Path: inputA.Path }, output: 'ok' },
+  } });
+  const { stdout } = await runService({
+    mode: 'custom-hang', cliHome: home, thinking: false, postResultKillDelayMs: 100,
+    customLines: [{ event: 'init', conversation_id: convId }, step(3, 'ACTIVE'), step(2, 'ACTIVE'),
+      { __sleepMs: 600 },
+      // Row 3 commits with call B, the call tool 2 had been lent.
+      { __dbInsert: { convId, idx: 3, stepType: 132, payloadB64: buildToolStepPayload(blobB).toString('base64') } },
+      step(3, 'DONE'), { __sleepMs: 600 },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Edited.' } }],
+  });
+  const uses = markers(stdout, 'MESSAGE').flatMap(line => JSON.parse(line.slice('[MESSAGE]'.length)).message?.content ?? [])
+    .filter(block => block.type === 'tool_use');
+  assert.deepEqual(uses.findLast(block => block.id === '3')?.input, inputB);
+  assert.deepEqual(uses.findLast(block => block.id === '2')?.input, inputA,
+    'tool 2 must not keep showing the call that tool 3\'s own row claimed');
+});
+
+test('Live streaming leaves the DB alone mid-turn when thinking is off and no tool is open', async () => {
+  const home = makeTempDir('gemini-no-idle-db-reads-');
+  const convId = 'e1210000-0000-4000-8000-000000000008';
+  const dbPath = createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+    { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
+  ]);
+  const db = new DatabaseSync(dbPath);
+  db.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
+  db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(encodeLengthDelimited(9,
+    Buffer.concat([encodeVarintField(2, 300), encodeVarintField(3, 7)])));
+  db.close();
+  const { stdout } = await runService({
+    mode: 'custom-hang', cliHome: home, thinking: false, postResultKillDelayMs: 100,
+    customLines: [
+      { event: 'init', conversation_id: convId },
+      { event: 'step_update', step_update: { conversation_id: convId, step_index: 0, step_type: 'user_input', state: 'DONE' } },
+      { event: 'step_update', step_update: { conversation_id: convId, step_index: 1, step_type: 'agent_response', state: 'DONE' } },
+      // Several poll intervals pass with nothing that needs stored data.
+      { __sleepMs: 1200 },
+      { event: 'step_update', step_update: { conversation_id: convId, step_index: 2, step_type: 'agent_response', state: 'DONE', text_delta: 'Done.' } },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  const lines = protocolLines(stdout);
+  const usageAt = lines.findIndex(line => line.startsWith('[USAGE]'));
+  const textAt = lines.findIndex(line => line.startsWith('[CONTENT_DELTA]'));
+  assert.ok(usageAt > textAt && textAt !== -1, 'stored usage is read at the result, not by an idle poll');
+  assert.deepEqual(JSON.parse(lines[usageAt].slice('[USAGE]'.length)),
+    { input_tokens: 300, output_tokens: 7, cache_read_input_tokens: 0, thinking_tokens: 0 });
+});
+
+test('Live streaming ignores the previous turn\'s DB usage when stdout reports no user step', async () => {
+  const home = makeTempDir('gemini-stale-usage-no-user-');
+  const convId = 'e1210000-0000-4000-8000-000000000007';
+  const dbPath = createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+    { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
+  ]);
+  const db = new DatabaseSync(dbPath);
+  db.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
+  db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(encodeLengthDelimited(9,
+    Buffer.concat([encodeVarintField(2, 99000), encodeVarintField(3, 999)])));
+  db.close();
+  const { stdout } = await runService({
+    mode: 'custom-hang', cliHome: home, sessionId: convId, thinking: false, postResultKillDelayMs: 100,
+    customLines: [
+      { event: 'init', conversation_id: convId },
+      { event: 'step_update', step_update: { step_index: 11, step_type: 'agent_response', state: 'DONE',
+        text_delta: 'Done.', usage: { input_tokens: 120, output_tokens: 5 } } },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  const usages = markers(stdout, 'USAGE').map(line => JSON.parse(line.slice('[USAGE]'.length)));
+  assert.deepEqual(usages, [{ input_tokens: 120, output_tokens: 5 }]);
+});
+
 
 
 
@@ -4952,6 +5041,8 @@ function buildCheckpointPayload({ summary, seconds = 1796116399, nanos = 3465604
 test('checkpointSummaryText reads field 30.5 and unwraps the <summary> element', () => {
   const payload = buildCheckpointPayload({ summary: '<summary>\nCompacted body\n</summary>' });
   assert.equal(checkpointSummaryText(payload), 'Compacted body');
+  // Text after the wrapper keeps its place and loses only the closing tag.
+  assert.equal(checkpointSummaryText(buildCheckpointPayload({ summary: '<summary>X</summary>\n\nmore' })), 'X\n\nmore');
   assert.equal(checkpointSummaryText(Buffer.alloc(0)), '');
   assert.equal(checkpointSummaryText(null), '');
   // A payload without a checkpoint record says nothing rather than inventing text.
@@ -4991,7 +5082,34 @@ test('readTurnCompactionCheckpoint returns only a checkpoint written after this 
   assert.equal(checkpoint.summary, 'fresh');
   assert.equal(checkpoint.timestampMs, 1796116399346,
     'seconds plus floor(nanos/1e6) of field 5.1 become epoch milliseconds');
+  assert.equal(readTurnCompactionCheckpoint(after, home, 11), null,
+    'a caller-known boundary at or past the checkpoint excludes it');
+  assert.equal(readTurnCompactionCheckpoint(`../${after}`, home), null, 'ids are normalized before a path is built');
   assert.equal(readTurnCompactionCheckpoint('', home), null);
+});
+
+test('a later empty-answer turn does not replay an earlier turn\'s compaction card', async () => {
+  const home = makeTempDir('gemini-stale-checkpoint-');
+  const convId = 'c0ffee00-0000-4000-8000-000000000003';
+  // Turn 2 compacted (checkpoint 3); this turn's user row (4) has not committed yet.
+  createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.from('user') },
+    { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
+    { idx: 2, stepType: 14, payload: Buffer.from('/compact') },
+    { idx: 3, stepType: 23, payload: buildCheckpointPayload({ summary: '<summary>OLD SUMMARY</summary>' }) },
+  ]);
+  const { stdout } = await runService({
+    mode: 'custom-hang', cliHome: home, sessionId: convId, thinking: false, postResultKillDelayMs: 100,
+    extraEnv: { GEMINI_IDLE_REAP_MINUTES: '0' }, timeoutMs: 9000,
+    customLines: [
+      { event: 'init', conversation_id: convId },
+      { event: 'step_update', step_update: { conversation_id: convId, step_index: 4, step_type: 'user_input', state: 'DONE' } },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: '' } },
+    ],
+  });
+  const cards = markers(stdout, 'MESSAGE').map(line => JSON.parse(line.slice('[MESSAGE]'.length)))
+    .filter(message => message && message.isCompactSummary === true);
+  assert.deepEqual(cards, []);
 });
 
 test('a compaction turn emits the compact-summary card instead of an empty answer', async () => {

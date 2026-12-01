@@ -1317,6 +1317,23 @@ public class GeminiHistoryReaderTest {
         assertEquals("RESUMING MY OWN TASK IN PROGRESS.", textOf(summary));
     }
 
+    /** Text after the CLI's wrapper keeps its place; only the closing tag goes. */
+    @Test
+    public void checkpointSummaryKeepsTextAfterTheWrapper() throws Exception {
+        Path home = cliHome();
+        byte[] checkpointPayload = concat(
+                protoVarint(1, 23),
+                protoMessage(30, protoField(5, "<summary>X</summary>\n\nmore")));
+        createLiveConversationDb(home, UUID_A,
+                liveStep(14, protoMessage(19, protoField(2, "compact this"))),
+                liveStep(23, checkpointPayload));
+
+        List<JsonObject> messages = new GeminiHistoryReader(home, new Gson()).getSessionMessages(UUID_A, PROJECT);
+
+        assertEquals(2, messages.size());
+        assertEquals("X\n\nmore", textOf(messages.get(1)));
+    }
+
     private static void insertStepRow(
             PreparedStatement insert,
             int idx,

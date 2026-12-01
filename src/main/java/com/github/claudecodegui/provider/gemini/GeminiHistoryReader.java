@@ -1412,9 +1412,11 @@ public class GeminiHistoryReader {
         String body = summary.trim();
         if (body.startsWith(COMPACT_SUMMARY_OPEN)) {
             body = body.substring(COMPACT_SUMMARY_OPEN.length());
-        }
-        if (body.endsWith(COMPACT_SUMMARY_CLOSE)) {
-            body = body.substring(0, body.length() - COMPACT_SUMMARY_CLOSE.length());
+            // The wrapper closes before any trailing text, so drop its last close tag only.
+            int close = body.lastIndexOf(COMPACT_SUMMARY_CLOSE);
+            if (close >= 0) {
+                body = body.substring(0, close) + body.substring(close + COMPACT_SUMMARY_CLOSE.length());
+            }
         }
         return body.trim();
     }

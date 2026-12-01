@@ -321,8 +321,10 @@ function collectEditOps(
   const rawChunks = input.ReplacementChunks ?? input.Edits;
   const incompleteChunks = agyEdit && !Array.isArray(input.edits) && Array.isArray(rawChunks)
     && (!Array.isArray(normalized.edits) || normalized.edits.length !== rawChunks.length);
+  // Only an explicit `false` (or no flag) proves a plain create; Undo deletes those.
+  const flagSet = (value: unknown) => value !== undefined && value !== null && value !== false;
   const mayOverwrite = isWrite && (normalized.overwrite === true || normalized.append === true
-    || (isAgyWrite && (input.Overwrite === true || input.Append === true)));
+    || (isAgyWrite && (flagSet(input.Overwrite) || flagSet(input.Append))));
 
   for (const pair of pairs) {
     const filePath = pair.filePath || defaultPath;

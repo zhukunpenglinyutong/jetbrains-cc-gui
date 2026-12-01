@@ -1325,18 +1325,22 @@ function readLatestStoredAgentReply(convId, cliHome) {
  *
  * @param {string} convId Conversation UUID.
  * @param {string} [cliHome] Optional home directory override.
+ * @param {number} [afterIdx] Step index this turn is known to start after. The
+ *   database can lag behind stdout, so its newest user row alone may still be the
+ *   previous turn's.
  * @returns {{ idx: number, summary: string, timestampMs: number|null }|null} newest
  *   checkpoint written after this turn's user step, or null when there is none
  */
-export function readTurnCompactionCheckpoint(convId, cliHome) {
-  if (!convId) return null;
-  const row = withConversationSnapshot(convId, cliHome, 'compaction checkpoint unavailable', (db) => {
+export function readTurnCompactionCheckpoint(convId, cliHome, afterIdx = -1) {
+  const normalizedId = normalizeConversationId(convId);
+  if (!normalizedId) return null;
+  const row = withConversationSnapshot(normalizedId, cliHome, 'compaction checkpoint unavailable', (db) => {
     const userBoundary = db.prepare(
       'SELECT MAX(idx) AS maxUserIdx FROM steps WHERE step_type = 14'
     ).get();
-    const minIdx = userBoundary && typeof userBoundary.maxUserIdx === 'number'
+    const minIdx = Math.max(afterIdx, userBoundary && typeof userBoundary.maxUserIdx === 'number'
       ? userBoundary.maxUserIdx
-      : -1;
+      : -1);
     const stmt = db.prepare(
       'SELECT idx, step_payload FROM steps WHERE step_type = ? AND idx > ? ORDER BY idx DESC LIMIT 1'
     );
@@ -1378,8 +1382,12 @@ export function checkpointSummaryText(payload) {
   }
   if (!summary) return '';
   let body = summary.trim();
-  if (body.startsWith(COMPACT_SUMMARY_OPEN)) body = body.slice(COMPACT_SUMMARY_OPEN.length);
-  if (body.endsWith(COMPACT_SUMMARY_CLOSE)) body = body.slice(0, -COMPACT_SUMMARY_CLOSE.length);
+  if (body.startsWith(COMPACT_SUMMARY_OPEN)) {
+    body = body.slice(COMPACT_SUMMARY_OPEN.length);
+    // The wrapper closes before any trailing text, so drop its last close tag only.
+    const close = body.lastIndexOf(COMPACT_SUMMARY_CLOSE);
+    if (close >= 0) body = body.slice(0, close) + body.slice(close + COMPACT_SUMMARY_CLOSE.length);
+  }
   return body.trim();
 }
 
@@ -1684,9 +1692,9 @@ function readTurnStoredSnapshot(convId, cliHome) {
               answer: agentDisplayText(row.step_payload),
               summaries: agentThinkingSummaries(row.step_payload),
             });
-            for (const call of extractStepToolCalls(15, row.step_payload)) {
-              agentToolCalls.push({ stepIdx: row.idx, ...call });
-            }
+            extractStepToolCalls(15, row.step_payload).forEach((call, position) => {
+              agentToolCalls.push({ stepIdx: row.idx, key: call.callId || `${row.idx}#${position}`, ...call });
+            });
           }
           if (row.metadata != null) {
             const mapped = agentStepUsage(row.metadata);
@@ -2153,8 +2161,8 @@ export async function sendMessage({
     const emittedToolUseIds = new Set();
     const emittedToolResultIds = new Set();
     const toolStates = new Map();
-    const assignedAgentCallIndices = new Map();
-    const consumedAgentCallIndices = new Set();
+    // stdout step index -> key of the agent-row call lent to it until its own tool row commits.
+    const borrowedCallKeyByStep = new Map();
     let maxSeenStreamStepIndex = -1;
     let streamUserStepIdx = -1;
     const completedStreamStepIndices = new Set();
@@ -2302,52 +2310,59 @@ export async function sendMessage({
     };
 
     const resolveStoredToolParams = ({ stepIndex, toolName, streamParams, snapshot }) => {
-      if (!snapshot) return null;
-      if (typeof stepIndex === 'number' && snapshot.toolCallsByIdx?.has(stepIndex)) {
-        const exactCall = snapshot.toolCallsByIdx.get(stepIndex);
-        const agentCallIndex = snapshot.agentToolCalls.findIndex(call => call.callId && call.callId === exactCall.callId);
-        if (agentCallIndex >= 0) {
-          consumedAgentCallIndices.add(agentCallIndex);
-          assignedAgentCallIndices.set(stepIndex, agentCallIndex);
-        }
+      if (!snapshot || typeof stepIndex !== 'number') return null;
+      const exactCall = snapshot.toolCallsByIdx?.get(stepIndex);
+      if (exactCall) {
+        // The tool's own row decides; any earlier guess for this step is released.
+        borrowedCallKeyByStep.delete(stepIndex);
         return exactCall.input || null;
       }
-      if (typeof stepIndex === 'number' && Array.isArray(snapshot.agentToolCalls) && snapshot.agentToolCalls.length > 0) {
-        if (assignedAgentCallIndices.has(stepIndex)) {
-          const idx = assignedAgentCallIndices.get(stepIndex);
-          return snapshot.agentToolCalls[idx]?.input || null;
-        }
-        const streamPath = extractComparableToolPath(streamParams);
-        for (let k = 0; k < snapshot.agentToolCalls.length; k += 1) {
-          if (consumedAgentCallIndices.has(k)) continue;
-          const call = snapshot.agentToolCalls[k];
-          if (!call || call.stepIdx <= preseededMaxStepIdx || call.stepIdx <= streamUserStepIdx) continue;
-          // A stored tool row owns its native call even if stdout introduces
-          // another parallel tool first. Do not lend that call to a fallback.
-          if (snapshot.storedToolCallIds.has(call.callId)) continue;
-          if (call.name !== toolName) continue;
-          const callPath = extractComparableToolPath(call.input);
-          if (streamPath && callPath && streamPath !== callPath) continue;
-          consumedAgentCallIndices.add(k);
-          assignedAgentCallIndices.set(stepIndex, k);
-          return call.input || null;
-        }
+      const calls = Array.isArray(snapshot.agentToolCalls) ? snapshot.agentToolCalls : [];
+      const lentElsewhere = new Set();
+      for (const [step, key] of borrowedCallKeyByStep) {
+        if (step !== stepIndex) lentElsewhere.add(key);
+      }
+      const isFree = (call) => Boolean(call)
+        && call.stepIdx > preseededMaxStepIdx && call.stepIdx > streamUserStepIdx
+        // A stored tool row owns its native call even if stdout introduces
+        // another parallel tool first, and a call lent to one tool is not lent twice.
+        && !(call.callId && snapshot.storedToolCallIds.has(call.callId))
+        && !lentElsewhere.has(call.key);
+      const borrowedKey = borrowedCallKeyByStep.get(stepIndex);
+      if (borrowedKey !== undefined) {
+        const borrowed = calls.find(call => call.key === borrowedKey);
+        if (isFree(borrowed)) return borrowed.input || null;
+        // Another tool's row claimed it: guess again below.
+        borrowedCallKeyByStep.delete(stepIndex);
+      }
+      const streamPath = extractComparableToolPath(streamParams);
+      for (const call of calls) {
+        if (!isFree(call) || call.name !== toolName) continue;
+        const callPath = extractComparableToolPath(call.input);
+        if (streamPath && callPath && streamPath !== callPath) continue;
+        borrowedCallKeyByStep.set(stepIndex, call.key);
+        return call.input || null;
       }
       return null;
     };
 
     const reconcileToolInputs = (snapshot) => {
       if (!snapshot) return;
-      for (const [toolIndex, toolState] of toolStates.entries()) {
+      // Tools with their own row go first, so the calls they claim are free to re-lend.
+      const entries = [...toolStates.entries()].sort(([, a], [, b]) =>
+        Number(!snapshot.toolCallsByIdx?.has(a.stepIndex)) - Number(!snapshot.toolCallsByIdx?.has(b.stepIndex)));
+      for (const [toolIndex, toolState] of entries) {
         // stdout can settle a tool before SQLite commits its full arguments.
         // A later snapshot still updates that tool_use without replaying its result.
+        const hadLoan = borrowedCallKeyByStep.has(toolState.stepIndex);
         const storedParams = resolveStoredToolParams({
           stepIndex: toolState.stepIndex,
           toolName: toolState.toolName,
           streamParams: toolState.streamParams,
           snapshot,
         });
-        if (!storedParams) continue;
+        // A revoked loan with no replacement falls back to what stdout said.
+        if (!storedParams && !hadLoan) continue;
         const resolvedInput = mergeToolInputParams(toolState.streamParams, storedParams);
         if (!jsonValuesEqual(toolState.emittedInput, resolvedInput)) {
           toolState.emittedInput = resolvedInput;
@@ -2424,6 +2439,10 @@ export async function sendMessage({
       preseedPriorTurnThinking(currentSessionId);
     }
 
+    // Every read copies the whole database. Without thinking, only an open tool
+    // waits on stored data (its stripped arguments); the result reads the rest.
+    const needsIdleDbReads = () => showThinking || emittedToolUseIds.size > emittedToolResultIds.size;
+
     // Print mode stays quiet while the model is only thinking or waiting on a tool,
     // so a poll updates stored thinking, enriched tool inputs, and step usage
     // before the next stdout event arrives.
@@ -2433,6 +2452,7 @@ export async function sendMessage({
           stopThinkingPoll();
           return;
         }
+        if (!needsIdleDbReads()) return;
         // Before init a fresh turn has no id; the newest DB in the shared folder may be another window's.
         const targetId = polledSessionId || currentSessionId;
         if (targetId) {
@@ -2661,7 +2681,7 @@ export async function sendMessage({
             || step.step_type === 'tool'
             || step.step_type === 'error_message';
           let currentDbSnapshot = cachedDbSnapshot;
-          if (watchedStep) {
+          if (watchedStep && (step.step_type === 'tool' || needsIdleDbReads())) {
             const terminal = step.state === 'DONE' || step.state === 'ERROR';
             // A step's first line (and any tool event) is read unthrottled so
             // stored thinking and full tool parameters precede the UI update.
@@ -2876,8 +2896,10 @@ export async function sendMessage({
             : null;
           // SQLite may still expose the previous user turn. The stdout boundary
           // belongs to this send even when its user row has not committed yet.
+          // Without a stdout user step, rows already stored before the send are the previous turn's.
+          const turnStartIdx = streamUserStepIdx >= 0 ? streamUserStepIdx : preseededMaxStepIdx;
           const dbUsageEntries = dbTurnSnapshot
-            ? dbTurnSnapshot.usageEntries.filter(entry => entry.idx > streamUserStepIdx)
+            ? dbTurnSnapshot.usageEntries.filter(entry => entry.idx > turnStartIdx)
             : [];
           if (dbUsageEntries.length > 0) {
             for (const entry of dbUsageEntries) {
@@ -2972,7 +2994,8 @@ export async function sendMessage({
               // replying. Rendering that as an empty reply would hide the one thing
               // that happened, so the checkpoint written for this turn is surfaced as
               // the compact-summary card instead.
-              const compaction = readTurnCompactionCheckpoint(finalSessionId, cliHome);
+              const compaction = readTurnCompactionCheckpoint(finalSessionId, cliHome,
+                Math.max(preseededMaxStepIdx, streamUserStepIdx));
               if (compaction) {
                 emitMessageMarker(createCompactionMessage(compaction));
                 emitStreamEndOnce();

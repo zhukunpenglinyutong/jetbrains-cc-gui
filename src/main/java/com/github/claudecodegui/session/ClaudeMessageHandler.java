@@ -604,22 +604,6 @@ public class ClaudeMessageHandler implements MessageCallback {
         try {
             JsonObject userMsg = gson.fromJson(content, JsonObject.class);
 
-            // A compaction checkpoint reported mid-turn (agy writes one whenever it
-            // compacts, and the bridge forwards it user-shaped so the summary can ride
-            // the existing transport). It is a transcript boundary, not a turn of the
-            // user's: matching it against a pending optimistic message would patch the
-            // wrong entry, so it is added as its own message and the frontend renders
-            // it as the compact-summary card through raw.isCompactSummary.
-            if (userMsg.has("isCompactSummary") && !userMsg.get("isCompactSummary").isJsonNull()
-                    && userMsg.get("isCompactSummary").getAsBoolean()) {
-                String summary = this.messageParser.extractMessageContent(userMsg);
-                Message compactSummary = new Message(Message.Type.USER, summary == null ? "" : summary, userMsg);
-                this.state.addMessage(compactSummary);
-                LOG.debug("Added compaction checkpoint message to state");
-                this.callbackHandler.notifyMessageUpdate(this.state.getMessages());
-                return;
-            }
-
             // Check if the message contains a tool_result
             if (messageParser.hasToolResult(userMsg)) {
                 // This is a user message with tool_result; add it to the message list

@@ -1191,6 +1191,18 @@ describe('agy overwrite writes', () => {
     expect(result.current[0].operations[0]).toMatchObject({ fileChangeKind: 'update', oldStringKnown: false });
   });
 
+  it('refuses a creation when Overwrite or Append is set to anything but false', () => {
+    const messages = [
+      assistantWithTools([
+        { id: 'w4', name: 'write_to_file', input: { TargetFile: '/proj/a.txt', CodeContent: 'NEW\n', Overwrite: 'true' } },
+        { id: 'w5', name: 'write_file', input: { Path: '/proj/b.txt', Content: 'NEW\n', Append: 1 } },
+      ]),
+      userWithResults([{ toolUseId: 'w4' }, { toolUseId: 'w5' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current.map(change => change.operations[0].fileChangeKind)).toEqual(['update', 'update']);
+  });
+
   it('expands edit_file Edits[] into one operation per hunk', () => {
     const messages = [
       assistantWithTools([{ id: 'e2', name: 'edit_file', input: {
