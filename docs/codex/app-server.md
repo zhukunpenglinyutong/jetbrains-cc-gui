@@ -158,6 +158,8 @@ native auto 能力不再以 TypeScript SDK 版本判断：模式选择由原生�
 
 GUI 的 env_key 查找使用实际 CODEX_HOME/config.toml，只读 TOML provider 字符串字段，支持普通/inline/dotted/quoted 配置并忽略指令正文。managed/inactive 不使用此发现路径；合法名字才可传入既有允许的登录 shell，不复制整份 shell 环境，不打印值或 shell stderr，解析/查找失败仍由原生鉴权报告。Windows 保留显式变量及大小写别名，不主动探测 POSIX shell。异步 child 准备仍受 generation/release 门控，旧查找结果不能启动已释放的 writer。
 
+输入区只在会话实际使用已授权的 Codex CLI 登录时显示订阅额度。运行中的回合沿用启动时的供应商。输入区每 120 秒刷新一次。它与提供者菜单共享进行中的桥接请求，按请求 ID 接受回执，最多等待 60 秒。桥接握手完成时，之前未投递成功的请求立即补发，已投递的请求继续等待原回执。所有界面关闭后，重新打开会发起新的桥接请求，由 Java 额度服务决定是否复用缓存。输入区会标注过期缓存，API Key 供应商隐藏额度。额度快照的账户套餐（planType）会显示在工具提示中（如 PRO 或 PLUS）。缺失、空白或非字符串的套餐值会被忽略。
+
 ## 历史显示与目录来源
 
 授权运行时优先通过 `thread/read` 元信息、`thread/turns/list` 和 `thread/items/list` 读取显示记录，保存 opaque cursor，并以 thread/turn/item/clientId 对账重叠页和本地未确认提交。仅原生明确不支持分页时固定选择 includeTurns 整读；读取过程不 resume、不抢执行 owner。鉴权、writer 或策略错误不触发离线 fallback。

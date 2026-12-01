@@ -1,169 +1,127 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
-import { parseCapacityPayload, type PlanUsageSnapshot } from '../utils/planUsagePace';
 import {
-  getLastActiveCodexProviderJson,
-  subscribeActiveCodexProvider,
-} from '../utils/runtimeProviderCapabilities';
+  requestCodexSubscriptionQuota,
+  type CodexSubscriptionQuotaSnapshot,
+  type CodexSubscriptionQuotaWindow,
+} from '../utils/codexSubscriptionQuotaCapabilities';
+import { clampPercent, type CapacityWindow, type PlanUsageSnapshot } from '../utils/planUsagePace';
+import { usePlanUsageIndicatorState, type PlanUsageIndicatorState } from './usePlanUsageIndicatorState';
 
-export type CodexPlanUsageState = {
-  status: 'idle' | 'loading' | 'ready' | 'unavailable';
-  snapshot: PlanUsageSnapshot | null;
-};
+const BAR_POLL_MS = 120_000;
+/** A failed or expired read keeps the bar visible with no numbers. */
+const UNAVAILABLE: PlanUsageSnapshot = { present: false };
 
-const EMPTY: CodexPlanUsageState = { status: 'idle', snapshot: null };
+/** Bar windows in display order; the five-hour window binds the top level. */
+const BAR_WINDOWS = [
+  { key: 'fiveHour', id: 'codex-5h', defaultHours: 5 },
+  { key: 'weekly', id: 'codex-weekly', defaultHours: 168 },
+] as const;
 
-// Module-level so request ids never repeat across remounts: an instance-scoped
-// counter restarts at 1 and a slow in-flight reply from the previous instance
-// would otherwise be accepted as the new one's own.
-let requestSeq = 0;
+/** The short window is the one that runs out first, so it owns the top-level number. */
+const BINDING_WINDOW_ID = 'codex-5h';
 
-/**
- * Apply one poll result. Until the first present payload the bar stays hidden:
- * API-key/managed Codex providers have no ChatGPT subscription quota and must
- * not show a permanent "Usage —" dash. An explicit `api_key_mode` response also
- * hides any previously displayed subscription quota.
- */
-function applySnapshot(
-  prev: CodexPlanUsageState,
-  snap: PlanUsageSnapshot,
-  reasonCode?: string,
-): CodexPlanUsageState {
-  if (snap.present) {
-    return { status: 'ready', snapshot: snap };
+function toIsoReset(resetsAt: CodexSubscriptionQuotaWindow['resetsAt']): string | null {
+  if (typeof resetsAt !== 'number') return null;
+  const reset = new Date(resetsAt);
+  return Number.isFinite(reset.getTime()) ? reset.toISOString() : null;
+}
+
+/** The span the payload reports (5h, 7d, 30d); the API can resize a slot's window. */
+function periodOf(windowHours: number | undefined, defaultHours: number): string {
+  const hours = typeof windowHours === 'number' && Number.isFinite(windowHours) && windowHours > 0 ? windowHours : defaultHours;
+  return hours % 24 === 0 ? `${hours / 24}d` : `${hours}h`;
+}
+
+function usedPercentOf(entry: CodexSubscriptionQuotaWindow): number | null {
+  if (typeof entry.usedPercent === 'number' && Number.isFinite(entry.usedPercent)) {
+    return clampPercent(entry.usedPercent);
   }
-  if (reasonCode === 'api_key_mode' || !prev.snapshot?.present) {
-    return EMPTY;
+  // Older snapshots only carry the remaining share.
+  if (typeof entry.remainingPercent === 'number' && Number.isFinite(entry.remainingPercent)) {
+    return clampPercent(100 - entry.remainingPercent);
   }
-  return { status: 'unavailable', snapshot: snap };
+  return null;
 }
 
 /**
- * Codex plan usage for ContextBar via Java bridge
- * ({@code get_codex_plan_usage} → {@code CodexSubscriptionQuotaService}
- * session {@code token_count} / {@code wham/usage} snapshot).
+ * Project the subscription payload onto the shared context-bar indicator.
  */
-export function useCodexPlanUsage(currentProvider: string) {
-  const [state, setState] = useState<CodexPlanUsageState>(EMPTY);
-  const genRef = useRef(0);
-  const activeProviderIdRef = useRef<string | null>(null);
+export function planUsageSnapshotFromCodexQuota(quota: CodexSubscriptionQuotaSnapshot, now = Date.now()): PlanUsageSnapshot {
+  if (quota.status !== 'ok' || quota.reasonCode === 'api_key_mode') return UNAVAILABLE;
 
-  const refresh = useCallback(() => {
-    if (currentProvider !== 'codex') {
-      setState(EMPTY);
-      return;
-    }
-    const gen = ++genRef.current;
-    const requestId = String(++requestSeq);
-    // Keep the last data while re-polling; stay hidden until the first present payload.
-    setState((prev) => (prev.snapshot?.present ? prev : EMPTY));
+  const windows: CapacityWindow[] = [];
+  for (const spec of BAR_WINDOWS) {
+    const entry = quota.windows[spec.key];
+    const usedPct = usedPercentOf(entry);
+    if (usedPct === null) continue;
+    // A window that has already reset starts from zero; a cached reading of it would overstate usage.
+    if (typeof entry.resetsAt === 'number' && entry.resetsAt > 0 && entry.resetsAt <= now) continue;
+    const period = periodOf(entry.windowHours, spec.defaultHours);
+    windows.push({
+      id: spec.id,
+      label: period,
+      usedPct,
+      resetAt: toIsoReset(entry.resetsAt),
+      periodType: period,
+    });
+  }
+  const binding = windows.find((candidate) => candidate.id === BINDING_WINDOW_ID) ?? windows[0];
+  return {
+    present: windows.length > 0,
+    capacityPct: binding?.usedPct,
+    resetAt: binding?.resetAt ?? null,
+    periodType: binding?.periodType ?? null,
+    windows,
+    provider: 'codex',
+    source: quota.source,
+    stale: quota.stale,
+    // The shared tooltip uses the level field for the account tier.
+    level: quota.planType,
+  };
+}
 
-    const w = window as unknown as {
-      updateCodexPlanUsage?: (json: string) => void;
-      sendToJava?: (cmd: string) => void;
-    };
-
-    const handler = (jsonStr: string) => {
-      if (gen !== genRef.current) return;
-      try {
-        const data = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
-        const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
-        const echoed = obj?.request_id;
-        if (echoed != null && String(echoed) !== requestId) return;
-        const reasonCode = typeof obj?.reason_code === 'string' ? obj.reason_code : undefined;
-        setState((prev) => applySnapshot(prev, parseCapacityPayload(data), reasonCode));
-      } catch {
-        setState((prev) =>
-          applySnapshot(prev, { present: false, message: 'Usage unavailable' }));
-      }
-    };
-
-    w.updateCodexPlanUsage = handler;
-
-    try {
-      w.sendToJava?.(`get_codex_plan_usage:${requestId}`);
-    } catch {
-      if (gen === genRef.current) {
-        setState((prev) =>
-          applySnapshot(prev, { present: false, message: 'Usage unavailable' }));
-      }
-    }
-  }, [currentProvider]);
+/**
+ * Read once for the open menu or refresh while the input bar is mounted.
+ *
+ * Returns three states on purpose: `undefined` until the first reply arrives,
+ * `null` when a read failed or expired, and the snapshot otherwise. The bar
+ * needs that difference to stay hidden before it has ever shown a number
+ * while still degrading to "unavailable" once it has.
+ */
+export function useCodexSubscriptionQuota(pollMs?: number) {
+  const [quota, setQuota] = useState<CodexSubscriptionQuotaSnapshot | null>();
 
   useEffect(() => {
-    void refresh();
-    if (currentProvider !== 'codex') {
-      return () => {
-        genRef.current += 1;
-      };
-    }
+    let cancel = requestCodexSubscriptionQuota(setQuota);
+    const poll = () => {
+      cancel?.();
+      cancel = requestCodexSubscriptionQuota(setQuota);
+    };
     const onBridgeReady = () => {
-      void refresh();
+      // Replacing a dispatched poll would discard its matching reply.
+      if (!cancel) poll();
     };
     window.addEventListener(BRIDGE_READY_EVENT, onBridgeReady);
-    const id = window.setInterval(() => {
-      void refresh();
-    }, 120_000);
+    const interval = pollMs === undefined ? undefined : window.setInterval(poll, pollMs);
     return () => {
+      if (interval !== undefined) window.clearInterval(interval);
       window.removeEventListener(BRIDGE_READY_EVENT, onBridgeReady);
-      window.clearInterval(id);
-      genRef.current += 1;
+      cancel?.();
     };
-  }, [currentProvider, refresh]);
+  }, [pollMs]);
 
-  // Re-poll immediately when the active Codex provider changes (e.g. CLI login ↔ managed API key).
-  useEffect(() => {
-    if (currentProvider !== 'codex') {
-      activeProviderIdRef.current = null;
-      return;
-    }
-    activeProviderIdRef.current = providerIdOf(getLastActiveCodexProviderJson());
-    const unsubscribe = subscribeActiveCodexProvider((json) => {
-      try {
-        const provider = JSON.parse(json) as { id?: string };
-        if (!provider?.id) return;
-        const previous = activeProviderIdRef.current;
-        activeProviderIdRef.current = provider.id;
-        if (previous !== null && previous !== provider.id) {
-          setState(EMPTY);
-          void refresh();
-        }
-      } catch {
-        // Malformed payloads are ignored; the 120s interval still polls.
-      }
-    });
-    return unsubscribe;
-  }, [currentProvider, refresh]);
-
-  // A conversation bound to another Codex supplier changes whether subscription quota applies.
-  useEffect(() => {
-    if (currentProvider !== 'codex') return;
-    let previous: string | null = null;
-    const onSnapshot = (event: Event) => {
-      const detail = (event as CustomEvent<{ provider?: string; supplierId?: string; busy?: boolean }>).detail;
-      if (detail?.provider !== 'codex' || !detail.supplierId || detail.busy) return;
-      const changed = previous !== null && previous !== detail.supplierId;
-      previous = detail.supplierId;
-      if (changed) {
-        setState(EMPTY);
-        void refresh();
-      }
-    };
-    window.addEventListener('session-supplier-snapshot', onSnapshot);
-    return () => window.removeEventListener('session-supplier-snapshot', onSnapshot);
-  }, [currentProvider, refresh]);
-
-  return { ...state, refresh };
+  return quota;
 }
 
-export type UseCodexPlanUsageReturn = ReturnType<typeof useCodexPlanUsage>;
+/** Poll while the current conversation can use the Codex CLI subscription. */
+export function useCodexPlanUsageIndicator(): PlanUsageIndicatorState {
+  const quota = useCodexSubscriptionQuota(BAR_POLL_MS);
+  const snapshot = useMemo(() => {
+    if (quota === undefined || quota?.reasonCode === 'api_key_mode') return null;
+    return quota === null ? UNAVAILABLE : planUsageSnapshotFromCodexQuota(quota);
+  }, [quota]);
 
-function providerIdOf(json: string | null): string | null {
-  if (!json) return null;
-  try {
-    const id = (JSON.parse(json) as { id?: unknown } | null)?.id;
-    return typeof id === 'string' && id ? id : null;
-  } catch {
-    return null;
-  }
+  // API-key mode forgets any previous reading because it has no subscription.
+  return usePlanUsageIndicatorState(snapshot !== null, snapshot);
 }

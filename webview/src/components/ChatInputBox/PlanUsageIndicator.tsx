@@ -20,6 +20,12 @@ import {
 export interface PlanUsageIndicatorProps {
   snapshot: PlanUsageSnapshot | null;
   status: 'idle' | 'loading' | 'ready' | 'unavailable';
+  /**
+   * A provider with different window IDs can keep its own selection. Read once
+   * at mount: each provider mounts its own indicator, so a mounted instance
+   * never changes owner.
+   */
+  windowStorageKey?: string;
 }
 
 /**
@@ -29,9 +35,10 @@ export interface PlanUsageIndicatorProps {
 export const PlanUsageIndicator: React.FC<PlanUsageIndicatorProps> = memo(({
   snapshot,
   status,
+  windowStorageKey,
 }) => {
   const { t, i18n } = useTranslation();
-  const [windowId, setWindowId] = useState<string | null>(() => readStoredWindowId());
+  const [windowId, setWindowId] = useState<string | null>(() => readStoredWindowId(windowStorageKey));
 
   const display = useMemo(() => {
     if (!snapshot?.present) return null;
@@ -48,8 +55,8 @@ export const PlanUsageIndicator: React.FC<PlanUsageIndicatorProps> = memo(({
     const next = nextWindowId(windows, display?.windowId ?? windowId);
     if (!next) return;
     setWindowId(next);
-    writeStoredWindowId(next);
-  }, [canSwitch, windows, display?.windowId, windowId]);
+    writeStoredWindowId(next, windowStorageKey);
+  }, [canSwitch, windows, display?.windowId, windowId, windowStorageKey]);
 
   const { present, tp, color, worstColor, fullReset, winLabel, balance } =
     derivePlanUsageView(snapshot, display, i18n.language);

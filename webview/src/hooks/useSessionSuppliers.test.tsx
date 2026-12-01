@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, renderHook, waitFor } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionSuppliers } from './useSessionSuppliers';
 import { readClaudeModelMapping, readGlobalClaudeModelMapping, writeClaudeModelMapping } from '../utils/claudeModelMapping';
@@ -36,6 +37,22 @@ afterEach(() => {
 });
 
 describe('session supplier selection', () => {
+  it('hides the previous binding on the first commit of a Codex history switch', async () => {
+    const committedBindings: Array<string | undefined> = [];
+    const view = renderHook(() => {
+      const state = useSessionSuppliers('codex', false);
+      useLayoutEffect(() => { committedBindings.push(state.bindingToken); });
+    });
+    await waitFor(() => expect(bridge).toHaveBeenCalled());
+    reply();
+    expect(committedBindings.at(-1)).toBe('binding-a');
+
+    committedBindings.length = 0;
+    session.currentSessionId = 'history-b';
+    view.rerender();
+    expect(committedBindings[0]).toBeUndefined();
+  });
+
   it('selects only for this conversation and shows deferred application during a turn', async () => {
     const { result } = renderHook(() => useSessionSuppliers('claude', true));
     await waitFor(() => expect(bridge).toHaveBeenCalled());

@@ -811,14 +811,12 @@ interface Window {
   updateCodexProviders?: (json: string) => void;
 
   /**
-   * Update Codex subscription quota snapshot.
+   * Deliver the Codex subscription quota reply to its requesting views.
    */
-  updateCodexSubscriptionQuota?: (json: string) => void;
+  updateCodexSubscriptionQuota?: (json: string, requestId?: string) => void;
 
-  /**
-   * Update Codex plan usage snapshot for ContextBar indicator.
-   */
-  updateCodexPlanUsage?: (json: string) => void;
+  /** Reply to the Antigravity quota request identified by requestId. */
+  updateGeminiPlanUsage?: (requestId: string, json: string) => void;
 
   /**
    * Update active Codex provider

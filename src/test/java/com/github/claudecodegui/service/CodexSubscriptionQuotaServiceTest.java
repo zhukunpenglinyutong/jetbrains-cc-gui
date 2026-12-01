@@ -1,7 +1,6 @@
 package com.github.claudecodegui.service;
 
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
-import com.github.claudecodegui.provider.codex.CodexPlanUsageService;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -149,6 +148,43 @@ public class CodexSubscriptionQuotaServiceTest {
         assertEquals(168, windows.getAsJsonObject("weekly").get("windowHours").getAsInt());
     }
 
+    /** An account that reports no tier leaves the tooltip badge absent instead of showing an empty level. */
+    @Test
+    public void omitsPlanTypeWhenTheAccountDoesNotReportOne() {
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(
+                sessionRateLimits(53.0, 24.0),
+                BASE_NOW,
+                BASE_NOW
+        );
+
+        assertFalse(payload.has("planType"));
+    }
+
+    /** Quota windows remain usable when the optional tier has the wrong JSON type. */
+    @Test
+    public void keepsQuotaWindowsWhenPlanTypeIsMalformed() {
+        JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.add("plan_type", new JsonObject());
+        rateLimits.addProperty("planType", 42);
+
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, BASE_NOW, BASE_NOW);
+
+        assertFalse(payload.has("planType"));
+        assertEquals(53.0, payload.getAsJsonObject("windows").getAsJsonObject("fiveHour").get("usedPercent").getAsDouble(), 0.001);
+    }
+
+    /** A blank primary spelling leaves the compatibility alias available. */
+    @Test
+    public void readsCamelCasePlanTypeWhenSnakeCaseIsBlank() {
+        JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.addProperty("plan_type", " ");
+        rateLimits.addProperty("planType", " pro ");
+
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, BASE_NOW, BASE_NOW);
+
+        assertEquals("pro", payload.get("planType").getAsString());
+    }
+
     @Test
     public void expiresLegacySessionWindowsFromTheRecordedEventTime() {
         long now = System.currentTimeMillis();
@@ -171,9 +207,10 @@ public class CodexSubscriptionQuotaServiceTest {
         assertTrue(snapshot.get("stale").getAsBoolean());
         assertEquals(recordedAt + 3_600_000L, windows.getAsJsonObject("fiveHour").get("resetsAt").getAsLong());
         assertEquals(recordedAt + 86_400_000L, windows.getAsJsonObject("weekly").get("resetsAt").getAsLong());
-        var visible = CodexPlanUsageService.toCapacityPayload(snapshot).getAsJsonArray("windows");
-        assertEquals(1, visible.size());
-        assertEquals("7d", visible.get(0).getAsJsonObject().get("id").getAsString());
+        // Legacy payloads carry no durations, so the positional mapping still owns
+        // the slots and their default spans.
+        assertEquals(5, windows.getAsJsonObject("fiveHour").get("windowHours").getAsInt());
+        assertEquals(168, windows.getAsJsonObject("weekly").get("windowHours").getAsInt());
     }
 
     @Test
@@ -217,13 +254,14 @@ public class CodexSubscriptionQuotaServiceTest {
 
     @Test
     public void indicatorUsesWhamWindowDurationsInEitherSlot() {
-        assertIndicatorPeriods(86400, null, "1d");
-        assertIndicatorPeriods(2592000, null, "monthly");
-        assertIndicatorPeriods(18000, 2592000, "5h", "monthly");
-        assertIndicatorPeriods(604800, 2592000, "monthly", "7d");
+        assertIndicatorPeriods(86400, null, 24, null);
+        assertIndicatorPeriods(2592000, null, 720, null);
+        assertIndicatorPeriods(18000, 2592000, 5, 720);
+        assertIndicatorPeriods(604800, 2592000, 720, 168);
     }
 
-    private static void assertIndicatorPeriods(int primarySeconds, Integer secondarySeconds, String... expected) {
+    private static void assertIndicatorPeriods(int primarySeconds, Integer secondarySeconds,
+            Integer expectedFiveHourHours, Integer expectedWeeklyHours) {
         JsonObject rateLimit = new JsonObject();
         JsonObject primary = new JsonObject();
         primary.addProperty("used_percent", 10);
@@ -237,12 +275,18 @@ public class CodexSubscriptionQuotaServiceTest {
         JsonObject usage = new JsonObject();
         usage.add("rate_limit", rateLimit);
         JsonObject snapshot = CodexSubscriptionQuotaService.buildPayloadFromUsage(usage, BASE_NOW);
-        var windows = CodexPlanUsageService.toCapacityPayload(snapshot).getAsJsonArray("windows");
-        assertEquals(expected.length, windows.size());
-        for (int i = 0; i < expected.length; i++) {
-            assertEquals(expected[i], windows.get(i).getAsJsonObject().get("id").getAsString());
-            assertEquals(expected[i], windows.get(i).getAsJsonObject().get("period_type").getAsString());
+        JsonObject windows = snapshot.getAsJsonObject("windows");
+        assertWindowPeriod(windows.getAsJsonObject("fiveHour"), expectedFiveHourHours);
+        assertWindowPeriod(windows.getAsJsonObject("weekly"), expectedWeeklyHours);
+    }
+
+    private static void assertWindowPeriod(JsonObject window, Integer expectedHours) {
+        if (expectedHours == null) {
+            assertTrue(window.get("usedPercent").isJsonNull());
+            return;
         }
+        assertEquals(expectedHours.intValue(), window.get("windowHours").getAsInt());
+        assertEquals(10.0, window.get("usedPercent").getAsDouble(), 0.001);
     }
 
     @Test

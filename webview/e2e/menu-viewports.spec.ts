@@ -1,8 +1,11 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { SPECIAL_PROVIDER_IDS } from '../src/types/provider';
 import { APP_VERSION } from '../src/version/version';
 
 type BridgeWindow = Window & typeof globalThis & {
   sendToJava?: (message: string) => void;
+  quotaRequests?: string[];
+  codexQuotaRequests?: string[];
 };
 
 const NODE_PROCESS_SNAPSHOT = {
@@ -57,7 +60,7 @@ const CLAUDE_PROVIDERS_PAYLOAD = [
 ];
 
 const CODEX_PROVIDERS_PAYLOAD = [
-  { id: 'codex-cli-login', name: 'Use local Codex config', isActive: true },
+  { id: SPECIAL_PROVIDER_IDS.CODEX_CLI_LOGIN, name: 'Use local Codex config', isActive: true },
   { id: 'codex-proxy', name: 'Codex Proxy', remark: 'workspace config', isActive: false },
 ];
 
@@ -121,6 +124,32 @@ async function installBridgeMocks(page: Page, customModels = [LONG_MODEL]) {
       if (message.startsWith('get_node_processes:')) respond('updateNodeProcesses', processSnapshot);
       if (message.startsWith('get_providers:')) respond('updateProviders', claudeProviders);
       if (message.startsWith('get_codex_providers:')) respond('updateCodexProviders', codexProviders);
+      if (message.startsWith('create_new_session:')) {
+        const { transitionToken } = JSON.parse(message.slice('create_new_session:'.length)) as { transitionToken: string };
+        // A provider selection commits only after Java accepts the new session.
+        window.setTimeout(() => {
+          window.sessionTransitionStarted?.('', '', transitionToken);
+          window.clearMessages?.(undefined, transitionToken);
+          window.historyLoadComplete?.(0, transitionToken);
+        }, 0);
+      }
+      if (message.startsWith('get_gemini_plan_usage:')) {
+        const requestId = message.slice('get_gemini_plan_usage:'.length);
+        window.updateGeminiPlanUsage?.(requestId, JSON.stringify({
+          status: 'ok', fetchedAt: Date.now(),
+          windows: [
+            { id: 'gemini-5h', remainingPercent: 100, resetsAt: Date.now() + 18_000_000 },
+            { id: 'gemini-weekly', remainingPercent: 75, resetsAt: Date.now() + 604_800_000 },
+            { id: 'gemini-argon-wtu-weekly', remainingPercent: 80, resetsAt: Date.now() + 604_800_000 },
+            { id: '3p-5h', remainingPercent: 0, resetsAt: Date.now() + 18_000_000 },
+            { id: '3p-weekly', remainingPercent: 10, resetsAt: Date.now() + 604_800_000 },
+          ],
+        }));
+      }
+      if (message.startsWith('get_codex_subscription_quota:')) {
+        const requestId = message.slice('get_codex_subscription_quota:'.length);
+        ((window as BridgeWindow).codexQuotaRequests ??= []).push(requestId);
+      }
       if (message.startsWith('get_session_suppliers:')) {
         const request = JSON.parse(message.slice('get_session_suppliers:'.length));
         const providers = request.provider === 'codex' ? codexProviders : claudeProviders;
@@ -245,6 +274,18 @@ test('footer selector menus render inside the viewport', async ({ page }) => {
   expect(significantErrors(errors)).toEqual([]);
 });
 
+async function replyToCodexQuota(page: Page, requestIndex = 0) {
+  await page.waitForFunction((index) => Boolean((window as BridgeWindow).codexQuotaRequests?.[index]), requestIndex);
+  await page.evaluate((index) => window.updateCodexSubscriptionQuota?.(JSON.stringify({
+    status: 'ok',
+    fetchedAt: Date.now(),
+    windows: {
+      fiveHour: { remainingPercent: 20, resetsAt: Date.now() + 3_600_000 },
+      weekly: { remainingPercent: 32, resetsAt: Date.now() + 86_400_000 },
+    },
+  }), (window as BridgeWindow).codexQuotaRequests?.[index]), requestIndex);
+}
+
 async function expectCodexQuotaToLeaveRowsClickable(page: Page) {
   await page.goto('/');
   const providerButton = page.locator('.button-area-left .selector-button').nth(1);
@@ -260,17 +301,10 @@ async function expectCodexQuotaToLeaveRowsClickable(page: Page) {
   await expectInsideViewport(page, providerDropdown, 'provider dropdown with Codex quota');
 
   const quotaPanel = providerDropdown.locator('.provider-quota-panel');
-  await expect(quotaPanel).toBeVisible();
+  await expect(quotaPanel.getByText('Loading quota...')).toBeVisible();
   await expectInsideViewport(page, quotaPanel, 'loading Codex quota');
 
-  await page.evaluate(() => window.updateCodexSubscriptionQuota?.(JSON.stringify({
-    status: 'ok',
-    fetchedAt: Date.now(),
-    windows: {
-      fiveHour: { usedTokens: 80, remainingPercent: 20, resetsAt: Date.now() + 3_600_000 },
-      weekly: { usedTokens: 68, remainingPercent: 32, resetsAt: Date.now() + 86_400_000 },
-    },
-  })));
+  await replyToCodexQuota(page);
   await expect(quotaPanel.getByText(/20% remaining/)).toBeVisible();
   await expectInsideViewport(page, quotaPanel, 'loaded Codex quota');
   const quotaBox = await quotaPanel.boundingBox();
@@ -288,6 +322,14 @@ async function expectCodexQuotaToLeaveRowsClickable(page: Page) {
   // Click where the pointer entered, not a locator that follows a displaced row.
   await page.mouse.click(codexBox!.x + codexBox!.width - 4, codexBox!.y + codexBox!.height / 2);
   await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
+  // A Codex session bound to CLI login reads the subscription quota in the input bar.
+  await replyToCodexQuota(page, 1);
+  const indicator = page.locator('.plan-usage');
+  await expect(indicator.locator('.plan-usage-pct')).toHaveText('80%');
+  await expectInsideViewport(page, indicator, 'Codex usage indicator');
+  await indicator.getByRole('button').click();
+  await expect(indicator.locator('.plan-usage-window')).toHaveText('7d');
+  await expect(indicator.locator('.plan-usage-pct')).toHaveText('68%');
 }
 
 test('Codex quota stays within the viewport without moving provider rows', async ({ page }) => {
@@ -297,6 +339,85 @@ test('Codex quota stays within the viewport without moving provider rows', async
 test('Codex quota stays readable when the viewport is both narrow and short', async ({ page }) => {
   await page.setViewportSize({ width: 393, height: 365 });
   await expectCodexQuotaToLeaveRowsClickable(page);
+});
+
+test('Antigravity quota stays open as the pointer crosses the menu border', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 650 });
+  await page.goto('/');
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  const dropdown = page.locator('.provider-dropdown');
+  const row = dropdown.getByRole('menuitemradio', { name: 'Antigravity CLI', exact: true });
+  await row.hover();
+  const panel = dropdown.getByRole('region', { name: 'Antigravity quota' });
+  await expect(panel.getByText('Antigravity quota')).toBeVisible();
+  const menuBox = (await dropdown.boundingBox())!;
+  const panelBox = (await panel.boundingBox())!;
+  const edge = menuBox.x + menuBox.width;
+  expect(Math.abs(panelBox.x - edge)).toBeLessThan(0.5);
+  const y = panelBox.y + 30;
+  await page.mouse.move(edge - 8, y, { steps: 12 });
+  await page.mouse.move(edge + 8, y, { steps: 16 });
+  await expect(panel.getByText('Antigravity quota')).toBeVisible();
+});
+
+test('clicking Antigravity only requests quota for the selected chat', async ({ page }) => {
+  // Boots the full app and waits for the context bar to receive quota, so it needs
+  // more headroom than the default 30s under parallel project workers.
+  test.slow();
+  await page.goto('/');
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  await page.evaluate(() => {
+    const bridge = window as BridgeWindow;
+    const send = bridge.sendToJava;
+    const quotaRequests: string[] = [];
+    bridge.quotaRequests = quotaRequests;
+    bridge.sendToJava = (message) => {
+      if (message.startsWith('get_gemini_plan_usage:')) quotaRequests.push(message);
+      send?.(message);
+    };
+  });
+
+  // Dispatch the click without a real pointer hover so the request count is
+  // deterministic. A pointer that rests on the row longer than the panel's settle
+  // delay legitimately opens the menu panel and starts its own probe, which makes a
+  // real .click() timing-dependent. That pointer-crossing path is pinned by the
+  // fake-timer unit tests, so here we prove selection itself issues a single query
+  // for the selected chat and never leaves the menu panel behind.
+  await page.getByRole('menuitemradio', { name: 'Antigravity CLI' }).dispatchEvent('click');
+
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'gemini');
+  await expect(page.locator('.provider-dropdown')).toHaveCount(0);
+  await expect(page.locator('.plan-usage')).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => (window as BridgeWindow).quotaRequests?.length ?? 0))
+    .toBe(1);
+});
+
+test('Antigravity quota remains reachable and scrollable in a narrow, short tool window', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 365 });
+  await page.addInitScript(() => localStorage.setItem('fontSizeLevel', '6'));
+  await page.goto('/');
+  const providerButton = page.locator('.button-area-left .selector-button').nth(1);
+  await providerButton.click();
+  const dropdown = page.locator('.provider-dropdown');
+  const row = dropdown.locator('[data-provider-id="gemini"]');
+  await row.hover();
+  const panel = dropdown.getByRole('region', { name: 'Antigravity quota' });
+  await expect(panel.getByText('Gemini Argon · Weekly')).toBeAttached();
+  await expectInsideViewport(page, panel, 'Antigravity quota');
+  expect(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(await panel.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+
+  await row.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(panel).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(panel.getByText(/^10% remaining/)).toBeInViewport();
+  await page.keyboard.press('ArrowLeft');
+  await expect(row).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'gemini');
+  await expect(providerButton).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('tabbing from a pointer-opened provider menu continues through the toolbar', async ({ page }) => {
@@ -345,10 +466,7 @@ for (const fontSizeLevel of [3, 6]) {
     await codexRow.hover();
     const quotaPanel = providerDropdown.locator('.provider-quota-panel');
     await expect(quotaPanel).toBeVisible();
-    await page.evaluate(() => window.updateCodexSubscriptionQuota?.(JSON.stringify({
-      status: 'ok', fetchedAt: Date.now(),
-      windows: { fiveHour: { remainingPercent: 20 }, weekly: { remainingPercent: 32 } },
-    })));
+    await replyToCodexQuota(page);
     await expect(quotaPanel.getByText(/20% remaining/)).toBeAttached();
     const quotaBox = await quotaPanel.boundingBox();
     expect(quotaBox).not.toBeNull();
