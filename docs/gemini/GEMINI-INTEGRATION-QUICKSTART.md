@@ -50,10 +50,15 @@ must exclude it so parallel edits cannot inherit each other's arguments.
 Agent-row arguments are used only when a single preceding call agrees with the
 available stdout arguments. Ambiguous same-file calls wait for their own tool
 rows; later stream arguments revalidate any earlier match.
+Later terminal updates can fill missing arguments after the first result
+without creating a second result.
 
-Per-step usage is emitted during the turn and reconciled at its result. The
-stream's user-step index also bounds the final database read, so a delayed
-SQLite commit cannot append the previous turn's usage.
+Per-step usage is emitted during the turn and reconciled at its result. Live
+and final reads use the latest boundary known from the pre-send database,
+the stream's user step, and the committed user step. The final reply suffix
+and stored thinking also use this boundary. On a resumed conversation,
+missing step-level usage stays unavailable because the result total covers
+prior turns as well.
 Final reconciliation combines database and stream steps by index instead of
 discarding one source when the other is incomplete. A delayed earlier step uses
 `contextSnapshot: false` on its `[USAGE]` marker: Java still adds it to the turn
@@ -88,8 +93,14 @@ text may already have been present elsewhere in the file.
 
 The plugin remembers which edit operations were reviewed. Later edits to the
 same file stay visible, including after reopening the session.
-An explicit empty list of reviewed operation keys acknowledges no edits; only
-legacy receipts without a key list fall back to the current file's operations.
+An explicit empty list of reviewed operation keys acknowledges no edits.
+Tagged receipts require the session, provider, and reviewed operation keys.
+Legacy receipts without origin metadata fall back to the current file's
+operations. Applying an unchanged diff records the review without rewriting
+the file. An edited proposal can be written only while the reviewed file
+still matches the version captured when the diff opened.
+Discard All captures the listed operations when confirmation opens. Edits
+that arrive later remain available for review.
 
 A successful `update_steps` call replaces the session checklist. An empty list
 clears it, and pending or failed calls leave the previous list in place. The

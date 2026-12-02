@@ -51,6 +51,24 @@ describe('StatusPanel', () => {
     expect(onUndoFile).toHaveBeenCalledExactlyOnceWith('/one.ts', ['submitted']);
   });
 
+  it('submits only the edits present when the discard confirmation opened', () => {
+    const onDiscardAll = vi.fn();
+    const submitted = file('submitted');
+    const props = { currentProvider: 'claude', currentSessionId: 'session', todos: [], subagents: [], onDiscardAll };
+    const { rerender } = render(<StatusPanel {...props} fileChanges={[submitted]} />);
+    fireEvent.click(screen.getByText('statusPanel.editsTab'));
+    fireEvent.click(screen.getByTitle('statusPanel.discardAll'));
+    rerender(<StatusPanel {...props} fileChanges={[submitted, file('later', '/two.ts')]} />);
+    fireEvent.click(screen.getByText('common.confirm'));
+    const [type, json] = vi.mocked(sendBridgeEvent).mock.calls.at(-1)!;
+    expect(type).toBe('undo_all_file_changes');
+    expect(JSON.parse(json!).files).toEqual([{
+      filePath: submitted.filePath, status: submitted.status, operations: submitted.operations,
+    }]);
+    act(() => window.onUndoAllFileResult?.(JSON.stringify({ success: true })));
+    expect(onDiscardAll).toHaveBeenCalledExactlyOnceWith([submitted]);
+  });
+
   it('matches each concurrently undone file with its submitted ledger keys', () => {
     const onUndoFile = vi.fn();
     render(<StatusPanel todos={[]} subagents={[]} currentProvider="codex" currentSessionId="session"
@@ -67,6 +85,22 @@ describe('StatusPanel', () => {
     expect((screen.getAllByTitle('statusPanel.undoChanges')[1] as HTMLButtonElement).disabled).toBe(true);
     act(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: '/two.ts' })));
     expect(onUndoFile).toHaveBeenLastCalledWith('/two.ts', ['second']);
+  });
+
+  it('releases waiting states when a corrupted result payload cannot be parsed', () => {
+    vi.mocked(sendBridgeEvent).mockReturnValue(true);
+    render(<StatusPanel todos={[]} subagents={[]} currentProvider="codex" currentSessionId="session"
+      fileChanges={[file('first')]} />);
+    fireEvent.click(screen.getByText('statusPanel.editsTab'));
+    fireEvent.click(screen.getByTitle('statusPanel.undoChanges'));
+    fireEvent.click(screen.getByText('statusPanel.confirmUndo'));
+    act(() => window.onUndoFileResult?.('not-json'));
+    expect((screen.getByTitle('statusPanel.undoChanges') as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByTitle('statusPanel.discardAll'));
+    fireEvent.click(screen.getByText('common.confirm'));
+    act(() => window.onUndoAllFileResult?.('not-json'));
+    expect((screen.getByTitle('statusPanel.discardAll') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('releases single and batch undo waiting states when dispatch fails', () => {
@@ -92,6 +126,40 @@ describe('StatusPanel', () => {
     rerender(<StatusPanel {...props} fileChanges={[file('next')]} />);
     act(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: '/one.ts' })));
     expect(onUndoFile).toHaveBeenCalledWith('/one.ts', ['first']);
+  });
+
+  it('keeps a pending AGY undo independent of malformed replies and Diff rejections on the same path', () => {
+    const onUndoFile = vi.fn();
+    render(<StatusPanel todos={[]} subagents={[]} currentProvider="gemini" currentSessionId="same-session"
+      onUndoFile={onUndoFile} fileChanges={[file('undo-key')]} />);
+    fireEvent.click(screen.getByText('statusPanel.editsTab'));
+    fireEvent.click(screen.getByTitle('statusPanel.undoChanges'));
+    fireEvent.click(screen.getByText('statusPanel.confirmUndo'));
+    const base = { success: true, filePath: '/one.ts', sessionId: 'same-session', provider: 'gemini' };
+
+    act(() => window.onUndoFileResult?.(JSON.stringify({ ...base, ledgerKeys: null })));
+    expect(onUndoFile).not.toHaveBeenCalled();
+    act(() => window.onUndoFileResult?.(JSON.stringify({ ...base, ledgerKeys: ['diff-key'] })));
+    expect(onUndoFile).toHaveBeenCalledWith('/one.ts', ['diff-key'], {
+      sessionId: 'same-session', provider: 'gemini', ledgerKeys: ['diff-key'],
+    });
+    expect((screen.getByTitle('statusPanel.undoChanges') as HTMLButtonElement).disabled).toBe(true);
+    act(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: '/one.ts' })));
+    expect(onUndoFile).toHaveBeenLastCalledWith('/one.ts', ['undo-key']);
+    act(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: '/one.ts' })));
+    expect(onUndoFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes an old AGY undo confirmation when the conversation changes', () => {
+    const props = { currentProvider: 'gemini', todos: [], subagents: [] };
+    const { rerender } = render(<StatusPanel {...props} currentSessionId="A" fileChanges={[file('first')]} />);
+    fireEvent.click(screen.getByText('statusPanel.editsTab'));
+    fireEvent.click(screen.getByTitle('statusPanel.undoChanges'));
+    expect(screen.getByText('statusPanel.confirmUndo')).toBeTruthy();
+
+    rerender(<StatusPanel {...props} currentSessionId="B" fileChanges={[file('second')]} />);
+    expect(screen.queryByText('statusPanel.confirmUndo')).toBeNull();
+    expect(undoFileChanges).not.toHaveBeenCalled();
   });
 
   it('keeps failed batch files reviewable and isolates a late result after switching sessions', () => {
@@ -125,9 +193,12 @@ describe('StatusPanel', () => {
     fireEvent.click(screen.getByTitle('statusPanel.undoChanges'));
     fireEvent.click(screen.getByText('statusPanel.confirmUndo'));
     expect(undoFileChanges).toHaveBeenCalledWith('/moved.ts', 'R', operations);
-    act(() => window.onUndoAllFileResult?.(JSON.stringify({ success: false, successfulFiles: ['/moved.ts'], error: 'other file failed' })));
+    act(() => window.onUndoFileResult?.(JSON.stringify({ success: false, filePath: '/moved.ts' })));
+    fireEvent.click(screen.getByTitle('statusPanel.discardAll'));
+    fireEvent.click(screen.getByText('common.confirm'));
+    act(() => window.onUndoAllFileResult?.(JSON.stringify({ success: false, successfulFiles: ['/moved.ts', '/unsubmitted.ts'], error: 'other file failed' })));
     expect(onDiscardAll).not.toHaveBeenCalled();
-    expect(onUndoFile).toHaveBeenCalledWith('/moved.ts');
+    expect(onUndoFile).toHaveBeenCalledExactlyOnceWith('/moved.ts', [], { sessionId: null, provider: 'codex' });
   });
   it.each([
     ['codex', 'statusPanel.todoTab'],

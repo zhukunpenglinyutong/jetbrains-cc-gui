@@ -46,7 +46,7 @@ function interTurnBlockKey(block: unknown): string {
   if (b.type === 'tool_use') return `tool_use:${String(b.id ?? '')}`;
   if (b.type === 'tool_result') return `tool_result:${String(b.tool_use_id ?? '')}`;
   const text = typeof b.text === 'string' ? b.text : typeof b.thinking === 'string' ? b.thinking : '';
-  return `${String(b.type)}:${text.length}:${text.slice(0, 64)}`;
+  return `${String(b.type)}:${text}`;
 }
 
 /**
@@ -69,7 +69,11 @@ function mergeInterTurnRaw(prevRaw: ClaudeRawMessage, nextRaw: ClaudeRawMessage)
     if (key) seen.add(key);
     merged.push(block);
   }
-  return { ...prevRaw, message: { ...prevRaw?.message, ...nextRaw?.message, content: merged } };
+  const message = { ...prevRaw?.message, ...nextRaw?.message, content: merged };
+  // An incremental or replayed block may carry a null stop reason after the
+  // turn already closed. It can add content without reopening the turn.
+  if (prevRaw.message?.stop_reason === 'end_turn') message.stop_reason = 'end_turn';
+  return { ...prevRaw, message };
 }
 
 /** Extract the plain-text body from an inter-turn assistant raw message. */
@@ -113,6 +117,7 @@ function hasRenderableInterTurnBlock(raw: ClaudeRawMessage): boolean {
  * the message list, skipping trailing tool_result-only user carrier rows.
  */
 function findTrailingInterTurnId(messages: ClaudeMessage[]): number | null {
+  let turnId: number | null = null;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const candidate = messages[i];
     if (candidate?.type === 'user' && isToolResultOnlyUserMessage(candidate)) {
@@ -123,13 +128,15 @@ function findTrailingInterTurnId(messages: ClaudeMessage[]): number | null {
       && candidate.__interTurn === true
       && typeof candidate.__turnId === 'number'
     ) {
+      if (turnId !== null && candidate.__turnId !== turnId) break;
+      turnId = candidate.__turnId;
       const raw = candidate.raw;
       if (raw && typeof raw === 'object' && raw.message?.stop_reason === 'end_turn') return null;
-      return candidate.__turnId;
+      continue;
     }
-    return null;
+    break;
   }
-  return null;
+  return turnId;
 }
 
 /** Build a bounded signature for a structural JSON value. */
@@ -1464,7 +1471,7 @@ export function registerMessageCallbacks(
         const appendedUuid = getRawUuid(appended);
         // The exact same SDK record forwarded twice: nothing new to fold.
         if (appendedUuid && prev.some((message) => getRawUuid(message) === appendedUuid
-          || message.__interTurnEndUuid === appendedUuid)) {
+          || message.__interTurnEndUuids?.includes(appendedUuid))) {
           return prev;
         }
         if (rawType === 'user') {
@@ -1489,7 +1496,8 @@ export function registerMessageCallbacks(
               ? raw : { ...raw, message: { ...raw.message, content: [] } });
             const next = [...prev];
             next[index] = { ...existing, raw: mergedRaw, content: extractInterTurnText(mergedRaw),
-              ...(endsFollowUp ? { __interTurnEndUuid: appendedUuid } : {}) };
+              ...(endsFollowUp && appendedUuid
+                ? { __interTurnEndUuids: [...(existing.__interTurnEndUuids ?? []), appendedUuid] } : {}) };
             return next;
           }
         }
@@ -1504,7 +1512,8 @@ export function registerMessageCallbacks(
           const existing = prev[index];
           const existingRaw = typeof existing.raw === 'object' && existing.raw ? existing.raw : {};
           const next = [...prev];
-          next[index] = { ...existing, __interTurnEndUuid: appendedUuid,
+          next[index] = { ...existing,
+            ...(appendedUuid ? { __interTurnEndUuids: [...(existing.__interTurnEndUuids ?? []), appendedUuid] } : {}),
             raw: { ...existingRaw, message: { ...existingRaw.message, stop_reason: 'end_turn' } } };
           return next;
         }

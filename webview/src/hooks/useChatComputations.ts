@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useMemo, useRef } from 'react';
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import type {
   ClaudeContentBlock,
@@ -272,7 +272,10 @@ export function useChatComputations({
     currentSessionId,
     currentProvider,
   });
-  fileChangesRef.current = fileChanges;
+  // Bridge receipts can arrive during a concurrent render. Give them the committed ledger.
+  useLayoutEffect(() => {
+    fileChangesRef.current = fileChanges;
+  }, [fileChanges]);
 
   const filteredFileChanges = useMemo(() => {
     if (fileChangeMgmt.processedFiles.length === 0) return fileChanges;

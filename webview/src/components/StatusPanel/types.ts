@@ -15,8 +15,8 @@ export interface StatusPanelProps {
   isStreaming?: boolean;
   /** Callback when a file is successfully undone */
   onUndoFile?: (filePath: string, reviewedKeys?: string[], origin?: { sessionId: string | null; provider: string }) => void;
-  /** Callback when all files are successfully discarded */
-  onDiscardAll?: () => void;
+  /** Callback with the submitted files after a successful discard. */
+  onDiscardAll?: (files: FileChangeSummary[]) => void;
   /** Callback when user clicks Keep All (accept changes as new baseline) */
   onKeepAll?: () => void;
 }

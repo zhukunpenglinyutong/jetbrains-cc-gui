@@ -462,11 +462,7 @@ export const useAppChatController = ({
     getMessageText, getContentBlocks,
   });
 
-  const { handleUndoFile, handleDiscardAll: handleDiscardAllRaw, handleKeepAll } = fileChangeMgmt;
-  const onDiscardAll = useCallback(
-    () => { handleDiscardAllRaw(filteredFileChanges); },
-    [handleDiscardAllRaw, filteredFileChanges],
-  );
+  const { handleUndoFile, handleDiscardAll: onDiscardAll, handleKeepAll } = fileChangeMgmt;
 
   // Stabilize context value references for SubagentContext consumers.
   const { subagentHistoryCtxValue, sessionIdCtxValue } = useSubagentContextValues(

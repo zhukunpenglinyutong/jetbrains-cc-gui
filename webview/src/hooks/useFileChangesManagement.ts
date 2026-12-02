@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { ClaudeMessage, ToolResultBlock } from '../types';
 import { debugLog } from '../utils/debug';
+import { readFileReviewReceipt, type FileReviewOrigin } from '../utils/fileReviewReceipt';
 import { isAsyncAgentInput } from '../utils/subagentResult';
 import { AGENT_TOOL_NAMES, isToolName, normalizeToolName } from '../utils/toolConstants';
 import { acknowledgedAgentKey } from './useFileChanges';
@@ -54,10 +55,8 @@ function collectReviewEditKeys(files: FileChange[]): string[] {
 }
 
 /**
- * Validate an incoming key list from a diff/undo receipt.
- * Returns `undefined` when absent or malformed (so callers can treat it as
- * an unkeyed legacy receipt), or a sanitized string array (which may be empty
- * when the receipt explicitly reported zero reviewed keys).
+ * Normalize operation keys passed by the UI. A tagged bridge receipt is
+ * validated as a whole by readFileReviewReceipt before it reaches this handler.
  */
 function sanitizeReviewKeys(reviewedKeys?: unknown): string[] | undefined {
   if (!Array.isArray(reviewedKeys)) return undefined;
@@ -145,7 +144,7 @@ export function useFileChangesManagement({
   // flush in the restore effect (which tells an id landing on its own session
   // apart from a switch to a different one).
   const messagesRef = useRef(messages);
-  useEffect(() => {
+  useLayoutEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
 
@@ -154,7 +153,7 @@ export function useFileChangesManagement({
   const confirmedEditsRef = useRef(confirmedEdits);
   // Acknowledgements made before the session had an id to persist them under.
   const pendingConfirmedEditsRef = useRef<string[] | null>(null);
-  const previousSessionIdRef = useRef<string | null>(currentSessionId);
+  const previousScopeRef = useRef({ sessionId: currentSessionId, provider: currentProvider });
 
   const confirmedEditKeys = useMemo(() => new Set(confirmedEdits), [confirmedEdits]);
 
@@ -183,12 +182,11 @@ export function useFileChangesManagement({
   }, []);
 
   // Callback after file undo success (triggered from StatusPanel)
-  const handleUndoFile = useCallback((filePath: string, reviewedKeys?: string[], origin?: {
-    sessionId: string | null; provider: string;
-  }) => {
+  const handleUndoFile = useCallback((filePath: string, reviewedKeys?: string[], origin?: FileReviewOrigin) => {
     const sessionId = origin ? origin.sessionId : currentSessionId;
     const provider = origin?.provider ?? currentProvider;
     const targetsCurrent = sessionId === currentSessionId && provider === currentProvider;
+    if (origin && sessionId === null && (!targetsCurrent || currentSessionIdRef.current !== null)) return;
     const sanitizedKeys = sanitizeReviewKeys(reviewedKeys);
     if (provider === 'codex') {
       reviewChanges(
@@ -213,6 +211,7 @@ export function useFileChangesManagement({
       }
       return;
     }
+    if (origin && sanitizedKeys?.length === 0) return;
     const prev = targetsCurrent ? processedFilesRef.current
       : sessionId ? readReviewCheckpoint(`processed-files-${sessionId}`) : [];
     if (prev.includes(filePath)) return;
@@ -335,11 +334,30 @@ export function useFileChangesManagement({
     confirmEdits(keys);
   }, [currentProvider, fileChangesRef, reviewChanges, confirmEdits, getContentBlocks, findToolResult]);
 
-  // Keep latest callbacks in refs so window listeners stay registered across session switches.
-  const callbackHandlersRef = useRef({ addFileToProcessed, handleUndoFile });
-  useEffect(() => {
-    callbackHandlersRef.current = { addFileToProcessed, handleUndoFile };
-  }, [addFileToProcessed, handleUndoFile]);
+  const removeFileFromEdits = useEffectEvent(addFileToProcessed);
+  const handleDiffReceipt = useEffectEvent((jsonStr: string) => {
+    try {
+      const data = JSON.parse(jsonStr);
+      const { filePath, action, error } = data;
+      if (typeof filePath !== 'string' || !filePath || (action !== 'APPLY' && action !== 'REJECT')) return;
+
+      const receipt = readFileReviewReceipt(data);
+      if (receipt === null) return;
+      if (error != null) {
+        console.error('[InteractiveDiff] Error:', error);
+        if (typeof error === 'string' && (!receipt
+          || (receipt.sessionId === currentSessionIdRef.current && receipt.provider === currentProvider))) {
+          window.addToast?.(error, 'error');
+        }
+        return;
+      }
+      if (receipt) handleUndoFile(filePath, receipt.ledgerKeys, receipt);
+      else addFileToProcessed(filePath);
+      debugLog(`[InteractiveDiff] ${action} changes to:`, filePath);
+    } catch {
+      // JSON parse failed, ignore
+    }
+  });
 
   // Register window callbacks for editable diff operations from Java backend
   useEffect(() => {
@@ -349,44 +367,14 @@ export function useFileChangesManagement({
         const data = JSON.parse(jsonStr);
         const filePath = data.filePath;
         if (typeof filePath === 'string' && filePath.length > 0) {
-          callbackHandlersRef.current.addFileToProcessed(filePath);
+          removeFileFromEdits(filePath);
         }
       } catch {
         // JSON parse failed, ignore
       }
     };
 
-    // Handle interactive diff result (Apply/Reject from the new interactive diff view)
-    window.handleDiffResult = (jsonStr: string) => {
-      try {
-        const data = JSON.parse(jsonStr);
-        const { filePath, action, error } = data;
-
-        if (error) {
-          console.error('[InteractiveDiff] Error:', error);
-          return;
-        }
-
-        if (typeof filePath !== 'string' || filePath.length === 0) {
-          return;
-        }
-
-        if (action === 'APPLY' || action === 'REJECT') {
-          if (Object.prototype.hasOwnProperty.call(data, 'sessionId')) {
-            callbackHandlersRef.current.handleUndoFile(
-              filePath,
-              data.ledgerKeys,
-              { sessionId: data.sessionId, provider: data.provider },
-            );
-          } else {
-            callbackHandlersRef.current.addFileToProcessed(filePath);
-          }
-          debugLog(`[InteractiveDiff] ${action} changes to:`, filePath);
-        }
-      } catch {
-        // JSON parse failed, ignore
-      }
-    };
+    window.handleDiffResult = (jsonStr: string) => handleDiffReceipt(jsonStr);
 
     return () => {
       delete window.handleRemoveFileFromEdits;
@@ -394,10 +382,10 @@ export function useFileChangesManagement({
     };
   }, []);
 
-  // Restore/reset state on session switch
-  useEffect(() => {
-    const previousSessionId = previousSessionIdRef.current;
-    previousSessionIdRef.current = currentSessionId;
+  // Restore the current ledger before bridge receipts can observe the new session.
+  useLayoutEffect(() => {
+    const previousScope = previousScopeRef.current;
+    previousScopeRef.current = { sessionId: currentSessionId, provider: currentProvider };
 
     // An id arriving where there was none means this session just became
     // addressable — flush whatever was acknowledged while it was not. But
@@ -410,7 +398,8 @@ export function useFileChangesManagement({
     const pending = pendingConfirmedEditsRef.current;
     pendingConfirmedEditsRef.current = null;
     const pendingBelongsToThisSession = messagesRef.current.length > 0;
-    if (pending && currentSessionId && !previousSessionId && pendingBelongsToThisSession) {
+    if (pending && currentSessionId && !previousScope.sessionId
+      && currentProvider === previousScope.provider && pendingBelongsToThisSession) {
       try {
         const existing = readReviewCheckpoint(`${CONFIRMED_EDITS_PREFIX}${currentSessionId}`);
         // Merge rather than overwrite, so a wrong guess cannot erase what is

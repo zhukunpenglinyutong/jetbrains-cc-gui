@@ -5,6 +5,7 @@ import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.util.ContentRebuildUtil;
 import com.github.claudecodegui.util.FileChangeUndoPlan;
+import com.github.claudecodegui.util.LineSeparatorUtil;
 import com.github.claudecodegui.util.WslPathUtil;
 import com.github.claudecodegui.handler.file.UndoFileHandler;
 import com.google.gson.Gson;
@@ -27,9 +28,12 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashSet;
+import java.util.Objects;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
 
@@ -140,7 +144,8 @@ public class EditableDiffHandler implements DiffActionHandler {
             InteractiveDiffManager.showInteractiveDiff(this.context.getProject(), request)
                     .thenAccept(result -> {
                         if (nativePatch) {
-                            this.handleNativeDiffResult(result, filePath, requestedPath, operations, status, reviewOrigin);
+                            this.handleNativeDiffResult(result, filePath, requestedPath, operations, status, reviewOrigin,
+                                    snapshot.fileExists() ? currentContent : null);
                         } else {
                             this.handleDiffResult(result, filePath, originalContent, snapshot.isNewFile());
                         }
@@ -218,11 +223,11 @@ public class EditableDiffHandler implements DiffActionHandler {
                 : isNewFile
                 ? ""
                 : ContentRebuildUtil.rebuildBeforeContent(currentContent, operations);
-        return new ContentSnapshot(originalContent == null ? "" : originalContent, currentContent, isNewFile);
+        return new ContentSnapshot(originalContent == null ? "" : originalContent, currentContent, isNewFile, vFile != null);
     }
 
-    /** Both sides of a review diff, plus whether the change created the file. */
-    private record ContentSnapshot(String originalContent, String currentContent, boolean isNewFile) {
+    /** Both sides of a review diff, with file existence tracked independently of empty content. */
+    private record ContentSnapshot(String originalContent, String currentContent, boolean isNewFile, boolean fileExists) {
     }
 
     void showRecordedEdits(String filePath, JsonArray operations, String refusal) {
@@ -340,8 +345,8 @@ public class EditableDiffHandler implements DiffActionHandler {
         return origin;
     }
 
-    private void handleNativeDiffResult(DiffResult result, String filePath, String requestedPath,
-                                      JsonArray operations, String status, JsonObject reviewOrigin) {
+    void handleNativeDiffResult(DiffResult result, String filePath, String requestedPath,
+                                      JsonArray operations, String status, JsonObject reviewOrigin, String reviewedContent) {
         if (result.isRejected()) {
             // A diff decision belongs to the chat and operations that opened it.
             JsonObject undo = reviewOrigin.deepCopy();
@@ -361,24 +366,65 @@ public class EditableDiffHandler implements DiffActionHandler {
                 if (!this.fileOperations.isPathWithinProject(filePath)) {
                     throw new IOException("File path is outside the project directory");
                 }
-                if (!("D".equals(status) && result.getFinalContent().isEmpty())) {
-                    VirtualFile file = LocalFileSystem.getInstance().refreshAndFindFileByPath(WslPathUtil.toVfsPath(filePath));
-                    Document document = file == null ? null : FileDocumentManager.getInstance().getDocument(file);
-                    if (document != null) {
-                        WriteCommandAction.runWriteCommandAction(this.context.getProject(), "Review Session Changes", null,
-                                () -> document.setText(result.getFinalContent()));
-                        FileDocumentManager.getInstance().saveDocument(document);
-                    } else {
-                        Path path = Path.of(filePath);
-                        Files.createDirectories(path.getParent());
-                        Files.writeString(path, result.getFinalContent(), StandardCharsets.UTF_8);
-                        LocalFileSystem.getInstance().refreshAndFindFileByPath(WslPathUtil.toVfsPath(filePath));
-                    }
+                // Applying an unchanged proposal only acknowledges the captured edits. Rewriting
+                // the old snapshot would discard any changes made while the diff was open.
+                String proposedContent = Objects.requireNonNull(result.getFinalContent());
+                if (!LineSeparatorUtil.normalizeToLF(reviewedContent).equals(proposedContent)) {
+                    this.writeEditedProposal(filePath, reviewedContent, proposedContent);
                 }
-                this.browserBridge.sendDiffResult(requestedPath, "APPLY", result.getFinalContent(), null, reviewOrigin);
+                this.browserBridge.sendDiffResult(requestedPath, "APPLY", null, null, reviewOrigin);
             } catch (Exception failure) {
-                this.browserBridge.sendDiffResult(requestedPath, "APPLY", null, failure.getMessage(), reviewOrigin);
+                String error = failure.getMessage();
+                this.browserBridge.sendDiffResult(requestedPath, "APPLY", null,
+                        error == null || error.isBlank() ? failure.toString() : error, reviewOrigin);
             }
         });
+    }
+
+    private void writeEditedProposal(String filePath, String reviewedContent, String proposedContent) throws IOException {
+        String vfsPath = WslPathUtil.toVfsPath(filePath);
+        Path path = Path.of(filePath);
+        if (reviewedContent == null) {
+            Files.createDirectories(path.getParent());
+            try {
+                Files.writeString(path, proposedContent, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+            } catch (FileAlreadyExistsException e) {
+                throw new IOException(ClaudeCodeGuiBundle.message("diff.reviewContentChanged"), e);
+            }
+            LocalFileSystem.getInstance().refreshAndFindFileByPath(vfsPath);
+            return;
+        }
+        VirtualFile file = LocalFileSystem.getInstance().refreshAndFindFileByPath(vfsPath);
+        if (file == null) {
+            throw new IOException(ClaudeCodeGuiBundle.message("diff.reviewContentChanged"));
+        }
+        Document document = FileDocumentManager.getInstance().getDocument(file);
+        Charset charset = file.getCharset() == null ? StandardCharsets.UTF_8 : file.getCharset();
+        String currentContent = document != null ? document.getText() : new String(file.contentsToByteArray(), charset);
+        if (!sameReviewedContent(reviewedContent, currentContent)) {
+            throw new IOException(ClaudeCodeGuiBundle.message("diff.reviewContentChanged"));
+        }
+        if (document != null) {
+            WriteCommandAction.runWriteCommandAction(this.context.getProject(), "Review Session Changes", null,
+                    () -> document.setText(proposedContent));
+            FileDocumentManager.getInstance().saveDocument(document);
+        } else {
+            Files.writeString(path, LineSeparatorUtil.normalizeToMatch(proposedContent, currentContent), charset,
+                    StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+            LocalFileSystem.getInstance().refreshAndFindFileByPath(vfsPath);
+        }
+    }
+
+    /**
+     * Compares the reviewed snapshot with the file's current text on LF. The review can
+     * capture raw CRLF bytes before an editor loads the document, while a loaded
+     * Document always holds LF internally; a separator-only difference is not an edit.
+     *
+     * @param reviewed the content captured when the diff opened
+     * @param current  the file's content read at apply time
+     * @return true when the two differ only by line separators or not at all
+     */
+    static boolean sameReviewedContent(String reviewed, String current) {
+        return LineSeparatorUtil.normalizeToLF(reviewed).equals(LineSeparatorUtil.normalizeToLF(current));
     }
 }

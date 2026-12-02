@@ -166,10 +166,16 @@ if (mode) {
         }
         if (line && typeof line === 'object' && line.__dbInsert) {
           const { DatabaseSync } = await import('node:sqlite');
-          const conv = line.__dbInsert.convId || process.env.FAKE_CONV_ID || CONV;
+          const { convId, idx, stepType, payloadB64, metadataB64 } = line.__dbInsert;
+          const conv = convId || process.env.FAKE_CONV_ID || CONV;
           const db = new DatabaseSync(process.env.SVC_CLI_HOME + '/.gemini/antigravity-cli/conversations/' + conv + '.db');
-          db.prepare('INSERT OR REPLACE INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)')
-            .run(line.__dbInsert.idx, line.__dbInsert.stepType, Buffer.from(line.__dbInsert.payloadB64, 'base64'));
+          if (metadataB64 !== undefined) {
+            db.prepare('INSERT OR REPLACE INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)')
+              .run(idx, stepType, metadataB64 === null ? null : Buffer.from(metadataB64, 'base64'));
+          } else {
+            db.prepare('INSERT OR REPLACE INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)')
+              .run(idx, stepType, Buffer.from(payloadB64, 'base64'));
+          }
           db.close();
           continue;
         }
@@ -2214,10 +2220,6 @@ test('Story 1.9 DB metadata: current-turn step_type=15 metadata.9 usages emit in
     // Prior turn: user input at idx=1, agent step at idx=2 (must be ignored)
     stmt.run(1, 14, null);
     stmt.run(2, 15, buildMetadataUsage({ input: 99999, output: 888, cacheRead: 777777, thinking: 666 }));
-    // Current turn: user input at idx=3, two agent steps at idx=4 and idx=5
-    stmt.run(3, 14, null);
-    stmt.run(4, 15, buildMetadataUsage({ input: 3100, output: 416, cacheRead: 181891, thinking: 276 }));
-    stmt.run(5, 15, buildMetadataUsage({ input: 3486, output: 236, cacheRead: 228502, thinking: 83 }));
     db.close();
 
     assert.deepEqual(
@@ -2225,11 +2227,21 @@ test('Story 1.9 DB metadata: current-turn step_type=15 metadata.9 usages emit in
       { input_tokens: 3486, output_tokens: 236, cache_read_input_tokens: 228502, thinking_tokens: 83 },
     );
 
+    // The CLI writes current-turn rows after the bridge captures the pre-send boundary.
+    const insert = (idx, stepType, usage) => ({
+      __dbInsert: { convId, idx, stepType, metadataB64: usage ? buildMetadataUsage(usage).toString('base64') : null },
+    });
     const { stdout } = await runService({
-      fixture: 'usage-step-result-discrepancy.jsonl',
-      cliHome: tempDir,
-      sessionId: convId,
-      exitCode: 0,
+      mode: 'custom-hang', cliHome: tempDir, sessionId: convId, postResultKillDelayMs: 100,
+      customLines: [
+        { event: 'init', conversation_id: convId },
+        insert(3, 14, null),
+        insert(4, 15, { input: 3100, output: 416, cacheRead: 181891, thinking: 276 }),
+        insert(5, 15, { input: 3486, output: 236, cacheRead: 228502, thinking: 83 }),
+        { event: 'step_update', step_update: { step_index: 3, state: 'DONE', step_type: 'user_input' } },
+        { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.',
+          usage: { input_tokens: 106585, output_tokens: 1540 } } },
+      ],
     });
     const usages = markers(stdout, 'USAGE').map((l) => JSON.parse(l.slice('[USAGE]'.length)));
     assert.equal(usages.length, 2);
@@ -2893,7 +2905,6 @@ test('Story 1.12 Case 1: Tail only in the db — emitted deltas and result.respo
     const { stdout, stderr } = await runService({
       fixture: fixturePath,
       cliHome: tempDir,
-      sessionId: convId,
       exitCode: 0,
     });
 
@@ -2933,7 +2944,6 @@ test('Story 1.12 Case 2: Response covers part — response extends deltas, store
     const { stdout, stderr } = await runService({
       fixture: fixturePath,
       cliHome: tempDir,
-      sessionId: convId,
       exitCode: 0,
     });
 
@@ -3011,7 +3021,6 @@ test('Story 1.12 Case 4: Divergent store — field 20.1 does not start with emit
     const { stdout, stderr } = await runService({
       fixture: fixturePath,
       cliHome: tempDir,
-      sessionId: convId,
       exitCode: 0,
     });
 
@@ -3124,7 +3133,6 @@ test('Thinking on: distinct field 20.3 narrations are emitted once and never as 
     const { stdout } = await runService({
       fixture: fixturePath,
       cliHome: tempDir,
-      sessionId: convId,
       exitCode: 0,
     });
 
@@ -3253,7 +3261,6 @@ test('Thinking on: a stored narration that grows while the turn is quiet is stre
     const { stdout } = await runService({
       mode: 'think-grow',
       cliHome: tempDir,
-      sessionId: convId,
       extraEnv: {
         FAKE_CONV_ID: convId,
         FAKE_GROW_DELAY_MS: '700',
@@ -3483,7 +3490,6 @@ test('Story 1.12 AC 5: zero streamed deltas with non-blank response extends from
     const { stdout, stderr } = await runService({
       fixture: fixturePath,
       cliHome: tempDir,
-      sessionId: convId,
       exitCode: 0,
     });
 
@@ -3522,7 +3528,6 @@ test('Story 1.12 WAL snapshot: stored suffix is read without touching live sidec
     const { stdout, stderr } = await runService({
       fixture: fixturePath,
       cliHome: tempDir,
-      sessionId: convId,
       exitCode: 0,
     });
 
@@ -4710,12 +4715,12 @@ test('Live streaming enriches stripped edit_file parameters from DB on ACTIVE/DO
     // Row idx=2 exists at ACTIVE; idx=3 arrives only before DONE via __dbInsert.
     createConversationDbRows(tempDir, convId, [
       { idx: 0, stepType: 14, payload: Buffer.from('user') },
-      { idx: 2, stepType: 132, payload: buildToolStepPayload(blobA) },
     ]);
 
     const customLines = [
       { event: 'init', conversation_id: convId, init: { cwd: '/proj', tools: ['edit_file'], permission_mode: 'always-proceed' } },
       { event: 'step_update', step_update: { conversation_id: convId, step_index: 0, state: 'DONE', step_type: 'user_input' } },
+      { __dbInsert: { convId, idx: 2, stepType: 132, payloadB64: buildToolStepPayload(blobA).toString('base64') } },
       { event: 'step_update', step_update: { conversation_id: convId, step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'edit_file', tool_info: { name: 'edit_file', parameters: { Path: '/proj/shared.ts' } } } },
       { event: 'step_update', step_update: { conversation_id: convId, step_index: 3, state: 'ACTIVE', step_type: 'tool', tool_name: 'edit_file', tool_info: { name: 'edit_file', parameters: { Path: '/proj/shared.ts' } } } },
       { __dbInsert: { convId, idx: 3, stepType: 132, payloadB64: buildToolStepPayload(blobB).toString('base64') } },
@@ -4918,6 +4923,80 @@ for (const source of ['ambiguous', 'future', 'conflicting']) {
   });
 }
 
+test('A new tool step settles cached DB usage even when SQLite has not changed', async () => {
+  const home = makeTempDir('gemini-settled-cached-usage-');
+  const convId = 'e1220000-0000-4000-8000-000000000009';
+  const dbPath = createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+    { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
+  ]);
+  const db = new DatabaseSync(dbPath);
+  db.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
+  db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(encodeLengthDelimited(9,
+    Buffer.concat([encodeVarintField(2, 300), encodeVarintField(3, 7)])));
+  db.close();
+  const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, thinking: true,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: convId },
+      { event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response' } },
+      { event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_file' } },
+      { event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'read_file' } },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  const lines = protocolLines(stdout);
+  const usageIndex = lines.findIndex(line => line.startsWith('[USAGE]'));
+  const toolIndex = lines.findIndex(line => line.startsWith('[MESSAGE]') && line.includes('"type":"tool_use"'));
+  assert.ok(usageIndex >= 0 && usageIndex < toolIndex, 'the cached model step settles before the pending tool opens');
+  assert.equal(markers(stdout, 'USAGE').length, 1);
+});
+
+test('A resumed turn recovers a stored reply suffix only after the pre-send and live user boundaries', async () => {
+  const home = makeTempDir('gemini-current-reply-');
+  const convId = 'e1220000-0000-4000-8000-000000000008';
+  const prior = buildStepPayload({ field1: 'Answer: prior turn.' });
+  const stale = buildStepPayload({ field1: 'Answer: stale after preseed.', field3: 'Stale thinking' });
+  const current = buildStepPayload({ field1: 'Answer: current turn.', field3: 'Current thinking' });
+  createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+    { idx: 1, stepType: 15, payload: prior },
+  ]);
+  const reply = (idx, payload) => ({
+    __dbInsert: { convId, idx, stepType: 15, payloadB64: payload.toString('base64') },
+  });
+  for (const hasCurrentReply of [false, true]) {
+    const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, sessionId: convId, thinking: true,
+      postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+        { event: 'init', conversation_id: convId },
+        { event: 'step_update', step_update: { step_index: 3, step_type: 'user_input', state: 'DONE' } },
+        reply(2, stale),
+        ...(hasCurrentReply ? [reply(4, current)] : []),
+        { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Answer:' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker),
+      hasCurrentReply ? ['Answer:', ' current turn.'] : ['Answer:']);
+    assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker),
+      hasCurrentReply ? ['Current thinking'] : []);
+  }
+});
+
+test('A later terminal step fills stripped arguments without replaying a successful tool result', async () => {
+  const path = '/proj/shared.ts';
+  const step = (state, parameters, name) => ({ event: 'step_update', step_update: {
+    step_index: 2, state, step_type: 'tool', tool_name: name, tool_info: { parameters, output: 'ok' },
+  } });
+  const complete = { Path: path, Target: 'before', Replacement: 'after' };
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: false, postResultKillDelayMs: 100, customLines: [
+    step('DONE', { Path: path }, 'edit_file'),
+    step('DONE', complete),
+    step('ACTIVE', { Path: path, Replacement: 'stale' }, 'edit_file'),
+    { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+  ] });
+  const blocks = messageMarkers(stdout);
+  assert.deepEqual(blocks.findLast(block => block.type === 'tool_use')?.input, complete);
+  assert.equal(blocks.findLast(block => block.type === 'tool_use')?.name, 'edit_file');
+  assert.equal(blocks.filter(block => block.type === 'tool_result').length, 1);
+});
+
 test('Live streaming reconciles partial DB usage with stream usage without replacing the latest context', async () => {
   const home = makeTempDir('gemini-mixed-usage-');
   const convId = 'e1220000-0000-4000-8000-000000000002';
@@ -5044,30 +5123,35 @@ test('Live streaming leaves the DB alone mid-turn when thinking is off and no to
     { input_tokens: 300, output_tokens: 7, cache_read_input_tokens: 0, thinking_tokens: 0 });
 });
 
-test('Live streaming ignores the previous turn\'s DB usage when stdout reports no user step', async () => {
-  const home = makeTempDir('gemini-stale-usage-no-user-');
-  const convId = 'e1210000-0000-4000-8000-000000000007';
-  const dbPath = createConversationDbRows(home, convId, [
-    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
-    { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
-  ]);
-  const db = new DatabaseSync(dbPath);
-  db.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
-  db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(encodeLengthDelimited(9,
-    Buffer.concat([encodeVarintField(2, 99000), encodeVarintField(3, 999)])));
-  db.close();
-  const { stdout } = await runService({
-    mode: 'custom-hang', cliHome: home, sessionId: convId, thinking: false, postResultKillDelayMs: 100,
-    customLines: [
-      { event: 'init', conversation_id: convId },
-      { event: 'step_update', step_update: { step_index: 11, step_type: 'agent_response', state: 'DONE',
-        text_delta: 'Done.', usage: { input_tokens: 120, output_tokens: 5 } } },
-      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
-    ],
+for (const hasCurrentUsage of [true, false]) {
+  test(`Live streaming excludes previous-turn usage on resume (current usage: ${hasCurrentUsage})`, async () => {
+    const home = makeTempDir('gemini-stale-usage-no-user-');
+    const convId = 'e1210000-0000-4000-8000-000000000007';
+    const dbPath = createConversationDbRows(home, convId, [
+      { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+      { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
+    ]);
+    const db = new DatabaseSync(dbPath);
+    db.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(encodeLengthDelimited(9,
+      Buffer.concat([encodeVarintField(2, 99000), encodeVarintField(3, 999)])));
+    db.close();
+    const { stdout } = await runService({
+      mode: 'custom-hang', cliHome: home, sessionId: convId, thinking: false, postResultKillDelayMs: 100,
+      customLines: [
+        { event: 'init', conversation_id: convId },
+        { event: 'step_update', step_update: { step_index: 1, step_type: 'agent_response', state: 'DONE',
+          usage: { input_tokens: 99000, output_tokens: 999 } } },
+        { event: 'step_update', step_update: { step_index: 11, step_type: 'agent_response', state: 'DONE',
+          text_delta: 'Done.', ...(hasCurrentUsage ? { usage: { input_tokens: 120, output_tokens: 5 } } : {}) } },
+        { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.',
+          usage: { input_tokens: 99120, output_tokens: 1004 } } },
+      ],
+    });
+    const usages = markers(stdout, 'USAGE').map(line => JSON.parse(line.slice('[USAGE]'.length)));
+    assert.deepEqual(usages, hasCurrentUsage ? [{ input_tokens: 120, output_tokens: 5 }] : []);
   });
-  const usages = markers(stdout, 'USAGE').map(line => JSON.parse(line.slice('[USAGE]'.length)));
-  assert.deepEqual(usages, [{ input_tokens: 120, output_tokens: 5 }]);
-});
+}
 
 
 

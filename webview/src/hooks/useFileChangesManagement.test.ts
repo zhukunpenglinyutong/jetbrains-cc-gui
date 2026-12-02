@@ -531,6 +531,25 @@ describe('Gemini (agy) operation-key checkpoints', () => {
     expect(result.current.files).toHaveLength(1);
   });
 
+  it('ignores malformed tagged receipts for the visible session without using its current keys', () => {
+    const messages = [agyEdit('1', '/a.ts', 'v1', 'v2')];
+    const { result } = renderHook(useGeminiEdits, { initialProps: { messages } });
+    act(() => {
+      for (const origin of [
+        { sessionId: 'agy-session', provider: 'gemini' },
+        { sessionId: 'agy-session', provider: 'gemini', ledgerKeys: null },
+        { sessionId: 'agy-session', provider: 'gemini', ledgerKeys: ['wrong-key', 42] },
+        { sessionId: 'agy-session', ledgerKeys: ['wrong-key'] },
+        { provider: 'gemini', ledgerKeys: [] },
+      ]) {
+        window.handleDiffResult?.(JSON.stringify({ filePath: '/a.ts', action: 'APPLY', ...origin }));
+      }
+    });
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+    expect(result.current.files).toHaveLength(1);
+    expect(localStorage.getItem('confirmed-edits-agy-session')).toBeNull();
+  });
+
   it('ignores malformed diff receipts and keeps explicit anonymous origin out of switched sessions', () => {
     const sessionRef: { current: string | null } = { current: 'session-B' };
     const fileChangesRef = { current: [{ filePath: '/a.ts', operations: [{ editKey: 'edit-1' }] }] };
@@ -558,6 +577,7 @@ describe('Gemini (agy) operation-key checkpoints', () => {
     });
 
     expect(result.current.processedFiles).toEqual([]);
+    expect(result.current.confirmedEditKeys.size).toBe(0);
     expect(localStorage.getItem('confirmed-edits-session-B')).toBeNull();
     expect(localStorage.getItem('confirmed-edits-other-session')).toBeNull();
     expect(JSON.parse(localStorage.getItem('confirmed-edits-agy-session') ?? '[]')).toEqual(['valid-key']);

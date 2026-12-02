@@ -81,7 +81,7 @@ export interface ChatScreenProps {
   statusPanelExpanded: boolean;
   forceStatusUpdate: React.Dispatch<React.SetStateAction<number>>;
   onUndoFile: FileChangeMgmt['handleUndoFile'];
-  onDiscardAll: () => void;
+  onDiscardAll: FileChangeMgmt['handleDiscardAll'];
   onKeepAll: FileChangeMgmt['handleKeepAll'];
 
   // Submit / interrupt / nav
