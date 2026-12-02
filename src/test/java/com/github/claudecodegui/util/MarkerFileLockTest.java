@@ -5,6 +5,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
@@ -12,6 +13,7 @@ import java.time.Instant;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class MarkerFileLockTest {
@@ -55,6 +57,13 @@ public class MarkerFileLockTest {
         }
 
         assertEquals("other-process", Files.readString(marker));
+    }
+
+    @Test
+    public void aMarkerThatCannotBeCreatedIsAnErrorNotABusyLock() {
+        Path lockFile = this.folder.getRoot().toPath().resolve("missing-dir/config.json.lock");
+
+        assertThrows(NoSuchFileException.class, () -> MarkerFileLock.acquire(lockFile, 200));
     }
 
     private Path abandonedMarker(Path lockFile) throws Exception {

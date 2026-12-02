@@ -5,6 +5,7 @@ import com.intellij.util.concurrency.AppExecutorUtil;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -55,6 +56,11 @@ public final class MarkerFileLock implements AutoCloseable {
                 Files.createFile(marker);
                 break;
             } catch (IOException held) {
+                // Only an existing marker means another holder; anything else (no directory,
+                // no write access) must surface as itself rather than as a lock timeout.
+                if (!(held instanceof FileAlreadyExistsException) && !Files.exists(marker)) {
+                    throw held;
+                }
                 if (removeIfAbandoned(marker, abandonedMs)) {
                     continue;
                 }
