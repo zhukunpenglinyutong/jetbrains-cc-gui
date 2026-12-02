@@ -4,6 +4,8 @@ import { forceWebviewRepaint, repaintRemoteWebview } from '../utils/forceWebview
 const SECOND_REPAINT_DELAY_MS = 500;
 
 function repaintClosedOverlay(): void {
+  // The delayed call can outlive the page (or a test environment's teardown).
+  if (typeof document === 'undefined') return;
   forceWebviewRepaint('overlay-close');
   repaintRemoteWebview();
 }
