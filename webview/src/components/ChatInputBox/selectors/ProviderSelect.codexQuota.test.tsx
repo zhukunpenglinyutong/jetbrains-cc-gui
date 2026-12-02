@@ -50,8 +50,11 @@ describe('ProviderSelect Codex quota submenu', () => {
 
   afterEach(() => {
     cleanup();
-    vi.restoreAllMocks();
+    // Spies target native methods. Vitest 3 also restores past spies, which
+    // would replace an active fake clock's methods before it can uninstall.
+    if (!vi.isFakeTimers()) vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it.each([
@@ -230,7 +233,7 @@ describe('ProviderSelect Codex quota submenu', () => {
           windowHours: 5,
           usedPercent: 80,
           remainingPercent: 20,
-          resetsAt: 1748676960000,
+          resetsAt: Date.now() + 3_600_000,
           usedTokens: 0,
           limitTokens: null,
           remainingTokens: null,
@@ -244,7 +247,7 @@ describe('ProviderSelect Codex quota submenu', () => {
           windowHours: 168,
           usedPercent: 68,
           remainingPercent: 32,
-          resetsAt: 1748763360000,
+          resetsAt: Date.now() + 86_400_000,
           usedTokens: 0,
           limitTokens: null,
           remainingTokens: null,
@@ -291,6 +294,160 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(rows.getByText(secondLabel).parentElement?.textContent).toContain('70% remaining');
   });
 
+  it('expires two live windows at successive deadlines while the same panel stays open', () => {
+    vi.useFakeTimers();
+    render(<ProviderSelect value="codex" />);
+    fireEvent.click(screen.getByRole('button'));
+    const panel = within(screen.getByRole('region', { name: 'Codex quota' }));
+    const openedAt = Date.now();
+    replyCodexQuota({
+      status: 'ok', fetchedAt: openedAt,
+      windows: {
+        fiveHour: { remainingPercent: 2, resetsAt: openedAt + 500 },
+        weekly: { remainingPercent: 40, resetsAt: openedAt + 2_000 },
+      },
+    });
+
+    expect(panel.getByText(/2% remaining/)).toBeTruthy();
+    expect(panel.getByText(/40% remaining/)).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(panel.queryByText('5h usage')).toBeNull();
+    expect(panel.queryByText(/2% remaining/)).toBeNull();
+    act(() => { vi.advanceTimersByTime(1_499); });
+    expect(panel.getByText(/40% remaining/)).toBeTruthy();
+    expect(panel.getByText(/Updated /)).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(panel.queryByText('Weekly usage')).toBeNull();
+    expect(panel.queryByText(/40% remaining|Updated /)).toBeNull();
+    expect(panel.getByText(en.config.codexQuota.reset)).toBeTruthy();
+  });
+
+  it('shows the reset message immediately when a delayed reply contains only expired readings', () => {
+    vi.useFakeTimers();
+    render(<ProviderSelect value="codex" />);
+    fireEvent.click(screen.getByRole('button'));
+    const requestedAt = Date.now();
+    act(() => { vi.advanceTimersByTime(1_000); });
+    replyCodexQuota({
+      status: 'ok', fetchedAt: requestedAt,
+      windows: {
+        fiveHour: { remainingPercent: 2, resetsAt: requestedAt + 500 },
+        weekly: { remainingPercent: 40, resetsAt: requestedAt + 1_000 },
+      },
+    });
+    const panel = within(screen.getByRole('region', { name: 'Codex quota' }));
+    expect(panel.getByText(en.config.codexQuota.reset)).toBeTruthy();
+    expect(panel.queryByText(/remaining|usage$|Updated /)).toBeNull();
+  });
+
+  it('ignores the empty five-hour slot of a weekly-only account before and after its reset', () => {
+    vi.useFakeTimers();
+    render(<ProviderSelect value="codex" />);
+    fireEvent.click(screen.getByRole('button'));
+    const now = Date.now();
+    const emptySlot = { windowHours: 5, usedPercent: null, remainingPercent: null, usedTokens: 0, resetsAt: null };
+    replyCodexQuota({
+      status: 'ok', fetchedAt: now,
+      windows: { fiveHour: emptySlot, weekly: { windowHours: 168, remainingPercent: 0, resetsAt: now + 500 } },
+    });
+    const panel = within(screen.getByRole('region', { name: 'Codex quota' }));
+    expect(panel.queryByText('5h usage')).toBeNull();
+    expect(panel.getByText(/0% remaining/)).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(panel.getByText(en.config.codexQuota.reset)).toBeTruthy();
+    expect(panel.queryByText(/remaining|usage$|Updated |Unavailable/)).toBeNull();
+  });
+
+  it('shows unavailable for a successful snapshot with two empty slots', () => {
+    render(<ProviderSelect value="codex" />);
+    fireEvent.click(screen.getByRole('button'));
+    const empty = { usedPercent: null, remainingPercent: null, usedTokens: 0, resetsAt: null };
+    replyCodexQuota({ status: 'ok', fetchedAt: Date.now(), windows: { fiveHour: empty, weekly: empty } });
+    const panel = within(screen.getByRole('region', { name: 'Codex quota' }));
+    expect(panel.getByText('Quota unavailable')).toBeTruthy();
+    expect(panel.queryByText(/usage$|Updated |reset/i)).toBeNull();
+  });
+
+  it.each([
+    [{ usedPercent: 0 }, '100% remaining'],
+    [{ limitTokens: 200, remainingTokens: 50 }, '25% remaining'],
+    [{ usedTokens: 37 }, '37 used'],
+  ] as const)('keeps a single reported window with legacy usage fields %j', (reading, description) => {
+    render(<ProviderSelect value="codex" />);
+    fireEvent.click(screen.getByRole('button'));
+    replyCodexQuota({
+      status: 'ok', fetchedAt: Date.now(),
+      windows: { fiveHour: reading, weekly: { remainingPercent: null, usedTokens: 0 } },
+    });
+    const panel = within(screen.getByRole('region', { name: 'Codex quota' }));
+    expect(panel.getByText(description)).toBeTruthy();
+    expect(panel.queryByText('Weekly usage')).toBeNull();
+  });
+
+  it('caps monthly timers, rearms for the remaining time and keeps an unknown reset visible', () => {
+    const now = Date.now();
+    vi.setSystemTime(now);
+    render(<ProviderSelect value="codex" />);
+    fireEvent.click(screen.getByRole('button'));
+    const panel = within(screen.getByRole('region', { name: 'Codex quota' }));
+    // Capture the browser's raw delay and deliver each wake-up at a known wall time.
+    const schedule = vi.spyOn(window, 'setTimeout');
+    const wakeAt = (time: number) => {
+      vi.setSystemTime(time);
+      const callback = schedule.mock.lastCall?.[0];
+      if (typeof callback !== 'function') throw new Error('Expected a scheduled quota check');
+      window.clearTimeout(schedule.mock.results.at(-1)?.value);
+      act(() => { callback(); });
+    };
+    const month = 30 * 24 * 3_600_000;
+    const maxDelay = 2_147_483_647;
+    replyCodexQuota({
+      status: 'ok', fetchedAt: now,
+      windows: {
+        fiveHour: { remainingPercent: 11, resetsAt: 0 },
+        weekly: { windowHours: 720, remainingPercent: 55, resetsAt: now + month },
+      },
+    });
+
+    // Check the actual delay: fake timers also coerce an overflow to 1 ms.
+    const largestDelay = () => Math.max(...schedule.mock.calls.map(([, delay]) => delay ?? 0));
+    expect(largestDelay()).toBe(maxDelay);
+    wakeAt(now + maxDelay);
+    expect(schedule).toHaveBeenCalledWith(expect.any(Function), month - maxDelay);
+    wakeAt(now + month - 1);
+    expect(schedule).toHaveBeenLastCalledWith(expect.any(Function), 1);
+    expect(panel.getByText(/55% remaining/)).toBeTruthy();
+    wakeAt(now + month);
+    expect(panel.queryByText('Monthly usage')).toBeNull();
+    expect(panel.getByText('11% remaining')).toBeTruthy();
+    expect(largestDelay()).toBeLessThanOrEqual(maxDelay);
+  });
+
+  it('cancels the previous deadline and uses a fresh quota reply after reopening', () => {
+    const now = Date.now();
+    vi.setSystemTime(now);
+    render(<ProviderSelect value="codex" />);
+    const trigger = screen.getByRole('button');
+    fireEvent.click(trigger);
+    const schedule = vi.spyOn(window, 'setTimeout');
+    const cancel = vi.spyOn(window, 'clearTimeout');
+    const snapshot = (resetsAt: number) => ({
+      status: 'ok', fetchedAt: now,
+      windows: { fiveHour: { remainingPercent: 20, resetsAt }, weekly: { remainingPercent: 50 } },
+    });
+    replyCodexQuota(snapshot(now + 100));
+    expect(schedule).toHaveBeenLastCalledWith(expect.any(Function), 100);
+    const timer = schedule.mock.results.at(-1)?.value;
+    fireEvent.keyDown(screen.getByRole('region', { name: 'Codex quota' }), { key: 'Escape' });
+    expect(cancel).toHaveBeenCalledWith(timer);
+
+    fireEvent.click(trigger);
+    replyCodexQuota(snapshot(now + 500));
+    expect(schedule).toHaveBeenLastCalledWith(expect.any(Function), 500);
+    expect(screen.getByText(/20% remaining/)).toBeTruthy();
+    expect(screen.getByText('50% remaining')).toBeTruthy();
+  });
+
   it('shows unavailable rows when quota windows have no values', async () => {
     render(<ProviderSelect value="claude" />);
 
@@ -335,15 +492,10 @@ describe('ProviderSelect Codex quota submenu', () => {
     expect(screen.queryByText(/Resets /)).toBeNull();
   });
 
-  it('shows a dedicated message and hides window rows in API key mode', async () => {
-    render(<ProviderSelect value="claude" />);
-
+  it('shows the API key message without rendering or scheduling subscription windows', () => {
+    render(<ProviderSelect value="codex" />);
     fireEvent.click(screen.getByRole('button'));
-    const codexRow = screen.getByText('Codex').closest('.selector-option')!;
-    fireEvent.mouseEnter(codexRow);
-    // The reply callback exists only once the panel is mounted.
-    await screen.findByRole('region', { name: /quota$/ });
-
+    const schedule = vi.spyOn(window, 'setTimeout');
     replyCodexQuota({
       status: 'unavailable',
       fetchedAt: 1710000000000,
@@ -351,36 +503,31 @@ describe('ProviderSelect Codex quota submenu', () => {
       reasonCode: 'api_key_mode',
       error: 'API key mode has no subscription quota',
       windows: {
-        fiveHour: {
-          windowLabel: '5h',
-          windowHours: 5,
-          usedPercent: null,
-          remainingPercent: null,
-          resetsAt: null,
-          usedTokens: 0,
-          limitTokens: null,
-          remainingTokens: null,
-        },
-        weekly: {
-          windowLabel: 'weekly',
-          windowHours: 168,
-          usedPercent: null,
-          remainingPercent: null,
-          resetsAt: null,
-          usedTokens: 0,
-          limitTokens: null,
-          remainingTokens: null,
-        },
+        fiveHour: { windowHours: 5, remainingPercent: 20, resetsAt: Date.now() + 500 },
+        weekly: { windowHours: 168, usedTokens: 0 },
       },
     });
 
     const providerDropdown = document.querySelector('.provider-dropdown') as HTMLElement;
-    expect(await within(providerDropdown).findByText('Codex quota')).toBeTruthy();
+    expect(within(providerDropdown).getByText('Codex quota')).toBeTruthy();
     expect(within(providerDropdown).getByText('API key mode has no subscription quota')).toBeTruthy();
     expect(within(providerDropdown).queryByText('5h usage')).toBeNull();
     expect(within(providerDropdown).queryByText('Weekly usage')).toBeNull();
     // "Unavailable" next to a row would be noise no window can ever fill.
     expect(within(providerDropdown).queryByText('Unavailable')).toBeNull();
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'error'])('does not schedule a reset for a %s reply with a future timestamp', status => {
+    render(<ProviderSelect value="codex" />);
+    fireEvent.click(screen.getByRole('button'));
+    const schedule = vi.spyOn(window, 'setTimeout');
+    replyCodexQuota({
+      status, fetchedAt: Date.now(),
+      windows: { fiveHour: { resetsAt: Date.now() + 500 }, weekly: {} },
+    });
+    expect(screen.getByText('Quota unavailable')).toBeTruthy();
+    expect(schedule).not.toHaveBeenCalled();
   });
 });
 

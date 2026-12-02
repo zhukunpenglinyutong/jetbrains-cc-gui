@@ -1484,6 +1484,7 @@
       "weekly": "週間使用量",
       "monthly": "月間使用量",
       "periodUsage": "{{period}}の使用量",
+      "reset": "クォータがリセットされました。次の Codex リクエストの後にメニューを開き直すと、最新の使用量を確認できます。",
       "apiKeyMode": "API キーモードではサブスクリプションのクォータはありません"
     },
     "nodeProcesses": {

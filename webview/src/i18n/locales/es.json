@@ -1491,6 +1491,7 @@
       "weekly": "Uso semanal",
       "monthly": "Uso mensual",
       "periodUsage": "Uso en {{period}}",
+      "reset": "La cuota se ha restablecido. Vuelve a abrir el menú después de la próxima solicitud a Codex para ver el uso actualizado.",
       "apiKeyMode": "El modo de clave de API no tiene cuota de suscripción"
     },
     "nodeProcesses": {

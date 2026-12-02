@@ -1513,6 +1513,7 @@
       "weekly": "每週用量",
       "monthly": "每月用量",
       "periodUsage": "{{period}}用量",
+      "reset": "配額已重置。下次向 Codex 發出請求後，重新開啟選單即可查看最新用量。",
       "apiKeyMode": "API 金鑰模式無訂閱配額"
     },
     "nodeProcesses": {

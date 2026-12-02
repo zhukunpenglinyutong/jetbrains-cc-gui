@@ -1921,6 +1921,7 @@
       "weekly": "Weekly usage",
       "monthly": "Monthly usage",
       "periodUsage": "Usage over {{period}}",
+      "reset": "Quota reset. Reopen after the next Codex request to see updated usage.",
       "apiKeyMode": "API key mode has no subscription quota"
     },
     "nodeProcesses": {
