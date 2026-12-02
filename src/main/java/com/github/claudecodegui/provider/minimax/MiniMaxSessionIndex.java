@@ -80,6 +80,13 @@ final class MiniMaxSessionIndex {
         if (!Files.isRegularFile(database)) {
             return false;
         }
+        try {
+            // The plugin classloader does not auto-register JDBC drivers with DriverManager.
+            Class.forName("org.sqlite.JDBC");
+        } catch (ClassNotFoundException e) {
+            LOG.warn("[MiniMaxSessionIndex] sqlite-jdbc driver not on classpath: " + e.getMessage());
+            return false;
+        }
         try (Connection connection = DriverManager.getConnection(
                 "jdbc:sqlite:file:" + database.toAbsolutePath() + "?mode=ro");
              Statement statement = connection.createStatement();

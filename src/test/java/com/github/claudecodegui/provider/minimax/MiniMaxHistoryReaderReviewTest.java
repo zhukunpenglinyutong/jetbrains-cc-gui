@@ -203,4 +203,23 @@ public class MiniMaxHistoryReaderReviewTest {
         assertEquals("earlier work summary", block(messages, 1).get("text").getAsString());
         assertEquals("after compaction", block(messages, 2).get("text").getAsString());
     }
+
+    @Test
+    public void turnsKeptByCompactionInBothFilesAreShownOnce() throws Exception {
+        database(false);
+        Path dir = session("mvs_retained",
+                "{\"message_id\":\"m3\",\"message\":{\"role\":\"compactionSummary\",\"summary\":\"summary\"}}\n"
+                        + "{\"message_id\":\"m2\"," + user("kept turn", null).substring(1)
+                        + "{\"message_id\":\"m4\"," + user("after compaction", null).substring(1));
+        Files.createDirectories(dir.resolve("snapshots"));
+        Files.writeString(dir.resolve("snapshots/g000000000001--ctx_old.jsonl"),
+                "{\"message_id\":\"m1\"," + user("before compaction", null).substring(1)
+                        + "{\"message_id\":\"m2\"," + user("kept turn", null).substring(1));
+        var messages = new MiniMaxHistoryReader(home, new Gson()).getSessionMessages("mvs_retained", null, () -> false);
+        assertEquals(4, messages.size());
+        assertEquals("before compaction", block(messages, 0).get("text").getAsString());
+        assertEquals("kept turn", block(messages, 1).get("text").getAsString());
+        assertEquals("summary", block(messages, 2).get("text").getAsString());
+        assertEquals("after compaction", block(messages, 3).get("text").getAsString());
+    }
 }

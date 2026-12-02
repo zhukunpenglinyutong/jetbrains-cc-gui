@@ -14,9 +14,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
@@ -59,18 +61,30 @@ final class MiniMaxTranscriptReader {
         Map<String, Boolean> errors = new LinkedHashMap<>();
         String firstUserText = "";
         int visibleMessages = 0;
+        // A compaction keeps its recent turns in both the snapshot and the active file.
+        Set<String> snapshotMessageIds = new HashSet<>();
         for (Path source : sources) {
             HistoryCancellation.check(cancellation);
             if (!Files.isRegularFile(source)) {
                 continue;
             }
+            boolean fromSnapshot = !source.equals(active);
             try (BufferedReader reader = Files.newBufferedReader(source, StandardCharsets.UTF_8)) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     HistoryCancellation.check(cancellation);
-                    JsonObject message = messageOf(line);
+                    JsonObject record = recordOf(line);
+                    JsonObject message = messageOf(record);
                     if (message == null) {
                         continue;
+                    }
+                    String messageId = text(record, "message_id");
+                    if (messageId != null && !messageId.isBlank()) {
+                        if (fromSnapshot) {
+                            snapshotMessageIds.add(messageId);
+                        } else if (snapshotMessageIds.contains(messageId)) {
+                            continue;
+                        }
                     }
                     String role = text(message, "role");
                     if ("toolResult".equals(role)) {
@@ -146,7 +160,7 @@ final class MiniMaxTranscriptReader {
                 if (line.isBlank()) {
                     continue;
                 }
-                JsonObject message = messageOf(line);
+                JsonObject message = messageOf(recordOf(line));
                 return message != null && "compactionSummary".equals(text(message, "role"));
             }
         }
@@ -181,18 +195,22 @@ final class MiniMaxTranscriptReader {
         return entry;
     }
 
-    private static JsonObject messageOf(String line) {
+    private static JsonObject recordOf(String line) {
         try {
-            JsonObject obj = JsonParser.parseString(line).getAsJsonObject();
-            if (obj.has("message") && obj.get("message").isJsonObject()) {
-                return obj.getAsJsonObject("message");
-            }
-            if (obj.has("role")) {
-                return obj;
-            }
+            return JsonParser.parseString(line).getAsJsonObject();
         } catch (Exception ignored) {
+            return null;
         }
-        return null;
+    }
+
+    private static JsonObject messageOf(JsonObject record) {
+        if (record == null) {
+            return null;
+        }
+        if (record.has("message") && record.get("message").isJsonObject()) {
+            return record.getAsJsonObject("message");
+        }
+        return record.has("role") ? record : null;
     }
 
     private static String userText(JsonObject message) {
