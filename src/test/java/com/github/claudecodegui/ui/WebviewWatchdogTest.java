@@ -457,6 +457,105 @@ public class WebviewWatchdogTest {
         assertEquals(1, failures.get());
     }
 
+    @Test
+    public void doesNotReloadABackgroundUnfocusedWebviewWhoseCompositorIdles() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = new WebviewWatchdog(
+                new ShowingPanel(true), () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> false, () -> true, now::get, Runnable::run) {
+            @Override
+            boolean isContainingWindowActive() {
+                return windowActive.get();
+            }
+        };
+        long frozen = now.get();
+        for (int beat = 0; beat < 36; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible", false));
+        }
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+    }
+
+    @Test
+    public void reloadsAFrozenWebviewOnceTheUserReturns() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = new WebviewWatchdog(
+                new ShowingPanel(true), () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> false, () -> true, now::get, Runnable::run) {
+            @Override
+            boolean isContainingWindowActive() {
+                return windowActive.get();
+            }
+        };
+        long frozen = now.get();
+        for (int beat = 0; beat < 36; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible", false));
+        }
+        windowActive.set(true);
+        watchdog.handleHeartbeat(heartbeat(now.get(), frozen, "visible", false));
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+        for (int beat = 0; beat < 10; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible", false));
+        }
+        watchdog.checkHealth();
+        assertEquals(1, reloads.get());
+    }
+
+    @Test
+    public void doesNotReloadAHealthyWebviewWhenFocusReturns() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = new WebviewWatchdog(
+                new ShowingPanel(true), () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> false, () -> true, now::get, Runnable::run) {
+            @Override
+            boolean isContainingWindowActive() {
+                return windowActive.get();
+            }
+        };
+        long frozen = now.get();
+        for (int beat = 0; beat < 36; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible", false));
+        }
+        windowActive.set(true);
+        watchdog.handleHeartbeat(heartbeat(now.get(), now.get(), "visible", false));
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+    }
+
+    @Test
+    public void stillRecoversABackgroundWebviewWhenHeartbeatsDie() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = new WebviewWatchdog(
+                new ShowingPanel(true), () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> false, () -> true, now::get, Runnable::run) {
+            @Override
+            boolean isContainingWindowActive() {
+                return windowActive.get();
+            }
+        };
+        long frozen = now.get();
+        for (int beat = 0; beat < 36; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible", false));
+        }
+        now.addAndGet(50_000L);
+        watchdog.checkHealth();
+        assertEquals(1, reloads.get());
+    }
+
+    private static String heartbeat(long ts, long raf, String visibility, boolean focus) {
+        return "{\"ts\":" + ts + ",\"raf\":" + raf + ",\"visibility\":\"" + visibility
+                + "\",\"focus\":" + focus + "}";
+    }
+
     private static String heartbeat(long ts, long raf, String visibility) {
         return "{\"ts\":" + ts + ",\"raf\":" + raf + ",\"visibility\":\"" + visibility + "\"}";
     }

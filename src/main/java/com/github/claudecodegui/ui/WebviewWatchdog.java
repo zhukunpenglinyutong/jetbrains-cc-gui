@@ -8,6 +8,7 @@ import com.intellij.ui.jcef.JBCefBrowser;
 import com.intellij.util.concurrency.AppExecutorUtil;
 
 import javax.swing.*;
+import java.awt.Window;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,7 +43,7 @@ public class WebviewWatchdog {
     private volatile long lastRafAtMs;
     private volatile long rafTrustedSinceMs;
     private volatile String lastVisibility = null;
-    private volatile Boolean lastHasFocus = null;
+    private volatile boolean windowWasInactive;
     private volatile int stallCount = 0;
     private volatile long lastRecoveryAtMs = 0L;
     private volatile ScheduledFuture<?> watchdogFuture = null;
@@ -225,7 +226,7 @@ public class WebviewWatchdog {
         if (content == null || content.isEmpty()) {
             lastRafAtMs = now;
             lastVisibility = null;
-            lastHasFocus = null;
+            windowWasInactive = false;
             return takePendingResume(now);
         }
 
@@ -244,10 +245,8 @@ public class WebviewWatchdog {
                 if (json.has("visibility")) {
                     lastVisibility = json.get("visibility").getAsString();
                 }
+                observeWindowActivation(now);
                 lastRafAtMs = effectiveRafAtMs(reportedRafAtMs, wasHidden, now);
-                if (json.has("focus")) {
-                    lastHasFocus = json.get("focus").getAsBoolean();
-                }
             }
         } catch (Exception ignored) {
             // Non-JSON heartbeat payload (backward compatibility)
@@ -256,17 +255,31 @@ public class WebviewWatchdog {
         return takePendingResume(now);
     }
 
+    boolean isContainingWindowActive() {
+        Window window = SwingUtilities.getWindowAncestor(mainPanel);
+        return window == null || window.isActive();
+    }
+
+    private synchronized boolean observeWindowActivation(long now) {
+        boolean active = isContainingWindowActive();
+        if (active && windowWasInactive) {
+            rafTrustedSinceMs = now;
+        }
+        windowWasInactive = !active;
+        return active;
+    }
+
     /**
      * A hidden page does not run requestAnimationFrame, so its render age says nothing about
      * health. Staleness only counts from the moment the page became visible: the first visible
      * heartbeat can be sent before the first frame, carrying a render time from before the hide.
      */
-    private long effectiveRafAtMs(long reportedRafAtMs, boolean wasHidden, long now) {
+    private long effectiveRafAtMs(long reportedRafAtMs, boolean resumed, long now) {
         boolean visible = lastVisibility == null || "visible".equals(lastVisibility);
         if (!visible) {
             return now;
         }
-        if (wasHidden) {
+        if (resumed) {
             rafTrustedSinceMs = now;
         }
         return Math.max(reportedRafAtMs, rafTrustedSinceMs);
@@ -296,7 +309,7 @@ public class WebviewWatchdog {
         lastRafAtMs = now;
         rafTrustedSinceMs = now;
         lastVisibility = null;
-        lastHasFocus = null;
+        windowWasInactive = false;
     }
 
     public void markFrontendReady() {
@@ -319,11 +332,11 @@ public class WebviewWatchdog {
 
         long now = currentTimeMillis.getAsLong();
         long heartbeatAgeMs = now - lastHeartbeatAtMs;
-        long rafAgeMs = now - lastRafAtMs;
 
         boolean visible = lastVisibility == null || "visible".equals(lastVisibility);
-        boolean focused = lastHasFocus == null || lastHasFocus;
-        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible, focused)) {
+        boolean windowActive = observeWindowActivation(now);
+        long rafAgeMs = now - Math.max(lastRafAtMs, rafTrustedSinceMs);
+        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible, windowActive)) {
             return;
         }
 
@@ -339,7 +352,7 @@ public class WebviewWatchdog {
         boolean streaming = streamActiveCheck.isStreamActive();
         long effectiveTimeoutMs = heartbeatTimeoutMs(frontendReady, streaming);
 
-        boolean stalled = heartbeatAgeMs > effectiveTimeoutMs || rafAgeMs > effectiveTimeoutMs;
+        boolean stalled = heartbeatAgeMs > effectiveTimeoutMs || (windowActive && rafAgeMs > effectiveTimeoutMs);
         if (!stalled) {
             stallCount = 0;
             return;
@@ -416,20 +429,20 @@ public class WebviewWatchdog {
         if (disposedCheck.isDisposed()) { return; }
         boolean frontendReady = readyCheck.isFrontendReady();
         boolean visible = lastVisibility == null || "visible".equals(lastVisibility);
-        boolean focused = lastHasFocus == null || lastHasFocus;
-        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible, focused)) {
+        long now = currentTimeMillis.getAsLong();
+        boolean windowActive = observeWindowActivation(now);
+        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible, windowActive)) {
             return;
         }
 
-        long now = currentTimeMillis.getAsLong();
         if (now - lastRecoveryAtMs < recoveryCooldownMs(frontendReady)) {
             return;
         }
         long heartbeatAgeMs = now - lastHeartbeatAtMs;
-        long rafAgeMs = now - lastRafAtMs;
+        long rafAgeMs = now - Math.max(lastRafAtMs, rafTrustedSinceMs);
         long effectiveTimeoutMs = heartbeatTimeoutMs(
                 frontendReady, streamActiveCheck.isStreamActive());
-        if (heartbeatAgeMs <= effectiveTimeoutMs && rafAgeMs <= effectiveTimeoutMs) {
+        if (heartbeatAgeMs <= effectiveTimeoutMs && (!windowActive || rafAgeMs <= effectiveTimeoutMs)) {
             stallCount = 0;
             return;
         }
