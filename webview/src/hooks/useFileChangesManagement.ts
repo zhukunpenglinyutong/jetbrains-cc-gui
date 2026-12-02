@@ -53,6 +53,21 @@ function collectReviewEditKeys(files: FileChange[]): string[] {
     .filter((key: string | undefined): key is string => Boolean(key)));
 }
 
+/**
+ * Validate an incoming key list from a diff/undo receipt.
+ * Returns `undefined` when absent or malformed (so callers can treat it as
+ * an unkeyed legacy receipt), or a sanitized string array (which may be empty
+ * when the receipt explicitly reported zero reviewed keys).
+ */
+function sanitizeReviewKeys(reviewedKeys?: unknown): string[] | undefined {
+  if (!Array.isArray(reviewedKeys)) return undefined;
+  return reviewedKeys.filter((key): key is string => typeof key === 'string' && key.length > 0);
+}
+
+function sameStringArray(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
 /** Merge two acknowledgement lists, keeping order and dropping duplicates. */
 function mergeAcknowledged(existing: string[], added: string[]): string[] {
   const merged = new Set(existing);
@@ -101,10 +116,12 @@ export function useFileChangesManagement({
   const ignoredKeysRef = useRef<string[]>([]);
   const reviewChanges = useCallback((files: FileChange[], sessionId: string | null = currentSessionId) => {
     const keys = files.flatMap(file => (file.operations ?? []).map((op: { ledgerKey?: string }) => op.ledgerKey).filter(Boolean));
+    if (keys.length === 0) return;
     const targetsCurrent = currentProvider === 'codex' && sessionId === currentSessionId;
     const previous = targetsCurrent ? ignoredKeysRef.current
       : sessionId ? readReviewCheckpoint(`codex-reviewed-edits-${sessionId}`) : [];
     const next = [...new Set<string>([...previous, ...keys])];
+    if (sameStringArray(previous, next)) return;
     if (targetsCurrent) {
       ignoredKeysRef.current = next;
       setIgnoredLedgerKeys(next);
@@ -144,9 +161,6 @@ export function useFileChangesManagement({
   // Ref to always hold the latest processedFiles list, so handlers can compute
   // and persist the next list outside of the state updater.
   const processedFilesRef = useRef(processedFiles);
-  useEffect(() => {
-    processedFilesRef.current = processedFiles;
-  }, [processedFiles]);
 
   const rememberEdits = useCallback((operationKeys: string[], sessionId: string | null, targetsCurrent: boolean) => {
     if (operationKeys.length === 0) return;
@@ -156,7 +170,7 @@ export function useFileChangesManagement({
     const next = mergeAcknowledged(previous, operationKeys);
     if (targetsCurrent) {
       confirmedEditsRef.current = next;
-      setConfirmedEdits(next);
+      setConfirmedEdits(prev => (sameStringArray(prev, next) ? prev : next));
       pendingConfirmedEditsRef.current = sessionId ? null : next;
     }
     if (storageKey) {
@@ -175,19 +189,27 @@ export function useFileChangesManagement({
     const sessionId = origin ? origin.sessionId : currentSessionId;
     const provider = origin?.provider ?? currentProvider;
     const targetsCurrent = sessionId === currentSessionId && provider === currentProvider;
+    const sanitizedKeys = sanitizeReviewKeys(reviewedKeys);
     if (provider === 'codex') {
-      reviewChanges(reviewedKeys ? [{ filePath, operations: reviewedKeys.map(ledgerKey => ({ ledgerKey })) }]
-        : targetsCurrent ? (fileChangesRef?.current ?? []).filter(file => file.filePath === filePath) : [], sessionId);
+      reviewChanges(
+        sanitizedKeys !== undefined
+          ? [{ filePath, operations: sanitizedKeys.map(ledgerKey => ({ ledgerKey })) }]
+          : targetsCurrent ? (fileChangesRef?.current ?? []).filter(file => file.filePath === filePath) : [],
+        sessionId,
+      );
       return;
     }
     if (provider === 'gemini') {
-      const keys = reviewedKeys?.length
-        ? reviewedKeys
+      const keys = sanitizedKeys !== undefined
+        ? sanitizedKeys
         : targetsCurrent
           ? collectReviewEditKeys((fileChangesRef?.current ?? []).filter(file => file.filePath === filePath))
           : [];
       if (keys.length > 0) {
-        rememberEdits(keys, sessionId ?? (targetsCurrent ? currentSessionIdRef.current : null), targetsCurrent);
+        // Explicit anonymous receipts (`origin.sessionId === null`) must not
+        // latch onto a newly switched session via `currentSessionIdRef.current`.
+        const targetSessionId = origin ? origin.sessionId : (targetsCurrent ? currentSessionIdRef.current : null);
+        rememberEdits(keys, targetSessionId, targetsCurrent);
       }
       return;
     }
@@ -313,6 +335,12 @@ export function useFileChangesManagement({
     confirmEdits(keys);
   }, [currentProvider, fileChangesRef, reviewChanges, confirmEdits, getContentBlocks, findToolResult]);
 
+  // Keep latest callbacks in refs so window listeners stay registered across session switches.
+  const callbackHandlersRef = useRef({ addFileToProcessed, handleUndoFile });
+  useEffect(() => {
+    callbackHandlersRef.current = { addFileToProcessed, handleUndoFile };
+  }, [addFileToProcessed, handleUndoFile]);
+
   // Register window callbacks for editable diff operations from Java backend
   useEffect(() => {
     // Handle remove file from edits list (legacy callback)
@@ -320,8 +348,8 @@ export function useFileChangesManagement({
       try {
         const data = JSON.parse(jsonStr);
         const filePath = data.filePath;
-        if (filePath) {
-          addFileToProcessed(filePath);
+        if (typeof filePath === 'string' && filePath.length > 0) {
+          callbackHandlersRef.current.addFileToProcessed(filePath);
         }
       } catch {
         // JSON parse failed, ignore
@@ -339,11 +367,19 @@ export function useFileChangesManagement({
           return;
         }
 
+        if (typeof filePath !== 'string' || filePath.length === 0) {
+          return;
+        }
+
         if (action === 'APPLY' || action === 'REJECT') {
           if (Object.prototype.hasOwnProperty.call(data, 'sessionId')) {
-            handleUndoFile(filePath, data.ledgerKeys, { sessionId: data.sessionId, provider: data.provider });
+            callbackHandlersRef.current.handleUndoFile(
+              filePath,
+              data.ledgerKeys,
+              { sessionId: data.sessionId, provider: data.provider },
+            );
           } else {
-            addFileToProcessed(filePath);
+            callbackHandlersRef.current.addFileToProcessed(filePath);
           }
           debugLog(`[InteractiveDiff] ${action} changes to:`, filePath);
         }
@@ -356,7 +392,7 @@ export function useFileChangesManagement({
       delete window.handleRemoveFileFromEdits;
       delete window.handleDiffResult;
     };
-  }, [addFileToProcessed, handleUndoFile]);
+  }, []);
 
   // Restore/reset state on session switch
   useEffect(() => {
@@ -390,58 +426,49 @@ export function useFileChangesManagement({
       }
     }
 
-    processedFilesRef.current = [];
-    setProcessedFiles([]);
-    ignoredKeysRef.current = [];
-    setIgnoredLedgerKeys([]);
-    confirmedEditsRef.current = [];
-    setConfirmedEdits([]);
+    let nextProcessed: string[] = [];
+    let nextIgnored: string[] = [];
+    let nextConfirmed: string[] = [];
 
-    if (!currentSessionId) {
-      return;
-    }
-    if (currentProvider === 'codex') {
-      const keys = readReviewCheckpoint(`codex-reviewed-edits-${currentSessionId}`);
-      ignoredKeysRef.current = keys;
-      setIgnoredLedgerKeys(keys);
-      return;
-    }
+    if (currentSessionId) {
+      if (currentProvider === 'codex') {
+        nextIgnored = readReviewCheckpoint(`codex-reviewed-edits-${currentSessionId}`);
+      } else {
+        // Cleanup old localStorage entries to prevent infinite growth. The session
+        // being opened is never evicted, or its Keep All would be lost on this load.
+        // shortcut: other sessions go in browser key order, not least recently used;
+        // store a timestamp per entry if users start losing marks of recent sessions.
+        // Superseded position-based baselines are dropped for every session: they
+        // cannot be mapped onto a rebuilt transcript and are never read back.
+        const MAX_STORED_SESSIONS = 50;
+        const ownKeys = new Set([`processed-files-${currentSessionId}`, `${CONFIRMED_EDITS_PREFIX}${currentSessionId}`]);
+        try {
+          const storedKeys = Object.keys(localStorage);
+          storedKeys.filter((key) => LEGACY_BASELINE_PREFIXES.some((prefix) => key.startsWith(prefix)))
+            .forEach((key) => localStorage.removeItem(key));
+          const keysToCheck = storedKeys.filter((key) => (
+            key.startsWith('processed-files-') || key.startsWith(CONFIRMED_EDITS_PREFIX)
+          ));
+          if (keysToCheck.length > MAX_STORED_SESSIONS) {
+            keysToCheck.filter((key) => !ownKeys.has(key))
+              .slice(0, keysToCheck.length - MAX_STORED_SESSIONS)
+              .forEach((key) => localStorage.removeItem(key));
+          }
+        } catch {
+          // Ignore cleanup errors
+        }
 
-    // Cleanup old localStorage entries to prevent infinite growth. The session
-    // being opened is never evicted, or its Keep All would be lost on this load.
-    // shortcut: other sessions go in browser key order, not least recently used;
-    // store a timestamp per entry if users start losing marks of recent sessions.
-    // Superseded position-based baselines are dropped for every session: they
-    // cannot be mapped onto a rebuilt transcript and are never read back.
-    const MAX_STORED_SESSIONS = 50;
-    const ownKeys = new Set([`processed-files-${currentSessionId}`, `${CONFIRMED_EDITS_PREFIX}${currentSessionId}`]);
-    try {
-      const storedKeys = Object.keys(localStorage);
-      storedKeys.filter((key) => LEGACY_BASELINE_PREFIXES.some((prefix) => key.startsWith(prefix)))
-        .forEach((key) => localStorage.removeItem(key));
-      const keysToCheck = storedKeys.filter((key) => (
-        key.startsWith('processed-files-') || key.startsWith(CONFIRMED_EDITS_PREFIX)
-      ));
-      if (keysToCheck.length > MAX_STORED_SESSIONS) {
-        keysToCheck.filter((key) => !ownKeys.has(key))
-          .slice(0, keysToCheck.length - MAX_STORED_SESSIONS)
-          .forEach((key) => localStorage.removeItem(key));
+        nextProcessed = readReviewCheckpoint(`processed-files-${currentSessionId}`);
+        nextConfirmed = readReviewCheckpoint(`${CONFIRMED_EDITS_PREFIX}${currentSessionId}`);
       }
-    } catch {
-      // Ignore cleanup errors
     }
 
-    const processed = readReviewCheckpoint(`processed-files-${currentSessionId}`);
-    if (processed.length > 0) {
-      processedFilesRef.current = processed;
-      setProcessedFiles(processed);
-    }
-
-    const keys = readReviewCheckpoint(`${CONFIRMED_EDITS_PREFIX}${currentSessionId}`);
-    if (keys.length > 0) {
-      confirmedEditsRef.current = keys;
-      setConfirmedEdits(keys);
-    }
+    processedFilesRef.current = nextProcessed;
+    setProcessedFiles(prev => (sameStringArray(prev, nextProcessed) ? prev : nextProcessed));
+    ignoredKeysRef.current = nextIgnored;
+    setIgnoredLedgerKeys(prev => (sameStringArray(prev, nextIgnored) ? prev : nextIgnored));
+    confirmedEditsRef.current = nextConfirmed;
+    setConfirmedEdits(prev => (sameStringArray(prev, nextConfirmed) ? prev : nextConfirmed));
   }, [currentSessionId, currentProvider]);
 
   return {

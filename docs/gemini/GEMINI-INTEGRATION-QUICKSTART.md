@@ -47,10 +47,18 @@ records a deletion.
 When a tool row and its agent row both record the same native call ID, the
 tool row owns that call. Matching another same-file call from agent records
 must exclude it so parallel edits cannot inherit each other's arguments.
+Agent-row arguments are used only when a single preceding call agrees with the
+available stdout arguments. Ambiguous same-file calls wait for their own tool
+rows; later stream arguments revalidate any earlier match.
 
 Per-step usage is emitted during the turn and reconciled at its result. The
 stream's user-step index also bounds the final database read, so a delayed
 SQLite commit cannot append the previous turn's usage.
+Final reconciliation combines database and stream steps by index instead of
+discarding one source when the other is incomplete. A delayed earlier step uses
+`contextSnapshot: false` on its `[USAGE]` marker: Java still adds it to the turn
+total, but keeps the newer context snapshot. This transport flag is removed
+before storing usage on messages.
 
 | agy tool | Arguments | Plugin surface |
 | --- | --- | --- |
@@ -80,6 +88,8 @@ text may already have been present elsewhere in the file.
 
 The plugin remembers which edit operations were reviewed. Later edits to the
 same file stay visible, including after reopening the session.
+An explicit empty list of reviewed operation keys acknowledges no edits; only
+legacy receipts without a key list fall back to the current file's operations.
 
 A successful `update_steps` call replaces the session checklist. An empty list
 clears it, and pending or failed calls leave the previous list in place. The

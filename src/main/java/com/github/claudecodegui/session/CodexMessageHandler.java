@@ -664,6 +664,9 @@ public class CodexMessageHandler implements MessageCallback {
      * context snapshot ({@code message.usage}, read by the context ring); the steps
      * of a turn are summed into {@code turnUsage} for the message footer.</p>
      *
+     * <p>Gemini marks delayed earlier steps with {@code contextSnapshot: false};
+     * those markers affect only the turn total, keeping the newer context snapshot.</p>
+     *
      * <p><b>Provider gate:</b> only the gemini bridge's marker is consumed.
      * dsh/omp/pi also emit [USAGE] through the shared marker protocol, but
      * their payload shapes and per-call emission semantics are unvetted and
@@ -706,9 +709,19 @@ public class CodexMessageHandler implements MessageCallback {
             // content_delta later in the same turn then fills this message.
             ensureCurrentAssistantMessageExists();
             Message target = currentAssistantMessage;
-            assistantMessageObject(target.raw).add("usage", usage.deepCopy());
+            // A delayed earlier step contributes to the turn total without
+            // replacing the newer context snapshot already shown to the user.
+            // The flag is transport-only, so strip it before storing the usage.
+            JsonElement snapshotFlag = usage.remove("contextSnapshot");
+            boolean contextSnapshot = !(snapshotFlag != null && snapshotFlag.isJsonPrimitive()
+                    && snapshotFlag.getAsJsonPrimitive().isBoolean() && !snapshotFlag.getAsBoolean());
+            if (contextSnapshot) {
+                assistantMessageObject(target.raw).add("usage", usage.deepCopy());
+            }
             stampStepIntoTurnUsage(target, usage);
-            notifyContextUsageFromStep(usage);
+            if (contextSnapshot) {
+                notifyContextUsageFromStep(usage);
+            }
             callbackHandler.notifyMessageUpdate(state.getMessages());
         } catch (Exception e) {
             LOG.debug("Usage marker parse skipped: " + e.getMessage());

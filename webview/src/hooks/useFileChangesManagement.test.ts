@@ -522,6 +522,47 @@ describe('Gemini (agy) operation-key checkpoints', () => {
     return { ...management, files };
   };
 
+  it('does not acknowledge current edits for an explicit empty diff receipt', () => {
+    const messages = [agyEdit('1', '/a.ts', 'v1', 'v2')];
+    const { result } = renderHook(useGeminiEdits, { initialProps: { messages } });
+    act(() => window.handleDiffResult?.(JSON.stringify({ filePath: '/a.ts', action: 'APPLY',
+      sessionId: 'agy-session', provider: 'gemini', ledgerKeys: [] })));
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+    expect(result.current.files).toHaveLength(1);
+  });
+
+  it('ignores malformed diff receipts and keeps explicit anonymous origin out of switched sessions', () => {
+    const sessionRef: { current: string | null } = { current: 'session-B' };
+    const fileChangesRef = { current: [{ filePath: '/a.ts', operations: [{ editKey: 'edit-1' }] }] };
+    const { result } = renderHook(() => useFileChangesManagement({
+      currentSessionId: null,
+      currentSessionIdRef: sessionRef,
+      currentProvider: 'gemini',
+      messages: [agyEdit('1', '/a.ts', 'v1', 'v2')],
+      fileChangesRef,
+      getContentBlocks,
+      findToolResult,
+    }));
+
+    act(() => {
+      window.handleDiffResult?.(JSON.stringify({ action: 'APPLY' }));
+      window.handleDiffResult?.(JSON.stringify({
+        filePath: '/a.ts', action: 'APPLY', sessionId: null, provider: 'gemini', ledgerKeys: ['anon-key'],
+      }));
+      window.handleDiffResult?.(JSON.stringify({
+        filePath: '/a.ts', action: 'APPLY', sessionId: 'other-session', provider: 'gemini', ledgerKeys: null,
+      }));
+      result.current.handleUndoFile('/a.ts', [42 as unknown as string, '', 'valid-key'], {
+        sessionId: 'agy-session', provider: 'gemini',
+      });
+    });
+
+    expect(result.current.processedFiles).toEqual([]);
+    expect(localStorage.getItem('confirmed-edits-session-B')).toBeNull();
+    expect(localStorage.getItem('confirmed-edits-other-session')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('confirmed-edits-agy-session') ?? '[]')).toEqual(['valid-key']);
+  });
+
   it('keeps future edits to the same path visible after handleDiscardAll, handleUndoFile fallback, and handleRemoveFileFromEdits', () => {
     const first = [agyEdit('1', '/a.ts', 'v1', 'v2'), agyEdit('2', '/b.ts', 'x1', 'x2')];
     const { result, rerender } = renderHook(useGeminiEdits, { initialProps: { messages: first } });

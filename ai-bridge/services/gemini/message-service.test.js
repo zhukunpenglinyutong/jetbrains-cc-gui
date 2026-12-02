@@ -4885,6 +4885,71 @@ test('Live streaming retains complete ACTIVE parameters when DONE only repeats t
   assert.deepEqual(uses.at(-1)?.input, input);
 });
 
+for (const source of ['ambiguous', 'future', 'conflicting']) {
+  test(`Live streaming leaves ${source} same-file calls unassigned`, async () => {
+    const home = makeTempDir('gemini-unassigned-calls-');
+    const convId = 'e1220000-0000-4000-8000-000000000001';
+    const call = (id) => buildCallBlob({ callId: id, name: 'edit_file',
+      args: { Path: '/proj/shared.ts', Target: `${id} old`, Replacement: `${id} new` } });
+    createConversationDbRows(home, convId, [
+      { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+      ...(source === 'future' ? [] : [{ idx: 1, stepType: 15,
+        payload: buildAgentToolStepPayload(source === 'ambiguous' ? [call('a'), call('b')] : [call('a')]) }]),
+      ...(source === 'future' ? [{ idx: 5, stepType: 15, payload: buildAgentToolStepPayload([call('future')]) }] : []),
+    ]);
+    const step = (parameters, state = 'DONE') => ({ event: 'step_update', step_update: {
+      step_index: 2, state, step_type: 'tool', tool_name: 'edit_file',
+      tool_info: { parameters, output: 'ok' },
+    } });
+    const run = await runService({ mode: 'custom-hang', cliHome: home, thinking: false,
+      postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+        { event: 'init', conversation_id: convId },
+        ...(source === 'conflicting' ? [step({ Path: '/proj/shared.ts' }, 'ACTIVE')] : []),
+        step(source === 'conflicting'
+          ? { Path: '/proj/shared.ts', Target: 'actual old', Replacement: 'actual new' }
+          : { Path: '/proj/shared.ts' }),
+        { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Edited.' } },
+      ] });
+    assert.equal(run.timedOut, false, JSON.stringify(run));
+    const uses = messageMarkers(run.stdout).filter(block => block.type === 'tool_use');
+    assert.deepEqual(uses.findLast(block => block.id === '2')?.input, source === 'conflicting'
+      ? { Path: '/proj/shared.ts', Target: 'actual old', Replacement: 'actual new' }
+      : { Path: '/proj/shared.ts' });
+  });
+}
+
+test('Live streaming reconciles partial DB usage with stream usage without replacing the latest context', async () => {
+  const home = makeTempDir('gemini-mixed-usage-');
+  const convId = 'e1220000-0000-4000-8000-000000000002';
+  const dbPath = createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+    { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
+  ]);
+  const db = new DatabaseSync(dbPath);
+  db.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
+  db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(encodeLengthDelimited(9,
+    Buffer.concat([encodeVarintField(2, 300), encodeVarintField(3, 7)])));
+  db.close();
+  const run = await runService({ mode: 'custom-hang', cliHome: home, thinking: false,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: convId },
+      { event: 'step_update', step_update: { step_index: 0, step_type: 'user_input', state: 'DONE' } },
+      { event: 'step_update', step_update: { step_index: 1, step_type: 'agent_response', state: 'DONE' } },
+      { event: 'step_update', step_update: { step_index: 3, step_type: 'agent_response', state: 'DONE',
+        text_delta: 'Done.', usage: { input_tokens: 500, output_tokens: 9 } } },
+      { event: 'step_update', step_update: { step_index: 4, step_type: 'agent_response', state: 'ACTIVE',
+        usage: { input_tokens: 600, output_tokens: 11 } } },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.equal(run.timedOut, false, JSON.stringify(run));
+  const usages = markers(run.stdout, 'USAGE').map(line => JSON.parse(line.slice('[USAGE]'.length)));
+  assert.equal(usages.length, 3, 'both sources contribute every step once');
+  assert.equal(usages.reduce((sum, usage) => sum + usage.input_tokens, 0), 1400);
+  const lateUsage = usages.find(usage => usage.input_tokens === 300);
+  assert.equal(lateUsage.contextSnapshot, false, 'a late earlier step contributes to totals only');
+  assert.equal(usages.filter(usage => usage.contextSnapshot !== false).at(-1).input_tokens, 600);
+});
+
 for (const order of [[2, 3], [3, 2]]) {
   test(`Live streaming reserves exact stored calls before matching same-file agent fallbacks (order: ${order})`, async () => {
     const home = makeTempDir('gemini-mixed-call-sources-');

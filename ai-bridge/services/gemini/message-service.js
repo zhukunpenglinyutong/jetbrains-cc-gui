@@ -2028,6 +2028,7 @@ export async function sendMessage({
   const emittedUsageStepKeys = new Set();
   const emittedUsageIndices = new Set();
   let emittedUsageCount = 0;
+  let latestUsageIndex = -1;
   const emitStepUsageOnce = (stepKey, numericIdx, mappedUsage) => {
     if (!mappedUsage) return;
     if (emittedUsageStepKeys.has(stepKey)) return;
@@ -2037,7 +2038,12 @@ export async function sendMessage({
       emittedUsageIndices.add(numericIdx);
     }
     emittedUsageCount += 1;
-    emitUsage(mappedUsage);
+    // Delayed earlier steps still belong in the total, but cannot replace the
+    // newer model step already displayed by the context ring.
+    const hasNumericIdx = Number.isFinite(numericIdx);
+    const contextSnapshot = !hasNumericIdx || numericIdx >= latestUsageIndex;
+    if (hasNumericIdx) latestUsageIndex = Math.max(latestUsageIndex, numericIdx);
+    emitUsage(contextSnapshot ? mappedUsage : { ...mappedUsage, contextSnapshot: false });
   };
   const emitFailure = (errorText, details) => {
     if (failureEmitted || hadResult) return;
@@ -2324,22 +2330,29 @@ export async function sendMessage({
       }
       const isFree = (call) => Boolean(call)
         && call.stepIdx > preseededMaxStepIdx && call.stepIdx > streamUserStepIdx
+        && call.stepIdx < stepIndex
         // A stored tool row owns its native call even if stdout introduces
         // another parallel tool first, and a call lent to one tool is not lent twice.
         && !(call.callId && snapshot.storedToolCallIds.has(call.callId))
         && !lentElsewhere.has(call.key);
-      const borrowedKey = borrowedCallKeyByStep.get(stepIndex);
-      if (borrowedKey !== undefined) {
-        const borrowed = calls.find(call => call.key === borrowedKey);
-        if (isFree(borrowed)) return borrowed.input || null;
-        // Another tool's row claimed it: guess again below.
-        borrowedCallKeyByStep.delete(stepIndex);
-      }
+      // Revalidate loans against newer stdout arguments and newly stored calls.
+      borrowedCallKeyByStep.delete(stepIndex);
       const streamPath = extractComparableToolPath(streamParams);
-      for (const call of calls) {
-        if (!isFree(call) || call.name !== toolName) continue;
-        const callPath = extractComparableToolPath(call.input);
-        if (streamPath && callPath && streamPath !== callPath) continue;
+      const streamEntries = streamParams && typeof streamParams === 'object' && !Array.isArray(streamParams)
+        ? Object.entries(streamParams)
+        : [];
+      const candidates = calls.filter((call) => {
+        if (!isFree(call) || call.name !== toolName) return false;
+        const callInput = call.input && typeof call.input === 'object' ? call.input : {};
+        const callPath = extractComparableToolPath(callInput);
+        if (streamPath && callPath && streamPath !== callPath) return false;
+        return streamEntries.every(([key, value]) =>
+          value === undefined || !Object.hasOwn(callInput, key) || jsonValuesEqual(value, callInput[key]));
+      });
+      // Same-file calls have no ordering guarantee on stdout. Wait for the
+      // tool's own row unless the available arguments identify a unique call.
+      if (candidates.length === 1) {
+        const call = candidates[0];
         borrowedCallKeyByStep.set(stepIndex, call.key);
         return call.input || null;
       }
@@ -2901,20 +2914,21 @@ export async function sendMessage({
           const dbUsageEntries = dbTurnSnapshot
             ? dbTurnSnapshot.usageEntries.filter(entry => entry.idx > turnStartIdx)
             : [];
-          if (dbUsageEntries.length > 0) {
-            for (const entry of dbUsageEntries) {
-              emitStepUsageOnce(String(entry.idx), entry.idx, entry.usage);
-            }
-          } else {
-            for (const [stepKey, streamUsage] of streamStepUsages.entries()) {
-              const numericIdx = /^-?\d+$/.test(stepKey) ? Number(stepKey) : null;
-              emitStepUsageOnce(stepKey, numericIdx, streamUsage);
-            }
-            if (emittedUsageCount === 0) {
-              const fallbackResultUsage = mapGeminiUsageToCanonical(res.usage);
-              if (fallbackResultUsage) {
-                emitStepUsageOnce('result-fallback', null, fallbackResultUsage);
-              }
+          for (const entry of dbUsageEntries) {
+            emitStepUsageOnce(String(entry.idx), entry.idx, entry.usage);
+          }
+          // SQLite may have committed only part of the turn. Fill its gaps from
+          // stdout rather than choosing one whole source for every model step.
+          const streamUsageBoundary = Math.max(turnStartIdx, dbTurnSnapshot?.maxUserIdx ?? -1);
+          for (const [stepKey, streamUsage] of streamStepUsages.entries()) {
+            const numericIdx = /^-?\d+$/.test(stepKey) ? Number(stepKey) : null;
+            if (numericIdx !== null && numericIdx <= streamUsageBoundary) continue;
+            emitStepUsageOnce(stepKey, numericIdx, streamUsage);
+          }
+          if (emittedUsageCount === 0) {
+            const fallbackResultUsage = mapGeminiUsageToCanonical(res.usage);
+            if (fallbackResultUsage) {
+              emitStepUsageOnce('result-fallback', null, fallbackResultUsage);
             }
           }
           const finalSessionId = res.conversation_id || currentSessionId || '';

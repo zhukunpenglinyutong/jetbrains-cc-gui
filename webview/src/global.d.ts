@@ -1017,7 +1017,9 @@ interface Window {
 
   /**
    * Handle interactive diff result - processes the result of an interactive diff action (Apply/Reject)
-   * @param json JSON string containing { filePath, action, content?, error? }
+   * @param json JSON string containing { filePath, action, error?, sessionId?, provider?, ledgerKeys? }
+   *   `sessionId`/`provider`/`ledgerKeys` are the origin of the reviewed operations; their
+   *   presence routes the receipt to the per-session review checkpoint instead of this session.
    */
   handleDiffResult?: (json: string) => void;
 
