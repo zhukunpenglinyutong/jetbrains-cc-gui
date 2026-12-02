@@ -691,3 +691,257 @@ test('an answer that comes after OMP withdrew a checkbox question is not replaye
     { checked: ['B'], typed: undefined },
   );
 });
+
+const ASK_FORM = `<form>
+  <p>Sessions live in memory and are lost on restart</p>
+  <fieldset>
+    <legend>Session store</legend>
+    <label><input type="radio" name="store" value="sqlite" checked> SQLite: one file</label>
+    <label><input type="radio" name="store" value="redis"> Redis: shared</label>
+  </fieldset>
+  <fieldset>
+    <legend>Extras</legend>
+    <label><input type="checkbox" name="extras" value="ci" checked> CI</label>
+    <label><input type="checkbox" name="extras" value="docs"> Docs</label>
+  </fieldset>
+  <label>Session lifetime (days) <input type="number" name="ttl_days" value="30" min="1"></label>
+  <input type="hidden" name="ticket" value="42">
+</form>`;
+
+/**
+ * The question dialog as the user submits it: `replies` by question text, and
+ * every other question the way it opened (preselected options, prefilled text).
+ */
+function fillingIn(replies = {}) {
+  return async ({ questions }) => Object.fromEntries(questions.map((question) => {
+    if (question.question in replies) return [question.id, replies[question.question]];
+    const selected = question.options.filter((option) => option.selected).map((option) => option.label);
+    return [question.id, question.multiSelect ? selected : selected[0] ?? question.defaultText ?? ''];
+  }));
+}
+
+test('an ask form is one dialog with a question per field, answered with the values by control name', async () => {
+  const { bridge, sent, asked, idle } = harness({
+    answers: fillingIn({
+      'Session store': 'Redis: shared',
+      Extras: ['CI', 'Docs', 'terraform'],
+      'Session lifetime (days)': '45',
+    }),
+  });
+  bridge.handle({ type: 'extension_ui_request', id: 'ui-1', method: 'form', html: ASK_FORM });
+  await idle();
+
+  assert.deepEqual(asked.answers, [{
+    provider: 'omp',
+    questions: [
+      {
+        id: 'ui-1:0',
+        question: 'Session store',
+        header: '',
+        detail: 'Sessions live in memory and are lost on restart',
+        options: [
+          { label: 'SQLite: one file', description: '', selected: true },
+          { label: 'Redis: shared', description: '' },
+        ],
+        multiSelect: false,
+        required: false,
+      },
+      {
+        id: 'ui-1:1',
+        question: 'Extras',
+        header: '',
+        options: [{ label: 'CI', description: '', selected: true }, { label: 'Docs', description: '' }],
+        multiSelect: true,
+        required: false,
+      },
+      {
+        id: 'ui-1:2',
+        question: 'Session lifetime (days)',
+        header: '',
+        options: [],
+        multiSelect: false,
+        required: false,
+        defaultText: '30',
+      },
+    ],
+  }]);
+  // Labels go back as option values, typed text as the group's "Other" answer, a number input as a
+  // number. The hidden input is OMP's to add.
+  assert.deepEqual(sent, [{
+    type: 'extension_ui_response',
+    id: 'ui-1',
+    data: { store: 'redis', extras: ['ci', 'docs', 'terraform'], ttl_days: 45 },
+  }]);
+});
+
+test('a form submitted the way it opened answers with the form\'s own values', async () => {
+  const { bridge, sent, idle } = harness({ answers: fillingIn() });
+  bridge.handle({ type: 'extension_ui_request', id: 'ui-1', method: 'form', html: ASK_FORM });
+  await idle();
+  assert.deepEqual(sent.map((frame) => frame.data), [{ store: 'sqlite', extras: ['ci'], ttl_days: 30 }]);
+});
+
+test('a select, a lone checkbox and a blank text field go back in the shapes OMP accepts', async () => {
+  const { bridge, sent, asked, idle } = harness({ answers: fillingIn({ Region: 'Europe' }) });
+  bridge.handle({
+    type: 'extension_ui_request',
+    id: 'ui-1',
+    method: 'form',
+    html: `<form>
+      <label>Region <select name="region"><option value="eu">Europe<option value="us" selected>United States</select></label>
+      <label><input type="checkbox" name="notify" value="yes"> Email me when done</label>
+      <label>Notes <textarea name="notes"></textarea></label>
+    </form>`,
+  });
+  await idle();
+
+  assert.deepEqual(asked.answers[0].questions, [
+    {
+      id: 'ui-1:0',
+      question: 'Region',
+      header: '',
+      options: [{ label: 'Europe', description: '' }, { label: 'United States', description: '', selected: true }],
+      multiSelect: false,
+      // A select always holds one of its options, and nothing else.
+      required: true,
+      choiceOnly: true,
+    },
+    {
+      id: 'ui-1:1',
+      question: 'Email me when done',
+      header: '',
+      options: [{ label: 'Email me when done', description: '' }],
+      multiSelect: true,
+      required: false,
+      choiceOnly: true,
+    },
+    { id: 'ui-1:2', question: 'Notes', header: '', options: [], multiSelect: false, required: false },
+  ]);
+  // An unchecked checkbox is left out; a text field always has its text.
+  assert.deepEqual(sent.map((frame) => frame.data), [{ region: 'eu', notes: '' }]);
+});
+
+test('an answer that breaks its field is asked once more with the reason, and only that field', async () => {
+  const rounds = [fillingIn({ 'Session lifetime (days)': '0' }), fillingIn({ 'Session lifetime (days)': '7' })];
+  const { bridge, sent, asked, idle } = harness({ answers: (input) => rounds.shift()(input) });
+  bridge.handle({ type: 'extension_ui_request', id: 'ui-1', method: 'form', html: ASK_FORM });
+  await idle();
+
+  assert.deepEqual(asked.answers[1].questions, [{
+    id: 'ui-1:2',
+    question: 'Session lifetime (days)',
+    header: '',
+    detail: '**Must be at least 1**',
+    options: [],
+    multiSelect: false,
+    required: false,
+    // The answer is there to be corrected.
+    defaultText: '0',
+  }]);
+  assert.deepEqual(sent.map((frame) => frame.data), [{ store: 'sqlite', extras: ['ci'], ttl_days: 7 }]);
+});
+
+test('an answer that still breaks its field the second time is sent as it is given', async () => {
+  // No number fits these limits, and OMP takes a value that breaks them.
+  const html = '<form><label>Replicas <input type="number" name="replicas" min="10" max="5"></label></form>';
+  const { bridge, sent, asked, idle } = harness({ answers: fillingIn({ Replicas: '7' }) });
+  bridge.handle({ type: 'extension_ui_request', id: 'ui-1', method: 'form', html });
+  await idle();
+
+  assert.deepEqual(asked.answers.map((input) => input.questions[0].detail), [undefined, '**Must be at least 10**']);
+  assert.deepEqual(sent, [{ type: 'extension_ui_response', id: 'ui-1', data: { replicas: 7 } }]);
+});
+
+test('dismissing the form cancels it; dismissing the second look at an answer keeps what was given', async () => {
+  const dismissed = harness({ answers: async () => ({}) });
+  dismissed.bridge.handle({ type: 'extension_ui_request', id: 'ui-1', method: 'form', html: ASK_FORM });
+  await dismissed.idle();
+  assert.deepEqual(dismissed.sent, [{ type: 'extension_ui_response', id: 'ui-1', cancelled: true }]);
+
+  const rounds = [
+    fillingIn({ 'Session store': 'Redis: shared', 'Session lifetime (days)': 'soon' }),
+    async () => null,
+  ];
+  const kept = harness({ answers: (input) => rounds.shift()(input) });
+  kept.bridge.handle({ type: 'extension_ui_request', id: 'ui-2', method: 'form', html: ASK_FORM });
+  await kept.idle();
+  assert.deepEqual(kept.sent, [{
+    type: 'extension_ui_response',
+    id: 'ui-2',
+    data: { store: 'redis', extras: ['ci'], ttl_days: 'soon' },
+  }]);
+});
+
+test('the cards of a deck are yes/no questions, answered with true and false; a skipped card is left out', async () => {
+  const { bridge, sent, asked, idle } = harness({
+    answers: fillingIn({
+      'N+1 queries in /orders': 'Fix',
+      'Badge count lags after logout': 'Ignore',
+      'Flaky upload test': 'Skip',
+    }),
+  });
+  bridge.handle({
+    type: 'extension_ui_request',
+    id: 'ui-1',
+    method: 'form',
+    html: `<form>
+      <p>Which findings should I fix?</p>
+      <booldeck yes="Fix" no="Ignore">
+        <card name="n_plus_one"><p>N+1 queries in /orders</p><p>One query per row</p></card>
+        <card name="stale_badge"><img src="shots/badge.png" alt="Badge after logout"><p>Badge count lags after logout</p></card>
+        <card name="flaky_upload"><p>Flaky upload test</p></card>
+        <card name="old_docs" no="Later"><p>Docs describe the old API</p></card>
+      </booldeck>
+    </form>`,
+  });
+  await idle();
+
+  const sides = (...labels) => labels.map((label) => ({ label, description: '' }));
+  assert.deepEqual(asked.answers[0].questions, [
+    {
+      id: 'ui-1:0',
+      question: 'N+1 queries in /orders',
+      header: '',
+      // The first card carries the form's own text, then what the card says besides its question.
+      detail: 'Which findings should I fix&#63;\n\nOne query per row',
+      options: sides('Fix', 'Ignore', 'Skip'),
+      multiSelect: false,
+      required: false,
+      choiceOnly: true,
+    },
+    {
+      id: 'ui-1:1',
+      question: 'Badge count lags after logout',
+      header: '',
+      detail: '&#91;Picture&#58; Badge after logout&#93;',
+      options: sides('Fix', 'Ignore', 'Skip'),
+      multiSelect: false,
+      required: false,
+      choiceOnly: true,
+    },
+    {
+      id: 'ui-1:2',
+      question: 'Flaky upload test',
+      header: '',
+      options: sides('Fix', 'Ignore', 'Skip'),
+      multiSelect: false,
+      required: false,
+      choiceOnly: true,
+    },
+    {
+      id: 'ui-1:3',
+      question: 'Docs describe the old API',
+      header: '',
+      options: sides('Fix', 'Later', 'Skip'),
+      multiSelect: false,
+      required: false,
+      choiceOnly: true,
+    },
+  ]);
+  // "Skip" and a card left blank both submit nothing.
+  assert.deepEqual(sent, [{
+    type: 'extension_ui_response',
+    id: 'ui-1',
+    data: { n_plus_one: true, stale_badge: false },
+  }]);
+});
