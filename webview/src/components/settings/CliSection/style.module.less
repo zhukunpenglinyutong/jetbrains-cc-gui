@@ -256,7 +256,7 @@
   text-overflow: ellipsis;
 }
 
-/* Keep the preview width stable when a plain label becomes a disclosure. */
+/* Only the disclosure reserves room for its chevron, so a short label is not cut early. */
 .cliMeta {
   position: relative;
   flex: 1;
@@ -265,12 +265,13 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding: 2px 19px 2px 5px;
+  padding: 2px 5px;
   border: 1px solid transparent;
   color: var(--text-tertiary);
 }
 
 .cliMetaButton {
+  padding-right: 19px;
   border-radius: 5px;
   background: transparent;
   cursor: pointer;

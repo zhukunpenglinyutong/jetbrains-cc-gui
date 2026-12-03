@@ -299,6 +299,27 @@ public class UndoFileHandlerTest {
         snapshot.verifyEditorBaseline(StandardCharsets.UTF_8);
     }
 
+    /** invokeAndWait wraps EDT failures; the refusal must arrive unwrapped so a rename restore rolls back. */
+    @Test
+    public void rethrowsEdtRefusalsUnwrapped() {
+        Application application = (Application) Proxy.newProxyInstance(Application.class.getClassLoader(),
+                new Class<?>[]{Application.class}, (proxy, method, args) -> {
+                    if ("invokeAndWait".equals(method.getName())) {
+                        try {
+                            ((Runnable) args[0]).run();
+                        } catch (RuntimeException failure) {
+                            throw new RuntimeException(failure);
+                        }
+                    }
+                    return method.getReturnType() == boolean.class ? false : null;
+                });
+        IllegalArgumentException refusal = new IllegalArgumentException("changed");
+        assertEquals(refusal, assertThrows(IllegalArgumentException.class,
+                () -> UndoFileHandler.runOnEdt(application, () -> {
+                    throw refusal;
+                })));
+    }
+
     /** An externally recreated file keeps its contents when undo tries to restore a deletion. */
     @Test
     public void protectsAFileRecreatedAfterTheUndoWasPlanned() throws Exception {

@@ -449,7 +449,7 @@ public class EditableDiffHandler implements DiffActionHandler {
 
     private void saveReviewedDocument(Document document, FileDocumentManager documents, String content) {
         String previous = document.getText();
-        document.setText(LineSeparatorUtil.normalizeToLF(content));
+        document.setText(documentText(content));
         // Save actions that strip whitespace can change text outside the reviewed edit.
         documents.saveDocumentAsIs(document);
         if (documents.isDocumentUnsaved(document)) {
@@ -457,6 +457,12 @@ public class EditableDiffHandler implements DiffActionHandler {
             document.setText(previous);
             throw new IllegalStateException(ClaudeCodeGuiBundle.message("file.saveFailed"));
         }
+    }
+
+    /** Text decoded from disk keeps a UTF-8 BOM, but the VFS writes the file's BOM itself on save. */
+    static String documentText(String content) {
+        String text = LineSeparatorUtil.normalizeToLF(content);
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
     }
 
     private VirtualFile findUnchangedReviewedFile(Path path, ReviewedFile reviewedFile) throws IOException {

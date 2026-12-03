@@ -146,9 +146,13 @@ public class UndoFileHandler extends BaseMessageHandler {
                     // Send success callback
                     this.sendSuccess(replyPath, receipt);
 
-                } catch (Exception e) {
+                } catch (Exception | Error e) {
+                    // The webview keeps the file locked until a reply arrives, so even an Error must answer.
                     this.logUndoFailure("[UndoFileHandler] Failed to undo file changes: " + e.getMessage(), e);
                     this.sendError(replyPath, e.getMessage(), receipt);
+                    if (e instanceof Error error) {
+                        throw error;
+                    }
                 }
             });
 
@@ -177,8 +181,9 @@ public class UndoFileHandler extends BaseMessageHandler {
                 int failCount = 0;
                 JsonArray successfulFiles = new JsonArray();
                 StringBuilder errors = new StringBuilder();
+                Error fatal = null;
 
-                for (int i = 0; i < files.size(); i++) {
+                for (int i = 0; i < files.size() && fatal == null; i++) {
                     String filePath = null;
                     try {
                         var fileEntry = files.get(i);
@@ -209,11 +214,13 @@ public class UndoFileHandler extends BaseMessageHandler {
                         successCount++;
                         successfulFiles.add(filePath);
                         LOG.info("[UndoFileHandler] Successfully undone: " + filePath);
-                    } catch (Exception e) {
+                    } catch (Exception | Error e) {
                         failCount++;
                         String target = filePath == null ? "File " + i : filePath;
                         errors.append(target).append(": ").append(e.getMessage()).append("; ");
                         this.logUndoFailure("[UndoFileHandler] Failed to undo " + target + ": " + e.getMessage(), e);
+                        // Stop at an Error, but still report the files already restored.
+                        fatal = e instanceof Error error ? error : null;
                     }
                 }
 
@@ -221,6 +228,9 @@ public class UndoFileHandler extends BaseMessageHandler {
                     this.sendAllSuccess(successCount, receipt);
                 } else {
                     this.sendAllError(errors.toString(), successfulFiles, receipt);
+                }
+                if (fatal != null) {
+                    throw fatal;
                 }
             });
 
@@ -283,7 +293,7 @@ public class UndoFileHandler extends BaseMessageHandler {
         void verifyEditorBaseline(Charset charset) {
             // An unsynchronized buffer may already be missing a CLI or external edit at capture time.
             if (this.document != null && !LineSeparatorUtil.editorMatchesDisk(this.editorContent, new String(this.diskContent, charset))) {
-                throw new IllegalArgumentException(ClaudeCodeGuiBundle.message("diff.reviewContentChanged"));
+                throw new IllegalArgumentException(ClaudeCodeGuiBundle.message("diff.undoContentChanged"));
             }
         }
 
@@ -295,14 +305,14 @@ public class UndoFileHandler extends BaseMessageHandler {
                     return;
                 }
             } catch (IOException failure) {
-                throw new IllegalArgumentException(ClaudeCodeGuiBundle.message("diff.reviewContentChanged"), failure);
+                throw new IllegalArgumentException(ClaudeCodeGuiBundle.message("diff.undoContentChanged"), failure);
             }
-            throw new IllegalArgumentException(ClaudeCodeGuiBundle.message("diff.reviewContentChanged"));
+            throw new IllegalArgumentException(ClaudeCodeGuiBundle.message("diff.undoContentChanged"));
         }
     }
 
     /** A refused plan is an expected answer, so it must not raise the IDE's internal error report. */
-    private void logUndoFailure(String message, Exception failure) {
+    private void logUndoFailure(String message, Throwable failure) {
         if (failure instanceof IllegalArgumentException) {
             LOG.warn(message);
         } else {
@@ -443,7 +453,7 @@ public class UndoFileHandler extends BaseMessageHandler {
         Files.writeString(original, content, charset, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         try {
             this.deleteDiskFile(current, snapshot);
-        } catch (IOException | IllegalArgumentException failure) {
+        } catch (IOException | RuntimeException failure) {
             Files.deleteIfExists(original);
             throw failure;
         }
@@ -453,12 +463,26 @@ public class UndoFileHandler extends BaseMessageHandler {
      * Runs an IDE mutation and its final snapshot check on the EDT.
      */
     private void runEdtWrite(String commandName, Runnable action) {
-        Application application = ApplicationManager.getApplication();
-        Runnable write = () -> WriteCommandAction.runWriteCommandAction(this.context.getProject(), commandName, null, action);
+        runOnEdt(ApplicationManager.getApplication(),
+                () -> WriteCommandAction.runWriteCommandAction(this.context.getProject(), commandName, null, action));
+    }
+
+    /** invokeAndWait wraps EDT failures in a RuntimeException; rethrow the original so callers can roll back. */
+    static void runOnEdt(Application application, Runnable write) {
         if (application.isDispatchThread()) {
             write.run();
-        } else {
-            application.invokeAndWait(write);
+            return;
+        }
+        java.util.concurrent.atomic.AtomicReference<RuntimeException> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        application.invokeAndWait(() -> {
+            try {
+                write.run();
+            } catch (RuntimeException e) {
+                failure.set(e);
+            }
+        });
+        if (failure.get() != null) {
+            throw failure.get();
         }
     }
 
@@ -483,7 +507,7 @@ public class UndoFileHandler extends BaseMessageHandler {
             Document document = documents.getCachedDocument(file);
             // The user can open or modify the buffer while the operation waits for the EDT.
             if (document != null && documents.isDocumentUnsaved(document)) {
-                throw new IllegalArgumentException(ClaudeCodeGuiBundle.message("diff.reviewContentChanged"));
+                throw new IllegalArgumentException(ClaudeCodeGuiBundle.message("diff.undoContentChanged"));
             }
             try {
                 file.delete(this);

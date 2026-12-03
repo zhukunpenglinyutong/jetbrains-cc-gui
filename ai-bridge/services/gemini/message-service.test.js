@@ -5182,6 +5182,56 @@ test('A rotation first reported by the result announces the new session to Java 
   assert.equal(finalPayload(stdout)?.sessionId, newId);
 });
 
+test('A rotation first reported by the result does not repeat the streamed answer', async () => {
+  const oldId = 'e1220000-0000-4000-8000-000000000019';
+  const newId = 'e1220000-0000-4000-8000-00000000001a';
+  const step = (step_index, step_type, fields = {}) => ({ event: 'step_update', step_update: {
+    conversation_id: oldId, step_index, step_type, state: 'DONE', ...fields,
+  } });
+  const { stdout, stderr } = await runService({ mode: 'custom-hang', sessionId: oldId, thinking: false,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: oldId },
+      step(0, 'user_input'),
+      step(1, 'agent_response', { text_delta: 'Answer.' }),
+      { event: 'result', result: { conversation_id: newId, status: 'SUCCESS', response: 'Answer.' } },
+    ],
+  });
+  assert.equal(finalPayload(stdout)?.success, true, stderr);
+  assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Answer.']);
+});
+
+test('A rotation reads the old conversation once more so its late counters still count', async () => {
+  const home = makeTempDir('gemini-rotation-late-usage-');
+  const oldId = 'e1220000-0000-4000-8000-00000000001c';
+  const newId = 'e1220000-0000-4000-8000-00000000001d';
+  const dbPath = createConversationDbRows(home, oldId, [
+    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+    { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
+  ]);
+  const db = new DatabaseSync(dbPath);
+  db.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
+  db.close();
+  const late = encodeLengthDelimited(9, Buffer.concat([encodeVarintField(2, 300), encodeVarintField(3, 7)]));
+  const step = (conversation_id, step_index, step_type, fields = {}) => ({ event: 'step_update', step_update: {
+    conversation_id, step_index, step_type, state: 'DONE', ...fields,
+  } });
+  const { stdout, stderr } = await runService({ mode: 'custom-hang', cliHome: home, thinking: false,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: oldId },
+      step(oldId, 0, 'user_input'),
+      step(oldId, 1, 'agent_response'),
+      { __dbInsert: { convId: oldId, idx: 1, stepType: 15, metadataB64: late.toString('base64') } },
+      { event: 'init', conversation_id: newId },
+      step(newId, 0, 'user_input'),
+      step(newId, 1, 'agent_response', { usage: { input_tokens: 200 } }),
+      { event: 'result', result: { conversation_id: newId, status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  assert.equal(finalPayload(stdout)?.success, true, stderr);
+  const usages = markers(stdout, 'USAGE').map(line => JSON.parse(line.slice('[USAGE]'.length)));
+  assert.deepEqual(usages.map(usage => [usage.input_tokens, usage.output_tokens]), [[300, 7], [200, undefined]]);
+});
+
 test('A terminal agent step settles the usage delivered by its ACTIVE update before the next tool', async () => {
   const step = (step_index, state, step_type, fields = {}) => ({ event: 'step_update', step_update: {
     step_index, step_type, state, ...fields,
@@ -5293,6 +5343,37 @@ test('An intervening tool leaves partial usage open for the preceding model step
     { input_tokens: 500 },
     { input_tokens: 300, output_tokens: 8, cache_read_input_tokens: 0, thinking_tokens: 3, contextSnapshot: false },
   ]);
+});
+
+test('A model step without stdout counters settles from a fresh read, not a partial cached one', async () => {
+  const home = makeTempDir('gemini-stale-partial-usage-');
+  const convId = 'e1220000-0000-4000-8000-00000000001b';
+  const dbPath = createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+    { idx: 1, stepType: 15, payload: Buffer.alloc(0) },
+  ]);
+  const db = new DatabaseSync(dbPath);
+  db.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
+  db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(encodeLengthDelimited(9, encodeVarintField(2, 300)));
+  db.close();
+  const complete = encodeLengthDelimited(9, Buffer.concat([encodeVarintField(2, 300), encodeVarintField(3, 8)]));
+  const step = (step_index, state, step_type, data) => ({ event: 'step_update',
+    step_update: { step_index, step_type, state, ...data } });
+  const { stdout, stderr } = await runService({ mode: 'custom-hang', cliHome: home, thinking: false,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: convId },
+      step(1, 'ACTIVE', 'agent_response'),
+      step(2, 'DONE', 'tool', { tool_name: 'read_file' }),
+      // Let the bridge take its tool read before the step's last counter is committed.
+      { __sleepMs: 400 },
+      { __dbInsert: { convId, idx: 1, stepType: 15, metadataB64: complete.toString('base64') } },
+      step(1, 'DONE', 'agent_response'),
+      { event: 'result', result: { status: 'SUCCESS', conversation_id: convId, response: 'Done.' } },
+    ],
+  });
+  assert.equal(finalPayload(stdout)?.success, true, stderr);
+  const usages = markers(stdout, 'USAGE').map(line => JSON.parse(line.slice('[USAGE]'.length)));
+  assert.deepEqual(usages.map(usage => [usage.input_tokens, usage.output_tokens]), [[300, 8]]);
 });
 
 test('Live streaming reconciles partial DB usage with stream usage without replacing the latest context', async () => {

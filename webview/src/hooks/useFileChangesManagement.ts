@@ -2,7 +2,8 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRe
 import type { ClaudeMessage, ToolResultBlock } from '../types';
 import { debugLog } from '../utils/debug';
 import { readFileReviewReceipt, type FileReviewOrigin } from '../utils/fileReviewReceipt';
-import { getSessionTransitionPending, getTranscriptIdentity, getTranscriptSnapshot, subscribeTranscript } from '../utils/sessionTransitionState';
+import { getRetiredTranscriptSessionId, getSessionTransitionPending, getTranscriptIdentity, getTranscriptSnapshot,
+  subscribeTranscript } from '../utils/sessionTransitionState';
 import { isAsyncAgentInput } from '../utils/subagentResult';
 import { AGENT_TOOL_NAMES, isToolName, normalizeToolName } from '../utils/toolConstants';
 import { acknowledgedAgentKey } from './useFileChanges';
@@ -217,11 +218,13 @@ export function useFileChangesManagement({
   const resolveReviewSession = useCallback((origin?: FileReviewOrigin): string | null | undefined => {
     if (!origin) return currentSessionId;
     if (origin.sessionId !== null) return origin.sessionId;
-    if (origin.provider !== (currentProviderRef?.current ?? currentProvider)) return undefined;
-    if (origin.transcriptIdentity !== undefined) {
-      const transcript = getTranscriptSnapshot();
-      return origin.transcriptIdentity === transcript.identity ? transcript.firstSessionId : undefined;
+    const transcript = getTranscriptSnapshot();
+    // A late reply from a cleared transcript still belongs to the session it became.
+    if (origin.transcriptIdentity !== undefined && origin.transcriptIdentity !== transcript.identity) {
+      return getRetiredTranscriptSessionId(origin.transcriptIdentity);
     }
+    if (origin.provider !== (currentProviderRef?.current ?? currentProvider)) return undefined;
+    if (origin.transcriptIdentity !== undefined) return transcript.firstSessionId;
     return currentSessionIdRef.current === null && currentSessionId === null ? null : undefined;
   }, [currentSessionId, currentSessionIdRef, currentProvider, currentProviderRef]);
 

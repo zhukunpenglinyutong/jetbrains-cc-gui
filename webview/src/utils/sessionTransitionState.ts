@@ -35,7 +35,15 @@ export function noteTranscriptSessionId(sessionId: string | null): void {
   transcript = { ...transcript, firstSessionId: sessionId };
   for (const listener of transcriptListeners) listener();
 }
+// Undo and Diff replies can finish after their transcript was cleared.
+const retiredTranscriptSessions = new Map<string, string>();
+/** The session a cleared transcript became, if it got an ID before it was cleared. */
+export const getRetiredTranscriptSessionId = (identity: string): string | undefined => retiredTranscriptSessions.get(identity);
 export function advanceTranscriptIdentity(): void {
+  if (transcript.firstSessionId !== null) {
+    retiredTranscriptSessions.set(transcript.identity, transcript.firstSessionId);
+    if (retiredTranscriptSessions.size > 32) retiredTranscriptSessions.delete(retiredTranscriptSessions.keys().next().value!);
+  }
   clearCount += 1;
   transcript = { identity: `${pageIdentity}:${clearCount}`, firstSessionId: null };
   for (const listener of transcriptListeners) listener();

@@ -125,6 +125,13 @@ public class EditableDiffHandlerTest {
         assertFalse(EditableDiffHandler.sameReviewedContent("one\ntwo\n", "one\nthree\n"));
     }
 
+    /** The VFS adds a file's BOM on save, so text decoded from disk must not carry a second one. */
+    @Test
+    public void dropsTheDecodedBomBeforeSavingADocument() {
+        assertEquals("one\ntwo\n", EditableDiffHandler.documentText("\uFEFFone\r\ntwo\r\n"));
+        assertEquals("one\n", EditableDiffHandler.documentText("one\n"));
+    }
+
     /** A diff that cannot open on a disposed project cannot initiate undo. */
     @Test
     public void dismissesAnEditableDiffWhenItsProjectDisposed() {

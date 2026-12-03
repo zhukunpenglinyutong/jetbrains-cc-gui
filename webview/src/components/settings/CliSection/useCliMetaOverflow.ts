@@ -123,8 +123,8 @@ export function useCliMetaOverflow(
   // Preserve keyboard focus if the preview starts to fit while the trigger is focused.
   const canExpand = expanded || isCompact || isOverflowing || hasExtraDetails || triggerFocused;
 
-  // An overflow swaps the plain label for a button. Both reserve the same
-  // space so the button cannot change whether its own text fits.
+  // An overflow swaps the plain label for a button. The button never has more
+  // room than the label it replaces, so the swap cannot flip back on its own.
   const measureOverflow = useCallback(() => {
     const element = metaRef.current;
     if (!element || !element.isConnected) {

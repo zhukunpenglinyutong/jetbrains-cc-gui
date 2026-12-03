@@ -236,6 +236,18 @@ describe('useFileChangesManagement > confirmEdits (Keep All)', () => {
     }
   });
 
+  it('persists a late anonymous undo under the session its cleared transcript became', () => {
+    act(advanceTranscriptIdentity);
+    const { result, rerender } = renderHook(useFileChangesManagement, { initialProps: makeOptions(makeMessages(2), null) });
+    const origin = { sessionId: null, provider: 'claude', transcriptIdentity: getTranscriptIdentity() };
+    act(() => { noteTranscriptSessionId('became'); rerender(makeOptions(makeMessages(2), 'became')); });
+    act(() => { advanceTranscriptIdentity(); rerender(makeOptions([], null)); });
+    act(() => result.current.handleUndoFile('/one.ts', ['late-undo'], origin));
+
+    expect(readStored('became')).toEqual(['late-undo']);
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+  });
+
   it('ignores an anonymous undo from before a clear even when both sessions lack an ID', () => {
     const { result } = renderHook(useFileChangesManagement, { initialProps: makeOptions(makeMessages(2), null) });
     const origin = { sessionId: null, provider: 'claude', transcriptIdentity: getTranscriptIdentity() };

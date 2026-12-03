@@ -2545,14 +2545,17 @@ export async function sendMessage({
       deferredInvokeSubagentCalls.clear();
     };
 
-    const bindConversation = (convId) => {
+    // A rotation first reported by the result keeps the streamed answer, so
+    // result.response is reconciled against what the user already saw.
+    const bindConversation = (convId, keepStreamedText = false) => {
       if (!convId || convId === polledSessionId) return;
       if (polledSessionId) {
         // Keep already delivered output, but never use another conversation's
         // step numbers to identify tools, boundaries, or the context snapshot.
         flushUnresolvedTools();
-        // The latest partial counters belong to the old index space too.
-        finishConversationUsage(cachedDbSnapshot?.conversationId === polledSessionId ? cachedDbSnapshot : null);
+        // The old conversation can commit its last counters after our latest read.
+        const finalSnapshot = pollStoredThinking(polledSessionId, emittedAgentText, true, true);
+        finishConversationUsage(finalSnapshot?.conversationId === polledSessionId ? finalSnapshot : null);
         retiredConversationIds.add(polledSessionId);
         conversationGeneration += 1;
         toolStates.clear();
@@ -2568,9 +2571,11 @@ export async function sendMessage({
         emittedUsageStepKeys.clear();
         latestUsageIndex = -1;
         emittedTextByStep.clear();
-        emittedAgentText = '';
         lastAgentStepIndex = null;
-        lastAgentStepText = '';
+        if (!keepStreamedText) {
+          emittedAgentText = '';
+          lastAgentStepText = '';
+        }
         lastWatchedStepKey = '';
         streamThinkingSnapshot = '';
         cachedDbSnapshot = null;
@@ -2796,7 +2801,12 @@ export async function sendMessage({
             || step.step_type === 'error_message';
           // Once stdout usage is emitted it cannot be amended. Consult the DB
           // before settlement even when thinking and its periodic poll are off.
-          const settlesStreamUsage = terminal && usageStepKey !== null && streamStepUsages.has(usageStepKey);
+          // An earlier read (for a tool) may have cached only part of this step's counters.
+          const cachedStepUsage = numericIdx === null ? undefined : cachedDbSnapshot?.usageByIdx.get(numericIdx);
+          const hasPartialCachedUsage = Boolean(cachedStepUsage)
+            && !(Object.hasOwn(cachedStepUsage, 'input_tokens') && Object.hasOwn(cachedStepUsage, 'output_tokens'));
+          const settlesStreamUsage = terminal && usageStepKey !== null
+            && (streamStepUsages.has(usageStepKey) || hasPartialCachedUsage);
           let currentDbSnapshot = cachedDbSnapshot;
           if (watchedStep && (step.step_type === 'tool' || settlesStreamUsage || needsIdleDbReads())) {
             // A step's first line (and any tool event) is read unthrottled so
@@ -2984,7 +2994,7 @@ export async function sendMessage({
           if (retiredConversationIds.has(resultConversationId)) return;
           hadResult = true;
           stopThinkingPoll();
-          bindConversation(resultConversationId);
+          bindConversation(resultConversationId, true);
           // Tools still without a terminal state when the result arrives are
           // never getting one — close them before the terminal markers.
           flushUnresolvedTools();
