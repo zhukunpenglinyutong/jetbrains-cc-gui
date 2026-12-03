@@ -132,6 +132,7 @@
     "noAvailableAgents": "利用可能なエージェントがいません",
     "collapse": "折りたたむ",
     "expand": "展開",
+    "bridgeUnavailable": "ブリッジは現在利用できません",
     "backToTop": "上部に戻る",
     "backToBottom": "下部に戻る",
     "refresh": "更新",
@@ -1869,6 +1870,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "記録された変更が更新されました。元に戻す前に、もう一度確認してください。",
     "todoTab": "計画",
     "tasksTab": "タスク",
     "subagentTab": "サブエージェント",

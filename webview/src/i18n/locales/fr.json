@@ -134,6 +134,7 @@
     "noAvailableAgents": "Aucun agent disponible",
     "collapse": "Réduire",
     "expand": "Développer",
+    "bridgeUnavailable": "La passerelle n’est pas disponible pour le moment",
     "backToTop": "Retour en haut",
     "backToBottom": "Retour en bas",
     "refresh": "Actualiser",
@@ -1876,6 +1877,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "Les modifications enregistrées ont changé. Vérifiez-les de nouveau avant de les annuler.",
     "todoTab": "Plan",
     "tasksTab": "Tâches",
     "subagentTab": "Sous-agent",

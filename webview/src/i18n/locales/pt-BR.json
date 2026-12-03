@@ -134,6 +134,7 @@
     "noAvailableAgents": "Nenhum agente disponível",
     "collapse": "Recolher",
     "expand": "Expandir",
+    "bridgeUnavailable": "A ponte não está disponível agora",
     "backToTop": "Voltar ao topo",
     "backToBottom": "Ir para o final",
     "refresh": "Atualizar",
@@ -2017,6 +2018,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "As alterações registradas foram atualizadas. Revise-as novamente antes de desfazer.",
     "todoTab": "Plano",
     "tasksTab": "Tarefas",
     "subagentTab": "Subagente",

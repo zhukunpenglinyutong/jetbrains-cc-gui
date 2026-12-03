@@ -1,4 +1,5 @@
 import type { TodoItem, FileChangeSummary, SubagentInfo, SubagentHistoryResponse } from '../../types';
+import type { useFileUndo } from '../../hooks/useFileUndo';
 
 export type TabType = 'todo' | 'subagent' | 'files';
 
@@ -13,12 +14,10 @@ export interface StatusPanelProps {
   expanded?: boolean;
   /** Whether the conversation is currently streaming (active) */
   isStreaming?: boolean;
-  /** Callback when a file is successfully undone */
-  onUndoFile?: (filePath: string, reviewedKeys?: string[], origin?: { sessionId: string | null; provider: string }) => void;
-  /** Callback with the submitted files after a successful discard. */
-  onDiscardAll?: (files: FileChangeSummary[]) => void;
+  /** Undo controls owned by the chat controller so requests survive view changes. */
+  fileUndo: ReturnType<typeof useFileUndo>;
   /** Callback when user clicks Keep All (accept changes as new baseline) */
-  onKeepAll?: () => void;
+  onKeepAll?: () => boolean;
 }
 
 export const statusClassMap: Record<TodoItem['status'], string> = {

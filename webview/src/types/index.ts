@@ -109,8 +109,6 @@ export interface ClaudeMessage {
    * across text/tool_use transitions without merging into adjacent turns.
    */
   __interTurn?: boolean;
-  /** Runtime-only receipts for terminal records folded into an existing follow-up row. */
-  __interTurnEndUuids?: string[];
   [key: string]: unknown;
 }
 

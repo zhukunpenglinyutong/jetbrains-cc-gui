@@ -32,6 +32,7 @@ import { useDialogs } from './contexts/DialogContext';
 import type { ApplyHistoryModel } from './applyHistoryModel';
 import { startupHistoryStateForSession, type StartupHistoryLoadState } from './types/startupHistory';
 import { useCodexPlanState } from './hooks/useCodexPlanState';
+import { useFileUndo } from './hooks/useFileUndo';
 
 /**
  * Subset of useModelProviderState's return consumed by this controller.
@@ -458,11 +459,16 @@ export const useAppChatController = ({
   } = useChatComputations({
     t, messages, mergedMessages, subagentHistories, customSessionTitle, restoredSessionTitle,
     streamingActive, currentProvider,
-    currentSessionId, currentSessionIdRef,
+    currentSessionId, currentSessionIdRef, currentProviderRef,
     getMessageText, getContentBlocks,
   });
 
-  const { handleUndoFile, handleDiscardAll: onDiscardAll, handleKeepAll } = fileChangeMgmt;
+  const { handleKeepAll } = fileChangeMgmt;
+  const fileUndo = useFileUndo({
+    sessionId: currentSessionId, provider: currentProvider,
+    sessionIdRef: currentSessionIdRef, providerRef: currentProviderRef,
+    onUndoFile: fileChangeMgmt.handleUndoFile, onUndoFiles: fileChangeMgmt.handleDiscardAll,
+  });
 
   // Stabilize context value references for SubagentContext consumers.
   const { subagentHistoryCtxValue, sessionIdCtxValue } = useSubagentContextValues(
@@ -503,7 +509,7 @@ export const useAppChatController = ({
     // Refs
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
     // Message actions
-    handleUndoFile, onDiscardAll, handleKeepAll,
+    fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     codexPlan, codexPlanExecutionPending,

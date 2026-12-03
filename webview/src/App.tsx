@@ -79,7 +79,7 @@ const App = () => {
     subagentHistoryCtxValue, sessionIdCtxValue,
     startupHistoryLoadState,
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
-    handleUndoFile, onDiscardAll, handleKeepAll,
+    fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     createNewSession, loadHistorySession, deleteHistorySession, deleteHistorySessions,
@@ -152,8 +152,7 @@ const App = () => {
           onMessageNodeRef={handleMessageNodeRef}
           statusPanelExpanded={statusPanelExpanded}
           forceStatusUpdate={forceStatusUpdate}
-          onUndoFile={handleUndoFile}
-          onDiscardAll={onDiscardAll}
+          fileUndo={fileUndo}
           onKeepAll={handleKeepAll}
           onSubmit={handleSubmit}
           onInterrupt={interruptSession}

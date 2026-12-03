@@ -1001,12 +1001,14 @@ interface Window {
   onRewindResult?: (json: string) => void;
 
   /**
-   * Undo file result callback - returns the result of a single-file undo operation
+   * A row undo echoes requestId. A native Diff rejection carries its frozen review origin.
+   * Replies without either (pre-requestId bridges) are matched by filePath.
    */
   onUndoFileResult?: (json: string) => void;
 
   /**
-   * Undo all files result callback - returns the result of a batch undo operation
+   * A batch undo echoes requestId and reports successfulFiles on partial failure.
+   * A legacy reply without requestId settles the pending batch when it reports an outcome.
    */
   onUndoAllFileResult?: (json: string) => void;
 

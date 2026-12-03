@@ -183,6 +183,7 @@
     "noAvailableAgents": "No available agents",
     "collapse": "Collapse",
     "expand": "Expand",
+    "bridgeUnavailable": "Bridge is not available right now",
     "backToTop": "Back to top",
     "backToBottom": "Back to bottom",
     "refresh": "Refresh",
@@ -2328,6 +2329,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "The recorded edits changed. Review them again before undoing.",
     "todoTab": "Plan",
     "tasksTab": "Tasks",
     "subagentTab": "Subagent",

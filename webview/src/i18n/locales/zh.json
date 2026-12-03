@@ -181,6 +181,7 @@
     "noAvailableAgents": "无可用智能体",
     "collapse": "收起",
     "expand": "展开",
+    "bridgeUnavailable": "桥接当前不可用",
     "backToTop": "回到顶部",
     "backToBottom": "回到底部",
     "refresh": "刷新",
@@ -2321,6 +2322,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "已记录的编辑发生变化，请重新确认后再撤销。",
     "todoTab": "计划",
     "tasksTab": "任务",
     "subagentTab": "子代理",

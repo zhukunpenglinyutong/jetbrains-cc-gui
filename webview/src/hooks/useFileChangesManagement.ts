@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { ClaudeMessage, ToolResultBlock } from '../types';
 import { debugLog } from '../utils/debug';
 import { readFileReviewReceipt, type FileReviewOrigin } from '../utils/fileReviewReceipt';
+import { getSessionTransitionPending, getTranscriptIdentity, getTranscriptSnapshot, subscribeTranscript } from '../utils/sessionTransitionState';
 import { isAsyncAgentInput } from '../utils/subagentResult';
 import { AGENT_TOOL_NAMES, isToolName, normalizeToolName } from '../utils/toolConstants';
 import { acknowledgedAgentKey } from './useFileChanges';
@@ -21,6 +22,7 @@ const MAX_CONFIRMED_EDITS = 1000;
 export interface UseFileChangesManagementOptions {
   currentSessionId: string | null;
   currentSessionIdRef: RefObject<string | null>;
+  currentProviderRef?: RefObject<string>;
   messages: ClaudeMessage[];
   currentProvider?: string;
   fileChangesRef?: RefObject<FileChange[]>;
@@ -30,7 +32,7 @@ export interface UseFileChangesManagementOptions {
 
 export interface FileChange {
   filePath: string;
-  [key: string]: any;
+  operations?: { editKey?: string; ledgerKey?: string }[];
 }
 
 /**
@@ -50,8 +52,14 @@ function readReviewCheckpoint(storageKey: string): string[] {
 
 function collectReviewEditKeys(files: FileChange[]): string[] {
   return files.flatMap(file => (file.operations ?? [])
-    .map((op: { editKey?: string; ledgerKey?: string }) => op.editKey ?? op.ledgerKey)
-    .filter((key: string | undefined): key is string => Boolean(key)));
+    .flatMap(op => {
+      const key = op.editKey ?? op.ledgerKey;
+      return key ? [key] : [];
+    }));
+}
+
+function collectCodexLedgerKeys(files: FileChange[]): string[] {
+  return files.flatMap(file => (file.operations ?? []).flatMap(op => op.ledgerKey ? [op.ledgerKey] : []));
 }
 
 /**
@@ -102,19 +110,22 @@ function clearPersistedProcessedFiles(sessionId: string | null): void {
 export function useFileChangesManagement({
   currentSessionId,
   currentSessionIdRef,
+  currentProviderRef,
   messages,
   currentProvider = 'claude',
   fileChangesRef,
   getContentBlocks,
   findToolResult,
 }: UseFileChangesManagementOptions) {
+  const transcriptIdentity = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
   // List of processed file paths (filtered from fileChanges after Apply/Reject, persisted to localStorage)
   const [processedFiles, setProcessedFiles] = useState<string[]>([]);
   // Ledger keys the user already reviewed (codex), dropped from the ledger before it is built
   const [ignoredLedgerKeys, setIgnoredLedgerKeys] = useState<string[]>([]);
   const ignoredKeysRef = useRef<string[]>([]);
-  const reviewChanges = useCallback((files: FileChange[], sessionId: string | null = currentSessionId) => {
-    const keys = files.flatMap(file => (file.operations ?? []).map((op: { ledgerKey?: string }) => op.ledgerKey).filter(Boolean));
+  // Acknowledgements made before the session had an ID to persist them under.
+  const pendingConfirmedEditsRef = useRef<{ keys: string[]; transcriptIdentity: string; provider: string } | null>(null);
+  const reviewCodexEdits = useCallback((keys: string[], sessionId: string | null = currentSessionId) => {
     if (keys.length === 0) return;
     const targetsCurrent = currentProvider === 'codex' && sessionId === currentSessionId;
     const previous = targetsCurrent ? ignoredKeysRef.current
@@ -124,11 +135,12 @@ export function useFileChangesManagement({
     if (targetsCurrent) {
       ignoredKeysRef.current = next;
       setIgnoredLedgerKeys(next);
+      pendingConfirmedEditsRef.current = sessionId ? null : { keys: next, transcriptIdentity, provider: currentProvider };
     }
     if (sessionId) {
       try { localStorage.setItem(`codex-reviewed-edits-${sessionId}`, JSON.stringify(next)); } catch { /* Private storage. */ }
     }
-  }, [currentProvider, currentSessionId]);
+  }, [currentProvider, currentSessionId, transcriptIdentity]);
 
   // Fingerprints of the edit operations the user acknowledged via Keep All.
   //
@@ -140,9 +152,7 @@ export function useFileChangesManagement({
   // identity can delimit it.
   const [confirmedEdits, setConfirmedEdits] = useState<string[]>([]);
 
-  // Ref to always hold the latest transcript, for Keep All and for the pending
-  // flush in the restore effect (which tells an id landing on its own session
-  // apart from a switch to a different one).
+  // Keep All reads the committed transcript when the user acknowledges it.
   const messagesRef = useRef(messages);
   useLayoutEffect(() => {
     messagesRef.current = messages;
@@ -151,9 +161,6 @@ export function useFileChangesManagement({
   // Ref to always hold the latest acknowledged list, so handlers can compute and
   // persist the next list outside of the state updater.
   const confirmedEditsRef = useRef(confirmedEdits);
-  // Acknowledgements made before the session had an id to persist them under.
-  const pendingConfirmedEditsRef = useRef<string[] | null>(null);
-  const previousScopeRef = useRef({ sessionId: currentSessionId, provider: currentProvider });
 
   const confirmedEditKeys = useMemo(() => new Set(confirmedEdits), [confirmedEdits]);
 
@@ -170,7 +177,7 @@ export function useFileChangesManagement({
     if (targetsCurrent) {
       confirmedEditsRef.current = next;
       setConfirmedEdits(prev => (sameStringArray(prev, next) ? prev : next));
-      pendingConfirmedEditsRef.current = sessionId ? null : next;
+      pendingConfirmedEditsRef.current = sessionId ? null : { keys: next, transcriptIdentity, provider: currentProvider };
     }
     if (storageKey) {
       try {
@@ -179,43 +186,14 @@ export function useFileChangesManagement({
         console.error('Failed to persist reviewed edits:', e);
       }
     }
-  }, []);
+  }, [currentProvider, transcriptIdentity]);
 
-  // Callback after file undo success (triggered from StatusPanel)
-  const handleUndoFile = useCallback((filePath: string, reviewedKeys?: string[], origin?: FileReviewOrigin) => {
-    const sessionId = origin ? origin.sessionId : currentSessionId;
-    const provider = origin?.provider ?? currentProvider;
-    const targetsCurrent = sessionId === currentSessionId && provider === currentProvider;
-    if (origin && sessionId === null && (!targetsCurrent || currentSessionIdRef.current !== null)) return;
-    const sanitizedKeys = sanitizeReviewKeys(reviewedKeys);
-    if (provider === 'codex') {
-      reviewChanges(
-        sanitizedKeys !== undefined
-          ? [{ filePath, operations: sanitizedKeys.map(ledgerKey => ({ ledgerKey })) }]
-          : targetsCurrent ? (fileChangesRef?.current ?? []).filter(file => file.filePath === filePath) : [],
-        sessionId,
-      );
-      return;
-    }
-    if (provider === 'gemini') {
-      const keys = sanitizedKeys !== undefined
-        ? sanitizedKeys
-        : targetsCurrent
-          ? collectReviewEditKeys((fileChangesRef?.current ?? []).filter(file => file.filePath === filePath))
-          : [];
-      if (keys.length > 0) {
-        // Explicit anonymous receipts (`origin.sessionId === null`) must not
-        // latch onto a newly switched session via `currentSessionIdRef.current`.
-        const targetSessionId = origin ? origin.sessionId : (targetsCurrent ? currentSessionIdRef.current : null);
-        rememberEdits(keys, targetSessionId, targetsCurrent);
-      }
-      return;
-    }
-    if (origin && sanitizedKeys?.length === 0) return;
+  const markFilesProcessed = useCallback((filePaths: string[], sessionId: string | null, targetsCurrent: boolean) => {
+    if (!filePaths.length) return;
     const prev = targetsCurrent ? processedFilesRef.current
       : sessionId ? readReviewCheckpoint(`processed-files-${sessionId}`) : [];
-    if (prev.includes(filePath)) return;
-    const newList = [...prev, filePath];
+    const newList = [...new Set([...prev, ...filePaths])];
+    if (sameStringArray(prev, newList)) return;
 
     if (targetsCurrent) {
       processedFilesRef.current = newList;
@@ -233,64 +211,56 @@ export function useFileChangesManagement({
         console.error('Failed to persist processed files:', e);
       }
     }
-  }, [currentSessionId, currentSessionIdRef, currentProvider, fileChangesRef, reviewChanges, rememberEdits]);
+  }, []);
 
-  // Helper to add a file to the processed list with localStorage persistence
-  const addFileToProcessed = useCallback((filePath: string) => {
-    if (currentProvider === 'codex') {
-      reviewChanges((fileChangesRef?.current ?? []).filter(file => file.filePath === filePath));
-      return;
+  // An anonymous review can adopt the backend ID while its transcript is still current.
+  const resolveReviewSession = useCallback((origin?: FileReviewOrigin): string | null | undefined => {
+    if (!origin) return currentSessionId;
+    if (origin.sessionId !== null) return origin.sessionId;
+    if (origin.provider !== (currentProviderRef?.current ?? currentProvider)) return undefined;
+    if (origin.transcriptIdentity !== undefined) {
+      const transcript = getTranscriptSnapshot();
+      return origin.transcriptIdentity === transcript.identity ? transcript.firstSessionId : undefined;
     }
-    if (currentProvider === 'gemini') {
-      const keys = collectReviewEditKeys((fileChangesRef?.current ?? []).filter(file => file.filePath === filePath));
-      rememberEdits(keys, currentSessionIdRef.current, true);
-      return;
+    return currentSessionIdRef.current === null && currentSessionId === null ? null : undefined;
+  }, [currentSessionId, currentSessionIdRef, currentProvider, currentProviderRef]);
+
+  // Tagged Diff results carry frozen keys. Legacy callbacks can use the current ledger.
+  const handleUndoFile = useCallback((filePath: string, reviewedKeys?: string[], origin?: FileReviewOrigin) => {
+    const sessionId = resolveReviewSession(origin);
+    if (sessionId === undefined) return;
+    const provider = origin?.provider ?? currentProvider;
+    const targetsCurrent = sessionId === currentSessionId && provider === currentProvider;
+    const keys = sanitizeReviewKeys(reviewedKeys);
+    const files = () => (fileChangesRef?.current ?? []).filter(file => file.filePath === filePath);
+    if (provider === 'codex') {
+      reviewCodexEdits(keys ?? (targetsCurrent ? collectCodexLedgerKeys(files()) : []), sessionId);
+    } else if (provider === 'gemini') {
+      rememberEdits(keys ?? (targetsCurrent ? collectReviewEditKeys(files()) : []), sessionId, targetsCurrent);
+    } else if (origin && keys !== undefined) {
+      rememberEdits(keys, sessionId, targetsCurrent);
+    } else {
+      markFilesProcessed([filePath], sessionId, targetsCurrent);
     }
-    const prev = processedFilesRef.current;
-    if (prev.includes(filePath)) return;
-    const newList = [...prev, filePath];
+  }, [resolveReviewSession, currentSessionId, currentProvider, fileChangesRef, reviewCodexEdits, rememberEdits, markFilesProcessed]);
 
-    processedFilesRef.current = newList;
-    setProcessedFiles(newList);
-
-    const sessionId = currentSessionIdRef.current;
-    if (sessionId) {
-      try {
-        localStorage.setItem(
-          `processed-files-${sessionId}`,
-          JSON.stringify(newList)
-        );
-      } catch (e) {
-        console.error('Failed to persist processed files:', e);
-      }
+  // A batch receipt may contain only the files Java was able to restore.
+  const handleDiscardAll = useCallback((files: FileChange[], origin?: FileReviewOrigin) => {
+    const sessionId = resolveReviewSession(origin);
+    if (sessionId === undefined) return;
+    const provider = origin?.provider ?? currentProvider;
+    const targetsCurrent = sessionId === currentSessionId && provider === currentProvider;
+    if (provider === 'codex') {
+      reviewCodexEdits(collectCodexLedgerKeys(files), sessionId);
+    } else if (provider === 'gemini') {
+      rememberEdits(collectReviewEditKeys(files), sessionId, targetsCurrent);
+    } else {
+      const keys = files.flatMap(file => (file.operations ?? []).flatMap(op => op.editKey ? [op.editKey] : []));
+      rememberEdits(keys, sessionId, targetsCurrent);
+      markFilesProcessed(files.filter(file => !file.operations?.some(op => op.editKey)).map(file => file.filePath),
+        sessionId, targetsCurrent);
     }
-  }, [currentSessionIdRef, currentProvider, fileChangesRef, reviewChanges, rememberEdits]);
-
-  // Callback after batch undo success (Discard All)
-  const handleDiscardAll = useCallback((filteredFileChanges: FileChange[]) => {
-    if (currentProvider === 'codex') { reviewChanges(filteredFileChanges); return; }
-    if (currentProvider === 'gemini') {
-      rememberEdits(collectReviewEditKeys(filteredFileChanges), currentSessionId, true);
-      return;
-    }
-    const prev = processedFilesRef.current;
-    const filesToAdd = filteredFileChanges.map(fc => fc.filePath);
-    const newList = [...prev, ...filesToAdd.filter(f => !prev.includes(f))];
-
-    processedFilesRef.current = newList;
-    setProcessedFiles(newList);
-
-    if (currentSessionId) {
-      try {
-        localStorage.setItem(
-          `processed-files-${currentSessionId}`,
-          JSON.stringify(newList)
-        );
-      } catch (e) {
-        console.error('Failed to persist processed files:', e);
-      }
-    }
-  }, [currentSessionId, currentProvider, reviewChanges, rememberEdits]);
+  }, [resolveReviewSession, currentSessionId, currentProvider, reviewCodexEdits, rememberEdits, markFilesProcessed]);
 
   // Callback for Keep All - acknowledge the given operations so the ledger
   // rebuilds without them (the remaining changes start from a fresh baseline).
@@ -314,8 +284,13 @@ export function useFileChangesManagement({
   // session reload. Reads fileChangesRef (the unfiltered ledger) so files
   // already handled one by one via Apply/Reject are acknowledged too.
   const handleKeepAll = useCallback(() => {
+    if (transcriptIdentity !== getTranscriptIdentity() || getSessionTransitionPending() || currentSessionIdRef.current !== currentSessionId
+      || (currentProviderRef && currentProviderRef.current !== currentProvider)) return false;
     const files = fileChangesRef?.current ?? [];
-    if (currentProvider === 'codex') { reviewChanges(files); return; }
+    if (currentProvider === 'codex') {
+      reviewCodexEdits(collectCodexLedgerKeys(files));
+      return true;
+    }
     const keys = collectReviewEditKeys(files);
     // A finished agent's sidechain is only fetched once its card is expanded, so
     // its edits may be missing from the ledger; acknowledge the agent itself.
@@ -332,9 +307,15 @@ export function useFileChangesManagement({
       }
     });
     confirmEdits(keys);
-  }, [currentProvider, fileChangesRef, reviewChanges, confirmEdits, getContentBlocks, findToolResult]);
+    return true;
+  }, [transcriptIdentity, currentSessionId, currentSessionIdRef, currentProvider, currentProviderRef, fileChangesRef,
+    reviewCodexEdits, confirmEdits, getContentBlocks, findToolResult]);
 
-  const removeFileFromEdits = useEffectEvent(addFileToProcessed);
+  const acknowledgeLegacyDiff = (filePath: string) => {
+    if (transcriptIdentity === getTranscriptIdentity() && currentSessionIdRef.current === currentSessionId && !getSessionTransitionPending()
+      && (!currentProviderRef || currentProviderRef.current === currentProvider)) handleUndoFile(filePath);
+  };
+  const removeFileFromEdits = useEffectEvent(acknowledgeLegacyDiff);
   const handleDiffReceipt = useEffectEvent((jsonStr: string) => {
     try {
       const data = JSON.parse(jsonStr);
@@ -345,14 +326,14 @@ export function useFileChangesManagement({
       if (receipt === null) return;
       if (error != null) {
         console.error('[InteractiveDiff] Error:', error);
-        if (typeof error === 'string' && (!receipt
-          || (receipt.sessionId === currentSessionIdRef.current && receipt.provider === currentProvider))) {
+        if (typeof error === 'string' && (!receipt || (resolveReviewSession(receipt) === currentSessionIdRef.current
+          && receipt.provider === (currentProviderRef?.current ?? currentProvider)))) {
           window.addToast?.(error, 'error');
         }
         return;
       }
       if (receipt) handleUndoFile(filePath, receipt.ledgerKeys, receipt);
-      else addFileToProcessed(filePath);
+      else acknowledgeLegacyDiff(filePath);
       debugLog(`[InteractiveDiff] ${action} changes to:`, filePath);
     } catch {
       // JSON parse failed, ignore
@@ -382,39 +363,32 @@ export function useFileChangesManagement({
     };
   }, []);
 
+  // Persist at the bridge's assignment boundary. React can batch the first ID
+  // and a later clear into one render, losing the outgoing transcript's ID.
+  useLayoutEffect(() => subscribeTranscript(() => {
+    const pending = pendingConfirmedEditsRef.current;
+    if (!pending) return;
+    const { identity, firstSessionId } = getTranscriptSnapshot();
+    if (pending.transcriptIdentity !== identity) {
+      pendingConfirmedEditsRef.current = null;
+      return;
+    }
+    if (!firstSessionId || (currentProviderRef && currentProviderRef.current !== pending.provider)) return;
+    pendingConfirmedEditsRef.current = null;
+    try {
+      const key = pending.provider === 'codex' ? `codex-reviewed-edits-${firstSessionId}`
+        : `${CONFIRMED_EDITS_PREFIX}${firstSessionId}`;
+      const existing = readReviewCheckpoint(key);
+      const keys = pending.provider === 'codex' ? [...new Set([...existing, ...pending.keys])]
+        : mergeAcknowledged(existing, pending.keys);
+      localStorage.setItem(key, JSON.stringify(keys));
+    } catch (e) {
+      console.error('Failed to persist reviewed edits:', e);
+    }
+  }), [currentProviderRef]);
+
   // Restore the current ledger before bridge receipts can observe the new session.
   useLayoutEffect(() => {
-    const previousScope = previousScopeRef.current;
-    previousScopeRef.current = { sessionId: currentSessionId, provider: currentProvider };
-
-    // An id arriving where there was none means this session just became
-    // addressable — flush whatever was acknowledged while it was not. But
-    // `!previousSessionId` cannot tell "this session just got its id" from "the
-    // user switched to some existing session": writing on the latter would wipe
-    // that session's own acknowledgements. Switching always empties the
-    // transcript first (beginSessionTransition), so a non-empty transcript is
-    // what marks this as the same session. If in doubt the pending list is
-    // dropped — losing one Keep All beats corrupting another session's state.
-    const pending = pendingConfirmedEditsRef.current;
-    pendingConfirmedEditsRef.current = null;
-    const pendingBelongsToThisSession = messagesRef.current.length > 0;
-    if (pending && currentSessionId && !previousScope.sessionId
-      && currentProvider === previousScope.provider && pendingBelongsToThisSession) {
-      try {
-        const existing = readReviewCheckpoint(`${CONFIRMED_EDITS_PREFIX}${currentSessionId}`);
-        // Merge rather than overwrite, so a wrong guess cannot erase what is
-        // already recorded for this session.
-        localStorage.setItem(
-          `${CONFIRMED_EDITS_PREFIX}${currentSessionId}`,
-          JSON.stringify(mergeAcknowledged(existing, pending))
-        );
-        // There was no id to clear these against when the user pressed Keep All.
-        clearPersistedProcessedFiles(currentSessionId);
-      } catch (e) {
-        console.error('Failed to persist Keep All state:', e);
-      }
-    }
-
     let nextProcessed: string[] = [];
     let nextIgnored: string[] = [];
     let nextConfirmed: string[] = [];
@@ -458,7 +432,7 @@ export function useFileChangesManagement({
     setIgnoredLedgerKeys(prev => (sameStringArray(prev, nextIgnored) ? prev : nextIgnored));
     confirmedEditsRef.current = nextConfirmed;
     setConfirmedEdits(prev => (sameStringArray(prev, nextConfirmed) ? prev : nextConfirmed));
-  }, [currentSessionId, currentProvider]);
+  }, [currentSessionId, currentProvider, transcriptIdentity]);
 
   return {
     processedFiles,

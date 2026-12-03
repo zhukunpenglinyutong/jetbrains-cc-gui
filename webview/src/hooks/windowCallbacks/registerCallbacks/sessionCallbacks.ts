@@ -13,8 +13,8 @@ import { releaseSessionTransition } from '../sessionTransition';
 import { drainPendingDependencyStatus } from '../settingsBootstrap';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { resetClaudeBackgroundTasks } from '../../../utils/claudeBackgroundTasks';
-import { getSessionTransitionPending, isCurrentSessionTransitionCallback, isExpectedSessionTransitionId,
-  isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
+import { advanceTranscriptIdentity, getSessionTransitionPending, isCurrentSessionTransitionCallback, isExpectedSessionTransitionId,
+  isSessionTransitionPreparing, noteTranscriptSessionId } from '../../../utils/sessionTransitionState';
 import {
   isDependencyStatusResponse,
   settleDependencyStatusRequest,
@@ -72,6 +72,8 @@ export function registerSessionAndSdkCallbacks(
     // canonical no-session state and wait for a real ID before migrating titles.
     currentSessionIdRef.current = sessionId || null;
     setCurrentSessionId(sessionId || null);
+    if (sessionId) noteTranscriptSessionId(sessionId);
+    else if (oldId) advanceTranscriptIdentity();
     if (!sessionId) return;
 
     // B-011 + B-014: Persist custom title under the real SDK session ID.

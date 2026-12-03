@@ -1,9 +1,6 @@
-import { useState, useMemo, useEffect, useEffectEvent, useLayoutEffect, useRef, useCallback } from 'react';
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FileChangeSummary } from '../../types';
-import { undoFileChanges, sendBridgeEvent } from '../../utils/bridge';
-import { getFileName } from '../../utils/helpers';
-import { readFileReviewReceipt } from '../../utils/fileReviewReceipt';
 import TodoList from './TodoList';
 import SubagentList from './SubagentList';
 import FileChangesList from './FileChangesList';
@@ -13,27 +10,38 @@ import type { TabType, StatusPanelProps } from './types';
 import { isSettledTodoStatus } from './types';
 import './StatusPanel.less';
 
-const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, currentSessionId = null, currentProvider, expanded = true, isStreaming = false, onUndoFile, onDiscardAll, onKeepAll }: StatusPanelProps) => {
+type UndoConfirmation = { sessionId: string | null; provider: string; transcriptIdentity: string } & (
+  { kind: 'file'; file: FileChangeSummary } | { kind: 'batch'; files: FileChangeSummary[] }
+);
+
+function hasSameReviewedEdits(submitted: FileChangeSummary, current?: FileChangeSummary): boolean {
+  if (!current || submitted.status !== current.status || submitted.operations.length !== current.operations.length) return false;
+  // A later edit to this file can move the text an earlier operation would reverse.
+  return submitted.operations.every((operation, index) => {
+    const latest = current.operations[index];
+    return operation === latest || (
+      operation.editKey === latest.editKey && operation.ledgerKey === latest.ledgerKey
+      && operation.oldString === latest.oldString && operation.newString === latest.newString
+      && operation.fileChangeKind === latest.fileChangeKind && operation.oldStringKnown === latest.oldStringKnown
+      && operation.moveFrom === latest.moveFrom && operation.patch === latest.patch && operation.replaceAll === latest.replaceAll
+    );
+  });
+}
+
+const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, currentSessionId = null, currentProvider, expanded = true, isStreaming = false, fileUndo, onKeepAll }: StatusPanelProps) => {
   const { t } = useTranslation();
   const [openPopover, setOpenPopover] = useState<TabType | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
-  // Undo related state
-  const [undoingFiles, setUndoingFiles] = useState<Set<string>>(new Set());
-  const [confirmUndoFile, setConfirmUndoFile] = useState<FileChangeSummary | null>(null);
-  const pendingUndo = useRef(new Map<string, { sessionId: string | null; provider: string; file: FileChangeSummary }>());
-  const pendingDiscard = useRef<{ sessionId: string | null; provider: string; files: FileChangeSummary[] } | null>(null);
-
-  // Discard All confirmation state
-  const [confirmDiscardFiles, setConfirmDiscardFiles] = useState<FileChangeSummary[] | null>(null);
-  const [isDiscardingAll, setIsDiscardingAll] = useState(false);
-  const [confirmScope, setConfirmScope] = useState({ currentSessionId, currentProvider });
-  // An open confirmation must never submit the previous conversation's edits.
-  if (confirmScope.currentSessionId !== currentSessionId || confirmScope.currentProvider !== currentProvider) {
-    setConfirmScope({ currentSessionId, currentProvider });
-    setConfirmUndoFile(null);
-    setConfirmDiscardFiles(null);
+  const { undoingFiles, isDiscardingAll, openDiff, undoFile, discardFiles, transcriptIdentity } = fileUndo;
+  const [confirmation, setConfirmation] = useState<UndoConfirmation | null>(null);
+  // Clear the open dialog before committing a different transcript so it cannot reappear on return.
+  if (confirmation && (confirmation.sessionId !== currentSessionId || confirmation.provider !== currentProvider
+    || confirmation.transcriptIdentity !== transcriptIdentity)) {
+    setConfirmation(null);
   }
+  const confirmUndoFile = confirmation?.kind === 'file' ? confirmation.file : null;
+  const confirmDiscardFiles = confirmation?.kind === 'batch' ? confirmation.files : null;
 
   const hasTodos = todos.length > 0;
   const hasFileChanges = fileChanges.length > 0;
@@ -114,158 +122,43 @@ const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, current
 
   // Undo handlers
   const handleUndoClick = useCallback((fileChange: FileChangeSummary) => {
-    setConfirmUndoFile(fileChange);
-  }, []);
+    setConfirmation({ kind: 'file', file: fileChange, sessionId: currentSessionId, provider: currentProvider, transcriptIdentity });
+  }, [currentSessionId, currentProvider, transcriptIdentity]);
 
   const handleConfirmUndo = useCallback(() => {
-    if (!confirmUndoFile || pendingDiscard.current || pendingUndo.current.has(confirmUndoFile.filePath)) return;
-
-    const { filePath, operations } = confirmUndoFile;
-
-    pendingUndo.current.set(filePath, { sessionId: currentSessionId, provider: currentProvider, file: confirmUndoFile });
-    setUndoingFiles(new Set(pendingUndo.current.keys()));
-    setConfirmUndoFile(null);
-
-    if (undoFileChanges(filePath, confirmUndoFile.status, operations) === false) {
-      pendingUndo.current.delete(filePath);
-      setUndoingFiles(new Set(pendingUndo.current.keys()));
-      window.addToast?.(t('chat.bridgeUnavailable'), 'error');
+    if (!confirmUndoFile) return;
+    setConfirmation(null);
+    if (!hasSameReviewedEdits(confirmUndoFile, fileChanges.find(file => file.filePath === confirmUndoFile.filePath))) {
+      window.addToast?.(t('statusPanel.reviewChanged'), 'warning');
+      return;
     }
-  }, [confirmUndoFile, currentSessionId, currentProvider, t]);
+    undoFile(confirmUndoFile);
+  }, [confirmUndoFile, fileChanges, undoFile, t]);
 
-  const handleCancelUndo = useCallback(() => {
-    setConfirmUndoFile(null);
+  const closeConfirmation = useCallback(() => {
+    setConfirmation(null);
   }, []);
 
   // Discard All handlers
   const handleDiscardAllClick = useCallback(() => {
-    setConfirmDiscardFiles(fileChanges);
-  }, [fileChanges]);
+    setConfirmation({ kind: 'batch', files: fileChanges, sessionId: currentSessionId, provider: currentProvider, transcriptIdentity });
+  }, [fileChanges, currentSessionId, currentProvider, transcriptIdentity]);
 
   const handleConfirmDiscardAll = useCallback(() => {
-    if (!confirmDiscardFiles?.length || pendingDiscard.current || pendingUndo.current.size > 0) return;
-
-    setIsDiscardingAll(true);
-    pendingDiscard.current = { sessionId: currentSessionId, provider: currentProvider, files: confirmDiscardFiles };
-    setConfirmDiscardFiles(null);
-
-    const files = confirmDiscardFiles.map((fc) => ({
-      filePath: fc.filePath,
-      status: fc.status,
-      operations: fc.operations,
-    }));
-
-    if (sendBridgeEvent('undo_all_file_changes', JSON.stringify({ files })) === false) {
-      pendingDiscard.current = null;
-      setIsDiscardingAll(false);
-      window.addToast?.(t('chat.bridgeUnavailable'), 'error');
+    if (!confirmDiscardFiles) return;
+    setConfirmation(null);
+    const currentByPath = new Map(fileChanges.map(file => [file.filePath, file]));
+    if (!confirmDiscardFiles.every(file => hasSameReviewedEdits(file, currentByPath.get(file.filePath)))) {
+      window.addToast?.(t('statusPanel.reviewChanged'), 'warning');
+      return;
     }
-  }, [confirmDiscardFiles, currentSessionId, currentProvider, t]);
-
-  const handleCancelDiscardAll = useCallback(() => {
-    setConfirmDiscardFiles(null);
-  }, []);
+    discardFiles(confirmDiscardFiles);
+  }, [confirmDiscardFiles, fileChanges, discardFiles, t]);
 
   // Keep All handler
   const handleKeepAllClick = useCallback(() => {
-    onKeepAll?.();
-    window.addToast?.(t('statusPanel.keepAllSuccess'), 'success');
+    if (onKeepAll?.()) window.addToast?.(t('statusPanel.keepAllSuccess'), 'success');
   }, [onKeepAll, t]);
-
-  const handleUndoResult = useEffectEvent((resultJson: string) => {
-    try {
-      const result = JSON.parse(resultJson);
-      if (typeof result?.filePath !== 'string' || !result.filePath || typeof result.success !== 'boolean') return;
-      const receipt = readFileReviewReceipt(result);
-      if (receipt === null) return;
-      // Tagged Diff rejections are independent of the Undo button, even on the same path.
-      const pending = receipt ? undefined : pendingUndo.current.get(result.filePath);
-      if (!receipt && !pending) return;
-      if (pending) {
-        pendingUndo.current.delete(result.filePath);
-        setUndoingFiles(new Set(pendingUndo.current.keys()));
-      }
-      const usesLedgerKeys = currentProvider === 'codex' || currentProvider === 'gemini';
-      const origin = receipt ?? (pending && (pending.sessionId !== currentSessionId
-        || pending.provider !== currentProvider || usesLedgerKeys && pending.sessionId === null)
-        ? { sessionId: pending.sessionId, provider: pending.provider } : undefined);
-      const targetsCurrent = !origin || origin.sessionId === currentSessionId && origin.provider === currentProvider;
-
-      if (result.success) {
-        const keys = receipt ? receipt.ledgerKeys
-          : pending?.file.operations.flatMap(op => op.ledgerKey ? [op.ledgerKey] : []);
-        if (origin) onUndoFile?.(result.filePath, keys, origin);
-        else if (keys?.length || usesLedgerKeys) onUndoFile?.(result.filePath, keys);
-        else onUndoFile?.(result.filePath);
-        if (!targetsCurrent) return;
-        window.addToast?.(
-          t('statusPanel.undoSuccess', { fileName: getFileName(result.filePath) }),
-          'success'
-        );
-      } else if (targetsCurrent) {
-        window.addToast?.(
-          t('statusPanel.undoFailed', { error: result.error || 'Unknown error' }),
-          'error'
-        );
-      }
-    } catch {
-      // A payload we cannot parse cannot settle its own entry; clear the buttons
-      // unconditionally so a corrupt reply cannot leave undo wedged forever.
-      pendingUndo.current.clear();
-      setUndoingFiles(new Set());
-    }
-  });
-
-  const handleUndoAllResult = useEffectEvent((resultJson: string) => {
-    try {
-      const result = JSON.parse(resultJson);
-      const pending = pendingDiscard.current;
-      if (!pending || typeof result?.success !== 'boolean') return;
-      setIsDiscardingAll(false);
-      pendingDiscard.current = null;
-      const origin = pending.sessionId !== currentSessionId || pending.provider !== currentProvider
-        ? { sessionId: pending.sessionId, provider: pending.provider } : undefined;
-      const usesLedgerKeys = pending.provider === 'codex' || pending.provider === 'gemini';
-      const reviewOrigin = origin ?? (usesLedgerKeys && pending.sessionId === null
-        ? { sessionId: null, provider: pending.provider } : undefined);
-      const reviewFile = (file: FileChangeSummary) => {
-        const keys = file.operations.flatMap(op => op.ledgerKey ? [op.ledgerKey] : []);
-        if (reviewOrigin) onUndoFile?.(file.filePath, keys, reviewOrigin);
-        else if (keys.length || usesLedgerKeys) onUndoFile?.(file.filePath, keys);
-        else onUndoFile?.(file.filePath);
-      };
-
-      if (result.success) {
-        if (usesLedgerKeys || origin) {
-          pending.files.forEach(reviewFile);
-        } else onDiscardAll?.(pending.files);
-        if (origin) return;
-        window.addToast?.(t('statusPanel.discardAllSuccess'), 'success');
-      } else {
-        const restored = new Set(Array.isArray(result.successfulFiles) ? result.successfulFiles : []);
-        pending.files.filter(file => restored.has(file.filePath)).forEach(reviewFile);
-        if (origin) return;
-        window.addToast?.(
-          t('statusPanel.discardAllFailed', { error: result.error || 'Unknown error' }),
-          'error'
-        );
-      }
-    } catch {
-      // Keep the discarded snapshot unreachable once its reply is corrupt, or the
-      // batch guard would refuse every later discard.
-      pendingDiscard.current = null;
-      setIsDiscardingAll(false);
-    }
-  });
-
-  useEffect(() => {
-    window.onUndoFileResult = (json) => handleUndoResult(json);
-    window.onUndoAllFileResult = (json) => handleUndoAllResult(json);
-    return () => {
-      delete window.onUndoFileResult;
-      delete window.onUndoAllFileResult;
-    };
-  }, []);
 
   const renderPopoverContent = () => {
     switch (openPopover) {
@@ -279,6 +172,7 @@ const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, current
             fileChanges={fileChanges}
             undoingFiles={undoingFiles}
             isDiscardingAll={isDiscardingAll}
+            onShowDiff={openDiff}
             onUndoClick={handleUndoClick}
             onDiscardAllClick={handleDiscardAllClick}
             onKeepAllClick={handleKeepAllClick}
@@ -387,12 +281,12 @@ const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, current
       <UndoConfirmDialog
         fileChange={confirmUndoFile}
         onConfirm={handleConfirmUndo}
-        onCancel={handleCancelUndo}
+        onCancel={closeConfirmation}
       />
       <DiscardAllDialog
         visible={confirmDiscardFiles !== null}
         onConfirm={handleConfirmDiscardAll}
-        onCancel={handleCancelDiscardAll}
+        onCancel={closeConfirmation}
       />
     </div>
   );

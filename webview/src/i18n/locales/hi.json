@@ -134,6 +134,7 @@
     "noAvailableAgents": "कोई उपलब्ध एजेंट नहीं",
     "collapse": "संक्षिप्त करें",
     "expand": "विस्तार करें",
+    "bridgeUnavailable": "ब्रिज अभी उपलब्ध नहीं है",
     "backToTop": "शीर्ष पर वापस",
     "backToBottom": "नीचे वापस",
     "refresh": "रिफ्रेश",
@@ -1875,6 +1876,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "दर्ज किए गए बदलाव बदल गए हैं। उन्हें पूर्ववत करने से पहले दोबारा देखें।",
     "todoTab": "योजना",
     "tasksTab": "कार्य",
     "subagentTab": "उप-एजेंट",

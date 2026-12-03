@@ -601,6 +601,22 @@ describe('onInterTurnMessage increment folding', () => {
     expect(second.__turnId).toBe(third.__turnId);
   });
 
+  it('ignores a replayed hidden terminal after a backend snapshot replaces the row that received it', () => {
+    const harness = createHarness('s1');
+    const first = increment('a1', 'msg-a', [{ type: 'text', text: 'First report' }]);
+    window.onInterTurnMessage?.(first);
+    const terminal = JSON.parse(increment('a2', 'msg-hidden', []));
+    terminal.message.message.stop_reason = 'end_turn';
+    window.onInterTurnMessage?.(JSON.stringify(terminal));
+    window.updateMessages?.(JSON.stringify([{ type: 'assistant', content: 'First report', raw: JSON.parse(first).message }]));
+
+    window.onInterTurnMessage?.(increment('b1', 'msg-b1', [{ type: 'text', text: 'Checking' }]));
+    window.onInterTurnMessage?.(JSON.stringify(terminal));
+    window.onInterTurnMessage?.(increment('b2', 'msg-b2', [{ type: 'text', text: 'Done' }]));
+    const [, second, third] = harness.getMessages();
+    expect(second.__turnId).toBe(third.__turnId);
+  });
+
   it.each([false, true])('separates independent follow-ups after end_turn (metadata-only: %s)', (metadataOnly) => {
     const harness = createHarness('s1');
     window.onInterTurnMessage?.(increment('u1', 'msg-a', [{ type: 'text', text: 'Report A' }]));

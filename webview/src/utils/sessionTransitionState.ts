@@ -9,11 +9,37 @@ interface SessionTransition {
   acknowledged: boolean;
 }
 
+interface TranscriptSnapshot {
+  readonly identity: string;
+  readonly firstSessionId: string | null;
+}
+
 let transition: SessionTransition | null = null;
+const pageIdentity = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+let clearCount = 0;
+let transcript: TranscriptSnapshot = { identity: `${pageIdentity}:${clearCount}`, firstSessionId: null };
+const transcriptListeners = new Set<() => void>();
 const retiredTokens = new Set<string>();
 const listeners = new Set<() => void>();
 
 export const getSessionTransitionPending = (): boolean => transition !== null;
+/** The first assigned ID owns reviews submitted while this transcript was anonymous. */
+export const getTranscriptSnapshot = () => transcript;
+export const getTranscriptIdentity = (): string => transcript.identity;
+export function subscribeTranscript(listener: () => void): () => void {
+  transcriptListeners.add(listener);
+  return () => { transcriptListeners.delete(listener); };
+}
+export function noteTranscriptSessionId(sessionId: string | null): void {
+  if (!sessionId || transcript.firstSessionId !== null) return;
+  transcript = { ...transcript, firstSessionId: sessionId };
+  for (const listener of transcriptListeners) listener();
+}
+export function advanceTranscriptIdentity(): void {
+  clearCount += 1;
+  transcript = { identity: `${pageIdentity}:${clearCount}`, firstSessionId: null };
+  for (const listener of transcriptListeners) listener();
+}
 export const getSessionTransitionToken = (): string | null => transition?.token ?? null;
 export const isSessionTransitionPreparing = (): boolean => transition?.phase === 'preparing';
 export const isSessionTransitionRetryable = (): boolean => transition?.retryable === true;

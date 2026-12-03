@@ -138,6 +138,7 @@
     "noAvailableAgents": "Нет доступных агентов",
     "collapse": "Свернуть",
     "expand": "Развернуть",
+    "bridgeUnavailable": "Мост сейчас недоступен",
     "backToTop": "Наверх",
     "backToBottom": "Вниз",
     "refresh": "Обновить",
@@ -1891,6 +1892,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "Записанные изменения обновились. Проверьте их ещё раз перед отменой.",
     "todoTab": "План",
     "tasksTab": "Задачи",
     "subagentTab": "Субагент",
