@@ -112,6 +112,20 @@ describe('formatBalance', () => {
   });
 });
 
+describe('Codex quota durations', () => {
+  it.each([
+    ['1d', '1d', 12],
+    ['monthly', 'mo', 20 * 24],
+    ['365d', '365d', 180 * 24],
+    ['15h', '15h', 10],
+  ] as const)('uses the window %s for the label and pace', (periodType, label, hoursLeft) => {
+    const now = new Date('2026-01-01T00:00:00Z');
+    const resetAt = new Date(now.getTime() + hoursLeft * 3600000).toISOString();
+    expect(windowShortLabel(periodType)).toBe(label);
+    expect(worstPaceColor({ present: true, capacityPct: 10, periodType, resetAt }, now)).toBe('green');
+  });
+});
+
 describe('paceColor', () => {
   it('green below budget, yellow within +5, red past it, neutral without budget', () => {
     expect(paceColor(30, 50)).toBe('green');

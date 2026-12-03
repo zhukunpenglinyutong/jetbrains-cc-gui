@@ -83,7 +83,7 @@ const FileChangeRow = memo(({ fileChange, isUndoing, onOpen, onShowDiff, onUndo,
         </span>
       )}
 
-      {/* Stats — net session baseline→current, not sum of ops */}
+      {/* Use net session stats when the ledger can reconstruct the baseline. */}
       {(fileChange.additions > 0 || fileChange.deletions > 0) && (
         <span className="file-change-stats">
           {fileChange.additions > 0 && <span className="additions">+{fileChange.additions}</span>}

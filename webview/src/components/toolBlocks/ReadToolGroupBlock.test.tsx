@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ReadToolGroupBlock from './ReadToolGroupBlock';
+import ReadToolBlock from './ReadToolBlock';
 
 const bridgeMocks = vi.hoisted(() => ({
   openFile: vi.fn(),
@@ -126,6 +127,29 @@ describe('ReadToolGroupBlock', () => {
       callback('src/App.tsx');
     });
     document.querySelectorAll('.file-link-tooltip').forEach((element) => element.remove());
+  });
+
+  it('opens an agy read from its single card with the requested line range', () => {
+    render(<ReadToolBlock name="read_file" input={{ Path: '/repo/.envrc', StartLine: 12, EndLine: 14 }} />);
+
+    fireEvent.click(screen.getByText('.envrc'));
+    expect(bridgeMocks.openFile).toHaveBeenCalledWith('/repo/.envrc', 12, 14);
+  });
+
+  it('opens both agy argument shapes from a group at their requested lines', () => {
+    render(<ReadToolGroupBlock items={[
+      { name: 'read_file', input: { Path: '/repo/Gemfile', EndLine: 3 } },
+      { name: 'view_file', input: { AbsolutePath: '/repo/custom-script', StartLine: 8, EndLine: 10 } },
+    ]} />);
+
+    expect(screen.getByText('L1-3')).toBeTruthy();
+    expect(screen.getByText('L8-10')).toBeTruthy();
+    fireEvent.click(screen.getByText('Gemfile'));
+    fireEvent.click(screen.getByText('custom-script'));
+    expect(bridgeMocks.openFile.mock.calls).toEqual([
+      ['/repo/Gemfile', 1, 3],
+      ['/repo/custom-script', 8, 10],
+    ]);
   });
 
   it('uses custom lazy tooltip instead of native title for file rows', () => {

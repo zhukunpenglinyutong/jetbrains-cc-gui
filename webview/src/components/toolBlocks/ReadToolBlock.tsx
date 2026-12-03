@@ -1,28 +1,37 @@
-import { memo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ToolInput, ToolResultBlock } from '../../types';
 import { useIsToolDenied } from '../../hooks/useIsToolDenied';
 import { useResolvedFileLinkTooltip } from '../../hooks/useResolvedFileLinkTooltip';
 import { resolveToolTarget } from '../../utils/toolPresentation';
+import { normalizeToolInput } from '../../utils/toolInputNormalization';
 import ReadFileHeader from './ReadFileHeader';
 import ReadToolDetails from './ReadToolDetails';
 import { deriveReadToolState } from './readToolDerivedState';
 
 interface ReadToolBlockProps {
+  name?: string;
   input?: ToolInput;
   result?: ToolResultBlock | null;
   /** Unique ID of the tool call, used to determine if the user denied permission */
   toolId?: string;
 }
 
-const ReadToolBlock = memo(function ReadToolBlock({ input, result, toolId }: ReadToolBlockProps) {
+const ReadToolBlock = memo(function ReadToolBlock({ name = 'read', input, result, toolId }: ReadToolBlockProps) {
   const [expanded, setExpanded] = useState(false);
   const { t } = useTranslation();
   const isDenied = useIsToolDenied(toolId);
 
-  // Hooks must run unconditionally; target/filePath/isDirectory are guarded so
-  // the early return can live below the hook call.
-  const target = input ? resolveToolTarget(input, 'read') : undefined;
+  // Hooks must run unconditionally; normalizedInput/target/isDirectory are
+  // guarded so the early return can live below the hook calls.
+  const normalizedInput = useMemo(
+    () => (input ? normalizeToolInput(name, input) ?? input : undefined),
+    [input, name],
+  );
+  const target = useMemo(
+    () => (input ? resolveToolTarget(input, name) : undefined),
+    [input, name],
+  );
   const filePath = target?.rawPath;
   const isDirectory = target?.isDirectory ?? false;
 
@@ -31,12 +40,20 @@ const ReadToolBlock = memo(function ReadToolBlock({ input, result, toolId }: Rea
     !isDirectory ? (target?.displayPath || filePath || undefined) : undefined,
   );
 
-  if (!input) {
+  const derivedState = useMemo(
+    () => (normalizedInput
+      ? deriveReadToolState(normalizedInput, target, isDirectory, result, isDenied, t)
+      : null),
+    [normalizedInput, target, isDirectory, result, isDenied, t],
+  );
+
+  const handleToggle = useCallback(() => setExpanded((prev) => !prev), []);
+
+  if (!derivedState) {
     return null;
   }
 
-  const { isCompleted, isError, lineInfo, actionText, params, resultImages } =
-    deriveReadToolState(input, target, isDirectory, result, isDenied, t);
+  const { isCompleted, isError, lineInfo, actionText, params, resultImages } = derivedState;
 
   return (
     <div className="task-container">
@@ -50,7 +67,7 @@ const ReadToolBlock = memo(function ReadToolBlock({ input, result, toolId }: Rea
         isError={isError}
         isCompleted={isCompleted}
         expanded={expanded}
-        onToggle={() => setExpanded((prev) => !prev)}
+        onToggle={handleToggle}
         fileLinkTooltip={fileLinkTooltip}
       />
 

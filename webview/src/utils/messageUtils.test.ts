@@ -513,6 +513,42 @@ describe('mergeConsecutiveAssistantMessages', () => {
     // (user tool_result is skipped, but assistant blocks stay separated)
     expect(result.filter((m) => m.type === 'assistant')).toHaveLength(2);
   });
+
+  it('merges same-turn __interTurn fragments across tool_use boundaries while isolating prior turns', () => {
+    window.__lastStreamEndedTurnId = 1;
+    window.__lastStreamEndedAt = Date.now();
+    try {
+      const messages: ClaudeMessage[] = [
+        makeMsg('assistant', 'Main turn reply', {
+          __turnId: 1,
+          raw: { content: [{ type: 'text', text: 'Main turn reply' }] } as any,
+        }),
+        makeMsg('assistant', '', {
+          __turnId: 2,
+          __interTurn: true,
+          raw: { content: [{ type: 'tool_use', id: 'tool-1', name: 'bash' }] } as any,
+        }),
+        makeMsg('user', '[tool_result]', {
+          raw: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'ok' }] } as any,
+        }),
+        makeMsg('assistant', 'Follow-up answer', {
+          __turnId: 2,
+          __interTurn: true,
+          raw: { content: [{ type: 'text', text: 'Follow-up answer' }] } as any,
+        }),
+      ];
+
+      const result = mergeConsecutiveAssistantMessages(messages, normalizeBlocks);
+      expect(result).toHaveLength(2);
+      expect(result[0].__turnId).toBe(1);
+      expect(result[1].__turnId).toBe(2);
+      const mergedBlocks = (result[1].raw as { content?: Array<{ type?: string }> }).content ?? [];
+      expect(mergedBlocks.map((block) => block.type)).toEqual(['tool_use', 'text']);
+    } finally {
+      window.__lastStreamEndedTurnId = undefined;
+      window.__lastStreamEndedAt = undefined;
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

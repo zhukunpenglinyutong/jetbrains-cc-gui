@@ -46,25 +46,15 @@ export function extractTodosFromToolUse(block: ClaudeContentBlock): TodoItem[] |
   const toolName = normalizeToolName(block.name ?? '');
   const input = (block.input ?? {}) as ToolInput;
 
-  if (toolName === 'todowrite') {
-    if (!Array.isArray(input.todos)) {
-      return null;
-    }
-    return input.todos
-      .map((item) => (item && typeof item === 'object' ? normalizeTodoItem(item as RawTodoItem) : null))
-      .filter((item): item is TodoItem => item !== null);
-  }
+  const entries = toolName === 'todowrite' ? input.todos
+    : toolName === 'update_plan' ? input.plan
+    : toolName === 'update_steps' ? input.steps
+    : undefined;
+  if (!Array.isArray(entries)) return null;
 
-  if (toolName === 'update_plan') {
-    if (!Array.isArray(input.plan)) {
-      return null;
-    }
-    return input.plan
-      .map((item) => (item && typeof item === 'object' ? normalizeTodoItem(item as RawTodoItem) : null))
-      .filter((item): item is TodoItem => item !== null);
-  }
-
-  return null;
+  return entries
+    .map((item) => (item && typeof item === 'object' ? normalizeTodoItem(item as RawTodoItem) : null))
+    .filter((item): item is TodoItem => item !== null);
 }
 
 export function isTaskManageTool(block: ClaudeContentBlock): boolean {

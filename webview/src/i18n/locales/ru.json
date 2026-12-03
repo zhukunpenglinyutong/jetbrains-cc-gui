@@ -91,18 +91,6 @@
     "optional": "Необязательно"
   },
   "chat": {
-    "planUsage": {
-      "unavailable": "Данные о расходе недоступны",
-      "dash": "Расход —",
-      "loading": "Загрузка расхода…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · сброс {{value}}",
-      "clickToSwitch": "Нажмите, чтобы переключить окно",
-      "switchWindowHint": "Нажмите на метку периода, чтобы переключить окно",
-      "worstHint": "Точка показывает худшее окно ({{color}})",
-      "worstDot": "Худшее окно: {{color}}",
-      "stale": "Данные могут быть устаревшими (не удалось обновить)"
-    },
     "sendMessage": "Отправить сообщение в {{provider}}",
     "createNewSession": "Начать новый чат",
     "confirmNewSession": "В текущем чате есть сообщения. Начать новый?",
@@ -268,9 +256,30 @@
       "other": "Задача"
     },
     "planUsage": {
+      "title": "Расход плана Claude",
       "balanceLabel": "Баланс: ",
       "balanceRemaining": "Баланс: {{value}}",
-      "balanceDetail": "Всего {{total}} · Использовано {{used}}"
+      "balanceDetail": "Всего {{total}} · Использовано {{used}}",
+      "grokTitle": "Расход плана Grok",
+      "geminiTitle": "Расход плана Antigravity",
+      "codexTitle": "Расход плана Codex",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude и GPT",
+      "staleIdle": "Это последнее считанное значение. Оно обновится при следующем использовании Grok",
+      "loading": "Загрузка расхода…",
+      "unavailable": "Данные о расходе недоступны",
+      "dash": "Расход —",
+      "tooltipWindow": "{{period}} · использовано {{percent}}",
+      "tooltipReset": "Сброс: {{value}} (местное время)",
+      "clickToSwitch": "Нажмите, чтобы переключить окно",
+      "worstHint": "Точка показывает худшее окно ({{color}})",
+      "paceColors": {
+        "green": "зелёный",
+        "yellow": "жёлтый",
+        "red": "красный",
+        "neutral": "неизвестно"
+      },
+      "stale": "Данные могут быть устаревшими (не удалось обновить)"
     }
   },
   "settings": {
@@ -1468,17 +1477,37 @@
       "empty": "Нет доступных провайдеров",
       "switched": "Переключено на {{provider}}"
     },
-    "codexQuota": {
-      "title": "Квота Codex",
+    "antigravityQuota": {
+      "title": "Квота Antigravity",
+      "cliMissing": "Чтобы посмотреть квоту, установите Antigravity CLI (agy).",
+      "cliOutdated": "Требуется Antigravity CLI {{version}} или новее. Выполните agy update.",
+      "noQuota": "Данные о квоте не получены. Проверьте, в какой аккаунт выполнен вход в agy.",
+      "timeout": "Истекло время ожидания квоты. Откройте панель снова, чтобы повторить запрос.",
+      "queryFailed": "Не удалось получить квоту. Откройте панель снова, чтобы повторить запрос.",
+      "buckets": {
+        "gemini-5h": "Gemini · 5 часов",
+        "gemini-weekly": "Gemini · Неделя",
+        "gemini-argon-wtu-weekly": "Gemini Argon · Неделя",
+        "3p-5h": "Claude и GPT · 5 часов",
+        "3p-weekly": "Claude и GPT · Неделя"
+      }
+    },
+    "providerQuota": {
       "loading": "Загрузка квоты...",
       "unavailable": "Квота недоступна",
       "lastUpdated": "Обновлено {{value}}",
-      "fiveHour": "Использование за 5 ч",
-      "weekly": "Недельное использование",
       "windowRemainingPercent": "Осталось {{percent}}%",
       "windowRemainingPercentWithReset": "Осталось {{percent}}% · Сброс {{value}}",
       "windowUsedOnly": "Использовано {{used}}",
-      "windowUnavailable": "Недоступно",
+      "windowUnavailable": "Недоступно"
+    },
+    "codexQuota": {
+      "title": "Квота Codex",
+      "fiveHour": "Использование за 5 ч",
+      "weekly": "Недельное использование",
+      "monthly": "Использование за месяц",
+      "periodUsage": "Использование за {{period}}",
+      "reset": "Квота сброшена. Откройте меню после следующего запроса к Codex, чтобы увидеть расход.",
       "apiKeyMode": "В режиме API-ключа квота подписки отсутствует"
     },
     "nodeProcesses": {
@@ -1741,6 +1770,11 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "browserAccessHint": {
+      "title": "Эта ошибка браузера возникла вне CC GUI",
+      "description": "Внешний браузерный инструмент не смог получить доступ к странице. Это не ошибка CC GUI.",
+      "report": "Сообщите о ней поставщику этого инструмента."
+    },
     "toolCall": "Вызываю инструмент",
     "runCommand": "Выполняю команду",
     "commandRead": "Прочитать {{path}}",
@@ -1783,6 +1817,10 @@
     "showDiffInIdea": "Показать изменения в IDEA",
     "diffButton": "Diff",
     "editBatchTitle": "Редактирую файлы",
+    "editGroupProgress": "Завершено: {{completed}}/{{total}}",
+    "editGroupAllCompleted": "Всё готово",
+    "editGroupFailed": "Ошибок: {{count}}",
+    "editGroupEditCount": "Правок: {{count}}",
     "searchBatchTitle": "Ищу",
     "editPrefix": "Редактирую: {{fileName}}",
     "lineRange": "Строки {{start}}-{{end}}",

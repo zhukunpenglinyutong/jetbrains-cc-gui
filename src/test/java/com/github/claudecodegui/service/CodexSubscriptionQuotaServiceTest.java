@@ -64,6 +64,7 @@ public class CodexSubscriptionQuotaServiceTest {
                 """).getAsJsonObject();
 
         JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromUsage(usage, 1710000000000L);
+        assertEquals("plus", payload.get("planType").getAsString());
         JsonObject windows = payload.getAsJsonObject("windows");
         JsonObject fiveHour = windows.getAsJsonObject("fiveHour");
         JsonObject weekly = windows.getAsJsonObject("weekly");
@@ -81,11 +82,13 @@ public class CodexSubscriptionQuotaServiceTest {
     @Test
     public void mapsSessionRateLimitsSnapshotToQuotaPayload() {
         JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.addProperty("plan_type", "pro");
 
-        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, 1710000000000L);
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, BASE_NOW, BASE_NOW);
         JsonObject windows = payload.getAsJsonObject("windows");
 
         assertEquals("session_event", payload.get("source").getAsString());
+        assertEquals("pro", payload.get("planType").getAsString());
         assertEquals(53.0, windows.getAsJsonObject("fiveHour").get("usedPercent").getAsDouble(), 0.001);
         assertEquals(47.0, windows.getAsJsonObject("fiveHour").get("remainingPercent").getAsDouble(), 0.001);
         assertEquals(5, windows.getAsJsonObject("fiveHour").get("windowHours").getAsInt());
@@ -136,14 +139,99 @@ public class CodexSubscriptionQuotaServiceTest {
                 """).getAsJsonObject();
 
         JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(
-                rateLimits,
-                1710000000000L
+                rateLimits, BASE_NOW, BASE_NOW
         );
         JsonObject windows = payload.getAsJsonObject("windows");
 
         assertTrue(windows.getAsJsonObject("fiveHour").get("usedPercent").isJsonNull());
         assertEquals(2.0, windows.getAsJsonObject("weekly").get("usedPercent").getAsDouble(), 0.001);
         assertEquals(168, windows.getAsJsonObject("weekly").get("windowHours").getAsInt());
+    }
+
+    /** An account that reports no tier leaves the tooltip badge absent instead of showing an empty level. */
+    @Test
+    public void omitsPlanTypeWhenTheAccountDoesNotReportOne() {
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(
+                sessionRateLimits(53.0, 24.0),
+                BASE_NOW,
+                BASE_NOW
+        );
+
+        assertFalse(payload.has("planType"));
+    }
+
+    /** Quota windows remain usable when the optional tier has the wrong JSON type. */
+    @Test
+    public void keepsQuotaWindowsWhenPlanTypeIsMalformed() {
+        JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.add("plan_type", new JsonObject());
+        rateLimits.addProperty("planType", 42);
+
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, BASE_NOW, BASE_NOW);
+
+        assertFalse(payload.has("planType"));
+        assertEquals(53.0, payload.getAsJsonObject("windows").getAsJsonObject("fiveHour").get("usedPercent").getAsDouble(), 0.001);
+    }
+
+    /** A blank primary spelling leaves the compatibility alias available. */
+    @Test
+    public void readsCamelCasePlanTypeWhenSnakeCaseIsBlank() {
+        JsonObject rateLimits = sessionRateLimits(53.0, 24.0);
+        rateLimits.addProperty("plan_type", " ");
+        rateLimits.addProperty("planType", " pro ");
+
+        JsonObject payload = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(rateLimits, BASE_NOW, BASE_NOW);
+
+        assertEquals("pro", payload.get("planType").getAsString());
+    }
+
+    @Test
+    public void expiresLegacySessionWindowsFromTheRecordedEventTime() {
+        long now = System.currentTimeMillis();
+        long recordedAt = now - 2 * 60 * 60 * 1000L;
+        Path sessions = newSessionsDir();
+        var limits = JsonParser.parseString("""
+                {
+                  "primary": {"used_percent": 98, "resets_in_seconds": 3600},
+                  "secondary": {"used_percent": 20, "resets_in_seconds": 86400}
+                }
+                """);
+        writeSessionFile(sessions.resolve("legacy.jsonl"), """
+                {"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":%s}}
+                """.formatted(Instant.ofEpochMilli(recordedAt), limits));
+        var service = newService(CodemossSettingsService.CODEX_RUNTIME_ACCESS_INACTIVE,
+                null, token -> { throw new AssertionError("Unexpected API call"); }, sessions, new AtomicLong(now));
+
+        JsonObject snapshot = service.getQuotaSnapshot().join();
+        JsonObject windows = snapshot.getAsJsonObject("windows");
+        assertTrue(snapshot.get("stale").getAsBoolean());
+        assertEquals(recordedAt + 3_600_000L, windows.getAsJsonObject("fiveHour").get("resetsAt").getAsLong());
+        assertEquals(recordedAt + 86_400_000L, windows.getAsJsonObject("weekly").get("resetsAt").getAsLong());
+        // Legacy payloads carry no durations, so the positional mapping still owns
+        // the slots and their default spans.
+        assertEquals(5, windows.getAsJsonObject("fiveHour").get("windowHours").getAsInt());
+        assertEquals(168, windows.getAsJsonObject("weekly").get("windowHours").getAsInt());
+    }
+
+    @Test
+    public void prefersAbsoluteResetsAndRequiresValidInputsForRelativeResets() {
+        JsonObject limits = JsonParser.parseString("""
+                {"primary":{"resets_at":1780658406,"resets_in_seconds":3600},"secondary":{"resets_in_seconds":0}}
+                """).getAsJsonObject();
+        JsonObject windows = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(limits, BASE_NOW, BASE_NOW)
+                .getAsJsonObject("windows");
+        assertEquals(1780658406000L, windows.getAsJsonObject("fiveHour").get("resetsAt").getAsLong());
+        assertEquals(BASE_NOW, windows.getAsJsonObject("weekly").get("resetsAt").getAsLong());
+
+        windows = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(limits, 0, BASE_NOW)
+                .getAsJsonObject("windows");
+        assertTrue(windows.getAsJsonObject("weekly").get("resetsAt").isJsonNull());
+        for (long invalid : new long[]{-1, Long.MAX_VALUE}) {
+            limits.getAsJsonObject("secondary").addProperty("resets_in_seconds", invalid);
+            windows = CodexSubscriptionQuotaService.buildPayloadFromSessionRateLimits(limits, BASE_NOW, BASE_NOW)
+                    .getAsJsonObject("windows");
+            assertTrue(windows.getAsJsonObject("weekly").get("resetsAt").isJsonNull());
+        }
     }
 
     @Test
@@ -162,6 +250,43 @@ public class CodexSubscriptionQuotaServiceTest {
 
         assertEquals(30.0, windows.getAsJsonObject("fiveHour").get("usedPercent").getAsDouble(), 0.001);
         assertEquals(40.0, windows.getAsJsonObject("weekly").get("usedPercent").getAsDouble(), 0.001);
+    }
+
+    @Test
+    public void indicatorUsesWhamWindowDurationsInEitherSlot() {
+        assertIndicatorPeriods(86400, null, 24, null);
+        assertIndicatorPeriods(2592000, null, 720, null);
+        assertIndicatorPeriods(18000, 2592000, 5, 720);
+        assertIndicatorPeriods(604800, 2592000, 720, 168);
+    }
+
+    private static void assertIndicatorPeriods(int primarySeconds, Integer secondarySeconds,
+            Integer expectedFiveHourHours, Integer expectedWeeklyHours) {
+        JsonObject rateLimit = new JsonObject();
+        JsonObject primary = new JsonObject();
+        primary.addProperty("used_percent", 10);
+        primary.addProperty("limit_window_seconds", primarySeconds);
+        rateLimit.add("primary_window", primary);
+        if (secondarySeconds != null) {
+            JsonObject secondary = primary.deepCopy();
+            secondary.addProperty("limit_window_seconds", secondarySeconds);
+            rateLimit.add("secondary_window", secondary);
+        }
+        JsonObject usage = new JsonObject();
+        usage.add("rate_limit", rateLimit);
+        JsonObject snapshot = CodexSubscriptionQuotaService.buildPayloadFromUsage(usage, BASE_NOW);
+        JsonObject windows = snapshot.getAsJsonObject("windows");
+        assertWindowPeriod(windows.getAsJsonObject("fiveHour"), expectedFiveHourHours);
+        assertWindowPeriod(windows.getAsJsonObject("weekly"), expectedWeeklyHours);
+    }
+
+    private static void assertWindowPeriod(JsonObject window, Integer expectedHours) {
+        if (expectedHours == null) {
+            assertTrue(window.get("usedPercent").isJsonNull());
+            return;
+        }
+        assertEquals(expectedHours.intValue(), window.get("windowHours").getAsInt());
+        assertEquals(10.0, window.get("usedPercent").getAsDouble(), 0.001);
     }
 
     @Test
@@ -330,12 +455,21 @@ public class CodexSubscriptionQuotaServiceTest {
 
     @Test
     public void ignoresTokenCountWithoutRateLimitsAndFallsBackToWhamUsage() {
+        assertFallsBackToApiForTokenCount("");
+    }
+
+    @Test
+    public void ignoresFreshTokenCountWithTwoNullWindows() {
+        assertFallsBackToApiForTokenCount(",\"rate_limits\":{\"primary\":null,\"secondary\":null}");
+    }
+
+    private void assertFallsBackToApiForTokenCount(String rateLimitsField) {
         AtomicLong now = new AtomicLong(BASE_NOW);
         AtomicInteger fetchCount = new AtomicInteger();
         Path sessionsDir = newSessionsDir();
         writeSessionFile(sessionsDir.resolve("session.jsonl"),
-                "{\"timestamp\":\"%s\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}"
-                        .formatted(Instant.ofEpochMilli(now.get() - 1_000).toString()));
+                "{\"timestamp\":\"%s\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"%s}}"
+                        .formatted(Instant.ofEpochMilli(now.get() - 1_000).toString(), rateLimitsField));
         CodexSubscriptionQuotaService service = newService(
                 CodemossSettingsService.CODEX_RUNTIME_ACCESS_CLI_LOGIN,
                 authWithToken(),

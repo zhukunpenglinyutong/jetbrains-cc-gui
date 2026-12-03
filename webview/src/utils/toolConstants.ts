@@ -5,18 +5,24 @@
 
 import { isPollingOnlyScript } from './codexPollingTool';
 
-// Read/file viewing tools
-export const READ_TOOL_NAMES = new Set(['read', 'read_file', 'read_multiple_files']);
+// Keep agy file reads in the same group as other file reads.
+export const READ_TOOL_NAMES = new Set(['read', 'read_file', 'read_multiple_files', 'view_file']);
 
 export const PATCH_TOOL_NAMES = new Set(['apply_patch', 'file_change']);
 
 // Share grouping across replacement edits and supplied patch hunks.
+// `write_file` / `replace_file_content` / `multi_replace_file_content` are the
+// agy (Antigravity) edit names; they carry PascalCase file arguments that
+// normalizeToolInput translates into the shared snake_case shape.
 export const EDIT_TOOL_NAMES = new Set([
   ...PATCH_TOOL_NAMES,
   'edit',
   'edit_file',
+  'replace_file_content',
+  'multi_replace_file_content',
   'replace_string',
   'write_to_file',
+  'write_file',
   'multiedit',
   // Grok / Cursor-style names (UI often shows "Search Replace")
   'search_replace',
@@ -26,10 +32,30 @@ export const EDIT_TOOL_NAMES = new Set([
 ]);
 
 // Bash/command execution tools
-export const BASH_TOOL_NAMES = new Set(['bash', 'run_terminal_cmd', 'exec_command', 'execute_command', 'shell_command']);
+export const BASH_TOOL_NAMES = new Set([
+  'bash',
+  'run_terminal_cmd',
+  'exec_command',
+  'execute_command',
+  'shell_command',
+  // agy (Antigravity): `run_command` takes `CommandLine` instead of `command`.
+  'run_command',
+]);
 
 // Search/grep/glob tools
-export const SEARCH_TOOL_NAMES = new Set(['grep', 'glob', 'search', 'find', 'search_files']);
+export const SEARCH_TOOL_NAMES = new Set([
+  'grep',
+  'glob',
+  'search',
+  'find',
+  'search_files',
+  // agy (Antigravity) search/list names sharing the same card.
+  'grep_search',
+  'find_by_name',
+  'list_dir',
+  // agy (Antigravity) web search: a single `Query`, no filesystem path.
+  'search_web',
+]);
 
 // Agent/subagent spawning tools
 export const AGENT_TOOL_NAMES = new Set(['task', 'agent', 'spawn_agent', 'invoke_subagent']);
@@ -40,6 +66,17 @@ export const REPORT_FINDINGS_TOOL_NAMES = new Set(['reportfindings', 'report_fin
 
 // Task management tools (new structured Task API)
 export const TASK_MANAGE_TOOL_NAMES = new Set(['taskcreate', 'taskupdate', 'taskget', 'tasklist']);
+
+/**
+ * Tools that only report a plan snapshot: they feed the todo panel and must not
+ * leave a residual tool card. `update_steps` is the agy (Antigravity) name whose
+ * `steps[]` array replaces the previous list, the same contract as `update_plan`.
+ */
+export function isPlanToolName(toolName: string | undefined): boolean {
+  if (!toolName) return false;
+  const normalized = normalizeToolName(toolName);
+  return normalized === 'todowrite' || normalized === 'update_plan' || normalized === 'update_steps';
+}
 
 // Internal orchestration tools that may be useful during streaming but should
 // not remain as residual tool cards after the final answer is complete.
@@ -57,6 +94,9 @@ export const FILE_MODIFY_TOOL_NAMES = new Set([
   'write_file',
   'edit',
   'edit_file',
+  // agy (Antigravity) chunk-replacement edits: TargetFile + ReplacementChunks[].
+  'replace_file_content',
+  'multi_replace_file_content',
   'replace_string',
   'write_to_file',
   'notebookedit',
@@ -103,7 +143,7 @@ export function isTransientInternalToolName(toolName: string | undefined): boole
 
 /**
  * Whether a content block is a tool_use that renders nothing in the message
- * list (TodoWrite, TaskCreate, update_plan, polling, local Promise computations,
+ * list (plan snapshots, TaskCreate, polling, local Promise computations,
  * and transient internal tools once streaming ends). Mirrors the null-return branches in ContentBlockRenderer so
  * callers can filter such blocks before rendering - their arrival otherwise
  * re-renders the message and shifts the streaming thinking block's last-block
@@ -125,7 +165,7 @@ export function isNonRenderedToolUse(
     const script = input.code ?? input.patch ?? input.script;
     if (typeof script === 'string' && isPollingOnlyScript(script)) return true;
   }
-  if (toolName === 'todowrite' || toolName === 'update_plan' || TASK_MANAGE_TOOL_NAMES.has(toolName)) {
+  if (isPlanToolName(toolName) || TASK_MANAGE_TOOL_NAMES.has(toolName)) {
     return true;
   }
   if (!isStreaming && isTransientInternalToolName(block.name)) {

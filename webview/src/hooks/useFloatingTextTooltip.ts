@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 export interface FloatingTextTooltipController {
   showTooltip: (text: string, clientX: number, clientY: number) => HTMLDivElement | null;
@@ -68,5 +68,8 @@ export function useFloatingTextTooltip(): FloatingTextTooltipController {
 
   useEffect(() => hideTooltip, [hideTooltip]);
 
-  return { showTooltip, moveTooltip, hideTooltip };
+  // Keep the controller identity stable across renders: callers list it in their
+  // own dependency arrays, and a fresh object would re-create their callbacks
+  // (and re-run their effects) on every render.
+  return useMemo(() => ({ showTooltip, moveTooltip, hideTooltip }), [showTooltip, moveTooltip, hideTooltip]);
 }

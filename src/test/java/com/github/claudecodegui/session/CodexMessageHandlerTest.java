@@ -15,6 +15,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -1426,5 +1427,93 @@ public class CodexMessageHandlerTest {
         assertEquals(1_000_000, callback.usageUpdates.get(1)[1]);
         // The tool call merged into the same assistant message kept its usage.
         assertEquals(15014, assistant.raw.getAsJsonObject("message").getAsJsonObject("usage").get("total_tokens").getAsInt());
+    }
+
+    /** Keeps native summary text intact in the marker handler actually used by Gemini. */
+    @Test
+    public void geminiCompactionPreservesQuotedCommandTagsAndPendingUserMessage() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        Message pending = new Message(Message.Type.USER, "compact the context", null);
+        state.addMessage(pending);
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        String summary = "Earlier work used <command-name>/compact</command-name> and <system_reminder>quoted text</system_reminder>.";
+        JsonObject message = new JsonObject();
+        message.addProperty("type", "user");
+        message.addProperty("isCompactSummary", true);
+        JsonObject body = new JsonObject();
+        body.addProperty("role", "user");
+        JsonObject text = new JsonObject();
+        text.addProperty("type", "text");
+        text.addProperty("text", summary);
+        JsonArray blocks = new JsonArray();
+        blocks.add(text);
+        body.add("content", blocks);
+        message.add("message", body);
+
+        handler.onMessage("user", message.toString());
+
+        assertEquals(2, state.getMessages().size());
+        assertEquals("compact the context", pending.content);
+        assertNull(pending.raw);
+        Message checkpoint = state.getMessages().get(1);
+        assertEquals(summary, checkpoint.content);
+        assertEquals(summary, checkpoint.raw.getAsJsonObject("message")
+                .getAsJsonArray("content").get(0).getAsJsonObject().get("text").getAsString());
+        assertTrue(checkpoint.raw.get("isCompactSummary").getAsBoolean());
+    }
+
+    /** Replaces thin streamed edit_file inputs in place while updating Gemini context usage per step. */
+    @Test
+    public void geminiToolInputEnrichmentUpdatesInPlaceBesideMidTurnUsage() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        state.setModel("gemini-3.1-pro-preview");
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+        handler.onMessage("stream_start", "");
+        handler.onMessage("usage",
+                "{\"input_tokens\":12000,\"output_tokens\":180,\"thinking_tokens\":130}");
+        handler.onMessage("assistant", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":["
+                + "{\"type\":\"tool_use\",\"id\":\"2\",\"name\":\"edit_file\",\"input\":{\"Path\":\"/proj/a.ts\"}}]}}");
+        handler.onMessage("assistant", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":["
+                + "{\"type\":\"tool_use\",\"id\":\"2\",\"name\":\"edit_file\","
+                + "\"input\":{\"Path\":\"/proj/a.ts\",\"Target\":\"old\\n\",\"Replacement\":\"new1\\nnew2\\n\"}}]}}");
+        handler.onMessage("user", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":["
+                + "{\"type\":\"tool_result\",\"tool_use_id\":\"2\",\"content\":\"ok\",\"is_error\":false}]}}");
+        handler.onMessage("usage",
+                "{\"input_tokens\":2400,\"output_tokens\":22,\"cache_read_input_tokens\":10500,\"thinking_tokens\":20}");
+        handler.onMessage("stream_end", "");
+
+        Message assistant = lastAssistantMessage(handler, state);
+        JsonArray content = assistant.raw.getAsJsonObject("message").getAsJsonArray("content");
+        List<JsonObject> toolUses = new ArrayList<>();
+        for (int i = 0; i < content.size(); i++) {
+            JsonObject block = content.get(i).getAsJsonObject();
+            if ("tool_use".equals(block.get("type").getAsString())
+                    && "2".equals(block.get("id").getAsString())) {
+                toolUses.add(block);
+            }
+        }
+        assertEquals(1, toolUses.size());
+        JsonObject input = toolUses.get(0).getAsJsonObject("input");
+        assertEquals("/proj/a.ts", input.get("Path").getAsString());
+        assertEquals("old\n", input.get("Target").getAsString());
+        assertEquals("new1\nnew2\n", input.get("Replacement").getAsString());
+
+        assertEquals(2, callback.usageUpdates.size());
+        assertEquals(12000, callback.usageUpdates.get(0)[0]);
+        assertEquals(1_000_000, callback.usageUpdates.get(0)[1]);
+        assertEquals(12900, callback.usageUpdates.get(1)[0]);
+        assertEquals(1_000_000, callback.usageUpdates.get(1)[1]);
+
+        JsonObject turnUsage = assistant.raw.getAsJsonObject("turnUsage");
+        assertEquals(14400, turnUsage.get("input_tokens").getAsInt());
+        assertEquals(202, turnUsage.get("output_tokens").getAsInt());
+        assertEquals(10500, turnUsage.get("cache_read_input_tokens").getAsInt());
+        assertEquals(150, turnUsage.get("thinking_tokens").getAsInt());
     }
 }

@@ -297,6 +297,7 @@ export function useMessageSender({
         content: t('chat.commandNotImplemented', { command }),
         timestamp: new Date().toISOString(),
       };
+      window.__resetActiveInterTurnId?.();
       setMessages((prev) => [...prev, userMessage, assistantMessage]);
       return true;
     }
@@ -499,6 +500,7 @@ export function useMessageSender({
       isOptimistic: true,
       raw: { clientMessageId: createContextUsageRequestId(), message: { content: userContentBlocks } },
     };
+    window.__resetActiveInterTurnId?.();
     setMessages((prev) => [...prev, userMessage]);
 
     // Set loading state

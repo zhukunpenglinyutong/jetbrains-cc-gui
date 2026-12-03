@@ -2,6 +2,7 @@ import type { ToolInput } from '../../types';
 import type { TFunction } from 'i18next';
 import { truncate, truncatePathFromStart } from '../../utils/helpers';
 import { isCommandToolName, parseCommandType } from '../../utils/toolCommandPath';
+import { normalizeToolName } from '../../utils/toolConstants';
 import {
   extractPathsFromPatch,
   summarizeToolCommand,
@@ -25,6 +26,20 @@ const CODICON_MAP: Record<string, string> = {
   shell_command_read: 'codicon-eye',
   shell_command_list: 'codicon-folder',
   shell_command_search: 'codicon-search',
+  // agy (Antigravity) names whose cards this map's families do not cover
+  view_file: 'codicon-eye',
+  write_file: 'codicon-pencil',
+  replace_file_content: 'codicon-edit',
+  multi_replace_file_content: 'codicon-edit',
+  run_command: 'codicon-terminal',
+  grep_search: 'codicon-search',
+  find_by_name: 'codicon-file-symlink-file',
+  list_dir: 'codicon-folder',
+  search_web: 'codicon-search',
+  read_url: 'codicon-globe',
+  read_url_content: 'codicon-globe',
+  // Background task control (list/kill/status/send_input), not a plan step.
+  manage_task: 'codicon-tools',
 };
 
 export const getToolDisplayName = (t: TFunction, name?: string, input?: ToolInput) => {
@@ -32,7 +47,7 @@ export const getToolDisplayName = (t: TFunction, name?: string, input?: ToolInpu
     return t('tools.toolCall');
   }
 
-  const lowerName = name.toLowerCase();
+  const lowerName = normalizeToolName(name);
 
   // Codex uses 'cmd', others use 'command'
   const commandStr = (input?.command as string | undefined) ?? (input?.cmd as string | undefined);
@@ -58,9 +73,14 @@ export const getToolDisplayName = (t: TFunction, name?: string, input?: ToolInpu
     'task': 'tools.task',
     'read': 'tools.readFile',
     'read_file': 'tools.readFile',
+    // agy (Antigravity) read/edit/write vocabulary
+    'view_file': 'tools.readFile',
     'edit': 'tools.editFile',
     'edit_file': 'tools.editFile',
+    'replace_file_content': 'tools.replaceString',
+    'multi_replace_file_content': 'tools.replaceString',
     'write': 'tools.writeFile',
+    'write_file': 'tools.writeFile',
     'write_to_file': 'tools.writeFile',
     'replace_string': 'tools.replaceString',
     'search_replace': 'tools.replaceString',
@@ -69,13 +89,20 @@ export const getToolDisplayName = (t: TFunction, name?: string, input?: ToolInpu
     'strreplace': 'tools.replaceString',
     'bash': 'tools.runCommand',
     'run_terminal_cmd': 'tools.runCommand',
+    'run_command': 'tools.runCommand',
     'execute_command': 'tools.executeCommand',
     'executecommand': 'tools.executeCommand',
     'shell_command': 'tools.runCommand',
     'grep': 'tools.search',
+    'grep_search': 'tools.search',
+    'find_by_name': 'tools.findFile',
+    'list_dir': 'tools.listFiles',
     'glob': 'tools.fileMatch',
     'webfetch': 'tools.webFetch',
+    'read_url': 'tools.webFetch',
+    'read_url_content': 'tools.webFetch',
     'websearch': 'tools.webSearch',
+    'search_web': 'tools.webSearch',
     'delete': 'tools.delete',
     'explore': 'tools.explore',
     'createdirectory': 'tools.createDirectory',
@@ -89,7 +116,7 @@ export const getToolDisplayName = (t: TFunction, name?: string, input?: ToolInpu
     'apply_patch': 'tools.applyPatch',
   };
 
-  if (toolKeyMap[lowerName]) {
+  if (Object.hasOwn(toolKeyMap, lowerName)) {
     return t(toolKeyMap[lowerName]);
   }
 
@@ -111,7 +138,7 @@ export const getToolDisplayName = (t: TFunction, name?: string, input?: ToolInpu
 };
 
 export const getToolCodicon = (name?: string, input?: ToolInput): string => {
-  const lowerName = (name ?? '').toLowerCase();
+  const lowerName = normalizeToolName(name ?? '');
   const commandStr = (input?.command as string | undefined) ?? (input?.cmd as string | undefined);
 
   if (isCommandToolName(lowerName) && commandStr) {
@@ -128,10 +155,10 @@ export const getToolCodicon = (name?: string, input?: ToolInput): string => {
     }
   }
 
-  return CODICON_MAP[lowerName] ?? 'codicon-tools';
+  return Object.hasOwn(CODICON_MAP, lowerName) ? CODICON_MAP[lowerName] : 'codicon-tools';
 };
 
-// cmd: Codex uses 'cmd' instead of 'command'; description/workdir: Codex fields
+// cmd: Codex uses 'cmd' instead of 'command'; description/workdir: Codex fields.
 const OMIT_FIELDS: Record<string, true> = {
   file_path: true,
   path: true,
@@ -144,18 +171,39 @@ const OMIT_FIELDS: Record<string, true> = {
   workdir: true,
   yield_time_ms: true,
   max_output_tokens: true,
+  pattern: true,
 };
 
-export const getOtherParams = (input: ToolInput): [string, unknown][] =>
+// Keep the full query or URL in the details if the header truncated it.
+const SUMMARY_ARG: Record<string, string> = {
+  grep_search: 'Query',
+  find_by_name: 'Pattern',
+  search_web: 'Query',
+  read_url_content: 'Url',
+  read_url: 'Url',
+};
+
+export const getOtherParams = (input: ToolInput, lowerName: string, summary: string | null): [string, unknown][] =>
   Object.entries(input).filter(
-    ([key]) => !OMIT_FIELDS[key] && key !== 'pattern',
+    ([key, value]) => !Object.hasOwn(OMIT_FIELDS, key)
+      && !(Object.hasOwn(SUMMARY_ARG, lowerName) && key === SUMMARY_ARG[lowerName] && value === summary),
   );
+
+/** True when a search tool summary displays its query/pattern instead of the directory target. */
+export const usesQuerySummary = (lowerName: string, input?: ToolInput): boolean =>
+  (lowerName === 'grep_search' || lowerName === 'find_by_name') && typeof input?.pattern === 'string';
 
 export const resolveToolSummary = (
   input: ToolInput,
   target: ToolTargetInfo | undefined,
   commandStr: string | undefined,
+  lowerName: string,
 ): string | null => {
+  // Several searches can share the same directory. Use the query to tell
+  // their cards apart.
+  if (usesQuerySummary(lowerName, input) && typeof input.pattern === 'string') {
+    return truncate(input.pattern);
+  }
   if (target) {
     return target.cleanFileName || target.displayPath;
   }
@@ -172,6 +220,9 @@ export const resolveToolSummary = (
   }
   if (typeof input.pattern === 'string') {
     return truncate(input.pattern);
+  }
+  if (typeof input.url === 'string' && (lowerName === 'read_url_content' || lowerName === 'read_url')) {
+    return truncate(input.url);
   }
   return null;
 };

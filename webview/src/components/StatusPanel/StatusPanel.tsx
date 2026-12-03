@@ -9,6 +9,7 @@ import FileChangesList from './FileChangesList';
 import UndoConfirmDialog from './UndoConfirmDialog';
 import DiscardAllDialog from './DiscardAllDialog';
 import type { TabType, StatusPanelProps } from './types';
+import { isSettledTodoStatus } from './types';
 import './StatusPanel.less';
 
 const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, currentSessionId, currentProvider, expanded = true, isStreaming = false, onUndoFile, onDiscardAll, onKeepAll }: StatusPanelProps) => {
@@ -31,10 +32,10 @@ const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, current
   const hasSubagents = subagents.length > 0;
 
   // Calculate todo stats
-  const { completedCount, totalCount, hasInProgressTodo } = useMemo(() => {
-    const completed = todos.filter((todo) => todo.status === 'completed').length;
+  const { settledCount, totalCount, hasInProgressTodo } = useMemo(() => {
+    const settled = todos.filter((todo) => isSettledTodoStatus(todo.status)).length;
     const inProgress = todos.some((todo) => todo.status === 'in_progress');
-    return { completedCount: completed, totalCount: todos.length, hasInProgressTodo: inProgress };
+    return { settledCount: settled, totalCount: todos.length, hasInProgressTodo: inProgress };
   }, [todos]);
 
   // Calculate subagent stats
@@ -230,8 +231,9 @@ const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, current
         };
 
         if (result.success) {
-          if (pending && (pending.provider === 'codex' || origin)) pending.files.forEach(file => reviewFile(file.filePath));
-          else onDiscardAll?.();
+          if (pending && (pending.provider === 'codex' || pending.provider === 'gemini' || origin)) {
+            pending.files.forEach(file => reviewFile(file.filePath));
+          } else onDiscardAll?.();
           if (origin) return;
           window.addToast?.(t('statusPanel.discardAllSuccess'), 'success');
         } else {
@@ -304,7 +306,7 @@ const StatusPanel = ({ todos, fileChanges, subagents, subagentHistories, current
               </span>
               {hasTodos && (
                 <span className="tab-progress">
-                  {completedCount}/{totalCount}
+                  {settledCount}/{totalCount}
                 </span>
               )}
               {isStreaming && hasInProgressTodo && (

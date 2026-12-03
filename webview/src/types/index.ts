@@ -78,7 +78,7 @@ export type ClaudeContentOrResultBlock = ClaudeContentBlock | ToolResultBlock;
 
 export interface ClaudeRawMessage {
   content?: string | ClaudeContentOrResultBlock[];
-  message?: { content?: string | ClaudeContentOrResultBlock[] };
+  message?: { content?: string | ClaudeContentOrResultBlock[]; stop_reason?: string | null };
   type?: string;
   /** Origin indicates message source - used to filter synthetic messages */
   origin?: { kind: string };
@@ -103,6 +103,14 @@ export interface ClaudeMessage {
    * be merged. Undefined for history messages loaded from JSONL files.
    */
   __turnId?: number;
+  /**
+   * Runtime-only: marks assistant fragments received via window.onInterTurnMessage
+   * during a background follow-up turn so multi-step tool loops share one bubble
+   * across text/tool_use transitions without merging into adjacent turns.
+   */
+  __interTurn?: boolean;
+  /** Runtime-only receipt for a terminal record folded into an existing follow-up row. */
+  __interTurnEndUuid?: string | null;
   [key: string]: unknown;
 }
 
@@ -128,7 +136,8 @@ export interface CodexHistoryPageInfo {
 export interface TodoItem {
   id?: string;
   content: string;
-  status: 'pending' | 'in_progress' | 'completed';
+  /** agy's `update_steps` can leave a step in the terminal states `skipped` or `failed`. */
+  status: 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed';
   /** IDs of tasks that block this task (numeric string format from TaskCreate/TaskUpdate, e.g., "1", "2") */
   blockedBy?: string[];
 }
@@ -142,7 +151,10 @@ export interface HistorySessionSummary {
   running?: boolean;
   /** Another chat window holds this thread's native writer; it outlives local turns. */
   ownedElsewhere?: boolean;
-  /** Native thread metadata does not contain a count until history has been read. */
+  /**
+   * Absent when unknown: native thread metadata has no count until history has been read,
+   * and a DSH count is left out when its history could not be read in time.
+   */
   messageCount?: number;
   /** Scopes asynchronous counts to the metadata revision displayed by this list. */
   nativeRevision?: string;

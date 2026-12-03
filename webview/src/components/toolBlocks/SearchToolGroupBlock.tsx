@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ToolInput, ToolResultBlock } from '../../types';
 import { truncate } from '../../utils/helpers';
+import { normalizeToolInput } from '../../utils/toolInputNormalization';
 
 interface SearchItem {
   toolName: string;
@@ -74,27 +75,29 @@ const STATUS_INDICATOR_STYLE: React.CSSProperties = {
   flexShrink: 0,
 };
 
-function getPathStyle(hasPattern: boolean): React.CSSProperties {
-  return {
-    fontSize: '11px',
-    color: 'var(--text-tertiary, var(--text-secondary))',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    flexShrink: 1,
-    minWidth: 0,
-    maxWidth: hasPattern ? '40%' : undefined,
-    opacity: 0.8,
-  };
-}
+const BASE_PATH_STYLE: React.CSSProperties = {
+  fontSize: '11px',
+  color: 'var(--text-tertiary, var(--text-secondary))',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  flexShrink: 1,
+  minWidth: 0,
+  opacity: 0.8,
+};
+
+const PATH_STYLE_WITH_PATTERN: React.CSSProperties = {
+  ...BASE_PATH_STYLE,
+  maxWidth: '40%',
+};
 
 /**
  * Get codicon class for search tool type
  */
 const getSearchToolIcon = (toolName: string): string => {
   const lower = toolName.toLowerCase();
-  if (lower === 'glob') return 'codicon-folder';
-  if (lower === 'find') return 'codicon-file-symlink-file';
+  if (lower === 'glob' || lower === 'list_dir') return 'codicon-folder';
+  if (lower === 'find' || lower === 'find_by_name') return 'codicon-file-symlink-file';
   return 'codicon-search';
 };
 
@@ -102,8 +105,12 @@ const getSearchToolIcon = (toolName: string): string => {
  * Parse item to SearchItem
  */
 const parseSearchItem = (item: { name?: string; input?: ToolInput; result?: ToolResultBlock | null }): SearchItem | null => {
-  const { name, input, result } = item;
-  if (!input) return null;
+  const { name, result } = item;
+  if (!item.input) return null;
+
+  // agy states the pattern as `Query` and the directory as `SearchDirectory` /
+  // `SearchPath`; normalizing keeps grouped search rows readable.
+  const input = normalizeToolInput(name, item.input) ?? item.input;
 
   const toolName = name ?? 'search';
 
@@ -219,7 +226,7 @@ const SearchToolGroupBlock = ({ items }: SearchToolGroupBlockProps) => {
 
               {/* Path */}
               {item.path && (
-                <span style={getPathStyle(!!item.pattern)}>
+                <span style={item.pattern ? PATH_STYLE_WITH_PATTERN : BASE_PATH_STYLE}>
                   {item.path}
                 </span>
               )}

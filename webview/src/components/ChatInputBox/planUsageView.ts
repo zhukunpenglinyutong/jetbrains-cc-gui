@@ -9,16 +9,9 @@ import {
   worstPaceColor,
   type CapacityWindow,
   type PaceColor,
+  type PlanUsageDisplay,
   type PlanUsageSnapshot,
 } from '../../utils/planUsagePace';
-
-/** Window resolved for display (selected window or binding top-level). */
-export interface PlanUsageDisplay {
-  windowId: string | null;
-  capacityPct: number;
-  resetAt: string | null | undefined;
-  periodType: string | null | undefined;
-}
 
 export interface PlanUsageBalanceView {
   /** Formatted remaining amount, e.g. "¥42.50". */
@@ -62,7 +55,7 @@ export function derivePlanUsageView(
   const color = present ? paceColor(tp, tt) : 'neutral';
   const worstColor = present && snapshot ? worstPaceColor(snapshot) : 'neutral';
   const fullReset = present ? formatFullReset(display!.resetAt, language) : '';
-  const winLabel = windowShortLabel(display?.windowId || display?.periodType);
+  const winLabel = display?.label ?? windowShortLabel(display?.windowId || display?.periodType);
   const balance = snapshot?.balance;
   const balanceView: PlanUsageBalanceView | null =
     balance && (snapshot?.windows ?? []).length === 0
@@ -96,6 +89,47 @@ export interface PlanUsageTooltipArgs {
   t: TFunction;
 }
 
+/**
+ * Non-Claude providers ride the shared indicator, so the tooltip has to name
+ * whoever produced the numbers on screen; without this the Claude label would
+ * sit above another provider's quota.
+ */
+function planUsageTitle(provider: string | undefined, t: TFunction): string {
+  switch (provider) {
+    case 'grok':
+      return t('chat.planUsage.grokTitle', { defaultValue: 'Grok plan usage' });
+    case 'gemini':
+      return t('chat.planUsage.geminiTitle', { defaultValue: 'Antigravity plan usage' });
+    case 'codex':
+      return t('chat.planUsage.codexTitle', { defaultValue: 'Codex plan usage' });
+    default:
+      return t('chat.planUsage.title', { defaultValue: 'Claude plan usage' });
+  }
+}
+
+/** Model family a window bills; empty when the payload carries no family. */
+function planUsageSeriesLabel(series: string | undefined, t: TFunction): string {
+  switch (series) {
+    case 'gemini':
+      return t('chat.planUsage.seriesGemini', { defaultValue: 'Gemini' });
+    case '3p':
+      return t('chat.planUsage.series3p', { defaultValue: 'Claude and GPT' });
+    default:
+      return '';
+  }
+}
+
+/**
+ * `Gemini · 7d` — a bare period cannot say which family's pool the number came
+ * from, and vendors like Antigravity report one pool per family under the same
+ * caption.
+ */
+function planUsagePeriodCaption(window: CapacityWindow | null | undefined, fallback: string, t: TFunction): string {
+  const period = window?.label || window?.periodType || window?.id || fallback;
+  const series = planUsageSeriesLabel(window?.series, t);
+  return series ? `${series} · ${period}` : period;
+}
+
 /** Multi-line tooltip text for the indicator. */
 export function buildPlanUsageTooltip({
   present,
@@ -113,10 +147,13 @@ export function buildPlanUsageTooltip({
     return snapshot?.message
       || t('chat.planUsage.unavailable', { defaultValue: 'Usage unavailable' });
   }
-  const period = display?.periodType || display?.windowId || 'limit';
-  const lines = [snapshot?.provider === 'grok'
-    ? t('chat.planUsage.grokTitle', { defaultValue: 'Grok plan usage' })
-    : t('chat.planUsage.title', { defaultValue: 'Claude plan usage' })];
+  const shownWindow = windows.find((candidate) => candidate.id === display?.windowId);
+  const period = planUsagePeriodCaption(
+    shownWindow,
+    display?.label || display?.periodType || display?.windowId || 'limit',
+    t,
+  );
+  const lines = [planUsageTitle(snapshot?.provider, t)];
   if (snapshot?.level) {
     lines.push(snapshot.level.toUpperCase());
   }
@@ -140,7 +177,11 @@ export function buildPlanUsageTooltip({
     for (const window of windows) {
       if (window.id === display?.windowId) continue;
       lines.push('');
-      appendWindow(window.id, window.usedPct, formatFullReset(window.resetAt, language));
+      appendWindow(
+        planUsagePeriodCaption(window, window.label ?? window.id, t),
+        window.usedPct,
+        formatFullReset(window.resetAt, language),
+      );
     }
     if (worstColor !== color && worstColor !== 'neutral' && worstColor !== 'green') {
       lines.push(

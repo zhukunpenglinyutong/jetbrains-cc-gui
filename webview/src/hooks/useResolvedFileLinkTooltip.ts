@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveFilePathWithCallback } from '../utils/bridge';
 import { useFloatingTextTooltip } from './useFloatingTextTooltip';
 import { LRUCache } from '../utils/lruCache';
@@ -25,6 +25,7 @@ export function useResolvedFileLinkTooltip(
   const mountedRef = useRef(true);
   const latestMousePositionRef = useRef({ clientX: 0, clientY: 0 });
 
+  // A reused row can acquire a new target while a resolve is still in flight.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -33,7 +34,7 @@ export function useResolvedFileLinkTooltip(
       currentTooltipTextRef.current = undefined;
       tooltip.hideTooltip();
     };
-  }, [tooltip]);
+  }, [tooltip, filePath, fallbackText]);
 
   const onMouseEnter = useCallback((e: React.MouseEvent) => {
     latestMousePositionRef.current = { clientX: e.clientX, clientY: e.clientY };
@@ -100,5 +101,10 @@ export function useResolvedFileLinkTooltip(
     tooltip.hideTooltip();
   }, [tooltip]);
 
-  return { onMouseEnter, onMouseMove, onMouseLeave };
+  // Callers spread this into memoized rows and keep derived state memoized on
+  // its identity, so returning a new object per render would defeat both.
+  return useMemo(
+    () => ({ onMouseEnter, onMouseMove, onMouseLeave }),
+    [onMouseEnter, onMouseMove, onMouseLeave],
+  );
 }

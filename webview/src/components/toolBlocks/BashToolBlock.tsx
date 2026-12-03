@@ -12,9 +12,9 @@ interface BashToolBlockProps {
   toolId?: string;
 }
 
-const BashToolBlock = memo(function BashToolBlock({ input, result, toolId }: BashToolBlockProps) {
+const BashToolBlock = memo(function BashToolBlock({ name, input, result, toolId }: BashToolBlockProps) {
   const [expanded, setExpanded] = useState(false);
-  const { command, description, justification, isCompleted, isError, output } = useBashToolState({ input, result, toolId });
+  const { command, description, justification, isCompleted, isError, output } = useBashToolState({ name, input, result, toolId });
 
   if (!input) {
     return null;

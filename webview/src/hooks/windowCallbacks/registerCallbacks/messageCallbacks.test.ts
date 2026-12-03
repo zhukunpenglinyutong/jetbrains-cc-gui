@@ -13,6 +13,7 @@ import { registerMessageCallbacks } from './messageCallbacks';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { StartupHistoryLoadState } from '../../../types/startupHistory';
 import type { ClaudeMessage } from '../../../types';
+import { mergeConsecutiveAssistantMessages } from '../../../utils/messageUtils';
 
 const ref = <T,>(value: T) => ({ current: value });
 
@@ -21,10 +22,11 @@ interface StoredTitle {
   title: string;
 }
 
-function createHarness(currentSessionId: string | null) {
+function createHarness(currentSessionId: string | null, deferUpdates = false) {
   const storedTitles: Array<StoredTitle | null> = [];
   const startupHistoryUpdates: unknown[] = [];
   let messages: ClaudeMessage[] = [];
+  const pendingUpdates: Array<ClaudeMessage[] | ((previous: ClaudeMessage[]) => ClaudeMessage[])> = [];
   const isStreaming = ref(false);
   const userPaused = ref(false);
   const isUserAtBottom = ref(true);
@@ -32,7 +34,8 @@ function createHarness(currentSessionId: string | null) {
   const options = {
     addToast: () => {},
     setMessages: (updater: ClaudeMessage[] | ((previous: ClaudeMessage[]) => ClaudeMessage[])) => {
-      messages = typeof updater === 'function' ? updater(messages) : updater;
+      if (deferUpdates) pendingUpdates.push(updater);
+      else messages = typeof updater === 'function' ? updater(messages) : updater;
     },
     setStatus: () => {},
     setLoading: () => {},
@@ -49,6 +52,7 @@ function createHarness(currentSessionId: string | null) {
     streamingMessageIndexRef: ref(-1),
     streamingTurnIdRef: ref(-1),
     turnIdCounterRef: ref(0),
+    currentProviderRef: ref('claude'),
     findLastAssistantIndex: () => -1,
     extractRawBlocks: () => [],
     patchAssistantForStreaming: (message: unknown) => message,
@@ -75,6 +79,15 @@ function createHarness(currentSessionId: string | null) {
     startupHistoryUpdates,
     dispatch,
     getMessages: () => messages,
+    flushUpdates: () => {
+      for (const updater of pendingUpdates.splice(0)) {
+        // StrictMode can evaluate an updater twice against the same state.
+        if (typeof updater === 'function') {
+          expect(updater(messages)).toEqual(updater(messages));
+          messages = updater(messages);
+        } else messages = updater;
+      }
+    },
     isStreaming,
     userPaused,
     isUserAtBottom,
@@ -414,4 +427,161 @@ describe('onInterTurnMessage increment folding', () => {
     const blocks = (messages[0].raw as { message: { content: unknown[] } }).message.content;
     expect(blocks).toHaveLength(1);
   });
+
+  it('merges multi-step tool loops within one follow-up turn into a single rendered bubble', () => {
+    const harness = createHarness('s1');
+    const normalizeRawBlocks = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return [];
+      const r = raw as { content?: unknown[]; message?: { content?: unknown[] } };
+      const blocks = r.content ?? r.message?.content;
+      return Array.isArray(blocks) ? (blocks as any[]) : [];
+    };
+    const toolResult = (uuid: string, toolUseId: string) => JSON.stringify({
+      sessionId: 's1',
+      message: {
+        type: 'user',
+        uuid,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'ok' }] },
+      },
+    });
+
+    window.onInterTurnMessage?.(increment('u1', 'msg-1', [
+      { type: 'text', text: 'Checking build.' },
+      { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'npm run build' } },
+    ]));
+    window.onInterTurnMessage?.(toolResult('ur1', 'b1'));
+    window.onInterTurnMessage?.(increment('u2', 'msg-2', [
+      { type: 'tool_use', id: 'b2', name: 'Bash', input: { command: 'rg import' } },
+    ]));
+    window.onInterTurnMessage?.(toolResult('ur2', 'b2'));
+    window.onInterTurnMessage?.(increment('u3', 'msg-3', [
+      { type: 'text', text: 'All clean.' },
+    ]));
+
+    const rawMessages = harness.getMessages();
+    const assistants = rawMessages.filter((message) => message.type === 'assistant');
+    expect(assistants).toHaveLength(3);
+    expect(assistants.every((message) => message.__turnId === 1 && message.__interTurn === true)).toBe(true);
+
+    const rendered = mergeConsecutiveAssistantMessages(rawMessages, normalizeRawBlocks);
+    const renderedAssistants = rendered.filter((message) => message.type === 'assistant');
+    expect(renderedAssistants).toHaveLength(1);
+    const mergedBlocks = normalizeRawBlocks(renderedAssistants[0].raw);
+    expect(mergedBlocks.map((block: { type?: string }) => block.type)).toEqual([
+      'text', 'tool_use', 'tool_use', 'text',
+    ]);
+  });
+
+  it('starts a new follow-up turn id after a backend reload or user prompt', () => {
+    const harness = createHarness('s1');
+    window.onInterTurnMessage?.(increment('u1', 'msg-1', [{ type: 'text', text: 'Follow-up A' }]));
+    expect(harness.getMessages()[0].__turnId).toBe(1);
+
+    // A non-streaming session_updated reload replaces the live __interTurn tail.
+    window.updateMessages?.(JSON.stringify([
+      {
+        type: 'assistant',
+        content: 'Follow-up A',
+        raw: { type: 'assistant', uuid: 'u1', message: { id: 'msg-1', content: [{ type: 'text', text: 'Follow-up A' }] } },
+      },
+    ]));
+    window.onInterTurnMessage?.(increment('u2', 'msg-2', [{ type: 'text', text: 'Follow-up B' }]));
+
+    const messages = harness.getMessages();
+    expect(messages).toHaveLength(2);
+    expect(messages[0].__turnId).toBeUndefined();
+    expect(messages[1].__turnId).toBe(2);
+    expect(messages[1].__interTurn).toBe(true);
+  });
+
+  it('keeps the active follow-up turn id when a stale reload shrink preserves the live tail', () => {
+    const harness = createHarness('s1');
+    const prompt = {
+      type: 'user',
+      content: 'Run subagent',
+      raw: { type: 'user', uuid: 'u0', message: { role: 'user', content: [{ type: 'text', text: 'Run subagent' }] } },
+    };
+    window.updateMessages?.(JSON.stringify([prompt]));
+    window.onInterTurnMessage?.(increment('u1', 'msg-1', [{ type: 'text', text: 'Step 1' }]));
+    // Stale reload containing only the prompt preserves the live __interTurn tail via shrink recovery.
+    window.updateMessages?.(JSON.stringify([prompt]));
+    window.onInterTurnMessage?.(increment('u2', 'msg-2', [{ type: 'text', text: 'Step 2' }]));
+
+    const messages = harness.getMessages();
+    expect(messages).toHaveLength(3);
+    expect(messages[1].__turnId).toBe(1);
+    expect(messages[2].__turnId).toBe(1);
+  });
+
+  it('starts a fresh follow-up turn id after addUserMessage', () => {
+    const harness = createHarness('s1');
+    window.onInterTurnMessage?.(increment('u1', 'msg-1', [{ type: 'text', text: 'Follow-up A' }]));
+    window.addUserMessage?.('Next request');
+    window.onInterTurnMessage?.(increment('u2', 'msg-2', [{ type: 'text', text: 'Follow-up B' }]));
+
+    const messages = harness.getMessages();
+    expect(messages).toHaveLength(3);
+    expect(messages[0].__turnId).toBe(1);
+    expect(messages[2].__turnId).toBe(2);
+  });
+
+  it.each([false, true])('ignores replayed terminal boundaries while another follow-up runs (hidden: %s)', (hidden) => {
+    const harness = createHarness('s1');
+    window.onInterTurnMessage?.(increment('a1', 'msg-a', [{ type: 'text', text: 'First report' }]));
+    const terminal = JSON.parse(increment('a2', hidden ? 'msg-hidden' : 'msg-a', []));
+    terminal.message.message.stop_reason = 'end_turn';
+    const terminalJson = JSON.stringify(terminal);
+    window.onInterTurnMessage?.(terminalJson);
+    window.onInterTurnMessage?.(increment('b1', 'msg-b1', [{ type: 'text', text: 'Checking another report' }]));
+    window.onInterTurnMessage?.(terminalJson);
+    window.onInterTurnMessage?.(increment('b2', 'msg-b2', [{ type: 'text', text: 'Second report done' }]));
+    const messages = harness.getMessages();
+    expect(messages).toHaveLength(3);
+    expect(messages[1].__turnId).toBe(messages[2].__turnId);
+    expect(messages[0].__turnId).not.toBe(messages[1].__turnId);
+  });
+
+  it('preserves follow-up boundaries when React batches and replays state updaters', () => {
+    const harness = createHarness('s1', true);
+    window.onInterTurnMessage?.(increment('a1', 'msg-a', [{ type: 'text', text: 'First report' }]));
+    const terminal = JSON.parse(increment('a2', 'msg-hidden', []));
+    terminal.message.message.stop_reason = 'end_turn';
+    window.onInterTurnMessage?.(JSON.stringify(terminal));
+    window.onInterTurnMessage?.(increment('b1', 'msg-b1', [{ type: 'text', text: 'Checking' }]));
+    window.onInterTurnMessage?.(JSON.stringify(terminal));
+    window.onInterTurnMessage?.(increment('b2', 'msg-b2', [{ type: 'text', text: 'Done' }]));
+    harness.flushUpdates();
+    const messages = harness.getMessages();
+    expect(messages).toHaveLength(3);
+    expect(messages[0].__turnId).not.toBe(messages[1].__turnId);
+    expect(messages[1].__turnId).toBe(messages[2].__turnId);
+  });
+
+  it.each([false, true])('separates independent follow-ups after end_turn (metadata-only: %s)', (metadataOnly) => {
+    const harness = createHarness('s1');
+    window.onInterTurnMessage?.(increment('u1', 'msg-a', [{ type: 'text', text: 'Report A' }]));
+    const terminal = JSON.parse(increment('u2', 'msg-a', metadataOnly ? [] : [{ type: 'text', text: 'Report A' }]));
+    terminal.message.message.stop_reason = 'end_turn';
+    window.onInterTurnMessage?.(JSON.stringify(terminal));
+    window.onInterTurnMessage?.(increment('u3', 'msg-b', [{ type: 'text', text: 'Report B' }]));
+
+    const messages = harness.getMessages();
+    expect(messages).toHaveLength(2);
+    expect(messages[0].__turnId).not.toBe(messages[1].__turnId);
+    expect(mergeConsecutiveAssistantMessages(messages, () => [])).toHaveLength(2);
+  });
+
+  it.each([{ blocks: [] }, { blocks: [{ type: 'text', text: 'No response requested.' }] }])(
+    'closes grouping when a separate terminal record has no visible answer: %j', ({ blocks: terminalBlocks }) => {
+      const harness = createHarness('s1');
+      window.onInterTurnMessage?.(increment('u1', 'msg-a', [{ type: 'text', text: 'Report A' }]));
+      const terminal = JSON.parse(increment('u2', 'msg-end', terminalBlocks));
+      terminal.message.message.stop_reason = 'end_turn';
+      window.onInterTurnMessage?.(JSON.stringify(terminal));
+      window.onInterTurnMessage?.(increment('u3', 'msg-b', [{ type: 'text', text: 'Report B' }]));
+      const messages = harness.getMessages();
+      expect(messages).toHaveLength(2);
+      expect(messages[0].__turnId).not.toBe(messages[1].__turnId);
+    },
+  );
 });

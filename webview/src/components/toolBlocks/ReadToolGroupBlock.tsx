@@ -1,10 +1,11 @@
-import { useState, useMemo, useRef, useLayoutEffect } from 'react';
+import { memo, useCallback, useState, useMemo, useRef, useLayoutEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ToolInput, ToolResultBlock } from '../../types';
 import { openFile } from '../../utils/bridge';
 import { useResolvedFileLinkTooltip } from '../../hooks/useResolvedFileLinkTooltip';
 import { getFileIcon, getFolderIcon } from '../../utils/fileIcons';
 import { getToolLineInfo, resolveToolTarget } from '../../utils/toolPresentation';
+import { normalizeToolInput } from '../../utils/toolInputNormalization';
 
 interface FileItem {
   key: string;
@@ -74,32 +75,38 @@ const LINE_INFO_STYLE: React.CSSProperties = {
 
 const STATUS_INDICATOR_STYLE: React.CSSProperties = { marginLeft: '8px' };
 
-function getFileListItemStyle(isDirectory: boolean): React.CSSProperties {
-  return {
-    display: 'flex',
-    alignItems: 'center',
-    padding: '4px 8px',
-    borderRadius: '4px',
-    cursor: isDirectory ? 'default' : 'pointer',
-    transition: 'background-color 0.15s ease',
-    minHeight: `${ITEM_HEIGHT}px`,
-    height: `${ITEM_HEIGHT}px`,
-    boxSizing: 'border-box',
-    flexShrink: 0,
-  };
-}
+const BASE_LIST_ITEM_STYLE: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  padding: '4px 8px',
+  borderRadius: '4px',
+  transition: 'background-color 0.15s ease',
+  minHeight: `${ITEM_HEIGHT}px`,
+  height: `${ITEM_HEIGHT}px`,
+  boxSizing: 'border-box',
+  flexShrink: 0,
+};
+
+const FILE_LIST_ITEM_STYLE: React.CSSProperties = {
+  ...BASE_LIST_ITEM_STYLE,
+  cursor: 'pointer',
+};
+
+const DIR_LIST_ITEM_STYLE: React.CSSProperties = {
+  ...BASE_LIST_ITEM_STYLE,
+  cursor: 'default',
+};
 
 /**
  * Parse item to FileItem
  */
-const parseFileItem = (item: { input?: ToolInput; result?: ToolResultBlock | null }): Omit<FileItem, 'key'> | null => {
-  const input = item.input;
+const parseFileItem = ({ name = 'read', input, result }: ReadToolGroupBlockProps['items'][number]): Omit<FileItem, 'key'> | null => {
   if (!input) return null;
 
-  const target = resolveToolTarget(input, 'read');
+  const target = resolveToolTarget(input, name);
   if (!target) return null;
 
-  const lineInfoValue = getToolLineInfo(input, target);
+  const lineInfoValue = getToolLineInfo(normalizeToolInput(name, input) ?? input, target);
   const lineInfo = lineInfoValue.start
     ? (lineInfoValue.end && lineInfoValue.end !== lineInfoValue.start
       ? `L${lineInfoValue.start}-${lineInfoValue.end}`
@@ -107,8 +114,8 @@ const parseFileItem = (item: { input?: ToolInput; result?: ToolResultBlock | nul
     : '';
 
   // Determine completion status
-  const isCompleted = item.result !== undefined && item.result !== null;
-  const isError = isCompleted && item.result?.is_error === true;
+  const isCompleted = result !== undefined && result !== null;
+  const isError = isCompleted && result?.is_error === true;
 
   return {
     filePath: target.rawPath,
@@ -142,7 +149,7 @@ interface FileListItemProps {
   onFileClick: (openPath: string, isDirectory: boolean, e: React.MouseEvent, lineStart?: number, lineEnd?: number) => void;
 }
 
-const FileListItem = ({ item, index, onFileClick }: FileListItemProps) => {
+const FileListItem = memo(function FileListItem({ item, index, onFileClick }: FileListItemProps) {
   const fileLinkTooltip = useResolvedFileLinkTooltip(
     !item.isDirectory ? item.filePath : undefined,
     item.displayPath,
@@ -162,7 +169,7 @@ const FileListItem = ({ item, index, onFileClick }: FileListItemProps) => {
           event.currentTarget.click();
         }
       }}
-      style={getFileListItemStyle(item.isDirectory)}
+      style={item.isDirectory ? DIR_LIST_ITEM_STYLE : FILE_LIST_ITEM_STYLE}
       {...fileLinkTooltip}
     >
       <span
@@ -183,7 +190,7 @@ const FileListItem = ({ item, index, onFileClick }: FileListItemProps) => {
       />
     </div>
   );
-};
+});
 
 const ReadToolGroupBlock = ({ items }: ReadToolGroupBlockProps) => {
   // Default to expanded
@@ -255,12 +262,12 @@ const ReadToolGroupBlock = ({ items }: ReadToolGroupBlockProps) => {
     overflowX: 'hidden',
   };
 
-  const handleFileClick = (openPath: string, isDirectory: boolean, e: React.MouseEvent, lineStart?: number, lineEnd?: number) => {
+  const handleFileClick = useCallback((openPath: string, isDirectory: boolean, e: React.MouseEvent, lineStart?: number, lineEnd?: number) => {
     e.stopPropagation();
     if (!isDirectory) {
       openFile(openPath, lineStart, lineEnd);
     }
-  };
+  }, []);
 
   return (
     <div className="task-container">

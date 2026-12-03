@@ -41,6 +41,8 @@ const EditToolBlock = memo(function EditToolBlock({ items }: EditToolBlockProps)
     oldString,
     newString,
     diff,
+    chunked,
+    hasIncompletePair,
     isError,
     isCompleted,
     lineInfo,
@@ -62,11 +64,12 @@ const EditToolBlock = memo(function EditToolBlock({ items }: EditToolBlockProps)
     return null;
   }
 
-  if (!oldString && !newString) {
+  if (hasIncompletePair || (!oldString && !newString && !chunked)) {
     return <GenericToolBlock name={name} input={normalizedInput} result={result} toolId={toolId} />;
   }
 
-  return <EditFileCard filePath={filePath} target={target} oldString={oldString} newString={newString}
+  return <EditFileCard filePath={filePath} target={target}
+    oldString={chunked ? undefined : oldString} newString={chunked ? undefined : newString}
     diff={diff} lineInfo={lineInfo} extraEditCount={extraEditCount} isError={isError} isCompleted={isCompleted}
     expanded={expanded} onToggle={() => setExpanded((prev) => !prev)} errorOutput={result?.content} />;
 });

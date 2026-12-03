@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 
 import {
   createSession,
@@ -10,6 +12,7 @@ import {
   threadIdForSession,
   workspaceIdFromCreate,
 } from './session.js';
+import { decodeFrame, encodeFrame } from './ws-client.js';
 
 test('sessionIdFromThread strips the thread prefixes', () => {
   assert.equal(sessionIdFromThread('dsh:abc123'), 'abc123');
@@ -112,3 +115,54 @@ test('a legacy history call keeps its own payload shape', async () => {
   });
 });
 
+
+/** A modern host's mux that answers every `session/follow` with the newest record. */
+async function followMux() {
+  const sockets = new Set();
+  const server = createServer();
+  server.on('upgrade', (req, socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    const accept = createHash('sha1')
+      .update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+      + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.on('data', (chunk) => {
+      const frame = decodeFrame(chunk);
+      if (frame?.opcode !== 1) {
+        return;
+      }
+      const { streamId } = JSON.parse(frame.payload.toString('utf8'));
+      const value = { type: 'snapshot', cursor: 'c1', records: [{ seq: 9 }], hasMore: true };
+      socket.write(encodeFrame(1, Buffer.from(JSON.stringify({ type: 'item', streamId, value }))));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `ws://127.0.0.1:${server.address().port}/api/remote.mux`,
+    close: () => {
+      sockets.forEach((socket) => socket.destroy());
+      server.close();
+    },
+  };
+}
+
+test('an earlier history page is still the page asked for after its cursor was evicted', async (t) => {
+  const mux = await followMux();
+  t.after(mux.close);
+  const client = {
+    ...stubClient('modern', { 'session.page': { records: [{ seq: 5 }], hasMore: false } }),
+    muxUrl: () => mux.url,
+    muxHeaders: () => ({}),
+  };
+  await history(client, 'long', 1);
+  // 64 other first pages fill the cursor cache and push the first one out.
+  for (let index = 0; index < 64; index += 1) {
+    await history(client, `other-${index}`, 1);
+  }
+  const page = await history(client, 'long', 1, 9);
+  assert.deepEqual(page, { events: [{ seq: 5 }], hasMore: false });
+  assert.deepEqual(client.calls.map((call) => [call.method, call.payload.beforeSeq, call.payload.throughSeq]),
+    [['session.page', 9, 'c1']]);
+});

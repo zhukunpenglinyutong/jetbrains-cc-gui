@@ -873,6 +873,12 @@ public class CodexMessageHandler implements MessageCallback {
      * @since 1.0.0
      */
     private Message parseServerMessage(com.google.gson.JsonObject msg, Message.Type messageType) {
+        // Checkpoints quote earlier conversation content; command tags inside a
+        // summary are data and must not be filtered as a fresh user instruction.
+        if (messageType == Message.Type.USER && msg.has("isCompactSummary")
+                && !msg.get("isCompactSummary").isJsonNull() && msg.get("isCompactSummary").getAsBoolean()) {
+            return new Message(messageType, this.extractMessageContent(msg), msg);
+        }
         if (isMetaMessage(msg)) {
             return null;
         }

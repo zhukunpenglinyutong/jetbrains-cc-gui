@@ -1271,6 +1271,69 @@ public class GeminiHistoryReaderTest {
                 toolResult.get("is_error").getAsBoolean());
     }
 
+    /**
+     * A compaction CHECKPOINT (live step_type 23) decodes into the compact-summary
+     * envelope the Claude and Codex histories already render, in step order, with the
+     * CLI's {@code <summary>} wrapper stripped and its own timestamp kept.
+     *
+     * <p>Payload shape pinned from a compacted live conversation (agy 1.5.x,
+     * 2026-12-01): field 30 is the checkpoint record, 30.5 the summary, 5.1 the step
+     * timestamp. A retried-API-error step (17) beside it stays out of the transcript,
+     * matching the live stream, which never renders that step type either.
+     */
+    @Test
+    public void liveCheckpointStepDecodesIntoCompactSummaryEnvelope() throws Exception {
+        Path home = cliHome();
+        long seconds = 1796116399L;
+        long nanos = 346560445L;
+        byte[] userPayload = protoMessage(19, protoField(2, "compact this"));
+        byte[] errorPayload = protoField(1, "API error (attempt 1): transport error (Unavailable)");
+        byte[] checkpointPayload = concat(
+                protoVarint(1, 23),
+                protoMessage(5, protoMessage(1, concat(
+                        protoVarint(1, seconds),
+                        protoVarint(2, nanos)))),
+                protoMessage(30, concat(
+                        protoField(5, "<summary>\nRESUMING MY OWN TASK IN PROGRESS.\n</summary>"),
+                        protoVarint(12, 2))));
+        createLiveConversationDb(home, UUID_A,
+                liveStep(14, userPayload),
+                liveStep(17, errorPayload),
+                liveStep(23, checkpointPayload));
+
+        GeminiHistoryReader reader = new GeminiHistoryReader(home, new Gson());
+        List<JsonObject> messages = reader.getSessionMessages(UUID_A, PROJECT);
+
+        assertEquals("user turn + checkpoint only: the error step must not render", 2, messages.size());
+        JsonObject summary = messages.get(1);
+        assertEquals("user", summary.get("type").getAsString());
+        assertTrue("the webview keys the card off raw.isCompactSummary",
+                summary.get("isCompactSummary").getAsBoolean());
+        JsonObject metadata = summary.getAsJsonObject("summarizeMetadata");
+        assertTrue("the CLI wrote this checkpoint, so it is a native compaction",
+                metadata.get("native").getAsBoolean());
+        assertEquals("completed", metadata.get("status").getAsString());
+        assertEquals(seconds * 1000L + nanos / 1_000_000L, metadata.get("timestamp").getAsLong());
+        assertEquals("RESUMING MY OWN TASK IN PROGRESS.", textOf(summary));
+    }
+
+    /** Text after the CLI's wrapper keeps its place; only the closing tag goes. */
+    @Test
+    public void checkpointSummaryKeepsTextAfterTheWrapper() throws Exception {
+        Path home = cliHome();
+        byte[] checkpointPayload = concat(
+                protoVarint(1, 23),
+                protoMessage(30, protoField(5, "<summary>X</summary>\n\nmore")));
+        createLiveConversationDb(home, UUID_A,
+                liveStep(14, protoMessage(19, protoField(2, "compact this"))),
+                liveStep(23, checkpointPayload));
+
+        List<JsonObject> messages = new GeminiHistoryReader(home, new Gson()).getSessionMessages(UUID_A, PROJECT);
+
+        assertEquals(2, messages.size());
+        assertEquals("X\n\nmore", textOf(messages.get(1)));
+    }
+
     private static void insertStepRow(
             PreparedStatement insert,
             int idx,
@@ -1469,6 +1532,14 @@ public class GeminiHistoryReaderTest {
         writeVarint(out, ((long) fieldNumber << 3) | 2);
         writeVarint(out, content.length);
         out.writeBytes(content);
+        return out.toByteArray();
+    }
+
+    /** One varint protobuf field (wire type 0). */
+    private static byte[] protoVarint(int fieldNumber, long value) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeVarint(out, (long) fieldNumber << 3);
+        writeVarint(out, value);
         return out.toByteArray();
     }
 

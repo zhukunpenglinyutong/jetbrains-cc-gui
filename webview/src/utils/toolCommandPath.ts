@@ -283,6 +283,8 @@ export interface ParsedCommandInfo {
 export const COMMAND_TOOL_NAMES = new Set([
   'shell_command', 'exec_command', 'execute_command',
   'executecommand', 'bash', 'run_terminal_cmd',
+  // agy (Antigravity) command tool: `CommandLine` rather than `command`.
+  'run_command',
 ]);
 
 /** Check if a tool name represents a command-executing tool. */

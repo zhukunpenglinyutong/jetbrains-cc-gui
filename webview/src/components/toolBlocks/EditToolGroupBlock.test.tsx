@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import EditToolBlock from './EditToolBlock';
 import EditToolGroupBlock from './EditToolGroupBlock';
-import { openFile, refreshFile, showDiff } from '../../utils/bridge';
+import { computeDiff } from './EditDiffView';
+import { openFile, refreshFile, showDiff, showMultiEditDiff } from '../../utils/bridge';
 import {
   EDIT_GROUP_COLLAPSED_KEY,
   editGroupCollapsePreference,
@@ -28,7 +29,9 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('../../hooks/useIsToolDenied', () => ({ useIsToolDenied: () => false }));
 vi.mock('../../hooks/useResolvedFileLinkTooltip', () => ({ useResolvedFileLinkTooltip: () => ({}) }));
-vi.mock('../../utils/bridge', () => ({ openFile: vi.fn(), refreshFile: vi.fn(), showDiff: vi.fn() }));
+vi.mock('../../utils/bridge', () => ({
+  openFile: vi.fn(), refreshFile: vi.fn(), showDiff: vi.fn(), showMultiEditDiff: vi.fn(),
+}));
 
 const patch = '*** Begin Patch\n*** Add File: a.ts\n+new file\n*** Update File: b.ts\n*** Move to: moved.ts\n@@\n-old line\n+new line\n*** End Patch';
 const success = { type: 'tool_result' as const, content: 'Success' };
@@ -36,6 +39,57 @@ const success = { type: 'tool_result' as const, content: 'Success' };
 describe('shared edit batches', () => {
   beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
   afterEach(cleanup);
+
+  const chunkedEdit = {
+    name: 'multi_replace_file_content',
+    input: { TargetFile: 'a.ts', ReplacementChunks: [
+      { TargetContent: 'old first chunk', ReplacementContent: 'new first chunk' },
+      { TargetContent: 'old second chunk', ReplacementContent: 'new second chunk' },
+    ] },
+    result: success,
+    toolId: 'agy-edit',
+  };
+
+  it('previews every recorded chunk in a single agy edit card', () => {
+    render(<EditToolBlock items={[chunkedEdit]} />);
+    fireEvent.click(screen.getByTitle('tools.diffButton'));
+    expect(screen.getByText('new first chunk')).toBeTruthy();
+    expect(screen.getByText('new second chunk')).toBeTruthy();
+    expect(showDiff).not.toHaveBeenCalled();
+  });
+
+  it('does not preview a missing Replacement as a deletion while inputs are enriched', () => {
+    const partial = { name: 'edit_file', input: { Path: 'a.ts', Target: 'before' }, toolId: 'partial' };
+    const { container, rerender } = render(<EditToolBlock items={[partial]} />);
+    expect(container.querySelector('.edit-file-card')).toBeNull();
+    rerender(<EditToolBlock items={[partial, { ...partial, toolId: 'other', input: { Path: 'b.ts', Target: 'before' } }]} />);
+    expect(container.querySelector('.task-header')?.textContent).not.toContain('-1');
+    expect(container.querySelector('.task-header')?.textContent).not.toContain('-2');
+  });
+
+  it('keeps all chunks and failed write output available in a batch', () => {
+    const { container } = render(<EditToolBlock items={[
+      chunkedEdit,
+      { name: 'write_file', input: { Path: 'b.ts', Content: 'new file' }, toolId: 'agy-write',
+        result: { ...success, content: 'Target already exists', is_error: true } },
+    ]} />);
+    const rows = container.querySelectorAll('.file-list-item');
+    fireEvent.click(rows[0].querySelector('button')!);
+    expect(screen.getByText('new first chunk')).toBeTruthy();
+    expect(screen.getByText('new second chunk')).toBeTruthy();
+    fireEvent.click(rows[1].querySelector('button')!);
+    expect(screen.getByText('Target already exists')).toBeTruthy();
+    expect(showDiff).not.toHaveBeenCalled();
+  });
+
+  it('previews a large replacement while retaining its unchanged boundaries', () => {
+    const oldLines = ['shared start', ...Array.from({ length: 2000 }, (_, index) => `old ${index}`), 'shared end'];
+    const newLines = ['shared start', ...Array.from({ length: 2000 }, (_, index) => `new ${index}`), 'shared end'];
+    const diff = computeDiff(oldLines, newLines);
+    expect(diff).toMatchObject({ additions: 2000, deletions: 2000 });
+    expect(diff.lines[0]).toEqual({ type: 'unchanged', content: 'shared start' });
+    expect(diff.lines.at(-1)).toEqual({ type: 'unchanged', content: 'shared end' });
+  });
 
   it('batches every patch file with Claude edits and previews supplied hunks', () => {
     const { container } = render(<EditToolBlock items={[
@@ -238,6 +292,109 @@ describe('EditToolGroupBlock collapse preference', () => {
     expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(3)');
   });
 
+  it('merges the edits of one file into a single row and diffs them together', () => {
+    const sameFileEdits: typeof items = [
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'a', new_string: 'b' }, result: { type: 'tool_result', content: 'done' } },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'c', new_string: 'd' }, result: { type: 'tool_result', content: 'done' } },
+      { name: 'Edit', input: { file_path: '/project/two.ts', old_string: 'old', new_string: 'new' } },
+    ];
+    const { container, getByRole, getAllByTitle } = render(<EditToolGroupBlock items={sameFileEdits} />);
+    // Two rows for three edit operations; the header still counts operations.
+    expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+    expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(3)');
+    const mergedRow = container.querySelectorAll('.file-list-item')[0];
+    expect(mergedRow.textContent).toContain('tools.editGroupEditCount');
+    expect(mergedRow.textContent).toContain('+2');
+    expect(mergedRow.textContent).toContain('-2');
+    // The merged row is settled only because both of its edits are.
+    expect(mergedRow.querySelector('.tool-status-indicator')?.className).toContain('completed');
+    expect(getByRole('status').textContent).toContain('2/3 finished');
+
+    fireEvent.click(getAllByTitle('tools.showDiffInIdea')[0]);
+    expect(showMultiEditDiff).toHaveBeenCalledExactlyOnceWith('/project/one.md', [
+      { oldString: 'a', newString: 'b', replaceAll: undefined },
+      { oldString: 'c', newString: 'd', replaceAll: undefined },
+    ]);
+    expect(showDiff).not.toHaveBeenCalled();
+    // A file edited once keeps the single-edit diff.
+    fireEvent.click(getAllByTitle('tools.showDiffInIdea')[1]);
+    expect(showDiff).toHaveBeenCalledExactlyOnceWith('/project/two.ts', 'old', 'new', 'tools.editPrefix');
+  });
+
+  it('keeps a merged row unsettled while one of its edits is still running or failed', () => {
+    const sameFileEdits: typeof items = [
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'a', new_string: 'b' }, result: { type: 'tool_result', content: 'done' } },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'c', new_string: 'd' } },
+    ];
+    const { container, rerender } = render(<EditToolGroupBlock items={sameFileEdits} />);
+    const rowStatus = () => container.querySelector('.file-list-item .tool-status-indicator')?.className;
+    expect(rowStatus()).toContain('pending');
+
+    rerender(<EditToolGroupBlock items={[
+      sameFileEdits[0],
+      { ...sameFileEdits[1], result: { type: 'tool_result', content: 'denied', is_error: true } },
+    ]} />);
+    expect(rowStatus()).toContain('error');
+    expect(container.querySelectorAll('.file-list-item')).toHaveLength(1);
+  });
+
+  it('leaves still-running edits out of a merged diff', () => {
+    const { getAllByTitle } = render(<EditToolGroupBlock items={[
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'a', new_string: 'b' }, result: { type: 'tool_result', content: 'done' } },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'c', new_string: 'd' }, result: { type: 'tool_result', content: 'done' } },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'e', new_string: 'f' } },
+    ]} />);
+    fireEvent.click(getAllByTitle('tools.showDiffInIdea')[0]);
+    expect(showMultiEditDiff).toHaveBeenCalledExactlyOnceWith('/project/one.md', [
+      { oldString: 'a', newString: 'b', replaceAll: undefined },
+      { oldString: 'c', newString: 'd', replaceAll: undefined },
+    ]);
+  });
+
+  it('shows a denial on the merged row as soon as the group re-renders', () => {
+    const sameFileEdits: typeof items = [
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'a', new_string: 'b' }, result: { type: 'tool_result', content: 'done' }, toolId: 'first' },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'c', new_string: 'd' }, toolId: 'second' },
+    ];
+    const { container, rerender } = render(<EditToolGroupBlock items={sameFileEdits} />);
+    const rowStatus = () => container.querySelector('.file-list-item .tool-status-indicator')?.className;
+    expect(rowStatus()).toContain('pending');
+    window.__deniedToolIds = new Set(['second']);
+    try {
+      // Same items: the row must re-read the denied set like the header does.
+      rerender(<EditToolGroupBlock items={sameFileEdits} />);
+      expect(rowStatus()).toContain('error');
+    } finally {
+      window.__deniedToolIds = undefined;
+    }
+  });
+
+  it('leaves failed edits out of a merged diff instead of hiding it behind them', () => {
+    const { getAllByTitle } = render(<EditToolGroupBlock items={[
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'a', new_string: 'b' }, result: { type: 'tool_result', content: 'done' } },
+      { name: 'Edit', input: { file_path: '/project/one.md', old_string: 'c', new_string: 'd' }, result: { type: 'tool_result', content: 'failed', is_error: true } },
+    ]} />);
+    expect(getAllByTitle('tools.showDiffInIdea')).toHaveLength(1);
+    fireEvent.click(getAllByTitle('tools.showDiffInIdea')[0]);
+    // Only the applied edit remains, so it falls back to the single-edit diff.
+    expect(showMultiEditDiff).not.toHaveBeenCalled();
+    expect(showDiff).toHaveBeenCalledExactlyOnceWith('/project/one.md', 'a', 'b', 'tools.editPrefix');
+  });
+
+  it('previews every supplied hunk of a merged row in one place', () => {
+    const { container } = render(<EditToolGroupBlock items={[
+      { name: 'apply_patch', input: { patch }, result: success, toolId: 'patch' },
+      { name: 'apply_patch', input: { patch }, result: success, toolId: 'patch-again' },
+    ]} />);
+    // a.ts and moved.ts each appear once although two patches touched them.
+    expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+    expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(4)');
+    fireEvent.click(container.querySelectorAll('.file-list-item')[1].querySelector('button')!);
+    expect(screen.getAllByText('old line')).toHaveLength(2);
+    expect(screen.getAllByText('new line')).toHaveLength(2);
+    expect(showDiff).not.toHaveBeenCalled();
+  });
+
   it('applies live changes until the user manually toggles the group', () => {
     const { container } = render(<EditToolGroupBlock items={items} />);
     act(() => editGroupCollapsePreference.set(true));
@@ -289,5 +446,44 @@ describe('EditToolGroupBlock collapse preference', () => {
     fireEvent.click(getAllByTitle('tools.showDiffInIdea')[0]);
     expect(showDiff).toHaveBeenCalledWith('/project/one.ts', 'old', 'new', 'tools.editPrefix');
     expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+  });
+
+  it('updates header and per-row line stats when edit_file parameters are enriched mid-stream', () => {
+    editGroupCollapsePreference.set(false);
+    const { container, rerender } = render(<EditToolGroupBlock items={[
+      { name: 'edit_file', input: { Path: '/project/one.ts' }, toolId: 'e1' },
+      { name: 'edit_file', input: { Path: '/project/two.ts' }, toolId: 'e2' },
+    ]} />);
+
+    const headerBefore = container.querySelector('.task-header')?.textContent ?? '';
+    expect(headerBefore).toContain('(2)');
+    expect(headerBefore).not.toMatch(/\+\d+/);
+    expect(headerBefore).not.toMatch(/-\d+/);
+
+    rerender(<EditToolGroupBlock items={[
+      {
+        name: 'edit_file',
+        input: { Path: '/project/one.ts', Target: 'old a', Replacement: 'new a1\nnew a2' },
+        result: { type: 'tool_result' as const, content: 'done' },
+        toolId: 'e1',
+      },
+      {
+        name: 'edit_file',
+        input: { Path: '/project/two.ts', Target: 'old b', Replacement: 'new b' },
+        result: { type: 'tool_result' as const, content: 'done' },
+        toolId: 'e2',
+      },
+    ]} />);
+
+    const headerAfter = container.querySelector('.task-header')?.textContent ?? '';
+    expect(headerAfter).toContain('+3');
+    expect(headerAfter).toContain('-2');
+
+    const rows = container.querySelectorAll('.file-list-item');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('+2');
+    expect(rows[0].textContent).toContain('-1');
+    expect(rows[1].textContent).toContain('+1');
+    expect(rows[1].textContent).toContain('-1');
   });
 });

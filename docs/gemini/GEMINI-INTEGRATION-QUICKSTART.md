@@ -26,6 +26,72 @@ Key boundaries:
 - Node services: `ai-bridge/services/gemini/`
 - Shared router: `SessionProviderRouter` (Java) and `ai-bridge/channel-manager.js`
 
+## Tool Surface
+
+agy's tool calls retain their native argument names: the live bridge merges
+`step_update.tool_info.parameters` with complete stored call arguments, and the
+history reader parses stored call arguments as-is. Later sparse events retain
+previously received fields. Database writes can lag behind a tool's DONE event,
+so parameter reconciliation continues through the final result without replaying
+tool results. Both paths keep agy's Go-style **PascalCase** keys
+(`Path`, `Content`, `Target`, `CommandLine`, …) and lowercase tool names
+(`write_file`, `edit_file`, `update_steps`), so the mapping lives in one place —
+the webview normalization layer (`utils/toolConstants.ts`,
+`utils/toolInputNormalization.ts`, `utils/todoToolNormalization.ts`). Live and
+restored sessions use the same mappings.
+
+Edit previews and the file ledger wait for both sides of a replacement edit.
+An absent replacement is an incomplete input; an explicit empty replacement
+records a deletion.
+
+When a tool row and its agent row both record the same native call ID, the
+tool row owns that call. Matching another same-file call from agent records
+must exclude it so parallel edits cannot inherit each other's arguments.
+
+Per-step usage is emitted during the turn and reconciled at its result. The
+stream's user-step index also bounds the final database read, so a delayed
+SQLite commit cannot append the previous turn's usage.
+
+| agy tool | Arguments | Plugin surface |
+| --- | --- | --- |
+| `update_steps` | `{steps:[{title,status}]}` | Replaces the **Tasks** list with up to 12 steps |
+| `write_file` | `{Path, Content, Overwrite, Append}` | Edit card + **Edits/files** tab (diff, undo) |
+| `write_to_file` | `{TargetFile, CodeContent, Overwrite, Append}` | same |
+| `edit_file` | `{Path, Target, Replacement, AllowMultiple}` or `{Path, Edits:[{Target, Replacement, AllowMultiple}]}` | same, with all recorded chunks in the expanded preview |
+| `replace_file_content`, `multi_replace_file_content` | `{TargetFile, TargetContent, ReplacementContent, AllowMultiple}` or `{TargetFile, ReplacementChunks:[{TargetContent, ReplacementContent, AllowMultiple}]}` | same, one operation per chunk |
+| `read_file` | `{Path}` (+ `StartLine`/`EndLine`) | read card whose path opens in the IDE |
+| `view_file` | `{AbsolutePath, StartLine, EndLine}` | same |
+| `list_dir` | `{DirectoryPath}` | list card |
+| `grep_search` | `{Query, SearchDirectory}` | search card (pattern as the summary) |
+| `find_by_name` | `{Pattern, SearchPath}` | find card |
+| `run_command` | `{CommandLine, Cwd, WaitMsBeforeAsync, toolSummary, NotificationTimeoutSeconds}` | command card (command + summary) |
+| `search_web` | `{Query}` | web-search card |
+| `read_url_content` | `{Url}` | web-fetch card (URL as the summary) |
+| `manage_task` | `{Action: list\|kill\|status\|send_input, TaskId, Input}` | background-task control card — **not** a plan entry |
+| `invoke_subagent`, `manage_subagents` | `{Subagents:[{TypeName, Role, Prompt}]}`, conversation ids | subagent rows |
+
+A plain create is recorded as an addition, including when the file is empty.
+Undo and diff review validate the current file against the recorded creation
+before offering to delete it. `Overwrite` and `Append` leave the previous
+content unknown, so the plugin shows the recorded text and refuses Undo.
+For `AllowMultiple` edits, the transcript records the replacement but omits
+the match locations. Undo refuses those edits because identical replacement
+text may already have been present elsewhere in the file.
+
+The plugin remembers which edit operations were reviewed. Later edits to the
+same file stay visible, including after reopening the session.
+
+A successful `update_steps` call replaces the session checklist. An empty list
+clears it, and pending or failed calls leave the previous list in place. The
+panel maps `done` to completed and preserves `pending`, `in_progress`,
+`skipped`, and `failed` even after the turn settles.
+
+`manage_task` is *not* a todo tool — it lists, kills, reads the status of, or
+writes input to **backgrounded** work (`run_command` past `WaitMsBeforeAsync`,
+crons, timers). It stays a tool card: the print stream only emits
+`init` / `step_update` / `result`, so there is no background-task snapshot to
+drive a list. Adding such a list would need its own stream event.
+
 ## Runtime Ownership
 
 The plugin does not install or configure the Gemini CLI.
@@ -34,6 +100,87 @@ The plugin does not install or configure the Gemini CLI.
 - The plugin resolves the installed CLI and never writes CLI-owned configuration.
 - Conversation storage under the CLI home is CLI-owned: the plugin reads it and
   deletes only whole conversation databases on explicit user request.
+
+## Subscription Quota
+
+Open the chat toolbar's provider menu and hover over **Antigravity CLI** to open
+the quota panel. Hover waits briefly before starting the CLI query, so moving
+away before the delay expires cancels it. Keyboard focus on the provider row
+opens the panel immediately. The panel shows the remaining percentage and local
+reset time for each available Gemini, Gemini Argon, and shared Claude/GPT window.
+Use Right Arrow to focus the panel and Left Arrow to return to the provider row.
+The selected chat model does not filter this account-wide view. Missing windows,
+out-of-range fractions, and invalid or already-passed reset times (an unused
+window reports the Unix epoch) are not shown. 0% is distinct
+from a nonzero remainder below 1%.
+
+The context bar in an Antigravity chat shows the same data reduced to the
+selected model's billing family: remaining becomes used (100 − remaining), and
+the 5h window binds the compact bar when the CLI reports it. The context bar
+queries when you select Antigravity and refreshes every 120 seconds while it is
+active. After the first reading, a failed refresh shows "unavailable" until a
+usable reading returns.
+
+The AI Bridge runs `agy --print /usage --output-format json` in the same native
+or WSL runtime used for chat, reusing the chat CLI lookup (including explicit
+`GEMINI_BIN` / `GEMINI_PATH` / `GEMINI_CLI_PATH` overrides and the native Windows
+standalone directory `%LOCALAPPDATA%\agy\bin`). The version check and `/usage`
+use the same executable and child environment. As in CC Switch's CLI path,
+the probe removes `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` from that
+child environment so it queries the official CLI login rather than an API-key
+endpoint. It does not read Google tokens, directly call Google's quota endpoints,
+or change accounts. Builds below 1.1.11, prereleases and unverifiable versions
+are blocked because an old build can interpret `/usage` as a model prompt. If
+an otherwise qualified launcher actually reports a model turn instead of a
+structured `usage` result, automatic probes are paused for ten minutes.
+
+The provider menu queries on open; the context bar polls every 120 seconds
+during Antigravity chats. Both go through one shared reader: concurrent
+requests share one in-flight probe without blocking extra worker threads, a
+successful snapshot can be reused for 30 seconds with its original update
+time, and the ten-minute pause after a legacy model turn applies to every
+consumer. If a refresh fails, the previous snapshot is not presented as
+current.
+
+## Compaction
+
+`/compact` needs **no dedicated bridge command** — unlike Codex, whose app-server
+takes prompts and therefore needs a separate native compaction RPC. Print mode
+expands a leading slash command itself, so the plugin sends the user's text as it
+would any other turn. Verified on agy 1.5.21 with the plugin's own argv
+(`--input-format stream-json --output-format stream-json`): the CLI logs
+`Print mode: expanded slash command "compact" (system)` and runs the compaction as
+a real turn. What print mode *refuses* is the interactive-only set (`/clear`,
+`/resume`, `/rewind`, the plugin manager) and what it *answers without a turn* is
+the read-only report set — `agy -p "/help"` prints exactly `/agents /changelog
+/config /credits /effort /help /hooks /model /permissions /plugin /skills /usage`.
+`/compact` is in neither list. The feature flag `enable-compact-slash-command`
+(default on) gates it in the CLI; the plugin never writes CLI configuration, so a
+user who disabled it gets the CLI's own behaviour.
+
+Because a compaction turn ends `SUCCESS` with **no answer text** — the CLI rewrote
+the trajectory instead of replying — the bridge must not render it as an empty
+reply. Both ends therefore report the CLI's own checkpoint (storage `step_type`
+23), never a synthesized summary:
+
+- **Live:** at result time with no text emitted, the bridge reads the newest
+  checkpoint written after this turn's user step and emits it as a `[MESSAGE]`
+  user-shaped envelope with `isCompactSummary`. The turn then closes normally
+  instead of waiting on an empty answer.
+- **History:** `GeminiHistoryReader` decodes the same step into the same envelope,
+  in step order.
+- **Webview:** any message whose `raw.isCompactSummary` is true renders as the
+  collapsible compact-summary card (`CompactSummaryBlock`) that Claude and Codex
+  already use; the metadata marks it `native` because the CLI wrote it.
+
+Gemini's live marker messages pass through `CodexMessageHandler`. It preserves
+checkpoint text verbatim, including quoted command tags, without treating the
+summary as a new user instruction or replacing a pending user message.
+
+System notices (`step_type: "system_message"`) are a known member of the print-mode
+step vocabulary but have no captured body field yet, so the bridge logs them
+instead of rendering text from a guessed key — the compaction card does not depend
+on that path.
 
 ## CLI Storage Contract
 
@@ -64,15 +211,18 @@ steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER,
 
 `idx` orders the conversation. `step_type` is an **integer enum** (verified across
 18 sampled live databases — histogram {14: 21, 15: 167, 132: 140, 101: 18}; the
-full live corpus adds types **17/23/90/98 — 331 steps** of CLI-injected/context
-bookkeeping):
+full live corpus adds types **17/23/90/98 — 331 steps**, of which 23 is the
+compaction checkpoint and 17 a retried API failure, both decoded/skipped
+deliberately below, and the rest CLI bookkeeping):
 
 | Value | Meaning | Reader behavior |
 | --- | --- | --- |
 | 14 | user turn | decode user text |
 | 15 | agent turn | decode agent text + tool calls |
 | 132 | executed tool call | decode call + result |
-| 101, 17/23/90/98 (and others) | CLI bookkeeping / notices | skipped, one summary log line per load |
+| 23 | compaction checkpoint | decode `30.5` into the compact-summary card |
+| 17 | retried API failure (`error_message`) | skipped on purpose — the live stream does not render it either |
+| 101, 90, 98 (and others) | CLI bookkeeping / notices | skipped, one summary log line per load |
 
 `status` is an integer (3 = completed on live data).
 
@@ -95,6 +245,13 @@ bookkeeping):
     agent step's `20.7` entry → the reader deduplicates tool_use envelopes by id)
   - `140` — render/result: `140.1` is a repeated key/value list (key `toolSummary`
     at `{1,2}`), `140.2` is the result text (preferred content)
+- **Checkpoint (23):** top-level field `30` is the checkpoint record —
+  `30.5` is the summary text, wrapped in a `<summary>` element the terminal renders
+  as a card (stripped before it reaches the webview, which renders the body as
+  Markdown); `30.12` is the step index the checkpoint was taken at and `30.11` the
+  previous checkpoint's index (chained compactions). Neither index is surfaced: the
+  card's count label counts messages, so reporting step indices there would be a
+  different unit wearing the wrong name.
 - Top-level field 1 is a varint echo of `step_type` — never a string.
 
 The reader also honours a **flat fixture shape** (fields 1–4 as strings: user
@@ -144,7 +301,7 @@ source only, never a listing source.
 | --- | --- |
 | List | Cache first, filtered to entries whose `conversations/<id>.db` still exists (skip `is_internal`, non-object summaries, blank or whitelist-violating ids — the whitelist runs before any path is built); when no entry survives, scan `conversations/*.db` mtimes with titles from `conversation_summaries.db` (best-effort). Shared `{success, sessions[], sessionCount, total}` envelope. |
 | Project scope | `WorkspaceURIs` matched via `HistoryPathMatcher` (exact, `/tmp`↔`/private/tmp`, parent/child); `last_conversations.json` ids count as matches. |
-| Load | Whitelist `^[A-Za-z0-9._-]+$` → open the db read-only (`?mode=ro` + `PRAGMA query_only`; temp copy of db+sidecars when a live WAL defeats ro) → decode steps in `idx` order → Claude-compatible envelopes (`user`/`assistant` with `text`/`tool_use`/`tool_result` blocks). |
+| Load | Whitelist `^[A-Za-z0-9._-]+$` → open the db read-only (`?mode=ro` + `PRAGMA query_only`; temp copy of db+sidecars when a live WAL defeats ro) → decode steps in `idx` order → Claude-compatible envelopes (`user`/`assistant` with `text`/`tool_use`/`tool_result` blocks, plus a `user` envelope carrying `isCompactSummary` for each compaction checkpoint). |
 | Export | Same envelope list through the shared `HistoryExportService` → `{sessionId, title, provider, messages}` download. |
 | Delete | Whitelist + bounds check → remove `<id>.db` **and** its `-shm`/`-wal` sidecars; nothing else is pruned (CLI-owned caches stay untouched). |
 

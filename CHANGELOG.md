@@ -1,3 +1,47 @@
+##### **2026年12月1日（v0.6.8）**
+
+English:
+
+✨ Features
+- **Codex usage in the context bar** (#2117, #2118, #2129, #2130): the input bar shows how much of your Codex subscription quota is used, each window labeled by its real length, with the plan tier in the tooltip. It appears when the conversation runs on the Codex CLI login. Readings past their reset time are hidden here and in the provider menu (by @toxeh, @saligia3173, @zhukunpenglinyutong)
+- **Antigravity quota in the provider menu** (#2117): hover Antigravity in the provider menu to see the account's quota windows, and the context bar shows the usage of the pool the selected model draws from (by @saligia3173, @zhukunpenglinyutong)
+- **Antigravity task plans, file edits and compaction** (#2132): agy's plan fills the Tasks tab, its file edits show in edit cards and the changed-files list with undo, and a `/compact` turn shows the summary card instead of an empty reply (by @saligia3173, @zhukunpenglinyutong)
+- **Edits to the same file share one row** (#2131): the edit group shows one row per file with the number of edits, and its diff shows them combined (by @Mrlihao, @zhukunpenglinyutong)
+
+🔧 Improvements
+- **A follow-up reply that arrives after a turn stays in one bubble** (#2132) instead of splitting into a bubble per piece (by @saligia3173, @zhukunpenglinyutong)
+- **A hint under failed browser tool calls** (#2104, #2124): when a browser tool call fails because the browser cannot be reached or the page address cannot be verified, a short note explains that the error comes from that tool and how to report it. Browser control itself is not changed (by @Faq)
+
+🐛 Fixes
+- **OMP's ask tool no longer hangs on omp 19** (#2115): from omp 19 the `ask` tool sends a whole HTML form, which the plugin never answered. Each field is now asked in the question dialog, including the yes/no cards of omp 19.4, and an answer that breaks a field's rule is asked once more with the reason (by @Sojiroh)
+- **MiniMax history shows again with mcode 0.7.x and newer** (#2116): the history list stayed empty and reopening a session failed with "Session history not found". Compacted sessions no longer show their recent turns twice (by @whyz23901, @zhukunpenglinyutong)
+- **DSH history shows the reply text** (#2121, #2125): reopened DSH sessions showed tool cards without the replies, the list showed 0 messages, image-only prompts disappeared and some failed tools showed as successful (by @Faq, @zhukunpenglinyutong)
+- **Settings, hooks and session conversion work in WSL projects** (#2060, #2126): on `\\wsl.localhost` paths, saving settings, saving or toggling a hook, and converting a session failed, because the IDE's WSL file system has no file locks. A converted session also keeps its file permissions instead of becoming readable by other users (by @Faq, @zhukunpenglinyutong)
+- **Adding a provider works when `config.json` has no provider list** (#2126): a `claude` or `codex` section holding only `current` made adding or saving a provider fail (by @Faq)
+- **Closed dialogs no longer stay on screen** (#2126): the chat panel could keep showing a closed confirm, provider or hook dialog until it was resized (by @Faq)
+
+中文：
+
+✨ 新功能
+- **上下文栏显示 Codex 用量**（#2117、#2118、#2129、#2130）：输入框上方显示 Codex 订阅额度的已用比例，每个窗口按实际时长标注，悬停提示中显示套餐等级。仅在对话使用 Codex CLI 登录账号时显示。已过重置时间的读数在这里和 Provider 菜单中都会隐藏（by @toxeh、@saligia3173、@zhukunpenglinyutong）
+- **Provider 菜单显示 Antigravity 额度**（#2117）：在 Provider 菜单中悬停 Antigravity 即可查看账号的各个额度窗口，上下文栏显示当前模型所用额度池的用量（by @saligia3173、@zhukunpenglinyutong）
+- **Antigravity 任务计划、文件编辑和上下文压缩**（#2132）：agy 的计划会显示在 Tasks 标签页，文件编辑会显示在编辑卡片和改动文件列表中并支持撤销，`/compact` 回合显示摘要卡片，不再是空回复（by @saligia3173、@zhukunpenglinyutong）
+- **同一文件的多次编辑合并为一行**（#2131）：编辑组中每个文件只占一行并显示编辑次数，diff 中显示合并后的全部改动（by @Mrlihao、@zhukunpenglinyutong）
+
+🔧 优化
+- **回合结束后到达的后续回复保持在一个气泡中**（#2132），不再每段拆成一个气泡（by @saligia3173、@zhukunpenglinyutong）
+- **浏览器工具调用失败时给出提示**（#2104、#2124）：浏览器工具因无法连接浏览器或无法确认页面地址而失败时，卡片下方会说明该错误来自这个工具，并提示如何反馈。浏览器控制本身没有变化（by @Faq）
+
+🐛 修复
+- **omp 19 上 OMP 的 ask 工具不再卡住**（#2115）：从 omp 19 起，`ask` 工具会一次发送整个 HTML 表单，插件此前没有应答。现在会在问题对话框中逐项询问，包括 omp 19.4 的是/否卡片；不符合字段规则的回答会附上原因再询问一次（by @Sojiroh）
+- **mcode 0.7.x 及以上版本的 MiniMax 历史恢复显示**（#2116）：此前历史列表为空，重新打开会话会报 “Session history not found”。压缩过的会话不再把最近的回合显示两遍（by @whyz23901、@zhukunpenglinyutong）
+- **DSH 历史显示回复内容**（#2121、#2125）：重新打开 DSH 会话时只有工具卡片没有回复，列表显示 0 条消息，只有图片的提示词会消失，部分失败的工具显示为成功（by @Faq、@zhukunpenglinyutong）
+- **WSL 项目中可以保存设置、Hooks 并转换会话**（#2060、#2126）：在 `\\wsl.localhost` 路径下，保存设置、保存或开关 hook、转换会话都会失败，因为 IDE 的 WSL 文件系统不支持文件锁。转换后的会话也会保留原有文件权限，不再变成其他用户可读（by @Faq、@zhukunpenglinyutong）
+- **`config.json` 中没有供应商列表时也能添加供应商**（#2126）：`claude` 或 `codex` 段只有 `current` 时，添加或保存供应商会失败（by @Faq）
+- **关闭的对话框不再残留在界面上**（#2126）：聊天面板此前可能一直显示已关闭的确认、供应商或 hook 对话框，直到调整面板大小（by @Faq）
+
+---
+
 ##### **2026年11月25日（v0.6.7）**
 
 English:

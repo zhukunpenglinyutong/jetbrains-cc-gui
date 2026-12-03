@@ -87,18 +87,6 @@
     "optional": "Optional"
   },
   "chat": {
-    "planUsage": {
-      "unavailable": "Utilisation indisponible",
-      "dash": "Utilisation —",
-      "loading": "Chargement de l'utilisation…",
-      "tooltipWindow": "{{period}} {{percent}}%",
-      "tooltipWindowWithReset": "{{period}} {{percent}}% · réinitialise {{value}}",
-      "clickToSwitch": "Cliquez pour changer de période",
-      "switchWindowHint": "Cliquez sur le libellé de période pour changer de fenêtre",
-      "worstHint": "Le point montre la pire fenêtre ({{color}})",
-      "worstDot": "Pire fenêtre : {{color}}",
-      "stale": "Les données peuvent être obsolètes (échec de l'actualisation)"
-    },
     "sendMessage": "Envoyer un message à {{provider}}",
     "createNewSession": "Créer une nouvelle session",
     "confirmNewSession": "La session actuelle contient des messages, êtes-vous sûr de vouloir créer une nouvelle session ?",
@@ -264,9 +252,30 @@
       "other": "Tâche"
     },
     "planUsage": {
+      "title": "Utilisation du forfait Claude",
       "balanceLabel": "Solde : ",
       "balanceRemaining": "Solde : {{value}}",
-      "balanceDetail": "Total {{total}} · Utilisé {{used}}"
+      "balanceDetail": "Total {{total}} · Utilisé {{used}}",
+      "grokTitle": "Utilisation du forfait Grok",
+      "geminiTitle": "Utilisation du forfait Antigravity",
+      "codexTitle": "Utilisation du forfait Codex",
+      "seriesGemini": "Gemini",
+      "series3p": "Claude et GPT",
+      "staleIdle": "Dernière lecture. Elle sera actualisée lors de votre prochaine utilisation de Grok",
+      "loading": "Chargement de l'utilisation…",
+      "unavailable": "Utilisation indisponible",
+      "dash": "Utilisation —",
+      "tooltipWindow": "{{period}} · {{percent}} utilisé",
+      "tooltipReset": "Réinitialisation : {{value}} (heure locale)",
+      "clickToSwitch": "Cliquez pour changer de période",
+      "worstHint": "Le point montre la pire fenêtre ({{color}})",
+      "paceColors": {
+        "green": "vert",
+        "yellow": "jaune",
+        "red": "rouge",
+        "neutral": "inconnu"
+      },
+      "stale": "Les données peuvent être obsolètes (échec de l'actualisation)"
     }
   },
   "settings": {
@@ -1452,17 +1461,37 @@
       "empty": "Aucun fournisseur disponible",
       "switched": "Basculé vers {{provider}}"
     },
-    "codexQuota": {
-      "title": "Quota Codex",
+    "antigravityQuota": {
+      "title": "Quota Antigravity",
+      "cliMissing": "Installez Antigravity CLI (agy) pour consulter le quota.",
+      "cliOutdated": "Antigravity CLI {{version}} ou une version ultérieure est requis. Exécutez agy update.",
+      "noQuota": "Aucun quota reçu. Vérifiez le compte connecté à agy.",
+      "timeout": "Délai de consultation du quota dépassé. Rouvrez ce panneau pour réessayer.",
+      "queryFailed": "Impossible de récupérer le quota. Rouvrez ce panneau pour réessayer.",
+      "buckets": {
+        "gemini-5h": "Gemini · 5 heures",
+        "gemini-weekly": "Gemini · Hebdomadaire",
+        "gemini-argon-wtu-weekly": "Gemini Argon · Hebdomadaire",
+        "3p-5h": "Claude et GPT · 5 heures",
+        "3p-weekly": "Claude et GPT · Hebdomadaire"
+      }
+    },
+    "providerQuota": {
       "loading": "Chargement du quota...",
       "unavailable": "Quota indisponible",
       "lastUpdated": "Mis à jour {{value}}",
-      "fiveHour": "Utilisation 5 h",
-      "weekly": "Utilisation hebdomadaire",
       "windowRemainingPercent": "{{percent}}% restant",
       "windowRemainingPercentWithReset": "{{percent}}% restant · Réinitialisation {{value}}",
       "windowUsedOnly": "{{used}} utilisé",
-      "windowUnavailable": "Indisponible",
+      "windowUnavailable": "Indisponible"
+    },
+    "codexQuota": {
+      "title": "Quota Codex",
+      "fiveHour": "Utilisation 5 h",
+      "weekly": "Utilisation hebdomadaire",
+      "monthly": "Utilisation mensuelle",
+      "periodUsage": "Utilisation sur {{period}}",
+      "reset": "Le quota a été réinitialisé. Rouvrez le menu après la prochaine requête à Codex pour voir la consommation à jour.",
       "apiKeyMode": "Le mode clé API n'a pas de quota d'abonnement"
     },
     "nodeProcesses": {
@@ -1725,6 +1754,11 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "browserAccessHint": {
+      "title": "Cette erreur de navigateur s'est produite en dehors de CC GUI",
+      "description": "Un outil de navigation externe n'a pas pu accéder à la page. Il ne s'agit pas d'une erreur de CC GUI.",
+      "report": "Veuillez la signaler au fournisseur de cet outil."
+    },
     "toolCall": "Appel d'outil",
     "runCommand": "Exécuter commande",
     "commandRead": "Lire {{path}}",
@@ -1768,6 +1802,10 @@
     "showDiffInIdea": "Afficher les modifications dans IDEA",
     "diffButton": "Diff",
     "editBatchTitle": "Modification de fichiers en masse",
+    "editGroupProgress": "{{completed}}/{{total}} terminées",
+    "editGroupAllCompleted": "Tout est terminé",
+    "editGroupFailed": "Échecs : {{count}}",
+    "editGroupEditCount": "{{count}} modifications",
     "searchBatchTitle": "Recherche en lot",
     "editPrefix": "Modifier : {{fileName}}",
     "lineRange": "Lignes {{start}}-{{end}}",

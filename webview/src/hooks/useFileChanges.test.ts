@@ -1073,3 +1073,211 @@ describe('useFileChanges', () => {
     expect(result.current).toEqual([]);
   });
 });
+
+// agy (Antigravity CLI) keeps its tool arguments in Go-style PascalCase in both
+// the live stream and stored conversations, so the ledger has to read them
+// through the shared normalizer instead of demanding snake_case keys.
+describe('agy (Antigravity) PascalCase edit arguments', () => {
+  const snapshot = (messages: ClaudeMessage[]) => ({
+    messages, currentSessionId: 'session-agy', getContentBlocks,
+    findToolResult: makeFindToolResult(messages),
+  });
+
+  it('records a write_file call as an added file with its content', () => {
+    const messages = [
+      assistantWithTools([{ id: 'w1', name: 'write_file', input: {
+        Path: '/proj/app.yml', Content: 'a: 1\nb: 2', Overwrite: false,
+      } }]),
+      userWithResults([{ toolUseId: 'w1' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]).toMatchObject({ filePath: '/proj/app.yml', status: 'A', additions: 2, deletions: 0 });
+    expect(result.current[0].operations[0]).toMatchObject({
+      newString: 'a: 1\nb: 2', fileChangeKind: 'add',
+    });
+  });
+
+  it.each([
+    ['write_file', { Path: '/proj/empty.txt', Content: '' }],
+    ['write_to_file', { TargetFile: '/proj/empty.txt', CodeContent: '' }],
+  ])('records an empty %s creation for validated Undo', (name, input) => {
+    const messages = [
+      assistantWithTools([{ id: 'empty', name, input }]),
+      userWithResults([{ toolUseId: 'empty' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current[0]).toMatchObject({ status: 'A', additions: 0, deletions: 0 });
+    expect(result.current[0].operations[0]).toMatchObject({ fileChangeKind: 'add', newString: '' });
+  });
+
+  it('records edit_file Target/Replacement as the replaced text pair', () => {
+    const messages = [
+      assistantWithTools([{ id: 'e1', name: 'edit_file', input: {
+        Path: '/proj/app.yml', Target: 'a: 1', Replacement: 'a: 2',
+      } }]),
+      userWithResults([{ toolUseId: 'e1' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]).toMatchObject({ filePath: '/proj/app.yml', status: 'M', additions: 1, deletions: 1 });
+    expect(result.current[0].operations[0]).toMatchObject({
+      oldString: 'a: 1', newString: 'a: 2', fileChangeKind: 'update',
+    });
+  });
+
+  it('expands replace_file_content ReplacementChunks into one operation per chunk', () => {
+    const messages = [
+      assistantWithTools([{ id: 'r1', name: 'replace_file_content', input: {
+        TargetFile: '/proj/app.yml',
+        ReplacementChunks: [
+          { TargetContent: 'a: 1', ReplacementContent: 'a: 2' },
+          { TargetContent: 'b: 2', ReplacementContent: 'b: 3' },
+        ],
+      } }]),
+      userWithResults([{ toolUseId: 'r1' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0].filePath).toBe('/proj/app.yml');
+    expect(result.current[0].operations.map((op) => [op.oldString, op.newString])).toEqual([
+      ['a: 1', 'a: 2'],
+      ['b: 2', 'b: 3'],
+    ]);
+  });
+});
+
+describe('agy overwrite writes', () => {
+  const snapshot = (messages: ClaudeMessage[]) => ({
+    messages, currentSessionId: 'session-agy', getContentBlocks,
+    findToolResult: makeFindToolResult(messages),
+  });
+
+  it.each([
+    { Path: '/proj/partial.txt', Target: 'before' },
+    { Path: '/proj/partial.txt', Replacement: 'after' },
+  ])('waits for both sides of an agy edit before recording it: %j', (input) => {
+    const messages = [assistantWithTools([{ id: 'partial', name: 'edit_file', input }]),
+      userWithResults([{ toolUseId: 'partial' }])];
+    const { result, rerender } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current).toEqual([]);
+    const enriched = [assistantWithTools([{ id: 'partial', name: 'edit_file',
+      input: { ...input, Target: 'before', Replacement: '' } }]), messages[1]];
+    rerender(snapshot(enriched));
+    expect(result.current[0].operations).toMatchObject([{ oldString: 'before', newString: '' }]);
+  });
+
+  it('lists an Overwrite call as an update so Undo cannot delete the existing file', () => {
+    const messages = [
+      assistantWithTools([{ id: 'w2', name: 'write_file', input: {
+        Path: '/proj/existing.yml', Content: 'a: 1', Overwrite: true,
+      } }]),
+      userWithResults([{ toolUseId: 'w2' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current[0]).toMatchObject({ filePath: '/proj/existing.yml', status: 'M' });
+    expect(result.current[0].operations[0]).toMatchObject({ fileChangeKind: 'update', oldStringKnown: false });
+  });
+
+  it('treats an Append call the same way: the target may already have content', () => {
+    const messages = [
+      assistantWithTools([{ id: 'w3', name: 'write_file', input: {
+        Path: '/proj/log.txt', Content: 'appended line\n', Append: true,
+      } }]),
+      userWithResults([{ toolUseId: 'w3' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current[0]).toMatchObject({ filePath: '/proj/log.txt', status: 'M', additions: 1 });
+    expect(result.current[0].operations[0]).toMatchObject({ fileChangeKind: 'update', oldStringKnown: false });
+  });
+
+  it('refuses a creation when Overwrite or Append is set to anything but false', () => {
+    const messages = [
+      assistantWithTools([
+        { id: 'w4', name: 'write_to_file', input: { TargetFile: '/proj/a.txt', CodeContent: 'NEW\n', Overwrite: 'true' } },
+        { id: 'w5', name: 'write_file', input: { Path: '/proj/b.txt', Content: 'NEW\n', Append: 1 } },
+      ]),
+      userWithResults([{ toolUseId: 'w4' }, { toolUseId: 'w5' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current.map(change => change.operations[0].fileChangeKind)).toEqual(['update', 'update']);
+  });
+
+  it('expands edit_file Edits[] into one operation per hunk', () => {
+    const messages = [
+      assistantWithTools([{ id: 'e2', name: 'edit_file', input: {
+        Path: '/proj/app.yml',
+        Edits: [
+          { Target: 'a: 1', Replacement: 'a: 2' },
+          { Target: 'b: 2', Replacement: 'b: 3', AllowMultiple: true },
+        ],
+      } }]),
+      userWithResults([{ toolUseId: 'e2' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current[0].operations.map(op => [op.oldString, op.newString, op.replaceAll, op.oldStringKnown])).toEqual([
+      ['a: 1', 'a: 2', undefined, undefined],
+      ['b: 2', 'b: 3', true, false],
+    ]);
+  });
+
+  it('refuses Undo for single replacements with AllowMultiple as well', () => {
+    const messages = [
+      assistantWithTools([{ id: 'multiple', name: 'edit_file', input: {
+        Path: '/proj/app.yml', Target: 'a: 1', Replacement: 'a: 2', AllowMultiple: true,
+      } }]),
+      userWithResults([{ toolUseId: 'multiple' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current[0].operations[0]).toMatchObject({
+      replaceAll: true, oldStringKnown: false, fileChangeKind: 'update',
+    });
+  });
+
+  it('keeps canonical edits when a call also includes PascalCase aliases', () => {
+    const messages = [
+      assistantWithTools([{ id: 'canonical', name: 'edit_file', input: {
+        file_path: '/proj/app.yml',
+        Path: '/proj/other.yml',
+        edits: [{ old_string: 'a: 1', new_string: 'a: 2' }],
+        Edits: [{ Target: 'b: 1', Replacement: 'b: 2' }],
+      } }]),
+      userWithResults([{ toolUseId: 'canonical' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current[0].filePath).toBe('/proj/app.yml');
+    expect(result.current[0].operations).toMatchObject([{ oldString: 'a: 1', newString: 'a: 2' }]);
+  });
+
+  it('keeps a conflicting path alias away from the delete-on-undo route', () => {
+    const messages = [
+      assistantWithTools([{ id: 'write', name: 'write_file', input: {
+        file_path: '/proj/canonical.txt', filePath: '/proj/alternate.txt',
+        Path: '/proj/agy.txt', Content: '',
+      } }]),
+      userWithResults([{ toolUseId: 'write' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current[0]).toMatchObject({
+      filePath: '/proj/canonical.txt', status: 'M',
+      operations: [{ fileChangeKind: 'update', oldStringKnown: false }],
+    });
+  });
+
+  it('skips empty edits and refuses to reverse an incomplete list of edit chunks', () => {
+    const messages = [
+      assistantWithTools([
+        { id: 'empty', name: 'edit_file', input: { Path: '/proj/no-change.txt', Target: '', Replacement: '' } },
+        { id: 'partial', name: 'edit_file', input: { Path: '/proj/partial.txt', Edits: [
+          { Target: 'before', Replacement: 'after' }, { Target: 'unknown replacement' },
+        ] } },
+      ]),
+      userWithResults([{ toolUseId: 'empty' }, { toolUseId: 'partial' }]),
+    ];
+    const { result } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]).toMatchObject({ filePath: '/proj/partial.txt', status: 'M',
+      operations: [{ oldString: 'before', newString: 'after', oldStringKnown: false }],
+    });
+  });
+});

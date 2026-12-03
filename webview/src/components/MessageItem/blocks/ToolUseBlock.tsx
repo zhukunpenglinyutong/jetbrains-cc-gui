@@ -9,7 +9,7 @@ import {
   parseReportFindingsInput,
 } from '../../toolBlocks';
 import type { EditToolItem } from '../../toolBlocks/EditToolBlock';
-import { EDIT_TOOL_NAMES, BASH_TOOL_NAMES, TASK_MANAGE_TOOL_NAMES, AGENT_TOOL_NAMES, REPORT_FINDINGS_TOOL_NAMES, isToolName, isTransientInternalToolName, normalizeToolName } from '../../../utils/toolConstants';
+import { EDIT_TOOL_NAMES, BASH_TOOL_NAMES, TASK_MANAGE_TOOL_NAMES, AGENT_TOOL_NAMES, REPORT_FINDINGS_TOOL_NAMES, isPlanToolName, isToolName, isTransientInternalToolName, normalizeToolName } from '../../../utils/toolConstants';
 import type { ClaudeContentBlock, ToolResultBlock } from '../../../types';
 
 /**
@@ -46,7 +46,7 @@ export function ToolUseBlock({ block, messageIndex, isStreaming, findToolResult 
     return <CodexQuestionBlock input={block.input} />;
   }
 
-  if (toolName === 'todowrite' || toolName === 'update_plan' || TASK_MANAGE_TOOL_NAMES.has(toolName)) {
+  if (isPlanToolName(toolName) || TASK_MANAGE_TOOL_NAMES.has(toolName)) {
     return null;
   }
 

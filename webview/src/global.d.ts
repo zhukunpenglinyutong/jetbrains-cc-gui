@@ -811,9 +811,12 @@ interface Window {
   updateCodexProviders?: (json: string) => void;
 
   /**
-   * Update Codex subscription quota snapshot.
+   * Deliver the Codex subscription quota reply to its requesting views.
    */
-  updateCodexSubscriptionQuota?: (json: string) => void;
+  updateCodexSubscriptionQuota?: (json: string, requestId?: string) => void;
+
+  /** Reply to the Antigravity quota request identified by requestId. */
+  updateGeminiPlanUsage?: (requestId: string, json: string) => void;
 
   /**
    * Update active Codex provider
@@ -915,6 +918,9 @@ interface Window {
 
   /** Apply and clear `__deferredTransitionUpdateMessages` after the guard is released. */
   __flushDeferredTransitionUpdateMessages?: () => void;
+
+  /** Clear active inter-turn follow-up grouping when a new prompt or stream starts. */
+  __resetActiveInterTurnId?: () => void;
 
   /**
    * Resets all transient UI state (loading, streaming, toasts, refs) in one shot.

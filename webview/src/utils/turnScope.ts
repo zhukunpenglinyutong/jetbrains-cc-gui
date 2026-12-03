@@ -87,7 +87,10 @@ export function finalizeTodosForSettledTurn(
   isStreaming: boolean,
   currentProvider: string,
 ): TodoItem[] {
-  if (isStreaming || currentProvider === 'codex') return todos;
+  // `update_steps` (agy) and the Codex native plan are authoritative snapshots:
+  // the provider already reported which steps are terminal, so a settled turn
+  // must not promote a step it left open into a finished one.
+  if (isStreaming || currentProvider === 'codex' || currentProvider === 'gemini') return todos;
   return todos.map((todo) => (
     todo.status === 'in_progress'
       ? { ...todo, status: 'completed' }

@@ -1,3 +1,5 @@
+import type { ToolInput } from '../../types';
+
 type DiffLineType = 'unchanged' | 'deleted' | 'added';
 
 interface DiffLine {
@@ -57,6 +59,8 @@ const DIFF_PRE_STYLE: React.CSSProperties = {
   overflowWrap: 'normal' as const,
 };
 
+const MAX_LCS_CELLS = 1_000_000;
+
 function getDiffLineStyle(isDeleted: boolean, isAdded: boolean): React.CSSProperties {
   return {
     display: 'flex',
@@ -108,6 +112,24 @@ export function computeDiff(oldLines: string[], newLines: string[]): DiffResult 
 
   const m = oldLines.length;
   const n = newLines.length;
+  if (m * n > MAX_LCS_CELLS) {
+    // Tool input can contain an entire file. Keep the shared context at the
+    // edges and preview the changed region without a quadratic matrix.
+    let start = 0;
+    while (start < Math.min(m, n) && oldLines[start] === newLines[start]) start++;
+    let suffix = 0;
+    while (suffix < Math.min(m, n) - start && oldLines[m - suffix - 1] === newLines[n - suffix - 1]) suffix++;
+    return {
+      lines: [
+        ...oldLines.slice(0, start).map(content => ({ type: 'unchanged' as const, content })),
+        ...oldLines.slice(start, m - suffix).map(content => ({ type: 'deleted' as const, content })),
+        ...newLines.slice(start, n - suffix).map(content => ({ type: 'added' as const, content })),
+        ...oldLines.slice(m - suffix).map(content => ({ type: 'unchanged' as const, content })),
+      ],
+      additions: n - start - suffix,
+      deletions: m - start - suffix,
+    };
+  }
 
   // Build the LCS dynamic programming table
   const dp: number[][] = Array(m + 1).fill(null).map(() => Array(n + 1).fill(0));
@@ -128,14 +150,14 @@ export function computeDiff(oldLines: string[], newLines: string[]): DiffResult 
 
   while (i > 0 || j > 0) {
     if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      diffLines.unshift({ type: 'unchanged', content: oldLines[i - 1] });
+      diffLines.push({ type: 'unchanged', content: oldLines[i - 1] });
       i--;
       j--;
     } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      diffLines.unshift({ type: 'added', content: newLines[j - 1] });
+      diffLines.push({ type: 'added', content: newLines[j - 1] });
       j--;
     } else {
-      diffLines.unshift({ type: 'deleted', content: oldLines[i - 1] });
+      diffLines.push({ type: 'deleted', content: oldLines[i - 1] });
       i--;
     }
   }
@@ -143,7 +165,35 @@ export function computeDiff(oldLines: string[], newLines: string[]): DiffResult 
   const additions = diffLines.filter(l => l.type === 'added').length;
   const deletions = diffLines.filter(l => l.type === 'deleted').length;
 
-  return { lines: diffLines, additions, deletions };
+  return { lines: diffLines.reverse(), additions, deletions };
+}
+
+/** Diff two multi-line text strings. */
+export function computeTextDiff(oldString: string, newString: string): DiffResult {
+  const oldLines = oldString ? oldString.split('\n') : [];
+  const newLines = newString ? newString.split('\n') : [];
+  return computeDiff(oldLines, newLines);
+}
+
+/** Diff each recorded chunk independently so identical lines in separate locations stay separate. */
+export function computeChunkedEditDiff(input: ToolInput | undefined): DiffResult | undefined {
+  if (!input || !Array.isArray(input.edits)) return undefined;
+  // Only the agy chunk shapes opt in: their top-level Target/Replacement pair
+  // mirrors the first chunk alone, so the card must render every chunk. Other
+  // providers' `edits[]` keep the single-pair diff and the IDE diff action.
+  if (!Array.isArray(input.ReplacementChunks) && !Array.isArray(input.Edits)) return undefined;
+
+  const diff: DiffResult = { lines: [], additions: 0, deletions: 0 };
+  for (const edit of input.edits) {
+    if (!edit || typeof edit !== 'object') continue;
+    const { old_string, new_string } = edit as Record<string, unknown>;
+    if (typeof old_string !== 'string' || typeof new_string !== 'string') continue;
+    const chunk = computeTextDiff(old_string, new_string);
+    for (const line of chunk.lines) diff.lines.push(line);
+    diff.additions += chunk.additions;
+    diff.deletions += chunk.deletions;
+  }
+  return diff.lines.length ? diff : undefined;
 }
 
 interface EditDiffViewProps {
