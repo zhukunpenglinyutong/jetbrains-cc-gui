@@ -1,6 +1,7 @@
 package com.github.claudecodegui.util;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.util.ArrayList;
@@ -13,6 +14,25 @@ import java.util.regex.Pattern;
 public record FileChangeUndoPlan(String filePath, String content) {
     private static final Pattern HUNK = Pattern.compile("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@.*");
     private static final String NOT_REVERSIBLE = "This edit cannot be reversed safely from its recorded details";
+
+    private static JsonArray withLegacyCreation(JsonArray operations) {
+        require(operations != null && !operations.isEmpty(), "No operations to undo");
+        JsonArray recorded = operations.deepCopy();
+        JsonObject creation = recorded.get(0).getAsJsonObject();
+        require(string(creation, "oldString").isEmpty(), NOT_REVERSIBLE);
+        creation.addProperty("fileChangeKind", "add");
+        return recorded;
+    }
+
+    /** Rebuilds a complete baseline while respecting the review's file status. */
+    public static FileChangeUndoPlan rebuildForReview(String filePath, String content, JsonArray operations,
+                                                       String status, boolean legacyCreation) {
+        FileChangeUndoPlan plan = rebuild(filePath, content, legacyCreation ? withLegacyCreation(operations) : operations);
+        // The Webview downgrades an addition to modified when another chat touched
+        // the path. Its original creation record alone must not authorize deletion.
+        require(plan.content() != null || "A".equals(status), "Cannot undo file creation for a shared or modified file");
+        return plan;
+    }
 
     /** Reverses recorded operations without changing any files. */
     public static FileChangeUndoPlan rebuild(String filePath, String content, JsonArray operations) {
@@ -27,11 +47,14 @@ public record FileChangeUndoPlan(String filePath, String content) {
             String oldText = string(op, "oldString");
             String newText = string(op, "newString");
             if ("add".equals(kind)) {
-                require(isOldTextKnown(op), NOT_REVERSIBLE);
-                require(before != null && normalize(before).equals(normalize(newText)), "Added file has changed since the recorded edit");
+                require(isOldTextKnown(op) && hasRecordedText(op, "newString"), NOT_REVERSIBLE);
+                // An already absent file is as undone as this reversal can make it;
+                // only surviving content may veto the deletion.
+                require(before == null || normalize(before).equals(normalize(newText)),
+                        "Added file has changed since the recorded edit");
                 before = null;
             } else if ("delete".equals(kind)) {
-                require(isOldTextKnown(op), "The transcript did not record the deleted file content");
+                require(isOldTextKnown(op) && hasRecordedText(op, "oldString"), "The transcript did not record the deleted file content");
                 require(before == null, "Deleted file has been recreated since the recorded edit");
                 before = oldText;
             } else {
@@ -42,19 +65,8 @@ public record FileChangeUndoPlan(String filePath, String content) {
                 if (!patch.isEmpty()) {
                     before = reverseHunk(before, patch);
                 } else if (!oldText.equals(newText)) {
-                    require(!newText.isEmpty(), "Deletion cannot be restored without its patch location");
-                    int position = before.indexOf(newText);
-                    require(position >= 0, "Current file no longer matches the recorded edit");
-                    if (op.has("replaceAll") && !op.get("replaceAll").isJsonNull() && op.get("replaceAll").getAsBoolean()) {
-                        before = before.replace(newText, oldText);
-                    } else {
-                        // Same ambiguity bar as reverseHunk: without a patch there is
-                        // no recorded location, so multiple matches would rewrite an
-                        // arbitrary occurrence and silently corrupt the file.
-                        require(before.indexOf(newText, position + 1) < 0,
-                                "Recorded edit matches multiple locations in the current file");
-                        before = before.substring(0, position) + oldText + before.substring(position + newText.length());
-                    }
+                    require(hasRecordedText(op, "oldString") && hasRecordedText(op, "newString"), NOT_REVERSIBLE);
+                    before = reverseReplacement(before, oldText, newText);
                 }
             }
             String moveFrom = string(op, "moveFrom");
@@ -63,6 +75,26 @@ public record FileChangeUndoPlan(String filePath, String content) {
             }
         }
         return new FileChangeUndoPlan(path, before);
+    }
+
+    private static String reverseReplacement(String content, String oldText, String newText) {
+        require(!newText.isEmpty(), "Deletion cannot be restored without its patch location");
+        // Match on the same line separators as the IDE so another occurrence
+        // with different separators cannot look like a unique match.
+        String normalized = normalize(content);
+        String replacement = normalize(newText);
+        int position = normalized.indexOf(replacement);
+        require(position >= 0, "Current file no longer matches the recorded edit");
+        require(normalized.indexOf(replacement, position + 1) < 0, "Recorded edit matches multiple locations in the current file");
+        int start = position;
+        int end = position + replacement.length();
+        if (normalized.length() != content.length()) {
+            start = LineSeparatorUtil.mapToOriginalPosition(content, normalized, start);
+            end = LineSeparatorUtil.mapToOriginalPosition(content, normalized, end);
+        }
+        String matched = content.substring(start, end);
+        String restored = LineSeparatorUtil.normalizeToMatch(oldText, matched.indexOf('\n') >= 0 ? matched : content);
+        return content.substring(0, start) + restored + content.substring(end);
     }
 
     private static String reverseHunk(String content, String patch) {
@@ -135,6 +167,11 @@ public record FileChangeUndoPlan(String filePath, String content) {
 
     private static boolean isOldTextKnown(JsonObject op) {
         return !op.has("oldStringKnown") || op.get("oldStringKnown").isJsonNull() || op.get("oldStringKnown").getAsBoolean();
+    }
+
+    private static boolean hasRecordedText(JsonObject op, String key) {
+        JsonElement value = op.get(key);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString();
     }
 
     private static String string(JsonObject object, String key) {

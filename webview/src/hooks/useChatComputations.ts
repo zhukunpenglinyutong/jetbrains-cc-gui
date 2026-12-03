@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useMemo, useRef } from 'react';
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import type {
   ClaudeContentBlock,
@@ -46,6 +46,7 @@ interface UseChatComputationsParams {
   currentProvider: string;
   currentSessionId: string | null;
   currentSessionIdRef: RefObject<string | null>;
+  currentProviderRef?: RefObject<string>;
   getMessageText: ReturnType<typeof useMessageProcessing>['getMessageText'];
   getContentBlocks: ReturnType<typeof useMessageProcessing>['getContentBlocks'];
 }
@@ -214,6 +215,7 @@ export function useChatComputations({
   currentProvider,
   currentSessionId,
   currentSessionIdRef,
+  currentProviderRef,
   getMessageText,
   getContentBlocks,
 }: UseChatComputationsParams) {
@@ -260,7 +262,7 @@ export function useChatComputations({
   const editMessages = useCodexSessionEdits(currentProvider, currentSessionId, messages, streamingActive);
   const fileChangesRef = useRef<FileChangeSummary[]>([]);
   const fileChangeMgmt = useFileChangesManagement({
-    currentSessionId, currentSessionIdRef, messages, currentProvider, fileChangesRef,
+    currentSessionId, currentSessionIdRef, messages, currentProvider, currentProviderRef, fileChangesRef,
     getContentBlocks, findToolResult,
   });
   const fileChanges = useFileChanges({
@@ -272,7 +274,10 @@ export function useChatComputations({
     currentSessionId,
     currentProvider,
   });
-  fileChangesRef.current = fileChanges;
+  // Bridge receipts can arrive during a concurrent render. Give them the committed ledger.
+  useLayoutEffect(() => {
+    fileChangesRef.current = fileChanges;
+  }, [fileChanges]);
 
   const filteredFileChanges = useMemo(() => {
     if (fileChangeMgmt.processedFiles.length === 0) return fileChanges;

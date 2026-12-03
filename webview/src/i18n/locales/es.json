@@ -63,6 +63,8 @@
   "common": {
     "ready": "Listo",
     "loading": "Cargando",
+    "expand": "Expandir",
+    "collapse": "Colapsar",
     "save": "Guardar",
     "cancel": "Cancelar",
     "confirm": "Confirmar",
@@ -134,6 +136,7 @@
     "noAvailableAgents": "Sin agentes disponibles",
     "collapse": "Colapsar",
     "expand": "Expandir",
+    "bridgeUnavailable": "El puente no está disponible ahora mismo",
     "backToTop": "Volver arriba",
     "backToBottom": "Volver abajo",
     "refresh": "Actualizar",
@@ -1876,6 +1879,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "Los cambios registrados se actualizaron. Vuelve a revisarlos antes de deshacerlos.",
     "todoTab": "Plan",
     "tasksTab": "Tareas",
     "subagentTab": "Subagente",

@@ -1390,6 +1390,31 @@ public class CodexMessageHandlerTest {
         assertEquals(1_000_000, callback.usageUpdates.get(1)[1]);
     }
 
+    /** Keeps delayed Gemini steps in the turn total without rewinding the context ring. */
+    @Test
+    public void delayedGeminiUsageOnlyContributesToTurnTotals() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        state.setModel("gemini-3.1-pro-preview");
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+        handler.onMessage("stream_start", "");
+        handler.onMessage("usage", "{\"input_tokens\":500,\"output_tokens\":9}");
+        handler.onMessage("usage", "{\"input_tokens\":300,\"output_tokens\":7,\"contextSnapshot\":false}");
+        handler.onMessage("stream_end", "");
+
+        Message assistant = lastAssistantMessage(handler, state);
+        assertEquals(800, assistant.raw.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+        assertFalse(assistant.raw.getAsJsonObject("turnUsage").has("contextSnapshot"));
+        JsonObject usage = assistant.raw.getAsJsonObject("message").getAsJsonObject("usage");
+        assertEquals(500, usage.get("input_tokens").getAsInt());
+        assertFalse(usage.has("contextSnapshot"));
+        assertEquals(1, callback.usageUpdates.size());
+        assertEquals(500, callback.usageUpdates.get(0)[0]);
+    }
+
     @Test
     public void ompUsageMarkersFeedTheTurnFooterCostAndContextRing() {
         SessionState state = new SessionState();

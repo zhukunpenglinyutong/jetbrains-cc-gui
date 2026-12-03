@@ -61,6 +61,8 @@
   "common": {
     "ready": "준비 완료",
     "loading": "로딩 중",
+    "expand": "펼치기",
+    "collapse": "접기",
     "save": "저장",
     "cancel": "취소",
     "confirm": "확인",
@@ -132,6 +134,7 @@
     "noAvailableAgents": "사용 가능한 에이전트 없음",
     "collapse": "접기",
     "expand": "펼치기",
+    "bridgeUnavailable": "지금 브리지를 사용할 수 없습니다",
     "backToTop": "맨 위로",
     "backToBottom": "맨 아래로",
     "refresh": "새로고침",
@@ -1960,6 +1963,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "기록된 변경 내용이 업데이트되었습니다. 실행 취소하기 전에 다시 검토하세요.",
     "todoTab": "계획",
     "tasksTab": "작업",
     "subagentTab": "서브에이전트",

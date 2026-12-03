@@ -35,6 +35,7 @@ import { StartupHistoryLoadBanner } from './StartupHistoryLoadBanner';
 import type { StartupHistoryLoadState } from '../types/startupHistory';
 import { CodexPlanActions } from './CodexPlanActions';
 import type { CodexPlanItem } from '../hooks/useCodexPlanState';
+import type { StatusPanelProps } from './StatusPanel/types';
 
 type SubagentHistoryMap = ReturnType<typeof useMessages>['subagentHistories'];
 type ProviderState = ReturnType<typeof useModelProviderState>;
@@ -80,8 +81,7 @@ export interface ChatScreenProps {
   // Status panel
   statusPanelExpanded: boolean;
   forceStatusUpdate: React.Dispatch<React.SetStateAction<number>>;
-  onUndoFile: FileChangeMgmt['handleUndoFile'];
-  onDiscardAll: () => void;
+  fileUndo: StatusPanelProps['fileUndo'];
   onKeepAll: FileChangeMgmt['handleKeepAll'];
 
   // Submit / interrupt / nav
@@ -164,7 +164,7 @@ export const ChatScreen = ({
   messageNodeMapRef, userCollapsedRef, messageListRef, isAutoScrollingRef,
   anchorCollapsedCount, setAnchorCollapsedCount, onMessageNodeRef,
   statusPanelExpanded, forceStatusUpdate,
-  onUndoFile, onDiscardAll, onKeepAll,
+  fileUndo, onKeepAll,
   onSubmit, onInterrupt, onRewind,
   onNavigateToProviderSettings, onProviderSelect,
   currentProvider, selectedModel, permissionMode, selectedAgent,
@@ -372,8 +372,7 @@ export const ChatScreen = ({
           currentProvider={currentProvider}
           expanded={statusPanelExpanded}
           isStreaming={streamingActive}
-          onUndoFile={onUndoFile}
-          onDiscardAll={onDiscardAll}
+          fileUndo={fileUndo}
           onKeepAll={onKeepAll}
         />
       </StatusPanelErrorBoundary>

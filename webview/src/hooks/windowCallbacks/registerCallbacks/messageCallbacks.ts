@@ -14,7 +14,7 @@ import type { ContextUsageData } from '../../../components/ContextUsageDialog';
 import { isStartupHistoryLoadState } from '../../../types/startupHistory';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { debugError } from '../../../utils/debug';
-import { commitPendingSessionTransition, deferSessionTransitionCompletion, flushSessionTransitionCompletion,
+import { advanceTranscriptIdentity, commitPendingSessionTransition, deferSessionTransitionCompletion, flushSessionTransitionCompletion,
   getSessionTransitionPending, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
 import {
   clearPendingStreamStart,
@@ -43,10 +43,11 @@ const isTruthy = (v: unknown) => v === true || v === 'true';
 function interTurnBlockKey(block: unknown): string {
   if (!block || typeof block !== 'object') return '';
   const b = block as Record<string, unknown>;
-  if (b.type === 'tool_use') return `tool_use:${String(b.id ?? '')}`;
-  if (b.type === 'tool_result') return `tool_result:${String(b.tool_use_id ?? '')}`;
-  const text = typeof b.text === 'string' ? b.text : typeof b.thinking === 'string' ? b.thinking : '';
-  return `${String(b.type)}:${text.length}:${text.slice(0, 64)}`;
+  if (b.type === 'tool_use' && typeof b.id === 'string' && b.id) return `tool_use:${b.id}`;
+  if (b.type === 'tool_result' && typeof b.tool_use_id === 'string' && b.tool_use_id) return `tool_result:${b.tool_use_id}`;
+  if (b.type === 'text' && typeof b.text === 'string') return `text:${b.text}`;
+  if (b.type === 'thinking' && typeof b.thinking === 'string') return `thinking:${b.thinking}`;
+  return '';
 }
 
 /**
@@ -69,7 +70,11 @@ function mergeInterTurnRaw(prevRaw: ClaudeRawMessage, nextRaw: ClaudeRawMessage)
     if (key) seen.add(key);
     merged.push(block);
   }
-  return { ...prevRaw, message: { ...prevRaw?.message, ...nextRaw?.message, content: merged } };
+  const message = { ...prevRaw?.message, ...nextRaw?.message, content: merged };
+  // An incremental or replayed block may carry a null stop reason after the
+  // turn already closed. It can add content without reopening the turn.
+  if (prevRaw.message?.stop_reason === 'end_turn') message.stop_reason = 'end_turn';
+  return { ...prevRaw, message };
 }
 
 /** Extract the plain-text body from an inter-turn assistant raw message. */
@@ -113,6 +118,7 @@ function hasRenderableInterTurnBlock(raw: ClaudeRawMessage): boolean {
  * the message list, skipping trailing tool_result-only user carrier rows.
  */
 function findTrailingInterTurnId(messages: ClaudeMessage[]): number | null {
+  let turnId: number | null = null;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const candidate = messages[i];
     if (candidate?.type === 'user' && isToolResultOnlyUserMessage(candidate)) {
@@ -123,13 +129,15 @@ function findTrailingInterTurnId(messages: ClaudeMessage[]): number | null {
       && candidate.__interTurn === true
       && typeof candidate.__turnId === 'number'
     ) {
+      if (turnId !== null && candidate.__turnId !== turnId) break;
+      turnId = candidate.__turnId;
       const raw = candidate.raw;
       if (raw && typeof raw === 'object' && raw.message?.stop_reason === 'end_turn') return null;
-      return candidate.__turnId;
+      continue;
     }
-    return null;
+    break;
   }
-  return null;
+  return turnId;
 }
 
 /** Build a bounded signature for a structural JSON value. */
@@ -312,6 +320,10 @@ export function registerMessageCallbacks(
   // Capture explicit boundaries outside React updaters. The committed message
   // tail owns grouping so replayed records cannot reset a newer follow-up.
   let minimumInterTurnId = 0;
+  let interTurnSessionId: string | null = null;
+  // Folded increments can lose their original UUID when history replaces or
+  // merges a row. Retain delivery identities for the current transcript.
+  const seenInterTurnRecords = new Set<string>();
   window.__resetActiveInterTurnId = () => {
     minimumInterTurnId = turnIdCounterRef.current + 1;
   };
@@ -1001,6 +1013,7 @@ export function registerMessageCallbacks(
   window.clearMessages = (barrierSequenceArg, transitionToken) => {
     if (!isCurrentSessionTransitionCallback(transitionToken)) return;
     if (getSessionTransitionPending() && !isSessionTransitionPreparing()) return;
+    advanceTranscriptIdentity();
     const committedTransition = commitPendingSessionTransition(transitionToken);
     // Advance the sequence barrier so any updateMessages still in flight from
     // the previous session are rejected. Such a snapshot may already have been
@@ -1054,6 +1067,7 @@ export function registerMessageCallbacks(
     window.__pendingHistoryRefreshMessageCount = undefined;
     window.__historySurfaceRefreshEpoch = (window.__historySurfaceRefreshEpoch ?? 0) + 1;
     window.__resetActiveInterTurnId?.();
+    seenInterTurnRecords.clear();
     if (!committedTransition) resetTransientUiState();
     closeContextUsageDialog();
     setMessages([]);
@@ -1453,6 +1467,15 @@ export function registerMessageCallbacks(
         raw,
         timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : new Date().toISOString(),
       };
+      if (interTurnSessionId !== payload.sessionId) {
+        interTurnSessionId = payload.sessionId;
+        seenInterTurnRecords.clear();
+      }
+      const appendedUuid = getRawUuid(appended);
+      if (appendedUuid) {
+        if (seenInterTurnRecords.has(appendedUuid)) return;
+        seenInterTurnRecords.add(appendedUuid);
+      }
       // Read the viewport anchor before mutating: a background report must not
       // yank a user who is reading earlier history back to the bottom.
       const shouldScroll = isUserAtBottomRef.current;
@@ -1461,10 +1484,8 @@ export function registerMessageCallbacks(
       const fallbackTurnId = rawType === 'assistant' ? ++turnIdCounterRef.current : 0;
       const minimumTurnId = minimumInterTurnId;
       setMessages((prev) => {
-        const appendedUuid = getRawUuid(appended);
         // The exact same SDK record forwarded twice: nothing new to fold.
-        if (appendedUuid && prev.some((message) => getRawUuid(message) === appendedUuid
-          || message.__interTurnEndUuid === appendedUuid)) {
+        if (appendedUuid && prev.some((message) => getRawUuid(message) === appendedUuid)) {
           return prev;
         }
         if (rawType === 'user') {
@@ -1488,8 +1509,7 @@ export function registerMessageCallbacks(
             const mergedRaw = mergeInterTurnRaw(existingRaw, hasRenderableBlocks
               ? raw : { ...raw, message: { ...raw.message, content: [] } });
             const next = [...prev];
-            next[index] = { ...existing, raw: mergedRaw, content: extractInterTurnText(mergedRaw),
-              ...(endsFollowUp ? { __interTurnEndUuid: appendedUuid } : {}) };
+            next[index] = { ...existing, raw: mergedRaw, content: extractInterTurnText(mergedRaw) };
             return next;
           }
         }
@@ -1497,14 +1517,13 @@ export function registerMessageCallbacks(
         const activeTurnId = trailingTurnId !== null && trailingTurnId >= minimumTurnId ? trailingTurnId : null;
         if (!hasRenderableBlocks) {
           if (!endsFollowUp || activeTurnId === null) return prev;
-          // Keep an invisible terminal's receipt on the last assistant row so
-          // duplicate delivery cannot close the next follow-up or add a bubble.
+          // Close the current follow-up without adding an empty assistant row.
           let index = prev.length - 1;
           while (prev[index].type !== 'assistant' || prev[index].__turnId !== activeTurnId) index -= 1;
           const existing = prev[index];
           const existingRaw = typeof existing.raw === 'object' && existing.raw ? existing.raw : {};
           const next = [...prev];
-          next[index] = { ...existing, __interTurnEndUuid: appendedUuid,
+          next[index] = { ...existing,
             raw: { ...existingRaw, message: { ...existingRaw.message, stop_reason: 'end_turn' } } };
           return next;
         }

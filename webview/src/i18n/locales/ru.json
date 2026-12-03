@@ -67,6 +67,8 @@
   "common": {
     "ready": "Готово",
     "loading": "Загрузка",
+    "expand": "Развернуть",
+    "collapse": "Свернуть",
     "save": "Сохранить",
     "cancel": "Отмена",
     "confirm": "Подтвердить",
@@ -138,6 +140,7 @@
     "noAvailableAgents": "Нет доступных агентов",
     "collapse": "Свернуть",
     "expand": "Развернуть",
+    "bridgeUnavailable": "Мост сейчас недоступен",
     "backToTop": "Наверх",
     "backToBottom": "Вниз",
     "refresh": "Обновить",
@@ -1891,6 +1894,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "Записанные изменения обновились. Проверьте их ещё раз перед отменой.",
     "todoTab": "План",
     "tasksTab": "Задачи",
     "subagentTab": "Субагент",

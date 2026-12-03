@@ -4,8 +4,10 @@ import {
   type CliToolId,
   type CliToolStatus,
 } from '../../../types/cliTool';
+import { CliCardDetails } from './CliCardMeta';
 import CliToolMain from './CliToolMain';
 import CliToolActions from './CliToolActions';
+import { useCliMetaOverflow } from './useCliMetaOverflow';
 import styles from './style.module.less';
 
 interface CliToolCardProps {
@@ -41,6 +43,9 @@ const CliToolCard = ({
   const metaTitle = installed && path
     ? `${description}\n${path}`
     : description;
+  const hasExtraDetails = Boolean(installed && path && description);
+  const disclosure = useCliMetaOverflow(meta, hasExtraDetails);
+
   const name = displayName ?? t(tool.nameKey);
   const visibilityLabel = switcherHidden
     ? t('settings.cli.visibility.show', { defaultValue: 'Show in provider switcher' })
@@ -50,24 +55,28 @@ const CliToolCard = ({
     <div
       className={`${styles.cliCard} ${installed ? styles.installed : styles.missing} ${nested ? styles.nestedCard : ''} ${switcherHidden ? styles.switcherHidden : ''}`}
     >
-      <CliToolMain
-        tool={tool}
-        nested={nested}
-        installed={installed}
-        version={version}
-        name={name}
-        meta={meta}
-        metaTitle={metaTitle}
-      />
-      <CliToolActions
-        tool={tool}
-        installed={installed}
-        switcherHidden={switcherHidden}
-        visibilityLabel={visibilityLabel}
-        onToggleSwitcherVisibility={onToggleSwitcherVisibility}
-        onOpenInstall={onOpenInstall}
-        onOpenDocs={onOpenDocs}
-      />
+      <div className={styles.cliRow}>
+        <CliToolMain
+          tool={tool}
+          nested={nested}
+          installed={installed}
+          version={version}
+          name={name}
+          meta={meta}
+          metaTitle={metaTitle}
+          disclosure={disclosure}
+        />
+        <CliToolActions
+          tool={tool}
+          installed={installed}
+          switcherHidden={switcherHidden}
+          visibilityLabel={visibilityLabel}
+          onToggleSwitcherVisibility={onToggleSwitcherVisibility}
+          onOpenInstall={onOpenInstall}
+          onOpenDocs={onOpenDocs}
+        />
+      </div>
+      <CliCardDetails disclosure={disclosure} description={description} path={installed && path ? path : undefined} />
     </div>
   );
 };

@@ -61,6 +61,8 @@
   "common": {
     "ready": "就緒",
     "loading": "載入中",
+    "expand": "展開",
+    "collapse": "收起",
     "save": "儲存",
     "cancel": "取消",
     "confirm": "確定",
@@ -158,6 +160,7 @@
     "noAvailableAgents": "無可用代理程式",
     "collapse": "收起",
     "expand": "展開",
+    "bridgeUnavailable": "橋接目前無法使用",
     "backToTop": "回到頂部",
     "backToBottom": "回到底部",
     "refresh": "重新整理",
@@ -1898,6 +1901,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "已記錄的變更有更新，請重新確認後再復原。",
     "todoTab": "計畫",
     "tasksTab": "任務",
     "subagentTab": "子代理",
