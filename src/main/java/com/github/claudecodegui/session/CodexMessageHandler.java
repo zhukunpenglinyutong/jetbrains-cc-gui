@@ -660,21 +660,18 @@ public class CodexMessageHandler implements MessageCallback {
     /**
      * Handle a per-step usage marker ([USAGE] → onMessage("usage", json)).
      *
-     * <p>OpenCode and OMP emit one marker per model step. The latest step is the current
+     * <p>Gemini, OpenCode, and OMP emit one marker per model step. The latest step is the current
      * context snapshot ({@code message.usage}, read by the context ring); the steps
      * of a turn are summed into {@code turnUsage} for the message footer.</p>
      *
      * <p>Gemini marks delayed earlier steps with {@code contextSnapshot: false};
      * those markers affect only the turn total, keeping the newer context snapshot.</p>
      *
-     * <p><b>Provider gate:</b> only the gemini bridge's marker is consumed.
-     * dsh/omp/pi also emit [USAGE] through the shared marker protocol, but
-     * their payload shapes and per-call emission semantics are unvetted and
-     * their markers are dropped.
+     * <p>Only providers with a verified per-model-step usage contract are accepted.
      *
      * <p>The gemini payload is the canonical claude-shape usage (input_tokens /
      * output_tokens / cache_creation_input_tokens / cache_read_input_tokens,
-     * plus an additive thinking_tokens) and is stored VERBATIM: the provider's
+     * plus an additive thinking_tokens). Its counters are stored as reported: the provider's
      * input figure is reported cache-exclusive, so the codex buildTurnUsage
      * normalization (input includes cache → subtract cacheRead) must NOT be
      * applied here. thinking_tokens passes through for the per-turn display
@@ -689,7 +686,7 @@ public class CodexMessageHandler implements MessageCallback {
         if (jsonContent == null || jsonContent.isEmpty()) {
             return;
         }
-        String provider = state.getProvider();
+        String provider = this.state.getProvider();
         if (provider == null || !STEP_USAGE_PROVIDERS.contains(provider)) {
             LOG.debug("Usage marker dropped (provider '" + provider
                     + "' is not vetted for [USAGE]): " + jsonContent);
@@ -707,22 +704,22 @@ public class CodexMessageHandler implements MessageCallback {
             // THIS turn's message instead of letting the marker fall onto the
             // previous turn's bubble (or vanish on the first turn). A fallback
             // content_delta later in the same turn then fills this message.
-            ensureCurrentAssistantMessageExists();
-            Message target = currentAssistantMessage;
+            this.ensureCurrentAssistantMessageExists();
+            Message target = this.currentAssistantMessage;
             // A delayed earlier step contributes to the turn total without
             // replacing the newer context snapshot already shown to the user.
             // The flag is transport-only, so strip it before storing the usage.
-            JsonElement snapshotFlag = usage.remove("contextSnapshot");
+            JsonElement snapshotFlag = "gemini".equals(provider) ? usage.remove("contextSnapshot") : null;
             boolean contextSnapshot = !(snapshotFlag != null && snapshotFlag.isJsonPrimitive()
                     && snapshotFlag.getAsJsonPrimitive().isBoolean() && !snapshotFlag.getAsBoolean());
             if (contextSnapshot) {
                 assistantMessageObject(target.raw).add("usage", usage.deepCopy());
             }
-            stampStepIntoTurnUsage(target, usage);
+            this.stampStepIntoTurnUsage(target, usage);
             if (contextSnapshot) {
-                notifyContextUsageFromStep(usage);
+                this.notifyContextUsageFromStep(usage);
             }
-            callbackHandler.notifyMessageUpdate(state.getMessages());
+            this.callbackHandler.notifyMessageUpdate(this.state.getMessages());
         } catch (Exception e) {
             LOG.debug("Usage marker parse skipped: " + e.getMessage());
         }

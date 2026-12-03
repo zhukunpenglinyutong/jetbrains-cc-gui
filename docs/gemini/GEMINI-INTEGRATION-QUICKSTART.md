@@ -47,20 +47,38 @@ records a deletion.
 When a tool row and its agent row both record the same native call ID, the
 tool row owns that call. Matching another same-file call from agent records
 must exclude it so parallel edits cannot inherit each other's arguments.
-Agent-row arguments are used only when a single preceding call agrees with the
-available stdout arguments. Ambiguous same-file calls wait for their own tool
-rows; later stream arguments revalidate any earlier match.
+Agent-row arguments are used only when a unique call from the preceding model
+step matches the available stdout arguments. Ambiguous same-file calls wait
+for their own tool rows. A later stdout model step can invalidate borrowed
+arguments even when the database has not changed. An exact tool row can also
+supply a missing tool name. On resume, the user step must confirm the new
+turn before arguments can be borrowed from a preceding model row.
 Later terminal updates can fill missing arguments after the first result
 without creating a second result.
 
 Per-step usage is emitted during the turn and reconciled at its result. Live
 and final reads use the latest boundary known from the pre-send database,
 the stream's user step, and the committed user step. The final reply suffix
-and stored thinking also use this boundary. On a resumed conversation,
+and stored thinking also use this boundary. After resuming, stored thinking
+waits for the new user step in stdout or SQLite. Stored reply and usage rows
+need a new boundary or a matching agent step from stdout. Replayed stdout
+steps at or before the known boundary cannot add text, tools, or counters,
+including when the event itself triggers the read that finds the new user step.
+On a resumed conversation,
 missing step-level usage stays unavailable because the result total covers
 prior turns as well.
 Final reconciliation combines database and stream steps by index instead of
-discarding one source when the other is incomplete. A delayed earlier step uses
+discarding one source when the other is incomplete. When both sources describe
+the same unsettled step, SQLite supplies overlapping fields, including explicit
+zeros, and stdout fills missing counters. An all-zero merged step emits no
+usage marker. A terminal update retains counters
+already reported while its step was active, including unindexed steps. A later
+step does not settle partial counters while an earlier model step can still
+report its terminal usage. If the CLI rotates the
+conversation, recycled indices identify new steps and late events from the old
+conversation are ignored. The bridge announces the new session ID even when it
+first appears in the result.
+A delayed earlier step uses
 `contextSnapshot: false` on its `[USAGE]` marker: Java still adds it to the turn
 total, but keeps the newer context snapshot. This transport flag is removed
 before storing usage on messages.
@@ -98,9 +116,25 @@ Tagged receipts require the session, provider, and reviewed operation keys.
 Legacy receipts without origin metadata fall back to the current file's
 operations. Applying an unchanged diff records the review without rewriting
 the file. An edited proposal can be written only while the reviewed file
-still matches the version captured when the diff opened.
-Discard All captures the listed operations when confirmation opens. Edits
-that arrive later remain available for review.
+still matches the reviewed editor buffer and the disk has not diverged from that
+reviewed version.
+Discard All captures the listed operations when confirmation opens. New edits
+to a listed file require a fresh confirmation, and edits to other files remain
+available for review. Single and batch undo replies
+echo their request IDs and can settle while settings is open. Partial batch
+success only acknowledges operations in the files actually restored. A batch
+in a previous chat only blocks actions on files it is still restoring. Receipts
+submitted before the session ID arrives can follow that transcript to its
+assigned ID. Accepted reviews are persisted at ID assignment even if the chat
+clears in the same UI update. Clearing the transcript invalidates anonymous
+receipts still in flight. Undo and edited diff proposals require the editor and
+disk to agree on the source text before writing. Undo checks its snapshots again
+and leaves recreated files intact. A Diff rejection checks the file version
+shown when the Diff opened. If the edit records change while an undo
+confirmation is open, the user is prompted to review them again. Text reviews
+require a complete, unambiguous undo baseline before offering a writable diff.
+When multiple locations match a replacement, undo needs a patch that identifies
+which locations changed.
 
 A successful `update_steps` call replaces the session checklist. An empty list
 clears it, and pending or failed calls leave the previous list in place. The
