@@ -1402,4 +1402,20 @@ describe('MarkdownBlock linkify integration', () => {
     const single = render(<MarkdownBlock content={'- a\n# Heading\n\n  intro\n\n    <Widget>'} />);
     expect(single.container.querySelector('pre code')?.textContent).toContain('<Widget>');
   });
+
+  it('lets each block follow the text direction and keeps code LTR', () => {
+    // Issue #2122: the chat had no base direction, so RTL paragraphs (Persian,
+    // Arabic, Hebrew) aligned and punctuated like LTR text. Each top-level
+    // block decides its own direction; code must stay LTR inside RTL messages.
+    const view = render(
+      <MarkdownBlock content={'سلام دنیا\n\n```ts\nconst x = 1;\n```'} />,
+    );
+
+    const blocks = Array.from(view.container.querySelectorAll('.md-block'));
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const block of blocks) {
+      expect(block.getAttribute('dir')).toBe('auto');
+    }
+    expect(view.container.querySelector('pre')?.getAttribute('dir')).toBe('ltr');
+  });
 });

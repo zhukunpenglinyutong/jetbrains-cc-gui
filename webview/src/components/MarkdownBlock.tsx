@@ -641,6 +641,9 @@ function renderFullMarkdownHtml(
     decorateExistingAnchors(doc.body);
 
     pres.forEach((pre) => {
+      // Code stays LTR even inside an RTL block: operators, punctuation and
+      // diff markers must not mirror, and the caret should read normally.
+      pre.setAttribute('dir', 'ltr');
       const parent = pre.parentElement;
       if (parent && parent.classList.contains('code-block-wrapper')) {
         return;
@@ -1071,6 +1074,10 @@ const BlockSection = memo(function BlockSection({
     <div
       ref={sectionRef}
       className="md-block"
+      // Each top-level block picks its base direction from its first strong
+      // character, so an RTL paragraph lines up correctly inside an otherwise
+      // LTR conversation (issue #2122). Code blocks opt back into LTR below.
+      dir="auto"
       onClick={copyLatestCode}
       onKeyDown={copyLatestCode}
       dangerouslySetInnerHTML={{ __html: html }}
