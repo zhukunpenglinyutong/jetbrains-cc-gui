@@ -92,6 +92,7 @@ const App = () => {
     codexCompactionPending,
     codexCompactionStartedAt,
     codexTurnActive,
+    claudeFollowUpActive,
   } = useAppChatController({ model, applyHistoryModel, setPermissionDialogTimeoutSeconds });
 
   const statusPanelExpanded = !userCollapsedRef.current;
@@ -203,6 +204,7 @@ const App = () => {
           codexCompactionPending={codexCompactionPending}
           codexCompactionStartedAt={codexCompactionStartedAt}
           codexTurnActive={codexTurnActive}
+          claudeFollowUpActive={claudeFollowUpActive}
           onExecuteCodexPlan={onExecuteCodexPlan}
           onContinueCodexPlan={onContinueCodexPlan}
           onLoadSession={loadHistorySession}

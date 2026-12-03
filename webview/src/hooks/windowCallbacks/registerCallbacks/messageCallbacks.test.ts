@@ -9,7 +9,9 @@
  *   screen, so a stale page info cannot drive the earlier-page loader.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
 import { registerMessageCallbacks } from './messageCallbacks';
+import { useClaudeFollowUpActivity } from '../../useClaudeFollowUpActivity';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { StartupHistoryLoadState } from '../../../types/startupHistory';
 import type { ClaudeMessage } from '../../../types';
@@ -71,13 +73,14 @@ function createHarness(currentSessionId: string | null, deferUpdates = false) {
     },
   } as unknown as UseWindowCallbacksOptions;
 
-  registerMessageCallbacks(options, () => {}, () => {});
+  const flushInterTurnOutput = registerMessageCallbacks(options, () => {}, () => {});
   const dispatch = window.claudeHistoryPageInfo;
   if (!dispatch) throw new Error('claudeHistoryPageInfo was not registered');
   return {
     storedTitles,
     startupHistoryUpdates,
     dispatch,
+    flushInterTurnOutput,
     getMessages: () => messages,
     flushUpdates: () => {
       for (const updater of pendingUpdates.splice(0)) {
@@ -279,11 +282,15 @@ describe('onInterTurnMessage', () => {
     expect(harness.getMessages()).toHaveLength(0);
   });
 
-  it('drops the event while a turn is streaming', () => {
+  it('appends a deferred follow-up after the foreground stream concludes', () => {
     const harness = createHarness('s1');
     harness.isStreaming.current = true;
     window.onInterTurnMessage?.(followUpPayload());
     expect(harness.getMessages()).toHaveLength(0);
+
+    harness.isStreaming.current = false;
+    harness.flushInterTurnOutput();
+    expect(harness.getMessages().map((message) => message.content)).toEqual(['Task report']);
   });
 
   it('drops the event during a session transition', () => {
@@ -374,6 +381,46 @@ describe('onInterTurnMessage', () => {
     expect(harness.getMessages()).toHaveLength(1);
     expect(harness.userPaused.current).toBe(true);
     expect(harness.isUserAtBottom.current).toBe(false);
+  });
+
+  it('keeps the follow-up busy through assistant completion until the runtime releases it', () => {
+    const harness = createHarness('s1');
+    const { result } = renderHook(() => useClaudeFollowUpActivity('claude', 's1'));
+    act(() => window.onClaudeFollowUpActivity?.('s1', 'true'));
+    expect(result.current).toBe(true);
+
+    act(() => {
+      window.onInterTurnMessage?.(followUpPayload());
+      window.onInterTurnMessage?.(JSON.stringify({
+        sessionId: 's1',
+        message: {
+          type: 'assistant',
+          uuid: 'terminal-uuid',
+          timestamp: '2026-11-10T00:01:00.000Z',
+          message: { role: 'assistant', stop_reason: 'end_turn', content: [] },
+        },
+      }));
+    });
+    expect(result.current).toBe(true);
+    expect(harness.getMessages()).toHaveLength(1);
+
+    act(() => window.onClaudeFollowUpActivity?.('s1', 'false'));
+    expect(result.current).toBe(false);
+  });
+
+  it('keeps native activity independent of message grouping and accepts its terminal during a transition', () => {
+    createHarness('s1');
+    const { result } = renderHook(() => useClaudeFollowUpActivity('claude', 's1'));
+    act(() => window.onClaudeFollowUpActivity?.('s1', 'true'));
+    act(() => window.onClaudeFollowUpActivity?.('another-session', 'false'));
+    expect(result.current).toBe(true);
+
+    act(() => window.__resetActiveInterTurnId?.());
+    expect(result.current).toBe(true);
+
+    window.__sessionTransitioning = true;
+    act(() => window.onClaudeFollowUpActivity?.('s1', 'false'));
+    expect(result.current).toBe(false);
   });
 });
 

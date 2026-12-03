@@ -49,6 +49,7 @@ import com.intellij.notification.NotificationGroupManager;
 import com.intellij.notification.NotificationType;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
@@ -2704,18 +2705,10 @@ public class ClaudeChatWindow {
                     }
                 } else if ("session_updated".equals(event)) {
                     // Handle inter-turn session updates (background task completion)
-                    String updatedSessionId = data.has("sessionId") ? data.get("sessionId").getAsString() : null;
-                    if (updatedSessionId == null) {
-                        LOG.warn("[ClaudeChatWindow] session_updated event missing sessionId");
+                    if (!isClaudeRuntimeEventForSession(this.session, data)) {
                         return;
                     }
-
-                    // Compare with current active session
-                    String currentSessionId = session != null ? session.getSessionId() : null;
-                    if (currentSessionId == null || !currentSessionId.equals(updatedSessionId)) {
-                        // Event is for a different session, ignore
-                        return;
-                    }
+                    String updatedSessionId = data.get("sessionId").getAsString();
 
                     // If a turn is streaming, DON'T reload now (clearMessages() off
                     // the EDT would race the streaming append and disturb the live
@@ -2811,6 +2804,8 @@ public class ClaudeChatWindow {
                     if (adapter != null && data.has("taskEvent") && !data.get("taskEvent").isJsonNull()) {
                         adapter.onTaskEvent(data.get("taskEvent").toString());
                     }
+                } else if ("claude_follow_up_activity".equals(event)) {
+                    this.forwardClaudeFollowUpActivity(data);
                 } else if ("inter_turn_message".equals(event)) {
                     // Assistant body from a background follow-up turn, forwarded
                     // by the ai-bridge perpetual reader's inter-turn branch (no
@@ -2820,21 +2815,13 @@ public class ClaudeChatWindow {
                     // into a session the user has navigated to; a dropped event
                     // is still recovered by the loadHistorySession reload when
                     // the user switches back.
-                    String interTurnSessionId = data.has("sessionId") && data.get("sessionId").isJsonPrimitive()
-                            ? data.get("sessionId").getAsString() : null;
-                    if (interTurnSessionId == null) {
-                        LOG.warn("[ClaudeChatWindow] inter_turn_message event missing sessionId");
+                    var interTurnAdapter = this.sessionCallbackAdapter;
+                    ClaudeSession interTurnSession = this.session;
+                    if (interTurnAdapter == null || !isClaudeRuntimeEventForSession(interTurnSession, data)
+                            || !data.has("message") || !data.get("message").isJsonObject()) {
                         return;
                     }
-                    var interTurnAdapter = sessionCallbackAdapter;
-                    ClaudeSession interTurnSession = session;
-                    String interTurnCurrentSessionId = interTurnSession != null ? interTurnSession.getSessionId() : null;
-                    if (interTurnCurrentSessionId == null || !interTurnCurrentSessionId.equals(interTurnSessionId)) {
-                        return;
-                    }
-                    if (interTurnAdapter == null || !data.has("message") || !data.get("message").isJsonObject()) {
-                        return;
-                    }
+                    String interTurnSessionId = data.get("sessionId").getAsString();
                     JsonObject interTurnRaw = data.getAsJsonObject("message");
                     // Keep SessionState in sync with the frontend's live append:
                     // otherwise the next updateMessages snapshot is one row
@@ -2937,6 +2924,23 @@ public class ClaudeChatWindow {
 
     static boolean shouldReconcileTranscriptAtStreamEnd(String provider, String sessionId) {
         return ("grok".equals(provider) || "zcode".equals(provider)) && sessionId != null && !sessionId.isBlank();
+    }
+
+    private void forwardClaudeFollowUpActivity(JsonObject data) {
+        if (isClaudeRuntimeEventForSession(this.session, data)) {
+            this.callJavaScript("onClaudeFollowUpActivity", JsUtils.escapeJs(data.get("sessionId").getAsString()), data.get("active").getAsString());
+        }
+    }
+
+    static boolean isClaudeRuntimeEventForSession(ClaudeSession current, JsonObject data) {
+        if (current == null || !"claude".equals(current.getProvider())) {
+            return false;
+        }
+        JsonElement sessionId = data.get("sessionId");
+        JsonElement epoch = data.get("runtimeSessionEpoch");
+        // The epoch distinguishes a reopened transcript from its retired runtime.
+        return sessionId != null && sessionId.isJsonPrimitive() && sessionId.getAsString().equals(current.getSessionId())
+                && (epoch == null || epoch.isJsonNull() || epoch.isJsonPrimitive() && epoch.getAsString().equals(current.getRuntimeSessionEpoch()));
     }
 
     /**

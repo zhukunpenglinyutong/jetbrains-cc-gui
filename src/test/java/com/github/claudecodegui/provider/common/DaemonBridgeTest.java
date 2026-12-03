@@ -36,6 +36,52 @@ public class DaemonBridgeTest {
     // Recent activity within threshold
     private static final long RECENT_ACTIVITY = 5_000;
 
+    /** A recovered page sees current activity, and daemon EOF releases the same runtime. */
+    @Test
+    public void followUpActivityReplaysAndClearsWhenItsDaemonDies() throws Exception {
+        ControlledProcess process = new ControlledProcess(71);
+        ControlledProcess replacement = new ControlledProcess(72);
+        process.emitReady();
+        replacement.emitReady();
+        AtomicInteger launches = new AtomicInteger();
+        CountDownLatch active = new CountDownLatch(1);
+        CompletableFuture<JsonObject> released = new CompletableFuture<>();
+        DaemonBridge bridge = new DaemonBridge(null, null, null, new MutableTimeSource(0, nanos(0)),
+                () -> launches.getAndIncrement() == 0 ? process : replacement, new DaemonBridge.DaemonLifecycleHooks() { });
+        bridge.addEventListener((event, data) -> {
+            if (!"claude_follow_up_activity".equals(event)) {
+                return;
+            }
+            if (data.get("active").getAsBoolean()) {
+                active.countDown();
+            } else {
+                released.complete(data);
+            }
+        });
+        try {
+            assertTrue(bridge.start());
+            process.emitLine("""
+                    {"type":"daemon","event":"claude_follow_up_activity","sessionId":"session-1","runtimeSessionEpoch":"epoch-1","active":true}
+                    """.strip());
+            assertTrue(active.await(2, TimeUnit.SECONDS));
+
+            AtomicBoolean replayed = new AtomicBoolean();
+            bridge.replayClaudeFollowUpActivity("session-1", "epoch-1", replayed::set);
+            assertTrue(replayed.get());
+            bridge.replayClaudeFollowUpActivity("session-1", "other-epoch", replayed::set);
+            assertFalse(replayed.get());
+
+            process.exit();
+            JsonObject terminal = released.get(2, TimeUnit.SECONDS);
+            assertEquals("session-1", terminal.get("sessionId").getAsString());
+            assertEquals("epoch-1", terminal.get("runtimeSessionEpoch").getAsString());
+            bridge.replayClaudeFollowUpActivity("session-1", "epoch-1", replayed::set);
+            assertFalse(replayed.get());
+        } finally {
+            bridge.stop();
+        }
+    }
+
     /** Verifies that an idle daemon beyond the base timeout is considered stale. */
     @Test
     public void staleHeartbeatWithoutActiveRequestsIsUnresponsive() {

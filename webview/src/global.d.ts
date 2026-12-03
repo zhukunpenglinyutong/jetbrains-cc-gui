@@ -198,6 +198,9 @@ interface Window {
    */
   onInterTurnMessage?: (json: string) => void;
 
+  /** Native inter-turn work begins with main-session output and ends on result or runtime disposal. */
+  onClaudeFollowUpActivity?: (sessionId: string, active: 'true' | 'false') => void;
+
   /** Structured native Codex app-server event envelope. */
   onCodexRuntimeEvent?: (eventJson: string) => void;
   /** Native Codex catalog/history response envelope. */
@@ -919,7 +922,7 @@ interface Window {
   /** Apply and clear `__deferredTransitionUpdateMessages` after the guard is released. */
   __flushDeferredTransitionUpdateMessages?: () => void;
 
-  /** Clear active inter-turn follow-up grouping when a new prompt or stream starts. */
+  /** Clear inter-turn grouping when the transcript resets or a foreground turn takes over. */
   __resetActiveInterTurnId?: () => void;
 
   /**

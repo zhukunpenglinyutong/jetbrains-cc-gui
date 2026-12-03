@@ -1119,6 +1119,10 @@ public class ChatWindowDelegate {
                 LOG.debug("Replaying streaming state to frontend (session was actively streaming during reload)");
                 host.callJavaScript("onStreamStart", "replay");
             }
+            if (sessionId != null && !sessionId.isBlank() && "claude".equals(session.getProvider())) {
+                this.host.getClaudeSDKBridge().replayFollowUpActivity(sessionId, session.getRuntimeSessionEpoch(), active ->
+                        this.host.callJavaScript("onClaudeFollowUpActivity", JsUtils.escapeJs(sessionId), active.toString()));
+            }
 
             LOG.info("Replayed current session state to frontend: sessionId="
                     + (sessionId != null ? sessionId : "(none)")
