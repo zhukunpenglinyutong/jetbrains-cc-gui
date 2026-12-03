@@ -5,6 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+// IDE-spawned terminals export IDEA_PROJECT_PATH/PROJECT_PATH; selectWorkingDirectory
+// ranks those above a temp project cwd, which would silently untrust every project here.
+delete process.env.IDEA_PROJECT_PATH;
+delete process.env.PROJECT_PATH;
+
 import { __testing, getContextUsagePersistent } from './persistent-query-service.js';
 
 const originalCwd = process.cwd();
