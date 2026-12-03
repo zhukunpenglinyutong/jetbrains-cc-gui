@@ -61,6 +61,8 @@
   "common": {
     "ready": "就緒",
     "loading": "載入中",
+    "expand": "展開",
+    "collapse": "收起",
     "save": "儲存",
     "cancel": "取消",
     "confirm": "確定",

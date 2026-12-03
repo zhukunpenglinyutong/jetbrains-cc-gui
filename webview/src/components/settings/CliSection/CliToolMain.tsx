@@ -1,5 +1,7 @@
 import { ProviderModelIcon } from '../../shared/ProviderModelIcon';
 import type { CliToolDefinition } from '../../../types/cliTool';
+import { CliCardMeta } from './CliCardMeta';
+import type { CliMetaExpandState } from './useCliMetaOverflow';
 import styles from './style.module.less';
 
 interface CliToolMainProps {
@@ -10,6 +12,7 @@ interface CliToolMainProps {
   name: string;
   meta: string;
   metaTitle: string;
+  disclosure: CliMetaExpandState;
 }
 
 /** Icon, name, badges, and meta line of a CLI tool card. */
@@ -21,8 +24,9 @@ const CliToolMain = ({
   name,
   meta,
   metaTitle,
+  disclosure,
 }: CliToolMainProps) => (
-  <div className={styles.cliMain} title={metaTitle}>
+  <div className={styles.cliMain}>
     <div className={styles.cliIcon}>
       {nested ? (
         <span className="codicon codicon-terminal" aria-hidden="true" />
@@ -32,13 +36,18 @@ const CliToolMain = ({
     </div>
 
     <span className={styles.cliName} title={name}>{name}</span>
-    {installed && version && (
-      <span className={styles.versionBadge}>v{version}</span>
-    )}
-    {!installed && (
-      <span className={styles.binaryChip}>{tool.binaryName}</span>
-    )}
-    <span className={styles.cliMeta}>{meta}</span>
+    {installed && version ? (
+      <span className={styles.versionBadge} title={`v${version}`}>v{version}</span>
+    ) : null}
+    {!installed ? (
+      <span className={styles.binaryChip} title={tool.binaryName}>{tool.binaryName}</span>
+    ) : null}
+    <CliCardMeta
+      label={name}
+      meta={meta}
+      fullTooltip={metaTitle}
+      disclosure={disclosure}
+    />
   </div>
 );
 

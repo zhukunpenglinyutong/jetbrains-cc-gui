@@ -83,6 +83,8 @@
   "common": {
     "ready": "就绪",
     "loading": "加载中",
+    "expand": "展开",
+    "collapse": "收起",
     "save": "保存",
     "cancel": "取消",
     "confirm": "确定",

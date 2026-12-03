@@ -85,6 +85,8 @@
   "common": {
     "ready": "Ready",
     "loading": "Loading",
+    "expand": "Expand",
+    "collapse": "Collapse",
     "save": "Save",
     "cancel": "Cancel",
     "confirm": "Confirm",

@@ -61,6 +61,8 @@
   "common": {
     "ready": "준비 완료",
     "loading": "로딩 중",
+    "expand": "펼치기",
+    "collapse": "접기",
     "save": "저장",
     "cancel": "취소",
     "confirm": "확인",

@@ -63,6 +63,8 @@
   "common": {
     "ready": "Listo",
     "loading": "Cargando",
+    "expand": "Expandir",
+    "collapse": "Colapsar",
     "save": "Guardar",
     "cancel": "Cancelar",
     "confirm": "Confirmar",

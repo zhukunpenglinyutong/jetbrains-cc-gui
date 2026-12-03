@@ -63,6 +63,8 @@
   "common": {
     "ready": "Prêt",
     "loading": "Chargement",
+    "expand": "Développer",
+    "collapse": "Réduire",
     "save": "Enregistrer",
     "cancel": "Annuler",
     "confirm": "Confirmer",
