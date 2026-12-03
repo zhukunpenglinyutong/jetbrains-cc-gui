@@ -13,6 +13,7 @@ import { releaseSessionTransition } from '../sessionTransition';
 import { drainPendingDependencyStatus } from '../settingsBootstrap';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { resetClaudeBackgroundTasks } from '../../../utils/claudeBackgroundTasks';
+import { setClaudeFollowUpSession } from '../../useClaudeFollowUpActivity';
 import { getSessionTransitionPending, isCurrentSessionTransitionCallback, isExpectedSessionTransitionId,
   isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
 import {
@@ -66,7 +67,10 @@ export function registerSessionAndSdkCallbacks(
     if (!liveOldIdentity && !acceptedRestoreIdentity && !isExpectedSessionTransitionId(sessionId)) return;
     const wasTransitioning = getSessionTransitionPending();
     const oldId = currentSessionIdRef.current;
-    if (!sessionId || oldId && oldId !== sessionId) resetClaudeBackgroundTasks();
+    if (!sessionId || oldId && oldId !== sessionId) {
+      resetClaudeBackgroundTasks();
+      setClaudeFollowUpSession(null);
+    }
     if (!wasTransitioning) releaseSessionTransition();
     // Java sends an empty ID when a restored transcript expires. Keep the
     // canonical no-session state and wait for a real ID before migrating titles.

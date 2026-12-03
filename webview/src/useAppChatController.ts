@@ -21,6 +21,7 @@ import { useCodexQuestionResponses } from './hooks/useCodexQuestionResponses';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from './hooks/codexCommandDispatcher';
 import { isCodexUltraCapabilityUnconfirmed } from './utils/codexReasoningCapabilities';
 import { useCodexTurnActivity } from './hooks/useCodexTurnActivity';
+import { useClaudeFollowUpActivity } from './hooks/useClaudeFollowUpActivity';
 import { useCodexCompactionStatus } from './hooks/useCodexCompactionStatus';
 import type { Attachment, ChatInputBoxHandle, PermissionMode } from './components/ChatInputBox/types';
 import type { ChatScreenProps } from './components/ChatScreen';
@@ -181,6 +182,10 @@ export const useAppChatController = ({
   } = model;
 
   const codexTurnActive = useCodexTurnActivity(currentProvider, currentSessionId);
+  // A background follow-up turn occupies the Claude runtime without ever
+  // claiming `loading`; keep the stop button and the submission queue alive.
+  const claudeFollowUpActive = useClaudeFollowUpActivity(currentProvider, currentSessionId);
+  const foregroundOrFollowUpActive = loading || claudeFollowUpActive;
   const { pending: codexCompactionPending, startedAt: codexCompactionStartedAt,
     startCompaction: startCodexCompaction } = useCodexCompactionStatus({
     provider: currentProvider, threadId: currentSessionId, t, setMessages, setLoading, setLoadingStartTime,
@@ -237,7 +242,7 @@ export const useAppChatController = ({
     toggleFavoriteSession, updateHistoryTitle, applyHistoryTitleLocal, regenerateHistoryTitle,
     settleTitleRegeneration, convertToCliSession,
   } = useSessionManagement({
-    messages, loading, historyData, currentSessionId, currentSessionIdRef, currentProvider,
+    messages, loading: foregroundOrFollowUpActive, historyData, currentSessionId, currentSessionIdRef, currentProvider,
     setHistoryData, setRegeneratingTitleSessionIds, setMessages, setCurrentView, setCurrentSessionId,
     setCustomSessionTitle, setUsagePercentage, setUsageUsedTokens, setUsageMaxTokens,
     setStatus, setLoading, setIsThinking, setStreamingActive,
@@ -333,6 +338,7 @@ export const useAppChatController = ({
 
   // ── Message queue ──
   const sessionTransitionPending = useSyncExternalStore(subscribeSessionTransition, getSessionTransitionPending);
+  const turnBlocksSend = foregroundOrFollowUpActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending;
   const {
     queue: messageQueue,
     enqueue: enqueueMessage,
@@ -341,7 +347,7 @@ export const useAppChatController = ({
     peekQueuedMessage,
     clearQueue,
     reorder: reorderMessageQueue,
-  } = useMessageQueue({ isLoading: loading || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
+  } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
     onExecute: hookHandleSubmit, retryKey: queueRetryKey });
 
   // The edit flow has to look at a queued message before it removes it.
@@ -443,12 +449,12 @@ export const useAppChatController = ({
     const capabilitiesPending = currentProvider === 'codex'
       && !isCodexEffortIndependentCommand(parseCodexCommand(text))
       && isCodexUltraCapabilityUnconfirmed(selectedModel, reasoningEffort);
-    if (loading || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || capabilitiesPending) {
+    if (turnBlocksSend || capabilitiesPending) {
       enqueueMessage(content, attachments);
       return;
     }
     if (hookHandleSubmit(content, attachments) === 'blocked') enqueueMessage(content, attachments);
-  }, [loading, codexTurnActive, codexPlanExecutionPending, codexCompactionPending, enqueueMessage, hookHandleSubmit, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
+  }, [turnBlocksSend, enqueueMessage, hookHandleSubmit, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
 
   // ── Chat-view computations (stage 5 of TASK-P1-01) ──
   const {
@@ -513,6 +519,7 @@ export const useAppChatController = ({
     codexPlan, codexPlanExecutionPending,
     codexCompactionPending,
     codexTurnActive,
+    claudeFollowUpActive,
     onExecuteCodexPlan: executeCodexPlan,
     codexCompactionStartedAt,
     onContinueCodexPlan: handleContinueCodexPlan,

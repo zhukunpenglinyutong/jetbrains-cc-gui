@@ -144,6 +144,8 @@ export interface ChatScreenProps {
   codexCompactionPending?: boolean;
   codexCompactionStartedAt?: number | null;
   codexTurnActive?: boolean;
+  /** A background follow-up turn is producing output outside any user turn. */
+  claudeFollowUpActive?: boolean;
   onExecuteCodexPlan?: () => void;
   onContinueCodexPlan?: () => void;
 }
@@ -181,6 +183,7 @@ export const ChatScreen = ({
   codexCompactionPending = false,
   codexCompactionStartedAt = null,
   codexTurnActive = false,
+  claudeFollowUpActive = false,
   onExecuteCodexPlan, onContinueCodexPlan,
 }: ChatScreenProps) => {
   const { t } = useTranslation();
@@ -189,11 +192,12 @@ export const ChatScreen = ({
   // codexTurnActive mirrors the native FIFO (operationQueued → operationDone), so
   // a turn that is really running — including plan execution, which never
   // claims `loading` — keeps its stop button even when `loading` missed the
-  // stream lifecycle.
-  const waiting = loading || codexCompactionPending || codexTurnActive;
+  // stream lifecycle. claudeFollowUpActive does the same for a background
+  // follow-up turn, which streams via inter-turn fragments without `loading`.
+  const waiting = loading || codexCompactionPending || codexTurnActive || claudeFollowUpActive;
   const { currentSessionId } = useSession();
   const sessionSuppliers = useSessionSuppliers(currentProvider,
-    loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending);
+    loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
   const sessionThinking = sessionSuppliers.thinkingSettings;
   const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
   const messageKeySnapshot = useMemo(

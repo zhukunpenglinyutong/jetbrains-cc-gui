@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
@@ -41,6 +42,7 @@ public class DaemonBridge {
 
     private static final Logger LOG = Logger.getInstance(DaemonBridge.class);
     private static final String DAEMON_SCRIPT = "daemon.js";
+    private static final String CLAUDE_FOLLOW_UP_ACTIVITY = "claude_follow_up_activity";
     private static final long DAEMON_START_TIMEOUT_MS = 30_000;
     private static final long HEARTBEAT_INTERVAL_MS = 15_000;
     private static final long HEARTBEAT_TIMEOUT_MS = 45_000; // 3 missed heartbeats = dead
@@ -413,6 +415,10 @@ public class DaemonBridge {
         }
         if (context == null) {
             return;
+        }
+
+        synchronized (context) {
+            this.releaseClaudeFollowUps(context);
         }
 
         // Cancel all pending requests
@@ -1000,25 +1006,25 @@ public class DaemonBridge {
             }
 
             case "inter_turn_message": {
-                // Assistant body produced by a background follow-up turn (a
-                // completed run_in_background task whose notification triggered
-                // a CLI turn outside any active user turn). Emitted by the
-                // ai-bridge perpetual reader's inter-turn branch because these
-                // bodies cannot ride the [MESSAGE] stream (no active turn) and
-                // the session_updated reload that also recovers them from JSONL
-                // is best-effort (DeferredReload stream-end races). Dispatched
-                // to listeners exactly like task_event so ClaudeChatWindow can
-                // forward it to the frontend.
-                String interTurnSessionId = obj.has("sessionId") && obj.get("sessionId").isJsonPrimitive()
-                        ? obj.get("sessionId").getAsString() : "?";
-                LOG.debug("[DaemonBridge] inter_turn_message received: sessionId=" + interTurnSessionId);
-                for (DaemonEventListener listener : eventListeners) {
-                    try {
-                        listener.onDaemonEvent(event, obj);
-                    } catch (Exception ex) {
-                        LOG.warn("[DaemonBridge] Listener threw while handling " + event, ex);
-                    }
+                this.dispatchDaemonEvent(event, obj);
+                break;
+            }
+
+            case CLAUDE_FOLLOW_UP_ACTIVITY: {
+                JsonElement sessionId = obj.get("sessionId");
+                JsonElement epoch = obj.get("runtimeSessionEpoch");
+                JsonElement active = obj.get("active");
+                if (sessionId == null || !sessionId.isJsonPrimitive() || !sessionId.getAsJsonPrimitive().isString()
+                        || epoch == null || !epoch.isJsonPrimitive() || !epoch.getAsJsonPrimitive().isString()
+                        || active == null || !active.isJsonPrimitive() || !active.getAsJsonPrimitive().isBoolean()) {
+                    break;
                 }
+                if (active.getAsBoolean()) {
+                    context.claudeFollowUps.put(epoch.getAsString(), sessionId.getAsString());
+                } else {
+                    context.claudeFollowUps.remove(epoch.getAsString(), sessionId.getAsString());
+                }
+                this.dispatchDaemonEvent(event, obj);
                 break;
             }
 
@@ -1043,6 +1049,44 @@ public class DaemonBridge {
         }
     }
 
+    private void dispatchDaemonEvent(String event, JsonObject payload) {
+        for (DaemonEventListener listener : this.eventListeners) {
+            try {
+                listener.onDaemonEvent(event, payload);
+            } catch (Exception ex) {
+                LOG.warn("[DaemonBridge] Listener threw while handling " + event, ex);
+            }
+        }
+    }
+
+    /** Enqueue the current Claude activity under the same ordering as live daemon events. */
+    public void replayClaudeFollowUpActivity(String sessionId, String runtimeSessionEpoch, Consumer<Boolean> enqueue) {
+        DaemonGenerationContext context = this.daemonContext;
+        if (context == null) {
+            enqueue.accept(false);
+            return;
+        }
+        synchronized (context) {
+            enqueue.accept(this.isCurrentDaemon(context) && context.isActive()
+                    && sessionId.equals(context.claudeFollowUps.get(runtimeSessionEpoch)));
+        }
+    }
+
+    // Called under the generation monitor after it stops accepting output. An
+    // abrupt shutdown cannot send the native result/disposal event to unlock input.
+    private void releaseClaudeFollowUps(DaemonGenerationContext context) {
+        for (var followUp : context.claudeFollowUps.entrySet()) {
+            JsonObject payload = new JsonObject();
+            payload.addProperty("type", "daemon");
+            payload.addProperty("event", CLAUDE_FOLLOW_UP_ACTIVITY);
+            payload.addProperty("sessionId", followUp.getValue());
+            payload.addProperty("runtimeSessionEpoch", followUp.getKey());
+            payload.addProperty("active", false);
+            this.dispatchDaemonEvent(CLAUDE_FOLLOW_UP_ACTIVITY, payload);
+        }
+        context.claudeFollowUps.clear();
+    }
+
     private void handleIdleShutdownRequest(DaemonGenerationContext context, long token) {
         boolean approved = false;
         synchronized (context) {
@@ -1060,6 +1104,9 @@ public class DaemonBridge {
                     restartAttempts.set(0);
                     approved = true;
                 }
+            }
+            if (approved) {
+                this.releaseClaudeFollowUps(context);
             }
         }
 
@@ -1114,6 +1161,7 @@ public class DaemonBridge {
                 claimedStopEpoch = stopEpoch;
                 context.claimDeath();
             }
+            this.releaseClaudeFollowUps(context);
             failedHandlers = context.drainRequests();
         }
 
@@ -1498,6 +1546,8 @@ public class DaemonBridge {
         private final AtomicInteger activeRequestCount = new AtomicInteger(0);
         private final ConcurrentHashMap<String, PendingRequest> pendingRequests =
                 new ConcurrentHashMap<>();
+        // Guarded by the generation monitor for ordered live delivery and replay.
+        private final Map<String, String> claudeFollowUps = new HashMap<>();
         private final Deque<String> recentStderrLines = new ArrayDeque<>();
         private final HeartbeatTimestamps heartbeatTimestamps;
         private volatile DaemonGenerationState state = DaemonGenerationState.ACTIVE;

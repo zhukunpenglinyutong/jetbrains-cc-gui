@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -135,6 +136,16 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
      */
     public DaemonBridge getCurrentDaemonBridgeForInspection() {
         return daemonCoordinator.getCurrentDaemonBridge();
+    }
+
+    /** Replay native follow-up activity without starting a process for an idle transcript. */
+    public void replayFollowUpActivity(String sessionId, String runtimeSessionEpoch, Consumer<Boolean> enqueue) {
+        DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
+        if (daemon == null) {
+            enqueue.accept(false);
+        } else {
+            daemon.replayClaudeFollowUpActivity(sessionId, runtimeSessionEpoch, enqueue);
+        }
     }
 
     public void prewarmDaemonAsync(String cwd) {

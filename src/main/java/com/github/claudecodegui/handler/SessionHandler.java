@@ -490,14 +490,25 @@ public class SessionHandler extends BaseMessageHandler {
      * Interrupt the current session.
      */
     private void handleInterruptSession() {
-        context.getSession().interrupt().thenRun(() -> {
-            ApplicationManager.getApplication().invokeLater(() -> {
-                // [FIX] Notify frontend that stream has ended and reset loading state
-                // This ensures streamActive flag is reset and loading=false takes effect
-                context.callJavaScript("onStreamEnd");
-                context.callJavaScript("showLoading", "false");
-            });
-        });
+        ClaudeSession session = this.context.getSession();
+        SessionState state = session.getState();
+        Object turnOwner;
+        CompletableFuture<Void> interrupted;
+        synchronized (state.getMessageStateLock()) {
+            turnOwner = state.getTurnOwner();
+            interrupted = session.interrupt();
+        }
+        interrupted.thenRun(() -> ApplicationManager.getApplication().invokeLater(() -> {
+            synchronized (state.getMessageStateLock()) {
+                // Native activity can release queued input before the Stop reply
+                // reaches the EDT. Only the interrupted turn may consume this cleanup.
+                if (this.context.getSession() != session || !state.isCurrentTurn(turnOwner) || this.sendsBeforeTurnStart.get() > 0) {
+                    return;
+                }
+                this.context.callJavaScript("onStreamEnd");
+                this.context.callJavaScript("showLoading", "false");
+            }
+        }));
     }
 
     /**

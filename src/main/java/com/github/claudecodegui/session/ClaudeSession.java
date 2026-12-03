@@ -471,10 +471,10 @@ public class ClaudeSession {
         }
         SessionState sessionState = state;
         synchronized (sessionState.getMessageStateLock()) {
-            // A send publishes its question under this lock before the daemon waits
-            // for the CLI to go quiet, so later follow-up rows would land below it.
-            // ClaudeChatWindow reloads them in transcript order once the turn is idle.
-            if (sessionState.isBusy()) {
+            // A still-running send already published its question under this lock.
+            // Once its native result has arrived, a non-streaming send may still
+            // await daemon completion, but its transcript is ready for the follow-up.
+            if (sessionState.isBusy() && sessionState.getExecutionState().hasLiveTurn()) {
                 return false;
             }
             if (parsed == null) {

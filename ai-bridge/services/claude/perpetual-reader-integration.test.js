@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startPerpetualReader, createTurnSink, registerRuntimeSession, disposeRuntime } from './runtime-lifecycle.js';
+import { startPerpetualReader, createTurnSink, registerRuntimeSession, disposeRuntime, finishForegroundTurn } from './runtime-lifecycle.js';
 
 /**
  * Integration tests for the REAL perpetual reader (startPerpetualReader).
@@ -298,6 +298,24 @@ for (const provenance of [{ parent_tool_use_id: 'agent-tool' }, { origin: { kind
 // ============================================================================
 
 for (const ending of ['eof', 'process-exit']) {
+  test(`Integration: a successful foreground result survives an immediate ${ending}`, async () => {
+    const ctl = createControlledQuery();
+    const sink = createTurnSink();
+    const runtime = {
+      sessionId: 'completed-session', turnSink: sink, query: ctl.query, inputStream: { done() {} },
+    };
+    const result = { type: 'result', is_error: false, result: 'Completed' };
+    const reader = startPerpetualReader(runtime);
+    ctl.deliver(result);
+    if (ending === 'eof') ctl.end();
+    else ctl.deliverError(new Error('Claude Code exited after the result'));
+
+    await reader;
+
+    assert.equal((await sink.take()).value, result);
+    assert.equal(runtime.closed, true);
+  });
+
   test(`Integration: a queued resume error survives an immediate ${ending}`, async () => {
     const ctl = createControlledQuery();
     const sink = createTurnSink();
@@ -315,7 +333,8 @@ for (const ending of ['eof', 'process-exit']) {
 
     await reader;
 
-    await assert.rejects(sink.take(), /No conversation found with session ID: pruned-session/);
+    const resumeFailure = (await sink.take()).value;
+    assert.match(resumeFailure.errors[0], /No conversation found with session ID: pruned-session/);
     assert.equal(runtime.closed, true);
   });
 }
@@ -410,10 +429,118 @@ test('Integration: non-result inter-turn messages emit no session_updated (assis
   assert.equal(events.list.filter((e) => e.event === 'session_updated').length, 0);
   // The assistant body routes to the dedicated inter_turn_message event, never
   // to session_updated; user noise emits nothing at all.
-  assert.equal(events.list.length, 1);
-  assert.equal(events.list[0].event, 'inter_turn_message');
-  assert.equal(events.list[0].sessionId, 'sess-x');
-  assert.equal(events.list[0].message.content, 'partial');
+  const forwards = events.list.filter((e) => e.event === 'inter_turn_message');
+  assert.equal(forwards.length, 1);
+  assert.equal(forwards[0].sessionId, 'sess-x');
+  assert.equal(forwards[0].message.content, 'partial');
+});
+
+test('follow-up activity spans stream start through the main runtime result', async () => {
+  const ctl = createControlledQuery();
+  const runtime = { sessionId: 'sess-fu', runtimeSessionEpoch: 'epoch-fu', query: ctl.query };
+  const events = captureInterTurnEvents();
+  const reader = startPerpetualReader(runtime);
+  const activity = () => events.list.filter((e) => e.event === 'claude_follow_up_activity');
+  try {
+    ctl.deliver({ type: 'stream_event', parent_tool_use_id: 'sidechain', event: { type: 'message_start' } });
+    ctl.deliver({ type: 'user', isReplay: true, message: { content: 'Replayed transcript input' } });
+    ctl.deliver({ type: 'stream_event', event: { type: 'message_stop' } });
+    await settle();
+    assert.deepEqual(activity(), []);
+    assert.equal(Boolean(runtime.cliTurnInFlight), false, 'an idle replay and closing stream frame do not start a turn');
+
+    ctl.deliver({ type: 'stream_event', event: { type: 'message_start' } });
+    ctl.deliver({ type: 'assistant', message: { stop_reason: 'end_turn', content: [] } });
+    ctl.deliver({ type: 'result', parent_tool_use_id: 'sidechain' });
+    ctl.deliver({ type: 'user', message: { content: '<task-notification><tool-use-id>other-task</tool-use-id>'
+      + '<status>completed</status><summary>Other task completed</summary></task-notification>' } });
+    await settle();
+    assert.deepEqual(activity().map((e) => e.active), [true]);
+    assert.equal(runtime.cliTurnInFlight, true, 'another task report does not release the main follow-up');
+
+    ctl.deliver({ type: 'result', is_error: true });
+    await settle();
+    assert.deepEqual(activity().map(({ sessionId, runtimeSessionEpoch, active }) =>
+      [sessionId, runtimeSessionEpoch, active]), [
+      ['sess-fu', 'epoch-fu', true], ['sess-fu', 'epoch-fu', false],
+    ]);
+  } finally {
+    runtime.closed = true;
+    ctl.end();
+    await reader;
+    events.restore();
+  }
+});
+
+test('a buffered follow-up stays associated with the newly published session', async () => {
+  const ctl = createControlledQuery();
+  const foreground = createTurnSink();
+  const runtime = { runtimeSessionEpoch: 'new-epoch', turnSink: foreground,
+    query: ctl.query, inputStream: { done() {} } };
+  const events = captureInterTurnEvents();
+  const reader = startPerpetualReader(runtime);
+  try {
+    ctl.deliver({ type: 'system', subtype: 'init', session_id: 'new-session' });
+    ctl.deliver({ type: 'result' });
+    ctl.deliver({ type: 'stream_event', event: { type: 'message_start' } });
+    const followUp = { type: 'assistant', message: { content: 'Fast follow-up' } };
+    ctl.deliver(followUp);
+    ctl.deliver({ type: 'result', origin: { kind: 'task-notification' } });
+    await settle();
+    assert.deepEqual(events.list, []);
+
+    const initialization = (await foreground.take()).value;
+    registerRuntimeSession(runtime, initialization.session_id, {});
+    assert.equal((await foreground.take()).value.type, 'result');
+    finishForegroundTurn(runtime);
+
+    assert.deepEqual(events.list.map(({ event, sessionId, active, message }) => [event, sessionId, active, message]), [
+      ['claude_follow_up_activity', 'new-session', true, undefined],
+      ['inter_turn_message', 'new-session', undefined, followUp],
+      ['session_updated', 'new-session', undefined, undefined],
+      ['claude_follow_up_activity', 'new-session', false, undefined],
+    ]);
+  } finally {
+    ctl.end();
+    await reader;
+    events.restore();
+  }
+});
+
+test('follow-up output buffered after the foreground result bypasses the completed sink', async () => {
+  const ctl = createControlledQuery();
+  const foreground = createTurnSink();
+  const runtime = { sessionId: 'sess-fu', runtimeSessionEpoch: 'epoch-fu', turnSink: foreground,
+    query: ctl.query, inputStream: { done() {} } };
+  const events = captureInterTurnEvents();
+  const reader = startPerpetualReader(runtime);
+  try {
+    const backgroundResult = { type: 'result', origin: { kind: 'task-notification' } };
+    const foregroundResult = { type: 'result', result: 'Launched the task' };
+    const followUp = { type: 'assistant', message: { content: [{ type: 'text', text: 'The task completed' }] } };
+    ctl.deliver(backgroundResult);
+    ctl.deliver(foregroundResult);
+    ctl.deliver({ type: 'stream_event', event: { type: 'message_start' } });
+    ctl.deliver(followUp);
+    ctl.deliver(backgroundResult);
+    // Let the SDK reader drain the whole batch before executeTurn consumes its result.
+    await settle();
+
+    assert.equal((await foreground.take()).value, backgroundResult);
+    assert.equal((await foreground.take()).value, foregroundResult);
+    assert.deepEqual(events.list.map(({ event, active }) => [event, active]), [['claude_follow_up_activity', true]]);
+    finishForegroundTurn(runtime);
+    assert.deepEqual(events.list.map(({ event, active, message }) => [event, active, message]), [
+      ['claude_follow_up_activity', true, undefined],
+      ['inter_turn_message', undefined, followUp],
+      ['session_updated', undefined, undefined],
+      ['claude_follow_up_activity', false, undefined],
+    ]);
+  } finally {
+    ctl.end();
+    await reader;
+    events.restore();
+  }
 });
 
 test('Integration: inter-turn assistant body emits inter_turn_message with the full message (#2069)', async () => {
@@ -696,18 +823,32 @@ test('Integration: reader disposes a still-live runtime when the stream ends int
   const ctl = createControlledQuery();
   let inputDone = false;
   let queryClosed = false;
+  let finishClose;
+  const closing = new Promise(resolve => { finishClose = resolve; });
   const runtime = {
     closed: false,
     sessionId: 'sess-zombie',
     turnSink: null, // inter-turn (no active turn)
-    query: { next: ctl.query.next, close() { queryClosed = true; ctl.query.close(); } },
+    query: { next: ctl.query.next, close() { queryClosed = true; return closing; } },
     inputStream: { done() { inputDone = true; } },
   };
 
+  const events = captureInterTurnEvents();
   const reader = startPerpetualReader(runtime, undefined);
-  ctl.end(); // stream ends out-of-band while idle
-  await reader;
+  const activity = () => events.list.filter((e) => e.event === 'claude_follow_up_activity').map((e) => e.active);
+  try {
+    ctl.deliver({ type: 'stream_event', event: { type: 'message_start' } });
+    ctl.end(); // the subprocess exits without producing a result
+    await settle();
+    assert.equal(runtime.closed, true);
+    assert.deepEqual(activity(), [true], 'queued input stays paused until native disposal settles');
+  } finally {
+    finishClose();
+    await reader;
+    events.restore();
+  }
 
+  assert.deepEqual(activity(), [true, false]);
   assert.equal(runtime.closed, true, 'runtime should be disposed (closed) on inter-turn stream end');
   assert.equal(inputDone, true, 'inputStream.done() should be called');
   assert.equal(queryClosed, true, 'query.close() should be called');

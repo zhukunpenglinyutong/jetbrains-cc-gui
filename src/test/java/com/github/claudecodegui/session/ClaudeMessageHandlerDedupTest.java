@@ -136,12 +136,11 @@ public class ClaudeMessageHandlerDedupTest {
 
         String fullMessage = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ABC\"}]}}";
         handler.onMessage("assistant", fullMessage);
-        callbackHandler.clear();
 
         handler.onMessage("content_delta", "BCD");
 
-        assertEquals("Only the unsynced suffix should be notified",
-                List.of("D"), callbackHandler.contentDeltas);
+        assertEquals("Deliver the snapshot's new suffix and only the novel part of the replay",
+                List.of("BC", "D"), callbackHandler.contentDeltas);
     }
 
     /**
@@ -195,6 +194,58 @@ public class ClaudeMessageHandlerDedupTest {
         handler.onMessage("thinking_delta", " more");
         assertEquals("Novel thinking after replay should still be notified",
                 List.of(" more"), callbackHandler.thinkingDeltas);
+    }
+
+    /**
+     * Thinking replay content must concatenate blocks the way the delta stream
+     * does. The webview needs both the snapshot's suffix and subsequent novel deltas.
+     */
+    @Test
+    public void thinkingReplayAcrossToolSeparatedSegmentsStaysAlignedWithTheDeltaStream() {
+        handler.onMessage("stream_start", "");
+
+        String firstSnapshot = "{\"type\":\"assistant\",\"message\":{\"content\":["
+                + "{\"type\":\"thinking\",\"thinking\":\"AB\",\"text\":\"AB\"},"
+                + "{\"type\":\"tool_use\",\"id\":\"tool-1\",\"name\":\"Read\"}"
+                + "]}}";
+        handler.onMessage("assistant", firstSnapshot);
+        handler.onMessage("thinking_delta", "A");
+        handler.onMessage("thinking_delta", "B");
+        callbackHandler.clear();
+
+        String secondSnapshot = "{\"type\":\"assistant\",\"message\":{\"content\":["
+                + "{\"type\":\"thinking\",\"thinking\":\"AB\",\"text\":\"AB\"},"
+                + "{\"type\":\"tool_use\",\"id\":\"tool-1\",\"name\":\"Read\"},"
+                + "{\"type\":\"thinking\",\"thinking\":\"C\",\"text\":\"C\"}"
+                + "]}}";
+        this.handler.onMessage("assistant", secondSnapshot);
+
+        this.handler.onMessage("thinking_delta", "CD");
+
+        assertEquals("The second segment reaches the webview without a gap or repeated prefix",
+                List.of("C", "D"), this.callbackHandler.thinkingDeltas);
+    }
+
+    /** Replayed text leaves the active thinking block available to a novel suffix. */
+    @Test
+    public void replayedTextKeepsTheSnapshotThinkingBlockOpen() {
+        this.handler.onMessage("stream_start", "");
+        this.handler.onMessage("assistant", """
+                {"type":"assistant","message":{"content":[
+                  {"type":"text","text":"A"},
+                  {"type":"tool_use","id":"tool-1","name":"Read"},
+                  {"type":"thinking","thinking":"B"}
+                ]}}
+                """);
+
+        this.handler.onMessage("content_delta", "A");
+        this.handler.onMessage("thinking_delta", "BC");
+        this.handler.onMessage("stream_end", "");
+
+        List<List<ClaudeSession.Message>> updates = this.callbackHandler.messageUpdates;
+        JsonArray blocks = updates.get(updates.size() - 1).get(0).raw.getAsJsonObject("message").getAsJsonArray("content");
+        assertEquals(3, blocks.size());
+        assertEquals("BC", blocks.get(2).getAsJsonObject().get("thinking").getAsString());
     }
 
     /**

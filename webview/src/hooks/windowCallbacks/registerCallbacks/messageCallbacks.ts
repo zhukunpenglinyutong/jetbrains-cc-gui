@@ -36,6 +36,7 @@ import { parseSequence } from '../parseSequence';
 import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstruction';
 import { isToolResultOnlyUserMessage } from '../../../utils/turnScope';
 import { collectUnresolvedToolUseIds } from './streamingCallbacks';
+import { setClaudeFollowUpSession } from '../../useClaudeFollowUpActivity';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
 
@@ -192,7 +193,7 @@ export function registerMessageCallbacks(
   options: UseWindowCallbacksOptions,
   resetTransientUiState: () => void,
   requestHistoryRenderCommit: (refreshEpoch: number) => void,
-): void {
+): () => void {
   const {
     addToast,
     setMessages,
@@ -314,6 +315,29 @@ export function registerMessageCallbacks(
   let minimumInterTurnId = 0;
   window.__resetActiveInterTurnId = () => {
     minimumInterTurnId = turnIdCounterRef.current + 1;
+  };
+  const deferredInterTurnOutput: Array<() => void> = [];
+  const flushDeferredInterTurnOutput = () => {
+    for (const apply of deferredInterTurnOutput.splice(0)) apply();
+  };
+  const afterForegroundStream = (apply: () => void) => {
+    // Java can deliver a follow-up while still serializing the foreground's
+    // final snapshot. Append after that bubble is finalized.
+    if (isStreamingRef.current) {
+      deferredInterTurnOutput.push(apply);
+    } else {
+      flushDeferredInterTurnOutput();
+      apply();
+    }
+  };
+  window.onClaudeFollowUpActivity = (sessionId, active) => {
+    // Until a switch commits, the outgoing session owns the composer and its
+    // native terminal may arrive while the new session is still being prepared.
+    if (options.currentProviderRef.current !== 'claude' || sessionId !== currentSessionIdRef.current) return;
+    if (setClaudeFollowUpSession(active === 'true' ? sessionId : null) && active === 'false') {
+      // A result can close a reply with no visible assistant end_turn frame.
+      afterForegroundStream(() => { minimumInterTurnId = turnIdCounterRef.current + 1; });
+    }
   };
   const pendingCodexHistoryPages = new Map<string, {
     sessionId: string;
@@ -1054,6 +1078,7 @@ export function registerMessageCallbacks(
     window.__pendingHistoryRefreshMessageCount = undefined;
     window.__historySurfaceRefreshEpoch = (window.__historySurfaceRefreshEpoch ?? 0) + 1;
     window.__resetActiveInterTurnId?.();
+    deferredInterTurnOutput.length = 0;
     if (!committedTransition) resetTransientUiState();
     closeContextUsageDialog();
     setMessages([]);
@@ -1402,8 +1427,6 @@ export function registerMessageCallbacks(
   //  - drop when the event's sessionId is not the displayed session (Java
   //    already guards this; the frontend re-check is a cheap second line
   //    because a body append is visible pollution, unlike a keyed task card);
-  //  - drop while streaming — the follow-up result's session_updated reload
-  //    recovers the content if a cross-process delay ever lands here mid-turn;
   //  - drop payloads already present (uuid match) so a replayed event or a
   //    duplicate delivery converges to one row.
   //
@@ -1413,12 +1436,11 @@ export function registerMessageCallbacks(
   // would silently drop this message — the very loss this callback fixes.
   // It also stops mergeConsecutiveAssistantMessages from folding the
   // follow-up report into the previous turn's bubble.
-  window.onInterTurnMessage = (json: string) => {
+  const applyInterTurnMessage = (json: string) => {
     try {
       if (window.__sessionTransitioning) return;
       const payload = JSON.parse(json) as { sessionId?: unknown; message?: unknown };
       if (typeof payload.sessionId !== 'string' || payload.sessionId !== currentSessionIdRef.current) return;
-      if (isStreamingRef.current) return;
       const raw = payload.message as ClaudeRawMessage | undefined;
       if (!raw || typeof raw !== 'object') return;
       const rawType = (raw as { type?: unknown }).type;
@@ -1522,5 +1544,7 @@ export function registerMessageCallbacks(
       // Ignore malformed payloads; the session_updated reload still recovers the content.
     }
   };
+  window.onInterTurnMessage = (json) => afterForegroundStream(() => applyInterTurnMessage(json));
 
+  return flushDeferredInterTurnOutput;
 }

@@ -732,9 +732,7 @@ export const preserveStreamingAssistantContent = (
   }
 
   const copy = [...nextList];
-  // NOTE: patchAssistantForStreaming internally does content = max(delta, backend).
-  // Here backend = preferredContent = max(streamingRef, prevContent), so the final
-  // result is max(streamingRef, prevContent, nextContent) — content never goes backwards.
+  // Carry the known live prefix into the block reconciler when a snapshot lags.
   copy[nextAssistantIdx] = patchAssistantForStreaming({
     ...nextAssistant,
     content: preferredContent,

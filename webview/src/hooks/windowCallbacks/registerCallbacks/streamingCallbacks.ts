@@ -183,7 +183,7 @@ function compareMessageIdentity(
   return candidateUuid === incomingUuid ? 'same' : 'conflict';
 }
 
-export function registerStreamingCallbacks(options: UseWindowCallbacksOptions): void {
+export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, flushDeferredInterTurnOutput?: () => void): void {
   const {
     setMessages,
     setStreamingActive,
@@ -506,6 +506,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions): 
       // arrives, and without this the last tool card spins forever. Idempotent
       // (a no-op when everything is already resolved or already denied).
       finalizeUnresolvedToolUses();
+      flushDeferredInterTurnOutput?.();
       return;
     }
 
@@ -536,6 +537,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions): 
       if (typeof window.__cancelPendingUpdateMessages === 'function') {
         window.__cancelPendingUpdateMessages();
       }
+      flushDeferredInterTurnOutput?.();
       if (suppressLoadingReset) {
         window.__streamEndProcessedTurnId = currentTurnId > 0 ? currentTurnId : undefined;
         return;
@@ -903,6 +905,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions): 
 
     // React state (not ref) — React batches this with setMessages automatically
     setStreamingActive(false);
+    flushDeferredInterTurnOutput?.();
 
     // FIX: onStreamEnd is the authoritative signal that streaming has ended.
     // Reset loading state here to prevent race conditions where showLoading("false")
