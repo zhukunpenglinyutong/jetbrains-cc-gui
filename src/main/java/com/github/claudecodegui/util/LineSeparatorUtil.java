@@ -109,6 +109,15 @@ public final class LineSeparatorUtil {
         return normalizeToSeparator(content, LF);
     }
 
+    /** Compares editor text with decoded file contents, including the IDE's BOM and separator handling. */
+    public static boolean editorMatchesDisk(@NotNull String editorText, @NotNull String diskText) {
+        // IntelliJ removes the encoding marker and exposes all line separators as LF.
+        String normalizedEditor = normalizeToLF(editorText);
+        String normalizedDisk = normalizeToLF(diskText);
+        return normalizedEditor.equals(normalizedDisk)
+                || (normalizedDisk.startsWith("\uFEFF") && normalizedEditor.equals(normalizedDisk.substring(1)));
+    }
+
     /**
      * Map position from normalized (LF) content to original content position.
      * <p>

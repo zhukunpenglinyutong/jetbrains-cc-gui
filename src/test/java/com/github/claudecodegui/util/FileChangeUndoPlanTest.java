@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 
@@ -67,6 +68,52 @@ public class FileChangeUndoPlanTest {
         assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuild("file", null, ops(unknown)));
     }
 
+    /** Undo of a legacy creation verifies all reviewed edits before removing the file. */
+    @Test
+    public void verifiesTheContentsOfALegacyCreation() {
+        JsonObject write = new JsonObject();
+        write.addProperty("newString", "created\r\n");
+        JsonArray operations = ops(write, change("update", "created\r\n", "reviewed\r\n"));
+        assertNull(FileChangeUndoPlan.rebuildForReview("file", "reviewed\n", operations, "A", true).content());
+        assertThrows(IllegalArgumentException.class,
+                () -> FileChangeUndoPlan.rebuildForReview("file", "reviewed\nlater edit\n", operations, "A", true));
+        assertFalse(write.has("fileChangeKind"));
+        write.addProperty("oldString", "existing text");
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuildForReview("file", "reviewed\n", operations, "A", true));
+    }
+
+    /** A cross-session modification does not authorize deletion even when the original creation matches. */
+    @Test
+    public void preservesAnAdditionDowngradedToModified() {
+        JsonArray operations = ops(change("add", "", "created\n"));
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuildForReview("file", "created\n", operations, "M", false));
+        assertNull(FileChangeUndoPlan.rebuildForReview("file", "created\n", operations, "A", false).content());
+    }
+
+    /** Undoing a creation whose file was already removed elsewhere succeeds as a no-op. */
+    @Test
+    public void treatsAnAlreadyAbsentCreationAsUndone() {
+        assertNull(FileChangeUndoPlan.rebuildForReview("file", null, ops(change("add", "", "created\n")), "A", false).content());
+        JsonObject unrecorded = change("add", "", "");
+        unrecorded.remove("newString");
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuildForReview("file", null, ops(unrecorded), "A", false));
+    }
+
+    /** Requires a recorded body while allowing a genuinely empty file to be undone. */
+    @Test
+    public void distinguishesEmptyFilesFromMissingCreationAndDeletionRecords() {
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuildForReview("file", "", new JsonArray(), "A", true));
+        JsonObject add = change("add", "", "");
+        assertNull(FileChangeUndoPlan.rebuild("file", "", ops(add)).content());
+        add.remove("newString");
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuild("file", "", ops(add)));
+
+        JsonObject delete = change("delete", "", "");
+        assertEquals("", FileChangeUndoPlan.rebuild("file", null, ops(delete)).content());
+        delete.remove("oldString");
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuild("file", null, ops(delete)));
+    }
+
     /** An edit whose replaced text went unrecorded must not write a guess back, with or without a kind. */
     @Test
     public void refusesEditsWhoseReplacedTextWasNotRecorded() {
@@ -120,7 +167,27 @@ public class FileChangeUndoPlanTest {
                 "new\nkeep\nnew\n", ops(legacy)));
         JsonObject replaceAll = change("update", "old", "new");
         replaceAll.addProperty("replaceAll", true);
-        assertEquals("old\nkeep\nold\n", FileChangeUndoPlan.rebuild("file", "new\nkeep\nnew\n", ops(replaceAll)).content());
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuild("file", "new\nkeep\nnew\n", ops(replaceAll)));
+        assertEquals("old\n", FileChangeUndoPlan.rebuild("file", "new\n", ops(replaceAll)).content());
+    }
+
+    /** Mixed line endings must not make two matching replacements look unique. */
+    @Test
+    public void comparesAllReplacementLocationsWithNormalizedSeparators() {
+        JsonObject edit = change("update", "first\nold", "first\nnew");
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuild("file",
+                "first\r\nnew\r\nuntouched\nfirst\nnew\n", ops(edit)));
+        assertEquals("first\r\nold\r\nuntouched\n", FileChangeUndoPlan.rebuild("file",
+                "first\r\nnew\r\nuntouched\n", ops(edit)).content());
+    }
+
+    /** An explicit insertion can be reversed, while missing original text cannot. */
+    @Test
+    public void distinguishesMissingOriginalTextFromAnExplicitInsertion() {
+        JsonObject edit = change("update", "", "added");
+        assertEquals("prefix  suffix", FileChangeUndoPlan.rebuild("file", "prefix added suffix", ops(edit)).content());
+        edit.remove("oldString");
+        assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuild("file", "prefix added suffix", ops(edit)));
     }
 
     private static JsonArray ops(JsonObject... operations) {

@@ -82,6 +82,11 @@ public class InteractiveDiffManager {
         }
 
         ApplicationManager.getApplication().invokeLater(() -> {
+            // The project can close between scheduling and the EDT opening the editor.
+            if (project.isDisposed()) {
+                resultFuture.complete(DiffResult.dismiss());
+                return;
+            }
             try {
                 showInteractiveDiffInternal(project, request, resultFuture);
             } catch (Exception e) {
@@ -307,7 +312,14 @@ public class InteractiveDiffManager {
         });
 
         // Show the diff
-        DiffManagerEx.getInstance().showDiffBuiltin(project, diffRequestChain, DiffDialogHints.DEFAULT);
+        try {
+            DiffManagerEx.getInstance().showDiffBuiltin(project, diffRequestChain, DiffDialogHints.DEFAULT);
+        } catch (RuntimeException failure) {
+            actionApplied.set(true);
+            cancelPendingRejectTask(rejectFutureRef);
+            connection.disconnect();
+            throw failure;
+        }
 
         LOG.info("Interactive diff opened for: " + request.getFilePath());
     }
