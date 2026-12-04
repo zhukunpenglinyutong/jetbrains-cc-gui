@@ -95,6 +95,10 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     return typeof block.text === 'string' ? block.text : '';
   };
 
+  const getTextContent = (blocks: ContentBlock[]): string => blocks
+    .map(block => block?.type === 'text' ? getBlockText(block, 'text') : '')
+    .join('');
+
   // Backend snapshots can lag behind the boundary marker. Treat the recorded
   // offsets as the partition for this stream and align the available same-kind
   // blocks to those segments. This both splits a merged snapshot block and fills
@@ -118,13 +122,6 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
       blockTexts.push(getBlockText(block, kind));
     });
 
-    // Do not rewrite an unrelated snapshot. The prefix check also makes the
-    // ordinal alignment below safe when a snapshot contains only part of the
-    // cumulative stream.
-    if (!cumulative.startsWith(blockTexts.join(''))) {
-      return blocks;
-    }
-
     const boundaries: number[] = [0];
     for (const boundary of streamingBlockBoundariesRef.current.map((item) =>
       kind === 'thinking' ? item.thinkingLength : item.contentLength)) {
@@ -144,7 +141,6 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
       return blocks;
     }
 
-    let nextBlocks = blocks;
     const setBlockText = (block: ContentBlock, text: string): ContentBlock => {
       if (kind === 'thinking') {
         return { ...block, thinking: text, text };
@@ -152,9 +148,26 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
       return { ...block, text };
     };
 
+    if (!cumulative.startsWith(blockTexts.join(''))) {
+      // Revisions to closed blocks can invalidate the cumulative prefix. The
+      // recorded edges still locate the active block when the counts agree.
+      const last = segments.length - 1;
+      const blockIndex = blockIndexes[last];
+      if (last === 0 || blockIndexes.length !== segments.length || blockIndex !== blocks.length - 1) {
+        return blocks;
+      }
+      const snapshotText = blockTexts[last];
+      const tail = cumulative.slice(segments[last].start);
+      if (!snapshotText || tail.length <= snapshotText.length || !tail.startsWith(snapshotText)) {
+        return blocks;
+      }
+      return [...blocks.slice(0, blockIndex), setBlockText(blocks[blockIndex], tail)];
+    }
+
     // Fill the blocks the backend has already exposed by ordinal. Assigning the
     // complete segment, rather than only an empty placeholder, repairs snapshots
     // that are shorter than the block boundary without creating a false split.
+    let nextBlocks = blocks;
     for (let i = 0; i < blockIndexes.length; i += 1) {
       const segment = segments[i];
       const expectedText = cumulative.slice(segment.start, segment.end);
@@ -379,18 +392,19 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
   // Backend snapshots remain the source of truth for structure, but the currently
   // growing text/thinking blocks must stay aligned with the delta buffers because
   // the UI renders primarily from raw blocks. A matching delta buffer can
-  // advance the snapshot. If it lags or diverges, keep the snapshot text.
+  // advance the snapshot as a whole or extend a matching trailing block
+  // without changing earlier snapshot text.
   const patchAssistantForStreaming = (assistant: ClaudeMessage): ClaudeMessage => {
     const deltaContent = streamingContentRef.current || '';
     const snapshotBlocks = extractRawBlocks(assistant.raw);
-    const snapshotText = snapshotBlocks.filter((block) => block?.type === 'text')
-      .map((block) => getBlockText(block, 'text')).join('');
+    const snapshotText = getTextContent(snapshotBlocks);
     const summary = assistant.content || '';
-    const backendContent = snapshotText.startsWith(summary) ? snapshotText : summary;
-    const bestContent = deltaContent.startsWith(backendContent) ? deltaContent : backendContent;
-    // Block reset offsets are measured in the delta buffer, so they cannot
-    // partition content taken from a fallback snapshot.
-    const deltaForBlockResets = bestContent === deltaContent ? deltaContent : '';
+    // Snapshot reconciliation can pass the delta buffer in as .content.
+    const backendContent = snapshotText.startsWith(summary) || summary === deltaContent ? snapshotText : summary;
+    let bestContent = deltaContent.startsWith(backendContent) ? deltaContent : backendContent;
+    // Only partition actual deltas. When the raw blocks own the displayed
+    // text, their trailing block can still match after an earlier revision.
+    const deltaForBlockResets = bestContent === deltaContent || backendContent === snapshotText ? deltaContent : '';
 
     const deltaThinking = streamingThinkingRef.current || '';
     let patchedRaw = assistant.raw;
@@ -401,8 +415,14 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
 
       let blocks = snapshotBlocks;
       blocks = materializePendingStreamingBlocks(blocks, 'thinking', deltaThinking);
-      blocks = materializePendingStreamingBlocks(blocks, 'text', deltaForBlockResets);
-      blocks = syncThinkingBlocksWithContent(blocks, deltaThinking);
+      const textBlocks = materializePendingStreamingBlocks(blocks, 'text', deltaForBlockResets);
+      if (textBlocks !== blocks && bestContent !== deltaContent) {
+        const renderedText = getTextContent(textBlocks);
+        if (renderedText.startsWith(bestContent)) {
+          bestContent = renderedText;
+        }
+      }
+      blocks = syncThinkingBlocksWithContent(textBlocks, deltaThinking);
       blocks = syncTextBlocksWithContent(blocks, bestContent);
 
       patchedRaw = (msg
