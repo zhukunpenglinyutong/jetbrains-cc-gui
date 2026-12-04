@@ -184,8 +184,8 @@ public class WebviewWatchdogTest {
     /** Verifies that hidden unready tabs stay idle until their panel becomes visible. */
     @Test
     public void pausesStartupMonitoringWhilePanelIsHidden() {
-        assertFalse(WebviewWatchdog.shouldMonitor(false, false, false, false));
-        assertTrue(WebviewWatchdog.shouldMonitor(false, true, true, false));
+        assertFalse(WebviewWatchdog.shouldMonitor(false, false, false));
+        assertTrue(WebviewWatchdog.shouldMonitor(false, true, true));
     }
 
     /** Verifies through checkHealth that hidden startup pages do not invoke recovery callbacks. */
@@ -249,11 +249,9 @@ public class WebviewWatchdogTest {
     /** Verifies that runtime monitoring follows render visibility rather than editor focus. */
     @Test
     public void pausesRuntimeMonitoringWhenWebviewCannotRenderVisibly() {
-        assertTrue(WebviewWatchdog.shouldMonitor(true, true, true, true));
-        assertFalse(WebviewWatchdog.shouldMonitor(true, false, true, true));
-        assertFalse(WebviewWatchdog.shouldMonitor(true, true, false, true));
-        // Editor focus is independent from Webview render health.
-        assertTrue(WebviewWatchdog.shouldMonitor(true, true, true, false));
+        assertTrue(WebviewWatchdog.shouldMonitor(true, true, true));
+        assertFalse(WebviewWatchdog.shouldMonitor(true, false, true));
+        assertFalse(WebviewWatchdog.shouldMonitor(true, true, false));
     }
 
     /** Verifies that repeated startup recovery cannot loop indefinitely. */
@@ -455,6 +453,100 @@ public class WebviewWatchdogTest {
         panel.setShowing(true);
         watchdog.checkHealth();
         assertEquals(1, failures.get());
+    }
+
+    @Test
+    public void doesNotReloadABackgroundUnfocusedWebviewWhoseCompositorIdles() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, windowActive);
+        long frozen = now.get();
+        for (int beat = 0; beat < 36; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible"));
+        }
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+    }
+
+    @Test
+    public void reloadsAFrozenWebviewOnceTheUserReturns() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, windowActive);
+        long frozen = now.get();
+        for (int beat = 0; beat < 36; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible"));
+        }
+        windowActive.set(true);
+        watchdog.handleHeartbeat(heartbeat(now.get(), frozen, "visible"));
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+        for (int beat = 0; beat < 10; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible"));
+        }
+        watchdog.checkHealth();
+        assertEquals(1, reloads.get());
+    }
+
+    @Test
+    public void doesNotReloadAHealthyWebviewWhenFocusReturns() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, windowActive);
+        long frozen = now.get();
+        for (int beat = 0; beat < 36; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible"));
+        }
+        windowActive.set(true);
+        watchdog.handleHeartbeat(heartbeat(now.get(), now.get(), "visible"));
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+    }
+
+    /** Each return to the window must not restart the stall clock of a page that never painted. */
+    @Test
+    public void reloadsAFrozenWebviewWhileTheUserKeepsSwitchingWindows() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(true);
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, windowActive);
+        long frozen = now.get();
+        for (int beat = 0; beat < 60 && reloads.get() == 0; beat++) {
+            windowActive.set(beat % 4 < 2); // 10 s in the window, 10 s away
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible"));
+            watchdog.checkHealth();
+        }
+        assertEquals(1, reloads.get());
+    }
+
+    @Test
+    public void stillRecoversABackgroundWebviewWhenHeartbeatsDie() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean windowActive = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, windowActive);
+        long frozen = now.get();
+        for (int beat = 0; beat < 36; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible"));
+        }
+        now.addAndGet(50_000L);
+        watchdog.checkHealth();
+        assertEquals(1, reloads.get());
+    }
+
+    private static WebviewWatchdog windowAwareWatchdog(
+            AtomicLong now, AtomicInteger reloads, AtomicBoolean windowActive) {
+        return new WebviewWatchdog(
+                new ShowingPanel(true), () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> false, () -> true, now::get, Runnable::run) {
+            @Override
+            boolean isContainingWindowActive() {
+                return windowActive.get();
+            }
+        };
     }
 
     private static String heartbeat(long ts, long raf, String visibility) {

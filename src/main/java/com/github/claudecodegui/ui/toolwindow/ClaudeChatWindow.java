@@ -160,12 +160,12 @@ public class ClaudeChatWindow {
     private final WindowAdapter surfaceRefreshWindowListener = new WindowAdapter() {
         @Override
         public void windowActivated(WindowEvent event) {
-            resumePendingSurfaceWork("window_activated");
+            onWindowActivation("window_activated");
         }
 
         @Override
         public void windowDeiconified(WindowEvent event) {
-            resumePendingSurfaceWork("window_deiconified");
+            onWindowActivation("window_deiconified");
         }
     };
     private Component observedBrowserComponent;
@@ -856,6 +856,12 @@ public class ClaudeChatWindow {
         // JCEF child. Waiting one EDT turn is essential for empty tabs because they
         // have no later DOM update that would incidentally repaint the native surface.
         ApplicationManager.getApplication().invokeLater(repaint);
+    }
+
+    private void onWindowActivation(String trigger) {
+        // Same windowed repaint as tab activation; the callee skips local OSR, unready and disposed panels.
+        requestCurrentWindowedSurfaceRefresh(trigger);
+        resumePendingSurfaceWork(trigger);
     }
 
     /** Selects publication, cached presentation, or the legacy windowed activation path. */
