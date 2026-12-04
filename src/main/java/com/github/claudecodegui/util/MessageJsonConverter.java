@@ -211,6 +211,12 @@ public class MessageJsonConverter {
         copyFieldIfPresent(raw, transport, "isCompactSummary");
         copyFieldIfPresent(raw, transport, "isVisibleInTranscriptOnly");
         copyFieldIfPresent(raw, transport, "summarizeMetadata");
+        // The CLI carries the real compaction stats on a separate
+        // `type:system, subtype:compact_boundary` row. The webview pairs that
+        // row with the summary to render the stats subtitle, so both its
+        // discriminator and metadata must survive transport.
+        copyFieldIfPresent(raw, transport, "subtype");
+        copyFieldIfPresent(raw, transport, "compactMetadata");
         // Origin field for distinguishing human input from synthetic messages
         copyFieldIfPresent(raw, transport, "origin");
         // Whole-turn aggregated usage stamped by ClaudeMessageHandler.handleResult /

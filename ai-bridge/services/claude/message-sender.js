@@ -32,7 +32,8 @@ import {
   truncateErrorContent,
   emitUsageTag,
   buildConfigErrorPayload,
-  extractResultError
+  extractResultError,
+  normalizeSdkCompactSummary
 } from './message-utils.js';
 import { MAX_SEND_ERROR_LENGTH, prependSdkStderr, redactSecrets } from './message-output-filter.js';
 import { createPreToolUseHook } from './permission-mode.js';
@@ -264,7 +265,7 @@ function processStreamMessage(msg, state, logPrefix) {
     const c = msg.message?.content;
     if (!Array.isArray(c) || !c.some(b => b.type === 'tool_use')) shouldOutput = false;
   }
-  if (shouldOutput) console.log('[MESSAGE]', JSON.stringify(msg));
+  if (shouldOutput) console.log('[MESSAGE]', JSON.stringify(normalizeSdkCompactSummary(msg)));
 
   // Process assistant content blocks
   if (msg.type === 'assistant') {

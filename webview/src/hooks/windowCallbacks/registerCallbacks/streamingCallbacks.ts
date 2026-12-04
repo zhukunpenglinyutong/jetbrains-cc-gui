@@ -11,6 +11,7 @@ import { startTransition } from 'react';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage, ClaudeRawMessage } from '../../../types';
 import { sendBridgeEvent } from '../../../utils/bridge';
+import { isCompactBoundaryMessage } from '../../../utils/messageUtils';
 import {
   clearPendingStreamStart,
   isPendingStreamStartActive,
@@ -566,13 +567,14 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     let backendSnapshotContent: string | undefined;
     let backendSnapshotRaw: ClaudeRawMessage | string | undefined = undefined;
     let backendSnapshotAssistant: ClaudeMessage | undefined;
+    let pendingClaudeCompaction = false;
     const pendingToolResultMsgs: Array<{ content: string; raw: Record<string, unknown> }> = [];
     if (typeof window.__pendingUpdateJson === 'string' && window.__pendingUpdateJson.length > 0) {
       try {
-        const parsed = JSON.parse(window.__pendingUpdateJson) as Array<Record<string, unknown>>;
+        const parsed = JSON.parse(window.__pendingUpdateJson) as ClaudeMessage[];
         for (let i = parsed.length - 1; i >= 0; i--) {
           if (parsed[i]?.type === 'assistant') {
-            const candidate = parsed[i] as unknown as ClaudeMessage;
+            const candidate = parsed[i];
             const rawContent = parsed[i].content;
             const content = typeof rawContent === 'string' ? rawContent : '';
             backendSnapshotAssistant = candidate;
@@ -595,6 +597,12 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
             if (raw != null && typeof raw === 'object') {
               pendingToolResultMsgs.push({ content: '[tool_result]', raw });
             }
+          } else if (msg && options.currentProviderRef.current === 'claude') {
+            if (isCompactBoundaryMessage(msg) || (typeof msg.raw === 'object' && msg.raw?.isCompactSummary)) {
+              pendingClaudeCompaction = true;
+            } else if (msg.type === 'user') {
+              pendingClaudeCompaction = false;
+            }
           }
         }
       } catch (error) {
@@ -604,6 +612,11 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       }
     }
 
+    if (pendingClaudeCompaction) {
+      // Keep the compact rows in transcript order before cancelling the batch.
+      // The assistant and tool-result extraction above cannot recover them.
+      window.__flushPendingUpdateMessages?.();
+    }
     if (typeof window.__cancelPendingUpdateMessages === 'function') {
       window.__cancelPendingUpdateMessages();
     }

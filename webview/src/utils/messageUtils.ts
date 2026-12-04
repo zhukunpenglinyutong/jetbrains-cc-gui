@@ -304,9 +304,8 @@ export function attachCompactBoundaryMetadata(messages: ClaudeMessage[]): Claude
     if (isCompactBoundaryMessage(message)) {
       const rawObj = message.raw as Record<string, unknown>;
       const meta = rawObj.compactMetadata;
-      if (meta && typeof meta === 'object') {
-        pendingMetadata = meta;
-      }
+      // A newer boundary without stats must supersede an older unpaired one.
+      pendingMetadata = isCompactSummaryMetadata(meta) ? meta : null;
       continue; // boundary line carries no user-visible content
     }
 

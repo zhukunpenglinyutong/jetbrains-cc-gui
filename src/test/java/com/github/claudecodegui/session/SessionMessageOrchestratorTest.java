@@ -163,6 +163,123 @@ public class SessionMessageOrchestratorTest {
         assertTrue(callback.stateChanges.contains("false:false:null"));
     }
 
+    /** Keep the typed command intact when the CLI wraps it after attachment text. */
+    @Test
+    public void reloadAcceptsCompactArgumentsWithAttachmentAndMultilineText() {
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session-compact");
+        MessageParser parser = new MessageParser();
+
+        // The SDK doesn't echo the command record for local slash commands.
+        String arguments = "keep  decisions\n\n## Workspace Context\n\nKeep the test workspace";
+        state.addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "/compact " + arguments));
+        JsonObject boundary = compactBoundary();
+        state.addMessage(parser.parseServerMessage(boundary));
+        state.addMessage(parser.parseServerMessage(this.compactSummary("Preview summary")));
+
+        String attachment = "[Attachment: notes.txt]";
+        JsonObject command = this.createProviderMessage("user", compactCommandRecord(arguments), "cmd-uuid");
+        JsonObject commandBody = command.getAsJsonObject("message");
+        JsonArray blocks = new JsonArray();
+        JsonObject attachmentBlock = new JsonObject();
+        attachmentBlock.addProperty("type", "text");
+        attachmentBlock.addProperty("text", attachment);
+        blocks.add(attachmentBlock);
+        blocks.addAll(commandBody.getAsJsonArray("content"));
+        commandBody.add("content", blocks);
+
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        access.providerHistory = List.of(boundary, this.compactSummary("Persisted summary"), command);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, parser, new SessionCallbackFacade(null), access, (usedTokens, maxTokens) -> { }, 0, 0);
+        orchestrator.loadFromServer().join();
+
+        assertEquals(1, orchestrator.getCommittedHistoryLoadCount());
+        assertEquals(List.of("", "Persisted summary", attachment + "\n" + compactCommandRecord(arguments)),
+                state.getMessages().stream().map(message -> message.content).toList());
+    }
+
+    /** The page must retain the whole compaction, even if the command UUID matches. */
+    @Test
+    public void pagedReloadKeepsOlderTurnsAndBothCompactRows() {
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session-compact-page");
+        MessageParser parser = new MessageParser();
+
+        state.addMessage(liveMessage(ClaudeSession.Message.Type.USER, "older prompt", 0));
+        state.addMessage(liveMessage(ClaudeSession.Message.Type.USER, "prompt 1", 1));
+        state.addMessage(liveMessage(ClaudeSession.Message.Type.ASSISTANT, "answer 1", 1));
+        state.addMessage(parser.parseServerMessage(this.createProviderMessage("user", "/compact", "cmd-uuid")));
+        JsonObject boundary = compactBoundary();
+        state.addMessage(parser.parseServerMessage(boundary));
+        state.addMessage(parser.parseServerMessage(this.compactSummary("Preview summary")));
+
+        List<JsonObject> page = List.of(
+                this.createProviderMessage("user", "prompt 1", "uuid-1-user"),
+                this.createProviderMessage("assistant", "answer 1", "uuid-1-assistant"),
+                boundary,
+                this.compactSummary("Persisted summary"),
+                this.createProviderMessage("user", compactCommandRecord(""), "cmd-uuid"),
+                this.createProviderMessage("assistant", "post-compact answer", "post-uuid"));
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        access.messagesPage = createHistoryPage(page, 1, 3, 3, true, false);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, parser, new SessionCallbackFacade(null), access, (usedTokens, maxTokens) -> { }, 0, 0);
+        orchestrator.loadFromServer().join();
+
+        assertEquals(1, orchestrator.getCommittedHistoryLoadCount());
+        List<ClaudeSession.Message> messages = state.getMessages();
+        assertEquals(List.of("older prompt", "prompt 1", "answer 1", "", "Persisted summary",
+                        compactCommandRecord(""), "post-compact answer"),
+                messages.stream().map(message -> message.content).toList());
+        assertEquals(boundary, messages.get(3).raw);
+    }
+
+    /** Keep a live compact card when a history read outruns the CLI's write. */
+    @Test
+    public void pagedReloadKeepsLiveCompactSummaryUntilItReachesDisk() {
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session-compact-page");
+        MessageParser parser = new MessageParser();
+        JsonObject question = this.createProviderMessage("user", "prompt", "prompt-uuid");
+        state.addMessage(parser.parseServerMessage(question));
+        state.addMessage(parser.parseServerMessage(compactBoundary()));
+        state.addMessage(parser.parseServerMessage(this.compactSummary("Live summary")));
+        List<ClaudeSession.Message> live = state.getMessages();
+
+        List<JsonObject> page = List.of(question, compactBoundary());
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        access.messagesPage = createHistoryPage(page, 0, 1, 1, false, false);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, parser, new SessionCallbackFacade(null), access, (usedTokens, maxTokens) -> { }, 0, 0);
+        orchestrator.loadFromServer().join();
+
+        assertEquals(0, orchestrator.getCommittedHistoryLoadCount());
+        assertEquals(live, state.getMessages());
+        state.setSessionId(null);
+    }
+
+    private static JsonObject compactBoundary() {
+        return JsonParser.parseString("""
+                {"type":"system","subtype":"compact_boundary","uuid":"boundary-uuid",
+                 "compactMetadata":{"trigger":"manual","preTokens":81779}}
+                """).getAsJsonObject();
+    }
+
+    private JsonObject compactSummary(String content) {
+        JsonObject summary = this.createProviderMessage("user", content, "summary-uuid");
+        summary.addProperty("isCompactSummary", true);
+        return summary;
+    }
+
+    private static String compactCommandRecord(String args) {
+        return "<command-name>/compact</command-name>\n    <command-message>compact</command-message>\n"
+                + "    <command-args>" + args + "</command-args>";
+    }
+
     @Test
     public void invisibleHistoryRestoreDoesNotTakeOwnershipFromUserLoad() {
         SessionState state = new SessionState();

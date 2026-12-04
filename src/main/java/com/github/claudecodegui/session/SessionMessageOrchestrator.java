@@ -4,6 +4,7 @@ import com.github.claudecodegui.handler.provider.ModelProviderHandler;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.provider.common.SessionHistoryIncompleteException;
 import com.github.claudecodegui.provider.common.SessionHistoryNotFoundException;
+import com.github.claudecodegui.util.TagExtractor;
 import com.github.claudecodegui.util.TokenUsageUtils;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -13,6 +14,7 @@ import com.intellij.openapi.project.Project;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -423,8 +425,8 @@ public class SessionMessageOrchestrator {
                     // A full fallback can lag the writer just like a page; neither may erase live narrative.
                     if ("claude".equals(requestedProvider)
                             && !historyKeepsLiveNarrative(loadedMessages, currentMessages, alignedAnchorIndex)) {
-                        LOG.warn("Ignoring history result that has not persisted the live narrative");
-                        scheduleLiveNarrativeRetry(requestedSessionId);
+                        LOG.warn("Ignoring history result that has not persisted the live narrative or compaction");
+                        this.scheduleLiveNarrativeRetry(requestedSessionId);
                         requireRestoreCommit(updateSharedLoadingState);
                         return;
                     }
@@ -880,6 +882,11 @@ public class SessionMessageOrchestrator {
             List<ClaudeSession.Message> currentMessages,
             int anchorIndex
     ) {
+        // Stable UUIDs establish that both compaction rows reached disk, even
+        // when the persisted summary is normalized after the SDK delivered it.
+        if (!historyKeepsCompactionRows(loadedMessages, currentMessages.subList(anchorIndex + 1, currentMessages.size()))) {
+            return false;
+        }
         int loadedAnchorIndex = anchorIndex < 0 ? -1
                 : indexOfHistoryUuid(loadedMessages, historyMessageUuid(currentMessages.get(anchorIndex)));
         // An image-only send or an unpatched first request can have no UUID at all.
@@ -887,20 +894,19 @@ public class SessionMessageOrchestrator {
         int nextLoadedIndex = loadedAnchorIndex + 1;
         for (int i = anchorIndex + 1; i < currentMessages.size(); i++) {
             ClaudeSession.Message live = currentMessages.get(i);
-            if (!MessageParser.isHistoryReproducible(live)) {
+            if (!MessageParser.isHistoryReproducible(live) || skipsNarrativeComparison(live)) {
                 continue;
             }
-            boolean syntheticResult = isHistoryToolResult(live);
-            String text = historyTextContent(live);
-            boolean carriesText = !text.isBlank() && !syntheticResult;
+            String text = historyComparableText(live);
+            boolean carriesText = !text.isBlank();
             String thinking = historyThinkingContent(live);
-            if (syntheticResult || !carriesText && thinking.isEmpty() && live.type != ClaudeSession.Message.Type.USER) {
+            if (!carriesText && thinking.isEmpty() && live.type != ClaudeSession.Message.Type.USER) {
                 continue;
             }
             boolean matched = false;
             while (nextLoadedIndex < loadedMessages.size()) {
                 ClaudeSession.Message loaded = loadedMessages.get(nextLoadedIndex++);
-                if (isHistoryToolResult(loaded)) {
+                if (skipsNarrativeComparison(loaded)) {
                     continue;
                 }
                 if (loaded.type != live.type) {
@@ -911,13 +917,13 @@ public class SessionMessageOrchestrator {
                     }
                     continue;
                 }
-                StringBuilder loadedText = new StringBuilder(historyTextContent(loaded));
+                StringBuilder loadedText = new StringBuilder(historyComparableText(loaded));
                 StringBuilder loadedThinking = new StringBuilder(historyThinkingContent(loaded));
                 // Automatic continuation changes API reply IDs within one live streaming row.
                 // Stop once this row is covered so later live rows retain their own history.
                 while (loaded.type == ClaudeSession.Message.Type.ASSISTANT && nextLoadedIndex < loadedMessages.size()
                         && (loadedMessages.get(nextLoadedIndex).type == ClaudeSession.Message.Type.ASSISTANT
-                        || isHistoryToolResult(loadedMessages.get(nextLoadedIndex)))
+                        || skipsNarrativeComparison(loadedMessages.get(nextLoadedIndex)))
                         && (carriesText && !loadedText.toString().startsWith(text)
                         || !loadedThinking.toString().startsWith(thinking))) {
                     // An unrelated row must not consume the rows that could cover the live reply.
@@ -928,13 +934,15 @@ public class SessionMessageOrchestrator {
                         break;
                     }
                     ClaudeSession.Message sibling = loadedMessages.get(nextLoadedIndex++);
-                    if (!isHistoryToolResult(sibling)) {
+                    if (!skipsNarrativeComparison(sibling)) {
                         loadedText.append(historyTextContent(sibling));
                         loadedThinking.append(historyThinkingContent(sibling));
                     }
                 }
-                if ((!carriesText || loadedText.toString().startsWith(text))
-                        && loadedThinking.toString().startsWith(thinking)) {
+                String persistedText = loadedText.toString();
+                boolean coversText = !carriesText || (isCompactCommand(live, text)
+                        ? persistedText.equals(text) : persistedText.startsWith(text));
+                if (coversText && loadedThinking.toString().startsWith(thinking)) {
                     matched = true;
                     break;
                 }
@@ -973,6 +981,25 @@ public class SessionMessageOrchestrator {
         return message.content != null ? message.content : "";
     }
 
+    /**
+     * Compare the typed command against the CLI's persisted record without
+     * changing its arguments or normalizing text in ordinary messages.
+     */
+    private static String historyComparableText(ClaudeSession.Message message) {
+        if (message.type == ClaudeSession.Message.Type.USER) {
+            String lastText = MessageParser.extractLastUserText(message.raw);
+            String command = TagExtractor.extractTypedSlashCommand(lastText != null ? lastText : message.content);
+            if (command != null) {
+                return command;
+            }
+        }
+        return historyTextContent(message);
+    }
+
+    private static boolean isCompactCommand(ClaudeSession.Message message, String text) {
+        return message.type == ClaudeSession.Message.Type.USER && (text.equals("/compact") || text.startsWith("/compact "));
+    }
+
     /** Preserve streamed thinking too, since the display content contains only ordinary text. */
     private static String historyThinkingContent(ClaudeSession.Message message) {
         JsonArray blocks = MessageStructure.findContentArray(message.raw);
@@ -999,6 +1026,34 @@ public class SessionMessageOrchestrator {
     private static boolean isHistoryToolResult(ClaudeSession.Message message) {
         return message.type == ClaudeSession.Message.Type.USER && "[tool_result]".equals(message.content)
                 && MessageStructure.structuralBlockKeys(List.of(message)).stream().anyMatch(key -> key.startsWith("tool_result:"));
+    }
+
+    private static boolean skipsNarrativeComparison(ClaudeSession.Message message) {
+        return isHistoryToolResult(message) || isCompactionRow(message);
+    }
+
+    private static boolean isCompactionRow(ClaudeSession.Message message) {
+        return message.type == ClaudeSession.Message.Type.SYSTEM && MessageParser.isCompactBoundaryRaw(message.raw)
+                || MessageParser.isCompactSummaryRaw(message.raw);
+    }
+
+    private static boolean historyKeepsCompactionRows(List<ClaudeSession.Message> loaded, List<ClaudeSession.Message> live) {
+        Set<String> missing = new HashSet<>();
+        for (ClaudeSession.Message message : live) {
+            String uuid = isCompactionRow(message) ? historyMessageUuid(message) : null;
+            if (uuid != null) {
+                missing.add(uuid);
+            }
+        }
+        for (ClaudeSession.Message message : loaded) {
+            if (missing.isEmpty()) {
+                return true;
+            }
+            if (isCompactionRow(message)) {
+                missing.remove(historyMessageUuid(message));
+            }
+        }
+        return missing.isEmpty();
     }
 
     /**
@@ -1028,12 +1083,19 @@ public class SessionMessageOrchestrator {
                         || humanRequest && live.type != ClaudeSession.Message.Type.USER) {
                     continue;
                 }
+                if (isCompactionRow(live)) {
+                    continue;
+                }
                 String uuid = historyMessageUuid(live);
                 ClaudeSession.Message loaded = uuid == null ? null : loadedByUuid.get(uuid);
                 if (loaded == null) {
                     continue;
                 }
-                if (loaded.type == live.type && historyTextContent(loaded).startsWith(historyTextContent(live))
+                // The command is before its card live and after it on disk.
+                // Cutting at either representation can split or duplicate the group.
+                String text = historyComparableText(live);
+                if (loaded.type == live.type && !isCompactCommand(live, text)
+                        && historyComparableText(loaded).startsWith(text)
                         && historyThinkingContent(loaded).startsWith(historyThinkingContent(live))
                         && MessageStructure.structuralBlockKeys(List.of(loaded))
                         .containsAll(MessageStructure.structuralBlockKeys(List.of(live)))) {

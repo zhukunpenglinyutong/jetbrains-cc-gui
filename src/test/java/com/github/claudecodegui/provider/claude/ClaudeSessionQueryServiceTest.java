@@ -15,6 +15,19 @@ import static org.junit.Assert.assertTrue;
 
 public class ClaudeSessionQueryServiceTest {
 
+    /** Summary text and slash command arguments can quote headings used by legacy IDE carriers. */
+    @Test
+    public void historyPreservesCompactSummaryAndCommandArguments() {
+        String quotedContext = "Keep the decisions.\n\n## Workspace Context\n\nPreserve the test workspace.";
+        JsonObject summary = createUserMessage("Summary of the conversation:\n" + quotedContext);
+        summary.addProperty("isCompactSummary", true);
+        JsonObject command = createUserMessage("<command-name>/compact</command-name>\n"
+                + "<command-message>compact</command-message>\n<command-args>" + quotedContext + "</command-args>");
+
+        assertEquals(summary, ClaudeSessionQueryService.normalizeClaudeHistoryMessage(summary));
+        assertEquals(command, ClaudeSessionQueryService.normalizeClaudeHistoryMessage(command));
+    }
+
     @Test
     public void historyStripsSeparateIdeReminderBlockAndPreservesAttachmentsAndIdentity() {
         JsonObject raw = JsonParser.parseString("""
