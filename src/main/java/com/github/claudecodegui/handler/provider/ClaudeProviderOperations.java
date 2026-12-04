@@ -299,6 +299,7 @@ public class ClaudeProviderOperations {
                 });
 
                 LOG.info("[ProviderHandler] Switched to LOCAL settings.json provider");
+                rebindCurrentChatToProvider(id);
 
                 ApplicationManager.getApplication().invokeLater(() -> {
                     context.callJavaScript("window.showSwitchSuccess",
@@ -325,6 +326,7 @@ public class ClaudeProviderOperations {
                 });
 
                 LOG.info("[ProviderHandler] Switched to CLI login provider");
+                rebindCurrentChatToProvider(id);
 
                 // Read account info for display
                 com.google.gson.JsonObject accountInfo = context.getSettingsService().readCliLoginAccountInfo();
@@ -346,6 +348,7 @@ public class ClaudeProviderOperations {
 
             context.getSettingsService().switchClaudeProvider(id);
             context.getSettingsService().applyActiveProviderToClaudeSettings();
+            rebindCurrentChatToProvider(id);
 
             ApplicationManager.getApplication().invokeLater(() -> {
                 String successMsg = com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("toast.providerSwitchSuccess")
@@ -360,6 +363,35 @@ public class ClaudeProviderOperations {
                 context.callJavaScript("window.showError", context.escapeJs(com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("toast.providerSwitchFailed") + ": " + e.getMessage()));
             });
         }
+    }
+
+    /**
+     * Make the open chat follow a provider switch made in Settings.
+     *
+     * Each chat keeps its own supplier binding, and its model list comes from that binding.
+     * Without this, switching the global provider left the open chat bound to the old one:
+     * the model menu kept the old provider's models while the global mode changed, so the
+     * next turn mixed one provider's model with the other provider's route. The new binding
+     * applies from the next turn (a running turn keeps the supplier captured at its start),
+     * and the webview is told to reload the chat's supplier snapshot and model catalog.
+     */
+    private void rebindCurrentChatToProvider(String supplierId) {
+        try {
+            com.github.claudecodegui.session.ClaudeSession session = context.getSession();
+            if (session != null && "claude".equals(session.getProvider())) {
+                com.github.claudecodegui.session.SessionState state = session.getState();
+                synchronized (state.getMessageStateLock()) {
+                    if ("claude".equals(state.getProvider())) {
+                        state.setSupplierId("claude", supplierId);
+                    }
+                }
+                context.sessionPreferencesChanged();
+                LOG.info("[ProviderHandler] Rebound current chat to provider: " + supplierId);
+            }
+        } catch (Exception e) {
+            LOG.warn("[ProviderHandler] Failed to rebind current chat to provider " + supplierId, e);
+        }
+        context.executeJavaScriptQueued("window.dispatchEvent(new Event('session-suppliers-refresh'));");
     }
 
     /**

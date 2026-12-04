@@ -376,7 +376,31 @@ public class ClaudeSettingsManager {
      * ClaudeProviderOperations.handleSwitchProvider for future hooks if needed.
      */
     public void applyCliLoginToClaudeSettings() throws IOException {
-        LOG.info("[ClaudeSettingsManager] Switched to CLI login mode (settings.json untouched, API keys preserved)");
+        applyCliLoginToClaudeSettings(id -> null);
+    }
+
+    /**
+     * Switch to CLI login and remove the route the outgoing managed provider left in
+     * settings.json (only values it wrote and that are unchanged; user-set keys stay).
+     * Without this the CLI keeps honoring the old provider's ANTHROPIC_BASE_URL / token /
+     * model tiers and "CLI login" requests are silently served by that provider.
+     *
+     * @param providerLookup finds a saved provider by id (null when unknown)
+     */
+    public void applyCliLoginToClaudeSettings(Function<String, JsonObject> providerLookup) throws IOException {
+        mutateClaudeSettings(current -> {
+            JsonObject previousProvider = lookupWriter(current, providerLookup);
+            ClaudeSettingsSyncPlan.Decision decision = ClaudeSettingsSyncPlan.planCliLogin(current, previousProvider);
+            if (decision.action == ClaudeSettingsSyncPlan.Action.SKIP) {
+                LOG.info("[ClaudeSettingsManager] Switched to CLI login mode (no provider route to remove: "
+                        + decision.reason + ")");
+                return null;
+            }
+            LOG.info("[ClaudeSettingsManager] Switched to CLI login mode; removed route written by provider "
+                    + current.get("codemossProviderId").getAsString()
+                    + " (keys now: " + decision.nextSettings.keySet() + ")");
+            return decision.nextSettings;
+        });
     }
 
     /**

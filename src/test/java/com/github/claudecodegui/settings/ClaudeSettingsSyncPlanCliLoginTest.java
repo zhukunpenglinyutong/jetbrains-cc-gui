@@ -1,0 +1,96 @@
+package com.github.claudecodegui.settings;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Switching to CLI login must remove the route a managed provider wrote into settings.json,
+ * otherwise the CLI keeps sending "CLI login" turns to that provider under Claude model names.
+ */
+public class ClaudeSettingsSyncPlanCliLoginTest {
+
+    private static JsonObject deepseekProvider() {
+        JsonObject env = new JsonObject();
+        env.addProperty("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic");
+        env.addProperty("ANTHROPIC_AUTH_TOKEN", "sk-deepseek");
+        env.addProperty("ANTHROPIC_MODEL", "deepseek-v4-flash");
+        env.addProperty("ANTHROPIC_DEFAULT_SONNET_MODEL", "deepseek-v4-flash");
+        JsonObject option = new JsonObject();
+        option.addProperty("model", "deepseek-v4-flash");
+        JsonArray options = new JsonArray();
+        options.add(option);
+        JsonObject picker = new JsonObject();
+        picker.addProperty("replaceBuiltInOptions", true);
+        picker.add("options", options);
+        JsonObject config = new JsonObject();
+        config.add("env", env);
+        config.addProperty("model", "deepseek-v4-flash");
+        config.add("modelPicker", picker);
+        JsonObject provider = new JsonObject();
+        provider.addProperty("id", "deepseek-api");
+        provider.add("settingsConfig", config);
+        return provider;
+    }
+
+    private static JsonObject settingsWrittenBy(JsonObject provider) {
+        JsonObject active = provider.deepCopy();
+        JsonObject current = new JsonObject();
+        JsonObject env = new JsonObject();
+        env.addProperty("MY_OWN_SETTING", "1");
+        current.add("env", env);
+        current.addProperty("alwaysThinkingEnabled", true);
+        return ClaudeSettingsSyncPlan.plan(current, active, null).nextSettings;
+    }
+
+    @Test
+    public void removesRouteModelAndPickerWrittenByPreviousProvider() {
+        JsonObject provider = deepseekProvider();
+        JsonObject current = settingsWrittenBy(provider);
+        assertEquals("deepseek-api", current.get("codemossProviderId").getAsString());
+
+        ClaudeSettingsSyncPlan.Decision decision = ClaudeSettingsSyncPlan.planCliLogin(current, provider);
+        assertEquals(ClaudeSettingsSyncPlan.Action.WRITE, decision.action);
+        JsonObject next = decision.nextSettings;
+        JsonObject env = next.getAsJsonObject("env");
+        assertFalse(env.has("ANTHROPIC_BASE_URL"));
+        assertFalse(env.has("ANTHROPIC_AUTH_TOKEN"));
+        assertFalse(env.has("ANTHROPIC_MODEL"));
+        assertFalse(env.has("ANTHROPIC_DEFAULT_SONNET_MODEL"));
+        assertFalse(next.has("modelPicker"));
+        assertFalse(next.has("model"));
+        assertFalse(next.has("codemossProviderId"));
+        // Unrelated user settings stay.
+        assertEquals("1", env.get("MY_OWN_SETTING").getAsString());
+        assertTrue(next.get("alwaysThinkingEnabled").getAsBoolean());
+    }
+
+    @Test
+    public void keepsValuesTheUserEditedByHand() {
+        JsonObject provider = deepseekProvider();
+        JsonObject current = settingsWrittenBy(provider);
+        current.getAsJsonObject("env").addProperty("ANTHROPIC_BASE_URL", "https://my-own-proxy.example");
+
+        JsonObject next = ClaudeSettingsSyncPlan.planCliLogin(current, provider).nextSettings;
+        assertEquals("https://my-own-proxy.example",
+                next.getAsJsonObject("env").get("ANTHROPIC_BASE_URL").getAsString());
+        assertFalse(next.getAsJsonObject("env").has("ANTHROPIC_AUTH_TOKEN"));
+    }
+
+    @Test
+    public void leavesHandWrittenSettingsAloneWhenNoProviderWroteThem() {
+        JsonObject current = new JsonObject();
+        JsonObject env = new JsonObject();
+        env.addProperty("ANTHROPIC_API_KEY", "sk-ant-user-key");
+        current.add("env", env);
+
+        assertEquals(ClaudeSettingsSyncPlan.Action.SKIP,
+                ClaudeSettingsSyncPlan.planCliLogin(current, deepseekProvider()).action);
+        assertEquals(ClaudeSettingsSyncPlan.Action.SKIP,
+                ClaudeSettingsSyncPlan.planCliLogin(current, null).action);
+    }
+}

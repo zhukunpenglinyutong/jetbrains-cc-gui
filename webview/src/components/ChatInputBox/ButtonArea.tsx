@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ButtonAreaProps, CodexFastMode, ModelInfo, OmpApprovalMode, PermissionMode, ReasoningEffort } from './types';
-import { DEFAULT_CLAUDE_MODEL_ID } from './types';
+import { DEFAULT_CLAUDE_MODEL_ID, strip1MContextSuffix } from './types';
 import { ConfigSelect, ModeSelect, ModelConfigSelect, ProviderSelect } from './selectors';
 import { STORAGE_KEYS, validateCodexCustomModels } from '../../types/provider';
 import { readClaudeModelMapping } from '../../utils/claudeModelMapping';
@@ -146,6 +146,18 @@ export const ButtonArea = ({
       // real picker before replacing the saved route with a valid default.
       onModelSelect?.(cliDefaultModel ?? DEFAULT_CLAUDE_MODEL_ID);
       return;
+    }
+    // Switching from a provider with its own picker (e.g. DeepSeek) to one with the built-in
+    // Claude list leaves that provider's model selected; sending it to Anthropic fails.
+    // Snap a non-Claude id that is not in the list (built-ins + custom models) back to the default.
+    if (currentProvider === 'claude' && cliModelsLoaded && !cliModelsLoading && !cliModelsReplaceBuiltIns
+      && availableModels.length > 0 && onModelSelect) {
+      const id = strip1MContextSuffix(selectedModel).trim().toLowerCase();
+      const looksClaude = id.startsWith('claude-') || /^(opus|sonnet|haiku|fable|default|best|opusplan)$/.test(id);
+      if (id && !looksClaude && !availableModels.some(model => strip1MContextSuffix(model.id) === strip1MContextSuffix(selectedModel))) {
+        onModelSelect(cliDefaultModel ?? DEFAULT_CLAUDE_MODEL_ID);
+        return;
+      }
     }
     const isDynamicProvider = (currentProvider === 'claude' && cliModelsReplaceBuiltIns)
       || currentProvider === 'kimi' || currentProvider === 'minimax'

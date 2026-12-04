@@ -176,6 +176,52 @@ public final class ClaudeSettingsSyncPlan {
     }
 
     /**
+     * Plan the settings.json change when switching to CLI login.
+     *
+     * The Claude CLI applies settings.json env with overwrite semantics, so a route left behind
+     * by the outgoing provider (ANTHROPIC_BASE_URL / AUTH_TOKEN / model tiers) would keep sending
+     * "CLI login" requests to that provider under Claude model names. Only values the outgoing
+     * provider itself wrote (settings.json still names it in {@code codemossProviderId}) and that
+     * still hold the written value are removed; anything the user set or edited by hand stays.
+     *
+     * @param currentSettings  existing ~/.claude/settings.json
+     * @param previousProvider the provider named by {@code codemossProviderId}, or null
+     */
+    public static Decision planCliLogin(JsonObject currentSettings, JsonObject previousProvider) {
+        if (currentSettings == null || currentSettings.isJsonNull()
+                || previousProvider == null || !wroteSettings(previousProvider, currentSettings)) {
+            return Decision.skip("cli-login-no-provider-residue");
+        }
+        JsonObject next = currentSettings.deepCopy();
+
+        JsonObject nextEnv = new JsonObject();
+        if (next.has("env") && next.get("env").isJsonObject()) {
+            for (String key : next.getAsJsonObject("env").keySet()) {
+                nextEnv.add(key, next.getAsJsonObject("env").get(key));
+            }
+        }
+        removeEnvWrittenBy(previousProvider, next, nextEnv);
+        next.add("env", nextEnv);
+
+        if (previousProvider.has("settingsConfig") && previousProvider.get("settingsConfig").isJsonObject()) {
+            JsonObject settingsConfig = previousProvider.getAsJsonObject("settingsConfig");
+            for (String key : settingsConfig.keySet()) {
+                if ("env".equals(key)
+                        || ClaudeSettingsManager.PROTECTED_SYSTEM_FIELDS.contains(key)
+                        || !ClaudeSettingsManager.PROVIDER_MANAGED_FIELDS.contains(key)) {
+                    continue;
+                }
+                JsonElement written = settingsConfig.get(key);
+                if (written != null && !written.isJsonNull() && written.equals(next.get(key))) {
+                    next.remove(key);
+                }
+            }
+        }
+        next.remove("codemossProviderId");
+        return Decision.write(next);
+    }
+
+    /**
      * Drop the env values the outgoing provider wrote, provided settings.json still records it as
      * the writer and the value is unchanged. A value that differs was edited by the user and stays.
      *
