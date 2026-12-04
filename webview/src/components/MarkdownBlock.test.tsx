@@ -1418,4 +1418,16 @@ describe('MarkdownBlock linkify integration', () => {
     }
     expect(view.container.querySelector('pre')?.getAttribute('dir')).toBe('ltr');
   });
+
+  it('marks inline code and math LTR so they do not decide the block direction', () => {
+    // dir="auto" skips only descendants that carry their own dir attribute; CSS
+    // direction does not count. Without it this Persian sentence is laid out LTR
+    // because its first strong character is the "n" of `npm`.
+    const view = render(
+      <MarkdownBlock content={'`npm install` را اجرا کنید و $a - b$ را ببینید.'} />,
+    );
+
+    expect(view.container.querySelector('code')?.getAttribute('dir')).toBe('ltr');
+    expect(view.container.querySelector('.katex')?.getAttribute('dir')).toBe('ltr');
+  });
 });

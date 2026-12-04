@@ -640,10 +640,13 @@ function renderFullMarkdownHtml(
 
     decorateExistingAnchors(doc.body);
 
+    // Code and math stay LTR even inside an RTL block: operators, punctuation
+    // and diff markers must not mirror. The attribute (not just CSS) also makes
+    // the block's dir="auto" skip them, so a Persian sentence that opens with
+    // `npm install` or $x$ is still detected as RTL.
+    doc.querySelectorAll('pre, code, .katex').forEach((el) => el.setAttribute('dir', 'ltr'));
+
     pres.forEach((pre) => {
-      // Code stays LTR even inside an RTL block: operators, punctuation and
-      // diff markers must not mirror, and the caret should read normally.
-      pre.setAttribute('dir', 'ltr');
       const parent = pre.parentElement;
       if (parent && parent.classList.contains('code-block-wrapper')) {
         return;
