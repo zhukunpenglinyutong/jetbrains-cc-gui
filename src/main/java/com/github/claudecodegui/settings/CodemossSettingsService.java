@@ -943,7 +943,7 @@ public class CodemossSettingsService {
     }
 
     public void applyCliLoginToClaudeSettings() throws IOException {
-        claudeSettingsManager.applyCliLoginToClaudeSettings();
+        claudeSettingsManager.applyCliLoginToClaudeSettings(providerManager::getSavedClaudeProvider);
     }
 
     public void removeCliLoginFromClaudeSettings() throws IOException {
