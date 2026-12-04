@@ -858,20 +858,9 @@ public class ClaudeChatWindow {
     }
 
     private void onWindowActivation(String trigger) {
-        JBCefBrowser currentBrowser = browser;
-        if (decideWindowActivationSurfaceAction(currentBrowser != null,
-                currentBrowser != null && currentBrowser.isOffScreenRendering(), frontendReady)
-                == TabActivationSurfaceAction.WINDOWED_REFRESH) {
-            requestCurrentWindowedSurfaceRefresh(trigger);
-        }
+        // Same windowed repaint as tab activation; the callee skips local OSR, unready and disposed panels.
+        requestCurrentWindowedSurfaceRefresh(trigger);
         resumePendingSurfaceWork(trigger);
-    }
-
-    static TabActivationSurfaceAction decideWindowActivationSurfaceAction(
-            boolean browserAvailable, boolean offScreenRendering, boolean frontendReady) {
-        return browserAvailable && !offScreenRendering && frontendReady
-                ? TabActivationSurfaceAction.WINDOWED_REFRESH
-                : TabActivationSurfaceAction.NONE;
     }
 
     /** Selects publication, cached presentation, or the legacy windowed activation path. */

@@ -43,7 +43,8 @@ public class WebviewWatchdog {
     private volatile long lastRafAtMs;
     private volatile long rafTrustedSinceMs;
     private volatile String lastVisibility = null;
-    private volatile boolean windowWasInactive;
+    /** Observed start of the current inactive-window stretch, or -1 while active; guarded by this. */
+    private long windowInactiveSinceMs = -1L;
     private volatile int stallCount = 0;
     private volatile long lastRecoveryAtMs = 0L;
     private volatile ScheduledFuture<?> watchdogFuture = null;
@@ -226,7 +227,6 @@ public class WebviewWatchdog {
         if (content == null || content.isEmpty()) {
             lastRafAtMs = now;
             lastVisibility = null;
-            windowWasInactive = false;
             return takePendingResume(now);
         }
 
@@ -260,12 +260,23 @@ public class WebviewWatchdog {
         return window == null || window.isActive();
     }
 
+    /**
+     * An inactive window's compositor may stop producing frames, so render age is only charged
+     * while the window is active: the clock pauses on deactivation and, on reactivation, resumes
+     * with the stall already accrued while active, so window switching cannot hide a frozen page.
+     */
     private synchronized boolean observeWindowActivation(long now) {
         boolean active = isContainingWindowActive();
-        if (active && windowWasInactive) {
-            rafTrustedSinceMs = now;
+        if (!active) {
+            if (windowInactiveSinceMs < 0) {
+                windowInactiveSinceMs = now;
+            }
+        } else if (windowInactiveSinceMs >= 0) {
+            long activeStallMs = Math.max(0L,
+                    windowInactiveSinceMs - Math.max(lastRafAtMs, rafTrustedSinceMs));
+            rafTrustedSinceMs = now - activeStallMs;
+            windowInactiveSinceMs = -1L;
         }
-        windowWasInactive = !active;
         return active;
     }
 
@@ -309,7 +320,6 @@ public class WebviewWatchdog {
         lastRafAtMs = now;
         rafTrustedSinceMs = now;
         lastVisibility = null;
-        windowWasInactive = false;
     }
 
     public void markFrontendReady() {
@@ -336,7 +346,7 @@ public class WebviewWatchdog {
         boolean visible = lastVisibility == null || "visible".equals(lastVisibility);
         boolean windowActive = observeWindowActivation(now);
         long rafAgeMs = now - Math.max(lastRafAtMs, rafTrustedSinceMs);
-        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible, windowActive)) {
+        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible)) {
             return;
         }
 
@@ -397,13 +407,12 @@ public class WebviewWatchdog {
 
     static boolean shouldMonitor(boolean frontendReady,
                                  boolean panelShowing,
-                                 boolean pageVisible,
-                                 boolean pageFocused) {
+                                 boolean pageVisible) {
         // A hidden JCEF page cannot advance requestAnimationFrame or complete
         // frontend startup reliably. Treat visibility as a lifecycle gate for
         // both startup and runtime health checks; tab activation resets the
         // timestamps before monitoring resumes.
-        // Editor focus is independent from webview render health.
+        // Window activity only pauses the render-age test; heartbeats are checked regardless.
         return panelShowing && pageVisible;
     }
 
@@ -431,7 +440,7 @@ public class WebviewWatchdog {
         boolean visible = lastVisibility == null || "visible".equals(lastVisibility);
         long now = currentTimeMillis.getAsLong();
         boolean windowActive = observeWindowActivation(now);
-        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible, windowActive)) {
+        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible)) {
             return;
         }
 

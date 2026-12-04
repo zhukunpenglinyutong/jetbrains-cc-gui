@@ -24,18 +24,6 @@ import static org.junit.Assert.assertTrue;
  */
 public class WebviewTabActivationTest {
 
-    @Test
-    public void selectsWindowActivationRefreshOnlyForWindowedReadyBrowser() {
-        assertEquals(ClaudeChatWindow.TabActivationSurfaceAction.WINDOWED_REFRESH,
-                ClaudeChatWindow.decideWindowActivationSurfaceAction(true, false, true));
-        assertEquals(ClaudeChatWindow.TabActivationSurfaceAction.NONE,
-                ClaudeChatWindow.decideWindowActivationSurfaceAction(true, true, true));
-        assertEquals(ClaudeChatWindow.TabActivationSurfaceAction.NONE,
-                ClaudeChatWindow.decideWindowActivationSurfaceAction(true, false, false));
-        assertEquals(ClaudeChatWindow.TabActivationSurfaceAction.NONE,
-                ClaudeChatWindow.decideWindowActivationSurfaceAction(false, false, true));
-    }
-
     /** Verifies that a windowed JCEF surface reapplies native bounds without toggling visibility. */
     @Test
     public void reappliesWindowedNativeBoundsForAnEmptyTab() {
