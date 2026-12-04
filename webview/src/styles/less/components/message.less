@@ -714,6 +714,10 @@
     padding: 12px;
     overflow-x: auto;
     margin: 10px 0;
+    /* Code is direction-neutral: keep it LTR inside RTL messages too. */
+    direction: ltr;
+    text-align: left;
+    unicode-bidi: isolate;
     font-family: var(--cc-gui-code-font-family, var(--idea-editor-font-family, 'JetBrains Mono', 'Consolas', monospace));
     font-size: var(--idea-editor-font-size, 12.5px);
     line-height: var(--idea-editor-line-spacing, 1.5);
@@ -850,6 +854,9 @@
     padding: 2px 4px;
     border-radius: 3px;
     font-size: inherit;
+    /* Inline code also reads LTR and must not reorder around RTL neighbors. */
+    direction: ltr;
+    unicode-bidi: isolate;
     word-wrap: break-word;
     overflow-wrap: break-word;
 }
@@ -913,7 +920,8 @@
 
 .markdown-content ul, .markdown-content ol {
     margin: 10px 0;
-    padding-left: 24px;
+    /* Logical side: RTL lists put their markers on the right, so the gutter must follow. */
+    padding-inline-start: 24px;
     max-width: 100%;
 }
 
@@ -925,8 +933,9 @@
 
 .markdown-content blockquote {
     margin: 10px 0;
-    padding-left: 16px;
-    border-left: 4px solid var(--color-message-blockquote);
+    /* Logical side: the quote bar sits where an RTL quote starts, on the right. */
+    padding-inline-start: 16px;
+    border-inline-start: 4px solid var(--color-message-blockquote);
     color: var(--text-tertiary);
     word-wrap: break-word;
     overflow-wrap: break-word;
@@ -1018,7 +1027,8 @@
 .markdown-content th, .markdown-content td {
     border: 1px solid var(--border-secondary);
     padding: 8px 12px;
-    text-align: left;
+    /* Logical alignment: follows the table's text direction (RTL messages). */
+    text-align: start;
     word-wrap: break-word; /* 单元格内文字换行 */
     overflow-wrap: break-word;
 }

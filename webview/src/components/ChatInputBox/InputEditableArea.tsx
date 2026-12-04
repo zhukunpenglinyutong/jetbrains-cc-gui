@@ -81,6 +81,9 @@ export function InputEditableArea({
       <div
         ref={editableRef}
         className="input-editable"
+        // Follow the direction of what is typed: an RTL draft (Persian, Arabic,
+        // Hebrew) gets an RTL caret and alignment without a manual toggle.
+        dir="auto"
         contentEditable={!disabled}
         role="textbox"
         aria-multiline="true"
