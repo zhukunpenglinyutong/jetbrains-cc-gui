@@ -1375,6 +1375,20 @@ public class SessionMessageOrchestratorTest {
         }
     }
 
+    /** The native result releases the transcript before the transport completion reaches an idle non-streaming send. */
+    @Test
+    public void interTurnRowsCanFollowANonStreamingResultBeforeCommandCompletion() {
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        SessionState state = session.getState();
+        state.beginTurn();
+        SessionExecutionState execution = state.getExecutionState();
+        execution.finish(execution.currentTurn(), SessionExecutionState.Outcome.SUCCEEDED);
+        assertTrue(state.isBusy());
+
+        assertTrue(session.appendInterTurnMessage(createProviderMessage("assistant", "Task completed.", "follow-up")));
+        assertEquals(List.of("Task completed."), state.getMessages().stream().map(message -> message.content).toList());
+    }
+
     /**
      * A user who sends while a background follow-up is still streaming starts a
      * turn that waits for the CLI to go quiet; the rest of the follow-up must not

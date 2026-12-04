@@ -10,6 +10,7 @@ import type { MutableRefObject } from 'react';
 import type { StartupHistoryLoadState } from '../../types/startupHistory';
 import { forceWebviewRepaint } from '../../utils/forceWebviewRepaint';
 import { resetClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
+import { setClaudeFollowUpSession } from '../useClaudeFollowUpActivity';
 import { finishSessionTransition, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../utils/sessionTransitionState';
 
 export interface ResetTransientUiStateOptions {
@@ -57,6 +58,7 @@ export interface ResetTransientUiStateOptions {
 export const buildResetTransientUiState = (opts: ResetTransientUiStateOptions) => {
   return () => {
     resetClaudeBackgroundTasks();
+    setClaudeFollowUpSession(null);
     opts.clearToasts();
     opts.setStatus('');
     opts.setLoading(false);

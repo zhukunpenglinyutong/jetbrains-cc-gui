@@ -483,6 +483,7 @@ final class WebviewEventQueue<T> {
         classes.put("notifySessionSupplierBindingChanged", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("onBlockReset", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("onTaskEvent", EnumSet.of(EventClass.LIFECYCLE));
+        classes.put("onClaudeFollowUpActivity", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         // A page is meaningful only when every slice arrives. Keep its slices
         // together under backpressure, then drain them within the script limit.
         classes.put("beginCodexHistoryPage", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));

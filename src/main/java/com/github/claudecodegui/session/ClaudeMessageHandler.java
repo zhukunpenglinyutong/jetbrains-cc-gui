@@ -412,17 +412,25 @@ public class ClaudeMessageHandler implements MessageCallback {
                 assistantContent.setLength(0);
                 assistantContent.append(streamingText);
                 currentAssistantMessage.content = assistantContent.toString();
-                replayDedup.beginContentReplay(streamingText, ReplayDeduplicator.replayOffset(previousAssistantContent.length(), replayDedup.contentOffset()));
+                this.replayDedup.beginContentReplay(streamingText, ReplayDeduplicator.replayOffset(previousAssistantContent.length(), this.replayDedup.contentOffset()));
+                // The webview's delta buffer and block offsets need the accepted
+                // suffix too, since the replayed SDK deltas will be suppressed.
+                if (streamingText.startsWith(previousAssistantContent)) {
+                    this.callbackHandler.notifyContentDelta(streamingText.substring(previousAssistantContent.length()));
+                }
             }
             currentAssistantMessage.raw = mergedRaw;
 
             if (isStreaming) {
                 String mergedThinkingContent = ReplayDeduplicator.extractThinkingContent(mergedRaw);
                 if (mergedThinkingContent.length() > previousThinkingContent.length()) {
-                    replayDedup.beginThinkingReplay(
+                    this.replayDedup.beginThinkingReplay(
                             mergedThinkingContent,
-                            ReplayDeduplicator.replayOffset(previousThinkingContent.length(), replayDedup.thinkingOffset())
+                            ReplayDeduplicator.replayOffset(previousThinkingContent.length(), this.replayDedup.thinkingOffset())
                     );
+                    if (mergedThinkingContent.startsWith(previousThinkingContent)) {
+                        this.callbackHandler.notifyThinkingDelta(mergedThinkingContent.substring(previousThinkingContent.length()));
+                    }
                 }
                 ReplayDeduplicator.SegmentActivity seg = ReplayDeduplicator.syncSegmentActivity(mergedRaw);
                 textSegmentActive = seg.textActive;
@@ -543,6 +551,13 @@ public class ClaudeMessageHandler implements MessageCallback {
         if (content == null || content.isEmpty()) {
             return;
         }
+        String novelContent = this.replayDedup.consumeContentDelta(content);
+        if (novelContent.isEmpty()) {
+            // Replaying text from before a tool must leave the snapshot's active
+            // thinking segment open for the next genuine thinking delta.
+            LOG.debug("Skipping replayed content delta (len=" + content.length() + ")");
+            return;
+        }
         // If previously thinking, content output means thinking is complete
         if (isThinking) {
             isThinking = false;
@@ -554,12 +569,6 @@ public class ClaudeMessageHandler implements MessageCallback {
 
         // Content output means the current thinking segment has ended
         thinkingSegmentActive = false;
-
-        String novelContent = replayDedup.consumeContentDelta(content);
-        if (novelContent.isEmpty()) {
-            LOG.debug("Skipping replayed content delta (len=" + content.length() + ")");
-            return;
-        }
 
         // Accumulate content for the final message
         assistantContent.append(novelContent);

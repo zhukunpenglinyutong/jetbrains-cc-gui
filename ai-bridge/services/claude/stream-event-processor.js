@@ -95,31 +95,33 @@ export function processStreamEvent(msg, turnState) {
   }
 }
 
-export function processMessageContent(msg, turnState) {
+export function processMessageContent(msg, turnState, snapshotEmitted = false) {
   if (msg.type !== 'assistant') return;
   const content = msg.message?.content;
+
+  // The full structural snapshot already sets Java's block boundaries. Its
+  // replay cursor must survive until the matching snapshot deltas arrive.
+  const resetSnapshotBlock = (kind, index, text) => {
+    if (prepareAssistantSnapshotBlock(turnState, kind, index, text, msg) && !snapshotEmitted) {
+      process.stdout.write('[BLOCK_RESET]\n');
+    }
+  };
 
   if (Array.isArray(content)) {
     for (let i = 0; i < content.length; i += 1) {
       const block = content[i];
       if (block.type === 'text') {
         const text = block.text || '';
-        if (prepareAssistantSnapshotBlock(turnState, 'text', i, text, msg)) {
-          process.stdout.write('[BLOCK_RESET]\n');
-        }
+        resetSnapshotBlock('text', i, text);
         emitSnapshotText(text, turnState, i);
       } else if (block.type === 'thinking') {
         const thinking = block.thinking || block.text || '';
-        if (prepareAssistantSnapshotBlock(turnState, 'thinking', i, thinking, msg)) {
-          process.stdout.write('[BLOCK_RESET]\n');
-        }
+        resetSnapshotBlock('thinking', i, thinking);
         emitSnapshotThinking(thinking, turnState, i);
       }
     }
   } else if (typeof content === 'string') {
-    if (prepareAssistantSnapshotBlock(turnState, 'text', 0, content, msg)) {
-      process.stdout.write('[BLOCK_RESET]\n');
-    }
+    resetSnapshotBlock('text', 0, content);
     emitSnapshotText(content, turnState, 0);
   }
 }

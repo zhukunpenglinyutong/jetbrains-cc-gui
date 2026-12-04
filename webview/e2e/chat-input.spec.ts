@@ -547,6 +547,63 @@ test('remote session reconciliation repairs a missed terminal while keeping the 
   await page.screenshot({ path: testInfo.outputPath('remote-state-reconciled.png') });
 });
 
+test('Claude follow-up keeps Stop and holds queued input until the runtime is idle', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('claude-follow-up');
+    window.onClaudeFollowUpActivity?.('claude-follow-up', 'true');
+  });
+  const stop = page.locator('.stop-button');
+  await expect(stop).toBeVisible();
+
+  const editable = page.locator('.input-editable');
+  await editable.fill('Continue after the follow-up');
+  await editable.press('Enter');
+  await expect(editable).toBeEmpty();
+  expect(await sentMessages(page)).toEqual([]);
+
+  await stop.click();
+  await expect.poll(() => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message === 'interrupt_session:').length)).toBe(1);
+  await expect(stop).toBeVisible();
+  expect(await sentMessages(page)).toEqual([]);
+
+  await page.evaluate(() => window.onClaudeFollowUpActivity?.('claude-follow-up', 'false'));
+  await expect.poll(() => sentMessages(page)).toEqual(['Continue after the follow-up']);
+});
+
+test('Claude renders a fast follow-up after the foreground final snapshot', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('claude-follow-up');
+    window.showLoading?.('true');
+    window.onStreamStart?.();
+    window.onContentDelta?.('The task started.');
+  });
+  const messages = page.locator('.messages-container');
+  await expect(messages).toContainText('The task started.');
+
+  await page.evaluate(() => {
+    window.onClaudeFollowUpActivity?.('claude-follow-up', 'true');
+    window.onInterTurnMessage?.(JSON.stringify({
+      sessionId: 'claude-follow-up',
+      message: {
+        type: 'assistant', uuid: 'follow-up-report',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'The task finished.' }] },
+      },
+    }));
+    window.onClaudeFollowUpActivity?.('claude-follow-up', 'false');
+  });
+  await expect(messages.getByText('The task finished.')).toHaveCount(0);
+
+  await page.evaluate(() => {
+    window.updateMessages?.(JSON.stringify([
+      { type: 'assistant', content: 'The task started.', raw: { uuid: 'first-reply' } },
+    ]), 100);
+    window.onStreamEnd?.(100);
+  });
+  await expect(messages).toContainText(/The task started\.[\s\S]*The task finished\./);
+  await expect(messages.getByText('The task finished.')).toHaveCount(1);
+});
+
 test('Codex compact waits like a message and releases queued input only at its terminal', async ({ page }) => {
   await switchToCodex(page);
 

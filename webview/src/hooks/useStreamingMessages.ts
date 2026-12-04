@@ -71,10 +71,6 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
   // Auto-expanded thinking keys
   const autoExpandedThinkingKeysRef = useRef<Set<string>>(new Set());
 
-  // Text length at the moment trailing structural blocks (tool_use/tool_result)
-  // first appeared. Later text deltas belong after those blocks.
-  const trailingStructuralTextBoundaryRef = useRef<{ signature: string; textLength: number } | null>(null);
-
   // Turn tracking
   const streamingTurnIdRef = useRef(-1);
   const turnIdCounterRef = useRef(0);
@@ -163,8 +159,15 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
       const segment = segments[i];
       const expectedText = cumulative.slice(segment.start, segment.end);
       const blockIndex = blockIndexes[i];
-      if (getBlockText(nextBlocks[blockIndex], kind) === expectedText) {
+      const snapshotText = blockTexts[i];
+      if (snapshotText === expectedText) {
         continue;
+      }
+      // A marker recorded from a short delta buffer can fall inside a block
+      // the snapshot already closed with a tool. Keep that text before the tool.
+      if (!expectedText.startsWith(snapshotText) && blocks.slice(blockIndex + 1, blockIndexes[i + 1])
+        .some((block) => block?.type === 'tool_use' || block?.type === 'tool_result')) {
+        return blocks;
       }
       nextBlocks = [...nextBlocks];
       nextBlocks[blockIndex] = setBlockText(nextBlocks[blockIndex], expectedText);
@@ -197,18 +200,8 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     if (!raw || typeof raw !== 'object') return [];
     const rawObj = raw as Record<string, unknown>;
     const msg = rawObj.message as Record<string, unknown> | undefined;
-    const blocks = rawObj.content ?? msg?.content;
+    const blocks = Array.isArray(rawObj.content) ? rawObj.content : msg?.content;
     return Array.isArray(blocks) ? blocks : [];
-  };
-
-  const getStructuralBlockSignature = (block: ContentBlock): string => {
-    if (block.type === 'tool_use') {
-      return `tool_use:${block.id ?? ''}:${block.name ?? ''}`;
-    }
-    if (block.type === 'tool_result') {
-      return `tool_result:${block.tool_use_id ?? ''}:${block.is_error === true ? '1' : '0'}`;
-    }
-    return String(block.type ?? '');
   };
 
   const syncTextBlocksWithContent = (blocks: ContentBlock[], content: string): ContentBlock[] => {
@@ -231,52 +224,12 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     const allText = textIndices
       .map((index) => (typeof blocks[index]?.text === 'string' ? blocks[index].text : ''))
       .join('');
-    const trailingStructuralBlocks = blocks
-      .slice(lastTextIdx + 1)
-      .filter((block) => block?.type !== 'text' && block?.type !== 'thinking');
-    const trailingStructuralSignature = trailingStructuralBlocks
-      .map(getStructuralBlockSignature)
-      .join('|');
-
-    // When a tool block is already rendered at the end of the raw structure and
-    // new text deltas arrive afterward, append a new text block after the tool
-    // instead of growing the old pre-tool text block. The first time a trailing
-    // structural block appears we intentionally keep all buffered text before it:
-    // the backend snapshot can be stale, and the buffered suffix may still belong
-    // to the pre-tool prose. Subsequent growth beyond this boundary is post-tool.
-    if (trailingStructuralSignature && allText && content.startsWith(allText)) {
-      const previousBoundary = trailingStructuralTextBoundaryRef.current;
-      const canReuseBoundary =
-        previousBoundary &&
-        (trailingStructuralSignature === previousBoundary.signature ||
-          trailingStructuralSignature.startsWith(`${previousBoundary.signature}|`));
-
-      if (!canReuseBoundary) {
-        trailingStructuralTextBoundaryRef.current = {
-          signature: trailingStructuralSignature,
-          textLength: allText.length,
-        };
-      }
-
-      const boundary = trailingStructuralTextBoundaryRef.current;
-      if (boundary && content.length > boundary.textLength) {
-        const textBeforeStructuralBlocks = content.slice(0, boundary.textLength);
-        const textAfterStructuralBlocks = content.slice(boundary.textLength);
-        const desiredLastPreToolText = textBeforeStructuralBlocks.startsWith(prefixText)
-          ? textBeforeStructuralBlocks.slice(prefixText.length)
-          : textBeforeStructuralBlocks;
-        const nextBlocks = [...blocks];
-        nextBlocks[lastTextIdx] = { ...nextBlocks[lastTextIdx], text: desiredLastPreToolText };
-        if (trailingStructuralSignature !== boundary.signature) {
-          trailingStructuralTextBoundaryRef.current = {
-            signature: trailingStructuralSignature,
-            textLength: boundary.textLength,
-          };
-        }
-        return [...nextBlocks, { type: 'text', text: textAfterStructuralBlocks }];
-      }
-    } else if (!trailingStructuralSignature && !trailingStructuralTextBoundaryRef.current) {
-      trailingStructuralTextBoundaryRef.current = null;
+    const hasTrailingStructure = blocks.slice(lastTextIdx + 1)
+      .some((block) => block?.type !== 'text' && block?.type !== 'thinking');
+    // The current snapshot closes the pre-tool prefix. Computing its boundary
+    // here also lets a fuller snapshot repair earlier prose in a React replay.
+    if (hasTrailingStructure && allText && content.length > allText.length && content.startsWith(allText)) {
+      return [...blocks, { type: 'text', text: content.slice(allText.length) }];
     }
 
     // Cannot reconcile the cumulative buffer with the split blocks — e.g. the
@@ -293,7 +246,7 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     // Trailing-block guard: only grow the message's final text block, the single
     // active prose segment of the current turn.  When any later block (tool_use,
     // tool_result, thinking) already follows it, the segment is closed — post-tool
-    // growth is handled by the trailingStructuralTextBoundaryRef branch above, so
+    // growth is handled by the trailing-structure branch above, so
     // reaching here means the cumulative buffer diverged from the snapshot.  Wait
     // for updateMessages instead of overwriting the closed pre-tool block with the
     // new turn's content.  Mirror of syncThinkingBlocksWithContent's trailing-block
@@ -308,7 +261,8 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     }
 
     const currentLastText = typeof blocks[lastTextIdx]?.text === 'string' ? blocks[lastTextIdx].text : '';
-    if (currentLastText === desiredLastText) {
+    // A delayed or divergent delta cannot establish the suffix of this block.
+    if (currentLastText === desiredLastText || !desiredLastText.startsWith(currentLastText)) {
       return blocks;
     }
 
@@ -377,7 +331,9 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     }
 
     const currentLastThinking = getThinkingText(blocks[lastThinkingIdx]);
-    if (currentLastThinking === desiredLastThinking) {
+    // Only extend a matching block. A divergent or delayed buffer cannot
+    // establish where its suffix belongs in the current snapshot.
+    if (currentLastThinking === desiredLastThinking || !desiredLastThinking.startsWith(currentLastThinking)) {
       return blocks;
     }
 
@@ -422,14 +378,19 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
   // Helper: Patch assistant message for streaming.
   // Backend snapshots remain the source of truth for structure, but the currently
   // growing text/thinking blocks must stay aligned with the delta buffers because
-  // the UI renders primarily from raw blocks. For the top-level .content string,
-  // use the longer of streamingContentRef (delta-accumulated) and assistant.content
-  // (backend snapshot). This prevents content from "jumping back" when updateMessages
-  // arrives before the delta throttler flushes.
+  // the UI renders primarily from raw blocks. A matching delta buffer can
+  // advance the snapshot. If it lags or diverges, keep the snapshot text.
   const patchAssistantForStreaming = (assistant: ClaudeMessage): ClaudeMessage => {
     const deltaContent = streamingContentRef.current || '';
-    const backendContent = assistant.content || '';
-    const bestContent = deltaContent.length >= backendContent.length ? deltaContent : backendContent;
+    const snapshotBlocks = extractRawBlocks(assistant.raw);
+    const snapshotText = snapshotBlocks.filter((block) => block?.type === 'text')
+      .map((block) => getBlockText(block, 'text')).join('');
+    const summary = assistant.content || '';
+    const backendContent = snapshotText.startsWith(summary) ? snapshotText : summary;
+    const bestContent = deltaContent.startsWith(backendContent) ? deltaContent : backendContent;
+    // Block reset offsets are measured in the delta buffer, so they cannot
+    // partition content taken from a fallback snapshot.
+    const deltaForBlockResets = bestContent === deltaContent ? deltaContent : '';
 
     const deltaThinking = streamingThinkingRef.current || '';
     let patchedRaw = assistant.raw;
@@ -437,13 +398,10 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     if (patchedRaw && typeof patchedRaw === 'object') {
       const rawObj = patchedRaw as Record<string, unknown>;
       const msg = rawObj.message as Record<string, unknown> | undefined;
-      const rawContent = Array.isArray(rawObj.content)
-        ? rawObj.content
-        : Array.isArray(msg?.content) ? msg.content : [];
 
-      let blocks = [...rawContent] as ContentBlock[];
+      let blocks = snapshotBlocks;
       blocks = materializePendingStreamingBlocks(blocks, 'thinking', deltaThinking);
-      blocks = materializePendingStreamingBlocks(blocks, 'text', bestContent);
+      blocks = materializePendingStreamingBlocks(blocks, 'text', deltaForBlockResets);
       blocks = syncThinkingBlocksWithContent(blocks, deltaThinking);
       blocks = syncTextBlocksWithContent(blocks, bestContent);
 
@@ -453,7 +411,7 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     } else if (deltaThinking) {
       let blocks: ContentBlock[] = [];
       blocks = materializePendingStreamingBlocks(blocks, 'thinking', deltaThinking);
-      blocks = materializePendingStreamingBlocks(blocks, 'text', bestContent);
+      blocks = materializePendingStreamingBlocks(blocks, 'text', deltaForBlockResets);
       blocks = syncThinkingBlocksWithContent(blocks, deltaThinking);
       blocks = syncTextBlocksWithContent(blocks, bestContent);
       patchedRaw = { message: { content: blocks } } as ClaudeMessage['raw'];
@@ -475,7 +433,6 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     lastContentUpdateRef.current = 0;
     lastThinkingUpdateRef.current = 0;
     autoExpandedThinkingKeysRef.current.clear();
-    trailingStructuralTextBoundaryRef.current = null;
     streamingTurnIdRef.current = -1;
     clearStreamingBlockResets();
 
