@@ -91,6 +91,14 @@ describe('collectTaskEventsFromMessages', () => {
     expect(collectTaskEventsFromMessages(messages)).toEqual({});
   });
 
+  it('does not replay a task notification quoted by the compactor', () => {
+    const summary: ClaudeMessage = {
+      ...user('Earlier output included:\n' + FULL_XML),
+      raw: { isCompactSummary: true },
+    };
+    expect(collectTaskEventsFromMessages([summary])).toEqual({});
+  });
+
   it('keys multiple task-notifications by their tool-use-id', () => {
     const messages: ClaudeMessage[] = [
       user(FULL_XML),

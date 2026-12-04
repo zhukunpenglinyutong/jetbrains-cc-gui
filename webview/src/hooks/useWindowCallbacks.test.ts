@@ -2248,6 +2248,32 @@ describe('useWindowCallbacks integration', () => {
     });
   });
 
+  it('keeps Claude compaction rows when the stream ends before the snapshot timer', () => {
+    const command: ClaudeMessage = { type: 'user', content: '/compact' };
+    const boundary: ClaudeMessage = {
+      type: 'system',
+      content: '',
+      raw: { type: 'system', subtype: 'compact_boundary', uuid: 'compact-boundary', compactMetadata: { preTokens: 80000 } },
+    };
+    const summary: ClaudeMessage = {
+      type: 'user',
+      content: 'Summary',
+      raw: { uuid: 'compact-summary', isCompactSummary: true },
+    };
+    const { opts, buffer } = createOptsWithMessages([command]);
+    opts.isStreamingRef.current = true;
+    opts.streamingTurnIdRef.current = 7;
+    renderHook(() => useWindowCallbacks(opts));
+
+    act(() => {
+      window.updateMessages!(JSON.stringify([command, boundary, summary]), '10');
+      expect(buffer.current).toEqual([command]);
+      window.onStreamEnd!('10');
+    });
+
+    expect(buffer.current).toEqual([command, boundary, summary]);
+  });
+
   // ===== onStreamEnd preserves completed tool_result on rAF cancel (PR #1211) =====
 
   describe('onStreamEnd preserves pending tool_result (PR #1211)', () => {

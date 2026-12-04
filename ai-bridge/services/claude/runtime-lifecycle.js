@@ -1,6 +1,6 @@
 import { AsyncStream } from '../../utils/async-stream.js';
 import { loadClaudeSdk } from '../../utils/sdk-loader.js';
-import { extractResultError, isNoConversationFoundError } from './message-utils.js';
+import { extractResultError, isNoConversationFoundError, normalizeSdkCompactSummary } from './message-utils.js';
 import { createPreToolUseHook, normalizePermissionMode } from './permission-mode.js';
 import { assertUltracodeSupported, applyNativeFlagSettings, supportsIndependentUltracode } from './ultracode.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
@@ -714,7 +714,7 @@ export function startPerpetualReader(runtime, callbacks) {
           break; // Exit loop
         }
 
-        const msg = next.value;
+        const msg = normalizeSdkCompactSummary(next.value);
         const taskNotificationXml = extractTaskNotificationXml(msg);
 
         // The CLI can exit before executeTurn consumes its queued error result.

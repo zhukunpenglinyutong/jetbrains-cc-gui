@@ -384,6 +384,84 @@ describe('useStreamingMessages', () => {
     expect(rawContent.map((block) => block.thinking)).toEqual(['First', 'Second']);
   });
 
+  it('keeps thinking segments in order across consecutive tool calls and a lagging snapshot', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const firstThinking = { type: 'thinking', thinking: 'Plan the first call' } as const;
+    const firstText = { type: 'text', text: 'Checking the first result.' } as const;
+    const firstTool = { type: 'tool_use', id: 'first-tool', name: 'Read', input: {} } as const;
+    const secondThinking = { type: 'thinking', thinking: 'Plan the second call' } as const;
+    const secondTool = { type: 'tool_use', id: 'second-tool', name: 'Read', input: {} } as const;
+    const finalThinking = { type: 'thinking', thinking: 'Combine both results' } as const;
+    const firstSnapshot: ClaudeMessage = {
+      type: 'assistant',
+      content: firstText.text,
+      raw: { message: { content: [firstThinking, firstText, firstTool] } },
+    };
+    const renderedBlocks = (snapshot: ClaudeMessage) => stream.extractRawBlocks(stream.patchAssistantForStreaming(snapshot).raw)
+      .map(block => block.thinking ?? block.text ?? block.id);
+
+    stream.streamingThinkingRef.current = firstThinking.thinking;
+    stream.recordStreamingBlockReset();
+    stream.streamingContentRef.current = firstText.text;
+    stream.recordStreamingBlockReset();
+    expect(renderedBlocks(firstSnapshot)).toEqual([firstThinking.thinking, firstText.text, firstTool.id]);
+
+    stream.streamingThinkingRef.current += secondThinking.thinking;
+    expect(renderedBlocks(firstSnapshot)).toEqual([firstThinking.thinking, firstText.text, firstTool.id, secondThinking.thinking]);
+
+    stream.recordStreamingBlockReset();
+    const secondSnapshot: ClaudeMessage = {
+      ...firstSnapshot,
+      raw: { message: { content: [firstThinking, firstText, firstTool, secondThinking, secondTool] } },
+    };
+    stream.streamingThinkingRef.current += finalThinking.thinking;
+    expect(renderedBlocks(secondSnapshot)).toEqual([
+      firstThinking.thinking, firstText.text, firstTool.id, secondThinking.thinking, secondTool.id, finalThinking.thinking,
+    ]);
+  });
+
+  it.each(['text', 'thinking'] as const)(
+    'grows a trailing %s block after the backend revises a closed block',
+    (kind) => {
+      const { result } = renderHook(() => useStreamingMessages());
+      const stream = result.current;
+      const buffer = kind === 'text' ? stream.streamingContentRef : stream.streamingThinkingRef;
+      const block = (value: string) => kind === 'text' ? { type: kind, text: value } : { type: kind, thinking: value };
+      const first = 'Before';
+      const revised = 'Before (revised by the backend)';
+      const partialTail = 'The ans';
+      const completeTail = 'The answer starts here';
+      const tool = { type: 'tool_use', name: 'Read', id: 'tool', input: {} } as const;
+      buffer.current = first;
+      stream.recordStreamingBlockReset();
+      buffer.current += completeTail;
+      const message: ClaudeMessage = {
+        type: 'assistant',
+        content: kind === 'text' ? revised + partialTail : '',
+        raw: { message: { content: [block(revised), tool, block(partialTail)] } },
+      };
+
+      const patched = stream.patchAssistantForStreaming(message);
+
+      expect(stream.extractRawBlocks(patched.raw)).toMatchObject([block(revised), tool, block(completeTail)]);
+      expect(patched.content).toBe(kind === 'text' ? revised + completeTail : '');
+      expect(buffer.current).toBe(first + completeTail);
+
+      if (kind === 'text') {
+        // The bridge's snapshot merge can supply the buffered text in .content.
+        expect(stream.patchAssistantForStreaming({ ...message, content: buffer.current })).toMatchObject({
+          content: revised + completeTail,
+          raw: patched.raw,
+        });
+      }
+      buffer.current = first + 'An unrelated tail';
+      expect(stream.extractRawBlocks(stream.patchAssistantForStreaming(message).raw)).toEqual(
+        stream.extractRawBlocks(message.raw),
+      );
+    },
+  );
+
   it('extends a short backend thinking block before adding the next block', () => {
     const { result } = renderHook(() => useStreamingMessages());
 

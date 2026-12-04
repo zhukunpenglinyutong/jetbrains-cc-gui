@@ -66,6 +66,24 @@ public class MessageJsonConverterTest {
     }
 
     @Test
+    public void transportKeepsCompactBoundarySubtypeAndMetadataForTheSummaryCard() {
+        JsonObject metadata = new JsonObject();
+        metadata.addProperty("trigger", "manual");
+        metadata.addProperty("preTokens", 81779);
+        JsonObject raw = new JsonObject();
+        raw.addProperty("type", "system");
+        raw.addProperty("subtype", "compact_boundary");
+        raw.add("compactMetadata", metadata);
+        ClaudeSession.Message message = new ClaudeSession.Message(ClaudeSession.Message.Type.SYSTEM, "", raw);
+
+        JsonObject transport = JsonParser.parseString(MessageJsonConverter.convertMessagesToJson(List.of(message)))
+                .getAsJsonArray().get(0).getAsJsonObject().getAsJsonObject("raw");
+
+        assertEquals("compact_boundary", transport.get("subtype").getAsString());
+        assertEquals(81779, transport.getAsJsonObject("compactMetadata").get("preTokens").getAsInt());
+    }
+
+    @Test
     public void convertMessagesToJsonKeepsOnlyFrontendRelevantRawFields() {
         JsonObject textBlock = new JsonObject();
         textBlock.addProperty("type", "text");

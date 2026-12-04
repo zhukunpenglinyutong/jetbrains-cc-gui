@@ -1419,6 +1419,16 @@ describe('attachCompactBoundaryMetadata', () => {
     expect(result[0]).toBe(between);
     expect((result[1].raw as Record<string, unknown>).compactMetadata).toMatchObject({ trigger: 'manual' });
   });
+
+  it('does not reuse stats from an earlier compaction after a newer boundary', () => {
+    const newerBoundary: ClaudeMessage = {
+      type: 'system',
+      content: '',
+      raw: { type: 'system', subtype: 'compact_boundary' },
+    };
+    const summary = summaryMessage();
+    expect(attachCompactBoundaryMetadata([boundaryMessage(), newerBoundary, summary])).toEqual([summary]);
+  });
 });
 
 // ---------------------------------------------------------------------------

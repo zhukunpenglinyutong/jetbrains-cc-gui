@@ -166,6 +166,41 @@ describe('useMessageProcessing', () => {
     expect(result.current.mergedMessages[1].type).toBe('assistant');
   });
 
+  it('renders the compaction card from the live two-row shape (boundary + summary)', () => {
+    // Mirrors what ClaudeMessageHandler now adds for a /compact turn: the
+    // boundary system row followed by the summary user row.
+    const messages: ClaudeMessage[] = [
+      makeMessage('system', '', {
+        raw: {
+          type: 'system',
+          subtype: 'compact_boundary',
+          compactMetadata: { trigger: 'manual', preTokens: 81779, postTokens: 10676, durationMs: 83390 },
+        },
+        timestamp: '2026-01-01T10:00:00.000Z',
+      }),
+      makeMessage('user', 'This session is being continued from a previous conversation...', {
+        raw: { isCompactSummary: true, message: { content: 'This session is being continued from a previous conversation...' } },
+        timestamp: '2026-01-01T10:00:01.000Z',
+      }),
+    ];
+
+    const { result } = renderHook(() =>
+      useMessageProcessing({ messages, currentSessionId: 'session-1', t }),
+    );
+
+    expect(result.current.mergedMessages).toHaveLength(1);
+    const card = result.current.mergedMessages[0];
+    expect(card.type).toBe('notification');
+    expect(result.current.getContentBlocks(card)).toEqual([
+      {
+        type: 'compact_summary',
+        title: 'chat.compactSummary.compactSummary',
+        content: 'This session is being continued from a previous conversation...',
+        metadata: { trigger: 'manual', preTokens: 81779, postTokens: 10676, durationMs: 83390 },
+      },
+    ]);
+  });
+
   it('keeps standalone stdout hidden', () => {
     const messages: ClaudeMessage[] = [
       makeMessage('user', 'hello', { timestamp: '2026-01-01T10:00:00.000Z' }),

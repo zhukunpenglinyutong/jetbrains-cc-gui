@@ -1,8 +1,10 @@
 package com.github.claudecodegui.session;
 
+import com.github.claudecodegui.provider.common.SDKResult;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -75,6 +77,94 @@ public class ClaudeMessageHandlerDedupTest {
         assertEquals("Independent thinking turns must remain separate blocks", 2, content.size());
         assertEquals("first thought", content.get(0).getAsJsonObject().get("thinking").getAsString());
         assertEquals("second thought", content.get(1).getAsJsonObject().get("thinking").getAsString());
+    }
+
+    /** Publish both rows so the card can render even without a streaming response. */
+    @Test
+    public void compactRowsArePublishedWithoutAStream() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler compactHandler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson());
+
+        compactHandler.onMessage("system", """
+                {"type":"system","subtype":"compact_boundary","uuid":"boundary-uuid",
+                 "compact_metadata":{"trigger":"manual","pre_tokens":81779,"post_tokens":10676,
+                 "duration_ms":83390},"logical_parent_uuid":"tail-uuid"}
+                """);
+        compactHandler.onMessage("user", """
+                {"type":"user","uuid":"summary-uuid","isCompactSummary":true,
+                 "message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context. Summary follows."}}
+                """);
+        compactHandler.onComplete(SDKResult.success(""));
+
+        List<ClaudeSession.Message> messages = this.callbackHandler.messageUpdates.get(this.callbackHandler.messageUpdates.size() - 1);
+        assertEquals(state.getMessages(), messages);
+        assertEquals(2, messages.size());
+
+        ClaudeSession.Message boundary = messages.get(0);
+        assertEquals(ClaudeSession.Message.Type.SYSTEM, boundary.type);
+        assertEquals("compact_boundary", boundary.raw.get("subtype").getAsString());
+        JsonObject metadata = boundary.raw.getAsJsonObject("compactMetadata");
+        assertEquals("manual", metadata.get("trigger").getAsString());
+        assertEquals(81779, metadata.get("preTokens").getAsInt());
+        assertEquals(10676, metadata.get("postTokens").getAsInt());
+        assertEquals(83390, metadata.get("durationMs").getAsInt());
+        assertTrue(!metadata.has("native"));
+
+        ClaudeSession.Message summary = messages.get(1);
+        assertEquals(ClaudeSession.Message.Type.USER, summary.type);
+        assertEquals("summary-uuid", summary.raw.get("uuid").getAsString());
+        assertTrue(summary.raw.get("isCompactSummary").getAsBoolean());
+    }
+
+    /** A live frame can repeat a row that a history load already displayed. */
+    @Test
+    public void compactRowsKeepExistingMetadataAndDoNotDuplicateOnReplay() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler compactHandler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson());
+
+        String boundary = """
+                {"type":"system","subtype":"compact_boundary","uuid":"boundary-uuid",
+                 "compactMetadata":{"trigger":"auto","preTokens":90000,"postTokens":5000,"durationMs":800}}
+                """;
+        String summary = """
+                {"type":"user","uuid":"summary-uuid","isCompactSummary":true,
+                 "message":{"role":"user","content":"Summary"}}
+                """;
+        compactHandler.onMessage("system", boundary);
+        compactHandler.onMessage("user", summary);
+        compactHandler.onMessage("system", boundary);
+        compactHandler.onMessage("user", summary);
+
+        List<ClaudeSession.Message> rows = state.getMessages();
+        assertEquals(2, rows.size());
+        JsonObject metadata = rows.get(0).raw.getAsJsonObject("compactMetadata");
+        assertEquals(90000, metadata.get("preTokens").getAsInt());
+        assertEquals(5000, metadata.get("postTokens").getAsInt());
+        assertEquals(800, metadata.get("durationMs").getAsInt());
+    }
+
+    /** A literal user message that merely starts like a summary must stay a normal message. */
+    @Test
+    public void userTypedSummaryPreambleIsNotPromoted() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler handler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson());
+
+        ClaudeSession.Message optimistic = new ClaudeSession.Message(
+                ClaudeSession.Message.Type.USER,
+                "This session is being continued from a previous conversation", null);
+        state.addMessage(optimistic);
+
+        handler.onMessage("user", """
+                {"type":"user","uuid":"typed-uuid",
+                 "message":{"role":"user","content":"This session is being continued from a previous conversation"}}
+                """);
+
+        assertEquals("typed-uuid", optimistic.raw.get("uuid").getAsString());
+        assertEquals(1, state.getMessages().size());
+        assertTrue("no compact card for typed text", optimistic.raw.get("isCompactSummary") == null);
     }
 
     /**
