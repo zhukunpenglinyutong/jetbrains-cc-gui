@@ -102,8 +102,8 @@ public final class ClaudeSettingsSyncPlan {
             return Decision.skip("no-managed-provider");
         }
 
-        // Idea tracks CLI login only in codemoss config and does not mutate settings.json
-        // for that mode (see ClaudeSettingsManager.applyCliLoginToClaudeSettings).
+        // CLI login writes no provider into settings.json; switching to it only removes the
+        // previous provider's route (see planCliLogin).
         if (CLI_LOGIN_PROVIDER_ID.equals(id)) {
             return Decision.skip("cli-login-no-settings-write");
         }
@@ -183,6 +183,8 @@ public final class ClaudeSettingsSyncPlan {
      * "CLI login" requests to that provider under Claude model names. Only values the outgoing
      * provider itself wrote (settings.json still names it in {@code codemossProviderId}) and that
      * still hold the written value are removed; anything the user set or edited by hand stays.
+     * {@code alwaysThinkingEnabled} also stays: it is not routing, and the native thinking toggle
+     * writes the same field, so removing it could drop the user's own choice.
      *
      * @param currentSettings  existing ~/.claude/settings.json
      * @param previousProvider the provider named by {@code codemossProviderId}, or null
@@ -207,6 +209,7 @@ public final class ClaudeSettingsSyncPlan {
             JsonObject settingsConfig = previousProvider.getAsJsonObject("settingsConfig");
             for (String key : settingsConfig.keySet()) {
                 if ("env".equals(key)
+                        || "alwaysThinkingEnabled".equals(key)
                         || ClaudeSettingsManager.PROTECTED_SYSTEM_FIELDS.contains(key)
                         || !ClaudeSettingsManager.PROVIDER_MANAGED_FIELDS.contains(key)) {
                     continue;

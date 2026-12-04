@@ -359,21 +359,13 @@ public class ClaudeSettingsManager {
     }
 
     /**
-     * Apply CLI login mode.
+     * Apply CLI login mode without knowing which provider wrote settings.json.
      *
-     * Historical behavior (REMOVED): this method used to write CCGUI_CLI_LOGIN_AUTHORIZED=1
-     * AND DELETE the user's ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN from
-     * ~/.claude/settings.json so that the Claude SDK would fall through to its native
-     * OAuth flow. That destructively wiped user-configured keys with no recovery path.
-     *
-     * Current behavior: this is a no-op. The single source of truth for CLI login mode
-     * is the plugin-owned ~/.codemoss/config.json (claude.current === "__cli_login__").
-     * The Node.js bridge reads that file via getClaudeRuntimeState() in api-config.js
-     * and clears process.env.ANTHROPIC_API_KEY at runtime — without ever touching
-     * the user's ~/.claude/settings.json.
-     *
-     * Kept as a no-op (rather than deleted) to preserve the call site in
-     * ClaudeProviderOperations.handleSwitchProvider for future hooks if needed.
+     * CLI login itself is tracked in ~/.codemoss/config.json (claude.current === "__cli_login__");
+     * the Node.js bridge reads it via getClaudeRuntimeState() in api-config.js. The plugin never
+     * writes a CLI login flag or deletes the user's own keys here (earlier versions did, with no
+     * recovery path). Without a provider lookup no value can be attributed to a provider, so this
+     * overload leaves settings.json unchanged; see the overload below for the route cleanup.
      */
     public void applyCliLoginToClaudeSettings() throws IOException {
         applyCliLoginToClaudeSettings(id -> null);

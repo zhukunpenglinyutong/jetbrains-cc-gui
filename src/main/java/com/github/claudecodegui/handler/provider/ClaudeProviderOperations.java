@@ -4,6 +4,7 @@ import com.github.claudecodegui.util.ClaudeConfigDir;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.claude.ClaudePlanUsageService;
 import com.github.claudecodegui.settings.ProviderManager;
+import com.github.claudecodegui.settings.SessionSupplierCatalog;
 
 import com.github.claudecodegui.model.DeleteResult;
 import com.google.gson.Gson;
@@ -218,6 +219,8 @@ public class ClaudeProviderOperations {
         try {
             JsonObject data = GSON.fromJson(content, JsonObject.class);
             String id = data.get("id").getAsString();
+            // Read before the switch: only a chat still following this default moves with it.
+            String previousDefaultId = SessionSupplierCatalog.defaultId(context.getSettingsService(), "claude");
 
             // Shut down the Claude daemon before applying any provider switch.
             //
@@ -299,7 +302,7 @@ public class ClaudeProviderOperations {
                 });
 
                 LOG.info("[ProviderHandler] Switched to LOCAL settings.json provider");
-                rebindCurrentChatToProvider(id);
+                rebindCurrentChatToProvider(id, previousDefaultId);
 
                 ApplicationManager.getApplication().invokeLater(() -> {
                     context.callJavaScript("window.showSwitchSuccess",
@@ -311,8 +314,13 @@ public class ClaudeProviderOperations {
             }
 
             if (ProviderManager.CLI_LOGIN_PROVIDER_ID.equals(id)) {
-                // Apply CLI login mode to settings.json
-                context.getSettingsService().applyCliLoginToClaudeSettings();
+                // Remove the route the previous provider left in settings.json. A failed cleanup
+                // (unreadable file, concurrent writer) is logged and must not block the switch.
+                try {
+                    context.getSettingsService().applyCliLoginToClaudeSettings();
+                } catch (Exception e) {
+                    LOG.warn("[ProviderHandler] Could not remove the previous provider's route from settings.json", e);
+                }
 
                 // Update config.json to set CLI login as current provider
                 context.getSettingsService().updateConfig(config -> {
@@ -326,7 +334,7 @@ public class ClaudeProviderOperations {
                 });
 
                 LOG.info("[ProviderHandler] Switched to CLI login provider");
-                rebindCurrentChatToProvider(id);
+                rebindCurrentChatToProvider(id, previousDefaultId);
 
                 // Read account info for display
                 com.google.gson.JsonObject accountInfo = context.getSettingsService().readCliLoginAccountInfo();
@@ -348,7 +356,7 @@ public class ClaudeProviderOperations {
 
             context.getSettingsService().switchClaudeProvider(id);
             context.getSettingsService().applyActiveProviderToClaudeSettings();
-            rebindCurrentChatToProvider(id);
+            rebindCurrentChatToProvider(id, previousDefaultId);
 
             ApplicationManager.getApplication().invokeLater(() -> {
                 String successMsg = com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("toast.providerSwitchSuccess")
@@ -369,24 +377,35 @@ public class ClaudeProviderOperations {
      * Make the open chat follow a provider switch made in Settings.
      *
      * Each chat keeps its own supplier binding, and its model list comes from that binding.
-     * Without this, switching the global provider left the open chat bound to the old one:
-     * the model menu kept the old provider's models while the global mode changed, so the
-     * next turn mixed one provider's model with the other provider's route. The new binding
-     * applies from the next turn (a running turn keeps the supplier captured at its start),
-     * and the webview is told to reload the chat's supplier snapshot and model catalog.
+     * A chat that follows the global default (bound to the previous default, to nothing, or to a
+     * supplier that can no longer be used) moves to the new provider. A chat bound to another
+     * usable supplier from its own menu keeps it, including when the active provider is only
+     * edited (the webview re-sends switch_provider with the same id after an edit). The new
+     * binding applies from the next turn (a running turn keeps the supplier captured at its
+     * start), and the webview is told to reload the chat's supplier snapshot and model catalog.
+     *
+     * @param supplierId        the provider that is now the global default
+     * @param previousDefaultId the global default before the switch
      */
-    private void rebindCurrentChatToProvider(String supplierId) {
+    void rebindCurrentChatToProvider(String supplierId, String previousDefaultId) {
         try {
             com.github.claudecodegui.session.ClaudeSession session = context.getSession();
             if (session != null && "claude".equals(session.getProvider())) {
                 com.github.claudecodegui.session.SessionState state = session.getState();
+                boolean rebound = false;
                 synchronized (state.getMessageStateLock()) {
-                    if ("claude".equals(state.getProvider())) {
+                    String bound = state.getSupplierId("claude");
+                    if ("claude".equals(state.getProvider())
+                            && (bound == null || bound.equals(previousDefaultId)
+                            || !SessionSupplierCatalog.available(context.getSettingsService(), "claude", bound))) {
                         state.setSupplierId("claude", supplierId);
+                        rebound = true;
                     }
                 }
-                context.sessionPreferencesChanged();
-                LOG.info("[ProviderHandler] Rebound current chat to provider: " + supplierId);
+                if (rebound) {
+                    context.sessionPreferencesChanged();
+                    LOG.info("[ProviderHandler] Rebound current chat to provider: " + supplierId);
+                }
             }
         } catch (Exception e) {
             LOG.warn("[ProviderHandler] Failed to rebind current chat to provider " + supplierId, e);

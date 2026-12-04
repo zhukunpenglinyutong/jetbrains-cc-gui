@@ -82,6 +82,18 @@ public class ClaudeSettingsSyncPlanCliLoginTest {
     }
 
     @Test
+    public void keepsTheThinkingPreferenceTheProviderAlsoWrote() {
+        JsonObject provider = deepseekProvider();
+        provider.getAsJsonObject("settingsConfig").addProperty("alwaysThinkingEnabled", false);
+        JsonObject current = settingsWrittenBy(provider);
+        assertFalse(current.get("alwaysThinkingEnabled").getAsBoolean());
+
+        JsonObject next = ClaudeSettingsSyncPlan.planCliLogin(current, provider).nextSettings;
+        assertFalse(next.get("alwaysThinkingEnabled").getAsBoolean());
+        assertFalse(next.has("model"));
+    }
+
+    @Test
     public void leavesHandWrittenSettingsAloneWhenNoProviderWroteThem() {
         JsonObject current = new JsonObject();
         JsonObject env = new JsonObject();
