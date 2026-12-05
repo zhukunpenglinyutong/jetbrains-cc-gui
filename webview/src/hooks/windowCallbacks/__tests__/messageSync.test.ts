@@ -855,6 +855,33 @@ describe('preserveLatestMessagesOnShrink', () => {
     expect(result[1]).toBe(historyUser);
   });
 
+  it('does NOT duplicate a confirmed user message that the positional shrink tail still holds', () => {
+    // The frontend has one more row before the new turn than the snapshot (split vs merged
+    // assistant), so the tail slice starts at the already-confirmed (non-optimistic) user row.
+    const hi = makeUserMsg('hi');
+    const question = makeUserMsg('merge to dev and push');
+    const streaming = makeAssistantMsg('', { isStreaming: true, __turnId: 7 });
+    const prev = [hi, makeAssistantMsg('part1'), makeAssistantMsg('part2'), question, streaming];
+
+    const backendQuestion = makeUserMsg('merge to dev and push');
+    const next = [hi, makeAssistantMsg('part1part2'), backendQuestion];
+
+    const result = preserveLatestMessagesOnShrink(prev, next, 'claude');
+    expect(result.filter((m) => m.content === 'merge to dev and push')).toHaveLength(1);
+    expect(result).toEqual([...next, streaming]);
+  });
+
+  it('keeps a repeated user text from the new turn when the stale snapshot only has the older copy', () => {
+    const older = makeUserMsg('continue');
+    const newer = makeUserMsg('continue', { isOptimistic: true });
+    const prev = [older, makeAssistantMsg('a1'), makeAssistantMsg('a1 extra'), newer];
+    const next = [older, makeAssistantMsg('a1')];
+
+    const result = preserveLatestMessagesOnShrink(prev, next, 'claude');
+    expect(result.filter((m) => m.content === 'continue')).toHaveLength(2);
+    expect(result[result.length - 1]).toBe(newer);
+  });
+
   it('does NOT re-append a finalized streaming assistant the snapshot already contains (turn-id match)', () => {
     // Regression for duplicated response: after a turn ends, the finalized bubble
     // keeps its __turnId for the merge-guard window. A background reload snapshot

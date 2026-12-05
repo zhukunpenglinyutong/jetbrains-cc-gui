@@ -831,6 +831,16 @@ export const stripDuplicateTrailingToolMessages = (
   return endIndex === nextList.length ? nextList : nextList.slice(0, endIndex);
 };
 
+const countUserTexts = (list: ClaudeMessage[]): Map<string, number> => {
+  const counts = new Map<string, number>();
+  for (const msg of list) {
+    if (msg.type !== 'user') continue;
+    const text = getUserMessageComparableContent(msg);
+    if (text) counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  return counts;
+};
+
 /**
  * When backend snapshots briefly shrink (e.g., Codex compaction or Claude
  * conversation summarization), preserve the newest in-memory turn locally
@@ -865,7 +875,8 @@ export const preserveLatestMessagesOnShrink = (
   // FIX: Filter out messages from preservedTail that nextList already contains,
   // to avoid duplicate display when a shorter snapshot (compact / background
   // reload) still carries its own copy of the tail turn.
-  const nextListUserTexts = new Set<string>();
+  const prevUserTextCounts = countUserTexts(prevList);
+  const resultUserTextCounts = countUserTexts(nextList);
   const nextListAssistantTurnIds = new Set<number>();
   const nextListAssistantTexts = new Set<string>();
   // Assistant text is a weak identity — two distinct turns can share short text like "Done." or
@@ -875,10 +886,7 @@ export const preserveLatestMessagesOnShrink = (
   const assistantTextWindowStart = Math.max(0, nextList.length - (preservedTail.length + 2));
   for (let i = 0; i < nextList.length; i++) {
     const msg = nextList[i];
-    if (msg.type === 'user') {
-      const text = getUserMessageComparableContent(msg);
-      if (text) nextListUserTexts.add(text);
-    } else if (msg.type === 'assistant') {
+    if (msg.type === 'assistant') {
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0) {
         nextListAssistantTurnIds.add(msg.__turnId);
       }
@@ -890,14 +898,16 @@ export const preserveLatestMessagesOnShrink = (
   }
 
   const filteredTail = preservedTail.filter((msg) => {
-    // Don't preserve optimistic user messages if nextList has matching content.
+    // The tail is sliced by position, so it can hold a user row (optimistic or
+    // already confirmed) that the snapshot also carries. Keep it only while the
+    // result has fewer copies of that text than prev did, so a repeated text
+    // ("continue") from a newer turn survives but a re-appended copy does not.
     if (msg.type === 'user') {
-      if (msg.isOptimistic) {
-        const optimisticText = getUserMessageComparableContent(msg);
-        if (optimisticText && nextListUserTexts.has(optimisticText)) {
-          return false; // Skip this optimistic to avoid duplicate
-        }
-      }
+      const text = getUserMessageComparableContent(msg);
+      if (!text) return true;
+      const kept = resultUserTextCounts.get(text) ?? 0;
+      if (kept >= (prevUserTextCounts.get(text) ?? 0)) return false;
+      resultUserTextCounts.set(text, kept + 1);
       return true;
     }
     // Don't re-append an assistant turn the snapshot already contains. A
