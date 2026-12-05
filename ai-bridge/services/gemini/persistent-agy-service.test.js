@@ -1,0 +1,714 @@
+/**
+ * Unit & mock-ACP integration tests for `agy-acp-client.js` and
+ * `persistent-agy-service.js`.
+ *
+ * Uses a real Node child process implementing the live-verified `agy acp`
+ * JSON-RPC 2.0 wire protocol (initialize, session/new, session/load with
+ * history replay, session/set_model, session/set_mode, session/prompt,
+ * session/request_permission, session/cancel, session/close) — no network or
+ * real `agy` binary required.
+ */
+
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  AgyAcpClient,
+  buildAgyPromptBlocks,
+  extractAgyPermissionInfo,
+  mapAgyAcpUsage,
+  resolveAgyAcpModeSpec,
+  resolveAgyPermissionDecision,
+} from './agy-acp-client.js';
+import {
+  createAgyAcpTurnHandler,
+  extractAcpToolOutput,
+  getRuntimeSnapshot,
+  makeRuntimeKey,
+  sendMessagePersistent,
+  shutdownPersistentRuntimes,
+} from './persistent-agy-service.js';
+
+const FIRST_SESSION = '11111111-1111-4111-8111-111111111111';
+const SECOND_SESSION = '22222222-2222-4222-8222-222222222222';
+
+const FAKE_ACP_SERVER_BODY = `
+import readline from 'node:readline';
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const argv = process.argv.slice(2);
+if (argv.includes('--version')) {
+  console.log('1.5.25');
+  process.exit(0);
+}
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+let activeSessionId = '';
+let currentMode = 'default';
+let currentModel = 'gemini-4-neon-high';
+let pendingPermResolve = null;
+let turnCounter = 0;
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+
+  // Response to our server-initiated permission request
+  if (msg.id != null && !msg.method && pendingPermResolve) {
+    const fn = pendingPermResolve;
+    pendingPermResolve = null;
+    fn(msg.result);
+    return;
+  }
+
+  // Notification: session/cancel
+  if (msg.method === 'session/cancel') {
+    if (pendingPermResolve) {
+      const fn = pendingPermResolve;
+      pendingPermResolve = null;
+      fn({ outcome: { outcome: 'cancelled' } });
+    }
+    return;
+  }
+
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+        agentInfo: { name: 'Fake Antigravity ACP Server', version: '1.5.24', pid: process.pid, argv },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/new') {
+    activeSessionId = '11111111-1111-4111-8111-111111111111';
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: activeSessionId,
+        models: { currentModelId: currentModel, availableModels: [] },
+        modes: { currentModeId: currentMode, availableModes: [] },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/load') {
+    activeSessionId = msg.params.sessionId;
+    // Mirror real agy acp: replay historical messages BEFORE resolving session/load!
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: activeSessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'REPLAYED_OLD_HISTORY' } },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: activeSessionId,
+        models: { currentModelId: currentModel, availableModels: [] },
+        modes: { currentModeId: currentMode, availableModes: [] },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/set_model') {
+    currentModel = msg.params.modelId;
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+
+  if (msg.method === 'session/set_mode') {
+    currentMode = msg.params.modeId;
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: activeSessionId,
+        update: { sessionUpdate: 'current_mode_update', currentModeId: currentMode },
+      },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+
+  if (msg.method === 'session/close') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+
+  if (msg.method === 'session/prompt') {
+    turnCounter += 1;
+    const text = (msg.params?.prompt || []).find((b) => b.type === 'text')?.text || '';
+    const sessionId = msg.params.sessionId;
+
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking-step-' + turnCounter } },
+      },
+    });
+
+    const finishPrompt = (reply) => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          stopReason: 'end_turn',
+          usage: { inputTokens: 120, outputTokens: 30, cachedReadTokens: 10, cachedWriteTokens: 0, thoughtTokens: 15 },
+        },
+      });
+    };
+
+    if (text.includes('NEED_PERMISSION')) {
+      const toolCall = {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_perm_' + turnCounter,
+        name: 'run_command',
+        args: { CommandLine: 'echo hello', toolSummary: 'Run echo' },
+        rawInput: { CommandLine: 'echo hello', toolSummary: 'Run echo' },
+        status: 'in_progress',
+        kind: 'execute',
+        title: 'echo hello',
+      };
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: toolCall } });
+      pendingPermResolve = (permResult) => {
+        const selected = permResult?.outcome?.optionId || '';
+        const allowed = selected === 'allow';
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: {
+              ...toolCall,
+              sessionUpdate: 'tool_call_update',
+              status: allowed ? 'completed' : 'failed',
+              rawOutput: allowed ? 'hello\\n' : 'permission denied by user',
+            },
+          },
+        });
+        finishPrompt('pid=' + process.pid + ' mode=' + currentMode + ' model=' + currentModel + ' perm=' + (allowed ? 'ALLOW' : 'DENY'));
+      };
+      send({
+        jsonrpc: '2.0',
+        id: 'perm-' + turnCounter,
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          toolCall,
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      });
+      return;
+    }
+
+    finishPrompt('pid=' + process.pid + ' mode=' + currentMode + ' model=' + currentModel + ' turn=' + turnCounter);
+  }
+});
+`;
+
+const TMP_DIR = mkdtempSync(join(tmpdir(), 'agy-acp-test-'));
+function writeFakeAgy(name, source) {
+  const scriptPath = join(TMP_DIR, name + '.mjs');
+  writeFileSync(scriptPath, source, 'utf8');
+  if (process.platform === 'win32') {
+    const cmd = join(TMP_DIR, name + '.cmd');
+    writeFileSync(cmd, `@echo off\r\nnode "${scriptPath}" %*\r\n`, 'utf8');
+    return cmd;
+  }
+  const sh = join(TMP_DIR, name);
+  writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, 'utf8');
+  chmodSync(sh, 0o755);
+  return sh;
+}
+
+const FAKE_BIN = writeFakeAgy('fake-agy', FAKE_ACP_SERVER_BODY);
+
+after(async () => {
+  await shutdownPersistentRuntimes().catch(() => {});
+  try {
+    rmSync(TMP_DIR, { recursive: true, force: true });
+  } catch {
+    // best effort
+  }
+});
+
+test('resolveAgyAcpModeSpec maps unified modes to spawn posture and ACP modeId', () => {
+  assert.deepEqual(resolveAgyAcpModeSpec('default'), { posture: 'standard', spawnArgs: [], acpModeId: 'default' });
+  assert.deepEqual(resolveAgyAcpModeSpec('plan'), { posture: 'standard', spawnArgs: [], acpModeId: 'plan' });
+  assert.deepEqual(resolveAgyAcpModeSpec('acceptEdits'), { posture: 'standard', spawnArgs: [], acpModeId: 'accept-edits' });
+  assert.deepEqual(resolveAgyAcpModeSpec('auto'), { posture: 'standard', spawnArgs: [], acpModeId: 'auto' });
+  assert.deepEqual(resolveAgyAcpModeSpec('sandbox'), { posture: 'sandbox', spawnArgs: ['--sandbox'], acpModeId: 'default' });
+  assert.deepEqual(resolveAgyAcpModeSpec('bypassPermissions'), {
+    posture: 'bypass',
+    spawnArgs: ['--dangerously-skip-permissions'],
+    acpModeId: 'default',
+  });
+});
+
+test('extractAgyPermissionInfo normalizes native agy PascalCase fields for PermissionDialog', () => {
+  const cmdInfo = extractAgyPermissionInfo({
+    sessionId: 's1',
+    toolCall: {
+      toolCallId: 'call_1',
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'git status', Cwd: '/repo' },
+    },
+    options: [
+      { optionId: 'allow', kind: 'allow_once' },
+      { optionId: 'deny', kind: 'reject_once' },
+    ],
+  });
+  assert.equal(cmdInfo.toolName, 'Bash');
+  assert.equal(cmdInfo.nativeName, 'run_command');
+  assert.equal(cmdInfo.inputs.command, 'git status');
+  assert.equal(cmdInfo.inputs.cwd, '/repo');
+
+  const editInfo = extractAgyPermissionInfo({
+    toolCall: {
+      toolCallId: 'call_2',
+      name: 'edit_file',
+      rawInput: { Path: '/repo/a.php', Target: 'old', Replacement: 'new' },
+    },
+  });
+  assert.equal(editInfo.toolName, 'Edit');
+  assert.equal(editInfo.inputs.file_path, '/repo/a.php');
+  assert.equal(editInfo.inputs.old_string, 'old');
+  assert.equal(editInfo.inputs.new_string, 'new');
+});
+
+test('resolveAgyPermissionDecision routes to user dialog and selects matching ACP optionId', async () => {
+  const reqParams = {
+    toolCall: {
+      toolCallId: 'c1',
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'ls -la' },
+    },
+    options: [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+    ],
+  };
+
+  let capturedTool = '';
+  const approved = await resolveAgyPermissionDecision(reqParams, 'default', {
+    requestPermission: async (toolName, inputs) => {
+      capturedTool = `${toolName}:${inputs.command}`;
+      return true;
+    },
+  });
+  assert.equal(capturedTool, 'Bash:ls -la');
+  assert.equal(approved.allowed, true);
+  assert.deepEqual(approved.response, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+  const denied = await resolveAgyPermissionDecision(reqParams, 'default', {
+    requestPermission: async () => false,
+  });
+  assert.equal(denied.allowed, false);
+  assert.deepEqual(denied.response, { outcome: { outcome: 'selected', optionId: 'deny' } });
+
+  const bypassed = await resolveAgyPermissionDecision(reqParams, 'bypassPermissions');
+  assert.equal(bypassed.allowed, true);
+  assert.equal(bypassed.source, 'bypass');
+});
+
+test('mapAgyAcpUsage converts camelCase ACP usage to canonical [USAGE] fields', () => {
+  assert.deepEqual(
+    mapAgyAcpUsage({
+      inputTokens: 100,
+      outputTokens: 25,
+      cachedReadTokens: 40,
+      cachedWriteTokens: 5,
+      thoughtTokens: 12,
+    }),
+    {
+      input_tokens: 100,
+      output_tokens: 25,
+      cache_creation_input_tokens: 5,
+      cache_read_input_tokens: 40,
+      thinking_tokens: 12,
+    },
+  );
+  assert.equal(mapAgyAcpUsage({ inputTokens: 0, outputTokens: 0, thoughtTokens: 10 }), null);
+});
+
+test('buildAgyPromptBlocks converts base64 images to native ACP image blocks', () => {
+  const blocks = buildAgyPromptBlocks('inspect this', [
+    { fileName: 'shot.png', mediaType: 'image/png', data: 'aGVsbG8=' },
+    { path: '/tmp/existing.png' },
+  ]);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].type, 'text');
+  assert.match(blocks[0].text, /inspect this/);
+  assert.match(blocks[0].text, /\[Image #1: \/tmp\/existing\.png\]/);
+  assert.deepEqual(blocks[1], { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' });
+});
+
+test('extractAcpToolOutput handles rawOutput strings and ACP content block arrays', () => {
+  assert.equal(extractAcpToolOutput({ rawOutput: 'plain out' }), 'plain out');
+  assert.equal(
+    extractAcpToolOutput({
+      content: [{ type: 'content', content: { type: 'text', text: 'from block' } }],
+    }),
+    'from block',
+  );
+});
+
+test('createAgyAcpTurnHandler emits thinking, text, native tool_use and tool_result markers', () => {
+  const events = [];
+  const handler = createAgyAcpTurnHandler({
+    showThinking: true,
+    emitContentDelta: (t) => events.push(['text', t]),
+    emitThinkingDelta: (t) => events.push(['think', t]),
+    emitToolUse: (u) => events.push(['tool_use', u.id, u.name, u.input]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+  });
+
+  handler.handleNotification('session/update', {
+    update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'plan' } },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 't1',
+      name: 'run_command',
+      rawInput: { CommandLine: 'pwd' },
+      status: 'in_progress',
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 't1',
+      name: 'run_command',
+      rawInput: { CommandLine: 'pwd' },
+      status: 'completed',
+      rawOutput: '/repo',
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } },
+  });
+
+  assert.deepEqual(events, [
+    ['think', 'plan'],
+    ['tool_use', 't1', 'run_command', { CommandLine: 'pwd' }],
+    ['tool_result', 't1', false, '/repo'],
+    ['text', 'done'],
+  ]);
+});
+
+test('reuses the ACP process across turns, handles interactive permission, and suppresses session/load replay', async () => {
+  await shutdownPersistentRuntimes();
+
+  const capturedStdout = [];
+  const origWrite = process.stdout.write.bind(process.stdout);
+  const origLog = console.log;
+  process.stdout.write = (chunk, ...rest) => {
+    const str = String(chunk);
+    if (str.startsWith('[') || str.startsWith('{')) {
+      capturedStdout.push(str);
+      return true;
+    }
+    return origWrite(chunk, ...rest);
+  };
+  console.log = (...args) => {
+    const line = args.join(' ');
+    if (line.startsWith('[') || line.startsWith('{')) {
+      capturedStdout.push(line + '\n');
+      return;
+    }
+    origLog(...args);
+  };
+
+  const clientFactory = (opts) => new AgyAcpClient({ ...opts, bin: FAKE_BIN });
+  const permPrompts = [];
+
+  try {
+    // Turn 1: fresh session with interactive permission request (approved)
+    const r1 = await sendMessagePersistent(
+      {
+        message: 'NEED_PERMISSION run echo',
+        cwd: TMP_DIR,
+        runtimeSessionEpoch: 'epoch-A',
+        permissionMode: 'default',
+        model: 'gemini-4-carbon-medium',
+        thinking: true,
+      },
+      {
+        clientFactory,
+        requestPermission: async (toolName, inputs) => {
+          permPrompts.push({ toolName, command: inputs.command });
+          return true;
+        },
+      },
+    );
+    assert.equal(r1.outcome, 'completed');
+    assert.equal(r1.sessionId, '11111111-1111-4111-8111-111111111111');
+    assert.deepEqual(permPrompts, [{ toolName: 'Bash', command: 'echo hello' }]);
+
+    const out1 = capturedStdout.join('');
+    assert.match(out1, /\[THINKING_DELTA\] "thinking-step-1"/);
+    assert.match(out1, /\[CONTENT_DELTA\] "pid=(\d+) mode=default model=gemini-4-carbon-medium perm=ALLOW"/);
+    const pid1 = out1.match(/pid=(\d+)/)[1];
+
+    // Turn 2: same epoch + cwd + standard posture -> MUST reuse same PID!
+    capturedStdout.length = 0;
+    const r2 = await sendMessagePersistent(
+      {
+        message: 'second turn',
+        sessionId: r1.sessionId,
+        cwd: TMP_DIR,
+        runtimeSessionEpoch: 'epoch-A',
+        permissionMode: 'acceptEdits',
+        model: 'gemini-4-neon-high',
+        thinking: true,
+      },
+      { clientFactory },
+    );
+    assert.equal(r2.outcome, 'completed');
+    const out2 = capturedStdout.join('');
+    assert.match(out2, new RegExp(`pid=${pid1} mode=accept-edits model=gemini-4-neon-high turn=2`));
+    assert.equal(getRuntimeSnapshot().runtimeCount, 1);
+
+    // Turn 3: resume a DIFFERENT sessionId -> triggers session/load with replay
+    // Replayed text ("REPLAYED_OLD_HISTORY") MUST be suppressed!
+    capturedStdout.length = 0;
+    const r3 = await sendMessagePersistent(
+      {
+        message: 'resumed turn',
+        sessionId: '22222222-2222-4222-8222-222222222222',
+        cwd: TMP_DIR,
+        runtimeSessionEpoch: 'epoch-A',
+        permissionMode: 'plan',
+        thinking: false,
+      },
+      { clientFactory },
+    );
+    assert.equal(r3.outcome, 'completed');
+    const out3 = capturedStdout.join('');
+    assert.doesNotMatch(out3, /REPLAYED_OLD_HISTORY/);
+    assert.doesNotMatch(out3, /\[THINKING_DELTA\]/);
+    assert.match(out3, new RegExp(`pid=${pid1} mode=plan`));
+
+    // Keying check: sandbox posture uses distinct key from standard posture
+    assert.notEqual(
+      makeRuntimeKey({ runtimeSessionEpoch: 'epoch-A', cwd: TMP_DIR, permissionMode: 'default' }),
+      makeRuntimeKey({ runtimeSessionEpoch: 'epoch-A', cwd: TMP_DIR, permissionMode: 'sandbox' }),
+    );
+
+    await shutdownPersistentRuntimes();
+    assert.equal(getRuntimeSnapshot().runtimeCount, 0);
+  } finally {
+    process.stdout.write = origWrite;
+    console.log = origLog;
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('ACP session/load binds the requested ID even if the result omits it', async () => {
+  const client = new AgyAcpClient({ bin: 'mock-agy' });
+  client.initialized = true;
+  client.initResult = { agentCapabilities: { loadSession: true } };
+  client.activeSessionId = FIRST_SESSION;
+  const requests = [];
+  client.request = async (method, params) => {
+    requests.push({ method, sessionId: params.sessionId });
+    return {};
+  };
+
+  assert.equal((await client.ensureSession({ sessionId: SECOND_SESSION })).sessionId, SECOND_SESSION);
+  await client.prompt([]);
+  assert.deepEqual(requests, [
+    { method: 'session/load', sessionId: SECOND_SESSION },
+    { method: 'session/prompt', sessionId: SECOND_SESSION },
+  ]);
+});
+
+function stubClient(overrides = {}) {
+  return {
+    alive: true,
+    activeSessionId: FIRST_SESSION,
+    onNotification: null,
+    initialize: async () => {},
+    ensureSession: async () => ({ sessionId: FIRST_SESSION }),
+    setMode: async () => {},
+    addActivityListener: () => () => {},
+    prompt: async () => ({ stopReason: 'end_turn' }),
+    close: async () => {},
+    ...overrides,
+  };
+}
+
+test('cancelling during the ACP handshake never sends the cancelled prompt', async () => {
+  const controller = new AbortController();
+  let finishInitialize;
+  let prompts = 0;
+  const client = stubClient({
+    initialize: () => new Promise((resolve) => { finishInitialize = resolve; }),
+    prompt: async () => { prompts += 1; return { stopReason: 'end_turn' }; },
+  });
+  const sending = sendMessagePersistent({ message: 'test', cwd: TMP_DIR, runtimeSessionEpoch: 'cold-stop' }, {
+    clientFactory: () => client,
+    signal: controller.signal,
+  });
+  controller.abort();
+  finishInitialize({});
+
+  assert.equal((await sending).outcome, 'cancelled');
+  assert.equal(prompts, 0);
+});
+
+test('an ACP handshake failure falls back once, and a prompt failure is surfaced once', async () => {
+  let printCalls = 0;
+  const sendPrint = async () => {
+    printCalls += 1;
+    return { outcome: 'completed', sessionId: FIRST_SESSION };
+  };
+  const params = { message: 'test', cwd: TMP_DIR, runtimeSessionEpoch: 'fallback' };
+  const broken = (stage) => stubClient({
+    [stage]: async () => { throw new Error(stage + ' failed'); },
+  });
+
+  const fallback = await sendMessagePersistent(params, { clientFactory: () => broken('initialize'), sendPrint });
+  assert.equal(fallback.outcome, 'completed');
+  const failed = await sendMessagePersistent(params, { clientFactory: () => broken('prompt'), sendPrint });
+  assert.equal(failed.outcome, 'error');
+  assert.equal(printCalls, 1);
+});
+
+test('pre-ACP agy still uses the print protocol and emits its session ID', async () => {
+  const previousBin = process.env.GEMINI_BIN;
+  process.env.GEMINI_BIN = writeFakeAgy('fake-agy-old', `
+    if (process.argv.includes('--version')) {
+      console.log('1.4.1');
+      process.exit(0);
+    }
+    if (!process.argv.includes('--input-format') || process.argv.includes('acp')) process.exit(2);
+    let input = '';
+    for await (const chunk of process.stdin) input += chunk;
+    const sessionId = ${JSON.stringify(SECOND_SESSION)};
+    const text = JSON.parse(input).message.content[0].text;
+    console.log(JSON.stringify({ event: 'init', conversation_id: sessionId }));
+    if (text === 'stop old print') {
+      setTimeout(() => process.exit(2), 2000);
+    } else {
+      console.log(JSON.stringify({
+        event: 'result', result: {
+          status: 'SUCCESS', conversation_id: sessionId, response: text,
+        },
+      }));
+    }
+  `);
+  const lines = [];
+  const controller = new AbortController();
+  let stopping = false;
+  const log = console.log;
+  const write = process.stdout.write;
+  console.log = (line) => {
+    lines.push(String(line));
+    if (stopping && String(line).startsWith('[SESSION_ID] ')) controller.abort();
+  };
+  process.stdout.write = function (chunk, ...args) {
+    if (String(chunk).startsWith('[CONTENT_DELTA] ')) {
+      lines.push(String(chunk).trimEnd());
+      return true;
+    }
+    return write.call(this, chunk, ...args);
+  };
+  try {
+    const params = { cwd: TMP_DIR, cliHome: TMP_DIR, runtimeSessionEpoch: 'old-version' };
+    const result = await sendMessagePersistent({ ...params, message: 'legacy print works' });
+    assert.deepEqual(result, { outcome: 'completed', sessionId: SECOND_SESSION });
+    const output = lines.join('\n');
+    assert.equal(output.split('[MESSAGE_START]').length, 2);
+    assert.match(output, /\[CONTENT_DELTA\] "legacy print works"/);
+
+    lines.length = 0;
+    stopping = true;
+    const stopped = await sendMessagePersistent({ ...params, message: 'stop old print' }, { signal: controller.signal });
+    assert.equal(stopped.outcome, 'cancelled');
+    assert.doesNotMatch(lines.join('\n'), /\[SEND_ERROR\]/);
+  } finally {
+    console.log = log;
+    process.stdout.write = write;
+    if (previousBin === undefined) delete process.env.GEMINI_BIN;
+    else process.env.GEMINI_BIN = previousBin;
+  }
+});
+
+test('ACP emits a newly stored compact summary and usage without replaying previous step usage', async () => {
+  const cliHome = mkdtempSync(join(TMP_DIR, 'stored-turn-'));
+  const conversations = join(cliHome, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(conversations, { recursive: true });
+  const db = new DatabaseSync(join(conversations, FIRST_SESSION + '.db'));
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB, metadata BLOB)');
+  const insert = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)');
+  insert.run(1, 14, null, null);
+  insert.run(2, 15, null, Buffer.from([0x4a, 2, 0x10, 100]));
+  const client = stubClient({
+    async prompt() {
+      insert.run(3, 14, null, null);
+      insert.run(4, 15, null, Buffer.from([0x4a, 4, 0x10, 42, 0x18, 9]));
+      insert.run(5, 15, null, Buffer.from([0x4a, 4, 0x10, 31, 0x18, 7]));
+      const summary = Buffer.from('<summary>Earlier conversation</summary>');
+      insert.run(6, 23, Buffer.concat([Buffer.from([0xf2, 1, summary.length + 2, 0x2a, summary.length]), summary]), null);
+      this.onNotification('session/update', { sessionId: FIRST_SESSION, update: { sessionUpdate: 'usage_update', used: 400, size: 4096 } });
+      return { stopReason: 'end_turn', usage: { inputTokens: 73, outputTokens: 16 } };
+    },
+  });
+  const lines = [];
+  const log = console.log;
+  console.log = (line) => { lines.push(String(line)); };
+  let output;
+  try {
+    const params = { sessionId: FIRST_SESSION, cwd: TMP_DIR, cliHome, runtimeSessionEpoch: 'stored-turn' };
+    const deps = { clientFactory: () => client };
+    const result = await sendMessagePersistent({ ...params, message: '/compact' }, deps);
+    assert.equal(result.outcome, 'completed');
+    output = lines.join('\n');
+
+    lines.length = 0;
+    client.prompt = async () => ({ stopReason: 'end_turn' });
+    await sendMessagePersistent({ ...params, message: 'no committed user step yet' }, deps);
+    assert.doesNotMatch(lines.join('\n'), /isCompactSummary|\[USAGE\]/);
+  } finally {
+    console.log = log;
+    db.close();
+  }
+  assert.match(output, /"isCompactSummary":true.*Earlier conversation|Earlier conversation.*"isCompactSummary":true/);
+  assert.match(output, /\[CONTEXT_USAGE\] \{"used":400,"size":4096\}/);
+  const usages = output.split('\n').filter((line) => line.startsWith('[USAGE] '))
+    .map((line) => JSON.parse(line.slice('[USAGE] '.length)));
+  assert.deepEqual(usages.map((usage) => usage.input_tokens), [42, 31]);
+  assert.deepEqual(usages.map((usage) => usage.output_tokens), [9, 7]);
+});

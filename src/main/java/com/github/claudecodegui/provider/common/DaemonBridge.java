@@ -397,6 +397,15 @@ public class DaemonBridge {
      * Stop the daemon process gracefully.
      */
     public void stop() {
+        stop(false);
+    }
+
+    /** Let the daemon close its managed CLI processes before forcing it to exit. */
+    public void stopGracefully() {
+        stop(true);
+    }
+
+    private void stop(boolean awaitShutdown) {
         LOG.info("[DaemonBridge] Stopping daemon...");
         DaemonGenerationContext context;
         synchronized (startLock) {
@@ -440,6 +449,14 @@ public class DaemonBridge {
             LOG.debug("[DaemonBridge] Error sending shutdown command: " + e.getMessage());
         }
 
+        if (awaitShutdown && context.process.isAlive()) {
+            try {
+                context.process.waitFor(4, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
         // Close stdin (triggers daemon shutdown if command wasn't received)
         try {
             context.stdin.close();
@@ -449,6 +466,9 @@ public class DaemonBridge {
 
         // Kill process if still alive and wait for termination
         if (context.process.isAlive()) {
+            if (awaitShutdown) {
+                context.process.descendants().forEach(ProcessHandle::destroyForcibly);
+            }
             context.process.destroyForcibly();
             try {
                 context.process.waitFor(3, TimeUnit.SECONDS);

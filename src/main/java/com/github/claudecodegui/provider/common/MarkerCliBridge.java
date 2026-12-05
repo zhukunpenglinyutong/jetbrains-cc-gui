@@ -352,7 +352,7 @@ public abstract class MarkerCliBridge extends BaseSDKBridge {
                 attachments, permissionMode, dshPreset, ompApprovalMode, thinking, requestedCwd, callback);
     }
 
-    private CompletableFuture<SDKResult> sendMessageWithPayload(
+    protected CompletableFuture<SDKResult> sendMessageWithPayload(
             String channelId,
             String message,
             String sessionId,

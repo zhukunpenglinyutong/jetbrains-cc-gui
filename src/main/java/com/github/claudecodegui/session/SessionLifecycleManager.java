@@ -652,6 +652,14 @@ public class SessionLifecycleManager {
             this.host.getZcodeSDKBridge().shutdownDaemon();
         }
 
+        Map<String, MarkerCliBridge> cliBridges = this.host.getCliBridges();
+        if (cliBridges != null) {
+            MarkerCliBridge geminiBridge = cliBridges.get("gemini");
+            if (geminiBridge instanceof com.github.claudecodegui.provider.gemini.GeminiCliBridge persistentGemini) {
+                persistentGemini.shutdownDaemon();
+            }
+        }
+
         CompletableFuture<Void> drained = CompletableFuture.completedFuture(null);
         if ("codex".equals(oldSession.getProvider())) {
             CodexSDKBridge codexBridge = this.host.getCodexSDKBridge();
