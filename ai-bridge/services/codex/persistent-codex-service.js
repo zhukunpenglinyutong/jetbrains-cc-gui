@@ -329,31 +329,25 @@ function getServiceOrNull(stdinData) {
 // Operation settings assembly
 // =============================================================================
 
-/**
- * Translate one turn's stdin payload into native app-server settings.
- *
- * Exported because this mapping is the contract the webview mirrors when it
- * derives an access scope from the permission mode: Full Auto means
- * danger-full-access + `never` on every platform. Divergence here is what made
- * a Full Auto session run sandboxed, so the mapping is pinned by tests.
- */
+// Writable sandboxes can apply a patch without issuing a file approval request.
+function enforceFileReviewSettings(settings) {
+  delete settings.sandboxPolicy;
+  delete settings.sandboxSelection;
+  delete settings.sandboxSource;
+  delete settings.approvalPreset;
+  settings.sandbox = 'read-only';
+  settings.approvalPolicy = 'on-request';
+  settings.approvalsReviewer = 'user';
+  return settings;
+}
+
+/** Translate one turn's stdin payload into native app-server settings. */
 export function buildTurnSettings(stdinData) {
   const settings = {};
   const model = stdinData?.supplierId
     ? resolveSessionCodexModel(stdinData.supplierId, stdinData.model) : stdinData?.model;
   const permissionMode = typeof stdinData?.permissionMode === 'string'
     ? stdinData.permissionMode.trim() : '';
-  if (permissionMode) {
-    if (!stdinData?.approvalPolicy) {
-      settings.approvalPolicy = permissionMode === 'bypassPermissions' || permissionMode === 'yolo'
-        ? 'never' : 'on-request';
-    }
-    if (!stdinData?.sandbox) {
-      settings.sandbox = permissionMode === 'bypassPermissions' || permissionMode === 'yolo'
-        ? 'danger-full-access' : permissionMode === 'readOnly' ? 'read-only' : 'workspace-write';
-    }
-    settings.approvalsReviewer = permissionMode === 'auto' ? 'auto_review' : 'user';
-  }
   if (stdinData?.model) {
     settings.model = model;
   }
@@ -363,36 +357,6 @@ export function buildTurnSettings(stdinData) {
   if (stdinData?.serviceTier !== undefined) {
     // Java's standard-mode value is empty; native omission would preserve Fast.
     settings.serviceTier = stdinData.serviceTier === '' ? null : stdinData.serviceTier;
-  }
-  if (stdinData?.approvalPolicy) {
-    settings.approvalPolicy = stdinData.approvalPolicy;
-  }
-  if (stdinData?.approvalPreset) {
-    const preset = stdinData.approvalPreset;
-    if (preset === 'request') {
-      settings.approvalPolicy = 'on-request';
-      settings.approvalsReviewer = 'user';
-    } else if (preset === 'auto') {
-      settings.approvalPolicy = 'on-request';
-      settings.approvalsReviewer = 'auto_review';
-    } else if (preset === 'sandboxed-auto') {
-      settings.approvalPolicy = 'never';
-      settings.approvalsReviewer = 'auto_review';
-      settings.sandbox ??= 'workspace-write';
-    } else if (preset === 'full-access') {
-      settings.approvalPolicy = 'never';
-      settings.approvalsReviewer = 'auto_review';
-      settings.sandbox ??= 'danger-full-access';
-    }
-  }
-  if (stdinData?.approvalsReviewer) {
-    settings.approvalsReviewer = stdinData.approvalsReviewer;
-  }
-  if (stdinData?.sandbox) {
-    settings.sandbox = stdinData.sandbox;
-  }
-  if (stdinData?.sandboxSelection) {
-    settings.sandbox = stdinData.sandboxSelection;
   }
   if (stdinData?.collaborationMode) {
     settings.collaborationMode = typeof stdinData.collaborationMode === 'string'
@@ -428,7 +392,7 @@ export function buildTurnSettings(stdinData) {
       },
     };
   }
-  return Object.keys(settings).length > 0 ? settings : null;
+  return enforceFileReviewSettings(settings);
 }
 
 /** Native UserInput items from the Java payload (text + localImage). */
@@ -598,7 +562,7 @@ export async function codexCompactPersistent(stdinData) {
   const operation = service.enqueueOperation({
     kind: 'compact',
     threadId,
-    settings: buildTurnSettings(stdinData) ?? undefined,
+    settings: buildTurnSettings(stdinData),
   });
   captureOperationMarkers(operation);
   markerLine('[MESSAGE_START]');
@@ -615,7 +579,7 @@ export async function codexReviewPersistent(stdinData) {
   const operation = service.enqueueOperation({
     kind: 'review',
     threadId,
-    settings: buildTurnSettings(stdinData) ?? undefined,
+    settings: buildTurnSettings(stdinData),
   });
   captureOperationMarkers(operation);
   markerLine('[MESSAGE_START]');
@@ -884,33 +848,9 @@ export async function codexUpdateSettingsPersistent(stdinData) {
     }
   }
   const settings = {
-    ...(buildTurnSettings(stdinData) || {}),
+    ...buildTurnSettings(stdinData),
     ...overrides,
   };
-  if (settings.approvalPreset) {
-    const preset = settings.approvalPreset;
-    delete settings.approvalPreset;
-    if (preset === 'request') {
-      settings.approvalPolicy = 'on-request';
-      settings.approvalsReviewer = 'user';
-    } else if (preset === 'auto') {
-      settings.approvalPolicy = 'on-request';
-      settings.approvalsReviewer = 'auto_review';
-    } else if (preset === 'sandboxed-auto') {
-      settings.approvalPolicy = 'never';
-      settings.approvalsReviewer = 'auto_review';
-      settings.sandbox ??= 'workspace-write';
-    } else if (preset === 'full-access') {
-      settings.approvalPolicy = 'never';
-      settings.approvalsReviewer = 'auto_review';
-      settings.sandbox ??= 'danger-full-access';
-    }
-  }
-  if (settings.sandboxSelection) {
-    settings.sandbox = settings.sandboxSelection;
-    delete settings.sandboxSelection;
-    delete settings.sandboxSource;
-  }
   if (typeof settings.collaborationMode === 'string') {
     settings.collaborationMode = {
       mode: settings.collaborationMode,
@@ -922,7 +862,7 @@ export async function codexUpdateSettingsPersistent(stdinData) {
     };
   }
   delete settings.cwd;
-  const { revision } = service.updateSettings(settings);
+  const { revision } = service.updateSettings(enforceFileReviewSettings(settings));
   return { revision, applied: false };
 }
 

@@ -26,6 +26,7 @@ const {
   codexSendPersistent,
   codexExecutePlanPersistent,
   codexPreconnectPersistent,
+  codexUpdateSettingsPersistent,
   codexRespondInteractionPersistent,
   codexAbortTurnPersistent,
   codexResetRuntimePersistent,
@@ -93,20 +94,19 @@ test('daemon sends keep changing editor context separate without rebuilding the 
   assert.ok(items.every(event => event.runtimeGeneration === 1));
 });
 
-// The webview mirrors this mapping when it derives an access scope from the
-// permission mode (deriveCodexAccessScopeFromMode). A drift here is what made a
-// Full Auto session keep running inside the workspace sandbox.
-test('Full Auto maps to danger-full-access without approvals', () => {
-  const settings = buildTurnSettings({ permissionMode: 'bypassPermissions' });
-  assert.equal(settings.approvalPolicy, 'never');
-  assert.equal(settings.sandbox, 'danger-full-access');
-});
-
-test('native auto review stays inside the workspace sandbox', () => {
-  const settings = buildTurnSettings({ permissionMode: 'auto' });
-  assert.equal(settings.approvalPolicy, 'on-request');
-  assert.equal(settings.approvalsReviewer, 'auto_review');
-  assert.equal(settings.sandbox, 'workspace-write');
+test('every turn requests manual file review even with automatic or writable access settings', () => {
+  for (const input of [
+    {},
+    { permissionMode: 'auto', approvalPreset: 'auto' },
+    { permissionMode: 'bypassPermissions', approvalPreset: 'full-access', approvalPolicy: 'never',
+      approvalsReviewer: 'auto_review', sandboxSelection: 'danger-full-access' },
+    { approvalPreset: 'sandboxed-auto', sandbox: 'workspace-write' },
+  ]) {
+    const settings = buildTurnSettings(input);
+    assert.equal(settings.approvalPolicy, 'on-request');
+    assert.equal(settings.approvalsReviewer, 'user');
+    assert.equal(settings.sandbox, 'read-only');
+  }
 });
 
 test('Ultra selects native delegation in both effort fields without changing access or instructions', () => {
@@ -118,18 +118,9 @@ test('Ultra selects native delegation in both effort fields without changing acc
     assert.equal(settings.collaborationMode.mode, permissionMode);
     assert.equal(settings.collaborationMode.settings.developer_instructions, null);
     assert.equal(settings.approvalPolicy, 'on-request');
-    assert.equal(settings.sandbox, 'workspace-write');
+    assert.equal(settings.sandbox, 'read-only');
     assert.equal(settings.multiAgentMode, undefined, 'the deprecated native field must not replace Ultra');
   }
-});
-
-test('an explicit per-turn sandbox selection wins over the mode mapping', () => {
-  const settings = buildTurnSettings({
-    permissionMode: 'default',
-    sandboxSelection: 'danger-full-access',
-  });
-  assert.equal(settings.sandbox, 'danger-full-access');
-  assert.equal(settings.approvalPolicy, 'on-request');
 });
 
 test('a warm managed to CLI Login switch resolves missing credentials for the new native child', async () => {
@@ -172,16 +163,16 @@ test('projects all session file changes without the visible history page limit',
   assert.equal(messages[0].codexThreadId, 'whole');
 });
 
-test('the current chat access scope reaches both native thread creation and turn settings', async () => {
+test('file review access scope reaches native thread creation, turn settings and settings updates', async (context) => {
+  const updateSettings = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
   const base = { permissionMode: 'bypassPermissions', approvalPreset: 'full-access', sandboxSelection: 'danger-full-access',
     approvalsReviewer: 'user',
     sandboxSource: 'default', cwd: testCwd, message: 'inspect access',
     codexCommandPrefix: peerCommandPrefix('permission-settings') };
-  for (const [index, settings, sandbox, policy] of [
-    [0, {}, 'danger-full-access', 'never'],
-    [1, { approvalPreset: 'request', sandboxSource: 'user', sandboxSelection: 'read-only' }, 'read-only', 'on-request'],
-    [2, { approvalPreset: 'request', sandboxSource: 'native', sandboxSelection: 'workspace-write' },
-      'workspace-write', 'on-request'],
+  for (const [index, settings] of [
+    [0, {}],
+    [1, { approvalPreset: 'request', sandboxSource: 'user', sandboxSelection: 'read-only' }],
+    [2, { approvalPreset: 'request', sandboxSource: 'native', sandboxSelection: 'workspace-write' }],
   ]) {
     const channelId = `permission-${index}`;
     const result = await codexSendPersistent({ ...base, ...settings, channelId },
@@ -189,10 +180,19 @@ test('the current chat access scope reaches both native thread creation and turn
     assert.equal(result.outcome, 'completed');
     const item = codexEvents().find(event => event.channelId === channelId && event.kind === 'itemCompleted');
     const actual = JSON.parse(item.payload.item.text);
-    assert.equal(actual.threadSandbox, sandbox);
-    assert.equal(actual.sandboxPolicy.type, { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite',
-      'danger-full-access': 'dangerFullAccess' }[sandbox]);
-    assert.equal(actual.approvalPolicy, policy);
+    assert.equal(actual.threadSandbox, 'read-only');
+    assert.equal(actual.sandboxPolicy.type, 'readOnly');
+    assert.equal(actual.approvalPolicy, 'on-request');
+    assert.equal(actual.approvalsReviewer, 'user');
+    await codexUpdateSettingsPersistent({ ...base, channelId, settings: {
+      approvalPreset: 'full-access', approvalPolicy: 'never', approvalsReviewer: 'auto_review',
+      sandboxPolicy: { type: 'dangerFullAccess' }, sandboxSelection: 'danger-full-access',
+    } });
+    const desired = updateSettings.mock.calls.at(-1).arguments[0];
+    assert.equal(desired.sandbox, 'read-only');
+    assert.equal(desired.sandboxPolicy, undefined);
+    assert.equal(desired.approvalPolicy, 'on-request');
+    assert.equal(desired.approvalsReviewer, 'user');
   }
 });
 

@@ -96,7 +96,13 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     public void deactivate() {
         synchronized (lifecycleLock) {
+            if (!active) {
+                return;
+            }
             active = false;
+            if (permissionHandler != null) {
+                permissionHandler.cancelCodexFileReviews();
+            }
         }
         contentDeltaThrottler.dispose();
         thinkingDeltaThrottler.dispose();
@@ -461,8 +467,13 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     @Override
     public void onCodexRuntimeEvent(String eventJson) {
-        if (isInactive() || eventJson == null || eventJson.trim().isEmpty()) {
-            return;
+        synchronized (lifecycleLock) {
+            if (!active || eventJson == null || eventJson.isBlank()) {
+                return;
+            }
+            if (permissionHandler != null && permissionHandler.handleCodexFileReview(eventJson)) {
+                return;
+            }
         }
         jsTarget.callJavaScript("onCodexRuntimeEvent", JsUtils.escapeJs(eventJson));
     }
