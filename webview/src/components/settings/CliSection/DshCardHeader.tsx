@@ -25,9 +25,12 @@ const DshCardHeader = ({
 
   return (
     <div className={styles.cliMain}>
-      <div className={styles.cliIcon}>
-        <span className="codicon codicon-server-process" aria-hidden="true" />
-      </div>
+      {/* Nested under the DSH row, the label lines up with the tool name instead of repeating an icon. */}
+      {nested ? null : (
+        <div className={styles.cliIcon}>
+          <span className="codicon codicon-server-process" aria-hidden="true" />
+        </div>
+      )}
       <span className={styles.cliName} title={title}>
         {title}
       </span>

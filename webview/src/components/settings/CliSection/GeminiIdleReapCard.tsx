@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CliCardDetails, CliCardMeta } from './CliCardMeta';
-import { useCliMetaOverflow } from './useCliMetaOverflow';
 import styles from './style.module.less';
 import {
   MAX_GEMINI_IDLE_REAP_MINUTES,
@@ -10,8 +8,8 @@ import {
 } from '../../../utils/geminiIdleReap';
 
 /**
- * Gemini idle-reap window card (Settings → CLI, shown under the Gemini CLI row
- * when the CLI is installed).
+ * Gemini idle-reap window field (Settings → CLI, shown in the expanded details
+ * of an installed Gemini CLI row).
  *
  * Talks to the Java settings chain (SettingsHandler → ProjectConfigHandler →
  * CodemossSettingsService):
@@ -66,7 +64,6 @@ const GeminiIdleReapCard = () => {
   const [draft, setDraft] = useState('');
   const label = t('settings.gemini.idleReapLabel');
   const helpText = t('settings.gemini.idleReapHelp');
-  const disclosure = useCliMetaOverflow(helpText, false);
 
   useEffect(() => {
     const previous = window.updateGeminiIdleReapMinutes;
@@ -108,54 +105,38 @@ const GeminiIdleReapCard = () => {
   }, [minutes]);
 
   return (
-    <div className={styles.cliCard} data-testid="gemini-idle-reap-card">
-      <div className={styles.cliRow}>
-        <div className={styles.cliMain}>
-          <div className={styles.cliIcon}>
-            <span className="codicon codicon-watch" aria-hidden="true" />
-          </div>
-          <span className={styles.cliName} title={label}>
-            {label}
+    <div className={styles.idleReapField} data-testid="gemini-idle-reap-card">
+      <div className={styles.idleReapRow}>
+        <span className={styles.idleReapLabel}>{label}</span>
+        {minutes === 0 ? (
+          <span className={`${styles.statusBadge} ${styles.missing}`}>
+            {t('settings.gemini.idleReapDisabled')}
           </span>
-          <CliCardMeta
-            label={label}
-            meta={helpText}
-            fullTooltip={helpText}
-            disclosure={disclosure}
-          />
-        </div>
-
-        <div className={styles.cliActions}>
-          {minutes === 0 ? (
-            <span className={`${styles.statusBadge} ${styles.missing}`}>
-              {t('settings.gemini.idleReapDisabled')}
-            </span>
-          ) : null}
-          <input
-            type="number"
-            className={styles.idleReapInput}
-            min={MIN_GEMINI_IDLE_REAP_MINUTES}
-            max={MAX_GEMINI_IDLE_REAP_MINUTES}
-            step={1}
-            value={draft}
-            disabled={minutes === null}
-            aria-label={label}
-            title={helpText}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commit}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                commit();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                revert();
-              }
-            }}
-          />
-        </div>
+        ) : null}
+        <input
+          type="number"
+          className={styles.idleReapInput}
+          min={MIN_GEMINI_IDLE_REAP_MINUTES}
+          max={MAX_GEMINI_IDLE_REAP_MINUTES}
+          step={1}
+          value={draft}
+          disabled={minutes === null}
+          aria-label={label}
+          title={helpText}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commit();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              revert();
+            }
+          }}
+        />
       </div>
-      <CliCardDetails disclosure={disclosure} description={helpText} />
+      <p className={styles.idleReapHelp}>{helpText}</p>
     </div>
   );
 };

@@ -130,7 +130,7 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
 
   return (
     <div
-      className={`${styles.cliCard} ${styles.dshCard} ${nested ? styles.nestedCard : ''}`}
+      className={styles.hostRow}
       data-testid="dsh-host-card"
     >
       <div className={styles.cliRow}>
@@ -157,8 +157,6 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
             </button>
           ) : null}
 
-          {!canStart ? <span className={styles.divider} aria-hidden="true" /> : null}
-
           <DshMoreMenu
             busy={busy}
             status={status}
@@ -170,7 +168,7 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
           />
         </div>
       </div>
-      <CliCardDetails disclosure={disclosure} description={detailText} />
+      <CliCardDetails id={disclosure.detailsId} expanded={disclosure.expanded} description={detailText} />
     </div>
   );
 };

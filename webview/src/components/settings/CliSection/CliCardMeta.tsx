@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CliMetaExpandState } from './useCliMetaOverflow';
 import styles from './style.module.less';
@@ -59,18 +60,21 @@ export const CliCardMeta = ({
 };
 
 interface CliCardDetailsProps {
-  disclosure: CliMetaExpandState;
+  id: string;
+  expanded: boolean;
   description: string;
   path?: string;
+  children?: ReactNode;
 }
 
-/** Full-width wrapped description (and optional binary path) shown when expanded. */
-export const CliCardDetails = ({ disclosure, description, path }: CliCardDetailsProps) => (
-  <div id={disclosure.detailsId} className={styles.cliDetails} hidden={!disclosure.expanded}>
-    {disclosure.expanded ? (
+/** Full-width wrapped description, optional binary path and extra content shown when expanded. */
+export const CliCardDetails = ({ id, expanded, description, path, children }: CliCardDetailsProps) => (
+  <div id={id} className={styles.cliDetails} hidden={!expanded}>
+    {expanded ? (
       <>
         <p className={styles.cliDetailsText}>{description}</p>
         {path ? <code className={`${styles.cliDetailsPath} code-font-surface`}>{path}</code> : null}
+        {children}
       </>
     ) : null}
   </div>

@@ -2,16 +2,11 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CliToolCard from './CliToolCard';
 import DshConnectionCard from './DshConnectionCard';
-import GeminiIdleReapCard from './GeminiIdleReapCard';
 import { CLI_TOOL_DEFINITIONS } from '../../../types/cliTool';
 
 const translations: Record<string, string> = {
   'common.expand': 'Expand',
   'common.collapse': 'Collapse',
-  'settings.gemini.idleReapLabel': 'Stop silent turns automatically',
-  'settings.gemini.idleReapHelp':
-    'Ends a Gemini turn that has produced no output for this many minutes — usually a CLI stuck at an interactive prompt or a stalled backend.',
-  'settings.gemini.idleReapDisabled': 'Disabled',
   'settings.cli.tools.minimax.name': 'MiniMax Code',
   'settings.cli.tools.minimax.description':
     'MiniMax terminal coding agent. Requires Node.js 22.19+ / 24+ (not 23); commands: minimax / mcode',
@@ -63,6 +58,7 @@ describe('CLI card expandable descriptions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.sendToJava = vi.fn();
+    window.updateDshStatus = undefined;
     observerInstances = 0;
     observedTargets = new Set<Element>();
     observerCallback = null;
@@ -103,19 +99,38 @@ describe('CLI card expandable descriptions', () => {
     globalThis.ResizeObserver = originalResizeObserver;
     window.matchMedia = originalMatchMedia;
     window.sendToJava = undefined;
+    window.updateDshStatus = undefined;
   });
 
+  const connectedHost = {
+    success: true,
+    installed: true,
+    origin: 'http://127.0.0.1:8787',
+    hostRunning: true,
+    ownership: 'spawned',
+    describe: { provider: 'deepseek', model: 'v3' },
+    settings: { autoStart: true },
+  };
+
+  const pushHostStatus = () => {
+    act(() => {
+      window.updateDshStatus?.(JSON.stringify(connectedHost));
+    });
+  };
+
   it('keeps single-line text non-interactive when it fits without extra details', () => {
-    render(<GeminiIdleReapCard />);
+    render(<DshConnectionCard nested />);
+    pushHostStatus();
     expect(screen.queryByRole('button', { name: /Expand/i })).toBeNull();
   });
 
   it('reveals an accessible expand toggle on overflow and toggles full wrapped description', () => {
-    const { container } = render(<GeminiIdleReapCard />);
-    const metaEl = container.querySelector('span[title*="Ends a Gemini turn"] > span') as HTMLSpanElement;
+    const { container } = render(<DshConnectionCard nested />);
+    pushHostStatus();
+    const metaEl = container.querySelector('span[title*="127.0.0.1"] > span') as HTMLSpanElement;
     expect(metaEl).toBeTruthy();
 
-    setElementWidths(metaEl, 180, 420);
+    setElementWidths(metaEl, 80, 260);
     act(() => {
       observerCallback?.(
         [{ target: metaEl } as unknown as ResizeObserverEntry],
@@ -131,47 +146,42 @@ describe('CLI card expandable descriptions', () => {
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    const detailsPanel = document.getElementById(detailsId!);
-    expect(detailsPanel?.textContent).toContain('Ends a Gemini turn that has produced no output');
+    expect(document.getElementById(detailsId!)?.textContent).toContain('http://127.0.0.1:8787 · deepseek/v3');
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(document.getElementById(detailsId!)).toHaveProperty('hidden', true);
   });
 
-  it('supports expanding uninstalled tool descriptions when truncated (e.g. MiniMax Code)', () => {
+  it('lets users expand an uninstalled tool row to read its full requirements (e.g. MiniMax Code)', () => {
     const minimax = CLI_TOOL_DEFINITIONS.find((item) => item.id === 'minimax')!;
-    const { container } = render(
+    const onOpenDocs = vi.fn();
+    render(
       <CliToolCard
         tool={minimax}
         status={{ id: 'minimax', name: 'MiniMax Code', binaryName: 'minimax / mcode', installed: false }}
         onOpenInstall={vi.fn()}
-        onOpenDocs={vi.fn()}
+        onOpenDocs={onOpenDocs}
         switcherHidden={false}
         onToggleSwitcherVisibility={vi.fn()}
       />,
     );
 
-    const metaEl = container.querySelector('span[title*="MiniMax terminal coding agent"] > span') as HTMLSpanElement;
-    setElementWidths(metaEl, 160, 390);
-    act(() => {
-      observerCallback?.(
-        [{ target: metaEl } as unknown as ResizeObserverEntry],
-        {} as ResizeObserver,
-      );
-    });
-
-    const toggle = screen.getByRole('button', { name: /Expand:/i });
+    const toggle = screen.getByRole('button', { name: /MiniMax Code/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
 
-    const detailsId = toggle.getAttribute('aria-controls')!;
-    expect(document.getElementById(detailsId)?.textContent).toContain(
-      'Requires Node.js 22.19+ / 24+ (not 23); commands: minimax / mcode',
-    );
+    const details = document.getElementById(toggle.getAttribute('aria-controls')!);
+    expect(details?.textContent).toContain('Requires Node.js 22.19+ / 24+ (not 23); commands: minimax / mcode');
+    // A missing tool keeps the install guide in the row, so details only add the docs link.
+    expect(screen.queryByRole('button', { name: 'View install guide' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Open official docs' }));
+    expect(onOpenDocs).toHaveBeenCalledWith(minimax.docsUrl);
   });
 
-  it('lets users expand installed CLI cards to inspect both description and full binary path', () => {
+  it('lets users expand installed CLI rows to inspect description, full binary path and links', () => {
     const codex = CLI_TOOL_DEFINITIONS.find((item) => item.id === 'codex')!;
+    const onOpenInstall = vi.fn();
     render(
       <CliToolCard
         tool={codex}
@@ -183,20 +193,25 @@ describe('CLI card expandable descriptions', () => {
           version: '0.172.0',
           path: '/home/homolo/.local/bin/codex',
         }}
-        onOpenInstall={vi.fn()}
+        onOpenInstall={onOpenInstall}
         onOpenDocs={vi.fn()}
         switcherHidden={false}
         onToggleSwitcherVisibility={vi.fn()}
+        extraDetails={<div data-testid="extra-setting" />}
       />,
     );
 
-    const toggle = screen.getByRole('button', { name: /Expand:/i });
+    expect(screen.queryByTestId('extra-setting')).toBeNull();
+    const toggle = screen.getByRole('button', { name: /Codex CLI/ });
     fireEvent.click(toggle);
 
-    const detailsId = toggle.getAttribute('aria-controls')!;
-    const details = document.getElementById(detailsId);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const details = document.getElementById(toggle.getAttribute('aria-controls')!);
     expect(details?.textContent).toContain('Detect the installed Codex CLI. Chat uses app-server.');
     expect(details?.textContent).toContain('/home/homolo/.local/bin/codex');
+    expect(details?.contains(screen.getByTestId('extra-setting'))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'View install guide' }));
+    expect(onOpenInstall).toHaveBeenCalledWith('codex');
   });
 
   it('lets nested DshConnectionCard expand to read the full host adoption explanation', () => {
@@ -230,22 +245,16 @@ describe('CLI card expandable descriptions', () => {
       dispatchEvent: vi.fn(),
     }));
 
-    const grok = CLI_TOOL_DEFINITIONS.find((item) => item.id === 'grok')!;
     const { unmount } = render(
       <>
-        <GeminiIdleReapCard />
-        <CliToolCard
-          tool={grok}
-          status={{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', installed: false }}
-          onOpenInstall={vi.fn()}
-          onOpenDocs={vi.fn()}
-          switcherHidden={false}
-          onToggleSwitcherVisibility={vi.fn()}
-        />
+        <DshConnectionCard nested />
+        <DshConnectionCard nested />
       </>,
     );
+    pushHostStatus();
 
     expect(observerInstances).toBe(1);
+    expect(observedTargets.size).toBe(2);
     // Compact viewport exposes expand triggers even when JSDOM widths are 0.
     matchesCompact = true;
     act(() => {
@@ -254,7 +263,7 @@ describe('CLI card expandable descriptions', () => {
     const toggles = screen.getAllByRole('button', { name: /Expand:/i });
     expect(toggles).toHaveLength(2);
 
-    const focused = screen.getByRole('button', { name: 'Expand: Stop silent turns automatically' });
+    const focused = toggles[0];
     act(() => focused.focus());
     matchesCompact = false;
     act(() => {
