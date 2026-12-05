@@ -52,36 +52,33 @@
   text-align: center;
 }
 
-/* Social links + version history */
+/* Social links + docs / version history chips */
 .socialSection {
   margin-top: 40px;
   padding-top: 24px;
   border-top: 1px solid var(--border-primary);
 }
 
-.socialHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
-
-  .sectionTitle {
-    margin: 0;
-    font-size: 15px;
-  }
-}
-
-.socialHeaderActions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.socialTitle {
+  margin: 0 0 16px 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .socialRow {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+/* Separates the social chips from the docs / version history chips */
+.socialDivider {
+  width: 1px;
+  height: 22px;
+  margin: 0 4px;
+  background: var(--border-secondary);
 }
 
 .socialChip {
@@ -113,8 +110,8 @@
     outline-offset: 2px;
   }
 
-  .codicon {
-    font-size: 16px;
+  :global(.codicon) {
+    font-size: 17px;
   }
 }
 
@@ -188,32 +185,6 @@
   font-size: 12px;
   color: var(--text-tertiary);
   text-align: center;
-}
-
-.versionHistoryBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 14px;
-  text-decoration: none;
-  border-radius: 6px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-secondary);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
-
-  &:hover {
-    background: var(--bg-hover);
-    border-color: var(--border-hover);
-    color: var(--text-primary);
-  }
-
-  .codicon {
-    font-size: 13px;
-  }
 }
 
 /* 响应式适配 - 480px */
