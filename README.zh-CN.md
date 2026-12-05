@@ -38,6 +38,8 @@
 </tr>
 </table>
 
+> 想出现在这里？赞助合作请联系 [kz298@nau.edu](mailto:kz298@nau.edu?subject=CC%20GUI%20Sponsorship)
+
 ---
 
 ## 插件下载

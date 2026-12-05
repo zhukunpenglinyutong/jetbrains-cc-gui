@@ -38,6 +38,8 @@ A powerful IntelliJ IDEA plugin that provides a visual interface for **Claude Co
 </tr>
 </table>
 
+> Want to appear here? For sponsorship, contact [kz298@nau.edu](mailto:kz298@nau.edu?subject=CC%20GUI%20Sponsorship)
+
 ---
 
 ## Installation
