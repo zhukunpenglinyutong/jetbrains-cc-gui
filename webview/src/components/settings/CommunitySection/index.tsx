@@ -8,6 +8,7 @@ import { openBrowser } from '../../../utils/bridge';
 import { copyToClipboard } from '../../../utils/copyUtils';
 import wxqImage from '../../../assets/images/wxq.png';
 import douyinImage from '../../../assets/images/douyin.png';
+import CourseBanner from '../CourseBanner';
 import styles from './style.module.less';
 
 const GITHUB_URL = 'https://github.com/zhukunpenglinyutong/idea-claude-code-gui';
@@ -161,6 +162,10 @@ const CommunitySection = ({ addToast }: CommunitySectionProps) => {
             </button>
           </ChipTip>
         </div>
+      </div>
+
+      <div className={styles.courseSection}>
+        <CourseBanner source="community" />
       </div>
 
       <ChangelogDialog

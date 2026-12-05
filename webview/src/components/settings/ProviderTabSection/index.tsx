@@ -6,6 +6,7 @@ import ProviderManageSection from '../ProviderManageSection';
 import CodexProviderSection from '../CodexProviderSection';
 import CliSection from '../CliSection';
 import CustomModelDialog from '../CustomModelDialog';
+import CourseBanner from '../CourseBanner';
 import { usePluginModels } from '../hooks/usePluginModels';
 import { useConfiguredClaudeModelPricing } from '../hooks/useConfiguredModelPricing';
 import styles from './style.module.less';
@@ -100,6 +101,8 @@ const ProviderTabSection = ({
     <div className={styles.providerTabSection}>
       <h3 className={styles.sectionTitle}>{t('settings.providers')}</h3>
       <p className={styles.sectionDesc}>{t('settings.providersDesc')}</p>
+
+      <CourseBanner source="providers" dismissible />
 
       <div className={styles.tabSelector} role="tablist" aria-label={t('settings.providers')}>
         <button

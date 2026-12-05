@@ -1227,6 +1227,17 @@
     },
     "community": "官方交流群",
     "communityDesc": "扫描作者个人公众号二维码，获取微信交流群二维码，加群获得最新资讯和技术支持",
+    "courseBanner": {
+      "title": "AI编程课程",
+      "subtitle": "能用AI · AI 编程体系化课程",
+      "fromAuthor": "CCGUI插件作者出品",
+      "cta": "去看看",
+      "dismiss": "隐藏课程推荐",
+      "confirmTitle": "隐藏课程推荐？",
+      "confirmMessage": "隐藏后，供应商管理页将不再显示这条推荐。",
+      "confirmHint": "课程入口仍保留在「官方交流群」页，之后想看随时可以去那里找到。",
+      "confirmOk": "隐藏"
+    },
     "versionHistory": "版本记录",
     "versionHistoryDesc": "查看所有版本更新记录",
     "communityQrTip": "使用微信扫一扫",
