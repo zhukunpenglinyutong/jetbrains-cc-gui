@@ -221,7 +221,7 @@ const ATTACHMENT_INVALID_REASON = 'image data is missing or unreadable';
  * @param {unknown} attachments
  * @returns {Array<{ name: string, reason: string }>}
  */
-function collectAttachmentRejections(attachments) {
+export function collectAttachmentRejections(attachments) {
   if (!Array.isArray(attachments)) return [];
   const rejections = [];
   for (const att of attachments) {
@@ -946,7 +946,7 @@ export function mapGeminiUsageToCanonical(usage) {
 
 const GEMINI_FOOTER_COUNTERS = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'];
 
-function hasDisplayableGeminiUsage(usage) {
+export function hasDisplayableGeminiUsage(usage) {
   // A thinking-only snapshot has no visible counters in the footer.
   return usage && GEMINI_FOOTER_COUNTERS.some(key => usage[key] > 0);
 }
@@ -1645,7 +1645,7 @@ export function extractStepToolCalls(stepType, payload) {
   return calls;
 }
 
-function readTurnStoredSnapshot(convId, cliHome) {
+export function readTurnStoredSnapshot(convId, cliHome) {
   const normalizedId = normalizeConversationId(convId);
   if (!normalizedId) return null;
   const baseHome = cliHome || homedir();
@@ -1967,7 +1967,8 @@ export async function sendMessage({
   cliHome = '',
   thinking,
   postResultKillDelayMs,
-} = {}) {
+} = {}, { signal } = {}) {
+  if (signal?.aborted) return { outcome: 'cancelled' };
   beginStream();
   const showThinking = thinkingEnabled(thinking);
 
@@ -1980,6 +1981,7 @@ export async function sendMessage({
 
   let hadResult = false;
   let failureEmitted = false;
+  let turnError;
   // Only agent text from the bound conversation can match result.response.
   let emittedAgentText = '';
   const emittedTextByStep = new Map();
@@ -2042,6 +2044,7 @@ export async function sendMessage({
     if (failureEmitted || hadResult) return;
     failureEmitted = true;
     const formatted = formatGeminiError(errorText);
+    turnError = formatted;
     emitSendError(formatted, 'gemini');
     console.log(JSON.stringify({ success: false, error: formatted, details }));
   };
@@ -2059,6 +2062,8 @@ export async function sendMessage({
     ? parsedKillDelay
     : POST_RESULT_KILL_DELAY_MS;
   let reapChild = null;
+  const stopPrint = () => killChildTree(reapChild, 'gemini');
+  signal?.addEventListener('abort', stopPrint, { once: true });
   let reapTimer = null;
   const clearIdleReapTimer = () => {
     if (reapTimer !== null) {
@@ -2123,6 +2128,7 @@ export async function sendMessage({
       // Images never block the turn: continue without them.
       console.error('[Gemini] failed to materialize image attachments:', err?.message || err);
     }
+    signal?.throwIfAborted();
     promptText = reformatFileLineReferences(promptText);
 
     const bin = resolveGeminiCliPath();
@@ -2666,6 +2672,7 @@ export async function sendMessage({
         ensureThinkingPoll();
       },
       onError: (msg) => {
+        if (signal?.aborted) return;
         // CLI-driven failures (spawn error or nonzero exit, both reported by
         // runCliStreaming through this callback) never override a result
         // already delivered; before a result they are authoritative and must
@@ -2688,6 +2695,7 @@ export async function sendMessage({
         emitFailure(msg + hint, { status: 'CLI_ERROR' });
       },
       onStderr: (text) => {
+        if (signal?.aborted) return;
         if (text) {
           resetIdleReapTimer();
         }
@@ -2704,6 +2712,7 @@ export async function sendMessage({
       },
       onCloseBeforeEnd: () => {
         flushUnresolvedTools();
+        if (signal?.aborted) return;
         // A stream that closes with no result event and no reported error
         // would otherwise be a silent dead turn (exit 0, nothing rendered).
         if (!hadResult && !failureEmitted) {
@@ -2719,7 +2728,7 @@ export async function sendMessage({
         emitStreamEndOnce();
       },
       onLine: (line) => {
-        if (hadResult || failureEmitted) return;
+        if (signal?.aborted || hadResult || failureEmitted) return;
         if (!line || !line.trim()) return;
         let event;
         try {
@@ -3120,6 +3129,7 @@ export async function sendMessage({
             failureEmitted = true;
             const rawError = res.error || `Turn failed with status: ${res.status}`;
             const formatted = formatGeminiError(rawError);
+            turnError = formatted;
             emitSendError(formatted, 'gemini');
             emitStreamEndOnce();
             console.log(JSON.stringify({
@@ -3137,16 +3147,23 @@ export async function sendMessage({
   } catch (err) {
     // A throw after a result (or after a failure) is late — the terminal
     // branch already went out on the wire and must not be overridden.
+    if (signal?.aborted) {
+      return { outcome: 'cancelled', sessionId: successSessionId || undefined };
+    }
     if (hadResult || failureEmitted) {
       console.error('[gemini] late failure after terminal event (ignored):', err?.message || err);
     } else {
       emitFailure(err?.message || String(err), { status: 'PRE_SPAWN_ERROR' });
     }
   } finally {
+    signal?.removeEventListener('abort', stopPrint);
     clearIdleReapTimer();
     clearPostResultKillTimer();
     stopThinkingPoll();
     emitStreamEndOnce();
     await cleanupMaterializedImagePaths(imagePaths);
   }
+  if (signal?.aborted) return { outcome: 'cancelled', sessionId: successSessionId || undefined };
+  if (failureEmitted) return { outcome: 'error', error: turnError };
+  return { outcome: 'completed', sessionId: successSessionId };
 }

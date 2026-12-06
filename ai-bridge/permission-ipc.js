@@ -320,13 +320,17 @@ export async function requestPlanApproval(input) {
  * Request permission via file system communication with Java process.
  * @param {string} toolName - Tool name
  * @param {Object} input - Tool parameters
+ * @param {{ signal?: AbortSignal, cwd?: string }} [options]
  * @returns {Promise<boolean>} - Whether allowed
  */
-export async function requestPermissionFromJava(toolName, input) {
+export async function requestPermissionFromJava(toolName, input, { signal, cwd = process.cwd() } = {}) {
   const requestStartTime = Date.now();
   debugLog('REQUEST_START', `Tool: ${toolName}`, describeInputForLog(input));
 
+  let requestFile;
+  let responseFile;
   try {
+    if (signal?.aborted) return false;
     try {
       const existingFiles = readdirSync(PERMISSION_DIR);
       debugLog('DIR_CONTENTS', `Files in permission dir (before request)`, { files: existingFiles });
@@ -337,8 +341,8 @@ export async function requestPermissionFromJava(toolName, input) {
     const requestId = randomUUID();
     debugLog('REQUEST_ID', `Generated request ID: ${requestId}`);
 
-    const requestFile = join(PERMISSION_DIR, `request-${SESSION_ID}-${requestId}.json`);
-    const responseFile = join(PERMISSION_DIR, `response-${SESSION_ID}-${requestId}.json`);
+    requestFile = join(PERMISSION_DIR, `request-${SESSION_ID}-${requestId}.json`);
+    responseFile = join(PERMISSION_DIR, `response-${SESSION_ID}-${requestId}.json`);
 
     const requestData = {
       requestId,
@@ -346,7 +350,7 @@ export async function requestPermissionFromJava(toolName, input) {
       executionScope: currentExecutionScope(),
       inputs: input,
       timestamp: new Date().toISOString(),
-      cwd: process.cwd()
+      cwd,
     };
 
     debugLog('FILE_WRITE', `Writing request file`, { requestFile, responseFile });
@@ -373,6 +377,7 @@ export async function requestPermissionFromJava(toolName, input) {
 
     while (Date.now() - requestStartTime < timeout) {
       await new Promise(resolve => setTimeout(resolve, pollInterval));
+      if (signal?.aborted) return false;
       pollCount++;
 
       if (pollCount % 50 === 0) {
@@ -426,5 +431,16 @@ export async function requestPermissionFromJava(toolName, input) {
   } catch (error) {
     debugLog('FATAL_ERROR', `Unexpected error in requestPermissionFromJava: ${errorClass(error)}`);
     return false;
+  } finally {
+    if (signal?.aborted) {
+      for (const file of [requestFile, responseFile]) {
+        if (!file) continue;
+        try {
+          unlinkSync(file);
+        } catch (error) {
+          if (error.code !== 'ENOENT') debugLog('CANCEL_CLEANUP_ERROR', errorClass(error));
+        }
+      }
+    }
   }
 }

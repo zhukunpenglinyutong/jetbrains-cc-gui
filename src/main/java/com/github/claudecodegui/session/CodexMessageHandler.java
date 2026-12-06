@@ -171,6 +171,8 @@ public class CodexMessageHandler implements MessageCallback {
                 } else {
                     handleUsageMessage(content);
                 }
+            } else if ("context_usage".equals(type) && "gemini".equals(state.getProvider())) {
+                handleGeminiContextUsage(content);
             } else if ("event_msg".equals(type)) {
                 handleEventMessage(content);
             } else if ("stream_start".equals(type)) {
@@ -742,6 +744,19 @@ public class CodexMessageHandler implements MessageCallback {
             target.raw.addProperty("turnCostUsd", turnCostUsd);
         } else {
             target.raw.remove("turnCostUsd");
+        }
+    }
+
+    private void handleGeminiContextUsage(String content) {
+        try {
+            JsonObject context = JsonParser.parseString(content).getAsJsonObject();
+            int used = readInt(context, "used");
+            int size = readInt(context, "size");
+            if (used >= 0 && size > 0) {
+                callbackHandler.notifyUsageUpdate(used, size);
+            }
+        } catch (RuntimeException e) {
+            LOG.debug("Gemini ACP context usage could not be parsed", e);
         }
     }
 

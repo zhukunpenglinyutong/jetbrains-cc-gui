@@ -302,4 +302,22 @@ public class GeminiCliBridgeTest {
             }
         }
     }
+
+    @Test
+    public void buildDaemonSendPayloadCarriesRuntimeEpochAndEnv() {
+        GeminiCliBridge bridge = new GeminiCliBridge();
+        bridge.setSessionId("tab-session-42");
+
+        com.google.gson.JsonObject payload = bridge.buildDaemonSendPayload(
+                "ch-1", "hello", "conv-9", "/proj/base", "gemini-4-neon-high", "",
+                java.util.Collections.emptyList(), "acceptEdits", null, true, "/outside/path");
+
+        assertEquals("tab-session-42", payload.get("runtimeSessionEpoch").getAsString());
+        assertEquals("conv-9", payload.get("sessionId").getAsString());
+        assertEquals("/proj/base", payload.get("cwd").getAsString());
+        assertEquals("/outside/path", payload.get("requestedCwd").getAsString());
+        assertEquals("acceptEdits", payload.get("permissionMode").getAsString());
+        assertTrue(payload.has("env"));
+        assertTrue(payload.getAsJsonObject("env").has("GEMINI_IDLE_REAP_MINUTES"));
+    }
 }

@@ -10,6 +10,7 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -83,6 +84,46 @@ public class SessionHandlerSyncLoadingStateTest {
             pending.get(0).run();
 
             assertEquals(List.of(), js.calls);
+        } finally {
+            ApplicationManager.setApplication(previous);
+        }
+    }
+
+    /** agy has already cancelled the request, so Stop must close its dialog. */
+    @Test
+    public void geminiStopClosesCancelledPermissionDialogs() {
+        assertEquals(1, permissionDialogClearsOnStop("gemini"));
+    }
+
+    /** Other providers keep their dialogs on Stop. */
+    @Test
+    public void claudeStopKeepsPermissionDialogs() {
+        assertEquals(0, permissionDialogClearsOnStop("claude"));
+    }
+
+    private static int permissionDialogClearsOnStop(String provider) {
+        Application previous = ApplicationManager.getApplication();
+        ApplicationManager.setApplication((Application) Proxy.newProxyInstance(Application.class.getClassLoader(),
+                new Class<?>[]{Application.class}, (proxy, method, args) -> {
+                    if ("invokeLater".equals(method.getName()) && args[0] instanceof Runnable task) {
+                        task.run();
+                    }
+                    return method.getReturnType() == boolean.class ? false : null;
+                }));
+        try {
+            HandlerContext context = new HandlerContext(null, null, null, null, new RecordingJsCallback());
+            ClaudeSession session = new ClaudeSession(null, null, null, null) {
+                @Override
+                public CompletableFuture<Void> interrupt() {
+                    return CompletableFuture.completedFuture(null);
+                }
+            };
+            session.setProvider(provider);
+            context.setSession(session);
+            AtomicInteger clears = new AtomicInteger();
+
+            assertTrue(new SessionHandler(context, clears::incrementAndGet).handle("interrupt_session", ""));
+            return clears.get();
         } finally {
             ApplicationManager.setApplication(previous);
         }
