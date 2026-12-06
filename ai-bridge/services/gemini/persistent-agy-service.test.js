@@ -510,6 +510,7 @@ test('reuses the ACP process across turns, handles interactive permission, and s
         cwd: TMP_DIR,
         runtimeSessionEpoch: 'epoch-A',
         permissionMode: 'plan',
+        model: 'gemini-4-neon-high',
         thinking: false,
       },
       { clientFactory },
@@ -711,4 +712,85 @@ test('ACP emits a newly stored compact summary and usage without replaying previ
     .map((line) => JSON.parse(line.slice('[USAGE] '.length)));
   assert.deepEqual(usages.map((usage) => usage.input_tokens), [42, 31]);
   assert.deepEqual(usages.map((usage) => usage.output_tokens), [9, 7]);
+});
+
+async function captureContentDeltas(run) {
+  const deltas = [];
+  const write = process.stdout.write;
+  process.stdout.write = (chunk, ...rest) => {
+    const line = String(chunk);
+    if (!line.startsWith('[CONTENT_DELTA] ')) return write.call(process.stdout, chunk, ...rest);
+    deltas.push(JSON.parse(line.slice('[CONTENT_DELTA] '.length)));
+    return true;
+  };
+  try {
+    await run();
+  } finally {
+    process.stdout.write = write;
+  }
+  return deltas;
+}
+
+function recordingFactory(overrides = {}) {
+  const clients = [];
+  const factory = () => {
+    const client = stubClient({
+      setModel: async (modelId) => { client.models.push(modelId); },
+      close: async () => { client.closedByService = true; },
+      ...overrides,
+    });
+    client.models = [];
+    clients.push(client);
+    return client;
+  };
+  return { clients, factory };
+}
+
+test('a posture switch closes the warm runtime holding an older copy of the conversation', async () => {
+  await shutdownPersistentRuntimes();
+  const { clients, factory } = recordingFactory();
+  const base = { message: 'hi', cwd: TMP_DIR, runtimeSessionEpoch: 'posture-switch', sessionId: FIRST_SESSION };
+  try {
+    for (const permissionMode of ['default', 'bypassPermissions', 'default']) {
+      assert.equal((await sendMessagePersistent({ ...base, permissionMode }, { clientFactory: factory })).outcome, 'completed');
+    }
+    // Turn 3 must reload the conversation instead of reusing turn 1's process.
+    assert.deepEqual(clients.map((client) => Boolean(client.closedByService)), [true, true, false]);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a model or mode the CLI rejects is reported instead of silently replaced', async () => {
+  await shutdownPersistentRuntimes();
+  const { factory } = recordingFactory({
+    currentModelId: 'gemini-4-neon-high',
+    setModel: async () => { throw new Error('Unknown model ID: gemini-3.8-flash-high'); },
+    setMode: async () => { throw new Error('Unknown mode: plan'); },
+  });
+  try {
+    const deltas = await captureContentDeltas(() => sendMessagePersistent({
+      message: 'hi', cwd: TMP_DIR, runtimeSessionEpoch: 'rejected-model', model: 'gemini-3.8-flash-high', permissionMode: 'plan',
+    }, { clientFactory: factory }));
+    const notices = deltas.join('');
+    assert.match(notices, /Model "gemini-3\.8-flash-high" was not accepted by Antigravity CLI \(Unknown model ID: gemini-3\.8-flash-high\); this turn uses "gemini-4-neon-high"/);
+    assert.match(notices, /Mode "plan" was not accepted by Antigravity CLI \(Unknown mode: plan\)/);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('Default (CLI) after a picked model restarts agy so it chooses its own model', async () => {
+  await shutdownPersistentRuntimes();
+  const { clients, factory } = recordingFactory();
+  const base = { message: 'hi', cwd: TMP_DIR, runtimeSessionEpoch: 'default-model', sessionId: FIRST_SESSION };
+  try {
+    await sendMessagePersistent({ ...base, model: 'gemini-4-carbon-medium' }, { clientFactory: factory });
+    await sendMessagePersistent({ ...base, model: 'auto' }, { clientFactory: factory });
+    await sendMessagePersistent({ ...base, model: 'auto' }, { clientFactory: factory });
+    assert.deepEqual(clients.map((client) => client.models), [['gemini-4-carbon-medium'], []]);
+    assert.deepEqual(clients.map((client) => Boolean(client.closedByService)), [true, false]);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
 });

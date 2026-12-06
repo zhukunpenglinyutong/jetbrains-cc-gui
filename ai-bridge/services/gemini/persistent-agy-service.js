@@ -346,6 +346,11 @@ async function supportsAcp(bin, cwd, signal) {
 async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
   signal?.throwIfAborted();
   const key = makeRuntimeKey(params);
+  const scope = key.slice(0, key.lastIndexOf('|'));
+  // Another posture's warm agy keeps an older in-memory copy of the same conversation.
+  for (const rt of [...runtimes.values()]) {
+    if (rt.scope === scope && rt.key !== key && !rt.activeTurnCount) await disposeRuntime(rt);
+  }
   const existing = runtimes.get(key);
   if (existing) {
     if (!existing.closed && existing.client?.alive) {
@@ -403,6 +408,7 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
     signal?.throwIfAborted();
     const runtime = {
       key,
+      scope,
       client,
       live,
       createdAt: Date.now(),
@@ -482,7 +488,13 @@ export async function sendMessagePersistent(
     const wantedSessionId = normalizeConversationId(params.sessionId);
     const wantedModel = normalizeGeminiModelId(params.model);
 
-    runtime = await acquireRuntime({ ...params, cwd: workCwd }, { clientFactory, signal });
+    const runtimeParams = { ...params, cwd: workCwd };
+    runtime = await acquireRuntime(runtimeParams, { clientFactory, signal });
+    if (runtime?.pinnedModel && !wantedModel) {
+      // Default (CLI) means the model a fresh agy picks; a warm one keeps the last pick.
+      await disposeRuntime(runtime);
+      runtime = await acquireRuntime(runtimeParams, { clientFactory, signal });
+    }
     signal?.throwIfAborted();
     if (!runtime) {
       return await sendPrint(params, { signal });
@@ -524,12 +536,19 @@ export async function sendMessagePersistent(
     emitSessionId(sessionId);
 
     // Apply model and mode on the live session (best-effort if CLI rejects an option).
+    const emitRejectedNotice = (kind, wanted, err, current) => emitJsonStringMarker(
+      '[CONTENT_DELTA]',
+      `[Notice] ${kind} "${wanted}" was not accepted by Antigravity CLI (${err?.message || err})`
+        + (current ? `; this turn uses "${current}"` : '') + '.\n\n',
+    );
     if (wantedModel) {
       try {
         await runtime.client.setModel(wantedModel);
+        runtime.pinnedModel = true;
       } catch (err) {
         signal?.throwIfAborted();
         console.error(`[gemini-acp] session/set_model(${wantedModel}) failed: ${err?.message || err}`);
+        emitRejectedNotice('Model', wantedModel, err, runtime.client.currentModelId);
       }
     }
     try {
@@ -537,6 +556,7 @@ export async function sendMessagePersistent(
     } catch (err) {
       signal?.throwIfAborted();
       console.error(`[gemini-acp] session/set_mode(${modeSpec.acpModeId}) failed: ${err?.message || err}`);
+      emitRejectedNotice('Mode', modeSpec.acpModeId, err, runtime.client.currentModeId);
     }
 
     turnHandler = createAgyAcpTurnHandler({ showThinking });

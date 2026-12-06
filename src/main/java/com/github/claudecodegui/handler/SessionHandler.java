@@ -48,8 +48,15 @@ public class SessionHandler extends BaseMessageHandler {
      */
     private final AtomicInteger sendsBeforeTurnStart = new AtomicInteger();
 
+    private final Runnable clearPendingPermissions;
+
     public SessionHandler(HandlerContext context) {
+        this(context, () -> { });
+    }
+
+    public SessionHandler(HandlerContext context, Runnable clearPendingPermissions) {
         super(context);
+        this.clearPendingPermissions = clearPendingPermissions;
     }
 
     @Override
@@ -504,6 +511,10 @@ public class SessionHandler extends BaseMessageHandler {
                 // reaches the EDT. Only the interrupted turn may consume this cleanup.
                 if (this.context.getSession() != session || !state.isCurrentTurn(turnOwner) || this.sendsBeforeTurnStart.get() > 0) {
                     return;
+                }
+                // The Gemini bridge has already answered agy's pending approval as cancelled.
+                if ("gemini".equals(session.getProvider())) {
+                    this.clearPendingPermissions.run();
                 }
                 this.context.callJavaScript("onStreamEnd");
                 this.context.callJavaScript("showLoading", "false");

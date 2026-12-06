@@ -10,9 +10,8 @@
  *         bidirectional `session/request_permission` server requests -> result
  *
  * Notice on `session/load`: agy replays prior turns as `session/update`
- * notifications BEFORE resolving the `session/load` RPC. Callers MUST gate
- * notification forwarding until `session/prompt` begins (handled via
- * `setNotificationFilter` / turn-active gating).
+ * notifications BEFORE resolving the `session/load` RPC. `ensureSession()`
+ * drops notifications while a load or resume request is pending.
  */
 
 import { spawn } from 'node:child_process';
@@ -74,11 +73,6 @@ export function resolveAgyAcpModeSpec(permissionMode) {
 
 export function isBypassMode(permissionMode) {
   return resolveAgyAcpModeSpec(permissionMode).posture === 'bypass';
-}
-
-export function isDenyAllMode(permissionMode) {
-  const m = typeof permissionMode === 'string' ? permissionMode.trim().toLowerCase() : '';
-  return m === 'deny' || m === 'denyall' || m === 'deny-all' || m === 'never';
 }
 
 /**
@@ -223,7 +217,7 @@ function pickOptionId(options, preferredKindsOrIds, fallback = null) {
 
 /**
  * Resolve an ACP `session/request_permission` request via the Java permission
- * dialog IPC (or direct mode override for bypass/deny-all).
+ * dialog IPC (bypass mode allows without asking).
  *
  * @param {object} params ACP `session/request_permission` params
  * @param {string} permissionMode Current unified permission mode
@@ -237,25 +231,6 @@ export async function resolveAgyPermissionDecision(
 ) {
   const info = extractAgyPermissionInfo(params || {});
   const { toolName, nativeName, toolCallId, inputs, options } = info;
-
-  if (isDenyAllMode(permissionMode)) {
-    const rejectId = pickOptionId(
-      options,
-      ['reject_once', 'reject-once', 'reject', 'deny', 'cancel'],
-      null,
-    );
-    return {
-      allowed: false,
-      optionId: rejectId,
-      toolName,
-      nativeName,
-      toolCallId,
-      source: 'deny-all',
-      response: rejectId
-        ? { outcome: { outcome: 'selected', optionId: rejectId } }
-        : { outcome: { outcome: 'cancelled' } },
-    };
-  }
 
   if (isBypassMode(permissionMode)) {
     const allowId = pickOptionId(
