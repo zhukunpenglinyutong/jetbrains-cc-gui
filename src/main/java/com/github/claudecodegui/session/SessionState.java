@@ -133,7 +133,19 @@ public class SessionState {
     // Claims and releases share messageStateLock with history application.
     private volatile Object loadingOwner;
     private volatile Object turnOwner = new Object();
-    private volatile SessionExecutionState executionState = new SessionExecutionState();
+    private volatile Runnable executionChangeListener;
+    private volatile SessionExecutionState executionState = new SessionExecutionState(this::notifyExecutionChanged);
+
+    public void setExecutionChangeListener(Runnable listener) {
+        executionChangeListener = listener;
+    }
+
+    private void notifyExecutionChanged() {
+        Runnable listener = executionChangeListener;
+        if (listener != null) {
+            listener.run();
+        }
+    }
 
 
     // Message history is also updated by daemon reader and history-loader threads.
@@ -672,12 +684,13 @@ public class SessionState {
      * history owns it. It never notifies the webview; callers that keep the page must do so.
      */
     private void rebindExecution() {
-        executionState = new SessionExecutionState();
+        executionState = new SessionExecutionState(this::notifyExecutionChanged);
         turnOwner = new Object();
         busy = false;
         if (loadingOwner == null) {
             loading = false;
         }
+        notifyExecutionChanged();
     }
 
     public void setSlashCommands(List<String> slashCommands) {
