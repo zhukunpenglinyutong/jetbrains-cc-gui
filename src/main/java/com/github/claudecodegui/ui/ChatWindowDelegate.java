@@ -167,6 +167,7 @@ public class ChatWindowDelegate {
     private final AtomicBoolean unreadUpdateQueued = new AtomicBoolean();
     private final AtomicBoolean executionUpdateQueued = new AtomicBoolean();
     private SessionState observedExecutionOwner;
+    private boolean executionObserverDisposed;
     private Content tooltipContent;
     private String previousTooltip;
     private String appliedTooltip;
@@ -218,7 +219,10 @@ public class ChatWindowDelegate {
         return unread;
     }
 
-    public void bindExecutionState() {
+    public synchronized void bindExecutionState() {
+        if (executionObserverDisposed || host.isDisposed()) {
+            return;
+        }
         ClaudeSession session = host.getSession();
         SessionState owner = session == null ? null : session.getState();
         if (owner != observedExecutionOwner) {
@@ -1210,9 +1214,12 @@ public class ChatWindowDelegate {
 
     /** Release clipboard snapshots and window-scoped callbacks during teardown. */
     public void dispose() {
-        if (observedExecutionOwner != null) {
-            observedExecutionOwner.setExecutionChangeListener(null);
-            observedExecutionOwner = null;
+        synchronized (this) {
+            executionObserverDisposed = true;
+            if (observedExecutionOwner != null) {
+                observedExecutionOwner.setExecutionChangeListener(null);
+                observedExecutionOwner = null;
+            }
         }
         ClipboardHandler handler = this.clipboardHandler;
         this.clipboardHandler = null;

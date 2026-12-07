@@ -104,6 +104,12 @@ public class ChatWindowDelegateUnreadTest {
                 SessionExecutionState.WaitReason.PERMISSION);
         f.drain();
         assertNotEquals("original", f.tab.get().description.get());
+        String waitingTooltip = f.tab.get().description.get();
+        Icon waitingIcon = f.tab.get().icon.get();
+        f.delegate.updateTabStatus(ChatWindowDelegate.TabAnswerStatus.COMPLETED);
+        f.drain();
+        assertEquals(waitingTooltip, f.tab.get().description.get());
+        assertSame(waitingIcon, f.tab.get().icon.get());
         execution.endInteraction(permission);
         f.drain();
         assertNotEquals("original", f.tab.get().description.get());
@@ -123,6 +129,19 @@ public class ChatWindowDelegateUnreadTest {
         f.drain();
         assertNotEquals("original", f.tab.get().description.get());
         f.delegate.dispose();
+    }
+
+    @Test
+    public void bindingAfterDisposalDoesNotSubscribe() {
+        Fixture f = new Fixture();
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        f.session.set(session);
+        f.disposed.set(true);
+        f.delegate.dispose();
+        f.delegate.bindExecutionState();
+        f.disposed.set(false);
+        session.getState().beginTurn();
+        assertTrue(f.queue.isEmpty());
     }
 
     @Test
