@@ -19,8 +19,12 @@ import com.intellij.openapi.fileChooser.FileChooser;
 import com.intellij.openapi.fileChooser.FileChooserDescriptor;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.ui.jcef.JBCefBrowser;
+import org.cef.browser.CefBrowser;
 
 import java.io.IOException;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleSupplier;
 
 /**
  * Handles project-level configuration: working directory, streaming, sandbox mode,
@@ -30,6 +34,8 @@ public class ProjectConfigHandler {
 
     private static final Logger LOG = Logger.getInstance(ProjectConfigHandler.class);
     static final String SEND_SHORTCUT_PROPERTY_KEY = "claude.code.send.shortcut";
+    // CEF zoom levels are logarithmic; anything this small is indistinguishable from 100%.
+    private static final double PAGE_ZOOM_EPSILON = 0.0001;
 
     private final HandlerContext context;
     private final CodemossSettingsService settingsService;
@@ -742,6 +748,84 @@ public class ProjectConfigHandler {
             response.add("fontSizeRequestId", requestId.deepCopy());
         }
         return response;
+    }
+
+    /**
+     * Save the conversation zoom and acknowledge it through the existing font configuration channel.
+     *
+     * @param content JSON payload containing a chatZoom from 0.5 to 2 and an optional chatZoomRequestId
+     */
+    public void handleSetChatZoom(String content) {
+        try {
+            this.dispatchUiFontConfigUpdate(this.setChatZoomAndCreateResponse(content));
+        } catch (Exception e) {
+            LOG.warn("[ProjectConfigHandler] Failed to save chat zoom", e);
+            this.showError("Failed to save chat zoom: " + e.getMessage());
+        }
+    }
+
+    JsonObject setChatZoomAndCreateResponse(String content) throws IOException {
+        JsonObject json = this.gson.fromJson(content, JsonObject.class);
+        JsonElement value = json == null ? null : json.get("chatZoom");
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException("Chat zoom must be a number");
+        }
+        double zoom;
+        try {
+            zoom = value.getAsBigDecimal().doubleValue();
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Chat zoom must be a number between 0.5 and 2");
+        }
+        if (!Double.isFinite(zoom)
+                || zoom < FontConfigService.MIN_CHAT_ZOOM
+                || zoom > FontConfigService.MAX_CHAT_ZOOM) {
+            throw new IllegalArgumentException("Chat zoom must be a number between 0.5 and 2");
+        }
+        JsonElement requestId = json.get("chatZoomRequestId");
+        if (requestId != null && (!requestId.isJsonPrimitive() || !requestId.getAsJsonPrimitive().isString())) {
+            throw new IllegalArgumentException("Chat zoom request ID must be a string");
+        }
+        this.settingsService.setChatZoom(zoom);
+        JsonObject response = FontConfigService.getResolvedUiFontConfig(this.settingsService);
+        if (requestId != null) {
+            response.add("chatZoomRequestId", requestId.deepCopy());
+        }
+        return response;
+    }
+
+    /**
+     * Put the browser page zoom back to 100%. A zoom gesture that slipped past the webview's own
+     * interception would otherwise rescale the whole plugin; the webview replays the reported
+     * level as a conversation zoom step.
+     */
+    public void handleResetPageZoom() {
+        this.uiDispatcher.accept(() -> {
+            double previousZoomLevel = 0;
+            try {
+                JBCefBrowser browser = this.context.getBrowser();
+                CefBrowser cefBrowser = browser == null || browser.isDisposed() ? null : browser.getCefBrowser();
+                if (cefBrowser != null) {
+                    previousZoomLevel = resetPageZoom(cefBrowser::getZoomLevel, cefBrowser::setZoomLevel);
+                }
+            } catch (RuntimeException | LinkageError e) {
+                // A remote JCEF proxy may not support zoom control; the webview still handles the gesture itself.
+                LOG.warn("[ProjectConfigHandler] Failed to reset the browser page zoom", e);
+                return;
+            }
+            JsonObject payload = new JsonObject();
+            payload.addProperty("previousZoomLevel", previousZoomLevel);
+            this.pushJson("window.onPageZoomReset", payload);
+        });
+    }
+
+    /** Returns the zoom level the page had before, or 0 when it was already at 100%. */
+    static double resetPageZoom(DoubleSupplier readZoomLevel, DoubleConsumer writeZoomLevel) {
+        double previousZoomLevel = readZoomLevel.getAsDouble();
+        if (Math.abs(previousZoomLevel) <= PAGE_ZOOM_EPSILON) {
+            return 0;
+        }
+        writeZoomLevel.accept(0);
+        return previousZoomLevel;
     }
 
     public void handleSetUiFontConfig(String content) {

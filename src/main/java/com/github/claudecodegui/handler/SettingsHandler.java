@@ -64,6 +64,8 @@ public class SettingsHandler extends BaseMessageHandler {
         "get_ui_font_config",
         "set_ui_font_config",
         "set_font_size_level",
+        "set_chat_zoom",
+        "reset_page_zoom",
         "browse_ui_font_file",
         "get_code_font_config",
         "set_code_font_config",
@@ -257,6 +259,12 @@ public class SettingsHandler extends BaseMessageHandler {
                 return true;
             case "set_font_size_level":
                 this.projectConfigHandler.handleSetFontSizeLevel(content);
+                return true;
+            case "set_chat_zoom":
+                this.projectConfigHandler.handleSetChatZoom(content);
+                return true;
+            case "reset_page_zoom":
+                this.projectConfigHandler.handleResetPageZoom();
                 return true;
             case "browse_ui_font_file":
                 projectConfigHandler.handleBrowseUiFontFile();

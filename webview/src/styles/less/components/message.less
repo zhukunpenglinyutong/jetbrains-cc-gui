@@ -14,6 +14,13 @@
     overflow-anchor: auto; /* 用户离开底部后，交还给浏览器维持当前可见位置 */
 }
 
+/* Conversation-only zoom (Ctrl+wheel / pinch): message content scales, the input area does not. */
+.conversation-zoom {
+    /* Percentage widths already resolve against the unzoomed scroller, so the block keeps filling it
+       and only the content inside is magnified and reflowed. */
+    zoom: var(--chat-zoom, 1);
+}
+
 /* Collapsed messages indicator */
 .collapsed-messages-indicator {
     padding: 8px 20px;
