@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { __testing } from './persistent-zcode-service.js';
 
-const { normalizeZcodeMode, handleReverseRequest, resetAll } = __testing;
+const { normalizeZcodeMode, handleReverseRequest, resetAll, isStrictParamsError } = __testing;
 
 test('permission mode mapping', () => {
   assert.equal(normalizeZcodeMode('default'), 'build');
@@ -64,4 +64,33 @@ test('browser capability degrades gracefully; unknown methods raise -32601', asy
 test('user input prompts are declined (no dialog wiring in v1)', async () => {
   const reply = await handleReverseRequest('interaction/requestUserInput', { toolName: 'AskUserQuestion' });
   assert.equal(reply.action, 'decline');
+});
+
+// --- CLI 0.18.x reverse requests ---
+
+test('official MCP auth headers decline with the port failure reason', async () => {
+  const reply = await handleReverseRequest('interaction/requestOfficialMcpAuthHeaders', {
+    requestId: 'official-mcp-auth:1',
+    mcpKey: 'sites',
+    targetOrigin: 'https://zcode.z.ai',
+  });
+  assert.deepEqual(reply, { ok: false, reason: 'official_auth_unavailable' });
+});
+
+test('credential cipher declines explicitly', async () => {
+  await assert.rejects(
+    handleReverseRequest('interaction/requestCredentialCipher', {
+      requestId: 'cc-1',
+      operation: 'decrypt',
+      value: 'enc:v2:os:abc:def',
+    }),
+    (err) => err.code === 'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
+  );
+});
+
+test('isStrictParamsError matches zod strict rejections', () => {
+  assert.equal(isStrictParamsError({ code: -32602, message: 'Invalid params' }), true);
+  assert.equal(isStrictParamsError({ message: 'Unrecognized key: "runtimeModel"' }), true);
+  assert.equal(isStrictParamsError({ message: 'Unsupported model' }), false);
+  assert.equal(isStrictParamsError(undefined), false);
 });

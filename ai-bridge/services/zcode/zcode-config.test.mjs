@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import {
@@ -9,6 +9,11 @@ import {
   providerModels,
   buildZcodeCredentialEnv,
   buildRuntimeModel,
+  buildZcodeEnv,
+  resolveZcodeBuiltinClientPlatform,
+  resolveZcodeBuiltinProviderConfigFile,
+  writeZcodePersonalProviderConfigFile,
+  PLUGIN_PERSONAL_PROVIDER_ID,
 } from './zcode-config.js';
 
 test('finds the Linux package app-server entry', () => {
@@ -211,4 +216,152 @@ test('runtimeModel is null without provider or model', () => {
   const active = resolveActiveProvider(CONFIG, SETTINGS);
   assert.equal(buildRuntimeModel('', active), null);
   assert.equal(buildRuntimeModel('GLM-5.3', { ...active, models: {} }), null);
+});
+
+// --- CLI 0.18.x: provider config file pair ---
+
+test('builtin client platform matches the desktop cache layout', () => {
+  assert.equal(resolveZcodeBuiltinClientPlatform('win32', 'x64'), 'windows-x86_64');
+  assert.equal(resolveZcodeBuiltinClientPlatform('darwin', 'arm64'), 'darwin-aarch64');
+  assert.equal(resolveZcodeBuiltinClientPlatform('linux', 'x64'), 'linux-x86_64');
+});
+
+test('resolveZcodeBuiltinProviderConfigFile picks the newest desktop cache copy', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-builtin-'));
+  try {
+    delete process.env.ZCODE_HOME;
+    const oldFile = join(root, '.zcode', 'v2', 'runtime', 'provider', 'windows-x86_64', '4.0.0', 'endpoint-aaa', 'zcode-builtin.json');
+    const newFile = join(root, '.zcode', 'v2', 'runtime', 'provider', 'windows-x86_64', '4.1.2', 'endpoint-bbb', 'zcode-builtin.json');
+    mkdirSync(join(oldFile, '..'), { recursive: true });
+    mkdirSync(join(newFile, '..'), { recursive: true });
+    writeFileSync(oldFile, '{}');
+    writeFileSync(newFile, '{}');
+    utimesSync(oldFile, 1000, 1000);
+    utimesSync(newFile, 2000, 2000);
+    const found = resolveZcodeBuiltinProviderConfigFile('win32', {}, root);
+    assert.equal(found, resolve(newFile));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveZcodeBuiltinProviderConfigFile falls back to the desktop bundled copy', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-builtin-'));
+  try {
+    delete process.env.ZCODE_HOME;
+    const bundled = join(root, 'Programs', 'ZCode', 'resources', 'glm', 'provider', 'zcode-builtin.json');
+    mkdirSync(join(bundled, '..'), { recursive: true });
+    writeFileSync(bundled, '{}');
+    const found = resolveZcodeBuiltinProviderConfigFile('win32', { LOCALAPPDATA: root }, root);
+    assert.equal(found, resolve(bundled));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveZcodeBuiltinProviderConfigFile returns null without any copy', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-builtin-'));
+  try {
+    delete process.env.ZCODE_HOME;
+    assert.equal(resolveZcodeBuiltinProviderConfigFile('win32', {}, root), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('writeZcodePersonalProviderConfigFile emits the plugin-owned rule', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-personal-'));
+  try {
+    const target = join(root, 'personal-provider-config.json');
+    const active = {
+      providerId: 'builtin:bigmodel-coding-plan',
+      name: 'BigModel - Coding Plan',
+      kind: 'anthropic',
+      baseURL: 'https://open.bigmodel.cn/api/anthropic',
+      apiKey: 'k-plan',
+      models: { 'GLM-5.3': {}, 'GLM-5.3-Flash': {} },
+    };
+    const written = writeZcodePersonalProviderConfigFile(active, target);
+    assert.equal(written, resolve(target));
+    const rules = JSON.parse(readFileSync(target, 'utf8'));
+    const rule = rules.config.providerConfigRules.providerRules[0];
+    assert.equal(rules.config.providerOrder[0], PLUGIN_PERSONAL_PROVIDER_ID);
+    assert.equal(rule.providerId, PLUGIN_PERSONAL_PROVIDER_ID);
+    assert.equal(rule.config.group, 'standard-personal');
+    assert.equal(rule.config.access.type, 'zhipu-coding-plan-api-key');
+    assert.equal(rule.config.access.apiKey, 'k-plan');
+    assert.equal(rule.config.api.type, 'anthropic-messages');
+    assert.deepEqual(rule.config.personalModelIds, ['GLM-5.3', 'GLM-5.3-Flash']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('writeZcodePersonalProviderConfigFile maps third-party providers to api-key', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-personal-'));
+  try {
+    const target = join(root, 'personal-provider-config.json');
+    const active = {
+      providerId: 'thirdparty:abc', name: 'X', kind: 'openai-compatible',
+      baseURL: 'https://api.example.com/v1', apiKey: 'k', models: { M1: {} },
+    };
+    writeZcodePersonalProviderConfigFile(active, target);
+    const rule = JSON.parse(readFileSync(target, 'utf8')).config.providerConfigRules.providerRules[0];
+    assert.equal(rule.config.access.type, 'api-key');
+    assert.equal(rule.config.api.type, 'openai-chat-completions');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('writeZcodePersonalProviderConfigFile returns null without key or models', () => {
+  const active = { baseURL: 'https://open.bigmodel.cn/api/anthropic', apiKey: '', models: { A: {} } };
+  assert.equal(writeZcodePersonalProviderConfigFile(active, join(tmpdir(), 'unused.json')), null);
+  const noModels = { baseURL: 'https://open.bigmodel.cn/api/anthropic', apiKey: 'k', models: {} };
+  assert.equal(writeZcodePersonalProviderConfigFile(noModels, join(tmpdir(), 'unused.json')), null);
+});
+
+test('buildZcodeEnv injects the config file pair when both resolve', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-env-'));
+  const previousZcodeHome = process.env.ZCODE_HOME;
+  process.env.ZCODE_HOME = join(root, '.zcode');
+  try {
+    const builtinFile = join(root, '.zcode', 'v2', 'runtime', 'provider', 'windows-x86_64', '4.1.2', 'endpoint-aaa', 'zcode-builtin.json');
+    mkdirSync(join(builtinFile, '..'), { recursive: true });
+    writeFileSync(builtinFile, '{}');
+    const active = {
+      providerId: 'builtin:bigmodel-coding-plan', name: 'B', kind: 'anthropic',
+      baseURL: 'https://open.bigmodel.cn/api/anthropic', apiKey: 'k', models: { 'GLM-5.3': {} },
+    };
+    const personalFile = writeZcodePersonalProviderConfigFile(active, join(root, 'personal-provider-config.json'));
+    const env = buildZcodeEnv({ EXISTING: 'yes' }, active, { builtinFile, personalFile });
+    assert.equal(env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE, resolve(builtinFile));
+    assert.equal(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, resolve(personalFile));
+    assert.equal(env.EXISTING, 'yes');
+    assert.equal(env.ANTHROPIC_API_KEY, 'k'); // legacy injection kept for 0.16.x
+    assert.ok(existsSync(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE));
+  } finally {
+    if (previousZcodeHome === undefined) delete process.env.ZCODE_HOME;
+    else process.env.ZCODE_HOME = previousZcodeHome;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('buildZcodeEnv omits the pair when the builtin file is missing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-env-'));
+  const previousZcodeHome = process.env.ZCODE_HOME;
+  process.env.ZCODE_HOME = join(root, '.zcode');
+  try {
+    const active = {
+      providerId: 'builtin:bigmodel-coding-plan', name: 'B', kind: 'anthropic',
+      baseURL: 'https://open.bigmodel.cn/api/anthropic', apiKey: 'k', models: { 'GLM-5.3': {} },
+    };
+    const env = buildZcodeEnv({}, active);
+    assert.equal(env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE, undefined);
+    assert.equal(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, undefined);
+  } finally {
+    if (previousZcodeHome === undefined) delete process.env.ZCODE_HOME;
+    else process.env.ZCODE_HOME = previousZcodeHome;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
