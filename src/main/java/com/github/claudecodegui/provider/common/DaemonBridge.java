@@ -606,11 +606,45 @@ public class DaemonBridge {
             JsonObject params,
             DaemonOutputCallback callback
     ) {
+        return sendCommand(method, params, callback, true);
+    }
+
+    /**
+     * Send a command only to the daemon that is already running.
+     *
+     * <p>{@link #sendCommand} starts a daemon when none is alive, which blocks
+     * the caller. A caller that must not spawn one — a best-effort probe, or a
+     * command whose only meaning is against a live runtime — uses this instead
+     * and treats a failed future as "no live daemon".
+     *
+     * @param method   Command method (e.g., "claude.getCapabilities")
+     * @param params   Command parameters (JSON object)
+     * @param callback Callback for processing output lines
+     * @return future that fails when no daemon is already running
+     */
+    public CompletableFuture<Boolean> sendCommandToRunning(
+            String method,
+            JsonObject params,
+            DaemonOutputCallback callback
+    ) {
+        return sendCommand(method, params, callback, false);
+    }
+
+    private CompletableFuture<Boolean> sendCommand(
+            String method,
+            JsonObject params,
+            DaemonOutputCallback callback,
+            boolean startIfMissing
+    ) {
         // The idle handshake may retire a generation between ensureRunning()
         // and registration. No command has been written in that case, so it is
         // safe to start the next generation and register once more.
         for (int attempt = 0; attempt < 2; attempt++) {
-            if (!ensureRunning()) {
+            if (startIfMissing) {
+                if (!ensureRunning()) {
+                    return failedCommand(new IOException("Daemon not running"));
+                }
+            } else if (!isAlive()) {
                 return failedCommand(new IOException("Daemon not running"));
             }
             DaemonGenerationContext context = daemonContext;
@@ -1064,8 +1098,56 @@ public class DaemonBridge {
                 break;
             }
 
+            case "steer_result": {
+                // Authoritative steer receipt emitted out-of-band by steer-service
+                // through emitDaemonEvent (never on a request stream). Normalize the
+                // envelope here so listeners see one shape, then dispatch exactly
+                // like task_event: ClaudeChatWindow decides which session it
+                // belongs to, and a malformed receipt is dropped rather than
+                // forwarded as a half-filled object.
+                String steerId = primitiveString(obj, "steerId");
+                String status = primitiveString(obj, "status");
+                String sessionId = primitiveString(obj, "sessionId");
+                if (steerId == null || steerId.isEmpty() || status == null || status.isEmpty()) {
+                    LOG.warn("[DaemonBridge] steer_result missing steerId or status, skipping");
+                    break;
+                }
+                JsonObject receipt = new JsonObject();
+                receipt.addProperty("steerId", steerId);
+                receipt.addProperty("status", status);
+                if (sessionId != null) {
+                    receipt.addProperty("sessionId", sessionId);
+                }
+                copyPrimitiveString(obj, receipt, "runtimeSessionEpoch");
+                copyPrimitiveString(obj, receipt, "steerUuid");
+                copyPrimitiveString(obj, receipt, "rowUuid");
+                copyPrimitiveString(obj, receipt, "reason");
+                if (obj.has("atResult") && obj.get("atResult").isJsonPrimitive()
+                        && obj.get("atResult").getAsJsonPrimitive().isBoolean()) {
+                    receipt.addProperty("atResult", obj.get("atResult").getAsBoolean());
+                }
+                LOG.debug("[DaemonBridge] steer_result received: steerId=" + steerId + ", status=" + status);
+                this.dispatchDaemonEvent(event, receipt);
+                break;
+            }
+
             default:
                 LOG.debug("[DaemonBridge] Unhandled daemon event: " + event);
+        }
+    }
+
+    private static String primitiveString(JsonObject obj, String name) {
+        if (obj == null || !obj.has(name) || !obj.get(name).isJsonPrimitive()
+                || !obj.get(name).getAsJsonPrimitive().isString()) {
+            return null;
+        }
+        return obj.get(name).getAsString();
+    }
+
+    private static void copyPrimitiveString(JsonObject source, JsonObject target, String name) {
+        String value = primitiveString(source, name);
+        if (value != null) {
+            target.addProperty(name, value);
         }
     }
 

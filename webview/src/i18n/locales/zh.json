@@ -137,7 +137,31 @@
       "reorderHint": "拖动可排序，聚焦后可用方向键调整",
       "mergedIntoDraft": "排队消息已合并到当前草稿",
       "attachmentsNotRestored": "排队消息的附件未能回填到草稿",
-      "editBlockedAttachments": "该消息的附件无法回填，已保留在队列中"
+      "editBlockedAttachments": "该消息的附件无法回填，已保留在队列中",
+      "steerNow": "插入当前回合",
+      "steerLabel": "将消息 {{position}} 插入当前回合",
+      "steering": "正在插入本回合…",
+      "steered": "已插入本回合",
+      "requeueNow": "重新放回队列",
+      "requeueConfirm": "该消息可能已经执行过，重新放回队列可能导致重复执行。是否继续？",
+      "steer": "插入当前回合",
+      "requeue": "重新放回队列",
+      "requeueLabel": "将消息 {{position}} 重新放回队列"
+    },
+    "steer": {
+      "badgeSteered": "已插入本回合",
+      "badgePending": "正在插入本回合…",
+      "undelivered": "插入的消息未送达，已留在队列中，方便你再次发送。",
+      "rejected": {
+        "no_active_turn": "当前没有运行中的回合可供插入此消息。",
+        "session_mismatch": "在插入此消息前会话已切换。",
+        "runtime_closed": "在插入此消息前 Claude 运行时已关闭。",
+        "unsupported_cli_version": "此 Claude CLI 版本无法将消息插入运行中的回合。",
+        "invalid_steer_id": "插入请求格式不正确，已被拒绝。",
+        "invalid_session": "会话尚未准备好进行此插入。",
+        "attachment_limit": "插入运行中的回合最多只能带 10 个附件。",
+        "message_too_large": "此消息过大，无法插入运行中的回合。"
+      }
     },
     "closePreview": "关闭预览",
     "loadingDropdown": "加载中...",

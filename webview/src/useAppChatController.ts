@@ -16,6 +16,11 @@ import {
   useChatComputations,
 } from './hooks';
 import type { UseWindowCallbacksOptions, UseMessageSenderOptions } from './hooks';
+import type {
+  SteerCallbacksApi,
+  SteerQueueApi,
+  SteerSenderApi,
+} from './hooks/useWindowCallbacks';
 import { isLocalContextCommand } from './hooks/useMessageSender';
 import { useCodexQuestionResponses } from './hooks/useCodexQuestionResponses';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from './hooks/codexCommandDispatcher';
@@ -231,6 +236,17 @@ export const useAppChatController = ({
     clearMessageQueueRef.current();
   }, []);
 
+  // ── Steer wiring ──
+  // The callback layer registers once on mount, before the queue and sender
+  // hooks exist, so both reach it through refs (filled in below).
+  const steerQueueRef = useRef<SteerQueueApi | null>(null);
+  const steerSenderRef = useRef<SteerSenderApi | null>(null);
+  const steerCallbacksRef = useRef<SteerCallbacksApi | null>(null);
+  // Live steer capability advertised by the daemon (`onSteerCapabilities`).
+  // It gates the steer action only; a stale copy would be a permission nobody
+  // enforces, so nothing is cached beyond the current turn.
+  const [steerCapabilities, setSteerCapabilities] = useState<{ steer: boolean }>({ steer: false });
+
   // ── Session management ──
   const {
     showNewSessionConfirm, showInterruptConfirm,
@@ -296,6 +312,15 @@ export const useAppChatController = ({
     setPermissionDialogTimeoutSeconds,
     setStartupHistoryLoadState,
     clearQueuedMessages,
+    // Steer: the callback layer owns receipts; the queue/sender APIs arrive
+    // through refs once their hooks below have been created.
+    steerQueueRef,
+    steerSenderRef,
+    steerCallbacksRef,
+    applySteerCapabilities: setSteerCapabilities,
+    // A session/provider switch invalidates the previous runtime's answer; the
+    // next turn's probe must advertise support again before the button renders.
+    resetSteerCapabilities: () => setSteerCapabilities({ steer: false }),
   });
 
   // ── Message processing ──
@@ -315,6 +340,7 @@ export const useAppChatController = ({
 
   const {
     handleSubmit: hookHandleSubmit,
+    steerMessage: hookSteerMessage,
     interruptSession,
     reasoningCapabilitiesUnconfirmed,
     queueRetryKey,
@@ -348,8 +374,41 @@ export const useAppChatController = ({
     peekQueuedMessage,
     clearQueue,
     reorder: reorderMessageQueue,
-  } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
+    requeue: requeueMessageQueue,
+    markSteering: markQueuedSteering,
+    markSteered: markQueuedSteered,
+    markSteeredFailed: markQueuedSteeredFailed,
+    restore: restoreQueuedMessage,
+    isSteering: isQueuedRowSteering,
+  } = useMessageQueue({
+    // Grace while a steer is still waiting for its receipt: the next queued row
+    // must not dispatch into the turn that steer belongs to. Only `steering`
+    // counts — `steered` / `steered-failed` are settled (design §3.1).
+    // The value is read per render; every attempt transition commits queue
+    // state, which re-renders this component.
+    isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending
+      || (steerCallbacksRef.current?.hasUnsettledSteers() ?? false),
     onExecute: hookHandleSubmit, retryKey: queueRetryKey });
+
+  // Hand the queue and sender APIs to the callback layer through its refs
+  // (registerWindowCallbacks runs once, before these hooks exist).
+  steerQueueRef.current = {
+    peekQueuedMessage,
+    markSteering: markQueuedSteering,
+    markSteered: markQueuedSteered,
+    markSteeredFailed: markQueuedSteeredFailed,
+    restore: restoreQueuedMessage,
+    isSteering: isQueuedRowSteering,
+  };
+  steerSenderRef.current = { steerMessage: hookSteerMessage };
+
+  // The steer action is only offered during a live turn the runtime can accept
+  // it into (design §2.1: the daemon owns the capability, nothing is cached).
+  const canSteer = foregroundOrFollowUpActive && steerCapabilities.steer;
+  const handleSteerFromQueue = useCallback(
+    (id: string) => steerCallbacksRef.current?.handleSteerFromQueue(id) ?? 'blocked',
+    [],
+  );
 
   // The edit flow has to look at a queued message before it removes it.
   const queuedEditSource = useMemo(
@@ -517,6 +576,7 @@ export const useAppChatController = ({
     // Message actions
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    requeueMessageQueue, canSteer, handleSteerFromQueue,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     codexPlan, codexPlanExecutionPending,
     codexCompactionPending,

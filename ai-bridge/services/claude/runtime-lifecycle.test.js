@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildRuntimeSignature, applyDynamicControls, applyPermissionModeToRuntime, createTurnSink } from './runtime-lifecycle.js';
+import { buildRuntimeSignature, applyDynamicControls, applyPermissionModeToRuntime, createTurnSink, emitDaemonEvent } from './runtime-lifecycle.js';
 import { findRuntimeForRequest, rememberRuntime, resetRegistryState } from './runtime-registry.js';
+import { __testing } from './persistent-query-service.js';
 import { createPreToolUseHook } from './permission-mode.js';
 
 // ============================================================================
@@ -828,6 +829,77 @@ test('applyPermissionModeToRuntime ignores a transition completed after disposal
   assert.equal(await result, false);
   assert.equal(runtime.currentPermissionMode, 'default');
   assert.equal(runtime.permissionModeState.value, 'default');
+});
+
+// ============================================================================
+// Steer bookkeeping fields + emitDaemonEvent export (task D1)
+// ============================================================================
+
+test('createRuntime initializes steer bookkeeping fields empty', async () => {
+  // A hanging native async generator keeps the perpetual reader from spinning
+  // or tearing the runtime down while the assertion runs.
+  function createHangingQuery({ prompt, options }) {
+    let closeResolve;
+    const closedSignal = new Promise((resolve) => { closeResolve = resolve; });
+    async function* messages() { await closedSignal; }
+    const generator = messages();
+    return {
+      prompt,
+      options,
+      closed: false,
+      setPermissionMode: async () => {},
+      setModel: async () => {},
+      setMaxThinkingTokens: async () => {},
+      close() { this.closed = true; closeResolve(); },
+      next: () => generator.next(),
+    };
+  }
+  __testing.setQueryFn((args) => createHangingQuery(args));
+
+  let runtime;
+  try {
+    const ctx = await __testing.buildRequestContext(
+      {
+        sessionId: '',
+        runtimeSessionEpoch: 'epoch-steer-fields',
+        cwd: process.cwd(),
+        message: 'hello',
+        model: 'claude-sonnet-4-6',
+      },
+      false,
+      { settings: { env: {} } }
+    );
+    runtime = await __testing.acquireRuntime(ctx);
+
+    assert.ok(runtime.pendingSteers instanceof Map, 'pendingSteers must be a Map');
+    assert.equal(runtime.pendingSteers.size, 0, 'pendingSteers must start empty');
+    assert.equal(runtime.steerWindowOpen, false, 'steerWindowOpen must start false');
+  } finally {
+    await __testing.resetState();
+  }
+});
+
+test('emitDaemonEvent is exported and writes a process-level event via original stdout', () => {
+  assert.equal(typeof emitDaemonEvent, 'function', 'emitDaemonEvent must be importable');
+
+  const written = [];
+  const original = process.stdout._originalStdoutWrite;
+  process.stdout._originalStdoutWrite = function (chunk) { written.push(String(chunk)); };
+  try {
+    emitDaemonEvent('steer_result', 'session-1', { steerId: 'attempt-1', status: 'folded' });
+  } finally {
+    if (original === undefined) delete process.stdout._originalStdoutWrite;
+    else process.stdout._originalStdoutWrite = original;
+  }
+
+  assert.equal(written.length, 1, 'exactly one event must be written');
+  const payload = JSON.parse(written[0].trim());
+  assert.equal(payload.type, 'daemon');
+  assert.equal(payload.event, 'steer_result');
+  assert.equal(payload.sessionId, 'session-1');
+  assert.equal(payload.steerId, 'attempt-1');
+  assert.equal(payload.status, 'folded');
+  assert.equal(payload.id, undefined, 'process-level event must not carry a request id');
 });
 
 console.log('\n✅ All TurnSink tests defined. Run with: node runtime-lifecycle.test.js');

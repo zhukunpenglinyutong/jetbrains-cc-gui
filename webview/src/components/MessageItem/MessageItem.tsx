@@ -263,6 +263,8 @@ export const MessageItem = memo(function MessageItem({
         hasCopyableText={hasCopyableText}
         isQuoted={quotedMessageIndex === messageIndex}
         isCopied={copiedMessageIndex === messageIndex}
+        isSteered={message.steered === true && message.steerPending !== true}
+        isSteerPending={message.steerPending === true}
         onQuote={handleQuoteMessage}
         onCopy={handleCopyMessage}
         t={t}

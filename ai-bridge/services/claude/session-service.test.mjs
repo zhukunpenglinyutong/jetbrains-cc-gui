@@ -14,8 +14,11 @@ import {
   isUserTextMessage,
   isInterruptionMarker,
   loadSessionHistory,
+  rewriteSteeredQueuedCommand,
+  __setSteerLedgerBaseDir,
 } from './session-service.js';
 import { getClaudeProjectKey, getClaudeProjectSessionFilePath } from '../../utils/path-utils.js';
+import { appendSteer, __testing as steerLedgerTesting } from './steer-ledger.js';
 
 
 test('persistJsonlMessage and loadSessionHistory keep using a legacy symlink-keyed session', () => {
@@ -808,3 +811,196 @@ test('channel-manager getSession reads a custom profile only when CLAUDE_CONFIG_
     for (const dir of [tempHome, profile, cwd]) fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// D13 — ledger-backed steer rewrite in both history paths (R2-2)
+// ============================================================================
+
+const D13_SESSION = 'd13-session';
+
+function setupD13Ledger(root, uuids) {
+  // `root` IS the ledger dir (the same seam steer-ledger.__testing.setBaseDir
+  // takes), matching what __setSteerLedgerBaseDir now means.
+  const dir = root;
+  fs.mkdirSync(dir, { recursive: true });
+  const records = uuids.map(steerUuid => ({
+    steerUuid,
+    steerId: `attempt-${steerUuid}`,
+    text: 'x',
+    timestamp: 1700000000000,
+    sessionId: D13_SESSION,
+  }));
+  fs.writeFileSync(
+    path.join(dir, `${D13_SESSION}.jsonl`),
+    records.map(r => JSON.stringify(r)).join('\n') + '\n'
+  );
+}
+
+/** A transcript whose queued_command prompt attachment carries a source_uuid. */
+function writeD13Transcript(file, { sourceUuid, commandMode = 'prompt', origin, withFields = true }) {
+  const attachment = {
+    type: 'queued_command',
+    commandMode,
+    prompt: [{ type: 'text', text: 'use the other file' }],
+  };
+  if (sourceUuid !== undefined) attachment.source_uuid = sourceUuid;
+  const row = {
+    type: 'attachment',
+    sessionId: D13_SESSION,
+    attachment,
+  };
+  if (withFields) {
+    row.uuid = 'row-uuid-1';
+    row.parentUuid = 'parent-uuid-1';
+    row.timestamp = '2026-01-01T10:00:00Z';
+  }
+  if (origin !== undefined) row.origin = origin;
+  // A leading user row establishes the sessionId and a normal turn.
+  fs.writeFileSync(file, [
+    JSON.stringify({ type: 'user', sessionId: D13_SESSION, uuid: 'u0', message: { role: 'user', content: 'start' } }),
+    JSON.stringify(row),
+  ].join('\n') + '\n');
+}
+
+function withD13Ledger(uuids, body) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-gui-d13-ledger-'));
+  setupD13Ledger(root, uuids);
+  __setSteerLedgerBaseDir(root);
+  return Promise.resolve()
+    .then(body)
+    .finally(() => {
+      __setSteerLedgerBaseDir(null);
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+}
+
+function tempD13File(body) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-gui-d13-transcript-'));
+  const file = path.join(dir, 'session.jsonl');
+  return Promise.resolve()
+    .then(() => body(file))
+    .finally(() => fs.rmSync(dir, { recursive: true, force: true }));
+}
+
+test('D13: rewriteSteeredQueuedCommand rewrites only a ledger hit, copying content blocks verbatim', () => {
+  const ledger = { has: uuid => uuid === 'steer-uuid' };
+  const content = [{ type: 'text', text: 'use the other file' }, { type: 'image', source: { type: 'base64', data: 'AAA' } }];
+  const msg = {
+    type: 'attachment',
+    uuid: 'row-uuid-1',
+    parentUuid: 'parent-uuid-1',
+    timestamp: '2026-01-01T10:00:00Z',
+    attachment: { type: 'queued_command', commandMode: 'prompt', prompt: content, source_uuid: 'steer-uuid' },
+  };
+  const result = rewriteSteeredQueuedCommand(msg, ledger);
+  assert.equal(result.type, 'user');
+  assert.equal(result.steered, true);
+  assert.equal(result.message.role, 'user');
+  assert.equal(result.message.content, content, 'content blocks copied by reference, not stringified');
+  assert.equal(result.uuid, 'row-uuid-1');
+  assert.equal(result.parentUuid, 'parent-uuid-1');
+  assert.equal(result.timestamp, '2026-01-01T10:00:00Z');
+});
+
+test('D13: rewriteSteeredQueuedCommand leaves misses untouched (peer origin, no source_uuid, wrong mode)', () => {
+  const ledger = { has: uuid => uuid === 'steer-uuid' };
+  const passThrough = [
+    { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'x', source_uuid: 'foreign' }, origin: { kind: 'peer' } },
+    { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'x' } },
+    { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: 'x', source_uuid: 'steer-uuid' } },
+    { type: 'user', message: { role: 'user', content: 'x' } },
+  ];
+  for (const msg of passThrough) {
+    assert.deepEqual(rewriteSteeredQueuedCommand(msg, ledger), msg, 'non-hits pass through unchanged');
+  }
+  // A ledger hit is rewritten regardless of origin.kind — the rewrite is by
+  // source_uuid only, never by origin (design §3 R2-2).
+  const peerHit = {
+    type: 'attachment', uuid: 'r',
+    attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'x', source_uuid: 'steer-uuid' },
+    origin: { kind: 'peer' },
+  };
+  assert.equal(rewriteSteeredQueuedCommand(peerHit, ledger).steered, true);
+});
+
+test('D13: ledger hit rewrites in BOTH full and paginated history, keeping the three fields and content', () => withD13Ledger(['steer-uuid'], () => tempD13File(file => {
+  writeD13Transcript(file, { sourceUuid: 'steer-uuid' });
+
+  const full = buildSessionMessagesPayload(file);
+  assert.equal(full.success, true);
+  const fullSteer = full.messages.find(m => m.steered === true);
+  assert.ok(fullSteer, 'full history must rewrite the ledger hit');
+  assert.equal(fullSteer.type, 'user');
+  assert.deepEqual(fullSteer.message.content, [{ type: 'text', text: 'use the other file' }]);
+  assert.equal(fullSteer.uuid, 'row-uuid-1');
+  assert.equal(fullSteer.parentUuid, 'parent-uuid-1');
+  assert.equal(fullSteer.timestamp, '2026-01-01T10:00:00Z');
+
+  const page = buildSessionMessagesPagePayload(file, null, 30);
+  const pageSteer = page.messages.find(m => m.steered === true);
+  assert.ok(pageSteer, 'paginated history must rewrite the ledger hit');
+  assert.equal(pageSteer.type, 'user');
+  assert.deepEqual(pageSteer.message.content, [{ type: 'text', text: 'use the other file' }]);
+  assert.equal(pageSteer.uuid, 'row-uuid-1');
+  assert.equal(pageSteer.parentUuid, 'parent-uuid-1');
+  assert.equal(pageSteer.timestamp, '2026-01-01T10:00:00Z');
+})));
+
+test('D13: the writer (appendSteer) and the reader (SteerLedger) agree on the ledger location', async () => {
+  // Contract test: steer-service writes records via steer-ledger.appendSteer,
+  // history reading resolves them via session-service's SteerLedger. Both must
+  // resolve the *same* file from the same override, or a steer silently loses
+  // its user row on reload. This test drives the real writer and the real
+  // reader against one temp dir instead of hand-writing the JSONL.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-gui-d13-contract-'));
+  steerLedgerTesting.setBaseDir(root);
+  __setSteerLedgerBaseDir(root);
+  try {
+    await appendSteer(D13_SESSION, {
+      steerUuid: 'steer-uuid',
+      steerId: 'attempt-steer-uuid',
+      text: 'use the other file',
+      timestamp: 1700000000000,
+    });
+
+    await tempD13File(async file => {
+      writeD13Transcript(file, { sourceUuid: 'steer-uuid' });
+      const full = buildSessionMessagesPayload(file);
+      const steerRow = full.messages.find(m => m.steered === true);
+      assert.ok(steerRow, 'a record written by appendSteer must be readable by the history rewrite');
+      assert.deepEqual(steerRow.message.content, [{ type: 'text', text: 'use the other file' }]);
+
+      const page = buildSessionMessagesPagePayload(file, null, 30);
+      assert.ok(page.messages.some(m => m.steered === true), 'paginated history resolves the same file');
+    });
+  } finally {
+    steerLedgerTesting.setBaseDir(null);
+    __setSteerLedgerBaseDir(null);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('D13: empty ledger leaves full and paginated output equal to the ledger-free baseline', () => withD13Ledger([], () => tempD13File(file => {
+  writeD13Transcript(file, { sourceUuid: 'steer-uuid' });
+  const before = fs.readFileSync(file, 'utf8');
+  // The baseline is the same transcript parsed with no ledger seam at all:
+  // with an empty ledger the rewrite must be a no-op, not merely "not steered".
+  const baseline = JSON.parse(JSON.stringify(
+    buildSessionMessagesPayload(file).messages
+  ));
+
+  const full = buildSessionMessagesPayload(file);
+  const page = buildSessionMessagesPagePayload(file, null, 30);
+  assert.equal(full.messages.some(m => m.steered === true), false);
+  assert.equal(page.messages.some(m => m.steered === true), false);
+  // Every full-history row must equal its raw transcript row field-for-field:
+  // the only permitted transformation is the task-notification reshape, and
+  // this transcript has none.
+  const rawRows = before.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(full.messages, rawRows, 'no rewrite at all with an empty ledger');
+  assert.deepEqual(full.messages, baseline, 'repeat builds are stable');
+  const steerRow = full.messages.find(m => m.type === 'attachment');
+  assert.ok(steerRow, 'with an empty ledger the attachment passes through unchanged');
+  assert.equal(steerRow.attachment.source_uuid, 'steer-uuid');
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'history builders must not mutate the transcript file');
+})));

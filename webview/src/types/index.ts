@@ -109,6 +109,12 @@ export interface ClaudeMessage {
    * across text/tool_use transitions without merging into adjacent turns.
    */
   __interTurn?: boolean;
+  /** True on a user row the CLI persisted for a steer (`raw.steered` mirrors it). */
+  steered?: boolean;
+  /** Frontend steer attempt id; receipts are matched on this value. */
+  steerId?: string;
+  /** True while the CLI has not folded the steer into the running turn yet. */
+  steerPending?: boolean;
   [key: string]: unknown;
 }
 

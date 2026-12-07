@@ -21,6 +21,16 @@ import {
 let cachedQueryFn = null;
 const FOLLOW_UP_ACTIVITY_EVENT = 'claude_follow_up_activity';
 
+// Steer fold detection lives in steer-service.js, which imports this module.
+// Register it from persistent-query-service to avoid a circular import. The
+// perpetual reader calls it on every message so a CLI fold that lands after
+// the foreground result (inter-turn) is still recognized instead of being
+// silently consumed and later reported as a false `undelivered`.
+let interTurnSteerFolder = null;
+export function setInterTurnSteerFolder(fn) {
+  interTurnSteerFolder = typeof fn === 'function' ? fn : null;
+}
+
 import { withExecutionScope } from '../../utils/execution-scope.js';
 import { claudeCliSdkOptions } from '../../utils/claude-cli-path.js';
 
@@ -446,6 +456,11 @@ async function createRuntime(requestContext, callbacks) {
     // has not. readerProgress: ticks per message the perpetual reader routes.
     cliTurnInFlight: false,
     readerProgress: 0,
+    // Steer bookkeeping. pendingSteers maps CLI uuid -> pending steer record;
+    // steerWindowOpen gates injection to the active foreground turn.
+    // (settledSteerUuids is created lazily by steer-service.ensureSteerMaps.)
+    pendingSteers: new Map(),
+    steerWindowOpen: false,
     // Async Agent/Task sidechains may continue after the foreground result.
     // The idle reaper must wait for their terminal notifications.
     backgroundTaskIds: new Set(),
@@ -782,6 +797,16 @@ export function startPerpetualReader(runtime, callbacks) {
           continue;
         }
 
+        // A steer consumed by the CLI can be folded after the foreground result,
+        // i.e. while this reader is in its inter-turn phase. executeTurn runs the
+        // same detection on the in-turn path (persistent-query-service.js), so do
+        // it here only when there is no active sink. Without this, the fold frame
+        // is silently consumed and the steer is later reported as a false
+        // `undelivered`, leaving the webview row as `steered-failed`.
+        if (!turnSink && interTurnSteerFolder && interTurnSteerFolder(runtime, msg)) {
+          continue;
+        }
+
         // Dual-mode routing: check if we're in an active turn or inter-turn period
         if (turnSink) {
           // The reader can drain the next follow-up before executeTurn resumes
@@ -1099,4 +1124,4 @@ export async function cleanupStaleSessionRuntimes(callbacks) {
   return cleanupSessionsFromRegistry((runtime) => disposeRuntime(runtime, callbacks), { waitForDisposal: false });
 }
 
-export { beginRuntimeTurn, endRuntimeTurn, touchRuntime, applyDynamicControls };
+export { beginRuntimeTurn, endRuntimeTurn, touchRuntime, applyDynamicControls, emitDaemonEvent };

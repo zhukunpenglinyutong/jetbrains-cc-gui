@@ -139,7 +139,31 @@
       "reorderHint": "Drag to reorder, or focus and use arrow keys",
       "mergedIntoDraft": "Queued message added to the current draft",
       "attachmentsNotRestored": "Attachments from the queued message were not restored",
-      "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue"
+      "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue",
+      "steerNow": "Insert into the running turn",
+      "steerLabel": "Steer message {{position}}",
+      "steering": "Inserting into this turn…",
+      "steered": "Inserted into this turn",
+      "requeueNow": "Put back in the queue",
+      "requeueConfirm": "This message may already have been executed. Putting it back in the queue can run it a second time. Continue?",
+      "steer": "Insert into the running turn",
+      "requeue": "Put back in the queue",
+      "requeueLabel": "Requeue message {{position}}"
+    },
+    "steer": {
+      "badgeSteered": "Inserted into this turn",
+      "badgePending": "Inserting into this turn…",
+      "undelivered": "A steered message was not delivered. It stays in the queue so you can send it again.",
+      "rejected": {
+        "no_active_turn": "There is no running turn to insert this message into.",
+        "session_mismatch": "The session changed before this message could be inserted.",
+        "runtime_closed": "The Claude runtime closed before this message could be inserted.",
+        "unsupported_cli_version": "This Claude CLI version cannot insert messages into a running turn.",
+        "invalid_steer_id": "The insert request was rejected as malformed.",
+        "invalid_session": "The session was not ready for this insert.",
+        "attachment_limit": "Too many attachments to insert into a running turn (limit 10).",
+        "message_too_large": "This message is too large to insert into a running turn."
+      }
     },
     "closePreview": "Close preview",
     "loadingDropdown": "Loading...",

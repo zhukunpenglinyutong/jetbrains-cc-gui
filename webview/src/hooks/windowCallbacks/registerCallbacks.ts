@@ -39,6 +39,8 @@ import { registerSessionAndSdkCallbacks } from './registerCallbacks/sessionCallb
 import { registerUsageModeCallbacks } from './registerCallbacks/usageModeCallbacks';
 import { registerPermissionCallbacks } from './registerCallbacks/permissionCallbacks';
 import { registerAgentAndSelectionCallbacks } from './registerCallbacks/agentCallbacks';
+import { registerSteerCallbacks } from './registerCallbacks/steerCallbacks';
+import { handleSteerFolded } from './registerCallbacks/streamingCallbacks';
 import { sendBridgeEvent } from '../../utils/bridge';
 import {
   isCurrentSubagentResponse,
@@ -74,6 +76,11 @@ export function registerWindowCallbacks(
   // Session transition helpers
   // -------------------------------------------------------------------------
 
+  // The steer state machine is created below (after the reset closure needs it),
+  // so the reset reaches it through this holder. Null until registration, which
+  // keeps a reset that lands during mount harmless.
+  let steerCallbacks: ReturnType<typeof registerSteerCallbacks> | null = null;
+
   const resetTransientUiState = buildResetTransientUiState({
     clearToasts: options.clearToasts,
     setStatus: options.setStatus,
@@ -93,6 +100,10 @@ export function registerWindowCallbacks(
     streamingTurnIdRef: options.streamingTurnIdRef,
     clearQueuedMessages: options.clearQueuedMessages,
     setStartupHistoryLoadState: options.setStartupHistoryLoadState,
+    // Only the accepted transition path runs this reset, so a failed swap keeps
+    // its attempts for the session that is still on screen.
+    resetSteerState: () => steerCallbacks?.resetSteerState(),
+    resetSteerCapabilities: options.resetSteerCapabilities,
   });
 
   // Expose as single entry point for session transition cleanup.
@@ -106,6 +117,28 @@ export function registerWindowCallbacks(
 
   const flushDeferredInterTurnOutput = registerMessageCallbacks(options, resetTransientUiState, requestHistoryRenderCommit);
   registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
+
+  // Steer capability probe (design §2.1): once per foreground Claude turn, on
+  // `onStreamStart`. The answer is the only source of `capabilities.steer`, so
+  // nothing is cached here and a turn with no live runtime answers false. A
+  // replay re-establishes a turn whose page was reloaded, so it probes too —
+  // the capability state died with the old page.
+  const streamStartHandler = window.onStreamStart;
+  if (streamStartHandler) {
+    window.onStreamStart = (mode?: string | boolean) => {
+      streamStartHandler(mode);
+      if (window.__sessionTransitioning) return;
+      if (options.currentProviderRef.current !== 'claude') return;
+      // A Claude turn with a live CLI supports steer (the daemon's own gate is
+      // cancelAsyncMessage, which a live Claude SDK runtime always has). The
+      // request/response probe can be lost in the daemon-start race, so enable
+      // optimistically and let an explicit `steer:false` answer turn it off.
+      // A click against an unsupported runtime is rejected and requeued, never
+      // dropped, so a briefly stale button is safe.
+      options.applySteerCapabilities?.({ steer: true });
+      sendBridgeEvent('steerCapabilitiesRequest', '');
+    };
+  }
   registerSessionAndSdkCallbacks(options, tRef);
   registerUsageModeCallbacks(options);
   registerPermissionCallbacks(options, () => tRef.current);
@@ -115,6 +148,45 @@ export function registerWindowCallbacks(
   registerAgentAndSelectionCallbacks(options);
 
   window.onSubagentHistoryChunk = appendSubagentHistoryChunk;
+
+  // Steer receipts and capability answers. The state machine is registered once
+  // here; its queue/sender dependencies reach it through refs because the queue
+  // hook is created after this mount. Every steer option is optional so a build
+  // without steer wiring still registers the handlers (a missing handler would
+  // make every receipt vanish at runtime).
+  if (options.steerQueueRef && options.steerSenderRef) {
+    steerCallbacks = registerSteerCallbacks({
+      addToast: options.addToast,
+      setMessages: options.setMessages,
+      currentSessionIdRef: options.currentSessionIdRef,
+      steerQueueRef: options.steerQueueRef,
+      steerSenderRef: options.steerSenderRef,
+      // A folded steer is rendered by the streaming callbacks (atResult opens
+      // no placeholder); fall back to the option for callers that wire their own.
+      onSteerFolded: options.onSteerFolded ?? handleSteerFolded,
+    }, tRef);
+    if (options.steerCallbacksRef) {
+      options.steerCallbacksRef.current = steerCallbacks;
+    }
+  } else {
+    // No queue wiring (e.g. an early mount before the queue hook exists): keep
+    // the receipt reachable instead of letting it vanish at runtime.
+    window.onSteerReceipt = (json: string) => {
+      try {
+        window.dispatchEvent(new CustomEvent('steer-receipt', { detail: JSON.parse(json) }));
+      } catch {
+        // Ignore malformed receipts; the authoritative one may still arrive.
+      }
+    };
+  }
+  window.onSteerCapabilities = (json: string) => {
+    try {
+      const capabilities = JSON.parse(json) as { steer?: unknown };
+      options.applySteerCapabilities?.({ steer: !!capabilities.steer });
+    } catch {
+      // Ignore malformed capability answers; the probe runs again next turn.
+    }
+  };
 
   window.onCodexWorkspaceDiff = (json: string) => {
     try {

@@ -498,6 +498,71 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
     }
 
     /**
+     * Forward an authoritative steer receipt to the webview.
+     *
+     * <p>The receipt is only delivered while it belongs to the session this
+     * adapter is bound to: a receipt that arrives after a session switch must
+     * not settle a queue row in the newly selected session.
+     */
+    @Override
+    public void onSteerReceipt(JsonObject receipt) {
+        if (isInactive() || receipt == null) {
+            return;
+        }
+        if (!belongsToCurrentSession(receipt)) {
+            LOG.debug("[Steer] Dropping receipt for a session this adapter no longer owns");
+            return;
+        }
+        jsTarget.callJavaScript("onSteerReceipt", JsUtils.escapeJs(receipt.toString()));
+    }
+
+    /**
+     * Forward the live runtime's steer capability to the webview.
+     *
+     * <p>Capabilities are session-scoped for the same reason as receipts: a
+     * late answer for the previous session must not advertise steer support for
+     * the current one.
+     */
+    @Override
+    public void onSteerCapabilities(JsonObject capabilities) {
+        if (isInactive() || capabilities == null) {
+            return;
+        }
+        // Unlike a message receipt, a capability answer is just a live boolean
+        // ("can this provider steer") probed at the START of a turn — often
+        // before the session id is published, and sometimes for a session the
+        // adapter has not bound yet. Filtering it by session silently hid the
+        // steer button on the turn that needed it. Cross-session staleness is
+        // handled on the webview side, which clears capabilities on every
+        // session/provider switch and re-probes each turn.
+        jsTarget.callJavaScript("onSteerCapabilities", JsUtils.escapeJs(capabilities.toString()));
+    }
+
+    /**
+     * Whether a steer payload names the session this adapter is bound to.
+     *
+     * <p>Matches the window-level rule exactly (ClaudeChatWindow's
+     * isSteerResultForSession): before any session id is published there is
+     * nothing to compare against and the payload is forwarded, but once a
+     * session is bound a payload with no id — or an empty one — is not
+     * attributable and is dropped. The two filters must not disagree, or a
+     * receipt could pass one and be discarded by the other.
+     */
+    private boolean belongsToCurrentSession(JsonObject payload) {
+        String bound = lastSessionId.get();
+        if (bound == null || bound.isEmpty()) {
+            return true;
+        }
+        if (!payload.has("sessionId") || payload.get("sessionId").isJsonNull()
+                || !payload.get("sessionId").isJsonPrimitive()
+                || !payload.get("sessionId").getAsJsonPrimitive().isString()) {
+            return false;
+        }
+        String claimed = payload.get("sessionId").getAsString();
+        return claimed != null && !claimed.isEmpty() && bound.equals(claimed);
+    }
+
+    /**
      * Dispose internal resources. Call when the parent window is disposed.
      */
     public void dispose() {

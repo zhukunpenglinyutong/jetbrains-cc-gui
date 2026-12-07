@@ -3,13 +3,93 @@
  * Responsible for session persistence and history message management.
  */
 
-import { existsSync, createReadStream, mkdirSync, appendFileSync, statSync, openSync, readSync, closeSync } from 'fs';
-import { dirname } from 'path';
+import { existsSync, createReadStream, mkdirSync, appendFileSync, statSync, openSync, readSync, closeSync, readFileSync } from 'fs';
+import { dirname, join } from 'path';
 import { randomUUID } from 'crypto';
 import { createInterface } from 'readline';
-import { getExistingClaudeProjectSessionFilePath } from '../../utils/path-utils.js';
+import { getCodemossDir, getExistingClaudeProjectSessionFilePath } from '../../utils/path-utils.js';
 import { selectConversationChain } from './conversation-chain.js';
 import { extractTaskNotificationXml } from './task-notification-parser.js';
+
+// Test seam: overrides the ledger DIRECTORY (same semantics as steer-ledger.js's
+// __testing.setBaseDir, which the writer uses). Null means ~/.codemoss/steer-ledger.
+let steerLedgerDirOverride = null;
+
+const STEER_SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * Synchronous view of a session's steer ledger. History builders are sync, so
+ * they read the ledger file written by steer-ledger.js (appendSteer) directly
+ * instead of using that module's async API. `has()` answers whether a CLI
+ * attachment's source_uuid belongs to a steer injected this session.
+ */
+class SteerLedger {
+  constructor(sessionId) {
+    this.uuids = new Set();
+    if (typeof sessionId !== 'string' || !STEER_SESSION_ID_RE.test(sessionId)) return;
+    // Same directory the writer (steer-ledger.appendSteer) uses: the ledger dir
+    // directly, defaulting to ~/.codemoss/steer-ledger.
+    const root = steerLedgerDirOverride ?? join(getCodemossDir(), 'steer-ledger');
+    const file = join(root, `${sessionId}.jsonl`);
+    try {
+      const text = readFileSync(file, 'utf8');
+      for (const line of text.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const record = JSON.parse(trimmed);
+          if (record && typeof record.steerUuid === 'string' && record.steerUuid) {
+            this.uuids.add(record.steerUuid);
+          }
+        } catch { /* ignore a torn line */ }
+      }
+    } catch (error) {
+      // A missing ledger means "no steers this session" — the common case.
+      if (error?.code !== 'ENOENT' && error?.code !== 'EISDIR') {
+        // Other read errors are non-fatal too: history must still load.
+      }
+    }
+  }
+
+  has(uuid) {
+    return typeof uuid === 'string' && this.uuids.has(uuid);
+  }
+}
+
+/** First string sessionId carried by a parsed transcript, or null. */
+function sessionIdFromMessages(messages) {
+  if (!Array.isArray(messages)) return null;
+  for (const message of messages) {
+    if (message && typeof message.sessionId === 'string' && message.sessionId) return message.sessionId;
+  }
+  return null;
+}
+
+/**
+ * Rewrite a CLI-persisted steered `queued_command` attachment into the user row
+ * the host can forward, so it survives history reload (review item R2-2).
+ * Matching is strictly by source_uuid being present in the ledger — never by
+ * prompt text and never by origin.kind. Content blocks are copied verbatim.
+ */
+export function rewriteSteeredQueuedCommand(msg, ledger) {
+  const attachment = msg?.attachment;
+  if (msg?.type !== 'attachment' || !attachment || attachment.type !== 'queued_command') return msg;
+  if (attachment.commandMode !== 'prompt') return msg;
+  const sourceUuid = attachment.source_uuid;
+  if (typeof sourceUuid !== 'string' || !sourceUuid) return msg;
+  if (!ledger || typeof ledger.has !== 'function' || !ledger.has(sourceUuid)) return msg;
+
+  const rewritten = {
+    type: 'user',
+    steered: true,
+    message: { role: 'user', content: attachment.prompt },
+  };
+  // Preserve the fields rewind/uuid-sync depend on, only when present.
+  for (const field of ['uuid', 'parentUuid', 'timestamp']) {
+    if (Object.prototype.hasOwnProperty.call(msg, field)) rewritten[field] = msg[field];
+  }
+  return rewritten;
+}
 
 /**
  * Write a JSON payload as a single stdout line and await the flush.
@@ -253,6 +333,7 @@ export function buildSessionMessagesPayload(sessionFile) {
   if (parsed.malformedLineNumbers.length > 0) {
     console.warn('[SESSION_HISTORY_MALFORMED_LINES]', parsed.malformedLineNumbers.join(','));
   }
+  const steerLedger = new SteerLedger(sessionIdFromMessages(parsed.messages));
   const messages = selectConversationChain(parsed.messages)
     // Drop the CLI's synthetic "[Request interrupted by user]" user rows.
     // They are turn-abort bookkeeping the CLI persists into the transcript,
@@ -279,7 +360,9 @@ export function buildSessionMessagesPayload(sessionFile) {
           message: { role: 'user', content: extractTaskNotificationXml(msg) },
         }];
       }
-      return [msg];
+      // Ledger-backed steer rewrite: a source_uuid we injected this session
+      // becomes a user row so it survives reload. Matching is by uuid only.
+      return [rewriteSteeredQueuedCommand(msg, steerLedger)];
     });
 
   return { success: true, messages };
@@ -437,6 +520,9 @@ function isTurnStart(message) {
     typeof message.uuid === 'string' &&
     message.isCompactSummary !== true &&
     message.isMeta !== true &&
+    // A steered row is an insertion into the current turn, not a new turn
+    // start; it must not become a rewind anchor (design §4 rewind decision).
+    message.steered !== true &&
     !isInterruptionMarker(message) &&
     !/^\s*<local-command-(?:caveat|std(?:out|err))>/.test(extractTextContent(message))
   );
@@ -536,6 +622,7 @@ export function buildSessionMessagesPagePayload(sessionFile, beforeTurn = null, 
 
   const parsed = parseJsonlFile(sessionFile);
   const sessionTitle = extractSessionTitle(parsed.messages);
+  const steerLedger = new SteerLedger(sessionIdFromMessages(parsed.messages));
   const messages = selectConversationChain(parsed.messages)
     .filter(msg => !(msg.type === 'user' && isInterruptionMarker(msg)))
     .flatMap(msg => {
@@ -545,7 +632,8 @@ export function buildSessionMessagesPagePayload(sessionFile, beforeTurn = null, 
           message: { role: 'user', content: extractTaskNotificationXml(msg) },
         }];
       }
-      return [msg];
+      // Same ledger-backed steer rewrite as the full-history path (R2-2).
+      return [rewriteSteeredQueuedCommand(msg, steerLedger)];
     });
 
   // Manual compact writes the boundary and summary ahead of the command.
@@ -626,4 +714,13 @@ export async function getSessionMessagesPage(sessionId, cwd = null, beforeTurn =
       error: error.message
     });
   }
+}
+
+/**
+ * Test seam for the steer ledger DIRECTORY — same semantics as
+ * steer-ledger.js's __testing.setBaseDir (the writer). Pass null to restore
+ * ~/.codemoss/steer-ledger.
+ */
+export function __setSteerLedgerBaseDir(ledgerDir) {
+  steerLedgerDirOverride = typeof ledgerDir === 'string' && ledgerDir ? ledgerDir : null;
 }

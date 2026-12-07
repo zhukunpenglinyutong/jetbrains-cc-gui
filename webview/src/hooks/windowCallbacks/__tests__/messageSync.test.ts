@@ -602,6 +602,130 @@ describe('appendOptimisticMessageIfMissing', () => {
 });
 
 // ---------------------------------------------------------------------------
+// appendOptimisticMessageIfMissing — pending steer bubbles (R1-5)
+// ---------------------------------------------------------------------------
+
+describe('appendOptimisticMessageIfMissing steer bubbles', () => {
+  const makeSteerBubble = (content: string, steerId: string, timestamp?: string): ClaudeMessage =>
+    makeUserMsg(content, {
+      isOptimistic: true,
+      steered: true,
+      steerId,
+      steerPending: true,
+      timestamp: timestamp ?? new Date().toISOString(),
+      raw: { steerId, steered: true } as any,
+    });
+
+  it('keeps a pending steer whose text repeats an earlier user message', () => {
+    const earlier = makeUserMsg('continue', { timestamp: '2026-04-26T00:00:00.000Z' });
+    const steer = makeSteerBubble('continue', 'steer-1');
+    // The snapshot has the earlier copy of the same text but no steer row yet.
+    const next = [earlier, makeAssistantMsg('working on it')];
+
+    const result = appendOptimisticMessageIfMissing([earlier, steer], next);
+
+    expect(result).toHaveLength(3);
+    expect(result[2]).toBe(steer);
+  });
+
+  it('keeps two back-to-back pending steers that are not the tail', () => {
+    const first = makeSteerBubble('yes', 'steer-1');
+    const second = makeSteerBubble('yes', 'steer-2');
+    const tail = makeUserMsg('a normal message', { timestamp: new Date().toISOString() });
+    // The tail is a non-optimistic row, so the old early return would have
+    // dropped both steers before this change.
+    const next = [makeAssistantMsg('answer')];
+
+    const result = appendOptimisticMessageIfMissing([first, second, tail], next);
+
+    expect(result).toHaveLength(3);
+    expect(result[1]).toBe(first);
+    expect(result[2]).toBe(second);
+  });
+
+  it('does not duplicate a steer the snapshot already carries by id', () => {
+    const steer = makeSteerBubble('continue', 'steer-1');
+    const backendCopy = makeUserMsg('continue', {
+      timestamp: steer.timestamp,
+      raw: { steerId: 'steer-1' } as any,
+    });
+
+    const result = appendOptimisticMessageIfMissing([steer], [backendCopy]);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toBe(backendCopy);
+  });
+
+  it('keeps a folded steer bubble while the snapshot has no persisted copy', () => {
+    // The daemon drops the queued_command attachment and Java inserts no live
+    // row, so after the fold the transcript copy is the only one until history
+    // is rewritten. A snapshot without it must not blank the bubble.
+    const settled = makeUserMsg('continue', {
+      steered: true,
+      steerId: 'steer-1',
+      steerPending: false,
+      timestamp: new Date().toISOString(),
+    });
+
+    const next = [makeAssistantMsg('answer')];
+    const result = appendOptimisticMessageIfMissing([settled], next);
+
+    expect(result).toHaveLength(2);
+    expect(result[1]).toBe(settled);
+  });
+
+  it('drops a folded steer bubble once the snapshot carries its persisted copy', () => {
+    const settled = makeUserMsg('continue', {
+      steered: true,
+      steerId: 'steer-1',
+      steerPending: false,
+      timestamp: new Date().toISOString(),
+    });
+    // The rewritten history row is a plain user row with the same text.
+    const persisted = makeUserMsg('continue', { timestamp: new Date().toISOString() });
+
+    const result = appendOptimisticMessageIfMissing([settled], [persisted]);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toBe(persisted);
+  });
+
+  it('keeps a folded steer whose text repeats an earlier message until its own copy lands', () => {
+    // The earlier "continue" must not be mistaken for the folded steer's copy.
+    const earlier = makeUserMsg('continue', { timestamp: '2026-04-26T00:00:00.000Z' });
+    const settled = makeUserMsg('continue', {
+      steered: true,
+      steerId: 'steer-1',
+      steerPending: false,
+      timestamp: new Date().toISOString(),
+    });
+
+    // Snapshot still has only the earlier copy (count 1, unchanged).
+    const result = appendOptimisticMessageIfMissing([earlier, settled], [earlier]);
+    expect(result).toHaveLength(2);
+    expect(result[1]).toBe(settled);
+
+    // Once a second copy arrives, the folded bubble is superseded.
+    const persisted = makeUserMsg('continue', { timestamp: new Date().toISOString() });
+    const superseded = appendOptimisticMessageIfMissing([earlier, settled], [earlier, persisted]);
+    expect(superseded).toHaveLength(2);
+    expect(superseded[1]).toBe(persisted);
+  });
+
+  it('still matches an optimistic tail that is itself a pending steer', () => {
+    const ts = new Date().toISOString();
+    const steer = makeSteerBubble('continue', 'steer-1', ts);
+    const backendCopy = makeUserMsg('continue', { timestamp: ts });
+
+    const result = appendOptimisticMessageIfMissing([steer], [backendCopy]);
+
+    // The tail optimistic merge matched the backend copy: exactly one row.
+    expect(result).toHaveLength(1);
+    expect(result[0]).toBe(backendCopy);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // preserveLastAssistantIdentity
 // ---------------------------------------------------------------------------
 

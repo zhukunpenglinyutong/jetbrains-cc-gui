@@ -116,7 +116,31 @@
       "reorderHint": "Arraste para reordenar ou use as setas após focar",
       "mergedIntoDraft": "A mensagem na fila foi adicionada ao rascunho atual",
       "attachmentsNotRestored": "Os anexos da mensagem na fila não foram restaurados",
-      "editBlockedAttachments": "Seus anexos não podem ser restaurados aqui, a mensagem permanece na fila"
+      "editBlockedAttachments": "Seus anexos não podem ser restaurados aqui, a mensagem permanece na fila",
+      "steerNow": "Inserir no turno em execução",
+      "steerLabel": "Inserir mensagem {{position}} no turno",
+      "steering": "Inserindo neste turno…",
+      "steered": "Inserido neste turno",
+      "requeueNow": "Colocar de volta na fila",
+      "requeueConfirm": "Esta mensagem pode já ter sido executada. Colocá-la de volta na fila pode executá-la uma segunda vez. Continuar?",
+      "steer": "Inserir no turno em execução",
+      "requeue": "Colocar de volta na fila",
+      "requeueLabel": "Colocar a mensagem {{position}} de volta na fila"
+    },
+    "steer": {
+      "badgeSteered": "Inserido neste turno",
+      "badgePending": "Inserindo neste turno…",
+      "undelivered": "A mensagem inserida não foi entregue. Ela permanece na fila para você enviá-la de novo.",
+      "rejected": {
+        "no_active_turn": "Não há nenhum turno em execução para inserir esta mensagem.",
+        "session_mismatch": "A sessão mudou antes que esta mensagem pudesse ser inserida.",
+        "runtime_closed": "O runtime do Claude fechou antes de inserir esta mensagem.",
+        "unsupported_cli_version": "Esta versão da CLI do Claude não insere mensagens em um turno em execução.",
+        "invalid_steer_id": "A solicitação de inserção foi rejeitada por estar malformada.",
+        "invalid_session": "A sessão não estava pronta para esta inserção.",
+        "attachment_limit": "Anexos demais para inserir em um turno em execução (limite 10).",
+        "message_too_large": "Esta mensagem é grande demais para ser inserida em um turno em execução."
+      }
     },
     "closePreview": "Fechar visualização",
     "loadingDropdown": "Carregando...",

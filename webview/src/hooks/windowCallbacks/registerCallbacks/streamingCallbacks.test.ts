@@ -9,8 +9,12 @@
  *   earlier content in a duplicate bubble);
  * - the normal path appends a fresh streaming bubble.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { registerStreamingCallbacks, collectUnresolvedToolUseIds } from './streamingCallbacks';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { useState } from 'react';
+import { registerStreamingCallbacks, collectUnresolvedToolUseIds, handleSteerFolded } from './streamingCallbacks';
+import { registerSteerCallbacks } from './steerCallbacks';
+import { useMessageQueue } from '../../useMessageQueue';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage } from '../../../types';
 
@@ -27,7 +31,11 @@ it('never marks native async questions as denied when the originating stream end
   }
 });
 
-function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) {
+function createHarness(
+  initialMessages: ClaudeMessage[],
+  turnIdCounter: number,
+  extraOptions: Partial<UseWindowCallbacksOptions> = {},
+) {
   let messages = [...initialMessages];
   let blockResetCount = 0;
 
@@ -62,6 +70,7 @@ function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) 
     patchAssistantForStreaming: (message: ClaudeMessage) => message,
     findLastAssistantIndex: (list: ClaudeMessage[]) =>
       list.reduce((acc, m, i) => (m.type === 'assistant' ? i : acc), -1),
+    ...extraOptions,
   } as unknown as UseWindowCallbacksOptions;
 
   registerStreamingCallbacks(options);
@@ -553,5 +562,148 @@ describe('onStreamEnd append guard for a pending backend snapshot', () => {
     // The conflicting streaming bubble is left untouched.
     expect(harness.getMessages()[0].content).toBe('other turn');
     expect(harness.getMessages()[0].isStreaming).toBe(true);
+  });
+});
+
+describe('steer fold rendering', () => {
+  const pendingSteer = (steerId: string): ClaudeMessage => ({
+    type: 'user',
+    content: 'steered text',
+    isOptimistic: true,
+    steered: true,
+    steerId,
+    steerPending: true,
+  });
+
+  beforeEach(() => {
+    window.__sessionTransitioning = false;
+    window.__streamEndProcessedTurnId = undefined;
+  });
+
+  afterEach(() => {
+    delete window.__streamEndProcessedTurnId;
+    delete window.__pendingStreamStartAt;
+    if (window.__stallWatchdogInterval != null) {
+      clearInterval(window.__stallWatchdogInterval);
+      window.__stallWatchdogInterval = null;
+    }
+  });
+
+  it('clears the pending marker and opens a new segment for a tool-boundary fold', () => {
+    const { refs, getMessages } = createHarness(
+      [{ type: 'user', content: 'q1' }, pendingSteer('s1'),
+        { type: 'assistant', content: 'answer so far', isStreaming: true, __turnId: 1 }],
+      1,
+    );
+    refs.streamingTurnIdRef.current = 1;
+
+    handleSteerFolded({ steerId: 's1', atResult: false });
+
+    const messages = getMessages();
+    expect(messages[1].steerPending).toBe(false);
+    expect(messages[1].isOptimistic).toBe(false);
+    // Segment 1 is closed and a fresh placeholder follows it.
+    expect(messages[2].isStreaming).toBe(false);
+    expect(messages[2].content).toBe('answer so far');
+    expect(messages[3].type).toBe('assistant');
+    expect(messages[3].isStreaming).toBe(true);
+    expect(messages[3].__turnId).toBe(2);
+    expect(refs.streamingTurnIdRef.current).toBe(2);
+    expect(refs.streamingMessageIndexRef.current).toBe(3);
+    expect(refs.streamingContentRef.current).toBe('');
+  });
+
+  it('does not open a placeholder for a result-time fold', () => {
+    const { refs, getMessages } = createHarness(
+      [{ type: 'user', content: 'q1' }, pendingSteer('s2'),
+        { type: 'assistant', content: 'final answer', isStreaming: false, __turnId: 1 }],
+      1,
+    );
+    refs.streamingTurnIdRef.current = 1;
+
+    handleSteerFolded({ steerId: 's2', atResult: true });
+
+    const messages = getMessages();
+    expect(messages[1].steerPending).toBe(false);
+    // No empty assistant bubble: the turn's usage/footer stays on the real one.
+    expect(messages.filter(message => message.type === 'assistant')).toHaveLength(1);
+    expect(messages[2].content).toBe('final answer');
+    expect(refs.streamingTurnIdRef.current).toBe(1);
+  });
+
+  it('clears the fold throttle bookkeeping like onBlockReset does', () => {
+    const { refs } = createHarness([pendingSteer('s3')], 1);
+    refs.autoExpandedThinkingKeysRef.current.add('thinking-key');
+
+    handleSteerFolded({ steerId: 's3', atResult: false });
+
+    expect(refs.lastContentUpdateRef.current).toBe(0);
+    expect(refs.lastThinkingUpdateRef.current).toBe(0);
+    expect(refs.autoExpandedThinkingKeysRef.current.size).toBe(0);
+  });
+
+  it('settles unsettled steers once the turn ends', () => {
+    // Assert the RESULT, not just the call: the steered row must end up
+    // `steered` and be skipped by the idle dispatcher.
+    const settle = vi.fn();
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: settle } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+
+    window.onStreamEnd!();
+
+    expect(settle).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the delivered row from the queue after the turn-end settlement', () => {
+    // End to end through the real state machine: a pending steer, stream end,
+    // then an idle turn — the message is already in the conversation, so its
+    // queue row is gone and nothing is re-sent.
+    const onExecute = vi.fn(() => 'started' as const);
+    const addToast = vi.fn();
+    const queueRef: { current: unknown } = { current: null };
+    const senderRef = { current: { steerMessage: vi.fn(() => 'started' as const) } };
+    const view = renderHook(() => {
+      const [loading, setLoading] = useState(true);
+      const queue = useMessageQueue({ isLoading: loading, onExecute });
+      return { queue, setLoading };
+    });
+    queueRef.current = view.result.current.queue;
+    const steer = registerSteerCallbacks({
+      addToast,
+      setMessages: () => {},
+      currentSessionIdRef: { current: 'session-a' },
+      steerQueueRef: queueRef as never,
+      steerSenderRef: senderRef,
+    }, { current: (key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key } as never);
+
+    let id = '';
+    act(() => { id = view.result.current.queue.enqueue('steer then end'); });
+    act(() => { steer.handleSteerFromQueue(id); });
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: steer.settleUnsettledAtStreamEnd } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+
+    act(() => { window.onStreamEnd!(); });
+
+    // Delivered: the row is removed from the queue entirely.
+    expect(view.result.current.queue.queue).toHaveLength(0);
+    // The idle dispatcher (loading flipped false) has nothing to send.
+    act(() => { view.result.current.setLoading(false); });
+    expect(onExecute).not.toHaveBeenCalled();
+    expect(view.result.current.queue.queue).toHaveLength(0);
+  });
+
+  it('does not settle steers for an end that belongs to an older turn', () => {
+    const settle = vi.fn();
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: settle } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+    // A freshly dispatched turn is still waiting for its stream start.
+    window.__pendingStreamStartAt = Date.now();
+
+    window.onStreamEnd!();
+
+    expect(settle).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,9 @@
+import './testing/cli-login-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startPerpetualReader, createTurnSink, registerRuntimeSession, disposeRuntime, finishForegroundTurn } from './runtime-lifecycle.js';
+import { __testing } from './persistent-query-service.js';
+import { createScriptedQuery, RESULT_OK } from './testing/scripted-query.js';
 
 /**
  * Integration tests for the REAL perpetual reader (startPerpetualReader).
@@ -852,6 +855,154 @@ test('Integration: reader disposes a still-live runtime when the stream ends int
   assert.equal(runtime.closed, true, 'runtime should be disposed (closed) on inter-turn stream end');
   assert.equal(inputDone, true, 'inputStream.done() should be called');
   assert.equal(queryClosed, true, 'query.close() should be called');
+});
+
+// ============================================================================
+// D6 — steer window + source_uuid fold wired into executeTurn's message loop
+// ============================================================================
+
+/**
+ * Drive a real executeTurn with a scripted SDK query and capture both its
+ * [MESSAGE] lines (console.log) and process-level daemon events.
+ *
+ * executeTurn calls resetSteerMaps() when it opens the steer window, so we
+ * inject the pending steer exactly when [MESSAGE_START] is logged — i.e. after
+ * the reset, the same point a real steerMessagePersistent would inject it.
+ */
+async function runTurnWithSteerScript({ pendingSteers, script }) {
+  const logLines = [];
+  const events = [];
+  const originalLog = console.log;
+  const originalWrite = process.stdout._originalStdoutWrite;
+  console.log = (...args) => {
+    logLines.push(args);
+    if (args[0] === '[MESSAGE_START]' && runtimeUnderTest) {
+      runtimeUnderTest.pendingSteers = pendingSteers;
+      runtimeUnderTest.settledSteerUuids = new Set();
+      windowAtStart = runtimeUnderTest.steerWindowOpen === true;
+    }
+  };
+  process.stdout._originalStdoutWrite = (str) => {
+    try { events.push(JSON.parse(str)); } catch (_) { /* ignore non-JSON */ }
+    return true;
+  };
+
+  let runtimeUnderTest = null;
+  let windowAtStart = false;
+  let query;
+  __testing.setQueryFn((args) => {
+    query = createScriptedQuery(args, [script]);
+    return query;
+  });
+
+  try {
+    const context = await __testing.buildRequestContext(
+      { sessionId: 'sess-d6', runtimeSessionEpoch: 'epoch-d6', cwd: process.cwd(), message: 'go' },
+      false,
+      { settings: { env: {} } }
+    );
+    const runtime = await __testing.acquireRuntime(context);
+    runtimeUnderTest = runtime;
+    await __testing.executeTurn(runtime, context);
+    return { logLines, events, runtime, query, windowAtStart };
+  } finally {
+    console.log = originalLog;
+    if (originalWrite === undefined) delete process.stdout._originalStdoutWrite;
+    else process.stdout._originalStdoutWrite = originalWrite;
+    await __testing.resetState();
+  }
+}
+
+function foldAttachmentMsg(sourceUuid) {
+  return {
+    type: 'attachment',
+    uuid: 'row-uuid-d6',
+    attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'use the other file', source_uuid: sourceUuid },
+  };
+}
+
+test('D6: executeTurn opens the steer window and settles a matching source_uuid fold without a [MESSAGE]', async () => {
+  const pending = new Map([['steer-uuid-d6', { steerId: 'attempt-d6', steerUuid: 'steer-uuid-d6' }]]);
+  const { logLines, events, runtime, windowAtStart } = await runTurnWithSteerScript({
+    pendingSteers: pending,
+    script: [foldAttachmentMsg('steer-uuid-d6'), RESULT_OK],
+  });
+
+  assert.equal(windowAtStart, true, 'executeTurn must open the steer window when the sink is created');
+  assert.equal(runtime.pendingSteers.size, 0, 'folded steer must leave pending');
+  const fold = events.find(e => e.event === 'steer_result' && e.status === 'folded');
+  assert.ok(fold, 'a folded steer_result must be emitted');
+  assert.equal(fold.steerId, 'attempt-d6');
+  assert.equal(fold.steerUuid, 'steer-uuid-d6');
+  assert.equal(fold.rowUuid, 'row-uuid-d6');
+  assert.equal(fold.atResult, false);
+  assert.equal(fold.id, undefined, 'receipt must be process-level, not request-tagged');
+
+  const messageTags = logLines.filter(args => args[0] === '[MESSAGE]');
+  const foldRaw = messageTags.find(args => String(args[1]).includes('queued_command'));
+  assert.equal(foldRaw, undefined, 'the folded queued_command must never reach [MESSAGE]');
+});
+
+test('D6: a non-matching queued_command attachment is emitted as a normal [MESSAGE]', async () => {
+  const pending = new Map([['steer-uuid-d6', { steerId: 'attempt-d6', steerUuid: 'steer-uuid-d6' }]]);
+  const { logLines, events } = await runTurnWithSteerScript({
+    pendingSteers: pending,
+    script: [foldAttachmentMsg('foreign-uuid'), RESULT_OK],
+  });
+
+  const messageTags = logLines.filter(args => args[0] === '[MESSAGE]');
+  const attachmentTag = messageTags.find(args => String(args[1]).includes('queued_command'));
+  assert.ok(attachmentTag, 'a non-steer attachment must still be output');
+  assert.equal(JSON.parse(attachmentTag[1]).attachment.source_uuid, 'foreign-uuid');
+  // A foreign source_uuid must never fold THIS attachment. The still-pending
+  // steer is settled at result time: cancel is unavailable/refused, which
+  // means the CLI already took the steer, so it is reported as a result-time
+  // fold attributed to OUR steer uuid (never a false undelivered, which used
+  // to invite a double run).
+  const folds = events.filter(e => e.event === 'steer_result' && e.status === 'folded');
+  assert.ok(folds.every(e => e.steerUuid === 'steer-uuid-d6'),
+    'a fold must carry the pending steer uuid, never a foreign attachment uuid');
+});
+
+test('D9: a steer left pending across turns is settled at the next turn start, not silently dropped', async () => {
+  // A cross-turn race (the previous turn's finally sweep missed it) must not
+  // vanish inside resetSteerMaps: the webview row would sit in `steering`
+  // until the TTL. Turn start settles it with a terminal receipt first.
+  const events = [];
+  const originalLog = console.log;
+  const originalWrite = process.stdout._originalStdoutWrite;
+  console.log = () => {};
+  process.stdout._originalStdoutWrite = (str) => {
+    try { events.push(JSON.parse(str)); } catch (_) { /* ignore non-JSON */ }
+    return true;
+  };
+  try {
+    __testing.setQueryFn((args) => createScriptedQuery(args, [[RESULT_OK]]));
+    const context = await __testing.buildRequestContext(
+      { sessionId: 'sess-d9-residual', runtimeSessionEpoch: 'epoch-d9-residual', cwd: process.cwd(), message: 'go' },
+      false,
+      { settings: { env: {} } }
+    );
+    const runtime = await __testing.acquireRuntime(context);
+    // A leftover from the previous turn, present before this turn opens.
+    runtime.pendingSteers = new Map([
+      ['leftover-uuid', { steerId: 'leftover-attempt', steerUuid: 'leftover-uuid' }],
+    ]);
+    runtime.settledSteerUuids = new Set();
+
+    await __testing.executeTurn(runtime, context);
+
+    const residual = events.filter(e => e.event === 'steer_result' && e.steerUuid === 'leftover-uuid');
+    assert.equal(residual.length, 1, 'the leftover steer gets exactly one terminal receipt');
+    assert.equal(residual[0].status, 'undelivered');
+    assert.equal(residual[0].reason, 'cancel_refused_disposed');
+    assert.equal(runtime.pendingSteers.size, 0, 'the new turn starts with no stale pending entries');
+  } finally {
+    console.log = originalLog;
+    if (originalWrite === undefined) delete process.stdout._originalStdoutWrite;
+    else process.stdout._originalStdoutWrite = originalWrite;
+    await __testing.resetState();
+  }
 });
 
 console.log('\n✅ Perpetual reader integration tests exercise the real startPerpetualReader');

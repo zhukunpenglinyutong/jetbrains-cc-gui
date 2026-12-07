@@ -87,6 +87,10 @@ interface UserMessageHeaderProps {
   hasCopyableText: boolean;
   isQuoted: boolean;
   isCopied: boolean;
+  /** The CLI folded this steer into the running turn. */
+  isSteered?: boolean;
+  /** The steer was dispatched but the CLI has not folded it yet. */
+  isSteerPending?: boolean;
   onQuote: () => void;
   onCopy: () => void;
   t: TFunction;
@@ -99,6 +103,8 @@ export const UserMessageHeader = memo(function UserMessageHeader({
   hasCopyableText,
   isQuoted,
   isCopied,
+  isSteered = false,
+  isSteerPending = false,
   onQuote,
   onCopy,
   t,
@@ -109,6 +115,16 @@ export const UserMessageHeader = memo(function UserMessageHeader({
       <div className="message-timestamp-header">
         {formatTime(timestamp)}
       </div>
+      {isSteered && (
+        <span className="message-steer-badge message-steer-badge-delivered">
+          {t('chat.steer.badgeSteered', { defaultValue: 'Inserted into this turn' })}
+        </span>
+      )}
+      {isSteerPending && (
+        <span className="message-steer-badge message-steer-badge-pending">
+          {t('chat.steer.badgePending', { defaultValue: 'Inserting into this turn…' })}
+        </span>
+      )}
       {hasCopyableText && (
         <>
           <QuoteButton

@@ -116,7 +116,31 @@
       "reorderHint": "Faire glisser pour réordonner, ou utiliser les flèches après avoir mis le focus",
       "mergedIntoDraft": "Le message en file d'attente a été ajouté au brouillon en cours",
       "attachmentsNotRestored": "Les pièces jointes du message en file n ont pas été restaurées",
-      "editBlockedAttachments": "Ses pièces jointes ne peuvent pas être restaurées ici, le message reste dans la file d'attente"
+      "editBlockedAttachments": "Ses pièces jointes ne peuvent pas être restaurées ici, le message reste dans la file d'attente",
+      "steerNow": "Insérer dans le tour en cours",
+      "steerLabel": "Insérer le message {{position}} dans le tour",
+      "steering": "Insertion dans ce tour…",
+      "steered": "Inséré dans ce tour",
+      "requeueNow": "Remettre dans la file d'attente",
+      "requeueConfirm": "Ce message a peut-être déjà été exécuté. Le remettre dans la file d'attente peut l'exécuter une seconde fois. Continuer ?",
+      "steer": "Insérer dans le tour en cours",
+      "requeue": "Remettre dans la file d'attente",
+      "requeueLabel": "Remettre le message {{position}} dans la file d'attente"
+    },
+    "steer": {
+      "badgeSteered": "Inséré dans ce tour",
+      "badgePending": "Insertion dans ce tour…",
+      "undelivered": "Le message inséré n'a pas été livré. Il reste dans la file d'attente pour être renvoyé.",
+      "rejected": {
+        "no_active_turn": "Aucun tour en cours pour y insérer ce message.",
+        "session_mismatch": "La session a changé avant que ce message ne puisse être inséré.",
+        "runtime_closed": "Le runtime Claude s'est fermé avant l'insertion de ce message.",
+        "unsupported_cli_version": "Cette version de la CLI Claude ne peut pas insérer de message dans un tour en cours.",
+        "invalid_steer_id": "La demande d'insertion a été rejetée car mal formée.",
+        "invalid_session": "La session n'était pas prête pour cette insertion.",
+        "attachment_limit": "Trop de pièces jointes pour une insertion dans un tour en cours (limite 10).",
+        "message_too_large": "Ce message est trop volumineux pour être inséré dans un tour en cours."
+      }
     },
     "closePreview": "Fermer l'aperçu",
     "loadingDropdown": "Chargement...",

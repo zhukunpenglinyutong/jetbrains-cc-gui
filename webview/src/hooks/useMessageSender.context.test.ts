@@ -6,6 +6,11 @@ import type { UseMessageSenderOptions } from './useMessageSender';
 import { writeClaudeModelMapping } from '../utils/claudeModelMapping';
 import { updateCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { useMessageQueue } from './useMessageQueue';
+import {
+  makeQuoteToken,
+  pruneQuoteRegistry,
+  registerQuote,
+} from '../components/ChatInputBox/utils/quoteRegistry';
 
 describe('useMessageSender - /context command', () => {
   const t = ((key: string, opts?: any) => opts?.defaultValue ?? key) as any;
@@ -692,5 +697,148 @@ describe('useMessageSender - /context command', () => {
   it('does not treat other text as the local /context command', () => {
     expect(isLocalContextCommand('context', 'claude')).toBe(false);
     expect(isLocalContextCommand('/compact', 'claude')).toBe(false);
+  });
+});
+
+describe('useMessageSender - steerMessage', () => {
+  const t = ((key: string, opts?: any) => opts?.defaultValue ?? key) as any;
+
+  const createOptions = (overrides: Partial<UseMessageSenderOptions> = {}): UseMessageSenderOptions => ({
+    t,
+    addToast: vi.fn(),
+    currentProvider: 'claude',
+    selectedModel: 'claude-opus-4-8',
+    permissionMode: 'default',
+    reasoningEffort: 'high',
+    codexFastMode: 'normal',
+    codexNativeAutoReviewAvailable: true,
+    selectedAgent: null,
+    sdkStatusLoading: false,
+    currentSdkInstalled: true,
+    sentAttachmentsRef: { current: new Map() },
+    chatInputRef: { current: null },
+    messagesContainerRef: { current: null },
+    isUserAtBottomRef: { current: true },
+    userPausedRef: { current: false },
+    isStreamingRef: { current: false },
+    setMessages: vi.fn(),
+    setLoading: vi.fn(),
+    setLoadingStartTime: vi.fn(),
+    setStreamingActive: vi.fn(),
+    setSettingsInitialTab: vi.fn(),
+    setCurrentView: vi.fn(),
+    forceCreateNewSession: vi.fn(),
+    handleModeSelect: vi.fn(),
+    longContextEnabled: false,
+    openContextUsageDialog: vi.fn(),
+    closeContextUsageDialog: vi.fn().mockReturnValue(true),
+    startCodexCompaction: vi.fn(),
+    ...overrides,
+  });
+
+  const getBridgePayload = (eventName: string) => {
+    const calls = (window.sendToJava as any).mock.calls.map((call: [string]) => call[0]);
+    const prefix = `${eventName}:`;
+    const sendCall = calls.find((call: string) => call.startsWith(prefix));
+    expect(sendCall).toBeTruthy();
+    return JSON.parse(sendCall!.substring(prefix.length));
+  };
+
+  beforeEach(() => {
+    updateClaudeModelCapabilities([]);
+    updateCodexReasoningCapabilities([], true);
+    localStorage.clear();
+    pruneQuoteRegistry(new Set());
+    window.sendToJava = vi.fn();
+  });
+
+  it('sends the quoted text of a queued message even after the input dropped its quotes', () => {
+    const quoteId = registerQuote('the complete quoted source');
+    const options = createOptions();
+    const { result } = renderHook(() => {
+      const sender = useMessageSender(options);
+      // The queue snapshots the quotes when the message leaves the input.
+      const queue = useMessageQueue({ isLoading: true, onExecute: sender.handleSubmit });
+      return { sender, queue };
+    });
+
+    act(() => {
+      result.current.queue.enqueue(`inspect ${makeQuoteToken(quoteId)}`);
+    });
+    const queued = result.current.queue.queue[0];
+    // Typing the next message prunes every quote the input no longer shows,
+    // including the queued one — the same path that used to blank a steer.
+    pruneQuoteRegistry(new Set());
+
+    let outcome: ReturnType<typeof result.current.sender.steerMessage> | undefined;
+    act(() => {
+      outcome = result.current.sender.steerMessage(queued, {
+        steerId: 'steer-1', sessionId: 'session-a', runtimeSessionEpoch: 'epoch-a',
+      });
+    });
+
+    expect(outcome).toBe('started');
+    expect(getBridgePayload('steer_message')).toEqual({
+      steerId: 'steer-1',
+      text: 'inspect > the complete quoted source',
+      sessionId: 'session-a',
+      runtimeSessionEpoch: 'epoch-a',
+    });
+    // Steering never starts a turn on its own or adds a transcript row.
+    expect(options.setLoading).not.toHaveBeenCalled();
+    expect(options.setMessages).not.toHaveBeenCalled();
+  });
+
+  it('passes attachments and leaves the send_message path untouched', () => {
+    const attachment = { id: 'a', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' };
+    const { result } = renderHook(() => useMessageSender(createOptions()));
+
+    act(() => {
+      result.current.steerMessage({
+        id: 'queue-1', content: 'use the other file', attachments: [attachment], queuedAt: 1,
+      }, { steerId: 'steer-2' });
+    });
+
+    expect(getBridgePayload('steer_message')).toEqual({
+      steerId: 'steer-2',
+      text: 'use the other file',
+      attachments: [{ fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' }],
+      sessionId: '',
+      runtimeSessionEpoch: '',
+    });
+    const events = vi.mocked(window.sendToJava!).mock.calls.map(([line]) => line);
+    expect(events.some(line => line.startsWith('send_message'))).toBe(false);
+  });
+
+  it('reports blocked when the bridge refuses the steer', () => {
+    delete window.sendToJava;
+    const options = createOptions();
+    const { result } = renderHook(() => useMessageSender(options));
+
+    let outcome: ReturnType<typeof result.current.steerMessage> | undefined;
+    act(() => {
+      outcome = result.current.steerMessage(
+        { id: 'queue-1', content: 'hello', queuedAt: 1 },
+        { steerId: 'steer-3' },
+      );
+    });
+
+    expect(outcome).toBe('blocked');
+    expect(options.addToast).toHaveBeenCalledWith(expect.any(String), 'error');
+  });
+
+  it('treats an empty steer with no attachments as handled without touching the bridge', () => {
+    const { result } = renderHook(() => useMessageSender(createOptions()));
+
+    let outcome: ReturnType<typeof result.current.steerMessage> | undefined;
+    act(() => {
+      outcome = result.current.steerMessage(
+        { id: 'queue-1', content: '   ', queuedAt: 1 },
+        { steerId: 'steer-4' },
+      );
+    });
+
+    expect(outcome).toBe('handled');
+    expect(window.sendToJava).not.toHaveBeenCalled();
   });
 });

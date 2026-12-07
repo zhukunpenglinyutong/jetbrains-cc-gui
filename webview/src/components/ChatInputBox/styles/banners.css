@@ -303,6 +303,8 @@
 }
 
 .message-queue-edit,
+.message-queue-steer,
+.message-queue-requeue,
 .message-queue-remove {
   flex-shrink: 0;
   display: flex;
@@ -324,20 +326,45 @@
   color: white;
 }
 
+.message-queue-steer:hover {
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+}
+
+.message-queue-requeue:hover {
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+}
+
 .message-queue-remove:hover {
   background: var(--error-color);
   color: white;
 }
 
 .message-queue-edit:focus-visible,
+.message-queue-steer:focus-visible,
+.message-queue-requeue:focus-visible,
 .message-queue-remove:focus-visible {
   outline: 2px solid var(--button-primary);
   outline-offset: 1px;
 }
 
 .message-queue-edit .codicon,
+.message-queue-steer .codicon,
+.message-queue-requeue .codicon,
 .message-queue-remove .codicon {
   font-size: 12px;
+}
+
+/* Non-queued rows (steering / steered / steered-failed) are settled: they stay
+   visible but cannot be edited or dragged, so they read as muted. */
+.message-queue-item-steering,
+.message-queue-item-steered {
+  opacity: 0.7;
+}
+
+.message-queue-item-steered-failed {
+  border-color: var(--error-color);
 }
 
 /* Light theme adaptation */

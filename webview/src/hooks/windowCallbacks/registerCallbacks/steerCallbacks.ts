@@ -1,0 +1,446 @@
+/**
+ * steerCallbacks.ts
+ *
+ * State machine for steering a queued message into the running turn.
+ *
+ * One entry per steer *attempt* (`attemptId`), keyed by the id that travels on
+ * the wire as `steerId`. Every click on the steer button creates a new attempt,
+ * so rejecting a row and steering it again can never be swallowed by state left
+ * behind by the first attempt (R2-1).
+ *
+ * The attempt map is the single source of truth for:
+ * - the TTL that settles a steer the CLI never confirms (R1-1);
+ * - the recovery copy (`backup`) of the queued row, kept until the session
+ *   switches so a late authoritative receipt can still settle the row;
+ * - the terminal state, so folded and TTL cannot both rewrite the row.
+ *
+ * Queue-row states live in `useMessageQueue`; this module only calls into it.
+ * Rows are never hidden: a steer in flight shows as `steering` and stays
+ * visible (and un-draggable) until a receipt or the TTL settles it.
+ */
+
+import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import type { TFunction } from 'i18next';
+import type { ClaudeMessage, ClaudeRawMessage } from '../../../types';
+import type { MessageDispatchResult, QueuedMessage } from '../../useMessageQueue';
+
+/** A steer the CLI never confirms is settled as delivered after this long. */
+export const STEER_TTL_MS = 60_000;
+
+/** Bound on the attempt map; a session cannot have more live steers than this. */
+const MAX_STEER_ATTEMPTS = 64;
+
+/**
+ * Queue API a steer needs. Narrower than the hook return so the callback module
+ * does not depend on the queue's unrelated methods.
+ */
+export interface SteerQueueApi {
+  /** Read a row without removing it. */
+  peekQueuedMessage: (id: string) => QueuedMessage | undefined;
+  /** Row is injected into the live turn and waits for a receipt. */
+  markSteering: (id: string) => void;
+  /** Row is delivered (fold or TTL backstop); it never auto-sends. */
+  markSteered: (id: string) => void;
+  /** Row was authoritatively not delivered; it never auto-sends. */
+  markSteeredFailed: (id: string) => void;
+  /** Put a rejected row back as queued (in place, or at the head when gone). */
+  restore: (item: QueuedMessage) => void;
+  /** Whether the row still has an unsettled steer in flight. */
+  isSteering: (id: string) => boolean;
+}
+
+/** Sender API a steer needs (implemented by `useMessageSender.steerMessage`). */
+export interface SteerSenderApi {
+  steerMessage: (
+    item: QueuedMessage,
+    opts: { steerId: string; sessionId?: string; runtimeSessionEpoch?: string },
+  ) => MessageDispatchResult;
+}
+
+/** Fold notification for the streaming layer (W5 decides what to render). */
+export interface SteerFoldedInfo {
+  steerId: string;
+  /** Fold settled from the turn result: no segment follows it. */
+  atResult: boolean;
+  rowUuid?: string;
+}
+
+export interface SteerCallbacksOptions {
+  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
+  setMessages: Dispatch<SetStateAction<ClaudeMessage[]>>;
+  /** Latest session id; a receipt for another session is ignored. */
+  currentSessionIdRef: MutableRefObject<string | null>;
+  /** Queue API, resolved through a ref because callbacks register once. */
+  steerQueueRef: MutableRefObject<SteerQueueApi | null>;
+  /** Sender API, resolved through a ref because callbacks register once. */
+  steerSenderRef: MutableRefObject<SteerSenderApi | null>;
+  /** Streaming-layer hook for a delivered steer. */
+  onSteerFolded?: (info: SteerFoldedInfo) => void;
+}
+
+export interface SteerCallbacksApi {
+  /** Steer the queued row `id` into the live turn under a fresh attempt id. */
+  handleSteerFromQueue: (id: string) => MessageDispatchResult;
+  /**
+   * Turn ended: settle every attempt still waiting for a receipt as delivered.
+   * Never requeues — the CLI may already have read the message.
+   */
+  settleUnsettledAtStreamEnd: () => void;
+  /** Session switch: drop timers, attempts and recovery copies. */
+  resetSteerState: () => void;
+  /**
+   * Whether any attempt is still `steering` (injected, no terminal receipt).
+   * `steered` / `steered-failed` are settled and do not count.
+   */
+  hasUnsettledSteers: () => boolean;
+}
+
+/** Wire-format receipt forwarded by Java (`onSteerReceipt`). */
+interface SteerReceiptPayload {
+  steerId?: string;
+  sessionId?: string;
+  status?: string;
+  rowUuid?: string;
+  atResult?: boolean;
+  reason?: string;
+}
+
+type AttemptStatus = 'steering' | 'steered' | 'steered-failed' | 'rejected';
+
+interface SteerAttempt {
+  /** Wire id: the attempt id, echoed back by every layer. */
+  steerId: string;
+  /** Queue row this attempt was made from (may be gone after a session reset). */
+  rowId: string;
+  /** Session the steer was dispatched under; receipts must name it. */
+  sessionId: string;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Recovery copy of the queued row; kept until the session switches. */
+  backup: QueuedMessage;
+  status: AttemptStatus;
+  /** Fold notification already delivered to the streaming layer. */
+  foldNotified: boolean;
+  /**
+   * True when the row was removed by our own TTL / turn-end delivery backstop
+   * (not by the user deleting it). Only then may a late authoritative
+   * rejection/undelivered restore the backup — a row the user deliberately
+   * removed must stay gone.
+   */
+  removedBySteer: boolean;
+}
+
+/**
+ * Copy a queued row deeply enough that later mutations of the queue cannot
+ * change the recovery copy (attachments and quotes included).
+ */
+function cloneQueuedMessage(item: QueuedMessage): QueuedMessage {
+  return {
+    ...item,
+    ...(item.attachments
+      ? { attachments: item.attachments.map(attachment => ({ ...attachment })) }
+      : {}),
+    ...(item.quotes ? { quotes: { ...item.quotes } } : {}),
+  };
+}
+
+function createAttemptId(): string {
+  return `steer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Optimistic transcript bubble for a steer that has not been confirmed yet. */
+function buildSteerBubble(item: QueuedMessage, steerId: string): ClaudeMessage {
+  const raw: ClaudeRawMessage = {
+    steerId,
+    steered: true,
+    ...(item.attachments && item.attachments.length > 0
+      ? { steerAttachments: item.attachments }
+      : {}),
+  };
+  return {
+    type: 'user',
+    content: item.content,
+    timestamp: new Date().toISOString(),
+    isOptimistic: true,
+    steered: true,
+    steerId,
+    steerPending: true,
+    raw,
+  };
+}
+
+/** Whether a transcript row belongs to the given steer attempt. */
+export function getSteerIdOf(message: ClaudeMessage): string | undefined {
+  if (message.type !== 'user') return undefined;
+  if (typeof message.steerId === 'string') return message.steerId;
+  const raw = message.raw;
+  if (!raw || typeof raw !== 'object') return undefined;
+  return typeof raw.steerId === 'string' ? raw.steerId : undefined;
+}
+
+/** Drop the optimistic bubble of one attempt (rejected / undelivered). */
+function withoutSteerBubble(list: ClaudeMessage[], steerId: string): ClaudeMessage[] {
+  const next = list.filter(message => getSteerIdOf(message) !== steerId);
+  return next.length === list.length ? list : next;
+}
+
+/** Clear the pending marker once the CLI has folded the steer into the turn. */
+function clearSteerPending(list: ClaudeMessage[], steerId: string): ClaudeMessage[] {
+  let changed = false;
+  const next = list.map(message => {
+    if (message.steerPending !== true || getSteerIdOf(message) !== steerId) return message;
+    changed = true;
+    return { ...message, steerPending: false, isOptimistic: false };
+  });
+  return changed ? next : list;
+}
+
+/**
+ * Register the steer receipt handler and return the queue-side state machine.
+ *
+ * @param options window callback dependencies plus the queue/sender refs
+ * @param tRef    live translator for user-facing toasts
+ * @returns API used by the queue UI (steer click) and by stream-end settlement
+ */
+export function registerSteerCallbacks(
+  options: SteerCallbacksOptions,
+  tRef: MutableRefObject<TFunction>,
+): SteerCallbacksApi {
+  const attempts = new Map<string, SteerAttempt>();
+
+  const disarm = (attempt: SteerAttempt): void => {
+    if (attempt.timer !== null) {
+      clearTimeout(attempt.timer);
+      attempt.timer = null;
+    }
+  };
+
+  /** Drop the oldest *settled* attempt when the map is full. */
+  const trimAttempts = (): void => {
+    while (attempts.size > MAX_STEER_ATTEMPTS) {
+      let evictable: SteerAttempt | undefined;
+      for (const attempt of attempts.values()) {
+        // An attempt still `steering` must keep its TTL and receipt match;
+        // evicting it would strand its row in `steering` forever.
+        if (attempt.status !== 'steering') {
+          evictable = attempt;
+          break;
+        }
+      }
+      if (!evictable) return;
+      disarm(evictable);
+      attempts.delete(evictable.steerId);
+    }
+  };
+
+  /**
+   * A receipt belongs to the attempt only when it names the session the steer
+   * was dispatched under. Falling back to the live session id would let a
+   * receipt from the session being left settle a row of the incoming one.
+   */
+  const isForAttemptSession = (payload: SteerReceiptPayload, attempt: SteerAttempt): boolean => {
+    if (!payload.sessionId) return true;
+    // The dispatch-time id wins even when the live ref has since changed or
+    // been cleared by a session switch.
+    if (attempt.sessionId) return payload.sessionId === attempt.sessionId;
+    // Unknown at dispatch (no bound session yet): Java used the session it had,
+    // so compare against the live one when it is known, and accept otherwise.
+    const current = options.currentSessionIdRef.current;
+    return current === null || payload.sessionId === current;
+  };
+
+  /**
+   * Settle an attempt as delivered by the TTL backstop: the row stops
+   * dispatching but stays visible. Never requeues (R1-1).
+   */
+  const settleAttemptAsSteered = (attempt: SteerAttempt): void => {
+    if (attempt.status !== 'steering') return;
+    attempt.status = 'steered';
+    attempt.removedBySteer = true;
+    disarm(attempt);
+    options.steerQueueRef.current?.markSteered(attempt.rowId);
+    // The optimistic bubble must not keep saying "inserting into this turn…"
+    // after a TTL / turn-end backstop settled the row as delivered. Clearing is
+    // idempotent; do NOT touch foldNotified — a late authoritative `undelivered`
+    // must still be able to override this row to `steered-failed`.
+    options.setMessages(prev => clearSteerPending(prev, attempt.steerId));
+  };
+
+  /** TTL from dispatch: the CLI may still be holding the message, so keep it. */
+  const armTtl = (attempt: SteerAttempt): void => {
+    attempt.timer = setTimeout(() => {
+      attempt.timer = null;
+      if (attempts.get(attempt.steerId) !== attempt) return;
+      settleAttemptAsSteered(attempt);
+    }, STEER_TTL_MS);
+  };
+
+  const handleSteerFromQueue = (id: string): MessageDispatchResult => {
+    const queue = options.steerQueueRef.current;
+    const sender = options.steerSenderRef.current;
+    if (!queue || !sender) return 'blocked';
+    const item = queue.peekQueuedMessage(id);
+    if (!item) return 'blocked';
+    if (item.status !== undefined && item.status !== 'queued') return 'blocked';
+
+    const steerId = createAttemptId();
+    const sessionId = options.currentSessionIdRef.current ?? '';
+    const attempt: SteerAttempt = {
+      steerId,
+      rowId: id,
+      sessionId,
+      timer: null,
+      backup: cloneQueuedMessage(item),
+      status: 'steering',
+      foldNotified: false,
+      removedBySteer: false,
+    };
+    attempts.set(steerId, attempt);
+    trimAttempts();
+
+    queue.markSteering(id);
+    options.setMessages(prev => [...prev, buildSteerBubble(item, steerId)]);
+
+    const outcome = sender.steerMessage(item, {
+      steerId,
+      sessionId,
+      // The webview does not track the runtime epoch; Java fills it in.
+      runtimeSessionEpoch: '',
+    });
+    if (outcome !== 'started') {
+      // No receipt can ever arrive for this attempt: take the row back so the
+      // message is not stranded in `steering`.
+      disarm(attempt);
+      attempts.delete(steerId);
+      options.setMessages(prev => withoutSteerBubble(prev, steerId));
+      queue.restore(attempt.backup);
+      return outcome;
+    }
+    armTtl(attempt);
+    return 'started';
+  };
+
+  const handleReceipt = (payload: SteerReceiptPayload): void => {
+    const steerId = payload.steerId;
+    if (!steerId || !payload.status) return;
+    const attempt = attempts.get(steerId);
+    if (!attempt) return;
+    if (!isForAttemptSession(payload, attempt)) return;
+    const queue = options.steerQueueRef.current;
+
+    if (payload.status === 'accepted') {
+      // `accepted` (and the unconfirmed host timeout mapped to it) means the
+      // CLI holds the message: keep the row steering and the TTL armed.
+      return;
+    }
+
+    if (payload.status === 'folded') {
+      // First terminal wins: a fold after a rejection cannot claim the row.
+      if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
+      disarm(attempt);
+      if (attempt.status !== 'steered') {
+        attempt.status = 'steered';
+        queue?.markSteered(attempt.rowId);
+      }
+      // Keep the recovery copy: a later authoritative undelivered may still
+      // contradict this settlement and must be able to mark the row failed.
+      if (!attempt.foldNotified) {
+        attempt.foldNotified = true;
+        options.setMessages(prev => clearSteerPending(prev, steerId));
+        options.onSteerFolded?.({
+          steerId,
+          atResult: payload.atResult === true,
+          ...(payload.rowUuid ? { rowUuid: payload.rowUuid } : {}),
+        });
+      }
+      return;
+    }
+
+    if (payload.status === 'rejected') {
+      // A rejection after the TTL backstop is authoritative: the CLI never took
+      // the message, so the row goes back to the queue (LOW-1). A fold always
+      // wins — the CLI already read it.
+      if (attempt.foldNotified) return;
+      if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
+      attempt.status = 'rejected';
+      disarm(attempt);
+      // The CLI never took the message: retract the bubble and put the row
+      // back. A new steer click starts a fresh attempt id (R2-1).
+      options.setMessages(prev => withoutSteerBubble(prev, steerId));
+      // Restore only when our own delivery backstop removed the row: an
+      // authoritative rejection afterwards is proof it was never delivered.
+      // A row the user deliberately deleted while steering must stay gone.
+      // `restore` is a no-op for position when the row is still present.
+      if (attempt.removedBySteer || queue?.peekQueuedMessage(attempt.rowId)) {
+        queue?.restore(attempt.backup);
+      }
+      const reason = payload.reason || 'no_active_turn';
+      options.addToast(
+        tRef.current(`chat.steer.rejected.${reason}`, {
+          defaultValue: tRef.current('chat.steer.rejected.no_active_turn', {
+            defaultValue: 'There is no running turn to insert this message into.',
+          }),
+        }),
+        'warning',
+      );
+      return;
+    }
+
+    if (payload.status === 'undelivered') {
+      // Authoritative "not delivered" may override a TTL-settled `steered`
+      // row, but never a fold (the CLI already read it) or an earlier
+      // terminal receipt.
+      if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
+      if (attempt.foldNotified) return;
+      disarm(attempt);
+      attempt.status = 'steered-failed';
+      options.setMessages(prev => withoutSteerBubble(prev, steerId));
+      // The row may have been removed already by a TTL / turn-end `steered`
+      // backstop. Restore the backup first so an authoritative undelivered is
+      // never lost; `restore` is a no-op for position when the row still exists.
+      // Keep it visible as `steered-failed` — never auto-send (the CLI may have
+      // dequeued it already), the user decides whether to re-send.
+      if (attempt.removedBySteer || queue?.peekQueuedMessage(attempt.rowId)) {
+        queue?.restore(attempt.backup);
+      }
+      queue?.markSteeredFailed(attempt.rowId);
+      options.addToast(
+        tRef.current('chat.steer.undelivered', {
+          defaultValue: 'A steered message was not delivered. It stays in the queue so you can send it again.',
+        }),
+        'warning',
+      );
+    }
+  };
+
+  window.onSteerReceipt = (json: string) => {
+    try {
+      handleReceipt(JSON.parse(json) as SteerReceiptPayload);
+    } catch {
+      // Ignore malformed receipts; the authoritative one for the same attempt
+      // may still arrive.
+    }
+  };
+
+  const settleUnsettledAtStreamEnd = (): void => {
+    for (const attempt of attempts.values()) {
+      settleAttemptAsSteered(attempt);
+    }
+  };
+
+  const resetSteerState = (): void => {
+    for (const attempt of attempts.values()) {
+      disarm(attempt);
+    }
+    attempts.clear();
+  };
+
+  /** A `steering` attempt still holds the turn: it has no terminal receipt yet. */
+  const hasUnsettledSteers = (): boolean => {
+    for (const attempt of attempts.values()) {
+      if (attempt.status === 'steering') return true;
+    }
+    return false;
+  };
+
+  return { handleSteerFromQueue, settleUnsettledAtStreamEnd, resetSteerState, hasUnsettledSteers };
+}

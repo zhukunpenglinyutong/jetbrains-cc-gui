@@ -48,6 +48,20 @@ export interface ResetTransientUiStateOptions {
    * session swap, so its state never belongs to the session that follows.
    */
   setStartupHistoryLoadState?: (state: StartupHistoryLoadState | null) => void;
+
+  /**
+   * Releases steer attempts (timers and recovery copies) of the session being
+   * left. Only the accepted transition path reaches this reset, so a failed
+   * swap keeps its attempts for the session that is still on screen.
+   */
+  resetSteerState?: () => void;
+
+  /**
+   * Clear the live steer capability on session/provider switch. A `steer:true`
+   * from the previous session must not render a button in the new one before
+   * the daemon has advertised support for it.
+   */
+  resetSteerCapabilities?: () => void;
 }
 
 /**
@@ -71,6 +85,13 @@ export const buildResetTransientUiState = (opts: ResetTransientUiStateOptions) =
       opts.clearQueuedMessages();
     }
     opts.setStartupHistoryLoadState?.(null);
+    // Steer attempts belong to the session being left: their timers must not
+    // fire into the next one, and a late receipt must not settle its rows.
+    // A failed swap never reaches this reset, so its attempts stay intact.
+    opts.resetSteerState?.();
+    // Capabilities belong to the session/provider that advertised them: a
+    // stale `steer:true` would render a button that the new session rejects.
+    opts.resetSteerCapabilities?.();
     opts.isStreamingRef.current = false;
     opts.useBackendStreamingRenderRef.current = false;
     opts.streamingMessageIndexRef.current = -1;

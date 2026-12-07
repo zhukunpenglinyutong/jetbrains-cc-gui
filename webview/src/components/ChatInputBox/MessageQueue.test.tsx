@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { useState } from 'react';
 import type { TFunction } from 'i18next';
 import { MessageQueue } from './MessageQueue';
+import { useMessageQueue } from '../../hooks/useMessageQueue';
 import type { QueuedMessage } from '../../hooks/useMessageQueue';
 import type { Attachment } from './types';
 
@@ -67,5 +69,202 @@ describe('MessageQueue', () => {
     const { container } = render(<MessageQueue queue={[]} onRemove={vi.fn()} onEdit={vi.fn()} t={t} />);
 
     expect(container.querySelector('.message-queue')).toBeNull();
+  });
+
+  it('renders the steer action only for queued rows and only when allowed', () => {
+    const onSteer = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'queued', queuedAt: 1 },
+      { id: 'q-2', content: 'steering', queuedAt: 2, status: 'steering' },
+    ];
+    const { rerender } = render(
+      <MessageQueue queue={queue} onRemove={vi.fn()} onSteer={onSteer} canSteer t={t} />,
+    );
+
+    // One steer button: only the queued row has it.
+    const steerButtons = screen.getAllByTitle('chat.queue.steer');
+    expect(steerButtons).toHaveLength(1);
+    fireEvent.click(steerButtons[0]);
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('q-1');
+
+    // The capability gate hides it entirely.
+    rerender(<MessageQueue queue={queue} onRemove={vi.fn()} onSteer={onSteer} canSteer={false} t={t} />);
+    expect(screen.queryAllByTitle('chat.queue.steer')).toHaveLength(0);
+  });
+
+  it('hides edit and drag controls for non-queued rows', () => {
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'queued', queuedAt: 1 },
+      { id: 'q-2', content: 'steered', queuedAt: 2, status: 'steered' },
+      { id: 'q-3', content: 'failed', queuedAt: 3, status: 'steered-failed' },
+    ];
+    render(
+      <MessageQueue queue={queue} onRemove={vi.fn()} onEdit={vi.fn()} onReorder={vi.fn()} t={t} />,
+    );
+
+    expect(screen.getAllByTitle('chat.queue.edit')).toHaveLength(1);
+    expect(screen.getAllByTitle('chat.queue.reorderHint')).toHaveLength(1);
+    // Every row still carries its anchor so rendering and tests can find it.
+    expect(document.querySelectorAll('[data-drag-sort-id]')).toHaveLength(3);
+  });
+
+  it('asks for confirmation before requeueing a steered-failed row', () => {
+    const onRequeue = vi.fn();
+    // Resolve defaultValue so the assertion sees the real warning text.
+    const tWithDefaults = ((key: string, options?: Record<string, unknown>) =>
+      (options?.defaultValue as string | undefined) ?? key) as unknown as TFunction;
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'queued', queuedAt: 1 },
+      { id: 'q-2', content: 'failed', queuedAt: 2, status: 'steered-failed' },
+    ];
+    render(<MessageQueue queue={queue} onRemove={vi.fn()} onRequeue={onRequeue} t={tWithDefaults} />);
+
+    const requeueButtons = document.querySelectorAll('.message-queue-requeue');
+    expect(requeueButtons).toHaveLength(1);
+    // Clicking opens the in-app dialog; the row is not requeued yet.
+    fireEvent.click(requeueButtons[0]);
+    expect(onRequeue).not.toHaveBeenCalled();
+    const dialog = document.querySelector('.confirm-dialog');
+    expect(dialog).not.toBeNull();
+    // The warning says the message may already have run (cancelAsyncMessage false).
+    expect(dialog?.textContent).toContain('may already have been executed');
+
+    fireEvent.click(document.querySelector('.confirm-dialog .confirm-button')!);
+    expect(onRequeue).toHaveBeenCalledExactlyOnceWith('q-2');
+    // The dialog closes after the decision.
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
+  });
+
+  it('does not requeue when the confirmation is cancelled', () => {
+    const onRequeue = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'failed', queuedAt: 1, status: 'steered-failed' },
+    ];
+    render(<MessageQueue queue={queue} onRemove={vi.fn()} onRequeue={onRequeue} t={t} />);
+
+    fireEvent.click(document.querySelectorAll('.message-queue-requeue')[0]);
+    fireEvent.click(document.querySelector('.confirm-dialog .cancel-button')!);
+
+    expect(onRequeue).not.toHaveBeenCalled();
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
+  });
+
+  it('hides the remove action on a steering row so a late receipt cannot revive it', () => {
+    const onRemove = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'in flight', queuedAt: 1, status: 'steering' },
+      { id: 'q-2', content: 'queued', queuedAt: 2 },
+    ];
+    render(<MessageQueue queue={queue} onRemove={onRemove} t={t} />);
+
+    // Only the queued row offers removal.
+    const removeButtons = screen.getAllByTitle('chat.queue.remove');
+    expect(removeButtons).toHaveLength(1);
+    fireEvent.click(removeButtons[0]);
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith('q-2');
+  });
+
+  it('keeps a pinned row at its original index when the queued rows are reordered', () => {
+    // Mirrors the drag path: useDragSort reports only the sortable ids, and the
+    // queue's reorder must weave the pinned row back into its slot (W1 fixedIds).
+    const onReorder = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'a', content: 'A', queuedAt: 1, status: 'steering' },
+      { id: 'b', content: 'B', queuedAt: 2 },
+      { id: 'c', content: 'C', queuedAt: 3 },
+    ];
+    render(<MessageQueue queue={queue} onRemove={vi.fn()} onReorder={onReorder} t={t} />);
+
+    // Drag handle exists only for B and C.
+    const handles = screen.getAllByTitle('chat.queue.reorderHint');
+    expect(handles).toHaveLength(2);
+
+    // Keyboard reorder on C (queue index 2, ArrowDown moves it earlier).
+    fireEvent.keyDown(handles[0], { key: 'ArrowDown' });
+    expect(onReorder).toHaveBeenCalledTimes(1);
+    const orderedIds = onReorder.mock.calls[0][0] as string[];
+    // The pinned row is never swapped; it stays at index 0.
+    expect(orderedIds[0]).toBe('a');
+  });
+});
+
+describe('MessageQueue requeue through the real queue hook', () => {
+  /**
+   * Mounts a real useMessageQueue that starts busy, so enqueued rows wait for
+   * the dispatcher until `setLoading(false)` is called (as a live turn does).
+   */
+  const mountWired = (onExecute: (content: string, attachments?: Attachment[]) => 'started') =>
+    renderHook(() => {
+      const [loading, setLoading] = useState(true);
+      const queue = useMessageQueue({ isLoading: loading, onExecute });
+      return { queue, setLoading };
+    });
+
+  it('requeues a steered-failed row in place and lets the idle dispatcher send it', () => {
+    const onExecute = vi.fn(() => 'started' as const);
+    const view = mountWired(onExecute);
+    let failedId = '';
+    act(() => {
+      failedId = view.result.current.queue.enqueue('already sent once');
+    });
+    act(() => {
+      view.result.current.queue.markSteering(failedId);
+      view.result.current.queue.markSteeredFailed(failedId);
+    });
+    act(() => { view.result.current.setLoading(false); });
+    // Settled rows never dispatch, even when the turn is idle.
+    expect(onExecute).not.toHaveBeenCalled();
+    expect(view.result.current.queue.queue[0].status).toBe('steered-failed');
+
+    // Keep the turn busy so the requeued row stays visible for the assertion.
+    act(() => { view.result.current.setLoading(true); });
+    render(
+      <MessageQueue
+        queue={view.result.current.queue.queue}
+        onRemove={vi.fn()}
+        onRequeue={id => view.result.current.queue.requeue(id)}
+        t={t}
+      />,
+    );
+    fireEvent.click(document.querySelectorAll('.message-queue-requeue')[0]);
+    fireEvent.click(document.querySelector('.confirm-dialog .confirm-button')!);
+
+    // The prop reached W1's requeue: same row, back to `queued`, still in place.
+    expect(view.result.current.queue.queue[0].id).toBe(failedId);
+    expect(view.result.current.queue.queue[0].status).toBeUndefined();
+    expect(onExecute).not.toHaveBeenCalled();
+
+    // The idle dispatcher can now select it.
+    act(() => { view.result.current.setLoading(false); });
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('already sent once', undefined);
+    expect(view.result.current.queue.queue).toHaveLength(0);
+  });
+
+  it('leaves the row steered-failed when the confirmation is cancelled', () => {
+    const onExecute = vi.fn(() => 'started' as const);
+    const view = mountWired(onExecute);
+    let failedId = '';
+    act(() => {
+      failedId = view.result.current.queue.enqueue('keep me failed');
+    });
+    act(() => {
+      view.result.current.queue.markSteering(failedId);
+      view.result.current.queue.markSteeredFailed(failedId);
+    });
+    act(() => { view.result.current.setLoading(false); });
+
+    render(
+      <MessageQueue
+        queue={view.result.current.queue.queue}
+        onRemove={vi.fn()}
+        onRequeue={id => view.result.current.queue.requeue(id)}
+        t={t}
+      />,
+    );
+    fireEvent.click(document.querySelectorAll('.message-queue-requeue')[0]);
+    fireEvent.click(document.querySelector('.confirm-dialog .cancel-button')!);
+
+    expect(view.result.current.queue.queue[0].status).toBe('steered-failed');
+    expect(onExecute).not.toHaveBeenCalled();
   });
 });
