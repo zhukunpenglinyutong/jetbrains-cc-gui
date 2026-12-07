@@ -414,6 +414,7 @@ public class ClaudeChatWindow {
         this.codexSDKBridge.setSessionSupplierResolver(() -> this.session.getState().getRuntimeSupplierId("codex"));
 
         this.chatWindowDelegate = new ChatWindowDelegate(createDelegateHost());
+        chatWindowDelegate.bindExecutionState();
         chatWindowDelegate.loadPermissionModeFromSettings();
         chatWindowDelegate.loadNodePathFromSettings();
         chatWindowDelegate.syncActiveProvider();
@@ -484,6 +485,9 @@ public class ClaudeChatWindow {
                     }
                 }
                 session = s;
+                if (chatWindowDelegate != null) {
+                    chatWindowDelegate.bindExecutionState();
+                }
                 allowReviewRecovery = false;
                 syncArtifactReviewTarget();
                 persistTabSessionState();
