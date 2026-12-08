@@ -105,6 +105,25 @@ Manages streaming message state and rendering helpers.
 - `getOrCreateStreamingAssistantIndex()` - Get/create streaming message index
 - `patchAssistantForStreaming()` - Patch message with streaming segments
 
+Java queues `onStreamStart('replay', baseline, sequence)` before the full replay
+snapshot. For Claude, Grok and ZCode, it first drains earlier deltas and captures
+the active assistant's text, thinking and block offsets, including a reset awaiting
+its first delta. Snapshot-only providers send an empty baseline. The Webview
+collects later deltas and waits for a full snapshot at that sequence or later
+before selecting the active assistant. Java also replays the current thinking
+status because providers only send this status when it changes. The Webview
+ignores sequenced terminal events that predate the replay. When stream end
+arrives in the same batch, it flushes the replay with its buffered deltas before
+clearing the stream state. If stream end beats a queued render after the replay
+was applied, finalization uses the captured delta buffers and block offsets.
+It can create the assistant if that snapshot contained only the new prompt.
+If the full snapshot is delayed, buffered deltas can render in a temporary row
+for that turn. The first full snapshot still replaces the transcript. If the
+stream ends before the snapshot arrives, the temporary row retains the buffered
+text and reasoning in block order.
+ZCode publishes a block reset when its delta kind changes, in addition to the
+tool boundaries reported by its normalizer.
+
 ### useDialogManagement
 Manages all dialog states with request queuing.
 

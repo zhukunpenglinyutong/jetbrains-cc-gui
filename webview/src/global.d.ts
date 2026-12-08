@@ -829,9 +829,9 @@ interface Window {
   // ============================================================================
 
   /**
-   * Stream start callback - called when streaming begins
+   * Starts streaming. Replay may carry pre-boundary text, thinking and block offsets for delta providers.
    */
-  onStreamStart?: (mode?: string | boolean, prefixLength?: string | number) => void;
+  onStreamStart?: (mode?: string | boolean, replayBaseline?: string | number, replaySequence?: string | number) => void;
   __seedStreamingReplay?: (snapshot: import('./types').ClaudeMessage[]) => void;
 
   /**

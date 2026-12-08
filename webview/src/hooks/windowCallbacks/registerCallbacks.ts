@@ -69,7 +69,7 @@ export function registerWindowCallbacks(
   options: UseWindowCallbacksOptions,
   tRef: MutableRefObject<UseWindowCallbacksOptions['t']>,
   requestHistoryRenderCommit: (refreshEpoch: number) => void,
-): void {
+): () => void {
   // -------------------------------------------------------------------------
   // Session transition helpers
   // -------------------------------------------------------------------------
@@ -86,6 +86,7 @@ export function registerWindowCallbacks(
     streamingContentRef: options.streamingContentRef,
     streamingThinkingRef: options.streamingThinkingRef,
     clearStreamingBlockResets: options.clearStreamingBlockResets,
+    replaySnapshotStateRef: options.replaySnapshotStateRef,
     autoExpandedThinkingKeysRef: options.autoExpandedThinkingKeysRef,
     contentUpdateTimeoutRef: options.contentUpdateTimeoutRef,
     thinkingUpdateTimeoutRef: options.thinkingUpdateTimeoutRef,
@@ -104,7 +105,7 @@ export function registerWindowCallbacks(
   // =========================================================================
 
   const flushDeferredInterTurnOutput = registerMessageCallbacks(options, resetTransientUiState, requestHistoryRenderCommit);
-  registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
+  const disposeStreamingReplay = registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
   registerSessionAndSdkCallbacks(options, tRef);
   registerUsageModeCallbacks(options);
   registerPermissionCallbacks(options, () => tRef.current);
@@ -278,4 +279,6 @@ export function registerWindowCallbacks(
   startActiveProviderRequest();
   startModeRequest();
   startThinkingEnabledRequest();
+
+  return disposeStreamingReplay;
 }

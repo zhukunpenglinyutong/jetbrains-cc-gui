@@ -25,6 +25,18 @@ export function findLatestConversationTurnStart(messages: ClaudeMessage[]): numb
   return -1;
 }
 
+/** Locate the live assistant without treating a tool result or compact summary as a new prompt. */
+export function findStreamingAssistantIndex(messages: ClaudeMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.type === 'assistant') return i;
+    if (message.type !== 'user' || isToolResultOnlyUserMessage(message)) continue;
+    if (typeof message.raw === 'object' && message.raw?.isCompactSummary) continue;
+    break;
+  }
+  return -1;
+}
+
 export function sliceLatestConversationTurn(messages: ClaudeMessage[]): ClaudeMessage[] {
   const start = findLatestConversationTurnStart(messages);
   return start >= 0 ? messages.slice(start) : [];

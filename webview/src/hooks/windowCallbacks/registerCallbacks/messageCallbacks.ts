@@ -35,9 +35,10 @@ import {
 import { clearDeferredTransitionUpdateMessages, releaseSessionTransition } from '../sessionTransition';
 import { isOlderSequence, parseSequence } from '../parseSequence';
 import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstruction';
-import { isToolResultOnlyUserMessage } from '../../../utils/turnScope';
+import { findStreamingAssistantIndex, isToolResultOnlyUserMessage } from '../../../utils/turnScope';
 import { collectUnresolvedToolUseIds } from './streamingCallbacks';
 import { setClaudeFollowUpSession } from '../../useClaudeFollowUpActivity';
+import { createStreamingAssistantMessage } from '../../useStreamingMessages';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
 
@@ -281,7 +282,7 @@ export function registerMessageCallbacks(
   const acceptNativeSnapshots = (
     prev: ClaudeMessage[], parsed: ClaudeMessage[], streaming: boolean, turnId: number,
   ): ClaudeMessage[] => {
-    const lastAssistant = findLastAssistantIndex(parsed);
+    const lastAssistant = findStreamingAssistantIndex(parsed);
     // Only durations survive a native replacement. The last row for a UUID
     // wins, even when it has no duration and shadows an earlier timed row.
     const timedById = new Map<string, ClaudeMessage>();
@@ -544,18 +545,45 @@ export function registerMessageCallbacks(
 
       const streamingAtDispatch = isStreamingRef.current;
       const turnAtDispatch = streamingTurnIdRef.current;
+      const isReplaySnapshot = options.replaySnapshotStateRef?.current != null;
+      if (options.replaySnapshotStateRef) {
+        options.replaySnapshotStateRef.current = null;
+      }
+      // A stream end in the same JavaScript batch clears the delta refs before
+      // React runs this snapshot's updater. Capture the replayed row now so the
+      // terminal updater can finish it by turn ID even when the index moved.
+      let replayMessages = backendMessages;
+      if (isReplaySnapshot && streamingAtDispatch && options.currentProviderRef.current !== 'codex') {
+        const index = findStreamingAssistantIndex(backendMessages);
+        if (index >= 0 || streamingContentRef.current || options.streamingThinkingRef.current) {
+          replayMessages = [...backendMessages];
+          const assistant = index >= 0 ? replayMessages[index] : createStreamingAssistantMessage();
+          replayMessages[index >= 0 ? index : replayMessages.length] = patchAssistantForStreaming({
+            ...assistant, __turnId: turnAtDispatch,
+          });
+        }
+      }
 
       setMessages((prev) => {
         const prependedCount = getPrependedHistoryMessageCount(prev.length);
         const parsed = reconstructTurnMetadata(
           prependedCount > 0
-            ? [...prev.slice(0, prependedCount), ...backendMessages]
-            : backendMessages,
-          { skipTrailingTurn: isStreamingRef.current },
+            ? [...prev.slice(0, prependedCount), ...replayMessages]
+            : replayMessages,
+          { skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : isStreamingRef.current },
         );
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(parsed[findLastAssistantIndex(parsed)])) {
           return acceptNativeSnapshots(prev, parsed, streamingAtDispatch, turnAtDispatch);
+        }
+        if (isReplaySnapshot) {
+          const replayed = stripDuplicateTrailingToolMessages(
+            appendOptimisticMessageIfMissing(prev, parsed), options.currentProviderRef.current,
+          );
+          if (isStreamingRef.current && turnAtDispatch === streamingTurnIdRef.current) {
+            streamingMessageIndexRef.current = findStreamingAssistantIndex(replayed);
+          }
+          return replayed;
         }
         // Non-streaming case (or streaming hasn't started yet)
         if (!isStreamingRef.current) {
@@ -585,7 +613,7 @@ export function registerMessageCallbacks(
           return finalizeMessageList(prev, appendOptimisticMessageIfMissing(prev, smartMerged));
         }
 
-        if (findLastAssistantIndex(parsed) < 0) {
+        if (findStreamingAssistantIndex(parsed) < 0) {
           return finalizeMessageList(
             prev,
             preserveLatestMessagesOnShrink(
@@ -606,12 +634,12 @@ export function registerMessageCallbacks(
           patched,
           isStreamingRef,
           streamingContentRef,
-          findLastAssistantIndex,
+          findStreamingAssistantIndex,
           patchAssistantForStreaming,
         );
         patched = preserveLatestMessagesOnShrink(prev, patched, options.currentProviderRef.current);
 
-        const patchedAssistantIdx = findLastAssistantIndex(patched);
+        const patchedAssistantIdx = findStreamingAssistantIndex(patched);
         if (patchedAssistantIdx >= 0 && patched[patchedAssistantIdx]?.type === 'assistant') {
           const patchedAssistant = patched[patchedAssistantIdx];
           const currentTurnId = streamingTurnIdRef.current;
@@ -692,6 +720,7 @@ export function registerMessageCallbacks(
     const sequence = parseSequence(sequenceArg);
     // A tail extends the backend's last delivered baseline, which may still be waiting on our timer.
     flushPendingUpdateMessages();
+    if (options.replaySnapshotStateRef?.current != null) return;
     if (isStaleUpdate(sequence)) return;
 
     if (isStreamingRef.current && window.__lastStreamActivityAt !== undefined) {
@@ -763,12 +792,12 @@ export function registerMessageCallbacks(
           merged,
           isStreamingRef,
           streamingContentRef,
-          findLastAssistantIndex,
+          findStreamingAssistantIndex,
           patchAssistantForStreaming,
         );
 
         if (isStreamingRef.current) {
-          const assistantIndex = findLastAssistantIndex(merged);
+          const assistantIndex = findStreamingAssistantIndex(merged);
           if (assistantIndex >= 0 && merged[assistantIndex]?.type === 'assistant') {
             streamingMessageIndexRef.current = assistantIndex;
             const currentTurnId = streamingTurnIdRef.current;
