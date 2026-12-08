@@ -331,10 +331,13 @@ async function applyModel(cli, sessionId, model) {
       // CLI 0.18.x: strict ModelSelection params; the provider id refers to the
       // plugin-owned personal provider rules written by buildZcodeEnv.
       await cli.request('session/setModel', { sessionId, model });
-    } catch {
+    } catch (newErr) {
       // CLI 0.16.x: rejects the plain selection ("Unsupported model" — the
       // env-injected provider is the only id it knows) and needs the full
-      // provider definition carried inline.
+      // provider definition carried inline. A strict-schema rejection means the
+      // CLI is already 0.18.x — surface the real error instead of retrying
+      // with a key it would only refuse again.
+      if (isStrictParamsError(newErr)) throw newErr;
       await cli.request('session/setModel', {
         sessionId,
         model: { modelId, providerId: runtimeModel.model.providerId },
