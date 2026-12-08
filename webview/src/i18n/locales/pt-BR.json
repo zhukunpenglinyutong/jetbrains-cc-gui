@@ -139,7 +139,9 @@
         "invalid_steer_id": "A solicitação de inserção foi rejeitada por estar malformada.",
         "invalid_session": "A sessão não estava pronta para esta inserção.",
         "attachment_limit": "Anexos demais para inserir em um turno em execução (limite 10).",
-        "message_too_large": "Esta mensagem é grande demais para ser inserida em um turno em execução."
+        "message_too_large": "Esta mensagem é grande demais para ser inserida em um turno em execução.",
+        "unsupported_provider": "Este provedor não pode inserir mensagens em um turno em execução.",
+        "duplicate_steer_id": "Esta mensagem já foi inserida no turno em execução, não repita."
       }
     },
     "closePreview": "Fechar visualização",

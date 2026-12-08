@@ -160,7 +160,9 @@
         "invalid_steer_id": "插入请求格式不正确，已被拒绝。",
         "invalid_session": "会话尚未准备好进行此插入。",
         "attachment_limit": "插入运行中的回合最多只能带 10 个附件。",
-        "message_too_large": "此消息过大，无法插入运行中的回合。"
+        "message_too_large": "此消息过大，无法插入运行中的回合。",
+        "unsupported_provider": "此供应商无法将消息插入运行中的回合。",
+        "duplicate_steer_id": "此消息已插入运行中的回合，请勿重复操作。"
       }
     },
     "closePreview": "关闭预览",

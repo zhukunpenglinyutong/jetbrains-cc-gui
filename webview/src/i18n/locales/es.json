@@ -139,7 +139,9 @@
         "invalid_steer_id": "La solicitud de inserción se rechazó por estar mal formada.",
         "invalid_session": "La sesión no estaba lista para esta inserción.",
         "attachment_limit": "Demasiados archivos adjuntos para insertar en un turno en curso (límite 10).",
-        "message_too_large": "Este mensaje es demasiado grande para insertarlo en un turno en curso."
+        "message_too_large": "Este mensaje es demasiado grande para insertarlo en un turno en curso.",
+        "unsupported_provider": "Este proveedor no puede insertar mensajes en un turno en curso.",
+        "duplicate_steer_id": "Este mensaje ya se insertó en el turno en curso, no lo repita."
       }
     },
     "closePreview": "Cerrar vista previa",

@@ -139,7 +139,9 @@
         "invalid_steer_id": "La demande d'insertion a été rejetée car mal formée.",
         "invalid_session": "La session n'était pas prête pour cette insertion.",
         "attachment_limit": "Trop de pièces jointes pour une insertion dans un tour en cours (limite 10).",
-        "message_too_large": "Ce message est trop volumineux pour être inséré dans un tour en cours."
+        "message_too_large": "Ce message est trop volumineux pour être inséré dans un tour en cours.",
+        "unsupported_provider": "Ce fournisseur ne peut pas insérer de messages dans un tour en cours.",
+        "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas."
       }
     },
     "closePreview": "Fermer l'aperçu",

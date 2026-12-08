@@ -162,7 +162,9 @@
         "invalid_steer_id": "The insert request was rejected as malformed.",
         "invalid_session": "The session was not ready for this insert.",
         "attachment_limit": "Too many attachments to insert into a running turn (limit 10).",
-        "message_too_large": "This message is too large to insert into a running turn."
+        "message_too_large": "This message is too large to insert into a running turn.",
+        "unsupported_provider": "This provider cannot insert messages into a running turn.",
+        "duplicate_steer_id": "This message was already steered into the running turn."
       }
     },
     "closePreview": "Close preview",

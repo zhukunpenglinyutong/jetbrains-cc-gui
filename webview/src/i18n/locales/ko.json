@@ -137,7 +137,9 @@
         "invalid_steer_id": "삽입 요청이 잘못된 형식이라 거부되었습니다.",
         "invalid_session": "이 삽입을 위해 세션이 준비되지 않았습니다.",
         "attachment_limit": "진행 중인 턴에 삽입할 첨부 파일이 너무 많습니다(최대 10개).",
-        "message_too_large": "이 메시지는 너무 커서 진행 중인 턴에 삽입할 수 없습니다."
+        "message_too_large": "이 메시지는 너무 커서 진행 중인 턴에 삽입할 수 없습니다.",
+        "unsupported_provider": "이 공급자는 진행 중인 턴에 메시지를 삽입할 수 없습니다.",
+        "duplicate_steer_id": "이 메시지는 이미 진행 중인 턴에 삽입되었습니다, 중복하지 마세요."
       }
     },
     "closePreview": "미리보기 닫기",

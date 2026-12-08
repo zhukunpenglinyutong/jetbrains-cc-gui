@@ -452,4 +452,36 @@ describe('steerCallbacks state machine', () => {
 
     expect(harness.addToast).toHaveBeenCalledWith('TRANSLATED_LIMIT', 'warning');
   });
+
+  it('renders the unsupported_provider rejection reason from the locales, not the fallback', () => {
+    const translate = ((key: string, opts?: { defaultValue?: string }) => {
+      if (key === 'chat.steer.rejected.unsupported_provider') return 'TRANSLATED_PROVIDER';
+      return opts?.defaultValue ?? key;
+    }) as TFunction;
+    const { harness, hook } = renderSteer({ translate });
+    act(() => { hook.result.current.queue.enqueue('provider message'); });
+    const id = hook.result.current.queue.queue[0].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'unsupported_provider' });
+
+    expect(harness.addToast).toHaveBeenCalledWith('TRANSLATED_PROVIDER', 'warning');
+  });
+
+  it('renders the duplicate_steer_id rejection reason from the locales, not the fallback', () => {
+    const translate = ((key: string, opts?: { defaultValue?: string }) => {
+      if (key === 'chat.steer.rejected.duplicate_steer_id') return 'TRANSLATED_DUPLICATE';
+      return opts?.defaultValue ?? key;
+    }) as TFunction;
+    const { harness, hook } = renderSteer({ translate });
+    act(() => { hook.result.current.queue.enqueue('duplicate message'); });
+    const id = hook.result.current.queue.queue[0].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'duplicate_steer_id' });
+
+    expect(harness.addToast).toHaveBeenCalledWith('TRANSLATED_DUPLICATE', 'warning');
+  });
 });

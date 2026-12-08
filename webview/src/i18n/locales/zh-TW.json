@@ -163,7 +163,9 @@
         "invalid_steer_id": "插入請求格式不正確，已被拒絕。",
         "invalid_session": "工作階段尚未準備好進行此插入。",
         "attachment_limit": "插入執行中的回合最多只能帶 10 個附件。",
-        "message_too_large": "此訊息過大，無法插入執行中的回合。"
+        "message_too_large": "此訊息過大，無法插入執行中的回合。",
+        "unsupported_provider": "此供應商無法將訊息插入執行中的回合。",
+        "duplicate_steer_id": "此訊息已插入執行中的回合，請勿重複操作。"
       }
     },
     "closePreview": "關閉預覽",
