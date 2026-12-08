@@ -13,6 +13,7 @@ import {
   readZcodeSettings,
   resolveActiveProvider,
   providerModels,
+  readBuiltinCatalogModelIds,
 } from './zcode-config.js';
 
 /** Static last-resort list when no client config is readable. */
@@ -24,8 +25,11 @@ export const ZCODE_STATIC_FALLBACK_MODELS = [
 
 /**
  * Pure resolution (testable): pick the picker model list from config.
+ * Models present in the CLI 0.18.x builtin catalog (e.g. GLM-5.4) but missing
+ * from the desktop client's config.json are merged in so the picker stays
+ * complete; catalog order wins for the merged entries.
  */
-export function resolveZcodePickerModels({ config = null, settings = null } = {}) {
+export function resolveZcodePickerModels({ config = null, settings = null, builtinModelIds = null } = {}) {
   const active = resolveActiveProvider(config, settings);
   if (!active) {
     return { models: ZCODE_STATIC_FALLBACK_MODELS, defaultModel: ZCODE_STATIC_FALLBACK_MODELS[0].id };
@@ -33,6 +37,18 @@ export function resolveZcodePickerModels({ config = null, settings = null } = {}
   const models = providerModels(active);
   if (models.length === 0) {
     return { models: ZCODE_STATIC_FALLBACK_MODELS, defaultModel: ZCODE_STATIC_FALLBACK_MODELS[0].id };
+  }
+  const known = new Set(models.map((m) => m.id));
+  for (const id of Array.isArray(builtinModelIds) ? builtinModelIds : []) {
+    if (known.has(id)) continue;
+    models.push({
+      id,
+      label: id,
+      description: active.name || 'ZCode model',
+      contextWindow: null,
+      maxOutput: null,
+      supportsImages: false,
+    });
   }
   return { models, defaultModel: models[0].id };
 }
@@ -49,7 +65,13 @@ export function listModels() {
       console.log(JSON.stringify({ success: true, models, defaultModel, offline: true }));
       return;
     }
-    const { models, defaultModel } = resolveZcodePickerModels({ config, settings });
+    let builtinModelIds = null;
+    try {
+      builtinModelIds = readBuiltinCatalogModelIds();
+    } catch {
+      /* catalog unavailable — picker stays on the config.json list */
+    }
+    const { models, defaultModel } = resolveZcodePickerModels({ config, settings, builtinModelIds });
     console.log(JSON.stringify({ success: true, models, defaultModel }));
   } catch (err) {
     console.log(JSON.stringify({

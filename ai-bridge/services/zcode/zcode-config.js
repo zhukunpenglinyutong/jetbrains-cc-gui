@@ -346,6 +346,39 @@ export function buildZcodeEnv(baseEnv = process.env, active = resolveActiveProvi
 }
 
 /**
+ * Read the CLI 0.18.x builtin catalog's enabled models for the individual
+ * coding plan (the authoritative model directory newer desktop clients ship).
+ * Returns ids like ['GLM-5.4', ...]; empty when the catalog is unavailable.
+ */
+export function readBuiltinCatalogModelIds(
+  platform = process.platform,
+  env = process.env,
+  home = homedir(),
+  pathExists = existsSync,
+  readFile = (p) => readFileSync(p, 'utf8'),
+) {
+  const filePath = resolveZcodeBuiltinProviderConfigFile(platform, env, home, pathExists);
+  if (!filePath) return [];
+  const catalog = readJsonFile(filePath);
+  if (!catalog?.config) return [];
+  const rules = catalog.config.providerConfigRules?.providerRules;
+  if (!Array.isArray(rules)) return [];
+  // The per-provider plan the desktop client bills against (bigmodel or zai).
+  const providerRule = rules.find((rule) => rule?.config?.access?.type === 'zhipu-account'
+    && rule?.config?.access?.mode === 'individual-coding-plan');
+  const providerId = providerRule?.providerId;
+  const ids = providerRule?.config?.builtinModelIds;
+  if (!providerId || !Array.isArray(ids)) return [];
+  // Drop models the catalog explicitly disables for this provider.
+  const disabled = new Set(
+    (catalog.config.modelConfigRules?.builtinProviderModelRules || [])
+      .filter((entry) => entry?.providerId === providerId && entry?.config?.enabled === false)
+      .map((entry) => entry?.modelId),
+  );
+  return ids.filter((id) => nonBlank(id) && !disabled.has(id));
+}
+
+/**
  * Build the full runtimeModel carrier for session/setModel + session/send.
  *
  * The app-server's own provider registry only knows the env-injected
