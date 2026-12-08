@@ -1106,7 +1106,7 @@ test('Codex compact displays its native boundary and reports completion or write
     window.onCodexInteractionResponse?.(JSON.stringify({ requestType: 'codex_compact', requestId: request.requestId,
       threadId: 'compact-feedback-thread', success: false, error: 'thread already has an active writer' }));
   });
-  await expect(page.getByText(/This conversation's native write lock is occupied/)).toBeVisible();
+  await expect(page.getByText('Codex conversation is in use', { exact: true })).toBeVisible();
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   await expect(page.locator('.toast-container')).not.toContainText('Compaction failed');
   await submitCodexCompact(page);
@@ -1139,7 +1139,9 @@ test('Codex Java-reported writer failure ends the wait and allows the next submi
     window.onCodexInteractionResponse?.(JSON.stringify({ ...request, requestType: 'codex_compact',
       success: false, outcome: 'failed', error, errorReported: true }));
   });
-  await expect(page.locator('.messages-container')).toContainText("It may be held by this plugin's runtime or another Codex process");
+  // The card renders the localised codexWriterConflict copy instead of the removed
+  // writerOccupied sentence; the raw error text and retry guidance still follow it.
+  await expect(page.locator('.messages-container')).toContainText('Another Codex client or chat window owns this conversation');
   await expect(page.getByText('Stop the turn in the client using this conversation, then send again after it has ended.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('thread native-writer-thread already has an active writer', { exact: true })).toHaveCount(1);
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
@@ -2032,7 +2034,7 @@ test('Codex startup errors end waiting and descriptive package links reach file 
   });
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   await expect(page.getByText('Codex thread is busy', { exact: true })).toHaveCount(0);
-  await expect(page.getByText(/This conversation's native write lock is occupied/)).toBeVisible();
+  await expect(page.getByText('Codex conversation is in use', { exact: true })).toBeVisible();
   await expect(page.getByText('thread fixture already has an active writer', { exact: true })).toHaveCount(1);
   await expect(page.getByText(/stops the previous turn automatically/)).toHaveCount(0);
   await page.evaluate(() => {
@@ -2215,7 +2217,7 @@ for (const errorTransport of ['user-and-error', 'error-only'] as const) {
   });
 }
 
-test('Codex message dispatch failure ends waiting and leaves the next explicit send usable', async ({ page }) => {
+test('Codex dispatch refusal keeps the submission editable and allows the next send', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {
     window.historyLoadComplete?.();
