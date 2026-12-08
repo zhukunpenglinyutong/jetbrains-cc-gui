@@ -44,6 +44,8 @@ public class ZcodeMessageHandler implements MessageCallback {
     private boolean isStreaming = false;
     private boolean streamEndedThisTurn = false;
     private boolean isThinking = false;
+    private boolean textSegmentActive;
+    private boolean thinkingSegmentActive;
 
     public ZcodeMessageHandler(SessionState state, CallbackHandler callbackHandler) {
         this(state, callbackHandler, state.getTurnOwner());
@@ -321,11 +323,19 @@ public class ZcodeMessageHandler implements MessageCallback {
     }
 
     private void handleBlockReset() {
-        // New structural segment after tools — clear delta accumulator for next text block
-        assistantContent.setLength(0);
-        currentAssistantMessage = null;
+        // The normalizer emits block_reset right after a tool-use message, while the
+        // preceding reasoning segment may still be marked active. Close it here so a
+        // replay captured before the next delta still records the block boundary.
+        if (this.isThinking) {
+            this.isThinking = false;
+            this.callbackHandler.notifyThinkingStatusChanged(false);
+        }
+        // Keep closed text and thinking in separate raw blocks for a reconnect mid-turn.
+        this.currentAssistantMessage = null;
+        this.textSegmentActive = false;
+        this.thinkingSegmentActive = false;
         try {
-            callbackHandler.notifyBlockReset();
+            this.callbackHandler.notifyBlockReset();
         } catch (Exception e) {
             LOG.debug("notifyBlockReset not available or failed: " + e.getMessage());
         }
@@ -335,17 +345,26 @@ public class ZcodeMessageHandler implements MessageCallback {
         if (content == null || content.isEmpty()) {
             return;
         }
-        if (isThinking) {
-            isThinking = false;
-            callbackHandler.notifyThinkingStatusChanged(false);
+        if (this.isThinking) {
+            this.isThinking = false;
+            this.callbackHandler.notifyThinkingStatusChanged(false);
         }
-        assistantContent.append(content);
-
-        Message target = resolveAssistantMessageForStream();
-        target.content = assistantContent.toString();
-        callbackHandler.notifyContentDelta(content);
-        if (!isStreaming) {
-            callbackHandler.notifyMessageUpdate(state.getMessages());
+        // The app-server normalizer only emits block resets at tools. Mirror
+        // the local raw block transitions before emitting the next kind of delta.
+        if (this.thinkingSegmentActive) {
+            this.callbackHandler.notifyBlockReset();
+        }
+        Message target = this.resolveAssistantMessageForStream();
+        this.assistantContent.append(content);
+        target.content = this.assistantContent.toString();
+        boolean newTextBlock = !this.textSegmentActive;
+        this.appendStreamDeltaToRaw("text", "text", content, this.textSegmentActive);
+        this.textSegmentActive = true;
+        this.thinkingSegmentActive = false;
+        this.callbackHandler.notifyContentDelta(content);
+        // A new block position must also reach consumers of the raw snapshots.
+        if (newTextBlock || !this.isStreaming) {
+            this.callbackHandler.notifyMessageUpdate(this.state.getMessages());
         }
     }
 
@@ -360,18 +379,22 @@ public class ZcodeMessageHandler implements MessageCallback {
         if (content == null || content.isEmpty()) {
             return;
         }
-        if (!isThinking) {
-            isThinking = true;
-            callbackHandler.notifyThinkingStatusChanged(true);
+        if (!this.isThinking) {
+            this.isThinking = true;
+            this.callbackHandler.notifyThinkingStatusChanged(true);
         }
-        ensureAssistantRaw();
-        appendThinkingToRaw(content);
+        if (this.textSegmentActive) {
+            this.callbackHandler.notifyBlockReset();
+        }
+        this.appendStreamDeltaToRaw("thinking", "thinking", content, this.thinkingSegmentActive);
+        this.thinkingSegmentActive = true;
+        this.textSegmentActive = false;
         try {
-            callbackHandler.notifyThinkingDelta(content);
+            this.callbackHandler.notifyThinkingDelta(content);
         } catch (Exception e) {
             LOG.debug("notifyThinkingDelta failed: " + e.getMessage());
         }
-        callbackHandler.notifyMessageUpdate(state.getMessages());
+        this.callbackHandler.notifyMessageUpdate(this.state.getMessages());
     }
 
     private void handleToolResult(String content) {
@@ -591,9 +614,9 @@ public class ZcodeMessageHandler implements MessageCallback {
         return created;
     }
 
-    private void appendThinkingToRaw(String delta) {
-        ensureAssistantRaw();
-        JsonObject raw = currentAssistantMessage.raw;
+    private void appendStreamDeltaToRaw(String type, String field, String delta, boolean segmentActive) {
+        this.ensureAssistantRaw();
+        JsonObject raw = this.currentAssistantMessage.raw;
         JsonObject message = raw.has("message") && raw.get("message").isJsonObject()
                 ? raw.getAsJsonObject("message")
                 : new JsonObject();
@@ -601,31 +624,32 @@ public class ZcodeMessageHandler implements MessageCallback {
                 ? message.getAsJsonArray("content")
                 : new JsonArray();
 
-        JsonObject thinkingBlock = null;
-        for (int i = content.size() - 1; i >= 0; i--) {
-            com.google.gson.JsonElement el = content.get(i);
-            if (el.isJsonObject() && el.getAsJsonObject().has("type")
-                    && "thinking".equals(el.getAsJsonObject().get("type").getAsString())) {
-                thinkingBlock = el.getAsJsonObject();
+        JsonObject streamingBlock = null;
+        for (int i = segmentActive ? content.size() - 1 : -1; i >= 0; i--) {
+            if (content.get(i) instanceof JsonObject block && block.has("type")
+                    && type.equals(block.get("type").getAsString())) {
+                streamingBlock = block;
                 break;
             }
         }
-        if (thinkingBlock == null) {
-            thinkingBlock = new JsonObject();
-            thinkingBlock.addProperty("type", "thinking");
-            thinkingBlock.addProperty("thinking", delta);
-            content.add(thinkingBlock);
+        if (streamingBlock == null) {
+            streamingBlock = new JsonObject();
+            streamingBlock.addProperty("type", type);
+            streamingBlock.addProperty(field, delta);
+            content.add(streamingBlock);
         } else {
-            String prev = thinkingBlock.has("thinking") ? thinkingBlock.get("thinking").getAsString() : "";
-            thinkingBlock.addProperty("thinking", prev + delta);
+            String previous = streamingBlock.has(field) ? streamingBlock.get(field).getAsString() : "";
+            streamingBlock.addProperty(field, previous + delta);
         }
         message.add("content", content);
         raw.add("message", message);
     }
 
     private void resetStreamingAccumulator() {
-        assistantContent.setLength(0);
-        currentAssistantMessage = null;
-        assistantMessageForCurrentStream = null;
+        this.assistantContent.setLength(0);
+        this.currentAssistantMessage = null;
+        this.assistantMessageForCurrentStream = null;
+        this.textSegmentActive = false;
+        this.thinkingSegmentActive = false;
     }
 }

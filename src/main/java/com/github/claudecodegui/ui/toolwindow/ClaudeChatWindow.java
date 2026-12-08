@@ -1898,10 +1898,17 @@ public class ClaudeChatWindow {
     }
 
     private void replayCurrentSessionSnapshot(String reason) {
-        if (disposed || !frontendReady || session == null) {
+        ClaudeSession replaySession = this.session;
+        if (this.disposed || !this.frontendReady || replaySession == null) {
             return;
         }
-        streamCoalescer.replayLatestSnapshot(session.getMessagesSnapshot());
+        // A provider update or a reconnect must not get a sequence between this capture and its replay.
+        synchronized (replaySession.getState().getMessageStateLock()) {
+            if (this.disposed || !this.frontendReady || this.session != replaySession) {
+                return;
+            }
+            this.streamCoalescer.replayLatestSnapshot(replaySession.getMessagesSnapshot());
+        }
         LOG.debug("[WebviewTransport] Requested full transcript replay: reason=" + reason);
     }
 
@@ -3952,6 +3959,20 @@ public class ClaudeChatWindow {
             @Override
             public StreamMessageCoalescer getStreamCoalescer() {
                 return streamCoalescer;
+            }
+
+            /** Drain buffered deltas from the adapter for the current session. */
+            @Override
+            public boolean flushPendingStreamingDeltasForReplay() {
+                SessionCallbackAdapter adapter = ClaudeChatWindow.this.sessionCallbackAdapter;
+                return adapter != null && adapter.flushPendingDeltasForReplay();
+            }
+
+            /** Return the thinking status of the current session callback. */
+            @Override
+            public boolean isStreamingThinking() {
+                SessionCallbackAdapter adapter = ClaudeChatWindow.this.sessionCallbackAdapter;
+                return adapter != null && adapter.isThinking();
             }
 
             @Override

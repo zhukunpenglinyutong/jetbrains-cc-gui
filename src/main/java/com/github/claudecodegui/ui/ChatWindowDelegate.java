@@ -57,6 +57,7 @@ import com.github.claudecodegui.session.SessionLifecycleManager;
 import com.github.claudecodegui.session.StreamMessageCoalescer;
 import com.github.claudecodegui.util.JBCefBrowserFactory;
 import com.github.claudecodegui.util.JsUtils;
+import com.github.claudecodegui.util.MessageJsonConverter;
 import com.google.gson.JsonObject;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.application.ApplicationManager;
@@ -133,6 +134,10 @@ public class ChatWindowDelegate {
         HistoryHandler getHistoryHandler();
         SessionLifecycleManager getSessionLifecycleManager();
         StreamMessageCoalescer getStreamCoalescer();
+        /** Drain pre-replay deltas and report a reset awaiting the next block's first delta. */
+        boolean flushPendingStreamingDeltasForReplay();
+        /** Read the thinking status from the current session callback. */
+        boolean isStreamingThinking();
         WebviewWatchdog getWebviewWatchdog();
         PermissionHandler getPermissionHandler();
         void interruptDueToPermissionDenial();
@@ -904,13 +909,7 @@ public class ChatWindowDelegate {
         LOG.info("[WebviewTransport] Remote heartbeats resumed; replaying current session state");
         pushCurrentTabStateToFrontend();
         host.getPermissionHandler().replayPendingDialogsToWebview();
-        ClaudeSession session = host.getSession();
-        // End an already completed turn before replay: onStreamEnd cancels buffered message
-        // updates in the client. A turn still waiting for its first token must remain loading.
-        if (session != null && !session.isLoading() && !host.getStreamCoalescer().isStreamActive()) {
-            host.callJavaScript("onStreamEnd");
-        }
-        replayCurrentSessionStateToFrontend();
+        this.replayCurrentSessionStateToFrontend(true);
         host.callJavaScript("window.onTabActivated", "true");
     }
 
@@ -937,7 +936,7 @@ public class ChatWindowDelegate {
         // leaving the future blocked until the safety net fires with the dialog
         // never shown. The webview is now ready, so replay whatever is pending.
         host.getPermissionHandler().replayPendingDialogsToWebview();
-        replayCurrentSessionStateToFrontend();
+        this.replayCurrentSessionStateToFrontend(false);
         if (runtimeRecovery) {
             refreshFrontendDerivedState();
         }
@@ -1079,13 +1078,12 @@ public class ChatWindowDelegate {
         return ModelProviderHandler.getClaudeContextLimit(resolvedModel, cwd);
     }
 
-    private void replayCurrentSessionStateToFrontend() {
-        ClaudeSession session = host.getSession();
-        if (session == null || host.isDisposed()) {
+    private void replayCurrentSessionStateToFrontend(boolean endSettledStream) {
+        ClaudeSession session = this.host.getSession();
+        if (session == null || this.host.isDisposed()) {
             return;
         }
 
-        host.getStreamCoalescer().resetDeliveryBaseline();
         try {
             String sessionId = session.getSessionId();
             if (sessionId != null && !sessionId.trim().isEmpty()) {
@@ -1099,27 +1097,51 @@ public class ChatWindowDelegate {
                 }
             }
 
-            List<ClaudeSession.Message> messages = session.getMessagesSnapshot();
-            host.getStreamCoalescer().replayLatestSnapshot(messages);
-
-            host.callJavaScript("showLoading", String.valueOf(session.isLoading()));
-            host.callJavaScript("showThinkingStatus", String.valueOf(false));
+            StreamMessageCoalescer coalescer = this.host.getStreamCoalescer();
+            final boolean streamActive;
+            final boolean replayLoading;
+            final int messageCount;
+            // Provider callbacks materialize their deltas under this lock. Capture the
+            // transcript and publish the boundary before any later delta can be queued.
+            synchronized (session.getState().getMessageStateLock()) {
+                streamActive = coalescer.isStreamActive();
+                // The frontend stop button renders from loading, not streaming. A reloaded
+                // page whose turn lost its loading flag must still be able to abort.
+                replayLoading = session.isLoading() || streamActive;
+                // An existing remote page may have missed the terminal event. Check
+                // the captured state under the same lock as stream start and replay.
+                if (endSettledStream && !replayLoading) {
+                    this.host.callJavaScript("onStreamEnd");
+                }
+                boolean usesDeltas = streamActive && StreamMessageCoalescer.hasDeltaChannel(session.getProvider());
+                boolean awaitingBlockDelta = usesDeltas && this.host.flushPendingStreamingDeltasForReplay();
+                List<ClaudeSession.Message> messages = session.getMessagesSnapshot();
+                messageCount = messages.size();
+                coalescer.resetDeliveryBaseline();
+                // Providers only announce thinking on state changes, so another
+                // event may not arrive until the current reasoning block closes.
+                this.host.callJavaScript("showThinkingStatus", String.valueOf(replayLoading && this.host.isStreamingThinking()));
+                if (streamActive) {
+                    String baseline = usesDeltas
+                            ? JsUtils.escapeJs(MessageJsonConverter.buildStreamingReplayBaseline(messages, awaitingBlockDelta).toString())
+                            : "";
+                    // Later snapshots may coalesce with this one. The boundary uses its
+                    // own delta buffers and excludes work captured before the replay.
+                    coalescer.replayLatestSnapshot(messages, sequence -> {
+                        this.host.callJavaScript("onStreamStart", "replay", baseline, String.valueOf(sequence));
+                        this.host.callJavaScript("showLoading", String.valueOf(replayLoading));
+                    });
+                } else {
+                    this.host.callJavaScript("showLoading", String.valueOf(replayLoading));
+                    coalescer.replayLatestSnapshot(messages);
+                }
+            }
 
             String summary = session.getSummary();
             if (summary != null && !summary.trim().isEmpty()) {
-                host.callJavaScript("showSummary", JsUtils.escapeJs(summary));
+                this.host.callJavaScript("showSummary", JsUtils.escapeJs(summary));
             }
 
-            // FIX: Restore streaming state after webview reload.
-            // When the watchdog reloads the webview during active streaming, the frontend's
-            // isStreamingRef is reset to false, causing all onContentDelta callbacks to be
-            // silently dropped.  Re-sending onStreamStart ensures the frontend accepts
-            // subsequent streaming deltas and the stall watchdog is properly initialized.
-            boolean streamActive = host.getStreamCoalescer().isStreamActive();
-            if (streamActive) {
-                LOG.debug("Replaying streaming state to frontend (session was actively streaming during reload)");
-                host.callJavaScript("onStreamStart", "replay");
-            }
             if (sessionId != null && !sessionId.isBlank() && "claude".equals(session.getProvider())) {
                 this.host.getClaudeSDKBridge().replayFollowUpActivity(sessionId, session.getRuntimeSessionEpoch(), active ->
                         this.host.callJavaScript("onClaudeFollowUpActivity", JsUtils.escapeJs(sessionId), active.toString()));
@@ -1127,7 +1149,7 @@ public class ChatWindowDelegate {
 
             LOG.info("Replayed current session state to frontend: sessionId="
                     + (sessionId != null ? sessionId : "(none)")
-                    + ", messages=" + messages.size()
+                    + ", messages=" + messageCount
                     + ", loading=" + session.isLoading()
                     + ", streaming=" + streamActive);
         } catch (Exception e) {

@@ -92,6 +92,92 @@ public class StreamMessageCoalescerStreamEndHookTest {
         }
     }
 
+    /**
+     * Claude renders a new text/thinking segment from BLOCK_RESET plus its deltas, so a
+     * new block must not force a resend of the authoritative transcript suffix. Without
+     * this, a long tool loop re-pushes megabytes every few seconds (the JCEF stall path).
+     */
+    @Test
+    public void claudeTextBlockBoundaryDoesNotForceASnapshot() throws Exception {
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("claude");
+        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
+            @Override public boolean callJavaScript(String name, String... args) { return true; }
+            @Override public boolean isDisposed() { return false; }
+            @Override public HandlerContext getHandlerContext() { return context; }
+        });
+        try {
+            coalescer.onStreamStart();
+            ClaudeSession.Message assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "first");
+            assistant.raw = new JsonObject();
+            JsonArray content = new JsonArray();
+            JsonObject firstBlock = new JsonObject();
+            firstBlock.addProperty("type", "text");
+            firstBlock.addProperty("text", "first");
+            content.add(firstBlock);
+            assistant.raw.add("content", content);
+            List<ClaudeSession.Message> live = List.of(assistant);
+            coalescer.enqueue(live);
+            List<ClaudeSession.Message> previous = capturedMessages(coalescer);
+
+            // A new text segment after a tool boundary changes the block list, not structure.
+            JsonObject toolBlock = new JsonObject();
+            toolBlock.addProperty("type", "tool_use");
+            toolBlock.addProperty("id", "t1");
+            content.add(toolBlock);
+            coalescer.enqueue(live);
+            List<ClaudeSession.Message> afterTool = capturedMessages(coalescer);
+            assertNotSame("a tool block is structural and must schedule a snapshot",
+                    previous.get(0), afterTool.get(0));
+
+            JsonObject secondBlock = new JsonObject();
+            secondBlock.addProperty("type", "text");
+            secondBlock.addProperty("text", "second");
+            content.add(secondBlock);
+            coalescer.enqueue(live);
+            assertSame("a new text block arrives via BLOCK_RESET and deltas, not a snapshot",
+                    afterTool.get(0), capturedMessages(coalescer).get(0));
+        } finally {
+            coalescer.dispose();
+        }
+    }
+
+    /** Grok has no per-segment BLOCK_RESET, so its new text block must still reach the page. */
+    @Test
+    public void grokTextBlockBoundaryStillSchedulesASnapshot() throws Exception {
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("grok");
+        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
+            @Override public boolean callJavaScript(String name, String... args) { return true; }
+            @Override public boolean isDisposed() { return false; }
+            @Override public HandlerContext getHandlerContext() { return context; }
+        });
+        try {
+            coalescer.onStreamStart();
+            ClaudeSession.Message assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "first");
+            assistant.raw = new JsonObject();
+            JsonArray content = new JsonArray();
+            JsonObject firstBlock = new JsonObject();
+            firstBlock.addProperty("type", "text");
+            firstBlock.addProperty("text", "first");
+            content.add(firstBlock);
+            assistant.raw.add("content", content);
+            List<ClaudeSession.Message> live = List.of(assistant);
+            coalescer.enqueue(live);
+            List<ClaudeSession.Message> previous = capturedMessages(coalescer);
+
+            JsonObject secondBlock = new JsonObject();
+            secondBlock.addProperty("type", "text");
+            secondBlock.addProperty("text", "second");
+            content.add(secondBlock);
+            coalescer.enqueue(live);
+            assertNotSame("Grok cannot open a text block without a snapshot",
+                    previous.get(0), capturedMessages(coalescer).get(0));
+        } finally {
+            coalescer.dispose();
+        }
+    }
+
     @Test
     public void stableHistoryIsCapturedOnceAcrossThirtyToolResults() throws Exception {
         StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new CountingTarget());
