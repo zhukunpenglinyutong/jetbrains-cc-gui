@@ -50,6 +50,85 @@ public class MessageJsonConverter {
     }
 
     /**
+     * Capture only the active assistant's delta buffers and block offsets for a stream replay.
+     * The transcript itself is serialized separately so tool results and attachments can stay off the replay boundary.
+     *
+     * @param messages stable transcript for this replay
+     * @param awaitingBlockDelta whether the last block closed before the next was materialized
+     * @return cumulative buffers and closed-block offsets
+     */
+    public static JsonObject buildStreamingReplayBaseline(List<ClaudeSession.Message> messages, boolean awaitingBlockDelta) {
+        ClaudeSession.Message assistant = null;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            ClaudeSession.Message message = messages.get(i);
+            if (message.type == ClaudeSession.Message.Type.ASSISTANT) {
+                assistant = message;
+                break;
+            }
+            if (message.type == ClaudeSession.Message.Type.USER
+                    && !"[tool_result]".equals(message.content)
+                    && (message.raw == null || !new JsonPrimitive(true).equals(message.raw.get("isCompactSummary")))) {
+                break;
+            }
+        }
+
+        StringBuilder content = new StringBuilder();
+        StringBuilder thinking = new StringBuilder();
+        JsonArray boundaries = new JsonArray();
+        JsonElement rawContent = assistant == null || assistant.raw == null ? null : findContentElement(assistant.raw);
+        if (rawContent != null && rawContent.isJsonArray()) {
+            JsonArray blocks = rawContent.getAsJsonArray();
+            for (int i = 0; i < blocks.size(); i++) {
+                if (!blocks.get(i).isJsonObject()) {
+                    continue;
+                }
+                JsonObject block = blocks.get(i).getAsJsonObject();
+                String type = stringValue(block.get("type"));
+                if ("text".equals(type)) {
+                    content.append(stringValue(block.get("text")));
+                } else if ("thinking".equals(type)) {
+                    if (block.get("thinking") instanceof JsonPrimitive reasoning && reasoning.isString()) {
+                        thinking.append(reasoning.getAsString());
+                    } else {
+                        thinking.append(stringValue(block.get("text")));
+                    }
+                } else {
+                    continue;
+                }
+                // A later raw block closes this segment even if no subsequent delta has arrived.
+                if (i + 1 < blocks.size()) {
+                    boundaries.add(streamingBlockBoundary(content.length(), thinking.length()));
+                }
+            }
+        }
+        String renderedText = content.toString();
+        // Some handlers update the message's text before materializing its raw text block.
+        if (assistant != null && assistant.content != null && assistant.content.startsWith(renderedText)) {
+            renderedText = assistant.content;
+        }
+        if (awaitingBlockDelta && (renderedText.length() > 0 || thinking.length() > 0)) {
+            boundaries.add(streamingBlockBoundary(renderedText.length(), thinking.length()));
+        }
+        JsonObject baseline = new JsonObject();
+        baseline.addProperty("content", renderedText);
+        baseline.addProperty("thinking", thinking.toString());
+        baseline.add("boundaries", boundaries);
+        return baseline;
+    }
+
+    private static JsonObject streamingBlockBoundary(int contentLength, int thinkingLength) {
+        JsonObject boundary = new JsonObject();
+        boundary.addProperty("contentLength", contentLength);
+        boundary.addProperty("thinkingLength", thinkingLength);
+        return boundary;
+    }
+
+    private static String stringValue(JsonElement value) {
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                ? value.getAsString() : "";
+    }
+
+    /**
      * Truncate content only if it looks like an error message.
      * Normal assistant responses are never truncated.
      */

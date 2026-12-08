@@ -58,6 +58,8 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
     /** Latest state callback, retained so stream end can capture the post-boundary raw tree. */
     private volatile List<ClaudeSession.Message> latestMessages;
     private volatile boolean assistantActivityObserved;
+    private volatile boolean awaitingBlockDelta;
+    private volatile boolean thinking;
     private volatile boolean requestActive;
     /** Last error already forwarded to the tab strip, so a repeated report does not repaint. */
     private volatile String lastStateError;
@@ -92,6 +94,25 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
                 }
         );
         this.streamEndFallbackAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD);
+    }
+
+    /**
+     * Drain buffered deltas before publishing a replay boundary.
+     *
+     * @return whether a block reset has closed the last block without a new delta yet
+     */
+    public boolean flushPendingDeltasForReplay() {
+        if (this.isInactive()) {
+            return false;
+        }
+        safeRun("contentDeltaThrottler.flushNow", this.contentDeltaThrottler::flushNow);
+        safeRun("thinkingDeltaThrottler.flushNow", this.thinkingDeltaThrottler::flushNow);
+        return this.awaitingBlockDelta;
+    }
+
+    /** Return the current thinking status for a newly attached frontend. */
+    public boolean isThinking() {
+        return !this.isInactive() && this.thinking;
     }
 
     public void deactivate() {
@@ -219,10 +240,11 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     @Override
     public void onThinkingStatusChanged(boolean isThinking) {
-        if (isInactive()) {
+        if (this.isInactive()) {
             return;
         }
-        jsTarget.callJavaScript("showThinkingStatus", String.valueOf(isThinking));
+        this.thinking = isThinking;
+        this.jsTarget.callJavaScript("showThinkingStatus", String.valueOf(isThinking));
         LOG.debug("Thinking status changed: " + isThinking);
     }
 
@@ -268,6 +290,7 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         streamGeneration.incrementAndGet();
         latestMessages = null;
         assistantActivityObserved = false;
+        this.awaitingBlockDelta = false;
         contentDeltaThrottler.reset();
         thinkingDeltaThrottler.reset();
         // The queue preserves this lifecycle edge ahead of all following deltas.
@@ -282,6 +305,7 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         if (isInactive() || !streamEndStarted.compareAndSet(false, true)) {
             return;
         }
+        this.thinking = false;
         final long generation = streamGeneration.get();
 
         safeRun("contentDeltaThrottler.flushNow", contentDeltaThrottler::flushNow);
@@ -370,18 +394,20 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     @Override
     public void onContentDelta(String delta) {
-        if (isInactive()) {
+        if (this.isInactive() || delta == null || delta.isEmpty()) {
             return;
         }
-        contentDeltaThrottler.append(delta);
+        this.awaitingBlockDelta = false;
+        this.contentDeltaThrottler.append(delta);
     }
 
     @Override
     public void onThinkingDelta(String delta) {
-        if (isInactive()) {
+        if (this.isInactive() || delta == null || delta.isEmpty()) {
             return;
         }
-        thinkingDeltaThrottler.append(delta);
+        this.awaitingBlockDelta = false;
+        this.thinkingDeltaThrottler.append(delta);
     }
 
     @Override
@@ -397,6 +423,7 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         thinkingDeltaThrottler.flushNow();
         contentDeltaThrottler.reset();
         thinkingDeltaThrottler.reset();
+        this.awaitingBlockDelta = true;
         jsTarget.callJavaScript("onBlockReset");
         LOG.debug("Block reset sent to frontend - boundary recorded");
     }
