@@ -38,41 +38,63 @@ const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
 const MAX_STDERR_TAIL_CHARS = 8_000;
 
 /**
- * Maps unified plugin permission modes to `agy acp` spawn posture and ACP modeId.
+ * Maps unified plugin permission modes + independent sandbox toggle to
+ * `agy acp` spawn posture and ACP modeId.
  *
- * - `bypassPermissions` requires `--dangerously-skip-permissions` at spawn time.
- * - `sandbox` requires `--sandbox` at spawn time.
- * - `default` / `plan` / `acceptEdits` / `auto` all share a single `standard`
- *   spawn posture and switch live via `session/set_mode` with zero restart.
+ * - `bypassPermissions` requires `--dangerously-skip-permissions` at spawn time
+ *   and skips `session/set_mode` (passing `acpModeId: null`) so a resumed bypass
+ *   process is never downgraded back to `default`.
+ * - `sandbox` is orthogonal to the permission mode and adds `--sandbox` at spawn time
+ *   (legacy `permissionMode === 'sandbox'` is still accepted as `default` + `sandbox: true`).
+ * - `default` / `plan` / `acceptEdits` / `auto` share the same spawn posture
+ *   (with or without `--sandbox`) and switch live via `session/set_mode` with zero restart.
  *
  * @param {unknown} permissionMode
- * @returns {{ posture: 'standard'|'sandbox'|'bypass', spawnArgs: string[], acpModeId: string }}
+ * @param {{ sandbox?: boolean }} [options]
+ * @returns {{ posture: 'standard'|'sandbox'|'bypass'|'bypass+sandbox', spawnArgs: string[], acpModeId: string|null }}
  */
-export function resolveAgyAcpModeSpec(permissionMode) {
+export function resolveAgyAcpModeSpec(permissionMode, { sandbox = false } = {}) {
   const normalized = typeof permissionMode === 'string' ? permissionMode.trim().toLowerCase() : '';
+  const effectiveSandbox = Boolean(sandbox) || normalized === 'sandbox';
+  let acpModeId;
+
   switch (normalized) {
     case 'plan':
-      return { posture: 'standard', spawnArgs: [], acpModeId: 'plan' };
+      acpModeId = 'plan';
+      break;
     case 'acceptedits':
     case 'accept-edits':
     case 'accept_edits':
-      return { posture: 'standard', spawnArgs: [], acpModeId: 'accept-edits' };
+      acpModeId = 'accept-edits';
+      break;
     case 'auto':
-      return { posture: 'standard', spawnArgs: [], acpModeId: 'auto' };
-    case 'sandbox':
-      return { posture: 'sandbox', spawnArgs: ['--sandbox'], acpModeId: 'default' };
+      acpModeId = 'auto';
+      break;
     case 'bypasspermissions':
     case 'bypass':
     case 'yolo':
     case 'full-auto':
-      return { posture: 'bypass', spawnArgs: ['--dangerously-skip-permissions'], acpModeId: 'default' };
+      acpModeId = null;
+      break;
     default:
-      return { posture: 'standard', spawnArgs: [], acpModeId: 'default' };
+      acpModeId = 'default';
+      break;
   }
+
+  const bypass = acpModeId === null;
+  const spawnArgs = [];
+  if (bypass) spawnArgs.push('--dangerously-skip-permissions');
+  if (effectiveSandbox) spawnArgs.push('--sandbox');
+
+  const posture = bypass
+    ? (effectiveSandbox ? 'bypass+sandbox' : 'bypass')
+    : (effectiveSandbox ? 'sandbox' : 'standard');
+
+  return { posture, spawnArgs, acpModeId };
 }
 
 export function isBypassMode(permissionMode) {
-  return resolveAgyAcpModeSpec(permissionMode).posture === 'bypass';
+  return resolveAgyAcpModeSpec(permissionMode).acpModeId === null;
 }
 
 /**
@@ -427,6 +449,7 @@ export class AgyAcpClient {
     this.activeSessionId = '';
     this.currentModelId = '';
     this.currentModeId = '';
+    this.modeChangeQueue = Promise.resolve();
     this.availableModels = [];
     this.availableModes = [];
     this.pendingPermissionCount = 0;
@@ -786,15 +809,27 @@ export class AgyAcpClient {
     return { sessionId: this.activeSessionId, resumed: false, created: true };
   }
 
+  /**
+   * Serializes mode changes for this client. Deduplicating before the previous
+   * RPC settles would compare against a mode that may be about to change.
+   */
   async setMode(modeId, timeoutMs = DEFAULT_RPC_TIMEOUT_MS) {
-    if (!this.activeSessionId || !modeId) return;
-    if (this.currentModeId === modeId) return;
-    await this.request(
-      'session/set_mode',
-      { sessionId: this.activeSessionId, modeId },
-      timeoutMs,
-    );
-    this.currentModeId = modeId;
+    const sessionId = this.activeSessionId;
+    if (!sessionId || !modeId) return;
+    const change = this.modeChangeQueue.then(async () => {
+      if (this.activeSessionId !== sessionId) {
+        throw new Error('Antigravity ACP session changed before the permission mode could be set');
+      }
+      if (this.currentModeId === modeId) return;
+      await this.request('session/set_mode', { sessionId, modeId }, timeoutMs);
+      if (this.activeSessionId !== sessionId) {
+        throw new Error('Antigravity ACP session changed while setting its permission mode');
+      }
+      this.currentModeId = modeId;
+    });
+    // Let the caller observe a rejection and allow subsequent selections to run.
+    this.modeChangeQueue = change.catch(() => {});
+    return change;
   }
 
   async setModel(modelId, timeoutMs = DEFAULT_RPC_TIMEOUT_MS) {

@@ -308,11 +308,12 @@ public class GeminiCliBridgeTest {
         GeminiCliBridge bridge = new GeminiCliBridge();
         bridge.setSessionId("tab-session-42");
 
-        com.google.gson.JsonObject payload = bridge.buildDaemonSendPayload(
-                "ch-1", "hello", "conv-9", "/proj/base", "gemini-4-neon-high", "",
+        com.google.gson.JsonObject payload = GeminiCliBridge.buildCliStdinPayload(
+                "hello", "conv-9", "/proj/base", "gemini-4-neon-high", "",
                 java.util.Collections.emptyList(), "acceptEdits", null, true, "/outside/path");
+        bridge.addDaemonSendParameters(payload, "ch-1", "epoch-42");
 
-        assertEquals("tab-session-42", payload.get("runtimeSessionEpoch").getAsString());
+        assertEquals("epoch-42", payload.get("runtimeSessionEpoch").getAsString());
         assertEquals("conv-9", payload.get("sessionId").getAsString());
         assertEquals("/proj/base", payload.get("cwd").getAsString());
         assertEquals("/outside/path", payload.get("requestedCwd").getAsString());

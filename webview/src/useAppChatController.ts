@@ -50,6 +50,7 @@ export interface ChatControllerModelSlice {
   codexNativeAutoReviewAvailable: UseMessageSenderOptions['codexNativeAutoReviewAvailable'];
   reasoningEffort: UseMessageSenderOptions['reasoningEffort'];
   claudeUltracode?: UseMessageSenderOptions['claudeUltracode'];
+  geminiSandbox?: UseMessageSenderOptions['geminiSandbox'];
   codexFastMode: UseMessageSenderOptions['codexFastMode'];
   codexCollaborationMode: UseMessageSenderOptions['codexCollaborationMode'];
   codexApprovalPreset: UseMessageSenderOptions['codexApprovalPreset'];
@@ -72,6 +73,7 @@ export interface ChatControllerModelSlice {
   setLongContextEnabled: UseWindowCallbacksOptions['setLongContextEnabled'];
   setReasoningEffort: UseWindowCallbacksOptions['setReasoningEffort'];
   setClaudeUltracode?: UseWindowCallbacksOptions['setClaudeUltracode'];
+  setGeminiSandbox?: UseWindowCallbacksOptions['setGeminiSandbox'];
   setCodexFastMode: UseWindowCallbacksOptions['setCodexFastMode'];
   setProviderConfigVersion: UseWindowCallbacksOptions['setProviderConfigVersion'];
   setActiveProviderConfig: UseWindowCallbacksOptions['setActiveProviderConfig'];
@@ -167,14 +169,14 @@ export const useAppChatController = ({
     currentProvider, selectedModel, permissionMode,
     selectedAgent, sdkStatusLoading, currentSdkInstalled,
     codexNativeAutoReviewAvailable,
-    reasoningEffort, claudeUltracode, codexFastMode, codexCollaborationMode, codexApprovalPreset,
+    reasoningEffort, claudeUltracode, geminiSandbox, codexFastMode, codexCollaborationMode, codexApprovalPreset,
     codexSandboxSelection, dshPreset, ompApprovalMode, longContextEnabled,
     handleModeSelect, handleProviderSelect,
     currentProviderRef, syncActiveProviderModelMapping,
     setPermissionMode, setCurrentProvider,
     setClaudePermissionMode, setCodexPermissionMode,
     setSelectedClaudeModel, setSelectedCodexModel, setSelectedGeminiModel, setGeminiPermissionMode,
-    setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setCodexFastMode,
+    setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setGeminiSandbox, setCodexFastMode,
     setProviderConfigVersion, setActiveProviderConfig,
     setClaudeSettingsAlwaysThinkingEnabled, setStreamingEnabledSetting,
     setSendShortcut, setAutoOpenFileEnabled,
@@ -264,7 +266,7 @@ export const useAppChatController = ({
     setCurrentSessionId, setUsagePercentage, setUsageUsedTokens, setUsageMaxTokens,
     setPermissionMode, setCurrentProvider, setClaudePermissionMode, setCodexPermissionMode,
     setSelectedClaudeModel, setSelectedCodexModel, setSelectedGeminiModel, setGeminiPermissionMode,
-    setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setCodexFastMode,
+    setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setGeminiSandbox, setCodexFastMode,
     setProviderConfigVersion, setActiveProviderConfig,
     setClaudeSettingsAlwaysThinkingEnabled, setStreamingEnabledSetting,
     setSendShortcut, setAutoOpenFileEnabled,
@@ -320,7 +322,7 @@ export const useAppChatController = ({
     queueRetryKey,
   } = useMessageSender({
     t, addToast,
-    currentProvider, selectedModel, permissionMode, reasoningEffort, claudeUltracode, selectedAgent, codexFastMode,
+    currentProvider, selectedModel, permissionMode, reasoningEffort, claudeUltracode, geminiSandbox, selectedAgent, codexFastMode,
     codexCollaborationMode, codexApprovalPreset, codexSandboxSelection,
     codexNativeAutoReviewAvailable, dshPreset, ompApprovalMode,
     sdkStatusLoading, currentSdkInstalled,

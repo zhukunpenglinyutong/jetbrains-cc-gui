@@ -1737,6 +1737,7 @@ public class WebviewInitializer {
                 SessionState.discoverUserDshPresetIds(),
                 session != null ? session.getReasoningEffort() : null,
                 session != null ? session.isClaudeUltracode() : null,
+                session != null ? session.getGeminiSandbox() : null,
                 host.getDraftCacheKey());
     }
 

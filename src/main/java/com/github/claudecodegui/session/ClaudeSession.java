@@ -977,6 +977,31 @@ public class ClaudeSession {
             JsonObject nativeCodexSettings,
             Boolean requestedClaudeUltracode
     ) {
+        TurnSendPreferences preferences = new TurnSendPreferences(
+                requestedPermissionMode,
+                requestedReasoningEffort,
+                requestedCodexFastMode,
+                requestedDshPreset,
+                requestedOmpApprovalMode,
+                requestedClientMessageId,
+                nativeCodexSettings,
+                requestedClaudeUltracode,
+                null
+        );
+        return sendWithPreferences(input, attachments, agentPrompt, fileTagPaths, preferences);
+    }
+
+    /**
+     * Keeps explicit per-turn preferences with the message across asynchronous context collection.
+     */
+    public CompletableFuture<Void> sendWithPreferences(
+            String input,
+            List<Attachment> attachments,
+            String agentPrompt,
+            List<String> fileTagPaths,
+            TurnSendPreferences preferences
+    ) {
+        TurnSendPreferences effectivePrefs = preferences != null ? preferences : TurnSendPreferences.EMPTY;
         lastTurnStartedAtMillis = System.currentTimeMillis();
         initializeSupplierDefaults();
         // Reset the manual-interrupt flag at the start of a new turn so that
@@ -984,6 +1009,7 @@ public class ClaudeSession {
         manuallyInterrupted = false;
         String normalizedInput = (input != null) ? input.trim() : "";
         Message userMessage = contextService.buildUserMessage(normalizedInput, attachments);
+        String requestedClientMessageId = effectivePrefs.clientMessageId();
         String clientMessageId = requestedClientMessageId == null || requestedClientMessageId.trim().isEmpty()
                 ? "cm-" + UUID.randomUUID() : requestedClientMessageId;
         if ("codex".equals(state.getProvider()) && userMessage.raw != null) {
@@ -994,12 +1020,8 @@ public class ClaudeSession {
 
         final String finalAgentPrompt = agentPrompt;
         final List<String> finalFileTagPaths = fileTagPaths;
-        final String finalRequestedPermissionMode = requestedPermissionMode;
-        final String finalRequestedReasoningEffort = requestedReasoningEffort;
-        final String finalRequestedCodexFastMode = requestedCodexFastMode;
-        final String finalRequestedDshPreset = requestedDshPreset;
-        final boolean finalClaudeUltracode = requestedClaudeUltracode != null
-                ? requestedClaudeUltracode : state.isClaudeUltracode();
+        final TurnSendPreferences resolvedPrefs =
+                effectivePrefs.withResolvedDefaults(clientMessageId, state.isClaudeUltracode());
 
         CompletableFuture<String> launch = launchClaude();
         if (execution != null) {
@@ -1019,14 +1041,7 @@ public class ClaudeSession {
                             openedFilesJson,
                             finalAgentPrompt,
                             finalFileTagPaths,
-                            finalRequestedPermissionMode,
-                            finalRequestedReasoningEffort,
-                            finalRequestedCodexFastMode,
-                            finalRequestedDshPreset,
-                            requestedOmpApprovalMode,
-                            clientMessageId,
-                            nativeCodexSettings,
-                            finalClaudeUltracode,
+                            resolvedPrefs,
                             turnOwner
                     )
             ).thenCompose(v -> state.isCurrentTurn(turnOwner)
@@ -1318,6 +1333,21 @@ public class ClaudeSession {
 
     public void setClaudeUltracode(boolean enabled) {
         state.setClaudeUltracode(enabled);
+    }
+
+    public Boolean getGeminiSandbox() {
+        return state.getGeminiSandbox();
+    }
+
+    public void setGeminiSandbox(Boolean enabled) {
+        state.setGeminiSandbox(enabled);
+    }
+
+    public MarkerCliBridge getCliBridge(String provider) {
+        if (provider == null || providerRouter == null) {
+            return null;
+        }
+        return providerRouter.getCliBridges().get(provider);
     }
 
     /**

@@ -2193,6 +2193,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Claude 原生工作流程，自動委派子任務，保留目前推理強度。"
+    },
+    "geminiSandbox": {
+      "label": "沙盒",
+      "description": "在終端沙盒中執行 Gemini CLI 指令（--sandbox），下一輪對話生效。"
     }
   },
   "modes": {

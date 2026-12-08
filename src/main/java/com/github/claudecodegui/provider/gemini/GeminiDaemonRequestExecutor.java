@@ -86,6 +86,42 @@ class GeminiDaemonRequestExecutor {
         });
     }
 
+    CompletableFuture<Boolean> setPermissionMode(
+            DaemonBridge daemon,
+            String sessionId,
+            String epoch,
+            String mode
+    ) {
+        JsonObject params = new JsonObject();
+        if (sessionId != null && !sessionId.isBlank()) {
+            params.addProperty("sessionId", sessionId);
+        }
+        if (epoch != null && !epoch.isBlank()) {
+            params.addProperty("runtimeSessionEpoch", epoch);
+        }
+        params.addProperty("permissionMode", mode != null ? mode : "default");
+        return daemon.sendCommand("gemini.setPermissionMode", params, new DaemonBridge.DaemonOutputCallback() {
+            @Override
+            public void onLine(String line) { }
+
+            @Override
+            public void onStderr(String text) {
+                log.debug("[GeminiDaemon:stderr] " + text);
+            }
+
+            @Override
+            public void onError(String error) {
+                log.warn("[Gemini] Live permission mode push failed: " + error);
+            }
+
+            @Override
+            public void onComplete(boolean success) { }
+        }).exceptionally(error -> {
+            log.warn("[Gemini] Failed to push live permission mode", error);
+            return false;
+        });
+    }
+
     void abort(DaemonBridge daemon, String turnId) {
         JsonObject params = new JsonObject();
         params.addProperty("turnId", turnId);

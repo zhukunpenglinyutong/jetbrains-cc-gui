@@ -121,6 +121,7 @@ public class SessionLifecycleManager {
         String previousModel = (oldSession != null) ? oldSession.getModel() : defaultSession.getModel();
         String previousEffort = oldSession != null ? oldSession.getReasoningEffort() : null;
         boolean previousUltracode = oldSession != null && oldSession.isClaudeUltracode();
+        Boolean previousGeminiSandbox = oldSession != null ? oldSession.getGeminiSandbox() : null;
         LOG.info("Preserving session state: mode=" + previousPermissionMode
                          + ", provider=" + previousProvider + ", model=" + previousModel);
 
@@ -140,6 +141,9 @@ public class SessionLifecycleManager {
             newSession.setModelVerbatim(previousModel);
             newSession.setReasoningEffort(previousEffort);
             newSession.setClaudeUltracode(previousUltracode);
+            if (previousGeminiSandbox != null) {
+                newSession.setGeminiSandbox(previousGeminiSandbox);
+            }
             keepOmpApprovalMode(oldSession, newSession);
             LOG.info("Restored session state to new session: mode=" + previousPermissionMode
                              + ", provider=" + newSession.getProvider() + ", model=" + previousModel);
@@ -283,6 +287,7 @@ public class SessionLifecycleManager {
             if (oldSession != null) {
                 newSession.setReasoningEffort(oldSession.getReasoningEffort());
                 newSession.setClaudeUltracode(oldSession.isClaudeUltracode());
+                newSession.setGeminiSandbox(oldSession.getGeminiSandbox());
             }
             keepOmpApprovalMode(oldSession, newSession);
             LOG.info("Restored session state to loaded session: mode=" + previousPermissionMode

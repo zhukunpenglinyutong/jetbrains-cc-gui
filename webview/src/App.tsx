@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOmpRoles } from './hooks/providers/useCliModels';
 import {
@@ -18,6 +18,7 @@ import { createApplyHistoryModel } from './applyHistoryModel';
 import { useAppGlobalEffects } from './useAppGlobalEffects';
 import { useAppChatController } from './useAppChatController';
 import { SubagentStateContext } from './contexts/SubagentContext';
+import { ModelConfigTogglesContext } from './contexts/ModelConfigTogglesContext';
 
 const App = () => {
   const { t } = useTranslation();
@@ -96,10 +97,15 @@ const App = () => {
   } = useAppChatController({ model, applyHistoryModel, setPermissionDialogTimeoutSeconds });
 
   const statusPanelExpanded = !userCollapsedRef.current;
+  const modelConfigTogglesCtxValue = useMemo(() => ({
+    geminiSandbox: model.geminiSandbox,
+    onGeminiSandboxChange: model.handleGeminiSandboxChange,
+  }), [model.geminiSandbox, model.handleGeminiSandboxChange]);
 
   // ── Render ──
   return (
     <SubagentStateContext.Provider value={allSubagents}>
+      <ModelConfigTogglesContext.Provider value={modelConfigTogglesCtxValue}>
       <ToastContainer messages={toasts} onDismiss={dismissToast} />
       <AppHeader
         sessionTitle={sessionTitle}
@@ -235,6 +241,7 @@ const App = () => {
         permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
         onModeSelect={model.handleModeSelect}
       />
+      </ModelConfigTogglesContext.Provider>
     </SubagentStateContext.Provider>
   );
 };

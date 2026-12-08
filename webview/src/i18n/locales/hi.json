@@ -1393,6 +1393,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "स्वचालित कार्य प्रत्यायोजन वाला Claude का मूल वर्कफ़्लो। चुने गए तर्क स्तर को बनाए रखता है।"
+    },
+    "geminiSandbox": {
+      "label": "सैंडबॉक्स",
+      "description": "टर्मिनल सैंडबॉक्स (--sandbox) के भीतर Gemini CLI कमांड चलाएँ। अगले टर्न से लागू होगा।"
     }
   },
   "askUserQuestion": {

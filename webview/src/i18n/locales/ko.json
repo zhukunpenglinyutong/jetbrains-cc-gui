@@ -1476,6 +1476,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "작업을 자동으로 위임하는 Claude 기본 워크플로입니다. 선택한 추론 수준을 유지합니다."
+    },
+    "geminiSandbox": {
+      "label": "샌드박스",
+      "description": "터미널 샌드박스(--sandbox)에서 Gemini CLI 명령을 실행합니다. 다음 턴부터 적용됩니다."
     }
   },
   "askUserQuestion": {

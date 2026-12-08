@@ -1386,6 +1386,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "タスクを自動委任する Claude のネイティブワークフロー。選択した推論強度を保持します。"
+    },
+    "geminiSandbox": {
+      "label": "サンドボックス",
+      "description": "Gemini CLI コマンドをターミナルサンドボックス（--sandbox）内で実行します。次のターンから適用されます。"
     }
   },
   "askUserQuestion": {

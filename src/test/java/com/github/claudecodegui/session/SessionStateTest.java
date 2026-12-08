@@ -153,20 +153,23 @@ public class SessionStateTest {
     }
 
     @Test
-    public void normalizesSandboxModeToDefaultForNonGeminiProviders() {
+    public void migratesLegacySandboxModeToIndependentGeminiSandboxToggle() {
         SessionState geminiState = new SessionState();
         geminiState.setProvider("gemini");
         geminiState.setPermissionMode("sandbox");
-        Assert.assertEquals("sandbox", geminiState.getPermissionMode());
+        Assert.assertEquals("default", geminiState.getPermissionMode());
+        Assert.assertEquals(Boolean.TRUE, geminiState.getGeminiSandbox());
 
         SessionState claudeState = new SessionState();
         claudeState.setProvider("claude");
         claudeState.setPermissionMode("sandbox");
         Assert.assertEquals("default", claudeState.getPermissionMode());
+        Assert.assertNull(claudeState.getGeminiSandbox());
 
         SessionState codexState = new SessionState();
         codexState.setProvider("codex");
         codexState.setPermissionMode("sandbox");
         Assert.assertEquals("default", codexState.getPermissionMode());
+        Assert.assertNull(codexState.getGeminiSandbox());
     }
 }

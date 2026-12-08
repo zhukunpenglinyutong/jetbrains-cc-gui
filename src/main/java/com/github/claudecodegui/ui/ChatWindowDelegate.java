@@ -981,7 +981,8 @@ public class ChatWindowDelegate {
                 session.getPermissionMode(),
                 session.getReasoningEffort(),
                 session.getCodexServiceTier(),
-                session.isClaudeUltracode()
+                session.isClaudeUltracode(),
+                session.getGeminiSandbox()
         );
         host.callJavaScript("window.applyBackendTabState", JsUtils.escapeJs(payload));
     }
@@ -998,7 +999,7 @@ public class ChatWindowDelegate {
             String codexServiceTier
     ) {
         return buildBackendTabStateJson(provider, model, permissionMode, reasoningEffort,
-                codexServiceTier, false);
+                codexServiceTier, false, null);
     }
 
     static String buildBackendTabStateJson(
@@ -1007,7 +1008,8 @@ public class ChatWindowDelegate {
             String permissionMode,
             String reasoningEffort,
             String codexServiceTier,
-            boolean claudeUltracode
+            boolean claudeUltracode,
+            Boolean geminiSandbox
     ) {
         JsonObject state = new JsonObject();
         state.addProperty("provider", provider);
@@ -1015,6 +1017,9 @@ public class ChatWindowDelegate {
         state.addProperty("permissionMode", permissionMode);
         state.addProperty("reasoningEffort", reasoningEffort);
         state.addProperty("claudeUltracode", claudeUltracode);
+        if (geminiSandbox != null) {
+            state.addProperty("geminiSandbox", geminiSandbox);
+        }
         state.addProperty("codexFastMode", "fast".equals(codexServiceTier) ? "fast" : "normal");
         return state.toString();
     }

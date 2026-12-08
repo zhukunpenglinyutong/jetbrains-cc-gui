@@ -1409,6 +1409,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Встроенный процесс Claude с автоматическим делегированием задач. Сохраняет выбранный уровень рассуждения."
+    },
+    "geminiSandbox": {
+      "label": "Песочница",
+      "description": "Запускать команды Gemini CLI в песочнице терминала (--sandbox). Применяется со следующего хода."
     }
   },
   "askUserQuestion": {

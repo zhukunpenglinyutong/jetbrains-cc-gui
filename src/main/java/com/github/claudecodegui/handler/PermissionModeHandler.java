@@ -1,6 +1,8 @@
 package com.github.claudecodegui.handler;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
+import com.github.claudecodegui.session.ClaudeSession;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -33,7 +35,15 @@ public class PermissionModeHandler {
         if ("autoEdit".equals(normalized)) {
             normalized = "omp".equals(provider) ? "default" : "acceptEdits";
         }
-        if ("auto".equals(normalized) && !"claude".equals(provider) && !"codex".equals(provider)) {
+        // Legacy Gemini "sandbox" permissionMode is now an independent boolean toggle;
+        // normalize it for every provider so a stale shared property never leaks to Claude/Codex.
+        if ("sandbox".equals(normalized)) {
+            return "default";
+        }
+        if ("auto".equals(normalized)
+                && !"claude".equals(provider)
+                && !"codex".equals(provider)
+                && !"gemini".equals(provider)) {
             return "default";
         }
         return normalized;
@@ -93,21 +103,27 @@ public class PermissionModeHandler {
                 }
             }
 
-            mode = normalizeModeForCurrentProvider(mode);
-
             // Check if session exists
-            if (this.context.getSession() != null) {
-                this.context.getSession().setPermissionMode(mode);
-                String effectiveMode = this.context.getSession().getPermissionMode();
+            ClaudeSession session = this.context.getSession();
+            if (session != null) {
+                boolean gemini = "gemini".equals(session.getProvider());
+                // Pass the legacy Gemini selection to SessionState so it also enables terminal isolation.
+                boolean legacySandbox = gemini && mode != null && "sandbox".equals(mode.trim());
+                session.setPermissionMode(legacySandbox ? "sandbox" : normalizeModeForCurrentProvider(mode));
+                String effectiveMode = session.getPermissionMode();
                 if (effectiveMode == null || effectiveMode.isEmpty()) {
                     effectiveMode = "default";
-                    this.context.getSession().setPermissionMode(effectiveMode);
+                    session.setPermissionMode(effectiveMode);
                 }
 
-                // Save permission mode to persistent storage
-                PropertiesComponent props = PropertiesComponent.getInstance();
-                props.setValue(PERMISSION_MODE_PROPERTY_KEY, effectiveMode);
-                LOG.info("Saved permission mode to settings: " + effectiveMode);
+                if (gemini) {
+                    // The shared default seeds other providers, so Gemini saves its mode with the tab.
+                    context.sessionPreferencesChanged();
+                } else {
+                    PropertiesComponent props = PropertiesComponent.getInstance();
+                    props.setValue(PERMISSION_MODE_PROPERTY_KEY, effectiveMode);
+                    LOG.info("Saved permission mode to settings: " + effectiveMode);
+                }
                 com.github.claudecodegui.notifications.ClaudeNotifier.setMode(this.context.getProject(), effectiveMode);
 
                 // Push the new mode to the live runtime so it takes effect on the
@@ -130,30 +146,43 @@ public class PermissionModeHandler {
         try {
             String provider = this.context.getCurrentProvider();
             if (provider == null || provider.isEmpty()) {
-                provider = com.github.claudecodegui.handler.core.HandlerContext.DEFAULT_PROVIDER;
+                provider = HandlerContext.DEFAULT_PROVIDER;
             }
 
-            // Only the Claude persistent runtime supports hot-swapping the mode
-            // on a live query today; Codex rebuilds thread options per turn.
+            // Claude and Gemini persistent runtimes support hot-swapping the
+            // mode on a live session; Codex rebuilds thread options per turn.
             // TODO: implement live permission-mode switch for the Codex provider
             // (verify whether the Codex SDK supports reconfiguring approvalPolicy
             // / sandbox on an active thread without recreating it).
-            if (!"claude".equals(provider)) {
+            if (!"claude".equals(provider) && !"gemini".equals(provider)) {
                 return;
             }
 
-            com.github.claudecodegui.session.ClaudeSession session = this.context.getSession();
+            ClaudeSession session = this.context.getSession();
             if (session == null) {
                 return;
             }
             String sessionId = session.getSessionId();
             String epoch = session.getRuntimeSessionEpoch();
 
-            this.context.getClaudeSDKBridge().setPermissionModeLive(sessionId, epoch, mode)
-                    .exceptionally(ex -> {
-                        LOG.warn("[PermissionModeHandler] Live mode push failed: " + ex.getMessage());
-                        return null;
-                    });
+            if ("claude".equals(provider)) {
+                this.context.getClaudeSDKBridge().setPermissionModeLive(sessionId, epoch, mode)
+                        .exceptionally(ex -> {
+                            LOG.warn("[PermissionModeHandler] Live mode push failed: " + ex.getMessage());
+                            return null;
+                        });
+            } else if (session.getCliBridge("gemini") instanceof GeminiCliBridge geminiBridge) {
+                geminiBridge.setPermissionModeLive(sessionId, epoch, mode)
+                        .thenAccept(applied -> {
+                            if (!Boolean.TRUE.equals(applied)) {
+                                LOG.info("[PermissionModeHandler] Gemini live mode switch deferred to next turn: mode=" + mode);
+                            }
+                        })
+                        .exceptionally(ex -> {
+                            LOG.warn("[PermissionModeHandler] Gemini live mode push failed: " + ex.getMessage());
+                            return null;
+                        });
+            }
         } catch (Exception e) {
             LOG.warn("[PermissionModeHandler] Live mode push skipped: " + e.getMessage());
         }

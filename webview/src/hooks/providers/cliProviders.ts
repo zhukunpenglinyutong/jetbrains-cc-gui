@@ -25,13 +25,13 @@ export function ompModeForModelId(modelId: string, roles: ModelInfo[]): Permissi
 }
 
 /**
- * The postures the gemini CLI natively supports (its ModeSelect set).
- * Anything else in the gemini slot — e.g. omp-only role ids from a stale or
- * corrupted snapshot — is coerced to default on every normalize pass, so the
- * displayed mode can never diverge from the mode the next turn sends.
+ * The permission modes the gemini CLI natively supports (its ModeSelect set).
+ * `--sandbox` is an independent boolean toggle (not a permission mode), so
+ * legacy `'sandbox'` values and omp-only role ids are coerced to default on
+ * normalize passes.
  */
 const GEMINI_MODE_IDS: ReadonlySet<string> = new Set([
-  'default', 'plan', 'acceptEdits', 'bypassPermissions', 'sandbox',
+  'default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions',
 ]);
 
 /**
@@ -39,13 +39,11 @@ const GEMINI_MODE_IDS: ReadonlySet<string> = new Set([
  * providers, so they are coerced to default. The legacy autoEdit alias is
  * migrated to acceptEdits (or default for OMP), while OMP preserves model-role
  * ids (default / smol / slow / plan). Gemini is the other exception: the CLI
- * natively supports plan/read-only (`agy --mode plan`).
+ * natively supports plan/read-only (`agy --mode plan`) and auto (`agy --mode auto`).
  *
- * `sandbox` is a gemini-only posture: it passes through for gemini (one of
- * GEMINI_MODE_IDS) and is coerced to default for every other provider — omp
- * included (a "sandbox" there could only come from a corrupted snapshot, never
- * from the role list). The gemini branch additionally filters to its five
- * native postures, so omp-only role ids cannot restore into the gemini slot.
+ * Legacy `'sandbox'` mode values are coerced to default for every provider now
+ * that Gemini sandbox is an independent boolean toggle; persistence migrates
+ * saved `{ geminiPermissionMode: 'sandbox' }` into `{ geminiSandbox: true }`.
  */
 export function normalizeCliPermissionMode(mode: PermissionMode, provider?: string | null): PermissionMode {
   if (provider === 'omp') {
