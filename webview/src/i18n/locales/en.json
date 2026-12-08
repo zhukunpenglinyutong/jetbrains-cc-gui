@@ -262,7 +262,6 @@
       "nativeInProgress": "Compacting context",
       "nativeFailed": "Compaction failed",
       "nativeInterrupted": "Compaction interrupted",
-      "writerOccupied": "This conversation's native write lock is occupied. It may be held by this plugin's runtime or another Codex process. Check whether the conversation is still loaded in another window or in the background.",
       "manual": "Manual",
       "auto": "Automatic",
       "timeUnknown": "Time unavailable",

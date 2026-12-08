@@ -211,7 +211,6 @@
       "nativeInProgress": "Compactando contexto",
       "nativeFailed": "Falha na compactação",
       "nativeInterrupted": "Compactação interrompida",
-      "writerOccupied": "O bloqueio nativo de escrita desta conversa está ocupado. Ele pode estar retido pelo ambiente de execução deste plugin ou por outro processo do Codex. Verifique se a conversa continua carregada em outra janela ou em segundo plano.",
       "manual": "Manual",
       "auto": "Automática",
       "timeUnknown": "Hora desconhecida",

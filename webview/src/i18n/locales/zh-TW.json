@@ -235,7 +235,6 @@
       "nativeInProgress": "正在壓縮上下文",
       "nativeFailed": "上下文壓縮失敗",
       "nativeInterrupted": "上下文壓縮已中斷",
-      "writerOccupied": "此對話的原生寫入鎖正在被占用。可能由本外掛的執行階段或其他 Codex 程序持有；請檢查同一對話是否仍在其他視窗或背景載入。",
       "manual": "手動",
       "auto": "自動",
       "timeUnknown": "時間未知",
