@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type { ToastAction } from '../components/Toast';
 import type { MutableRefObject, RefObject } from 'react';
+import type { ReplaySnapshotState } from './useStreamingMessages';
 import type { ClaudeMessage, ClaudeRawMessage, HistoryData, SubagentHistoryResponse, TaskEventMap } from '../types';
 import type {
   CodexFastMode,
@@ -97,6 +98,8 @@ export interface UseWindowCallbacksOptions {
   turnIdCounterRef: MutableRefObject<number>;
   recordStreamingBlockReset?: () => void;
   clearStreamingBlockResets?: () => void;
+  replaySnapshotStateRef?: MutableRefObject<ReplaySnapshotState>;
+  seedReplayStreamingBaseline?: (baselineJson: string) => void;
   lastContentUpdateRef: MutableRefObject<number>;
   contentUpdateTimeoutRef: MutableRefObject<number | null>;
   lastThinkingUpdateRef: MutableRefObject<number>;
@@ -107,6 +110,7 @@ export interface UseWindowCallbacksOptions {
   extractRawBlocks: (raw: ClaudeRawMessage | string | undefined) => Array<Record<string, unknown>>;
   getOrCreateStreamingAssistantIndex: (messages: ClaudeMessage[]) => number;
   patchAssistantForStreaming: (msg: ClaudeMessage) => ClaudeMessage;
+  captureStreamingAssistantPatch?: () => (msg: ClaudeMessage) => ClaudeMessage;
 
   // Other functions
   syncActiveProviderModelMapping: (provider: ProviderConfig) => void;
@@ -165,9 +169,9 @@ export function useWindowCallbacks(options: UseWindowCallbacksOptions): void {
   }, [t]);
 
   useEffect(() => {
-    registerWindowCallbacks(options, tRef, setHistoryRenderCommitEpoch);
     // Callbacks are registered once on mount; re-registration would cause duplicate handlers.
     // Options object reference is intentionally excluded from deps.
+    return registerWindowCallbacks(options, tRef, setHistoryRenderCommitEpoch);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // This signal means only that React committed the restored message tree. Native OSR

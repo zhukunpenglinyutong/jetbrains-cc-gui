@@ -7,6 +7,7 @@
  */
 
 import type { MutableRefObject } from 'react';
+import type { ReplaySnapshotState } from '../useStreamingMessages';
 import type { StartupHistoryLoadState } from '../../types/startupHistory';
 import { forceWebviewRepaint } from '../../utils/forceWebviewRepaint';
 import { resetClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
@@ -28,6 +29,7 @@ export interface ResetTransientUiStateOptions {
   streamingContentRef: MutableRefObject<string>;
   streamingThinkingRef: MutableRefObject<string>;
   clearStreamingBlockResets?: () => void;
+  replaySnapshotStateRef?: MutableRefObject<ReplaySnapshotState>;
   autoExpandedThinkingKeysRef: MutableRefObject<Set<string>>;
   contentUpdateTimeoutRef: MutableRefObject<number | null>;
   thinkingUpdateTimeoutRef: MutableRefObject<number | null>;
@@ -77,6 +79,7 @@ export const buildResetTransientUiState = (opts: ResetTransientUiStateOptions) =
     opts.streamingContentRef.current = '';
     opts.streamingThinkingRef.current = '';
     opts.clearStreamingBlockResets?.();
+    if (opts.replaySnapshotStateRef) opts.replaySnapshotStateRef.current = null;
     opts.autoExpandedThinkingKeysRef.current.clear();
     // Reset active turn ID to prevent stale streaming assistant recovery.
     // NOTE: turnIdCounterRef is intentionally NOT reset — it must stay monotonically
