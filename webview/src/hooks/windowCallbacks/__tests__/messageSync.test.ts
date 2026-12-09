@@ -726,6 +726,124 @@ describe('appendOptimisticMessageIfMissing steer bubbles', () => {
 });
 
 // ---------------------------------------------------------------------------
+// appendOptimisticMessageIfMissing - steer bubble ordering
+//
+// A steer bubble is a frontend-only row the backend never carries while the
+// turn is live, so every snapshot re-attaches it. Appending it to the end of
+// the list sank it below every row the backend added since - which is what
+// made the "Inserted into this turn" rows pile up at the bottom of the
+// transcript while later normal messages floated above them.
+// ---------------------------------------------------------------------------
+
+describe('appendOptimisticMessageIfMissing steer bubble ordering', () => {
+  const makeSteerBubble = (content: string, steerId: string, timestamp: string): ClaudeMessage =>
+    makeUserMsg(content, {
+      isOptimistic: true,
+      steered: true,
+      steerId,
+      steerPending: true,
+      timestamp,
+      raw: { steerId, steered: true } as any,
+    });
+
+  const makeSettledSteer = (content: string, steerId: string, timestamp: string): ClaudeMessage =>
+    makeUserMsg(content, {
+      steered: true,
+      steerId,
+      steerPending: false,
+      timestamp,
+      raw: { steerId, steered: true } as any,
+    });
+
+  it('keeps a steer bubble above a normal message sent after it', () => {
+    // The user steered at 10:00:01, the CLI answered, then the user sent a
+    // new message at 10:00:03. The steer must stay above that later message.
+    const question = makeUserMsg('do it', { timestamp: '2026-04-26T10:00:00.000Z' });
+    const steer = makeSteerBubble('also check the logs', 'steer-1', '2026-04-26T10:00:01.000Z');
+    const answer = makeAssistantMsg('on it', { timestamp: '2026-04-26T10:00:02.000Z' });
+    const later = makeUserMsg('and now the summary', { timestamp: '2026-04-26T10:00:03.000Z' });
+
+    // The backend snapshot knows about the later message but not the steer.
+    const next = [question, answer, later];
+
+    const result = appendOptimisticMessageIfMissing([question, steer, answer, later], next);
+
+    expect(result).toHaveLength(4);
+    expect(result[1]).toBe(steer);
+    expect(result[2]).toBe(answer);
+    expect(result[3]).toBe(later);
+  });
+
+  it('keeps several steer bubbles in the order they were dispatched', () => {
+    const question = makeUserMsg('do it', { timestamp: '2026-04-26T10:00:00.000Z' });
+    const first = makeSteerBubble('first remark', 'steer-1', '2026-04-26T10:00:01.000Z');
+    const second = makeSteerBubble('second remark', 'steer-2', '2026-04-26T10:00:02.000Z');
+    const answer = makeAssistantMsg('on it', { timestamp: '2026-04-26T10:00:03.000Z' });
+    const later = makeUserMsg('next question', { timestamp: '2026-04-26T10:00:04.000Z' });
+
+    const next = [question, answer, later];
+
+    const result = appendOptimisticMessageIfMissing([question, first, second, answer, later], next);
+
+    expect(result).toHaveLength(5);
+    expect(result[1]).toBe(first);
+    expect(result[2]).toBe(second);
+    expect(result[3]).toBe(answer);
+    expect(result[4]).toBe(later);
+  });
+
+  it('keeps a folded steer bubble above a later normal message after a reload', () => {
+    // History reload: the backend persisted the steer as a plain user row, so
+    // the bubble is superseded. The surviving row must still not sink below
+    // the message the user sent afterwards.
+    const question = makeUserMsg('do it', { timestamp: '2026-04-26T10:00:00.000Z' });
+    const steer = makeSettledSteer('also check the logs', 'steer-1', '2026-04-26T10:00:01.000Z');
+    const answer = makeAssistantMsg('on it', { timestamp: '2026-04-26T10:00:02.000Z' });
+    const later = makeUserMsg('and now the summary', { timestamp: '2026-04-26T10:00:03.000Z' });
+
+    // The snapshot carries the persisted copy of the steer.
+    const persisted = makeUserMsg('also check the logs', { timestamp: '2026-04-26T10:00:01.000Z' });
+    const next = [question, persisted, answer, later];
+
+    const result = appendOptimisticMessageIfMissing([question, steer, answer, later], next);
+
+    expect(result).toHaveLength(4);
+    expect(result[1]).toBe(persisted);
+    expect(result[2]).toBe(answer);
+    expect(result[3]).toBe(later);
+  });
+
+  it('falls back to the end of the list when no row carries a timestamp', () => {
+    // Rows without a usable timestamp carry no ordering opinion, so the bubble
+    // falls back to the end of the list rather than to an arbitrary position.
+    const question = makeUserMsg('do it');
+    const steer = makeSteerBubble('also check the logs', 'steer-1', '2026-04-26T10:00:01.000Z');
+    const answer = makeAssistantMsg('on it');
+    const untimed = [question, answer].map((row) => ({ ...row, timestamp: undefined }));
+
+    const result = appendOptimisticMessageIfMissing([...untimed, steer], untimed);
+
+    expect(result).toHaveLength(3);
+    expect(result[2]).toBe(steer);
+  });
+
+  it('keeps a pending steer tail above a row the backend added after it', () => {
+    // The steer bubble is the optimistic tail: the normal merge path owns it.
+    // It must still land above the later row instead of sinking to the bottom.
+    const steer = makeSteerBubble('also check the logs', 'steer-1', '2026-04-26T10:00:01.000Z');
+    const answer = makeAssistantMsg('on it', { timestamp: '2026-04-26T10:00:02.000Z' });
+    const later = makeUserMsg('and now the summary', { timestamp: '2026-04-26T10:00:03.000Z' });
+
+    const result = appendOptimisticMessageIfMissing([steer], [answer, later]);
+
+    expect(result).toHaveLength(3);
+    expect(result[0]).toBe(steer);
+    expect(result[1]).toBe(answer);
+    expect(result[2]).toBe(later);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // preserveLastAssistantIdentity
 // ---------------------------------------------------------------------------
 

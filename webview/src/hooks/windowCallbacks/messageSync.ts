@@ -105,6 +105,37 @@ export const isSteerPendingMessage = (message: ClaudeMessage): boolean =>
   message.type === 'user' && readSteerField(message, 'steerPending') === true;
 
 /**
+ * Place a steer bubble where it actually happened.
+ *
+ * A steer bubble is a frontend-only row: while the turn is live the backend
+ * never carries it, so every snapshot re-attaches it here. Appending it to the
+ * end of the list sinks it below every row the backend added since — including
+ * a normal message the user sent after the steer — which is what made the
+ * "Inserted into this turn" rows pile up at the bottom of the transcript.
+ *
+ * The bubble carries the moment it was dispatched and every transcript row
+ * carries the moment it happened, so the bubble is inserted before the first
+ * row that is newer than it. Rows without a usable timestamp carry no opinion
+ * and never move the bubble.
+ */
+const insertSteerBubbleByTime = (
+  list: ClaudeMessage[],
+  bubble: ClaudeMessage,
+): ClaudeMessage[] => {
+  const bubbleTime = getMessageTimestampMs(bubble);
+  if (bubbleTime === undefined) return [...list, bubble];
+  let insertAt = list.length;
+  for (let i = 0; i < list.length; i += 1) {
+    const rowTime = getMessageTimestampMs(list[i]);
+    if (rowTime !== undefined && rowTime > bubbleTime) {
+      insertAt = i;
+      break;
+    }
+  }
+  return [...list.slice(0, insertAt), bubble, ...list.slice(insertAt)];
+};
+
+/**
  * Keep every steer bubble that the snapshot does not carry.
  *
  * A steer bubble lives only in the transcript: the daemon drops the
@@ -158,7 +189,7 @@ const keepSteerBubbles = (
       }
     }
     if (!kept) kept = [...nextList];
-    kept.push(message);
+    kept = insertSteerBubbleByTime(kept, message);
     if (steerId) knownSteerIds.add(steerId);
   }
   return kept ?? nextList;
@@ -265,6 +296,10 @@ const appendLastOptimisticMessage = (
     // The steer row is already in `nextList` when the pending-steer pass above
     // re-appended it; appending the same object again would duplicate it.
     if (nextList.includes(optimisticMsg)) return nextList;
+    // A pending steer bubble belongs where it was dispatched, not at the end of
+    // the list: appending it would sink it below every row the backend added
+    // after the steer (see insertSteerBubbleByTime).
+    if (isPendingSteerTail) return insertSteerBubbleByTime(nextList, optimisticMsg);
     return [...nextList, optimisticMsg];
   }
 
