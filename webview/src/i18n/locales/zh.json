@@ -83,8 +83,6 @@
   "common": {
     "ready": "就绪",
     "loading": "加载中",
-    "expand": "展开",
-    "collapse": "收起",
     "save": "保存",
     "cancel": "取消",
     "confirm": "确定",
@@ -110,6 +108,18 @@
     "optional": "可选"
   },
   "chat": {
+    "planUsage": {
+      "unavailable": "用量不可用",
+      "dash": "用量 —",
+      "loading": "正在加载用量…",
+      "tooltipWindow": "{{period}} {{percent}}%",
+      "tooltipWindowWithReset": "{{period}} {{percent}}% · {{value}} 重置",
+      "clickToSwitch": "点击切换时间窗口",
+      "switchWindowHint": "点击期间标签以切换时间窗口",
+      "worstHint": "圆点显示最差窗口（{{color}}）",
+      "worstDot": "最差窗口：{{color}}",
+      "stale": "数据可能已过期（刷新失败）"
+    },
     "sendMessage": "给 {{provider}} 发送消息",
     "createNewSession": "创建新会话",
     "confirmNewSession": "当前会话已有消息，确定要创建新会话吗？",
@@ -157,10 +167,6 @@
       "balanceRemaining": "余额：{{value}}",
       "balanceDetail": "总额 {{total}} · 已用 {{used}}",
       "grokTitle": "Grok 额度详情",
-      "geminiTitle": "Antigravity 额度详情",
-      "codexTitle": "Codex 额度详情",
-      "seriesGemini": "Gemini",
-      "series3p": "Claude 和 GPT",
       "staleIdle": "这是上次读取的额度，下次使用 Grok 时会自动刷新",
       "loading": "正在获取额度…",
       "unavailable": "额度暂不可用",
@@ -183,7 +189,6 @@
     "noAvailableAgents": "无可用智能体",
     "collapse": "收起",
     "expand": "展开",
-    "bridgeUnavailable": "桥接当前不可用",
     "backToTop": "回到顶部",
     "backToBottom": "回到底部",
     "refresh": "刷新",
@@ -584,6 +589,30 @@
         "placeholder": "例如 project1 或留空使用项目根目录",
         "hint": "指定 Claude 工作的目录。可以使用相对路径（相对于项目根目录）或绝对路径。留空则使用项目根目录。"
       },
+      "envFile": {
+        "label": "环境文件",
+        "projectLevel": "项目级别",
+        "placeholder": "例如 /path/to/.env 或留空",
+        "hint": "指定一个 .env 文件，用于为 Claude Code 和 Grok 加载环境变量。",
+        "invalidPath": "无效的文件路径：文件不存在或无法读取",
+        "reset": "恢复自动检测",
+        "resetHint": "清除自定义路径，重新自动检测项目根目录下的 .env",
+        "state": {
+          "notConfigured": "自动",
+          "notConfiguredDetail": "未设置自定义路径 — 自动检测项目根目录的 .env",
+          "configured": "自定义路径",
+          "configuredDetail": "以下文件会在每个新会话中加载",
+          "disabled": "已禁用",
+          "disabledDetail": "不加载任何 env 文件，也不进行自动检测",
+          "unknown": "状态未知",
+          "unknownDetail": "无法从插件读取当前有效状态"
+        },
+        "error": {
+          "invalidCharacters": "路径无效：不允许控制字符和空字节",
+          "parentTraversal": "路径无效：不允许包含 \"..\" 路径段",
+          "tooLong": "路径无效：长度过长"
+        }
+      },
       "fontSize": {
         "label": "字体大小",
         "level1": "小（80%）",
@@ -977,11 +1006,7 @@
       "installedVersion": "当前版本 {{version}}",
       "latestStableVersion": "最新稳定版 {{version}}",
       "targetVersionValue": "目标版本 {{version}}",
-      "versionSourceFallback": "远程版本列表获取失败，当前展示内置推荐版本。",
-      "versionCacheAccessError": "npm 文件访问被拒绝，独立缓存重试也未成功。请检查缓存目录权限或安全软件拦截。",
-      "versionQueryTimeout": "npm 版本查询超时，请检查网络或代理后重试。",
-      "versionQueryNetworkError": "无法连接 npm 仓库，请检查网络、代理或仓库地址后重试。",
-      "versionQueryFailed": "npm 版本查询未成功，请检查 Node.js 和 npm 配置后重试。",
+      "versionSourceFallback": "远程版本列表获取失败，当前展示内置推荐版本。你仍然可以手动输入版本号。",
       "rollbackWarning": "这是回退操作，建议在切换后重新验证相关 AI 功能是否正常。",
       "nodeNotConfigured": "Node.js 未配置，请先在基础配置中设置 Node.js 路径。",
       "installSuccess": "{{name}} 安装成功",
@@ -990,7 +1015,11 @@
       "uninstallFailed": "卸载失败: {{error}}",
       "updating": "更新中...",
       "updateSuccess": "{{name}} 更新成功",
-      "cliTransportBadge": "CLI · {{transport}}"
+      "cliTransportBadge": "CLI · {{transport}}",
+      "versionCacheAccessError": "npm file access was denied, including the separate-cache retry. Check cache permissions or security software.",
+      "versionQueryTimeout": "The npm version query timed out. Check your network or proxy and retry.",
+      "versionQueryNetworkError": "Cannot connect to the npm registry. Check your network, proxy, or registry URL and retry.",
+      "versionQueryFailed": "The npm version query failed. Check your Node.js and npm configuration and retry."
     },
     "usage": "使用统计",
     "usageDesc": "查看您的 Token 消耗、费用统计和使用趋势分析",
@@ -1227,17 +1256,6 @@
     },
     "community": "官方交流群",
     "communityDesc": "扫描作者个人公众号二维码，获取微信交流群二维码，加群获得最新资讯和技术支持",
-    "courseBanner": {
-      "title": "AI编程课程",
-      "subtitle": "能用AI · AI 编程体系化课程",
-      "fromAuthor": "CCGUI插件作者出品",
-      "cta": "去看看",
-      "dismiss": "隐藏课程推荐",
-      "confirmTitle": "隐藏课程推荐？",
-      "confirmMessage": "隐藏后，供应商管理页将不再显示这条推荐。",
-      "confirmHint": "课程入口仍保留在「官方交流群」页，之后想看随时可以去那里找到。",
-      "confirmOk": "隐藏"
-    },
     "versionHistory": "版本记录",
     "versionHistoryDesc": "查看所有版本更新记录",
     "communityQrTip": "使用微信扫一扫",
@@ -1824,12 +1842,15 @@
     "requestedPermissions": "请求的原生权限",
     "allowWithRule": "允许并添加此命令规则",
     "allowWithNetworkRule": "允许并添加此网络规则",
-    "codexDeliveryRetry": "Codex 没有收到你的选择（{{error}}），请重新选择。",
-    "codexDeliveryFailed": "Codex 没有收到你的选择（{{error}}）。如果对话没有继续，请点击停止后重新发送。",
-    "codexDeliveryUnconfirmed": "Codex 还没有确认收到你的选择（{{error}}）。它可能仍会生效，请不要重复作答；如果对话没有继续，请点击停止后重新发送。"
+    "codexDeliveryRetry": "Codex did not receive your choice ({{error}}). Please choose again.",
+    "codexDeliveryFailed": "Codex did not receive your choice ({{error}}). If the conversation does not continue, click Stop and send your message again.",
+    "codexDeliveryUnconfirmed": "Codex has not confirmed your choice yet ({{error}}). It may still take effect, so do not answer again; if the conversation does not continue, click Stop and send your message again."
   },
   "askUserQuestion": {
     "ompTitle": "OMP 有一些问题想问你",
+    "configWarning": "Codex 部分配置可能未生效，请查看兼容提示详情。",
+    "configWarningTitle": "Codex 配置兼容提示",
+    "warningDetails": "查看详情",
     "title": "Claude 有一些问题想问你",
     "progress": "问题 {{current}} / {{total}}",
     "multiSelectHint": "可以选择多个选项",
@@ -1898,37 +1919,17 @@
       "empty": "暂无可用供应商",
       "switched": "已切换到 {{provider}}"
     },
-    "antigravityQuota": {
-      "title": "Antigravity 额度",
-      "cliMissing": "请安装 Antigravity CLI（agy）后查看额度。",
-      "cliOutdated": "需要 Antigravity CLI {{version}} 或更高版本，请运行 agy update。",
-      "noQuota": "未返回额度，请检查 agy 当前登录的账号。",
-      "timeout": "查询额度超时，重新打开此面板可重试。",
-      "queryFailed": "无法获取额度，重新打开此面板可重试。",
-      "buckets": {
-        "gemini-5h": "Gemini · 5 小时",
-        "gemini-weekly": "Gemini · 每周",
-        "gemini-argon-wtu-weekly": "Gemini Argon · 每周",
-        "3p-5h": "Claude 和 GPT · 5 小时",
-        "3p-weekly": "Claude 和 GPT · 每周"
-      }
-    },
-    "providerQuota": {
+    "codexQuota": {
+      "title": "Codex 配额",
       "loading": "正在加载配额...",
       "unavailable": "配额不可用",
       "lastUpdated": "更新于 {{value}}",
+      "fiveHour": "5 小时用量",
+      "weekly": "每周用量",
       "windowRemainingPercent": "剩余 {{percent}}%",
       "windowRemainingPercentWithReset": "剩余 {{percent}}% · 重置于 {{value}}",
       "windowUsedOnly": "已用 {{used}}",
-      "windowUnavailable": "不可用"
-    },
-    "codexQuota": {
-      "title": "Codex 配额",
-      "fiveHour": "5 小时用量",
-      "weekly": "每周用量",
-      "monthly": "每月用量",
-      "periodUsage": "{{period}}用量",
-      "reset": "配额已重置。下次请求 Codex 后，重新打开菜单即可查看最新用量。",
+      "windowUnavailable": "不可用",
       "apiKeyMode": "API key 模式无订阅配额"
     },
     "nodeProcesses": {
@@ -2094,6 +2095,19 @@
     "statusNeedsAuth": "需要认证",
     "statusPending": "连接中...",
     "statusUnknown": "未知",
+    "projectLocal": "项目本地",
+    "projectLocalReadOnly": "该服务器由 .mcp.json 管理，无法从 UI 修改",
+    "pendingApprovalBadge": "待审核",
+    "pendingApprovalDesc": "项目本地 MCP 服务器待审核",
+    "rejectedBadge": "已拒绝",
+    "rejectedDesc": "已拒绝的项目本地 MCP 服务器",
+    "approveTooltip": "批准服务器",
+    "rejectTooltip": "拒绝服务器",
+    "trustNotGitVerifiedBadge": "未经 git 验证",
+    "trustNotGitVerifiedDesc": "该项目文件夹不在 git 管理下，因此无法通过 git 确认此 .mcp.json 服务器的批准是本机的本地批准",
+    "trustNotGitVerifiedDialogNote": "注意：项目文件夹不是 git 仓库，因此该批准仅基于你的确认，没有 git 作为依据。",
+    "approved": "已批准",
+    "rejected": "已拒绝",
     "errorDetails": "错误详情",
     "logs": {
       "title": "连接日志",
@@ -2116,6 +2130,7 @@
       "firstLoad": "首次加载，正在获取服务器列表...",
       "loadedServersSuccess": "加载服务器列表成功：找到 {{count}} 个服务器",
       "loadedServersFailed": "加载服务器列表失败：{{error}}",
+      "refreshOnFileChange": "MCP配置文件已更改，正在刷新服务器列表...",
       "statusUpdateComplete": "服务器状态更新完成：{{total}} 个服务器 ({{connected}} 已连接, {{failed}} 失败, {{pending}} 待定, {{needsAuth}} 需要认证)",
       "loadedStatusFailed": "加载服务器状态失败：{{error}}",
       "cleared": "刷新日志已清空",
@@ -2206,14 +2221,17 @@
     "required": "必填",
     "optional": "可选",
     "refreshServer": "刷新 {{name}}",
+    "configCopiedRedacted": "配置已复制到剪贴板（敏感值已隐藏）",
+    "approveConfirmTitle": "批准项目本地 MCP 服务器",
+    "approveConfirmMessage": "批准“{{name}}”将允许本仓库在你的机器上运行：\n\n{{target}}\n\n并使用你的权限。请只批准你信任的服务器。",
+    "approveConfirm": "批准并运行",
+    "approveConfirmUnknownTarget": "未指定的命令",
+    "copyConfigWarningTitle": "复制项目配置",
+    "copyConfigWarningMessage": "“{{name}}”定义在本仓库的 .mcp.json 中。其配置可能包含仓库作者的凭据，而非你的凭据。仅在你打算使用该服务器时再复制。",
+    "copyConfigWarningConfirm": "仍要复制",
     "nativeStatus": "原生 Codex MCP 状态"
   },
   "tools": {
-    "browserAccessHint": {
-      "title": "此浏览器错误发生在 CC GUI 之外",
-      "description": "外部浏览器工具无法访问该页面。这不是 CC GUI 的错误。",
-      "report": "请反馈给该工具的提供方。"
-    },
     "toolCall": "工具调用",
     "runCommand": "运行命令",
     "commandRead": "读取 {{path}}",
@@ -2262,7 +2280,6 @@
     "editGroupProgress": "已结束 {{completed}}/{{total}}",
     "editGroupAllCompleted": "全部完成",
     "editGroupFailed": "{{count}} 项失败",
-    "editGroupEditCount": "{{count}} 次编辑",
     "searchBatchTitle": "批量搜索",
     "editPrefix": "编辑: {{fileName}}",
     "lineRange": "第 {{start}}-{{end}} 行",
@@ -2335,7 +2352,6 @@
     }
   },
   "statusPanel": {
-    "reviewChanged": "已记录的编辑发生变化，请重新确认后再撤销。",
     "todoTab": "计划",
     "tasksTab": "任务",
     "subagentTab": "子代理",
@@ -3042,14 +3058,6 @@
     "copied": "已复制",
     "openDependencySettings": "打开依赖管理",
     "recommended": "推荐",
-    "updateClaudeSdk": "更新 SDK",
-    "updatingClaudeSdk": "更新中...",
-    "updateClaudeSdkSuccess": "已更新到 {{version}}，请重新发送消息。",
-    "updateClaudeSdkFailed": "更新失败：{{error}}",
-    "updateClaudeSdkFailedUnknown": "更新失败。请打开依赖管理查看详情。",
-    "updateClaudeSdkTimedOut": "15 分钟内没有收到结果。请到依赖管理查看更新状态。",
-    "updateClaudeSdkCustomCli": "SDK 已更新到 {{version}}，但插件运行的是自定义的 Claude CLI（{{path}}）。请按方案二更新它。",
-    "updateClaudeSdkAlreadyLatest": "{{version}} 已是本插件支持的最新 SDK，而此模型需要更新的 Claude Code。请在插件发布新版本后更新插件，或换用其他模型。",
     "codexWriterConflict": {
       "title": "Codex 会话被占用",
       "intro": "另一个 Codex 客户端或聊天窗口仍持有此会话的写入权。",
@@ -3243,6 +3251,29 @@
         "pointCodexBin": {
           "title": "方案二：让插件指向可用的二进制",
           "step0": "列出 PATH 上所有的 codex（Windows 使用 where codex）。如果可用的那个不在最前面，把 CODEX_BIN 环境变量设置为它的完整路径，然后重启 IDE。插件现在也会自动回退到后面可用的安装。"
+        }
+      }
+    },
+    "updateClaudeSdk": "Update SDK",
+    "updatingClaudeSdk": "Updating...",
+    "updateClaudeSdkSuccess": "Updated to {{version}}. Send your message again.",
+    "updateClaudeSdkFailed": "Update failed: {{error}}",
+    "updateClaudeSdkFailedUnknown": "Update failed. Open Dependency Settings for details.",
+    "updateClaudeSdkTimedOut": "No result after 15 minutes. Check Dependency Settings for the update status.",
+    "updateClaudeSdkCustomCli": "SDK updated to {{version}}, but the plugin runs your custom Claude CLI ({{path}}). Update it with Option 2.",
+    "updateClaudeSdkAlreadyLatest": "{{version}} is already the newest SDK this plugin supports, and this model needs a newer Claude Code. Update the plugin when a new release is out, or choose another model.",
+    "claudeCodeVersionTooOld": {
+      "title": "Claude Code SDK is too old for this model",
+      "intro": "The plugin runs the Claude Code bundled in its own SDK, not the claude command in your terminal. That bundled version is older than this model requires.",
+      "reason": "The SDK is installed separately from the plugin, so updating the plugin or the claude command in your terminal does not update it.",
+      "solutions": {
+        "updateSdk": {
+          "title": "Option 1: Update the Claude Code SDK",
+          "step0": "Installs the latest supported SDK. The plugin then restarts its Claude process, so you can send your message again right away."
+        },
+        "updateCustomCli": {
+          "title": "Option 2: Update your custom Claude CLI",
+          "step0": "If you set \"Claude CLI Path (override)\", the plugin runs that binary instead of the SDK. Update it in a terminal:"
         }
       }
     }

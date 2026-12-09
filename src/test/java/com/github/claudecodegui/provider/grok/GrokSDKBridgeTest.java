@@ -26,10 +26,11 @@ public class GrokSDKBridgeTest {
                 Collections.emptyList(),
                 "default",
                 "grok-2",
-                null,
+                new JsonObject(),
                 "",
                 true,
                 false,
+                "medium",
                 null
         );
 

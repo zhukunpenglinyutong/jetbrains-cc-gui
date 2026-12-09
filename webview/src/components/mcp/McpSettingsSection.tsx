@@ -178,6 +178,8 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     deletingServer,
     handleEdit,
     handleDelete,
+    handleApprove,
+    handleReject,
     confirmDelete,
     cancelDelete,
     handleAddManual,
@@ -266,6 +268,8 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
         onToggleServer={handleToggleServer}
         onEdit={handleEdit}
         onDelete={handleDelete}
+        onApprove={handleApprove}
+        onReject={handleReject}
         onCopyConfig={handleCopyConfig}
         onRefreshServer={handleRefreshSingleServer}
         onLoadTools={loadServerTools}

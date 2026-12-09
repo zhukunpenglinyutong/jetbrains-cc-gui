@@ -49,9 +49,16 @@ public class ProviderSwitchEnvCarryOverTest {
                 + "\"ANTHROPIC_BASE_URL\":\"https://api.deepseek.com/anthropic\","
                 + "\"ANTHROPIC_AUTH_TOKEN\":\"deepseek-token\"}}}}}}").getAsJsonObject());
         Gson gson = new Gson();
+        // Use a test-specific ConfigPathManager that returns our controlled settings path
+        ConfigPathManager testPathManager = new ConfigPathManager() {
+            @Override
+            public Path getClaudeSettingsPath() {
+                return settingsPath;
+            }
+        };
         manager = new ProviderManager(gson, ignored -> config.get(),
                 updated -> config.set(updated.deepCopy()), null,
-                new ClaudeSettingsManager(gson, new ConfigPathManager()));
+                new ClaudeSettingsManager(gson, testPathManager));
     }
 
     @After

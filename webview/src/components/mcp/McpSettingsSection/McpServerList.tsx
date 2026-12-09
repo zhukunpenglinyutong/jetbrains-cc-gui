@@ -19,6 +19,8 @@ export interface McpServerListProps {
   onToggleServer: (server: McpServer, enabled: boolean) => void;
   onEdit: (server: McpServer) => void;
   onDelete: (server: McpServer) => void;
+  onApprove: (server: McpServer) => void;
+  onReject: (server: McpServer) => void;
   onCopyConfig: (server: McpServer) => void;
   onRefreshServer: (server: McpServer) => void;
   onLoadTools: (server: McpServer, forceRefresh: boolean) => void;
@@ -39,6 +41,8 @@ export function McpServerList({
   onToggleServer,
   onEdit,
   onDelete,
+  onApprove,
+  onReject,
   onCopyConfig,
   onRefreshServer,
   onLoadTools,
@@ -65,6 +69,8 @@ export function McpServerList({
                 onToggleServer={(enabled) => onToggleServer(server, enabled)}
                 onEdit={() => onEdit(server)}
                 onDelete={() => onDelete(server)}
+                onApprove={() => onApprove(server)}
+                onReject={() => onReject(server)}
                 onCopy={() => onCopyConfig(server)}
                 onRefresh={() => onRefreshServer(server)}
                 onLoadTools={(forceRefresh) => onLoadTools(server, forceRefresh)}

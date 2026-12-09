@@ -103,12 +103,12 @@ export function getPluginClaudeSettingsPath() {
 
 /**
  * Path of the Claude CLI's global state file (.claude.json: account, MCP servers, project trust).
- * It sits in the home directory by default and moves into CLAUDE_CONFIG_DIR when that is set.
+ * The global state file always lives in the real home directory (~/), regardless of CLAUDE_CONFIG_DIR.
+ * CLAUDE_CONFIG_DIR only affects the managed settings.json, not the global .claude.json.
  * @returns {string}
  */
 export function getClaudeJsonPath() {
-  const override = configDirOverride();
-  return override ? join(override, '.claude.json') : join(getRealHomeDir(), '.claude.json');
+  return join(getRealHomeDir(), '.claude.json');
 }
 
 /**

@@ -10,6 +10,7 @@ import { normalizeAiFeatureConfig, DEFAULT_COMMIT_AI_CONFIG } from '../../../typ
 import type { UiFontConfig, CodeFontConfig } from './useSettingsBasicActions';
 import type { PromptEnhancerConfig } from '../../../types/promptEnhancer';
 import { normalizePromptEnhancerConfig } from '../../../types/promptEnhancer';
+import type { EnvFileState } from '../../../types/envFile';
 import type { AlertType } from '../../AlertDialog';
 import type { ToastMessage } from '../../Toast';
 import {
@@ -20,6 +21,7 @@ import {
 } from '../../../utils/runtimeProviderCapabilities';
 import { scheduleBatchedBridgeRequests } from './scheduleBatchedBridgeRequests';
 import { clampHistoryLoadTimeoutSeconds } from '../../../utils/historyLoadTimeout';
+import { parseEnvFileUpdate } from '../../../types/envFile';
 
 const sendToJava = (message: string) => {
   if (window.sendToJava) {
@@ -37,6 +39,7 @@ export const SETTINGS_BOOTSTRAP_BRIDGE_MESSAGES = [
   'get_claude_cli_path:',
   'get_claude_config_dir:',
   'get_working_directory:',
+  'get_env_file:',
   'get_streaming_enabled:',
   'get_load_history_on_startup:',
   'get_history_load_timeout:',
@@ -73,6 +76,9 @@ export interface SettingsWindowCallbacksDeps {
   setSavingClaudeConfigDir: (saving: boolean) => void;
   setWorkingDirectory: (dir: string) => void;
   setSavingWorkingDirectory: (saving: boolean) => void;
+  setEnvFile: (path: string) => void;
+  setEnvFileState: (state: EnvFileState) => void;
+  setSavingEnvFile?: (saving: boolean) => void;
   setCommitPrompt: (prompt: string) => void;
   setSavingCommitPrompt: (saving: boolean) => void;
   setCommitAiConfig: (config: CommitAiConfig) => void;
@@ -334,6 +340,19 @@ export function useSettingsWindowCallbacks(deps: SettingsWindowCallbacksDeps) {
         }
       } catch (error) {
         console.error('[SettingsView] Failed to parse history load timeout:', error);
+      }
+    };
+
+    // Env file configuration callback
+    window.updateEnvFile = (jsonStr: string) => {
+      try {
+        const update = parseEnvFileUpdate(jsonStr);
+        d().setEnvFile(update.envFile);
+        d().setEnvFileState(update.state);
+        d().setSavingEnvFile?.(false);
+      } catch (error) {
+        console.error('[SettingsView] Failed to parse env file config:', error);
+        d().setSavingEnvFile?.(false);
       }
     };
 
@@ -711,6 +730,7 @@ export function useSettingsWindowCallbacks(deps: SettingsWindowCallbacksDeps) {
       }
       window.updateLoadHistoryOnStartup = previousUpdateLoadHistoryOnStartup;
       window.updateHistoryLoadTimeout = previousUpdateHistoryLoadTimeout;
+      window.updateEnvFile = undefined;
       window.updateCodexSandboxMode = undefined;
       if (!d().onSendShortcutChangeProp) {
         window.updateSendShortcut = previousUpdateSendShortcut;

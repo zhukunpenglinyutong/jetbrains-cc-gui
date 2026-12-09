@@ -4,6 +4,7 @@ import com.github.claudecodegui.bridge.BridgeDirectoryResolver;
 import com.github.claudecodegui.bridge.EnvironmentConfigurator;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.provider.common.DaemonBridge;
+import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
@@ -179,8 +180,20 @@ class GrokDaemonCoordinator {
                 params.addProperty("permissionMode", "default");
                 params.addProperty("model", "");
                 params.addProperty("streaming", true);
-                // Grok env is mostly XAI_ / GROK_ ; bridge will enrich via its env config
-                params.add("env", new JsonObject());
+                // Resolve env file for this project (same logic as sendMessageViaDaemon)
+                String envFile = null;
+                try {
+                    CodemossSettingsService settingsService = new CodemossSettingsService();
+                    envFile = settingsService.getEnvFile(cwd);
+                } catch (Exception e) {
+                    log.warn("[GrokDaemonCoordinator] Failed to get env file for preconnect: " + e.getMessage());
+                }
+                JsonObject envObj = new JsonObject();
+                if (envFile != null && !envFile.isEmpty() && !CodemossSettingsService.isEnvFileDisabled(envFile)) {
+                    envObj.addProperty("envFile", envFile);
+                    log.debug("[GrokDaemonCoordinator] preconnect envFile=" + envFile);
+                }
+                params.add("env", envObj);
 
                 CompletableFuture<Boolean> preconnectFuture = daemon.sendCommand(
                         "grok.preconnect",

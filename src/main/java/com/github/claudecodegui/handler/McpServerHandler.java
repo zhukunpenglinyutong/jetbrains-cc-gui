@@ -30,7 +30,9 @@ public class McpServerHandler extends BaseMessageHandler {
         "add_mcp_server",
         "update_mcp_server",
         "delete_mcp_server",
-        "toggle_mcp_server"
+        "toggle_mcp_server",
+        "approve_mcp_server",
+        "reject_mcp_server"
     };
 
     public McpServerHandler(HandlerContext context) {
@@ -65,6 +67,12 @@ public class McpServerHandler extends BaseMessageHandler {
                 return true;
             case "toggle_mcp_server":
                 handleToggleMcpServer(content);
+                return true;
+            case "approve_mcp_server":
+                handleApproveMcpServer(content);
+                return true;
+            case "reject_mcp_server":
+                handleRejectMcpServer(content);
                 return true;
             default:
                 return false;
@@ -367,6 +375,72 @@ public class McpServerHandler extends BaseMessageHandler {
             LOG.error("[McpServerHandler] Failed to toggle MCP server: " + e.getMessage(), e);
             ApplicationManager.getApplication().invokeLater(() -> {
                 callJavaScript("window.showError", escapeJs("切换 MCP 服务器状态失败: " + e.getMessage()));
+            });
+        }
+    }
+
+    /**
+     * Approve a project-scoped .mcp.json server.
+     */
+    private void handleApproveMcpServer(String content) {
+        try {
+            Gson gson = new Gson();
+            JsonObject json = gson.fromJson(content, JsonObject.class);
+            String serverId = json.get("serverId").getAsString();
+            String projectPath = context.getProject() != null
+                    ? context.getProject().getBasePath()
+                    : null;
+
+            if (projectPath == null) {
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    callJavaScript("window.showError", escapeJs("No project context available"));
+                });
+                return;
+            }
+
+            context.getSettingsService().approveProjectMcpJsonServer(serverId, projectPath);
+            LOG.info("[McpServerHandler] Approved project MCP server: " + serverId);
+
+            ApplicationManager.getApplication().invokeLater(() -> {
+                handleGetMcpServers();
+            });
+        } catch (Exception e) {
+            LOG.error("[McpServerHandler] Failed to approve MCP server: " + e.getMessage(), e);
+            ApplicationManager.getApplication().invokeLater(() -> {
+                callJavaScript("window.showError", escapeJs("批准 MCP 服务器失败: " + e.getMessage()));
+            });
+        }
+    }
+
+    /**
+     * Reject a project-scoped .mcp.json server.
+     */
+    private void handleRejectMcpServer(String content) {
+        try {
+            Gson gson = new Gson();
+            JsonObject json = gson.fromJson(content, JsonObject.class);
+            String serverId = json.get("serverId").getAsString();
+            String projectPath = context.getProject() != null
+                    ? context.getProject().getBasePath()
+                    : null;
+
+            if (projectPath == null) {
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    callJavaScript("window.showError", escapeJs("No project context available"));
+                });
+                return;
+            }
+
+            context.getSettingsService().rejectProjectMcpJsonServer(serverId, projectPath);
+            LOG.info("[McpServerHandler] Rejected project MCP server: " + serverId);
+
+            ApplicationManager.getApplication().invokeLater(() -> {
+                handleGetMcpServers();
+            });
+        } catch (Exception e) {
+            LOG.error("[McpServerHandler] Failed to reject MCP server: " + e.getMessage(), e);
+            ApplicationManager.getApplication().invokeLater(() -> {
+                callJavaScript("window.showError", escapeJs("拒绝 MCP 服务器失败: " + e.getMessage()));
             });
         }
     }

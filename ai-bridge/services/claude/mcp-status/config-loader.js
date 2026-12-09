@@ -169,11 +169,17 @@ function validateConfigStructure(config) {
 /**
  * Parse the server list and disabled list from the MCP configuration file
  * Extracts shared logic used by both loadMcpServersConfig and loadAllMcpServersInfo
+ * Matches Java McpServerManager.getMcpServersWithProjectPath behavior:
+ * - Always includes global mcpServers
+ * - Merges current project's mcpServers (overrides global)
+ * - Merges current project's disabledMcpServers
+ * - Reads .mcp.json for project-local servers
  * @param {string} cwd - Current working directory (used for project detection)
  * @param {boolean} projectTrusted - Whether the IDE trusts the project (gates repo-local env)
+ * @param {boolean} mergeAllProjects - Whether to merge servers from ALL projects (legacy, not used for status)
  * @returns {Promise<{mcpServers: Object, disabledServers: Set<string>} | null>} Parse result, or null on failure
  */
-async function parseMcpConfig(cwd = null, projectTrusted = false) {
+async function parseMcpConfig(cwd = null, projectTrusted = false, mergeAllProjects = false) {
   const claudeJsonPath = getClaudeJsonPath();
 
   if (!existsSync(claudeJsonPath)) {
@@ -198,9 +204,23 @@ async function parseMcpConfig(cwd = null, projectTrusted = false) {
     normalizedCwd = normalizedCwd.replace(/\/$/, '');
   }
 
-  // Find a matching project configuration
-  let projectConfig = null;
+  log('info', '[MCP Config] cwd:', cwd, 'normalizedCwd:', normalizedCwd);
+  log('info', '[MCP Config] config has mcpServers:', 'mcpServers' in config, 'count:', Object.keys(config.mcpServers || {}).length);
+  log('info', '[MCP Config] config has projects:', 'projects' in config, 'count:', Object.keys(config.projects || {}).length);
+
+  // ALWAYS start with global config (never lose these servers)
+  const globalMcpServers = { ...(config.mcpServers || {}) };
+  const globalDisabledServers = new Set(config.disabledMcpServers || []);
+
+  log('info', '[MCP Config] Global servers:', Object.keys(globalMcpServers).length, 'servers:', Object.keys(globalMcpServers).join(', '));
+  log('info', '[MCP Config] Global disabled:', globalDisabledServers.size);
+
+  let mcpServers = { ...globalMcpServers };
+  let disabledServers = new Set(globalDisabledServers);
+
+  // Merge current project's config (matching Java behavior: only current project, not all projects)
   if (normalizedCwd && config.projects) {
+    let projectConfig = null;
     if (config.projects[normalizedCwd]) {
       projectConfig = config.projects[normalizedCwd];
     } else {
@@ -214,35 +234,69 @@ async function parseMcpConfig(cwd = null, projectTrusted = false) {
         const normalizedProjectPath = projectPath.replace(/\\/g, '/');
         if (cwdVariants.includes(normalizedProjectPath)) {
           projectConfig = config.projects[projectPath];
-          log('info', 'Found project config for:', projectPath);
+          log('info', '[MCP Config] Found project config for:', projectPath);
           break;
         }
       }
     }
-  }
 
-  let mcpServers = {};
-  let disabledServers = new Set();
+    if (projectConfig) {
+      log('info', '[MCP Config] Merging current project MCP configuration');
 
-  if (projectConfig) {
-    log('info', '[MCP Config] Using project-specific MCP configuration');
-
-    if (Object.keys(projectConfig.mcpServers || {}).length > 0) {
-      mcpServers = projectConfig.mcpServers;
-      disabledServers = new Set(projectConfig.disabledMcpServers || []);
+      // Only merge project servers if project actually has servers defined
+      if (projectConfig.mcpServers && Object.keys(projectConfig.mcpServers).length > 0) {
+        // Project servers override global
+        mcpServers = { ...mcpServers, ...projectConfig.mcpServers };
+        log('info', '[MCP Config] Merged project servers, total now:', Object.keys(mcpServers).length);
+      } else {
+        log('info', '[MCP Config] Project has no MCP servers, keeping global servers');
+      }
+      if (projectConfig.disabledMcpServers && projectConfig.disabledMcpServers.length > 0) {
+        disabledServers = new Set([...disabledServers, ...projectConfig.disabledMcpServers]);
+      }
     } else {
-      log('info', '[MCP Config] Project has no MCP servers, using global config');
-      mcpServers = config.mcpServers || {};
-
-      const globalDisabled = config.disabledMcpServers || [];
-      const projectDisabled = projectConfig.disabledMcpServers || [];
-      disabledServers = new Set([...globalDisabled, ...projectDisabled]);
+      log('info', '[MCP Config] No project config found for cwd:', normalizedCwd, 'project keys sample:', Object.keys(config.projects).slice(0, 3));
+      log('info', '[MCP Config] No project config found, using global servers only');
+    }
+  } else if (mergeAllProjects && config.projects) {
+    // Legacy mergeAllProjects behavior (for backward compatibility with some callers)
+    for (const [projectPath, projectConfig] of Object.entries(config.projects)) {
+      if (projectConfig.mcpServers) {
+        for (const [serverName, serverConfig] of Object.entries(projectConfig.mcpServers)) {
+          mcpServers[serverName] = serverConfig;
+        }
+      }
+      if (projectConfig.disabledMcpServers) {
+        for (const serverName of projectConfig.disabledMcpServers) {
+          disabledServers.add(serverName);
+        }
+      }
     }
   } else {
-    log('info', '[MCP Config] Using global MCP configuration');
-    mcpServers = config.mcpServers || {};
-    disabledServers = new Set(config.disabledMcpServers || []);
+    log('info', '[MCP Config] No project path or projects config, using global servers only');
   }
+
+  // Also read .mcp.json file if cwd is provided (project-level servers)
+  // This mirrors the Java side which reads .mcp.json separately
+  if (cwd) {
+    try {
+      const mcpJsonPath = join(cwd, '.mcp.json');
+      if (existsSync(mcpJsonPath)) {
+        const mcpJsonContent = await readFile(mcpJsonPath, 'utf8');
+        const mcpJsonConfig = JSON.parse(mcpJsonContent);
+        if (mcpJsonConfig.mcpServers) {
+          for (const [serverName, serverConfig] of Object.entries(mcpJsonConfig.mcpServers)) {
+            mcpServers[serverName] = { ...serverConfig, source: 'project' }; // Mark as project-local
+          }
+          log('info', '[MCP Config] Merged project-local servers from .mcp.json, total:', Object.keys(mcpServers).length);
+        }
+      }
+    } catch (e) {
+      log('warn', '[MCP Config] Failed to read .mcp.json:', e.message);
+    }
+  }
+
+  log('info', '[MCP Config] Final server count:', Object.keys(mcpServers).length, 'servers:', Object.keys(mcpServers).join(', '));
 
   // Expand ${VAR} placeholders in server env values (e.g. from
   // .claude/settings.local.json) so spawned servers receive real values,
@@ -309,7 +363,11 @@ export async function loadMcpServersConfigAsRecord(cwd = null, projectTrusted = 
 
 /**
  * Load all MCP server info (including disabled and invalid ones)
- * Merges global and project-level mcpServers to stay consistent with the server list seen by the Java side
+ * Matches Java McpServerManager.getMcpServersWithProjectPath behavior:
+ * - Always includes global mcpServers
+ * - Merges current project's mcpServers (overrides global)
+ * - Merges current project's disabledMcpServers
+ * - Reads .mcp.json for project-local servers
  * @param {string} cwd - Current working directory
  * @param {boolean} projectTrusted - Whether the IDE trusts the project
  * @returns {Promise<{enabled: Array, disabled: Array<string>, invalid: Array<{name: string, reason: string}>}>}
@@ -318,31 +376,15 @@ export async function loadAllMcpServersInfo(cwd = null, projectTrusted = false) 
   const result = { enabled: [], disabled: [], invalid: [] };
 
   try {
-    const parsed = await parseMcpConfig(cwd, projectTrusted);
+    // Use parseMcpConfig with mergeAllProjects=false to match Java behavior (current project only)
+    const parsed = await parseMcpConfig(cwd, projectTrusted, false);
     if (!parsed) return result;
 
     const { mcpServers, disabledServers } = parsed;
 
-    // Collect server names within the project scope
-    const processedNames = new Set();
-
-    // Process servers resolved from project/global config (the parseMcpConfig result) first
+    // Process all servers from merged config
     for (const [serverName, serverConfig] of Object.entries(mcpServers)) {
-      processedNames.add(serverName);
       classifyServer(serverName, serverConfig, disabledServers, result);
-    }
-
-    // If cwd is specified, global servers may have been overridden by project config.
-    // Read the global config separately to pick up servers that only exist globally.
-    if (cwd) {
-      const globalParsed = await parseMcpConfig(null, projectTrusted);
-      if (globalParsed) {
-        for (const [serverName, serverConfig] of Object.entries(globalParsed.mcpServers)) {
-          if (processedNames.has(serverName)) continue; // Already covered by project config, skip
-          processedNames.add(serverName);
-          classifyServer(serverName, serverConfig, globalParsed.disabledServers, result);
-        }
-      }
     }
 
     log('info', '[MCP Config] All servers:', result.enabled.length, 'enabled,', result.disabled.length, 'disabled,', result.invalid.length, 'invalid');

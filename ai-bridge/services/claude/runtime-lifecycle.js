@@ -17,6 +17,7 @@ import {
   removeRuntime,
   touchRuntime
 } from './runtime-registry.js';
+import { loadEnvFile, applyEnvFileVars } from '../../utils/envLoader.js';
 
 let cachedQueryFn = null;
 const FOLLOW_UP_ACTIVITY_EVENT = 'claude_follow_up_activity';
@@ -357,6 +358,18 @@ export async function disposeRuntime(runtime, callbacks) {
   runtime.closed = true;
   runtime.activeTurnCount = 0;
 
+  // Restore original process.env values that were set by env file
+  if (runtime.savedEnv && typeof runtime.savedEnv === 'object') {
+    for (const [key, value] of Object.entries(runtime.savedEnv)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    console.log('[LIFECYCLE] restored %d env vars from savedEnv', Object.keys(runtime.savedEnv).length);
+  }
+
   if (runtime.sessionId && (runtime.hasBackgroundTaskSnapshot || (runtime.backgroundTaskIds?.size || 0) > 0)) {
     emitTaskEvent(runtime.sessionId, {
       type: 'system', subtype: 'background_tasks_changed', tasks: [], session_id: runtime.sessionId,
@@ -421,6 +434,27 @@ export function buildRuntimeQueryOptions(runtime, baseOptions, claudeCliTestHook
 async function createRuntime(requestContext, callbacks) {
   const queryFn = await ensureQueryFn();
   const initialPermissionMode = normalizePermissionMode(requestContext.permissionMode);
+
+  // Load env file if provided in requestContext (from Java side via daemon)
+  const envFile = requestContext.options?.envFile || requestContext.envFile || null;
+  if (envFile) {
+    // Security: validate envFile path against project cwd to prevent path
+    // traversal. baseDir may legitimately be null (the Java bridge can fail to
+    // report a cwd); loadEnvFile then fails closed rather than reading an
+    // arbitrary *.env* path anywhere on disk — see validateEnvFilePath.
+    const baseDir = requestContext.options?.cwd || process.env.IDEA_PROJECT_PATH || null;
+    console.log('[LIFECYCLE] loading env file for runtime (baseDir %s)', baseDir ? 'known' : 'MISSING');
+    const envVars = await loadEnvFile(envFile, baseDir);
+    // Single shared apply site: owns the "only if unset" rule and the
+    // env-file denylist (incl. PATH), and records prior values into savedEnv
+    // so the finally-restore below puts process.env back.
+    const { applied, skipped } = applyEnvFileVars(envVars, { savedEnv: runtime.savedEnv || (runtime.savedEnv = {}) });
+    console.log(
+      '[LIFECYCLE] env file applied %d vars (%s), skipped %d (%s)',
+      applied.length, applied.join(', '),
+      skipped.length, skipped.join(', ')
+    );
+  }
 
   const runtime = {
     closed: false,

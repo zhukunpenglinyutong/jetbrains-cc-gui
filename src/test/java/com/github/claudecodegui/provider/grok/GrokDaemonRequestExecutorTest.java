@@ -56,7 +56,7 @@ public class GrokDaemonRequestExecutorTest {
         GrokDaemonRequestExecutor executor = new GrokDaemonRequestExecutor(
                 Logger.getInstance(GrokDaemonRequestExecutor.class), new GrokSDKBridge());
         return executor.sendMessageViaDaemon(daemon, "channel-1", "hello", null, "epoch-1", "/tmp",
-                Collections.emptyList(), "default", null, null, "", true, false, null, callback)
+                Collections.emptyList(), "default", "model", new JsonObject(), null, true, false, "medium", null, callback)
                 .get(5, TimeUnit.SECONDS);
     }
 

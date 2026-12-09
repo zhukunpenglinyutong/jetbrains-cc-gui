@@ -4,6 +4,7 @@ import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.provider.common.DaemonBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
+import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
@@ -68,7 +69,22 @@ class ZcodeDaemonRequestExecutor {
                         reasoningEffort
                 );
 
-                params.add("env", new JsonObject()); // daemon will merge base env
+                // Resolve env file for this project (same logic as preconnect)
+                String envFile = null;
+                try {
+                    CodemossSettingsService settingsService = new CodemossSettingsService();
+                    envFile = settingsService.getEnvFile(cwd);
+                } catch (Exception e) {
+                    log.warn("[ZcodeDaemonRequestExecutor] Failed to get env file: " + e.getMessage());
+                }
+                JsonObject envObj = new JsonObject();
+                if (envFile != null && !envFile.isEmpty() && !CodemossSettingsService.isEnvFileDisabled(envFile)) {
+                    envObj.addProperty("envFile", envFile);
+                    log.debug("[ZcodeDaemonRequestExecutor] envFile set in daemon env=" + envFile);
+                } else {
+                    log.info("[ZcodeDaemonRequestExecutor] envFile is null/empty — not adding to daemon env");
+                }
+                params.add("env", envObj); // daemon will merge base env
 
                 log.info("[ZcodeDaemonExecutor] Sending via daemon: zcode.send");
 

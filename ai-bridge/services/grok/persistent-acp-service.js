@@ -45,6 +45,7 @@ import {
   handleAskUserQuestionServerRequest,
 } from './grok-question-bridge.js';
 import { billingToCapacity } from './grok-billing.js';
+import { loadEnvFile, applyEnvFileVars } from '../../utils/envLoader.js';
 
 export { buildGrokContextUsagePayload, extractUsedTokens };
 
@@ -202,6 +203,27 @@ async function createRuntime(params, { log } = {}) {
   params.apiKey = resolvedAuth.apiKey;
   params.baseUrl = resolvedAuth.baseUrl;
 
+  // Load env file if provided in params (from Java side via daemon)
+  const envFile = params.envFile || null;
+  if (envFile) {
+    // Security: validate envFile path against project cwd to prevent path
+    // traversal. baseDir may legitimately be null; loadEnvFile fails closed.
+    const baseDir = params.cwd || process.env.IDEA_PROJECT_PATH || null;
+    if (log) log('[GROK-LIFECYCLE] loading env file for runtime (baseDir %s)', baseDir ? 'known' : 'MISSING');
+    const envVars = await loadEnvFile(envFile, baseDir);
+    // Use runtime.savedEnv to track vars for later restoration on dispose
+    const savedEnv = {};
+    const { applied, skipped } = applyEnvFileVars(envVars, { savedEnv });
+    if (log) log(
+      '[GROK-LIFECYCLE] env file applied %d vars (%s), skipped %d (%s)',
+      applied.length, applied.join(', '),
+      skipped.length, skipped.join(', ')
+    );
+    // Store savedEnv on the runtime object for disposal restoration
+    // We'll attach it after runtime object is created
+    runtime.savedEnv = savedEnv;
+  }
+
   const env = buildGrokEnv(
     process.env,
     resolvedAuth.apiKey,
@@ -335,6 +357,19 @@ async function disposeRuntime(runtime) {
   if (!runtime || runtime.closed) return;
   runtime.closed = true;
   clearActiveIf(runtime);
+
+  // Restore original process.env values that were set by env file
+  if (runtime.savedEnv && typeof runtime.savedEnv === 'object') {
+    for (const [key, value] of Object.entries(runtime.savedEnv)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    console.log('[GROK-LIFECYCLE] restored %d env vars from savedEnv', Object.keys(runtime.savedEnv).length);
+  }
+
   try {
     await runtime.client?.close();
   } catch {}
