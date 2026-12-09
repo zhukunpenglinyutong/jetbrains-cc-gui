@@ -7,7 +7,6 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildRuntimeSignature, applyDynamicControls, applyPermissionModeToRuntime, createTurnSink, emitDaemonEvent } from './runtime-lifecycle.js';
 import { findRuntimeForRequest, rememberRuntime, resetRegistryState } from './runtime-registry.js';
-import { __testing } from './persistent-query-service.js';
 import { createPreToolUseHook } from './permission-mode.js';
 
 // ============================================================================
@@ -835,47 +834,36 @@ test('applyPermissionModeToRuntime ignores a transition completed after disposal
 // Steer bookkeeping fields + emitDaemonEvent export (task D1)
 // ============================================================================
 
-test('createRuntime initializes steer bookkeeping fields empty', async () => {
-  // A hanging native async generator keeps the perpetual reader from spinning
-  // or tearing the runtime down while the assertion runs.
-  function createHangingQuery({ prompt, options }) {
-    let closeResolve;
-    const closedSignal = new Promise((resolve) => { closeResolve = resolve; });
-    async function* messages() { await closedSignal; }
-    const generator = messages();
-    return {
-      prompt,
-      options,
-      closed: false,
-      setPermissionMode: async () => {},
-      setModel: async () => {},
-      setMaxThinkingTokens: async () => {},
-      close() { this.closed = true; closeResolve(); },
-      next: () => generator.next(),
-    };
-  }
-  __testing.setQueryFn((args) => createHangingQuery(args));
-
-  let runtime;
+test('createRuntime initializes steer bookkeeping fields empty', () => {
+  // This scenario drives buildRequestContext(), which calls setupApiKey().
+  // setupApiKey resolves credentials ONLY from ~/.codemoss + ~/.claude under the
+  // real home dir, ignoring env vars, and getRealHomeDir() caches that path on
+  // first use — so a clean CI runner (no credentials) makes it throw "API Key
+  // not configured". Run the scenario in a fresh child process whose HOME points
+  // at a temp dir carrying a CLI-login config, mirroring the [1m]-toggle scenario
+  // above. The actual assertions live in runtime-lifecycle.steer-fields.child.mjs.
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-gui-steer-fields-'));
   try {
-    const ctx = await __testing.buildRequestContext(
-      {
-        sessionId: '',
-        runtimeSessionEpoch: 'epoch-steer-fields',
-        cwd: process.cwd(),
-        message: 'hello',
-        model: 'claude-sonnet-4-6',
-      },
-      false,
-      { settings: { env: {} } }
+    fs.mkdirSync(path.join(tempHome, '.codemoss'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tempHome, '.codemoss', 'config.json'),
+      JSON.stringify({ claude: { current: '__cli_login__', providers: {} } }),
+      'utf8'
     );
-    runtime = await __testing.acquireRuntime(ctx);
 
-    assert.ok(runtime.pendingSteers instanceof Map, 'pendingSteers must be a Map');
-    assert.equal(runtime.pendingSteers.size, 0, 'pendingSteers must start empty');
-    assert.equal(runtime.steerWindowOpen, false, 'steerWindowOpen must start false');
+    const childPath = fileURLToPath(
+      new URL('./runtime-lifecycle.steer-fields.child.mjs', import.meta.url)
+    );
+    const output = execFileSync(process.execPath, [childPath], {
+      cwd: process.cwd(),
+      env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome },
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+
+    assert.match(output, /SCENARIO_OK/, `child scenario did not pass:\n${output}`);
   } finally {
-    await __testing.resetState();
+    fs.rmSync(tempHome, { recursive: true, force: true });
   }
 });
 
