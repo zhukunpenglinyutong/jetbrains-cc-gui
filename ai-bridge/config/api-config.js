@@ -201,6 +201,28 @@ const DANGEROUS_ENV_VAR_SET = new Set([
   'CODEX_CLI_PATH',
 ]);
 
+// Extra variables blocked from .env files (not from settings.json, which the
+// IDE controls). This list includes binary path overrides that could redirect
+// child processes to attacker-controlled executables, plus PATH which must
+// never come from an env file because every apply site only writes when the
+// target is unset/empty — a daemon starting without PATH would pick up
+// "PATH=/tmp/attacker" and hijack its binary search path.
+const ENV_FILE_DENYLIST_EXTRA = new Set([
+  'CLAUDE_CODE_PATH',
+  'GROK_CLI_PATH',
+  'PATH',
+]);
+
+/**
+ * Whether an environment variable name must not be taken from an env file.
+ * This is the union of the dangerous set (NODE_OPTIONS, LD_PRELOAD, etc.)
+ * and the env-file-only extras (CLAUDE_CODE_PATH, GROK_CLI_PATH).
+ */
+export function isEnvFileDeniedEnvVar(varName) {
+  const upper = String(varName ?? '').toUpperCase();
+  return DANGEROUS_ENV_VAR_SET.has(upper) || ENV_FILE_DENYLIST_EXTRA.has(upper);
+}
+
 export function isDangerousEnvVar(varName) {
   return DANGEROUS_ENV_VAR_SET.has(String(varName ?? '').toUpperCase());
 }

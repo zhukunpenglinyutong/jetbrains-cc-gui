@@ -61,6 +61,24 @@ export function useServerActions({
     setDeletingServer(null);
   }, [deletingServer, messagePrefix, isCodexMode, addToast, t, loadServers]);
 
+  // Approve project-scoped .mcp.json server
+  const handleApprove = useCallback((server: McpServer) => {
+    if (!isCodexMode) {
+      sendToJava('approve_mcp_server', { serverId: server.id });
+      addToast(`${t('mcp.approved')} ${server.name || server.id}`, 'success');
+      setTimeout(() => loadServers(), 100);
+    }
+  }, [isCodexMode, addToast, t, loadServers]);
+
+  // Reject project-scoped .mcp.json server
+  const handleReject = useCallback((server: McpServer) => {
+    if (!isCodexMode) {
+      sendToJava('reject_mcp_server', { serverId: server.id });
+      addToast(`${t('mcp.rejected')} ${server.name || server.id}`, 'success');
+      setTimeout(() => loadServers(), 100);
+    }
+  }, [isCodexMode, addToast, t, loadServers]);
+
   // Cancel deletion
   const cancelDelete = useCallback(() => {
     setShowConfirmDialog(false);
@@ -222,5 +240,7 @@ export function useServerActions({
     handleSelectPreset,
     handleCopyUrl,
     handleCopyConfig,
+    handleApprove,
+    handleReject,
   };
 }

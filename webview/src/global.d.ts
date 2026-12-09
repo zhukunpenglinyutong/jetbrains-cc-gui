@@ -553,6 +553,12 @@ interface Window {
   updateWorkingDirectory?: (json: string) => void;
 
   /**
+   * Update env file configuration
+   * Payload: { envFile: string, envFileState: 'configured' | 'notConfigured' | 'disabled', envFileDisabled: boolean }
+   */
+  updateEnvFile?: (json: string) => void;
+
+  /**
    * Update linkify/navigation capabilities used by Markdown rendering.
    */
   updateLinkifyCapabilities?: (json: string) => void;

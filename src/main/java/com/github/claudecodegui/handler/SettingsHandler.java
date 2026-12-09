@@ -110,6 +110,8 @@ public class SettingsHandler extends BaseMessageHandler {
         "set_prompt_enhancer_config",
         "get_project_commit_prompt",
         "set_project_commit_prompt",
+        "get_env_file",
+        "set_env_file",
         "record_input_history",
         "delete_input_history_item",
         "clear_input_history",
@@ -399,6 +401,12 @@ public class SettingsHandler extends BaseMessageHandler {
                 return true;
             case "set_project_commit_prompt":
                 projectConfigHandler.handleSetProjectCommitPrompt(content);
+                return true;
+            case "get_env_file":
+                projectConfigHandler.handleGetEnvFile();
+                return true;
+            case "set_env_file":
+                projectConfigHandler.handleSetEnvFile(content);
                 return true;
             // Input history
             case "record_input_history":

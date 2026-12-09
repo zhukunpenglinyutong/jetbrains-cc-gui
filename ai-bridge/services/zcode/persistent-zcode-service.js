@@ -479,6 +479,22 @@ export async function setPermissionModePersistent(params = {}) {
 export async function preconnectPersistent(params = {}) {
   const cwd = (params.cwd || process.cwd()).trim() || process.cwd();
   ensureClient(cwd);
+
+  // Load env file if provided in params (from Java side via daemon)
+  const envFile = params.envFile || null;
+  if (envFile) {
+    const { loadEnvFile, applyEnvFileVars } = await import('../../utils/envLoader.js');
+    const baseDir = params.cwd || process.env.IDEA_PROJECT_PATH || null;
+    console.log('[ZCODE-LIFECYCLE] loading env file for preconnect (baseDir %s)', baseDir ? 'known' : 'MISSING');
+    const envVars = await loadEnvFile(envFile, baseDir);
+    const { applied, skipped } = applyEnvFileVars(envVars, { savedEnv: {} });
+    console.log(
+      '[ZCODE-LIFECYCLE] env file applied %d vars (%s), skipped %d (%s)',
+      applied.length, applied.join(', '),
+      skipped.length, skipped.join(', ')
+    );
+  }
+
   return { preconnected: true };
 }
 

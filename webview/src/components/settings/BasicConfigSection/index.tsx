@@ -126,6 +126,14 @@ interface BasicConfigSectionProps {
   // Permission dialog timeout configuration
   permissionDialogTimeoutSeconds?: number;
   onPermissionDialogTimeoutChange?: (seconds: number) => void;
+  // Environment file configuration
+  envFile?: string;
+  onEnvFileChange?: (path: string) => void;
+  onSaveEnvFile?: () => void;
+  savingEnvFile?: boolean;
+  envFileState?: 'configured' | 'notConfigured' | 'disabled' | 'unknown';
+  onResetEnvFile?: () => void;
+  envFileError?: 'invalidCharacters' | 'parentTraversal' | 'tooLong' | null;
 }
 
 const BasicConfigSection = (props: BasicConfigSectionProps) => {
@@ -252,6 +260,13 @@ const BasicConfigSection = (props: BasicConfigSectionProps) => {
           onWorkingDirectoryChange={props.onWorkingDirectoryChange}
           onSaveWorkingDirectory={props.onSaveWorkingDirectory}
           savingWorkingDirectory={props.savingWorkingDirectory}
+          envFile={props.envFile}
+          onEnvFileChange={props.onEnvFileChange}
+          onSaveEnvFile={props.onSaveEnvFile}
+          savingEnvFile={props.savingEnvFile}
+          envFileState={props.envFileState}
+          onResetEnvFile={props.onResetEnvFile}
+          envFileError={props.envFileError}
         />
       )}
     </div>

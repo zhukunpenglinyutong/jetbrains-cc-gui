@@ -22,6 +22,8 @@ export interface ServerCardProps {
   onToggleServer: (enabled: boolean) => void;
   onEdit: () => void;
   onDelete: () => void;
+  onApprove: () => void;
+  onReject: () => void;
   onCopy: () => void;
   onRefresh: () => void;
   onLoadTools: (forceRefresh: boolean) => void;
@@ -43,6 +45,8 @@ export function ServerCard({
   onToggleServer,
   onEdit,
   onDelete,
+  onApprove,
+  onReject,
   onCopy,
   onLoadTools,
   onCopyUrl,
@@ -57,6 +61,10 @@ export function ServerCard({
   const enabled = isServerEnabled(server, isCodexMode);
   const isConnected = effectiveStatus === 'connected';
   const emptyToolsWarning = hasEmptyToolsWarning(effectiveStatus, toolsInfo, enabled);
+
+  // Project-local servers are managed in .mcp.json and have approval status
+  const isProjectLocal = server.source === 'project';
+  const approvalStatus = server.approvalStatus as 'approved' | 'pending' | 'rejected' | undefined;
 
   const iconStyle: React.CSSProperties = { background: getIconColor(server.id) };
   const statusColorStyle: React.CSSProperties = {
@@ -75,6 +83,8 @@ export function ServerCard({
         effectiveStatus={effectiveStatus}
         emptyToolsWarning={emptyToolsWarning}
         isCodexMode={isCodexMode}
+        isProjectLocal={isProjectLocal}
+        approvalStatus={approvalStatus}
         iconStyle={iconStyle}
         statusColorStyle={statusColorStyle}
         t={t}
@@ -83,6 +93,8 @@ export function ServerCard({
         onEdit={onEdit}
         onCopy={onCopy}
         onDelete={onDelete}
+        onApprove={isProjectLocal ? onApprove : undefined}
+        onReject={isProjectLocal ? onReject : undefined}
       />
 
       {/* Expanded content */}
