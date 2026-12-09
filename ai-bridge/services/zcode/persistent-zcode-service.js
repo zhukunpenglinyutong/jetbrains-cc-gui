@@ -189,8 +189,9 @@ async function handleReverseRequest(method, params) {
     case 'interaction/requestCredentialCipher':
       // OAuth credential decryption under ~/.zcode is desktop-client territory.
       // The plugin-owned personal provider rules carry an inline key, so normal
-      // turns never hit this; decline explicitly and let the CLI degrade.
-      throw Object.assign(new Error('credential cipher host is unavailable'), {
+      // turns never hit this; decline explicitly and let the CLI degrade. The
+      // string code lives in the message: the client only forwards numeric codes.
+      throw Object.assign(new Error('CREDENTIAL_SECURE_STORAGE_UNAVAILABLE: credential cipher host is unavailable'), {
         code: 'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
       });
 
@@ -666,6 +667,7 @@ export const __testing = {
   answerPermission,
   handleReverseRequest,
   isStrictParamsError,
+  applyModel,
   getActiveTurn: () => activeTurn,
   resetAll: () => {
     activatedSessions.clear();

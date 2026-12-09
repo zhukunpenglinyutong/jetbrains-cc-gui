@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { __testing } from './persistent-zcode-service.js';
 
-const { normalizeZcodeMode, handleReverseRequest, resetAll, isStrictParamsError } = __testing;
+const { normalizeZcodeMode, handleReverseRequest, resetAll, isStrictParamsError, applyModel } = __testing;
 
 test('permission mode mapping', () => {
   assert.equal(normalizeZcodeMode('default'), 'build');
@@ -93,4 +93,71 @@ test('isStrictParamsError matches zod strict rejections', () => {
   assert.equal(isStrictParamsError({ message: 'Unrecognized key: "runtimeModel"' }), true);
   assert.equal(isStrictParamsError({ message: 'Unsupported model' }), false);
   assert.equal(isStrictParamsError(undefined), false);
+});
+
+// --- applyModel: three version branches ---
+
+function fakeCli(script) {
+  const calls = [];
+  const queue = script.map((s) => ({ ...s }));
+  return {
+    calls,
+    async request(method, params) {
+      calls.push({ method, params });
+      const idx = queue.findIndex((s) => s.method === method);
+      if (idx === -1) throw new Error(`unexpected request: ${method}`);
+      const s = queue.splice(idx, 1)[0]; // each entry answers exactly one call
+      if (s.reject) throw typeof s.reject === 'function' ? s.reject() : s.reject;
+      return s.result;
+    },
+  };
+}
+
+const READ_SNAPSHOT = {
+  settings: { model: { available: [{
+    ref: { providerId: 'ccgui-personal', modelId: 'GLM-5.3' },
+    reasoning: { defaultLevel: 'high', levels: [{ value: 'low' }, { value: 'high' }] },
+  }] } },
+};
+
+test('applyModel uses the strict 0.18.x selection with the advertised reasoning level', async () => {
+  resetAll();
+  const cli = fakeCli([
+    { method: 'session/read', result: READ_SNAPSHOT },
+    { method: 'session/setModel', result: {} },
+  ]);
+  await applyModel(cli, 's1', 'GLM-5.3');
+  const setModel = cli.calls.filter((c) => c.method === 'session/setModel');
+  assert.equal(setModel.length, 1);
+  assert.deepEqual(setModel[0].params.model, {
+    providerId: 'ccgui-personal', modelId: 'GLM-5.3', options: { reasoningLevel: 'high' },
+  });
+  assert.equal('runtimeModel' in setModel[0].params, false);
+});
+
+test('applyModel falls back to the legacy runtimeModel form for 0.16.x', async () => {
+  resetAll();
+  const unsupported = new Error('Unsupported model');
+  const cli = fakeCli([
+    { method: 'session/read', result: READ_SNAPSHOT },
+    { method: 'session/setModel', reject: () => unsupported },
+    { method: 'session/setModel', result: {} },
+  ]);
+  await applyModel(cli, 's2', 'GLM-5.3');
+  const setModel = cli.calls.filter((c) => c.method === 'session/setModel');
+  assert.equal(setModel.length, 2);
+  assert.equal('runtimeModel' in setModel[1].params, true);
+  assert.equal(setModel[1].params.runtimeModel.model.modelId, 'GLM-5.3');
+});
+
+test('applyModel surfaces the strict rejection instead of retrying on 0.18.x', async () => {
+  resetAll();
+  const strict = Object.assign(new Error('Invalid params — (root): Unrecognized key: "runtimeModel"'), { code: -32602 });
+  const cli = fakeCli([
+    { method: 'session/read', result: READ_SNAPSHOT },
+    { method: 'session/setModel', reject: () => strict },
+  ]);
+  await assert.rejects(applyModel(cli, 's3', 'GLM-5.3'), (err) => err.code === -32602);
+  const setModel = cli.calls.filter((c) => c.method === 'session/setModel');
+  assert.equal(setModel.length, 1); // no legacy retry on a strict rejection
 });

@@ -7,7 +7,15 @@
  * ZCODE_PATH as overrides.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -222,9 +230,22 @@ export function resolveZcodeBuiltinProviderConfigFile(
   try {
     for (const appVersion of readdirSync(runtimeRoot)) {
       const versionDir = join(runtimeRoot, appVersion);
-      for (const endpoint of readdirSync(versionDir)) {
+      let endpoints;
+      try {
+        endpoints = readdirSync(versionDir);
+      } catch {
+        // stray non-directory entries (e.g. macOS .DS_Store) — skip, don't lose the scan
+        continue;
+      }
+      for (const endpoint of endpoints) {
         if (!endpoint.startsWith('endpoint-')) continue;
-        cached.push(join(versionDir, endpoint, 'zcode-builtin.json'));
+        const candidate = join(versionDir, endpoint, 'zcode-builtin.json');
+        try {
+          if (!statSync(candidate).isFile()) continue;
+        } catch {
+          continue;
+        }
+        cached.push(candidate);
       }
     }
   } catch {
@@ -259,21 +280,45 @@ function personalApiType(kind) {
 }
 
 /**
+ * Zhipu-family endpoint check by hostname (exact or subdomain), so lookalike
+ * URLs like https://api.quiz.ai are not classified as coding-plan keys.
+ */
+export function isZhipuHostname(baseURL) {
+  try {
+    const host = new URL(baseURL).hostname.toLowerCase();
+    return host === 'bigmodel.cn' || host.endsWith('.bigmodel.cn')
+      || host === 'z.ai' || host.endsWith('.z.ai');
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Write the plugin-owned personal provider rules consumed by the CLI's personal
  * config layer (same shape as the desktop client's provider_config.json). The rule
  * carries the inline API key so the app-server needs no OAuth credential decryption.
  * Returns the written file path, or null when no usable provider is configured.
+ * For Zhipu-family providers, models from the builtin catalog are merged into
+ * personalModelIds/modelOrder so catalog-only models (e.g. GLM-5.4) are servable.
+ * The file contains a plaintext key: written 0600 into a 0700 directory.
  */
 export function writeZcodePersonalProviderConfigFile(
   active = resolveActiveProvider(),
   filePath = join(homedir(), '.codemoss', 'zcode', 'personal-provider-config.json'),
   writeFile = writeFileSync,
   mkdir = mkdirSync,
+  catalogModelIds = null,
 ) {
   if (!active || !nonBlank(active.baseURL) || !nonBlank(active.apiKey)) return null;
   const modelIds = Object.keys(active.models || {});
   if (modelIds.length === 0) return null;
-  const isZhipu = /bigmodel\.cn|z\.ai/i.test(active.baseURL);
+  const isZhipu = isZhipuHostname(active.baseURL);
+  const merged = [...modelIds];
+  if (isZhipu) {
+    for (const id of Array.isArray(catalogModelIds) ? catalogModelIds : readBuiltinCatalogModelIds()) {
+      if (!merged.includes(id)) merged.push(id);
+    }
+  }
   const rules = {
     schemaVersion: 1,
     config: {
@@ -290,8 +335,8 @@ export function writeZcodePersonalProviderConfigFile(
                 apiKey: active.apiKey,
               },
               api: { type: personalApiType(active.kind), baseUrl: active.baseURL },
-              personalModelIds: modelIds,
-              modelOrder: modelIds,
+              personalModelIds: merged,
+              modelOrder: merged,
             },
           },
         ],
@@ -299,8 +344,11 @@ export function writeZcodePersonalProviderConfigFile(
       modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
     },
   };
-  mkdir(join(filePath, '..'), { recursive: true });
-  writeFile(filePath, JSON.stringify(rules, null, 2), 'utf8');
+  // The file carries a plaintext key: private directory, owner-only file, and
+  // re-tighten an existing file (mode only applies on creation).
+  mkdir(join(filePath, '..'), { recursive: true, mode: 0o700 });
+  writeFile(filePath, JSON.stringify(rules, null, 2), { encoding: 'utf8', mode: 0o600 });
+  chmodSync(filePath, 0o600);
   return resolve(filePath);
 }
 
@@ -328,11 +376,23 @@ export function buildZcodeCredentialEnv(active = resolveActiveProvider()) {
  * (both at once, per resolveNodeProviderRuntimePaths — one alone throws); 0.16.x
  * ignores the variables, so they are only set when both files resolve. `paths`
  * overrides the two resolved locations (test seam).
+ *
+ * The personal rules file carries a plaintext key, so it is only written when the
+ * builtin catalog exists — on a 0.16.x install (no cache/bundled file) the pair is
+ * never injected and no key is persisted. A failed write is logged and treated as
+ * "no personal file": chat/history/cli-ask keep working, just without the pair.
  */
 export function buildZcodeEnv(baseEnv = process.env, active = resolveActiveProvider(), paths = {}) {
   const builtinFile = paths?.builtinFile
     ?? resolveZcodeBuiltinProviderConfigFile(process.platform, baseEnv);
-  const personalFile = paths?.personalFile ?? writeZcodePersonalProviderConfigFile(active);
+  let personalFile = paths?.personalFile ?? null;
+  if (!personalFile && builtinFile) {
+    try {
+      personalFile = writeZcodePersonalProviderConfigFile(active);
+    } catch (err) {
+      console.error(`[zcode] failed to write personal provider config: ${err?.message || err}`);
+    }
+  }
   return {
     ...baseEnv,
     ...buildZcodeCredentialEnv(active),
@@ -355,7 +415,6 @@ export function readBuiltinCatalogModelIds(
   env = process.env,
   home = homedir(),
   pathExists = existsSync,
-  readFile = (p) => readFileSync(p, 'utf8'),
 ) {
   const filePath = resolveZcodeBuiltinProviderConfigFile(platform, env, home, pathExists);
   if (!filePath) return [];

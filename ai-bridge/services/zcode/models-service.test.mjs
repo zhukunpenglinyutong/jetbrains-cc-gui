@@ -47,3 +47,16 @@ test('builtin catalog models are merged into the picker list', () => {
   assert.equal(defaultModel, 'GLM-5.3');
   assert.equal(models[1].label, 'GLM-5.4');
 });
+
+test('third-party providers never display catalog models', () => {
+  const config = { provider: { 'thirdparty:abc': {
+    kind: 'anthropic', options: { apiKey: 'k', baseURL: 'https://api.example.com/v1' },
+    models: { 'claude-sonnet': {} },
+  } } };
+  const settings = null;
+  const { models } = resolveZcodePickerModels({
+    config, settings,
+    builtinModelIds: ['GLM-5.4', 'GLM-5.3'],
+  });
+  assert.deepEqual(models.map((m) => m.id), ['claude-sonnet']); // no GLM ids leaked in
+});

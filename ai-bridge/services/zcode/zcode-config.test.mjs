@@ -230,8 +230,9 @@ test('resolveZcodeBuiltinProviderConfigFile picks the newest desktop cache copy'
   const root = mkdtempSync(join(tmpdir(), 'zcode-builtin-'));
   try {
     delete process.env.ZCODE_HOME;
-    const oldFile = join(root, '.zcode', 'v2', 'runtime', 'provider', 'windows-x86_64', '4.0.0', 'endpoint-aaa', 'zcode-builtin.json');
-    const newFile = join(root, '.zcode', 'v2', 'runtime', 'provider', 'windows-x86_64', '4.1.2', 'endpoint-bbb', 'zcode-builtin.json');
+    const platform = resolveZcodeBuiltinClientPlatform('win32');
+    const oldFile = join(root, '.zcode', 'v2', 'runtime', 'provider', platform, '4.0.0', 'endpoint-aaa', 'zcode-builtin.json');
+    const newFile = join(root, '.zcode', 'v2', 'runtime', 'provider', platform, '4.1.2', 'endpoint-bbb', 'zcode-builtin.json');
     mkdirSync(join(oldFile, '..'), { recursive: true });
     mkdirSync(join(newFile, '..'), { recursive: true });
     writeFileSync(oldFile, '{}');
@@ -281,7 +282,7 @@ test('writeZcodePersonalProviderConfigFile emits the plugin-owned rule', () => {
       apiKey: 'k-plan',
       models: { 'GLM-5.3': {}, 'GLM-5.3-Flash': {} },
     };
-    const written = writeZcodePersonalProviderConfigFile(active, target);
+    const written = writeZcodePersonalProviderConfigFile(active, target, writeFileSync, mkdirSync, []);
     assert.equal(written, resolve(target));
     const rules = JSON.parse(readFileSync(target, 'utf8'));
     const rule = rules.config.providerConfigRules.providerRules[0];
@@ -305,10 +306,44 @@ test('writeZcodePersonalProviderConfigFile maps third-party providers to api-key
       providerId: 'thirdparty:abc', name: 'X', kind: 'openai-compatible',
       baseURL: 'https://api.example.com/v1', apiKey: 'k', models: { M1: {} },
     };
-    writeZcodePersonalProviderConfigFile(active, target);
+    writeZcodePersonalProviderConfigFile(active, target, writeFileSync, mkdirSync, []);
     const rule = JSON.parse(readFileSync(target, 'utf8')).config.providerConfigRules.providerRules[0];
     assert.equal(rule.config.access.type, 'api-key');
     assert.equal(rule.config.api.type, 'openai-chat-completions');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('writeZcodePersonalProviderConfigFile merges zhipu catalog ids into personalModelIds', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-personal-'));
+  try {
+    const target = join(root, 'personal-provider-config.json');
+    const active = {
+      providerId: 'builtin:bigmodel-coding-plan', name: 'B', kind: 'anthropic',
+      baseURL: 'https://open.bigmodel.cn/api/anthropic', apiKey: 'k',
+      models: { 'GLM-5.3': {}, 'GLM-5.3-Flash': {} },
+    };
+    writeZcodePersonalProviderConfigFile(active, target, writeFileSync, mkdirSync, ['GLM-5.4', 'GLM-5.3']);
+    const rule = JSON.parse(readFileSync(target, 'utf8')).config.providerConfigRules.providerRules[0];
+    assert.deepEqual(rule.config.personalModelIds, ['GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.4']);
+    assert.deepEqual(rule.config.modelOrder, ['GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.4']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('writeZcodePersonalProviderConfigFile keeps third-party models untouched', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zcode-personal-'));
+  try {
+    const target = join(root, 'personal-provider-config.json');
+    const active = {
+      providerId: 'thirdparty:abc', name: 'X', kind: 'anthropic',
+      baseURL: 'https://api.example.com/v1', apiKey: 'k', models: { M1: {} },
+    };
+    writeZcodePersonalProviderConfigFile(active, target, writeFileSync, mkdirSync, ['GLM-5.4']);
+    const rule = JSON.parse(readFileSync(target, 'utf8')).config.providerConfigRules.providerRules[0];
+    assert.deepEqual(rule.config.personalModelIds, ['M1']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -356,7 +391,9 @@ test('buildZcodeEnv omits the pair when the builtin file is missing', () => {
       providerId: 'builtin:bigmodel-coding-plan', name: 'B', kind: 'anthropic',
       baseURL: 'https://open.bigmodel.cn/api/anthropic', apiKey: 'k', models: { 'GLM-5.3': {} },
     };
-    const env = buildZcodeEnv({}, active);
+    // personalFile must be redirected too: with a real builtin file present this
+    // test would otherwise write a fake-key file into ~/.codemoss of the runner.
+    const env = buildZcodeEnv({}, active, { personalFile: join(root, 'personal-provider-config.json') });
     assert.equal(env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE, undefined);
     assert.equal(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, undefined);
   } finally {

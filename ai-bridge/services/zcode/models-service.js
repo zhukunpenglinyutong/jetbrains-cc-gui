@@ -14,6 +14,7 @@ import {
   resolveActiveProvider,
   providerModels,
   readBuiltinCatalogModelIds,
+  isZhipuHostname,
 } from './zcode-config.js';
 
 /** Static last-resort list when no client config is readable. */
@@ -38,17 +39,22 @@ export function resolveZcodePickerModels({ config = null, settings = null, built
   if (models.length === 0) {
     return { models: ZCODE_STATIC_FALLBACK_MODELS, defaultModel: ZCODE_STATIC_FALLBACK_MODELS[0].id };
   }
-  const known = new Set(models.map((m) => m.id));
-  for (const id of Array.isArray(builtinModelIds) ? builtinModelIds : []) {
-    if (known.has(id)) continue;
-    models.push({
-      id,
-      label: id,
-      description: active.name || 'ZCode model',
-      contextWindow: null,
-      maxOutput: null,
-      supportsImages: false,
-    });
+  // Catalog models are only servable by the merged personal provider for a
+  // Zhipu-family endpoint; a third-party provider must never display them.
+  const mergeCatalog = Array.isArray(builtinModelIds) && isZhipuHostname(active.baseURL);
+  if (mergeCatalog) {
+    const known = new Set(models.map((m) => m.id));
+    for (const id of builtinModelIds) {
+      if (known.has(id)) continue;
+      models.push({
+        id,
+        label: id,
+        description: active.name || 'ZCode model',
+        contextWindow: null,
+        maxOutput: null,
+        supportsImages: false,
+      });
+    }
   }
   return { models, defaultModel: models[0].id };
 }
