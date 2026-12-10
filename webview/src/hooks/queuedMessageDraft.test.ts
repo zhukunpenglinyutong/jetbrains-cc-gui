@@ -75,6 +75,48 @@ function createSource(messages: QueuedMessage[]) {
 }
 
 describe('mergeQueuedMessageIntoDraft', () => {
+  it('keeps the existing file target when a recovered task uses the same displayed line reference', () => {
+    const { target, state } = createTarget({ content: 'current @a.ts#L1-L2' });
+    target.getFileTags = () => [{ displayPath: 'a.ts#L1-L2', absolutePath: '/project/current/a.ts' }];
+    const queued = queuedMessage({ content: 'restored @a.ts#L1-L2',
+      fileReferences: { 'a.ts#L1-L2': '/project/recovered/a.ts' } });
+    writeQueuedMessageToDraft(target, queued);
+    expect(state.content).toBe('current @a.ts#L1-L2\n\nrestored @/project/recovered/a.ts#L1-L2');
+    expect(target.setValue).toHaveBeenCalledWith(state.content, {
+      '/project/recovered/a.ts#L1-L2': '/project/recovered/a.ts',
+    });
+    expect(queued.content).toBe('restored @a.ts#L1-L2');
+    expect(queued.fileReferences).toEqual({ 'a.ts#L1-L2': '/project/recovered/a.ts' });
+  });
+
+  it('passes the original line reference target through when the draft target matches', () => {
+    const { target, state } = createTarget({ content: 'current @a.ts#L1-L2' });
+    target.getFileTags = () => [{ displayPath: 'a.ts#L1-L2', absolutePath: '/project/a.ts' }];
+    writeQueuedMessageToDraft(target, queuedMessage({ content: 'restored @a.ts#L1-L2',
+      fileReferences: { 'a.ts#L1-L2': '/project/a.ts' } }));
+    expect(state.content).toBe('current @a.ts#L1-L2\n\nrestored @a.ts#L1-L2');
+    expect(target.setValue).toHaveBeenCalledWith(state.content, { 'a.ts#L1-L2': '/project/a.ts' });
+  });
+
+  it('disambiguates a restored file reference without rewriting longer literal references', () => {
+    const { target, state } = createTarget({ content: 'current @a.ts' });
+    target.getFileTags = () => [{ displayPath: 'a.ts', absolutePath: '/project/current/a.ts' }];
+    writeQueuedMessageToDraft(target, queuedMessage({ content: 'restored @a.ts and literal @a.tsx',
+      fileReferences: { 'a.ts': '/project/recovered/a.ts' } }));
+    expect(state.content).toBe('current @a.ts\n\nrestored @/project/recovered/a.ts and literal @a.tsx');
+  });
+
+  it('preserves distinct file targets even when their displayed line ranges differ', () => {
+    const { target, state } = createTarget({ content: 'current @a.ts#L8-L9' });
+    target.getFileTags = () => [{ displayPath: 'a.ts#L8-L9', absolutePath: '/project/current/a.ts' }];
+    writeQueuedMessageToDraft(target, queuedMessage({ content: 'restored @a.ts#L1-L2',
+      fileReferences: { 'a.ts#L1-L2': '/project/recovered/a.ts' } }));
+    expect(state.content).toBe('current @a.ts#L8-L9\n\nrestored @/project/recovered/a.ts#L1-L2');
+    expect(target.setValue).toHaveBeenCalledWith(state.content, {
+      '/project/recovered/a.ts#L1-L2': '/project/recovered/a.ts',
+    });
+  });
+
   it('restores the queued message as-is when the input draft is empty', () => {
     const restore = mergeQueuedMessageIntoDraft(
       { content: '   ', attachments: [] },

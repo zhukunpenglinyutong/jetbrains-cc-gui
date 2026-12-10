@@ -1,3 +1,4 @@
+import type { QueueMessageMetadata } from './components/ChatInputBox/types';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { getSessionTransitionPending, subscribeSessionTransition } from './utils/sessionTransitionState';
 import type { Dispatch, SetStateAction } from 'react';
@@ -348,8 +349,11 @@ export const useAppChatController = ({
     peekQueuedMessage,
     clearQueue,
     reorder: reorderMessageQueue,
+    recovery: queueRecovery,
+    shouldEnqueue,
   } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
-    onExecute: hookHandleSubmit, retryKey: queueRetryKey });
+    onExecute: hookHandleSubmit, retryKey: queueRetryKey,
+    recoveryScope: { provider: currentProvider, sessionId: currentSessionId, transitioning: sessionTransitionPending } });
 
   // The edit flow has to look at a queued message before it removes it.
   const queuedEditSource = useMemo(
@@ -404,7 +408,7 @@ export const useAppChatController = ({
   }), []);
 
   // handleSubmit with queue support (new session and local commands bypass loading check)
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[]) => {
+  const handleSubmit = useCallback((content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata) => {
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     if (!text && !hasAttachments) return;
@@ -415,7 +419,7 @@ export const useAppChatController = ({
       return;
     }
     if (getSessionTransitionPending()) {
-      transitionQueuedIdsRef.current.add(enqueueMessage(content, attachments));
+      transitionQueuedIdsRef.current.add(enqueueMessage(content, attachments, metadata));
       return;
     }
     // Local commands work even while loading
@@ -450,12 +454,12 @@ export const useAppChatController = ({
     const capabilitiesPending = currentProvider === 'codex'
       && !isCodexEffortIndependentCommand(parseCodexCommand(text))
       && isCodexUltraCapabilityUnconfirmed(selectedModel, reasoningEffort);
-    if (turnBlocksSend || capabilitiesPending) {
-      enqueueMessage(content, attachments);
+    if (shouldEnqueue() || turnBlocksSend || capabilitiesPending) {
+      enqueueMessage(content, attachments, metadata);
       return;
     }
-    if (hookHandleSubmit(content, attachments) === 'blocked') enqueueMessage(content, attachments);
-  }, [turnBlocksSend, enqueueMessage, hookHandleSubmit, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
+    if (hookHandleSubmit(content, attachments) === 'blocked') enqueueMessage(content, attachments, metadata);
+  }, [shouldEnqueue, turnBlocksSend, enqueueMessage, hookHandleSubmit, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
 
   // ── Chat-view computations (stage 5 of TASK-P1-01) ──
   const {
@@ -516,7 +520,7 @@ export const useAppChatController = ({
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
     // Message actions
     fileUndo, handleKeepAll,
-    handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    handleSubmit, interruptSession, messageQueue, queueRecovery, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     codexPlan, codexPlanExecutionPending,
     codexCompactionPending,

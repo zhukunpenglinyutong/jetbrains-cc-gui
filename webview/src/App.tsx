@@ -80,7 +80,7 @@ const App = () => {
     startupHistoryLoadState,
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
     fileUndo, handleKeepAll,
-    handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    handleSubmit, interruptSession, messageQueue, queueRecovery, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     createNewSession, loadHistorySession, deleteHistorySession, deleteHistorySessions,
     exportHistorySession, toggleFavoriteSession, updateHistoryTitle,
@@ -196,6 +196,7 @@ const App = () => {
           onAutoOpenFileEnabledChange={model.handleAutoOpenFileEnabledChange}
           onLongContextChange={model.handleLongContextChange}
           messageQueue={messageQueue}
+          queueRecovery={queueRecovery}
           onRemoveFromQueue={dequeueMessage}
           onEditFromQueue={handleEditQueuedMessage}
           onReorderQueue={reorderMessageQueue}

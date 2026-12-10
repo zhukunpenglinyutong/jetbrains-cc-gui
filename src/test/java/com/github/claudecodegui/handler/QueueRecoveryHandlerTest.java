@@ -1,0 +1,237 @@
+package com.github.claudecodegui.handler;
+
+import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.handler.queue.QueueRecoveryStore;
+import com.github.claudecodegui.session.ClaudeSession;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.intellij.openapi.project.Project;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.lang.reflect.Proxy;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
+
+public class QueueRecoveryHandlerTest {
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void nullSessionIdentityMigratesToTheSameNativeThreadWithItsRevision() {
+        Fixture fixture = fixture(null);
+        String owner = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", owner);
+        write.addProperty("revision", 4);
+        write.add("items", items());
+        assertTrue(fixture.send(write).get("ok").getAsBoolean());
+        fixture.session.setSessionInfo("native-thread", "/fixture");
+        JsonObject migrated = fixture.bind(owner);
+        assertEquals(owner, migrated.get("owner").getAsString());
+        assertEquals(4, migrated.get("revision").getAsInt());
+        assertEquals(items(), fixture.send(fixture.request("list", owner)).get("items"));
+    }
+
+    @Test
+    public void newPageOnTheSameHandlerRetiresTheOldPageAndKeepsItsTasks() {
+        Fixture fixture = fixture("native-thread");
+        String old = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", old);
+        write.addProperty("revision", 1);
+        write.add("items", items());
+        fixture.send(write);
+        assertEquals(old, fixture.bind(old).get("owner").getAsString());
+        assertEquals(old, fixture.bind(null).get("owner").getAsString());
+        fixture.page.incrementAndGet();
+        JsonObject rebound = fixture.bind(old);
+        assertNotEquals(old, rebound.get("owner").getAsString());
+        assertEquals(1, rebound.getAsJsonArray("candidates").size());
+        assertEquals("STALE_BINDING", fixture.send(write).get("error").getAsString());
+    }
+
+    @Test
+    public void queuedWriteFromTheOldSessionCannotMutateTheNewSession() {
+        Fixture fixture = fixture("old-thread");
+        String owner = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", owner);
+        write.addProperty("revision", 1);
+        write.add("items", items());
+        fixture.handler.handle("queue_recovery", write.toString());
+        fixture.context.setSession(session("new-thread"));
+        fixture.executor.drain();
+        assertEquals("STALE_BINDING", fixture.last().get("error").getAsString());
+        JsonObject request = fixture.request("bind", null);
+        request.addProperty("sessionId", "new-thread");
+        assertTrue(fixture.send(request).getAsJsonArray("candidates").isEmpty());
+    }
+
+    @Test
+    public void invalidSnapshotsReturnCorrelatedErrorsAndDisposalIsIdempotent() {
+        Fixture fixture = fixture("native-thread");
+        String owner = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", owner);
+        write.addProperty("revision", 1);
+        write.add("items", JsonNull.INSTANCE);
+        JsonObject response = fixture.send(write);
+        assertFalse(response.get("ok").getAsBoolean());
+        assertEquals(write.get("requestId"), response.get("requestId"));
+        assertTrue(response.get("error").getAsString().matches("[A-Z_]+"));
+        fixture.handler.dispose();
+        fixture.handler.dispose();
+        fixture.executor.drain();
+        assertTrue(fixture.executor.isShutdown());
+        assertTrue(fixture.handler.handle("queue_recovery", fixture.request("bind", null).toString()));
+        assertFalse(fixture.handler.handle("unrelated", "{}"));
+    }
+
+    private Fixture fixture(String sessionId) {
+        return new Fixture(new QueueRecoveryStore(temporary.getRoot().toPath()), sessionId);
+    }
+
+    private static ClaudeSession session(String id) {
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        session.setProvider("codex");
+        session.setSessionInfo(id, "/fixture");
+        return session;
+    }
+
+    private static JsonArray items() {
+        JsonObject item = new JsonObject();
+        item.addProperty("id", "task");
+        item.addProperty("content", "queued task");
+        item.addProperty("queuedAt", 123);
+        JsonArray items = new JsonArray();
+        items.add(item);
+        return items;
+    }
+
+    private static final class Fixture {
+        private final AtomicInteger page = new AtomicInteger();
+        private final List<String> scripts = new ArrayList<>();
+        private final ManualExecutor executor = new ManualExecutor();
+        private final HandlerContext context;
+        private final ClaudeSession session;
+        private final QueueRecoveryHandler handler;
+
+        Fixture(QueueRecoveryStore store, String sessionId) {
+            Project project = (Project) Proxy.newProxyInstance(Project.class.getClassLoader(), new Class<?>[]{Project.class},
+                    (proxy, method, arguments) -> switch (method.getName()) {
+                        case "getBasePath" -> "/fixture";
+                        case "isDisposed" -> false;
+                        default -> null;
+                    });
+            context = new HandlerContext(project, null, null, null, new HandlerContext.JsCallback() {
+                @Override
+                public void callJavaScript(String name, String... args) {
+                }
+
+                @Override
+                public String escapeJs(String value) {
+                    return value;
+                }
+
+                @Override
+                public HandlerContext.JsSender captureJavaScriptExecutor() {
+                    int capturedPage = page.get();
+                    return script -> {
+                        if (capturedPage != page.get()) {
+                            return false;
+                        }
+                        if (!"void 0;".equals(script)) {
+                            scripts.add(script);
+                        }
+                        return true;
+                    };
+                }
+            });
+            session = session(sessionId);
+            context.setSession(session);
+            context.setCurrentProvider("codex");
+            handler = new QueueRecoveryHandler(context, store, executor);
+        }
+
+        JsonObject request(String action, String owner) {
+            JsonObject request = new JsonObject();
+            request.addProperty("requestId", "request-" + scripts.size());
+            request.addProperty("action", action);
+            request.addProperty("provider", "codex");
+            request.addProperty("sessionId", session.getSessionId());
+            if (owner != null) {
+                request.addProperty("owner", owner);
+            }
+            return request;
+        }
+
+        JsonObject bind(String owner) {
+            return send(request("bind", owner));
+        }
+
+        JsonObject send(JsonObject request) {
+            handler.handle("queue_recovery", request.toString());
+            executor.drain();
+            return last();
+        }
+
+        JsonObject last() {
+            String script = scripts.get(scripts.size() - 1);
+            return JsonParser.parseString(script.substring(script.indexOf("detail:") + 7, script.length() - 4)).getAsJsonObject();
+        }
+    }
+
+    private static final class ManualExecutor extends AbstractExecutorService {
+        private final Queue<Runnable> tasks = new ArrayDeque<>();
+        private boolean shutdown;
+
+        void drain() {
+            while (!tasks.isEmpty()) {
+                tasks.remove().run();
+            }
+        }
+
+        @Override
+        public void shutdown() {
+            shutdown = true;
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            shutdown();
+            List<Runnable> queued = new ArrayList<>(tasks);
+            tasks.clear();
+            return queued;
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return shutdown;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return shutdown && tasks.isEmpty();
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return isTerminated();
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            tasks.add(command);
+        }
+    }
+}

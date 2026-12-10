@@ -1,3 +1,5 @@
+import type { QueueMessageMetadata } from './ChatInputBox/types';
+import { QueueRecoveryNotice } from './QueueRecoveryNotice';
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatInputBox } from './ChatInputBox';
@@ -85,7 +87,7 @@ export interface ChatScreenProps {
   onKeepAll: FileChangeMgmt['handleKeepAll'];
 
   // Submit / interrupt / nav
-  onSubmit: (content: string, attachments?: Attachment[]) => void;
+  onSubmit: (content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata) => void;
   onInterrupt: () => void;
   onRewind: () => void;
   onNavigateToProviderSettings: () => void;
@@ -132,6 +134,7 @@ export interface ChatScreenProps {
 
   // Message queue
   messageQueue: MessageQueueValue;
+  queueRecovery?: ReturnType<typeof useMessageQueue>['recovery'];
   onRemoveFromQueue: (id: string) => void;
   /** Edit queued message: dequeue it and restore its draft into the input */
   onEditFromQueue: (id: string) => void;
@@ -178,7 +181,7 @@ export const ChatScreen = ({
   onModeSelect, onModelSelect, onAgentSelect, onReasoningChange, onCodexFastModeChange, onDshPresetChange, onOmpApprovalModeChange, onToggleThinking,
   onStreamingEnabledChange,
   onAutoOpenFileEnabledChange, onLongContextChange,
-  messageQueue, onRemoveFromQueue, onEditFromQueue, onReorderQueue,
+  messageQueue, queueRecovery, onRemoveFromQueue, onEditFromQueue, onReorderQueue,
   codexPlan = null, codexPlanExecutionPending = false,
   codexCompactionPending = false,
   codexCompactionStartedAt = null,
@@ -225,7 +228,7 @@ export const ChatScreen = ({
     () => messages.reduce((count, message) => count + (message.type === 'error' ? 1 : 0), 0),
     [messages],
   );
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[]) => {
+  const handleSubmit = useCallback((content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata) => {
     if (shouldToggleCodexPet(currentProvider, content, attachments?.length ?? 0)) {
       togglePet();
       setDraftInput('');
@@ -235,7 +238,7 @@ export const ChatScreen = ({
       );
       return;
     }
-    onSubmit(content, attachments);
+    onSubmit(content, attachments, metadata);
   }, [addToast, currentProvider, onSubmit, petEnabled, setDraftInput, t, togglePet]);
 
   // Signal that the search hook can listen to for re-scanning. Combines
@@ -391,6 +394,7 @@ export const ChatScreen = ({
       )}
 
       <div className="input-area" ref={inputAreaRef}>
+        {queueRecovery && <QueueRecoveryNotice recovery={queueRecovery} queue={messageQueue} />}
         <SessionSupplierContext.Provider value={sessionSuppliers}>
           <ChatInputBox
             ref={chatInputRef}

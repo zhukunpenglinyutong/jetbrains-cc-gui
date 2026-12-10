@@ -1,6 +1,6 @@
 import { useCallback, useRef } from 'react';
-import { expandQuoteTokens } from '../utils/quoteRegistry';
-import type { Attachment, ReasoningEffort } from '../types.js';
+import { snapshotQuotes, expandQuoteTokens } from '../utils/quoteRegistry';
+import type { Attachment, ReasoningEffort, QueueMessageMetadata, FileTagInfo } from '../types.js';
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
@@ -13,6 +13,7 @@ interface CompletionLike {
 
 export interface UseSubmitHandlerOptions {
   getTextContent: () => string;
+  extractFileTags?: () => FileTagInfo[];
   captureReviewSubmission?: () => { text: string; onSubmitted: () => void; isCurrent?: () => boolean };
   attachments: Attachment[];
   sdkStatusLoading: boolean;
@@ -37,7 +38,7 @@ export interface UseSubmitHandlerOptions {
   promptCompletion: CompletionLike;
   dollarCommandCompletion: CompletionLike;
   recordInputHistory: (text: string) => void;
-  onSubmit?: (content: string, attachmentsToSend?: Attachment[]) => void;
+  onSubmit?: (content: string, attachmentsToSend?: Attachment[], metadata?: QueueMessageMetadata) => void;
   onInstallSdk?: () => void;
   addToast?: (message: string, type: 'info' | 'warning' | 'error' | 'success') => void;
   t: (key: string, options?: Record<string, unknown>) => string;
@@ -53,6 +54,7 @@ export interface UseSubmitHandlerOptions {
  */
 export function useSubmitHandler({
   getTextContent,
+  extractFileTags,
   captureReviewSubmission,
   attachments,
   sdkStatusLoading,
@@ -160,6 +162,10 @@ export function useSubmitHandler({
     // Record input history
     if (!reviews || input.trim()) recordInputHistory(reviews ? input : content);
 
+    const metadata: QueueMessageMetadata = {
+      quotes: snapshotQuotes(content),
+      fileReferences: Object.fromEntries((extractFileTags?.() ?? []).map(tag => [tag.displayPath, tag.absolutePath])),
+    };
     const attachmentsToSend = attachments.length > 0 ? [...attachments] : undefined;
 
     invalidateImagePastes?.();
@@ -181,12 +187,14 @@ export function useSubmitHandler({
     setTimeout(() => {
       submittingRef.current = false;
       if (reviews && reviewSubmission?.isCurrent && !reviewSubmission.isCurrent()) return;
-      onSubmit(content, attachmentsToSend);
+      if (metadata.quotes || Object.keys(metadata.fileReferences ?? {}).length) onSubmit(content, attachmentsToSend, metadata);
+      else onSubmit(content, attachmentsToSend);
       reviewSubmission?.onSubmitted();
       if (reviews) clearSubmittedDraft();
     }, 10);
   }, [
     getTextContent,
+  extractFileTags,
     captureReviewSubmission,
     invalidateCache,
     attachments,

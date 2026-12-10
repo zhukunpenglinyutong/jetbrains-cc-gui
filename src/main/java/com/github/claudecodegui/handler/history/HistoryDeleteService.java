@@ -1,5 +1,6 @@
 package com.github.claudecodegui.handler.history;
 
+import com.github.claudecodegui.handler.QueueRecoveryHandler;
 import com.github.claudecodegui.util.ClaudeConfigDir;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.handler.NodeJsServiceCaller;
@@ -182,6 +183,9 @@ class HistoryDeleteService {
             }
         }
         cleanupSessionMetadata(currentProvider, deletedSessionIds);
+        if (context != null && context.getProject() != null && !deletedSessionIds.isEmpty()) {
+            QueueRecoveryHandler.clearDeleted(context.getProject().getBasePath(), currentProvider, deletedSessionIds);
+        }
 
         cleanupCache(currentProvider);
 
