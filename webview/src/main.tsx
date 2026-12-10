@@ -31,6 +31,8 @@ import {
 import { requestDependencyStatusUntilSettled, waitForBridge } from './utils/bridgeStartup';
 import type { UiFontConfig, CodeFontConfig } from './types/uiFontConfig';
 import { getFontSizeLevel, restoreFontSizeLevel } from './utils/fontSizePreference';
+import { handlePageZoomReset, installChatZoomPageGuard } from './utils/chatZoomPageGuard';
+import { restoreChatZoom } from './utils/chatZoomPreference';
 
 // Silence noisy console output in production (including third-party libs).
 // console.error is preserved so ErrorBoundary and unhandled exceptions still
@@ -407,6 +409,7 @@ function applyUiFontConfig(config: UiFontConfig | string, isStartup = false) {
 
   latestUiFontConfig = normalizedConfig;
   restoreFontSizeLevel(normalizedConfig.fontSizeLevel, isStartup, normalizedConfig.fontSizeRequestId);
+  restoreChatZoom(normalizedConfig.chatZoom, isStartup, normalizedConfig.chatZoomRequestId);
   setUiFontFaceStyle(normalizedConfig);
   syncFontFamilies();
 }
@@ -747,6 +750,10 @@ if (typeof window !== 'undefined') {
     else forceWebviewRepaint('tab-activated');
   };
 }
+
+// If a gesture still changes the page zoom, Java resets it and the change becomes a zoom step.
+window.onPageZoomReset = handlePageZoomReset;
+installChatZoomPageGuard();
 
 // Render the React application
 ReactDOM.createRoot(document.getElementById('app') as HTMLElement).render(

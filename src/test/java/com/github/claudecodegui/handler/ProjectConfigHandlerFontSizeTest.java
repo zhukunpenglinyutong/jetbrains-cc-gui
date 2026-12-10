@@ -65,6 +65,12 @@ public class ProjectConfigHandlerFontSizeTest {
             return this.level;
         }
 
+        /** No conversation zoom was ever chosen, so the level tests never read user configuration. */
+        @Override
+        public Double getChatZoom() {
+            return null;
+        }
+
         /** Supplies font defaults without accessing user configuration. */
         @Override
         public JsonObject getUiFontConfig() {

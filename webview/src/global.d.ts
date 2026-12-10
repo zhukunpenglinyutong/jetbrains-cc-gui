@@ -730,6 +730,11 @@ interface Window {
   onCodeFontConfigReceived?: (json: string) => void;
 
   /**
+   * Browser page zoom was put back to 100%; the payload carries the zoom level it had before
+   */
+  onPageZoomReset?: (json: string) => void;
+
+  /**
    * IDE theme received callback - receives IDE theme configuration
    */
   onIdeThemeReceived?: (json: string) => void;

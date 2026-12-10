@@ -566,6 +566,12 @@ public class WebviewInitializer {
                 @Override
                 public void onLoadStart(CefBrowser target, CefFrame frame, CefRequest.TransitionType transitionType) {
                     if (frame.isMain() && isCurrentBrowser(currentBridges)) {
+                        // Clear restored page zoom before this document can receive gestures.
+                        try {
+                            target.setZoomLevel(0);
+                        } catch (RuntimeException | LinkageError e) {
+                            LOG.warn("[WebviewStartup] Could not reset native page zoom", e);
+                        }
                         currentBridges.startupProgress.mainFrameStarted();
                         logStartupProgress("main_frame_started", currentBridges);
                     }
