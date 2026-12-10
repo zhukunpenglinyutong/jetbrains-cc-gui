@@ -6,6 +6,9 @@ import com.github.claudecodegui.handler.history.HistoryHandler;
 import com.github.claudecodegui.handler.core.MessageDispatcher;
 import com.github.claudecodegui.handler.PermissionHandler;
 import com.github.claudecodegui.permission.PermissionService;
+import com.github.claudecodegui.pet.office.PetOfficeSessionPublisher;
+import com.github.claudecodegui.pet.office.PetOfficeSessionRegistry;
+import com.github.claudecodegui.pet.office.PetOfficeTabNavigator;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.startup.CefPasteHook;
@@ -83,7 +86,7 @@ import java.util.function.Consumer;
  * Chat window instance. Coordinates UI components, session management,
  * and message dispatching. One instance per tab.
  */
-public class ClaudeChatWindow {
+public class ClaudeChatWindow implements PetOfficeTabNavigator.Target {
 
     private static final Logger LOG = Logger.getInstance(ClaudeChatWindow.class);
     private final JPanel mainPanel;
@@ -103,6 +106,9 @@ public class ClaudeChatWindow {
     private final HtmlLoader htmlLoader;
 
     private Content parentContent;
+    private final String petOfficeContentHandleId = java.util.UUID.randomUUID().toString();
+    private volatile PetOfficeSessionPublisher petOfficePublisher;
+    private volatile PetOfficeSessionRegistry.Registration petOfficeRegistration;
     private String reviewTargetId = java.util.UUID.randomUUID().toString();
     private boolean allowReviewRecovery;
     private String originalTabName;
@@ -484,6 +490,9 @@ public class ClaudeChatWindow {
                     }
                 }
                 session = s;
+                if (petOfficeRegistration != null) {
+                    petOfficeRegistration.replaceSession(s.getState());
+                }
                 allowReviewRecovery = false;
                 syncArtifactReviewTarget();
                 persistTabSessionState();
@@ -615,6 +624,16 @@ public class ClaudeChatWindow {
 
         setupSessionCallbacks();
         initializeSessionInfo();
+        try {
+            petOfficePublisher = PetOfficeSessionPublisher.getInstance();
+            petOfficeRegistration = petOfficePublisher
+                    .register(petOfficeContentHandleId, project, getOfficeTabName(), session.getState());
+            if (petOfficeRegistration != null) {
+                petOfficePublisher.navigator().register(petOfficeContentHandleId, this);
+            }
+        } catch (RuntimeException error) {
+            LOG.warn("[PetOffice] Local tab registration unavailable", error);
+        }
 
         if (initializeWebview) {
             ensureWebviewInitialized();
@@ -649,6 +668,9 @@ public class ClaudeChatWindow {
             }
 
             persistTabSessionState();
+            if (petOfficeRegistration != null) {
+                petOfficeRegistration.rename(getOfficeTabName());
+            }
             chatWindowDelegate.refreshTabIndicator();
         }
     }
@@ -658,6 +680,9 @@ public class ClaudeChatWindow {
                 ? name.substring(0, name.length() - 3)
                 : name;
         LOG.debug("[TabLoading] Set original tab name: " + this.originalTabName);
+        if (petOfficeRegistration != null) {
+            petOfficeRegistration.rename(getOfficeTabName());
+        }
     }
 
     public boolean isDisposed() {
@@ -807,6 +832,70 @@ public class ClaudeChatWindow {
         } else {
             ApplicationManager.getApplication().invokeLater(activation);
         }
+    }
+
+    @Override
+    public PetOfficeTabNavigator.Result activateOfficeTarget(PetOfficeTabNavigator.Request request,
+                                                            java.util.function.BooleanSupplier stillValid) {
+        if (!SwingUtilities.isEventDispatchThread() || !stillValid.getAsBoolean()) {
+            return PetOfficeTabNavigator.Result.UNAVAILABLE;
+        }
+        if (disposed || project.isDisposed()
+                || !petOfficeContentHandleId.equals(PetOfficeSessionRegistry.parseKey(request.sourceKey()).contentHandleId())) {
+            return PetOfficeTabNavigator.Result.TARGET_GONE;
+        }
+        PetOfficeTabNavigator.Result binding = PetOfficeTabNavigator.validateBinding(request, session.getState().getExecutionSnapshot());
+        if (binding != PetOfficeTabNavigator.Result.ACTIVATED) {
+            return binding;
+        }
+        java.awt.Window host;
+        Content content = parentContent;
+        ContentManager manager = content == null ? null : content.getManager();
+        if (manager != null && manager.getIndexOfContent(content) >= 0) {
+            if (ClaudeSDKToolWindow.getChatWindowForContent(content) != this || !isOfficeRequestCurrent(request, stillValid)) {
+                return PetOfficeTabNavigator.Result.TARGET_GONE;
+            }
+            manager.setSelectedContent(content);
+            ToolWindow toolWindow = ToolWindowManager.getInstance(project).getToolWindow(ClaudeSDKToolWindow.TOOL_WINDOW_ID);
+            if (toolWindow == null || toolWindow.getContentManager() != manager || !isOfficeRequestCurrent(request, stillValid)) {
+                return PetOfficeTabNavigator.Result.UNAVAILABLE;
+            }
+            toolWindow.show(null);
+            host = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project);
+        } else {
+            DetachedChatFrame detached = DetachedWindowManager.getDetachedFrame(project, this);
+            if (detached == null || !isOfficeRequestCurrent(request, stillValid)) {
+                return PetOfficeTabNavigator.Result.TARGET_GONE;
+            }
+            detached.setVisible(true);
+            host = detached;
+        }
+        if (!isOfficeRequestCurrent(request, stillValid)) {
+            return PetOfficeTabNavigator.Result.UNAVAILABLE;
+        }
+        if (host != null) {
+            host.toFront();
+            host.requestFocus();
+            mainPanel.requestFocusInWindow();
+        }
+        return host != null && host.isFocused() ? PetOfficeTabNavigator.Result.ACTIVATED : PetOfficeTabNavigator.Result.ATTENTION_REQUESTED;
+    }
+
+    private boolean isOfficeRequestCurrent(PetOfficeTabNavigator.Request request, java.util.function.BooleanSupplier stillValid) {
+        return !disposed && !project.isDisposed() && stillValid.getAsBoolean()
+                && PetOfficeTabNavigator.validateBinding(request, session.getState().getExecutionSnapshot()) == PetOfficeTabNavigator.Result.ACTIVATED;
+    }
+
+    private String getOfficeTabName() {
+        String name = originalTabName;
+        if ((name == null || name.isBlank()) && parentContent != null) {
+            name = parentContent.getDisplayName();
+        }
+        if (name == null || name.isBlank()) {
+            return "Chat";
+        }
+        String normalized = name.replaceAll("[\\p{Cntrl}]", "").trim();
+        return normalized.isEmpty() ? "Chat" : normalized.substring(0, Math.min(normalized.length(), 128));
     }
 
     public JPanel getContent() {
@@ -3428,6 +3517,17 @@ public class ClaudeChatWindow {
         // event and drops them in ClaudeSDKToolWindow (R3).
         JBCefBrowser targetBrowser = this.browser;
         try {
+            try {
+                if (petOfficeRegistration != null) {
+                    petOfficeRegistration.close();
+                    petOfficeRegistration = null;
+                }
+                if (petOfficePublisher != null) {
+                    petOfficePublisher.navigator().unregister(petOfficeContentHandleId);
+                }
+            } catch (Exception | LinkageError error) {
+                LOG.warn("[PetOffice] Failed to release the closed tab", error);
+            }
             disposeWindowResources();
         } finally {
             // Native teardown must still run when an unrelated listener/service cleanup fails.

@@ -6,9 +6,13 @@
   "scripts": {
     "dev": "vite",
     "prebuild": "node scripts/extract-version.mjs",
-    "build": "tsc && vite build && npm run build:native-markdown",
+    "build": "tsc && vite build && vite build --config vite.office.config.ts && npm run build:native-markdown",
     "build:native-markdown": "vite build --config vite.native-markdown.config.ts",
-    "postbuild": "node scripts/copy-dist.mjs",
+    "prebuild:office": "node scripts/extract-version.mjs",
+    "build:office": "tsc && vite build --config vite.office.config.ts",
+    "test:e2e:office": "npm run build:office && playwright test --config playwright.office.config.ts",
+    "postbuild:office": "node scripts/copy-dist.mjs --office-only",
+    "postbuild": "node scripts/copy-dist.mjs --with-office",
     "test": "node --test scripts/copy-dist.test.mjs && vitest run && tsc -p tsconfig.test.json --noEmit",
     "pretest:e2e": "npm run build",
     "test:tokentracker": "node scripts/run-tokentracker-contract.mjs",
@@ -31,6 +35,7 @@
     "tailwindcss": "^4.3.3",
     "typescript": "~5.9.3",
     "vite": "^7.2.4",
+    "vite-plugin-singlefile": "^2.3.0",
     "vitest": "^3.2.4"
   },
   "dependencies": {

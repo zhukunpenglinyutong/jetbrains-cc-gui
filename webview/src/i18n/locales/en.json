@@ -309,6 +309,8 @@
   "settings": {
     "title": "Settings",
     "pet": {
+      "openOffice": "Open Office",
+      "exitOffice": "Return to floating pets",
       "title": "Codex Pet",
       "description": "Manage the pet that floats across the current IDE window.",
       "temporarilyUnavailable": "The pet feature is temporarily unavailable. Stay tuned.",
