@@ -15,6 +15,7 @@ const baseProps = {
   onNewTab: vi.fn(),
   onHistory: vi.fn(),
   onSettings: vi.fn(),
+  addToast: vi.fn(),
 };
 
 describe('ChatHeader title regeneration button', () => {
