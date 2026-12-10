@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   CLI_ASK_PROVIDERS,
@@ -9,6 +12,37 @@ import {
   extractCliEventErrorMessage,
   buildMiniMaxAskInvocation,
 } from './cli-ask.js';
+
+function writeFakeCli(dir, name, scriptBody) {
+  const entry = join(dir, `${name}.mjs`);
+  writeFileSync(entry, scriptBody, 'utf8');
+  if (process.platform === 'win32') {
+    const cmd = join(dir, `${name}.cmd`);
+    writeFileSync(cmd, `@echo off\r\n"${process.execPath}" "${entry}" %*\r\n`, 'utf8');
+    return cmd;
+  }
+  const sh = join(dir, name);
+  writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${entry}" "$@"\n`, 'utf8');
+  chmodSync(sh, 0o755);
+  return sh;
+}
+
+async function withEnv(overrides, fn) {
+  const previous = new Map();
+  for (const [key, value] of Object.entries(overrides)) {
+    previous.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [key, value] of previous.entries()) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
 
 test('CLI_ASK_PROVIDERS lists headless CLI providers', () => {
   assert.deepEqual(CLI_ASK_PROVIDERS, ['grok', 'kimi', 'opencode', 'pi', 'omp', 'minimax', 'zcode']);
@@ -90,4 +124,158 @@ test('MiniMax ask pipes the prompt on stdin on Windows, where cmd.exe cuts argv 
   const posix = buildMiniMaxAskInvocation(prompt, { workCwd: '/w' }, 'darwin');
   assert.equal(posix.stdinData, undefined);
   assert.equal(posix.args.at(-1), prompt);
+});
+
+test('askCliProvider(pi) rejects with structured provider error when pi exits 0', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-err-'));
+  try {
+    const fakePi = writeFakeCli(
+      dir,
+      'fake-pi',
+      `console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'TLS certificate error' }
+}));
+console.log(JSON.stringify({ type: 'auto_retry_end', success: false, attempt: 3, finalError: 'TLS certificate error' }));
+process.exit(0);
+`,
+    );
+    await withEnv({ PI_BIN: fakePi }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'pi', prompt: 'enhance this', cwd: dir }),
+        /TLS certificate error/,
+      );
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('askCliProvider(pi) rejects instead of returning truncated text when stream fails mid-response', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-partial-'));
+  try {
+    const fakePi = writeFakeCli(
+      dir,
+      'fake-pi',
+      `console.log(JSON.stringify({
+  type: 'message_update',
+  assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial ' }
+}));
+console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Stream aborted by upstream' }
+}));
+process.exit(0);
+`,
+    );
+    await withEnv({ PI_BIN: fakePi }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'pi', prompt: 'enhance this', cwd: dir }),
+        /Stream aborted by upstream/,
+      );
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('askCliProvider(pi) discards failed attempt partial text on auto_retry_start and returns retried answer', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-retry-'));
+  try {
+    const fakePi = writeFakeCli(
+      dir,
+      'fake-pi',
+      `console.log(JSON.stringify({
+  type: 'message_update',
+  assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Stale prefix ' }
+}));
+console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '529 overloaded' }
+}));
+console.log(JSON.stringify({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, errorMessage: '529 overloaded' }));
+console.log(JSON.stringify({
+  type: 'message_update',
+  assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Clean retry answer' }
+}));
+console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [{ type: 'text', text: 'Clean retry answer' }], stopReason: 'stop' }
+}));
+console.log(JSON.stringify({ type: 'auto_retry_end', success: true, attempt: 1 }));
+process.exit(0);
+`,
+    );
+    await withEnv({ PI_BIN: fakePi }, async () => {
+      const answer = await askCliProvider({ provider: 'pi', prompt: 'enhance this', cwd: dir });
+      assert.equal(answer, 'Clean retry answer');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('askCliProvider(pi) discards truncated length-stop text on compaction_end(willRetry=true)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-compact-retry-'));
+  try {
+    const fakePi = writeFakeCli(
+      dir,
+      'fake-pi',
+      `console.log(JSON.stringify({
+  type: 'message_update',
+  assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Truncated draft ' }
+}));
+console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [{ type: 'text', text: 'Truncated draft ' }], stopReason: 'length' }
+}));
+console.log(JSON.stringify({
+  type: 'compaction_end',
+  reason: 'overflow',
+  aborted: false,
+  willRetry: true,
+  result: { summary: 'compacted' }
+}));
+console.log(JSON.stringify({
+  type: 'message_update',
+  assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Fresh complete answer' }
+}));
+console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [{ type: 'text', text: 'Fresh complete answer' }], stopReason: 'stop' }
+}));
+process.exit(0);
+`,
+    );
+    await withEnv({ PI_BIN: fakePi }, async () => {
+      const answer = await askCliProvider({ provider: 'pi', prompt: 'enhance this', cwd: dir });
+      assert.equal(answer, 'Fresh complete answer');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('askCliProvider(omp) surfaces structured provider error when omp exits 0', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-omp-err-'));
+  try {
+    const fakeOmp = writeFakeCli(
+      dir,
+      'fake-omp',
+      `console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '401 Unauthorized' }
+}));
+process.exit(0);
+`,
+    );
+    await withEnv({ OMP_BIN: fakeOmp }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'omp', prompt: 'commit msg', cwd: dir }),
+        /401 Unauthorized/,
+      );
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
