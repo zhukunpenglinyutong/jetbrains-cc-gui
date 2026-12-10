@@ -29,6 +29,7 @@ import {
   getRuntimeSnapshot,
   makeRuntimeKey,
   sendMessagePersistent,
+  setPermissionModePersistent,
   shutdownPersistentRuntimes,
 } from './persistent-agy-service.js';
 
@@ -260,7 +261,7 @@ after(async () => {
   }
 });
 
-test('resolveAgyAcpModeSpec maps unified modes to spawn posture and ACP modeId', () => {
+test('resolveAgyAcpModeSpec maps unified modes and independent sandbox toggle to spawn posture and ACP modeId', () => {
   assert.deepEqual(resolveAgyAcpModeSpec('default'), { posture: 'standard', spawnArgs: [], acpModeId: 'default' });
   assert.deepEqual(resolveAgyAcpModeSpec('plan'), { posture: 'standard', spawnArgs: [], acpModeId: 'plan' });
   assert.deepEqual(resolveAgyAcpModeSpec('acceptEdits'), { posture: 'standard', spawnArgs: [], acpModeId: 'accept-edits' });
@@ -269,7 +270,23 @@ test('resolveAgyAcpModeSpec maps unified modes to spawn posture and ACP modeId',
   assert.deepEqual(resolveAgyAcpModeSpec('bypassPermissions'), {
     posture: 'bypass',
     spawnArgs: ['--dangerously-skip-permissions'],
-    acpModeId: 'default',
+    acpModeId: null,
+  });
+  // Orthogonal sandbox toggle combines cleanly with any permission mode.
+  assert.deepEqual(resolveAgyAcpModeSpec('auto', { sandbox: true }), {
+    posture: 'sandbox',
+    spawnArgs: ['--sandbox'],
+    acpModeId: 'auto',
+  });
+  assert.deepEqual(resolveAgyAcpModeSpec('plan', { sandbox: true }), {
+    posture: 'sandbox',
+    spawnArgs: ['--sandbox'],
+    acpModeId: 'plan',
+  });
+  assert.deepEqual(resolveAgyAcpModeSpec('bypassPermissions', { sandbox: true }), {
+    posture: 'bypass+sandbox',
+    spawnArgs: ['--dangerously-skip-permissions', '--sandbox'],
+    acpModeId: null,
   });
 });
 
@@ -591,11 +608,12 @@ test('cancelling during the ACP handshake never sends the cancelled prompt', asy
 
 test('an ACP handshake failure falls back once, and a prompt failure is surfaced once', async () => {
   let printCalls = 0;
-  const sendPrint = async () => {
+  const sendPrint = async (params) => {
     printCalls += 1;
+    assert.equal(params.sandbox, true);
     return { outcome: 'completed', sessionId: FIRST_SESSION };
   };
-  const params = { message: 'test', cwd: TMP_DIR, runtimeSessionEpoch: 'fallback' };
+  const params = { message: 'test', cwd: TMP_DIR, runtimeSessionEpoch: 'fallback', geminiSandbox: true };
   const broken = (stage) => stubClient({
     [stage]: async () => { throw new Error(stage + ' failed'); },
   });
@@ -790,6 +808,378 @@ test('Default (CLI) after a picked model restarts agy so it chooses its own mode
     await sendMessagePersistent({ ...base, model: 'auto' }, { clientFactory: factory });
     assert.deepEqual(clients.map((client) => client.models), [['gemini-4-carbon-medium'], []]);
     assert.deepEqual(clients.map((client) => Boolean(client.closedByService)), [true, false]);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('bypassPermissions skips session/set_mode and independent geminiSandbox combines with modes', async () => {
+  await shutdownPersistentRuntimes();
+  const seenExtraArgs = [];
+  const seenModes = [];
+  const factory = (opts) => {
+    seenExtraArgs.push(opts.extraArgs);
+    const modeCalls = [];
+    seenModes.push(modeCalls);
+    return {
+      alive: true,
+      activeSessionId: '',
+      currentModeId: '',
+      currentModelId: '',
+      onNotification: null,
+      addActivityListener: () => () => {},
+      initialize: async () => ({ protocolVersion: 1 }),
+      ensureSession: async ({ sessionId }) => {
+        const id = sessionId || FIRST_SESSION;
+        return { sessionId: id, resumed: Boolean(sessionId), created: !sessionId };
+      },
+      setModel: async () => {},
+      setMode: async (modeId) => { modeCalls.push(modeId); },
+      prompt: async () => ({ stopReason: 'end_turn' }),
+      cancel: () => {},
+      close: async () => {},
+    };
+  };
+  const base = { message: 'hi', cwd: TMP_DIR, runtimeSessionEpoch: 'sandbox-combo', sessionId: FIRST_SESSION };
+  try {
+    await sendMessagePersistent({ ...base, permissionMode: 'auto', geminiSandbox: true }, { clientFactory: factory });
+    await sendMessagePersistent({ ...base, permissionMode: 'bypassPermissions', geminiSandbox: true }, { clientFactory: factory });
+    assert.deepEqual(seenExtraArgs, [
+      ['--sandbox'],
+      ['--dangerously-skip-permissions', '--sandbox'],
+    ]);
+    assert.deepEqual(seenModes, [
+      ['auto'],
+      [], // bypass posture must NOT downgrade the process via session/set_mode('default')
+    ]);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('ACP mode switches preserve the last selection when the previous switch is pending', async () => {
+  const client = new AgyAcpClient({ bin: FAKE_BIN, cwd: TMP_DIR });
+  try {
+    await client.ensureSession();
+    assert.equal(client.currentModeId, 'default');
+
+    await Promise.all([client.setMode('auto'), client.setMode('default')]);
+
+    assert.equal(client.currentModeId, 'default');
+  } finally {
+    await client.close();
+  }
+});
+
+test('setPermissionModePersistent requires matching runtime identity', async () => {
+  const modeCalls = [];
+  const client = stubClient({ setMode: async (modeId) => { modeCalls.push(modeId); } });
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'exact-match' };
+  try {
+    const result = await sendMessagePersistent(
+      { ...identity, message: 'run', cwd: TMP_DIR, cliHome: TMP_DIR },
+      { clientFactory: () => client },
+    );
+    assert.equal(result.outcome, 'completed');
+
+    for (const mismatchedIdentity of [
+      { ...identity, sessionId: SECOND_SESSION },
+      { ...identity, runtimeSessionEpoch: 'other-epoch' },
+      {},
+    ]) {
+      assert.equal(await setPermissionModePersistent({
+        ...mismatchedIdentity, permissionMode: 'auto',
+      }), 'not-applied');
+    }
+    assert.deepEqual(modeCalls, ['default']);
+    assert.equal(await setPermissionModePersistent({ ...identity, permissionMode: 'auto' }), 'applied');
+    assert.deepEqual(modeCalls, ['default', 'auto']);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent records a mode selected while the ACP session is loading', async () => {
+  await shutdownPersistentRuntimes();
+  let releaseSessionLoad;
+  let notifySessionLoadStarted;
+  const sessionLoadStarted = new Promise((resolve) => { notifySessionLoadStarted = resolve; });
+  const sessionLoad = new Promise((resolve) => { releaseSessionLoad = resolve; });
+  const modeCalls = [];
+  const client = stubClient({
+    async ensureSession() {
+      notifySessionLoadStarted();
+      await sessionLoad;
+      return { sessionId: FIRST_SESSION, resumed: true, created: false };
+    },
+    async setMode(modeId) { modeCalls.push(modeId); },
+  });
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'mode-during-load' };
+  try {
+    const turn = sendMessagePersistent({
+      ...identity,
+      message: 'run',
+      cwd: TMP_DIR,
+      permissionMode: 'default',
+    }, { clientFactory: () => client });
+    await sessionLoadStarted;
+
+    assert.equal(await setPermissionModePersistent({
+      ...identity,
+      permissionMode: 'plan',
+    }), 'deferred-until-session-ready');
+
+    releaseSessionLoad();
+    assert.equal((await turn).outcome, 'completed');
+    assert.deepEqual(modeCalls, ['plan']);
+  } finally {
+    releaseSessionLoad?.();
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent does not report a deferred downgrade for an idle bypass runtime', async () => {
+  await shutdownPersistentRuntimes();
+  const client = stubClient();
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'idle-bypass' };
+  try {
+    const turn = await sendMessagePersistent({
+      ...identity,
+      message: 'run',
+      cwd: TMP_DIR,
+      permissionMode: 'bypassPermissions',
+    }, { clientFactory: () => client });
+    assert.equal(turn.outcome, 'completed');
+
+    assert.equal(await setPermissionModePersistent({
+      ...identity,
+      permissionMode: 'plan',
+    }), 'not-applied');
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent reports RPC rejection', async () => {
+  const client = stubClient({
+    async setMode(modeId) {
+      if (modeId === 'plan') throw new Error('CLI refused this mode');
+    },
+  });
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'mode-rejected' };
+  try {
+    const result = await sendMessagePersistent(
+      { ...identity, message: 'run', cwd: TMP_DIR, cliHome: TMP_DIR },
+      { clientFactory: () => client },
+    );
+    assert.equal(result.outcome, 'completed');
+
+    await assert.rejects(setPermissionModePersistent({
+      ...identity, permissionMode: 'plan',
+    }), /CLI refused this mode/);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode = null }) {
+  await shutdownPersistentRuntimes();
+  const modeCalls = [];
+  let serverRequestHandler = null;
+  let lastResponse = null;
+  let askCount = 0;
+  let resolvePrompt = null;
+  const factory = (opts) => {
+    serverRequestHandler = opts.onServerRequest;
+    const client = {
+      alive: true,
+      activeSessionId: FIRST_SESSION,
+      currentModeId: 'default',
+      currentModelId: '',
+      onNotification: null,
+      addActivityListener: () => () => {},
+      initialize: async () => ({ protocolVersion: 1 }),
+      ensureSession: async () => ({ sessionId: FIRST_SESSION, resumed: true, created: false }),
+      setModel: async () => {},
+      setMode: async (modeId) => {
+        modeCalls.push(modeId);
+        if (onSetMode) {
+          await onSetMode(modeId, client);
+        }
+        client.currentModeId = modeId;
+      },
+      respond: (_id, res) => { lastResponse = res; },
+      prompt: async () => new Promise((resolve) => { resolvePrompt = resolve; }),
+      cancel: () => {},
+      close: async () => { client.alive = false; },
+    };
+    return client;
+  };
+  const turnPromise = sendMessagePersistent(
+    {
+      message: 'run',
+      cwd: TMP_DIR,
+      runtimeSessionEpoch: epoch,
+      sessionId: FIRST_SESSION,
+      permissionMode,
+    },
+    {
+      clientFactory: factory,
+      requestPermission: async () => {
+        askCount += 1;
+        return false;
+      },
+    },
+  );
+  for (let i = 0; i < 50 && !resolvePrompt; i += 1) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.ok(resolvePrompt, 'prompt should be in flight');
+  return {
+    modeCalls,
+    getAskCount: () => askCount,
+    getLastResponse: () => lastResponse,
+    requestToolPermission: (toolCallId, requestId) => serverRequestHandler(
+      'session/request_permission',
+      {
+        toolCall: { toolCallId, name: 'run_command', rawInput: { CommandLine: 'ls' } },
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      },
+      requestId,
+      { respond: (_id, res) => { lastResponse = res; } },
+    ),
+    finish: async () => {
+      resolvePrompt({ stopReason: 'end_turn' });
+      return turnPromise;
+    },
+  };
+}
+
+test('setPermissionModePersistent hot-swaps ACP modes and enables mid-turn bypass auto-approve', async () => {
+  const turn = await startInFlightTurn({ epoch: 'live-swap', permissionMode: 'default' });
+  try {
+    // 1. Live switch among ACP-native modes calls session/set_mode immediately.
+    assert.equal(await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'live-swap',
+      permissionMode: 'auto',
+    }), 'applied');
+    assert.deepEqual(turn.modeCalls, ['default', 'auto']);
+
+    // 2. Live switch INTO bypassPermissions updates live.permissionMode without
+    // sending session/set_mode('default'), and subsequent permission requests
+    // auto-approve without invoking requestPermission.
+    assert.equal(await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'live-swap',
+      permissionMode: 'bypassPermissions',
+    }), 'applied');
+    assert.deepEqual(turn.modeCalls, ['default', 'auto']);
+
+    await turn.requestToolPermission('c-live', 99);
+    assert.equal(turn.getAskCount(), 0, 'mid-turn bypass must auto-approve without popping Java dialog');
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    const result = await turn.finish();
+    assert.equal(result.outcome, 'completed');
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent refuses downgrade on a bypass-spawned runtime without mutating live posture', async () => {
+  const turn = await startInFlightTurn({ epoch: 'bypass-no-downgrade', permissionMode: 'bypassPermissions' });
+  try {
+    const switchStatus = await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'bypass-no-downgrade',
+      permissionMode: 'plan',
+    });
+    assert.equal(switchStatus, 'deferred-until-next-turn');
+    assert.deepEqual(turn.modeCalls, []);
+
+    await turn.requestToolPermission('c-bypass', 100);
+    assert.equal(turn.getAskCount(), 0, 'bypass runtime posture must stay consistent until next turn spawns fresh');
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    const completedTurn = await turn.finish();
+    assert.equal(completedTurn.outcome, 'completed');
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent preserves active mid-turn bypass when a subsequent setMode is rejected', async () => {
+  const turn = await startInFlightTurn({
+    epoch: 'reject-keeps-bypass',
+    permissionMode: 'default',
+    onSetMode: async (modeId) => {
+      if (modeId === 'plan') throw new Error('CLI refused plan');
+    },
+  });
+  try {
+    assert.equal(await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'reject-keeps-bypass',
+      permissionMode: 'bypassPermissions',
+    }), 'applied');
+
+    await assert.rejects(setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'reject-keeps-bypass',
+      permissionMode: 'plan',
+    }), /CLI refused plan/);
+
+    await turn.requestToolPermission('c-still-bypass', 101);
+    assert.equal(turn.getAskCount(), 0, 'rejected switch must not silently disable active mid-turn bypass');
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    const result = await turn.finish();
+    assert.equal(result.outcome, 'completed');
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent does not let a slow in-flight setMode overwrite a newer mid-turn bypass', async () => {
+  let releaseAutoRpc = null;
+  const turn = await startInFlightTurn({
+    epoch: 'in-flight-vs-bypass',
+    permissionMode: 'default',
+    onSetMode: async (modeId) => {
+      if (modeId === 'auto') {
+        await new Promise((resolve) => { releaseAutoRpc = resolve; });
+      }
+    },
+  });
+  try {
+    const slowAutoSwitch = setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'in-flight-vs-bypass',
+      permissionMode: 'auto',
+    });
+    for (let i = 0; i < 50 && !releaseAutoRpc; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.ok(releaseAutoRpc, 'auto setMode RPC should be in flight');
+
+    // User immediately switches to bypassPermissions before setMode('auto') settles.
+    assert.equal(await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'in-flight-vs-bypass',
+      permissionMode: 'bypassPermissions',
+    }), 'applied');
+
+    // Earlier setMode('auto') resolves later and must NOT overwrite bypassPermissions.
+    releaseAutoRpc();
+    assert.equal(await slowAutoSwitch, 'applied');
+
+    await turn.requestToolPermission('c-race-bypass', 102);
+    assert.equal(turn.getAskCount(), 0, 'stale in-flight setMode must not clobber newer mid-turn bypass');
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    const result = await turn.finish();
+    assert.equal(result.outcome, 'completed');
   } finally {
     await shutdownPersistentRuntimes();
   }

@@ -181,6 +181,8 @@ public class SessionState {
     private volatile String reasoningEffort = null;
     // Claude's native workflow mode is independent of reasoning effort.
     private volatile boolean claudeUltracode = false;
+    // Null identifies tabs saved before the independent switch existed and allows legacy migration.
+    private volatile Boolean geminiSandbox;
     // Codex service tier: null = use Codex defaults, "fast" = Codex /fast.
     private volatile String codexServiceTier = null;
     private volatile String dshPreset = "";
@@ -388,6 +390,14 @@ public class SessionState {
         this.claudeUltracode = enabled;
     }
 
+    public Boolean getGeminiSandbox() {
+        return geminiSandbox;
+    }
+
+    public void setGeminiSandbox(Boolean enabled) {
+        this.geminiSandbox = enabled;
+    }
+
     public String getCodexServiceTier() {
         return codexServiceTier;
     }
@@ -532,7 +542,11 @@ public class SessionState {
         if ("autoEdit".equals(normalizedMode)) {
             normalizedMode = "acceptEdits";
         }
-        if ("sandbox".equals(normalizedMode) && !"gemini".equals(this.provider)) {
+        if ("sandbox".equals(normalizedMode)) {
+            // Migrate legacy Gemini "sandbox" permissionMode to the independent sandbox toggle.
+            if ("gemini".equals(this.provider)) {
+                this.geminiSandbox = true;
+            }
             normalizedMode = "default";
         }
         if (!VALID_PERMISSION_MODES.contains(normalizedMode)) {

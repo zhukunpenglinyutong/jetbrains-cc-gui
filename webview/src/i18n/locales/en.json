@@ -2642,6 +2642,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Native Claude workflow with automatic task delegation. Keeps your selected effort."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Run Gemini CLI commands inside the terminal sandbox (--sandbox). Applies on the next turn."
     }
   },
   "modes": {

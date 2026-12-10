@@ -1531,6 +1531,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Fluxo nativo do Claude com delegação automática de tarefas. Mantém o nível de raciocínio selecionado."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Executa os comandos do Gemini CLI dentro do sandbox do terminal (--sandbox). Aplicado no próximo turno."
     }
   },
   "askUserQuestion": {

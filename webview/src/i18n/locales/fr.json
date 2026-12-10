@@ -1393,6 +1393,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Workflow natif Claude avec délégation automatique des tâches. Conserve le niveau de raisonnement choisi."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Exécute les commandes Gemini CLI dans le sandbox du terminal (--sandbox). S'applique au tour suivant."
     }
   },
   "askUserQuestion": {

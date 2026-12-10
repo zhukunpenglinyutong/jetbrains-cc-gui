@@ -1758,6 +1758,7 @@ public class ClaudeChatWindow {
         target.setPermissionMode(source.getPermissionMode());
         target.setReasoningEffort(source.getReasoningEffort());
         target.setClaudeUltracode(source.isClaudeUltracode());
+        target.setGeminiSandbox(source.getGeminiSandbox());
         target.setOmpApprovalMode(source.getOmpApprovalMode());
     }
 
@@ -1807,6 +1808,9 @@ public class ClaudeChatWindow {
             session.setReasoningEffort(savedState.reasoningEffort);
         }
         session.setClaudeUltracode(savedState.claudeUltracode);
+        if (savedState.geminiSandbox != null) {
+            session.setGeminiSandbox(savedState.geminiSandbox);
+        }
         session.getState().setOmpApprovalMode(savedState.ompApprovalMode);
 
         boolean sameProject = TabSessionRestorePolicy.matchesProjectIdentity(
@@ -2611,7 +2615,9 @@ public class ClaudeChatWindow {
             return;
         }
         if (dispatcher.dispatch(type, content)) {
-            if ("set_claude_ultracode".equals(type) || "set_reasoning_effort".equals(type)) {
+            if ("set_claude_ultracode".equals(type)
+                    || "set_gemini_sandbox".equals(type)
+                    || "set_reasoning_effort".equals(type)) {
                 persistTabSessionStateLater();
             }
             return;
@@ -3282,6 +3288,7 @@ public class ClaudeChatWindow {
         snapshot.ompApprovalMode = session.getState().getOmpApprovalMode();
         snapshot.unread = chatWindowDelegate.hasUnread();
         snapshot.claudeUltracode = session.isClaudeUltracode();
+        snapshot.geminiSandbox = session.getGeminiSandbox();
         snapshot.reviewTargetId = reviewTargetId;
 
         TabStateService.getInstance(project).saveTabSessionState(tabIndex, snapshot);

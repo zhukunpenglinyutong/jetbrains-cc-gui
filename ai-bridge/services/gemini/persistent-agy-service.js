@@ -69,10 +69,16 @@ function normalizePermissionMode(mode) {
   return m || 'default';
 }
 
+function resolveSandboxFlag(params = {}) {
+  return Boolean(params?.geminiSandbox ?? params?.sandbox);
+}
+
 export function makeRuntimeKey(params = {}) {
   const epoch = String(params.runtimeSessionEpoch || params.epoch || 'default').trim() || 'default';
   const workCwd = selectWorkingDirectory(params.cwd);
-  const { posture } = resolveAgyAcpModeSpec(params.permissionMode);
+  const { posture } = resolveAgyAcpModeSpec(params.permissionMode, {
+    sandbox: resolveSandboxFlag(params),
+  });
   return `${epoch}|${workCwd}|${posture}`;
 }
 
@@ -361,7 +367,10 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
   }
 
   const workCwd = selectWorkingDirectory(params.cwd);
-  const modeSpec = resolveAgyAcpModeSpec(params.permissionMode);
+  const epoch = String(params.runtimeSessionEpoch || params.epoch || 'default').trim() || 'default';
+  const modeSpec = resolveAgyAcpModeSpec(params.permissionMode, {
+    sandbox: resolveSandboxFlag(params),
+  });
   const bin = clientFactory ? undefined : resolveGeminiCliPath();
   if (bin && !await supportsAcp(bin, workCwd, signal)) {
     return null;
@@ -409,6 +418,11 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
     const runtime = {
       key,
       scope,
+      epoch,
+      sessionId: '',
+      sessionReady: false,
+      modeSwitchSeq: 0,
+      bypass: modeSpec.acpModeId === null,
       client,
       live,
       createdAt: Date.now(),
@@ -433,6 +447,15 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
 // Public Daemon Operations
 // =============================================================================
 
+/**
+ * Sends a turn through ACP, or through print mode if an ACP runtime cannot start.
+ * @param {object} [params] Gemini turn payload from the bridge.
+ * @param {object} [dependencies]
+ * @param {((options: object) => object) | null} [dependencies.clientFactory] ACP client factory for tests.
+ * @param {((toolName: string, inputs: object) => Promise<boolean>) | null} [dependencies.requestPermission]
+ * @param {AbortSignal} [dependencies.signal]
+ * @param {(options: object, control: {signal?: AbortSignal}) => Promise<{outcome: string, sessionId?: string, error?: string}>} [dependencies.sendPrint]
+ */
 export async function sendMessagePersistent(
   params = {},
   { clientFactory = null, requestPermission = null, signal, sendPrint = sendPrintMessage } = {},
@@ -483,12 +506,12 @@ export async function sendMessagePersistent(
     signal?.throwIfAborted();
     const workCwd = selectWorkingDirectory(params.cwd);
     const permissionMode = normalizePermissionMode(params.permissionMode);
-    const modeSpec = resolveAgyAcpModeSpec(permissionMode);
+    const sandbox = resolveSandboxFlag(params);
     const showThinking = thinkingEnabled(params.thinking);
     const wantedSessionId = normalizeConversationId(params.sessionId);
     const wantedModel = normalizeGeminiModelId(params.model);
 
-    const runtimeParams = { ...params, cwd: workCwd };
+    const runtimeParams = { ...params, cwd: workCwd, sandbox };
     runtime = await acquireRuntime(runtimeParams, { clientFactory, signal });
     if (runtime?.pinnedModel && !wantedModel) {
       // Default (CLI) means the model a fresh agy picks; a warm one keeps the last pick.
@@ -497,8 +520,11 @@ export async function sendMessagePersistent(
     }
     signal?.throwIfAborted();
     if (!runtime) {
-      return await sendPrint(params, { signal });
+      return await sendPrint({ ...params, message, sandbox }, { signal });
     }
+    runtime.sessionId = wantedSessionId;
+    runtime.sessionReady = false;
+    runtime.modeSwitchSeq += 1;
     runtime.live.permissionMode = permissionMode;
     runtime.live.approval = { requestPermission, executionScope: params.executionScope, signal };
     runtime.activeTurnCount += 1;
@@ -533,6 +559,8 @@ export async function sendMessagePersistent(
     });
     signal?.throwIfAborted();
     sessionId = sessionInfo.sessionId;
+    runtime.sessionId = sessionId;
+    runtime.sessionReady = true;
     emitSessionId(sessionId);
 
     // Apply model and mode on the live session (best-effort if CLI rejects an option).
@@ -551,12 +579,16 @@ export async function sendMessagePersistent(
         emitRejectedNotice('Model', wantedModel, err, runtime.client.currentModelId);
       }
     }
-    try {
-      await runtime.client.setMode(modeSpec.acpModeId);
-    } catch (err) {
-      signal?.throwIfAborted();
-      console.error(`[gemini-acp] session/set_mode(${modeSpec.acpModeId}) failed: ${err?.message || err}`);
-      emitRejectedNotice('Mode', modeSpec.acpModeId, err, runtime.client.currentModeId);
+    // A live switch may arrive while session/load or session/set_model is pending.
+    const modeId = runtime.bypass ? null : resolveAgyAcpModeSpec(runtime.live.permissionMode).acpModeId;
+    if (modeId) {
+      try {
+        await runtime.client.setMode(modeId);
+      } catch (err) {
+        signal?.throwIfAborted();
+        console.error(`[gemini-acp] session/set_mode(${modeId}) failed: ${err?.message || err}`);
+        emitRejectedNotice('Mode', modeId, err, runtime.client.currentModeId);
+      }
     }
 
     turnHandler = createAgyAcpTurnHandler({ showThinking });
@@ -685,6 +717,55 @@ export async function sendMessagePersistent(
     }
     if (streamStarted) endStream();
   }
+}
+
+/**
+ * Switches the permission mode on one live Gemini ACP session. Every supplied
+ * identifier must match, since matching a different runtime can change its permissions.
+ *
+ * @returns {Promise<string>} The live switch status; an ACP rejection rejects the promise.
+ */
+export async function setPermissionModePersistent(params = {}) {
+  const targetMode = normalizePermissionMode(params?.permissionMode);
+  const sessionId = typeof params?.sessionId === 'string' ? params.sessionId.trim() : '';
+  const epoch = String(params?.runtimeSessionEpoch || params?.epoch || '').trim();
+
+  if (!sessionId && !epoch) return 'not-applied';
+  const matches = [...runtimes.values()].filter((runtime) =>
+    !runtime.closed && runtime.client.alive
+    && (!epoch || runtime.epoch === epoch)
+    && (!sessionId || runtime.sessionId === sessionId)
+  );
+  if (matches.length !== 1) return 'not-applied';
+
+  const [runtime] = matches;
+  const { acpModeId } = resolveAgyAcpModeSpec(targetMode);
+  if (acpModeId === null) {
+    // Bridge-side auto-approval takes effect immediately on the active runtime.
+    runtime.modeSwitchSeq += 1;
+    runtime.live.permissionMode = targetMode;
+    return 'applied';
+  }
+  if (runtime.bypass) {
+    // Spawned with --dangerously-skip-permissions; CLI cannot downgrade mid-process.
+    // Keep live.permissionMode aligned with the process posture; the next turn spawns fresh.
+    return runtime.activeTurnCount > 0 ? 'deferred-until-next-turn' : 'not-applied';
+  }
+  const seq = ++runtime.modeSwitchSeq;
+  if (!runtime.sessionReady) {
+    // Session is still loading/creating; store targetMode so sendMessagePersistent
+    // applies it once ensureSession settles.
+    runtime.live.permissionMode = targetMode;
+    return 'deferred-until-session-ready';
+  }
+
+  await runtime.client.setMode(acpModeId);
+  // Only update live.permissionMode if no newer switch (e.g. mid-turn bypass)
+  // superseded this RPC while it was in flight.
+  if (runtime.modeSwitchSeq === seq) {
+    runtime.live.permissionMode = targetMode;
+  }
+  return 'applied';
 }
 
 export async function shutdownPersistentRuntimes() {

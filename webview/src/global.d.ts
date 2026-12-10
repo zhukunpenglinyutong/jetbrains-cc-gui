@@ -1202,6 +1202,9 @@ interface Window {
   /** Native Claude workflow preference for this tab, including explicit off. */
   __INITIAL_TAB_CLAUDE_ULTRACODE__?: boolean;
 
+  /** Independent Gemini sandbox preference for this tab, including explicit off. */
+  __INITIAL_TAB_GEMINI_SANDBOX__?: boolean;
+
   /** User-installed DSH agent preset ids discovered from the DSH home. */
   __INITIAL_DSH_PRESETS__?: string[];
 

@@ -866,10 +866,10 @@ export function isTurnActivityLive({
 /**
  * Builds the CLI argument list for a headless Antigravity print-mode turn.
  *
- * @param {{ sessionId?: string, model?: string, permissionMode?: string }} options Turn spawn options.
+ * @param {{ sessionId?: string, model?: string, permissionMode?: string, sandbox?: boolean }} options Turn spawn options.
  * @returns {string[]} cli argument vector for spawning agy
  */
-export function buildGeminiArgs({ sessionId, model, permissionMode = '' }) {
+export function buildGeminiArgs({ sessionId, model, permissionMode = '', sandbox = false }) {
   // NO prompt token ever rides argv: the CLI reads the turn's prompt from
   // stdin as one NDJSON user message (buildGeminiStdinPayload). An argv
   // `-p <prompt>` value cannot carry newlines through the cmd.exe wrapper
@@ -899,7 +899,7 @@ export function buildGeminiArgs({ sessionId, model, permissionMode = '' }) {
   // The unified permission mode becomes the CLI posture flags (--mode plan,
   // --dangerously-skip-permissions, ...). Unknown/blank modes map to no flags
   // — deny-by-default is what the CLI does outside a posture anyway.
-  args.push(...GeminiPermissionMapper.toProvider(permissionMode).args);
+  args.push(...GeminiPermissionMapper.toProvider(permissionMode, { sandbox: Boolean(sandbox) }).args);
   return args;
 }
 
@@ -1950,10 +1950,13 @@ function copyConversationDbToTemp(dbPath) {
  * @param {Array} [options.attachments] Image attachments to materialize.
  * @param {string} [options.requestedCwd] Working directory requested before clamping.
  * @param {string} [options.permissionMode] Unified permission mode identifier.
+ * @param {boolean} [options.sandbox] Independent terminal isolation switch.
+ * @param {boolean} [options.geminiSandbox] Sandbox switch from the Java bridge.
  * @param {string} [options.cliHome] Optional home directory override.
  * @param {unknown} [options.thinking] Plugin Thinking flag.
  * @param {number} [options.postResultKillDelayMs] Grace period in ms after terminal result before killing a lingering child.
- * @returns {Promise<void>} completion promise when the turn stream closes
+ * @param {{signal?: AbortSignal}} [control] Cancellation for this turn.
+ * @returns {Promise<{outcome: string, sessionId?: string, error?: string}>} Result when the turn stream closes.
  */
 export async function sendMessage({
   message,
@@ -1964,6 +1967,8 @@ export async function sendMessage({
   attachments = [],
   requestedCwd = '',
   permissionMode = '',
+  sandbox = false,
+  geminiSandbox,
   cliHome = '',
   thinking,
   postResultKillDelayMs,
@@ -2132,7 +2137,12 @@ export async function sendMessage({
     promptText = reformatFileLineReferences(promptText);
 
     const bin = resolveGeminiCliPath();
-    const args = buildGeminiArgs({ sessionId, model, permissionMode });
+    const args = buildGeminiArgs({
+      sessionId,
+      model,
+      permissionMode,
+      sandbox: Boolean(geminiSandbox ?? sandbox),
+    });
 
     const env = { ...process.env };
     const home = process.env.HOME || process.env.USERPROFILE || homedir();

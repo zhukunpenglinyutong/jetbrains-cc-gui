@@ -25,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -375,17 +376,32 @@ public class ModelProviderHandler {
     }
 
     public void handleSetClaudeUltracode(String content) {
+        applyBooleanSessionSetting(content, "claudeUltracode", "Claude ultracode",
+                enabled -> context.getSession().setClaudeUltracode(enabled));
+    }
+
+    public void handleSetGeminiSandbox(String content) {
+        applyBooleanSessionSetting(content, "geminiSandbox", "Gemini sandbox",
+                enabled -> context.getSession().setGeminiSandbox(enabled));
+    }
+
+    private void applyBooleanSessionSetting(
+            String content,
+            String fieldName,
+            String settingLabel,
+            Consumer<Boolean> setter
+    ) {
         try {
             var value = com.google.gson.JsonParser.parseString(content);
             if (value.isJsonObject()) {
-                value = value.getAsJsonObject().get("claudeUltracode");
+                value = value.getAsJsonObject().get(fieldName);
             }
             if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()
                     && context.getSession() != null) {
-                context.getSession().setClaudeUltracode(value.getAsBoolean());
+                setter.accept(value.getAsBoolean());
             }
         } catch (Exception e) {
-            LOG.warn("[ModelProviderHandler] Invalid Claude ultracode setting", e);
+            LOG.warn("[ModelProviderHandler] Invalid " + settingLabel + " setting", e);
         }
     }
 
