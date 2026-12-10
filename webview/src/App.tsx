@@ -18,6 +18,7 @@ import { createApplyHistoryModel } from './applyHistoryModel';
 import { useAppGlobalEffects } from './useAppGlobalEffects';
 import { useAppChatController } from './useAppChatController';
 import { SubagentStateContext } from './contexts/SubagentContext';
+import { installChatZoomGestures } from './utils/chatZoomGesture';
 
 const App = () => {
   const { t } = useTranslation();
@@ -26,6 +27,10 @@ const App = () => {
   // everything else from UIStateContext is consumed inside the extracted
   // components/hooks (same convention as ChatScreen / AppDialogs).
   const { toasts, dismissToast, currentView, setCurrentView, addToast } = useUIState();
+  useLayoutEffect(() => {
+    if (currentView === 'chat') return installChatZoomGestures();
+  }, [currentView]);
+
   useLayoutEffect(() => {
     // Remount the chat input before the backend replays pending reviews.
     // Settings replaces the chat subtree, so its input callbacks are absent.

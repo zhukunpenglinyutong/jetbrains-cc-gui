@@ -21,6 +21,7 @@ const makeWheelEvent = (overrides: Partial<WheelEvent> = {}): WheelEvent => ({
   deltaY: 0,
   deltaMode: 0,
   preventDefault: vi.fn(),
+  stopPropagation: vi.fn(),
   ...overrides,
 } as unknown as WheelEvent);
 
@@ -264,10 +265,11 @@ describe('installChatZoomGestures', () => {
     first();
   });
 
-  it('wins over a scroll container that stops the event from bubbling', () => {
+  it('keeps zoom wheels out of scroll-follow handlers and passes ordinary wheels through', () => {
     const uninstall = installChatZoomGestures();
     const scroller = document.createElement('div');
-    scroller.addEventListener('wheel', (event) => event.stopPropagation());
+    const onScrollIntent = vi.fn();
+    scroller.addEventListener('wheel', onScrollIntent);
     document.body.appendChild(scroller);
     try {
       const zoomEvent = ctrlWheel(-100);
@@ -276,6 +278,9 @@ describe('installChatZoomGestures', () => {
 
       expect(zoomEvent.defaultPrevented).toBe(true);
       expect(stepChatZoom).toHaveBeenCalledWith(1);
+      expect(onScrollIntent).not.toHaveBeenCalled();
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      expect(onScrollIntent).toHaveBeenCalledTimes(1);
     } finally {
       scroller.remove();
       uninstall();

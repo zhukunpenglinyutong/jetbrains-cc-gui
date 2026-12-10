@@ -108,10 +108,20 @@ describe('chatZoomPreference', () => {
     localStorage.setItem('chatZoom', '1.3');
     const zoom = await importFresh();
 
-    zoom.restoreChatZoom(undefined);
+    zoom.restoreChatZoom(null);
 
     expect(zoom.getChatZoom()).toBe(1.3);
     expect(sentPayloads()).toHaveLength(1);
+  });
+
+  it('displays the cache on a failed read and accepts a later successful read', async () => {
+    localStorage.setItem('chatZoom', '1.3');
+    const zoom = await importFresh();
+    zoom.restoreChatZoom(undefined, true);
+    expect(document.documentElement.style.getPropertyValue('--chat-zoom')).toBe('1.3');
+    zoom.restoreChatZoom(1.5, true);
+    expect(zoom.getChatZoom()).toBe(1.5);
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
   });
 
   it('never pins the default when nothing was ever chosen', async () => {

@@ -798,7 +798,7 @@ public class ProjectConfigHandler {
      * interception would otherwise rescale the whole plugin; the webview replays the reported
      * level as a conversation zoom step.
      */
-    public void handleResetPageZoom() {
+    public void handleResetPageZoom(String requestId) {
         this.uiDispatcher.accept(() -> {
             double previousZoomLevel = 0;
             try {
@@ -813,6 +813,7 @@ public class ProjectConfigHandler {
                 return;
             }
             JsonObject payload = new JsonObject();
+            payload.addProperty("requestId", requestId);
             payload.addProperty("previousZoomLevel", previousZoomLevel);
             this.pushJson("window.onPageZoomReset", payload);
         });

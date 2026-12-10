@@ -103,7 +103,15 @@ export function restoreChatZoom(zoom: unknown, isStartup = false, requestId?: un
   // Values alone cannot identify acknowledgements when a user selects A, B, A.
   if (requestId !== undefined && requestId !== latestRequestId) return;
   if (pendingZoom !== null && (zoom !== pendingZoom || requestId !== latestRequestId)) return;
-  if (zoom === null || zoom === undefined) {
+  if (zoom === undefined) {
+    // A failed read omits the field. Display the cache without publishing a choice.
+    if (currentZoom === null) {
+      const cached = readCachedZoom();
+      if (cached !== null) applyZoom(cached);
+    }
+    return;
+  }
+  if (zoom === null) {
     // Migrate only an explicit cached choice, never pin the current default on startup.
     const cached = readCachedZoom();
     if (cached !== null && cached !== DEFAULT_CHAT_ZOOM) {

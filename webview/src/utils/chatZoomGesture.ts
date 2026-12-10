@@ -31,6 +31,7 @@ export function createChatZoomWheelHandler(onStep: (direction: 1 | -1) => void =
     }
     // Cancel Chromium's whole-page zoom; the gesture belongs to the conversation area.
     event.preventDefault();
+    event.stopPropagation();
 
     const delta = wheelDelta(event);
     // Reversing direction must answer at once, so leftover credit from the old direction is dropped.
@@ -85,6 +86,10 @@ export function createChatZoomPinchHandlers(onStep: (direction: 1 | -1) => void 
 }
 
 let installed: (() => void) | null = null;
+
+export function isChatZoomActive(): boolean {
+  return installed !== null;
+}
 
 export function installChatZoomGestures(target: Window = window): () => void {
   if (installed) return installed;

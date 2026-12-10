@@ -4,7 +4,7 @@ import { BRIDGE_READY_EVENT } from './bridgeStartup';
 import { stepChatZoom } from './chatZoomPreference';
 
 vi.mock('./bridge', () => ({ sendBridgeEvent: vi.fn() }));
-vi.mock('./chatZoomPreference', () => ({ stepChatZoom: vi.fn() }));
+vi.mock('./chatZoomPreference', () => ({ stepChatZoom: vi.fn(), resetChatZoom: vi.fn() }));
 
 type ChangeHandler = () => void;
 
@@ -12,9 +12,9 @@ const setDpr = (value: number) => {
   Object.defineProperty(window, 'devicePixelRatio', { value, configurable: true });
 };
 
-const sentReasons = () => vi.mocked(sendBridgeEvent).mock.calls
+const sentIds = () => vi.mocked(sendBridgeEvent).mock.calls
   .filter(([event]) => event === 'reset_page_zoom')
-  .map(([, content]) => (JSON.parse(content as string) as { reason: string }).reason);
+  .map(([, content]) => content);
 
 /** jsdom has no matchMedia; keep the handler of the most recently created query. */
 const stubMatchMedia = () => {
@@ -38,17 +38,21 @@ const stubMatchMedia = () => {
 describe('chatZoomPageGuard', () => {
   let guard: typeof import('./chatZoomPageGuard');
   let uninstall: () => void;
+  let leaveChat: () => void;
 
   beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.mocked(sendBridgeEvent).mockReturnValue(true);
     setDpr(1);
     guard = await import('./chatZoomPageGuard');
+    leaveChat = (await import('./chatZoomGesture')).installChatZoomGestures();
     uninstall = guard.installChatZoomPageGuard();
   });
 
   afterEach(() => {
     uninstall();
+    leaveChat();
     vi.useRealTimers();
   });
 
@@ -70,14 +74,14 @@ describe('chatZoomPageGuard', () => {
     setDpr(1.1);
     window.dispatchEvent(new Event('resize'));
 
-    expect(sentReasons()).toEqual(['zoom-change']);
+    expect(sentIds()).toHaveLength(1);
   });
 
   it('replays the reset zoom level as one conversation zoom step', () => {
     setDpr(1.1);
     window.dispatchEvent(new Event('resize'));
 
-    guard.handlePageZoomReset('{"previousZoomLevel":0.5227}');
+    guard.handlePageZoomReset(JSON.stringify({ previousZoomLevel: 0.5227, requestId: sentIds()[0] }));
 
     expect(stepChatZoom).toHaveBeenCalledWith(1);
   });
@@ -86,7 +90,7 @@ describe('chatZoomPageGuard', () => {
     setDpr(0.9);
     window.dispatchEvent(new Event('resize'));
 
-    guard.handlePageZoomReset({ previousZoomLevel: -0.3 });
+    guard.handlePageZoomReset({ previousZoomLevel: -0.3, requestId: sentIds()[0] });
 
     expect(stepChatZoom).toHaveBeenCalledWith(-1);
   });
@@ -95,28 +99,39 @@ describe('chatZoomPageGuard', () => {
     setDpr(1.1);
     window.dispatchEvent(new Event('resize'));
 
-    guard.handlePageZoomReset('{"previousZoomLevel":0}');
+    guard.handlePageZoomReset({ previousZoomLevel: 0, requestId: sentIds()[0] });
 
     expect(stepChatZoom).not.toHaveBeenCalled();
   });
 
   it('ignores malformed replies', () => {
-    ['not json', '{}', '{"previousZoomLevel":"1"}', '{"previousZoomLevel":null}'].forEach((payload, index) => {
-      setDpr(1.1 + index * 0.1);
-      window.dispatchEvent(new Event('resize'));
-
-      guard.handlePageZoomReset(payload);
-    });
+    setDpr(1.1);
+    window.dispatchEvent(new Event('resize'));
+    guard.handlePageZoomReset('not json');
+    guard.handlePageZoomReset('{}');
+    guard.handlePageZoomReset({ previousZoomLevel: '1', requestId: sentIds()[0] });
 
     expect(stepChatZoom).not.toHaveBeenCalled();
   });
 
-  it('only clears a zoom persisted by an earlier session at startup', () => {
+  it('retries a gesture made before bridge readiness and replays it once', () => {
+    vi.mocked(sendBridgeEvent).mockReturnValueOnce(false);
+    setDpr(1.1);
+    window.dispatchEvent(new Event('resize'));
     window.dispatchEvent(new Event(BRIDGE_READY_EVENT));
-    expect(sentReasons()).toEqual(['startup']);
+    expect(sentIds()).toHaveLength(2);
+    const reply = { requestId: sentIds()[1], previousZoomLevel: 0.5 };
+    guard.handlePageZoomReset(reply);
+    guard.handlePageZoomReset(reply);
+    expect(stepChatZoom).toHaveBeenCalledExactlyOnceWith(1);
+  });
 
-    guard.handlePageZoomReset('{"previousZoomLevel":2.3}');
-
+  it('leaves chat zoom alone when a settings gesture is acknowledged back in chat', async () => {
+    leaveChat();
+    setDpr(1.1);
+    window.dispatchEvent(new Event('resize'));
+    leaveChat = (await import('./chatZoomGesture')).installChatZoomGestures();
+    guard.handlePageZoomReset({ requestId: sentIds()[0], previousZoomLevel: 0.5 });
     expect(stepChatZoom).not.toHaveBeenCalled();
   });
 
@@ -125,13 +140,14 @@ describe('chatZoomPageGuard', () => {
     window.dispatchEvent(new Event('resize'));
     setDpr(1.2);
     window.dispatchEvent(new Event('resize'));
-    expect(sentReasons()).toEqual(['zoom-change']);
+    expect(sentIds()).toHaveLength(1);
 
-    guard.handlePageZoomReset('{"previousZoomLevel":0.4}');
+    guard.handlePageZoomReset({ requestId: sentIds()[0], previousZoomLevel: 0.4 });
+    expect(sentIds()).toHaveLength(2);
 
     setDpr(1.3);
     window.dispatchEvent(new Event('resize'));
-    expect(sentReasons()).toEqual(['zoom-change', 'zoom-change']);
+    expect(sentIds()).toHaveLength(2);
   });
 
   it('recovers when Java never replies', () => {
@@ -143,7 +159,10 @@ describe('chatZoomPageGuard', () => {
 
     setDpr(1.2);
     window.dispatchEvent(new Event('resize'));
-    expect(sentReasons()).toEqual(['zoom-change', 'zoom-change']);
+    expect(sentIds()).toHaveLength(2);
+    guard.handlePageZoomReset({ requestId: sentIds()[0], previousZoomLevel: -0.4 });
+    guard.handlePageZoomReset({ requestId: sentIds()[1], previousZoomLevel: 0.4 });
+    expect(stepChatZoom).toHaveBeenCalledExactlyOnceWith(1);
   });
 
   it('ignores an unsolicited reply', () => {
@@ -160,7 +179,7 @@ describe('chatZoomPageGuard', () => {
     media.fire();
 
     expect(media.queries).toContain('(resolution: 1.25dppx)');
-    expect(sentReasons()).toEqual(['zoom-change']);
+    expect(sentIds()).toHaveLength(1);
   });
 
   it('does not report a media query change that leaves the ratio alone', () => {

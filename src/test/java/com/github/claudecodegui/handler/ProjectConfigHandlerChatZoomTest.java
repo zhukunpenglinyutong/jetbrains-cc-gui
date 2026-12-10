@@ -87,9 +87,9 @@ public class ProjectConfigHandlerChatZoomTest {
         ProjectConfigHandler handler = new ProjectConfigHandler(
                 new HandlerContext(null, null, null, settings, jsCallback), Runnable::run);
 
-        handler.handleResetPageZoom();
+        handler.handleResetPageZoom("7");
 
-        assertEquals(List.of("window.onPageZoomReset({\"previousZoomLevel\":0.0})"), calls);
+        assertEquals(List.of("window.onPageZoomReset({\"requestId\":\"7\",\"previousZoomLevel\":0.0})"), calls);
     }
 
     private static class RecordingSettings extends CodemossSettingsService {

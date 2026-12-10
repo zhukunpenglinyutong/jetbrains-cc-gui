@@ -264,7 +264,7 @@ public class SettingsHandler extends BaseMessageHandler {
                 this.projectConfigHandler.handleSetChatZoom(content);
                 return true;
             case "reset_page_zoom":
-                this.projectConfigHandler.handleResetPageZoom();
+                this.projectConfigHandler.handleResetPageZoom(content);
                 return true;
             case "browse_ui_font_file":
                 projectConfigHandler.handleBrowseUiFontFile();

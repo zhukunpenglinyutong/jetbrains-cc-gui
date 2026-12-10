@@ -1,5 +1,6 @@
 import { sendBridgeEvent } from './bridge';
 import { BRIDGE_READY_EVENT } from './bridgeStartup';
+import { isChatZoomActive } from './chatZoomGesture';
 import { stepChatZoom } from './chatZoomPreference';
 
 // Second line of defence behind the wheel interception in chatZoomGesture. Should a
@@ -11,11 +12,11 @@ import { stepChatZoom } from './chatZoomPreference';
 const REQUEST_TIMEOUT_MS = 2000;
 const ZOOM_EPSILON = 0.0001;
 
-type ResetReason = 'startup' | 'zoom-change';
-
 let trackedDpr: number | null = null;
 let mediaQuery: MediaQueryList | null = null;
-let inFlightReason: ResetReason | null = null;
+let sequence = 0;
+let inFlight: { id: string; replay: boolean } | null = null;
+let pendingReplay: boolean | null = null;
 let requestTimer: number | null = null;
 
 function readDpr(): number {
@@ -25,16 +26,22 @@ function readDpr(): number {
 function clearRequest(): void {
   if (requestTimer !== null) window.clearTimeout(requestTimer);
   requestTimer = null;
-  inFlightReason = null;
+  inFlight = null;
 }
 
-function requestReset(reason: ResetReason): void {
-  // Java reads the live zoom level, so one request also covers changes still pending.
-  if (inFlightReason !== null) return;
-  inFlightReason = reason;
-  sendBridgeEvent('reset_page_zoom', JSON.stringify({ reason }));
-  // A lost reply must not wedge the guard.
-  requestTimer = window.setTimeout(clearRequest, REQUEST_TIMEOUT_MS);
+function flushReset(): void {
+  if (inFlight || pendingReplay === null) return;
+  const request = { id: String(++sequence), replay: pendingReplay };
+  pendingReplay = null;
+  inFlight = request;
+  requestTimer = window.setTimeout(() => {
+    clearRequest();
+    flushReset();
+  }, REQUEST_TIMEOUT_MS);
+  if (!sendBridgeEvent('reset_page_zoom', request.id)) {
+    clearRequest();
+    pendingReplay = request.replay;
+  }
 }
 
 function syncTrackedDpr(): boolean {
@@ -51,18 +58,17 @@ function syncTrackedDpr(): boolean {
 
 function onDprSignal(): void {
   // Resizes also fire for plain window drags; only a real ratio change counts.
-  if (syncTrackedDpr()) requestReset('zoom-change');
+  if (syncTrackedDpr()) {
+    pendingReplay = isChatZoomActive();
+    flushReset();
+  }
 }
 
 /**
  * Java callback carrying the zoom level that was just put back to 0. A non-zero level
  * means the user's gesture changed the page zoom, so it is replayed as one zoom step.
  */
-export function handlePageZoomReset(payload: string | { previousZoomLevel?: unknown }): void {
-  const reason = inFlightReason;
-  clearRequest();
-  // The startup request only clears a zoom level persisted by an earlier session.
-  if (reason !== 'zoom-change') return;
+export function handlePageZoomReset(payload: string | { requestId?: unknown; previousZoomLevel?: unknown }): void {
   let parsed: unknown = payload;
   if (typeof payload === 'string') {
     try {
@@ -71,11 +77,16 @@ export function handlePageZoomReset(payload: string | { previousZoomLevel?: unkn
       return;
     }
   }
-  const level = parsed && typeof parsed === 'object'
-    ? (parsed as { previousZoomLevel?: unknown }).previousZoomLevel
-    : undefined;
-  if (typeof level !== 'number' || !Number.isFinite(level) || Math.abs(level) < ZOOM_EPSILON) return;
-  stepChatZoom(level > 0 ? 1 : -1);
+  if (!inFlight || !parsed || typeof parsed !== 'object' || !('requestId' in parsed)
+      || parsed.requestId !== inFlight.id) return;
+  const { replay } = inFlight;
+  clearRequest();
+  const level = 'previousZoomLevel' in parsed ? parsed.previousZoomLevel : undefined;
+  if (replay && isChatZoomActive() && typeof level === 'number' && Number.isFinite(level)
+      && Math.abs(level) >= ZOOM_EPSILON) {
+    stepChatZoom(level > 0 ? 1 : -1);
+  }
+  flushReset();
 }
 
 let installed: (() => void) | null = null;
@@ -85,19 +96,15 @@ export function installChatZoomPageGuard(target: Window = window): () => void {
   syncTrackedDpr();
   target.addEventListener('resize', onDprSignal);
 
-  // Chromium can restore a zoom level from an earlier session; it must not become the baseline.
-  const requestStartupReset = () => requestReset('startup');
-  target.addEventListener(BRIDGE_READY_EVENT, requestStartupReset);
-  if ((target as Window & { sendToJava?: unknown }).sendToJava) {
-    requestStartupReset();
-  }
+  target.addEventListener(BRIDGE_READY_EVENT, flushReset);
 
   const uninstall = () => {
     target.removeEventListener('resize', onDprSignal);
-    target.removeEventListener(BRIDGE_READY_EVENT, requestStartupReset);
+    target.removeEventListener(BRIDGE_READY_EVENT, flushReset);
     mediaQuery?.removeEventListener('change', onDprSignal);
     mediaQuery = null;
     clearRequest();
+    pendingReplay = null;
     trackedDpr = null;
     installed = null;
   };

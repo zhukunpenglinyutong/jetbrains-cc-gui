@@ -31,7 +31,6 @@ import {
 import { requestDependencyStatusUntilSettled, waitForBridge } from './utils/bridgeStartup';
 import type { UiFontConfig, CodeFontConfig } from './types/uiFontConfig';
 import { getFontSizeLevel, restoreFontSizeLevel } from './utils/fontSizePreference';
-import { installChatZoomGestures } from './utils/chatZoomGesture';
 import { handlePageZoomReset, installChatZoomPageGuard } from './utils/chatZoomPageGuard';
 import { restoreChatZoom } from './utils/chatZoomPreference';
 
@@ -752,8 +751,6 @@ if (typeof window !== 'undefined') {
   };
 }
 
-// Ctrl+wheel and pinch zoom the conversation area instead of the whole page.
-installChatZoomGestures();
 // If a gesture still changes the page zoom, Java resets it and the change becomes a zoom step.
 window.onPageZoomReset = handlePageZoomReset;
 installChatZoomPageGuard();
