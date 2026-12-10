@@ -310,7 +310,8 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     [getContentBlocks, findToolResult, currentSessionId],
   );
   return (
-    <div ref={containerRef} onContextMenu={handleMessageContextMenu}>
+    // The root carries the conversation zoom so Ctrl+wheel scales messages only, never the input area.
+    <div ref={containerRef} className="conversation-zoom" onContextMenu={handleMessageContextMenu}>
       {ctxMenu.visible && (
         <ContextMenu
           x={ctxMenu.x}

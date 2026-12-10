@@ -481,3 +481,15 @@ describe('MessageList container behaviour', () => {
     expect(screen.getByTestId('waiting-indicator')).toBeTruthy();
   });
 });
+
+describe('MessageList conversation zoom', () => {
+  afterEach(cleanup);
+
+  // Ctrl+wheel scales this root through --chat-zoom; the input area lives outside of it.
+  it('marks its root as the conversation zoom target', () => {
+    const { container } = renderList(makeMessages(2));
+
+    expect(container.firstElementChild?.className).toBe('conversation-zoom');
+    expect(screen.getAllByTestId('message-item')).toHaveLength(2);
+  });
+});
