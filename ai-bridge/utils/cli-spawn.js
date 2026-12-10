@@ -169,7 +169,7 @@ export function killChildTree(child, label) {
  *   returns true for a parsed stdout line, the child tree is killed and the
  *   stream is finished as a success (for CLIs that keep running after emitting
  *   a final result line, e.g. `mcode exec` exec.result).
- * @param {() => void} [options.onCloseBeforeEnd] - called before endStream once
+ * @param {(payload: { code: number|null, signal: NodeJS.Signals|null, hadError: boolean }) => void} [options.onCloseBeforeEnd] - called before endStream once
  * @param {(message: string) => void} [options.onError] - when set, called instead of
  *   writing `[SEND_ERROR]` (used by session-less ask paths: prompt enhance / commit)
  * @param {boolean} [options.emitEndStream=true] - when false, skip chat stream end markers
@@ -223,7 +223,7 @@ export function runCliStreaming({
       if (streamEnded) return;
       streamEnded = true;
       try {
-        onCloseBeforeEnd?.();
+        onCloseBeforeEnd?.(payload);
       } catch (error) {
         console.error(`[WARN][${label}] onCloseBeforeEnd failed:`, error?.message || error);
       }
@@ -343,7 +343,8 @@ export function runCliStreaming({
         && !intentionallyTerminated
         && code !== 0
         && signal !== 'SIGTERM'
-        && signal !== 'SIGINT') {
+        && signal !== 'SIGINT'
+        && signal !== 'SIGHUP') {
         // Decode the complete tail once: UTF-8 first, GBK retry on win32 only
         // (cmd.exe emits localized messages in the OEM codepage — GBK on
         // Chinese Windows — which a forced UTF-8 read turns into U+FFFD).
