@@ -723,20 +723,20 @@ export async function sendMessagePersistent(
  * Switches the permission mode on one live Gemini ACP session. Every supplied
  * identifier must match, since matching a different runtime can change its permissions.
  *
- * @returns {Promise<boolean>} Whether the mode was applied now; an ACP rejection rejects the promise.
+ * @returns {Promise<string>} The live switch status; an ACP rejection rejects the promise.
  */
 export async function setPermissionModePersistent(params = {}) {
   const targetMode = normalizePermissionMode(params?.permissionMode);
   const sessionId = typeof params?.sessionId === 'string' ? params.sessionId.trim() : '';
   const epoch = String(params?.runtimeSessionEpoch || params?.epoch || '').trim();
 
-  if (!sessionId && !epoch) return false;
+  if (!sessionId && !epoch) return 'not-applied';
   const matches = [...runtimes.values()].filter((runtime) =>
     !runtime.closed && runtime.client.alive
     && (!epoch || runtime.epoch === epoch)
     && (!sessionId || runtime.sessionId === sessionId)
   );
-  if (matches.length !== 1) return false;
+  if (matches.length !== 1) return 'not-applied';
 
   const [runtime] = matches;
   const { acpModeId } = resolveAgyAcpModeSpec(targetMode);
@@ -744,19 +744,19 @@ export async function setPermissionModePersistent(params = {}) {
     // Bridge-side auto-approval takes effect immediately on the active runtime.
     runtime.modeSwitchSeq += 1;
     runtime.live.permissionMode = targetMode;
-    return true;
+    return 'applied';
   }
   if (runtime.bypass) {
     // Spawned with --dangerously-skip-permissions; CLI cannot downgrade mid-process.
     // Keep live.permissionMode aligned with the process posture; the next turn spawns fresh.
-    return false;
+    return runtime.activeTurnCount > 0 ? 'deferred-until-next-turn' : 'not-applied';
   }
   const seq = ++runtime.modeSwitchSeq;
   if (!runtime.sessionReady) {
     // Session is still loading/creating; store targetMode so sendMessagePersistent
     // applies it once ensureSession settles.
     runtime.live.permissionMode = targetMode;
-    return false;
+    return 'deferred-until-session-ready';
   }
 
   await runtime.client.setMode(acpModeId);
@@ -765,7 +765,7 @@ export async function setPermissionModePersistent(params = {}) {
   if (runtime.modeSwitchSeq === seq) {
     runtime.live.permissionMode = targetMode;
   }
-  return true;
+  return 'applied';
 }
 
 export async function shutdownPersistentRuntimes() {

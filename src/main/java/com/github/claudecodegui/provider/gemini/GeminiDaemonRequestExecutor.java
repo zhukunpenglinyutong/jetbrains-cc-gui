@@ -86,7 +86,7 @@ class GeminiDaemonRequestExecutor {
         });
     }
 
-    CompletableFuture<Boolean> setPermissionMode(
+    CompletableFuture<GeminiCliBridge.PermissionModeSwitchResult> setPermissionMode(
             DaemonBridge daemon,
             String sessionId,
             String epoch,
@@ -100,6 +100,7 @@ class GeminiDaemonRequestExecutor {
             params.addProperty("runtimeSessionEpoch", epoch);
         }
         params.addProperty("permissionMode", mode != null ? mode : "default");
+        AtomicReference<String> status = new AtomicReference<>();
         return daemon.sendCommand("gemini.setPermissionMode", params, new DaemonBridge.DaemonOutputCallback() {
             @Override
             public void onLine(String line) { }
@@ -115,10 +116,25 @@ class GeminiDaemonRequestExecutor {
             }
 
             @Override
+            public void onResult(JsonObject response) {
+                if (response.has("result") && response.get("result").isJsonObject()) {
+                    JsonObject result = response.getAsJsonObject("result");
+                    if (result.has("status") && result.get("status").isJsonPrimitive()) {
+                        status.set(result.get("status").getAsString());
+                    }
+                }
+            }
+
+            @Override
             public void onComplete(boolean success) { }
-        }).exceptionally(error -> {
-            log.warn("[Gemini] Failed to push live permission mode", error);
-            return false;
+        }).handle((success, error) -> {
+            if (error != null || !Boolean.TRUE.equals(success)) {
+                if (error != null) {
+                    log.warn("[Gemini] Failed to push live permission mode", error);
+                }
+                return GeminiCliBridge.PermissionModeSwitchResult.FAILED;
+            }
+            return GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus(status.get());
         });
     }
 

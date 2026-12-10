@@ -1038,7 +1038,7 @@ async function runDaemonMain() {
     if (request.method === 'gemini.setPermissionMode') {
       const switchId = request.id || '0';
       geminiSetPermissionModePersistent(request.params || {})
-        .then((applied) => writeRawLine({ id: switchId, done: true, success: applied }))
+        .then((status) => writeRawLine({ id: switchId, done: true, success: true, result: { status } }))
         .catch((e) => {
           _originalStderrWrite(`[daemon] gemini.setPermissionMode error: ${e.message}\n`, 'utf8');
           writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });

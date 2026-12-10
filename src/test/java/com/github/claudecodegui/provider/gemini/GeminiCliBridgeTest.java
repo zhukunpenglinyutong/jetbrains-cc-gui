@@ -31,6 +31,20 @@ public class GeminiCliBridgeTest {
     }
 
     @Test
+    public void permissionModeSwitchStatusesAreMappedWithoutTreatingDeferredAsFailure() {
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.APPLIED,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("applied"));
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.DEFERRED_UNTIL_NEXT_TURN,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("deferred-until-next-turn"));
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.DEFERRED_UNTIL_SESSION_READY,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("deferred-until-session-ready"));
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.NOT_APPLIED,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("not-applied"));
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.FAILED,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("unknown"));
+    }
+
+    @Test
     public void stdinEnvKeyMatchesNodeStdinUtilsMap() {
         GeminiCliBridge bridge = new GeminiCliBridge();
         // ai-bridge/utils/stdin-utils.js STDIN_ENV_BY_PROVIDER.gemini

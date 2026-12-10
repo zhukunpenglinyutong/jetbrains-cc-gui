@@ -28,6 +28,24 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class GeminiCliBridge extends MarkerCliBridge {
 
+    public enum PermissionModeSwitchResult {
+        APPLIED,
+        DEFERRED_UNTIL_NEXT_TURN,
+        DEFERRED_UNTIL_SESSION_READY,
+        NOT_APPLIED,
+        FAILED;
+
+        static PermissionModeSwitchResult fromProtocolStatus(String status) {
+            return switch (status != null ? status : "") {
+                case "applied" -> APPLIED;
+                case "deferred-until-next-turn" -> DEFERRED_UNTIL_NEXT_TURN;
+                case "deferred-until-session-ready" -> DEFERRED_UNTIL_SESSION_READY;
+                case "not-applied" -> NOT_APPLIED;
+                default -> FAILED;
+            };
+        }
+    }
+
     private final GeminiHistoryReader historyReader;
     private final CodemossSettingsService settingsService = new CodemossSettingsService();
     private final GeminiDaemonCoordinator daemonCoordinator;
@@ -99,10 +117,10 @@ public class GeminiCliBridge extends MarkerCliBridge {
      * active ACP session switches mode (or enters bridge-side auto-approve)
      * mid-turn without cold-starting a daemon when none is alive.
      */
-    public CompletableFuture<Boolean> setPermissionModeLive(String sessionId, String epoch, String mode) {
+    public CompletableFuture<PermissionModeSwitchResult> setPermissionModeLive(String sessionId, String epoch, String mode) {
         DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
         if (daemon == null || !daemon.isAlive()) {
-            return CompletableFuture.completedFuture(false);
+            return CompletableFuture.completedFuture(PermissionModeSwitchResult.NOT_APPLIED);
         }
         return daemonRequestExecutor.setPermissionMode(daemon, sessionId, epoch, mode);
     }

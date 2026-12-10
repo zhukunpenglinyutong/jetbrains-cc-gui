@@ -1,14 +1,19 @@
 package com.github.claudecodegui.handler;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.SessionExecutionOwnership;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
+
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Handles native auto approval, full auto, and other permission mode get/set operations.
@@ -21,6 +26,7 @@ public class PermissionModeHandler {
 
     private final HandlerContext context;
     private final Gson gson = new Gson();
+    private final AtomicLong modeChangeSequence = new AtomicLong();
 
     public PermissionModeHandler(HandlerContext context) {
         this.context = context;
@@ -129,7 +135,7 @@ public class PermissionModeHandler {
                 // Push the new mode to the live runtime so it takes effect on the
                 // next tool call in the current turn, mirroring the TUI's instant
                 // mode switch instead of waiting for the next user message.
-                pushPermissionModeLive(effectiveMode);
+                pushPermissionModeLive(effectiveMode, session);
             } else {
                 LOG.warn("[PermissionModeHandler] WARNING: Session is null! Cannot set permission mode");
             }
@@ -142,7 +148,7 @@ public class PermissionModeHandler {
      * Notify the live AI Bridge runtime of a mode change so it applies
      * immediately to the in-progress conversation.
      */
-    private void pushPermissionModeLive(String mode) {
+    private void pushPermissionModeLive(String mode, ClaudeSession session) {
         try {
             String provider = this.context.getCurrentProvider();
             if (provider == null || provider.isEmpty()) {
@@ -158,10 +164,6 @@ public class PermissionModeHandler {
                 return;
             }
 
-            ClaudeSession session = this.context.getSession();
-            if (session == null) {
-                return;
-            }
             String sessionId = session.getSessionId();
             String epoch = session.getRuntimeSessionEpoch();
 
@@ -172,19 +174,43 @@ public class PermissionModeHandler {
                             return null;
                         });
             } else if (session.getCliBridge("gemini") instanceof GeminiCliBridge geminiBridge) {
+                Consumer<String> warning = captureGeminiWarning(session, mode);
                 geminiBridge.setPermissionModeLive(sessionId, epoch, mode)
-                        .thenAccept(applied -> {
-                            if (!Boolean.TRUE.equals(applied)) {
-                                LOG.info("[PermissionModeHandler] Gemini live mode switch deferred to next turn: mode=" + mode);
+                        .whenComplete((result, error) -> {
+                            if (error != null) {
+                                LOG.warn("[PermissionModeHandler] Gemini live mode push failed", error);
                             }
-                        })
-                        .exceptionally(ex -> {
-                            LOG.warn("[PermissionModeHandler] Gemini live mode push failed: " + ex.getMessage());
-                            return null;
+                            String key = switch (error == null ? result : GeminiCliBridge.PermissionModeSwitchResult.FAILED) {
+                                case DEFERRED_UNTIL_NEXT_TURN -> "toast.geminiPermissionModeDeferred";
+                                case NOT_APPLIED, FAILED -> "toast.geminiPermissionModeUnconfirmed";
+                                default -> null;
+                            };
+                            if (key != null) {
+                                ApplicationManager.getApplication().invokeLater(() -> warning.accept(ClaudeCodeGuiBundle.message(key)));
+                            }
                         });
             }
         } catch (Exception e) {
             LOG.warn("[PermissionModeHandler] Live mode push skipped: " + e.getMessage());
         }
+    }
+
+    /** Capture the page, turn and selection before the daemon answers. */
+    Consumer<String> captureGeminiWarning(ClaudeSession session, String mode) {
+        long sequence = modeChangeSequence.incrementAndGet();
+        SessionExecutionOwnership execution = session.getState().currentExecutionOwnership();
+        HandlerContext.JsSender reply = context.captureJavaScriptExecutor();
+        return message -> {
+            if (execution == null || modeChangeSequence.get() != sequence
+                    || context.getSession() != session
+                    || !"gemini".equals(context.getCurrentProvider())
+                    || !"gemini".equals(session.getProvider())
+                    || !execution.equals(session.getState().currentExecutionOwnership())
+                    || !execution.state().hasLiveTurn()
+                    || !mode.equals(session.getPermissionMode())) {
+                return;
+            }
+            reply.send("window.addToast?.(" + gson.toJson(message) + ", 'warning');");
+        };
     }
 }

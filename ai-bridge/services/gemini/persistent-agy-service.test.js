@@ -889,11 +889,72 @@ test('setPermissionModePersistent requires matching runtime identity', async () 
     ]) {
       assert.equal(await setPermissionModePersistent({
         ...mismatchedIdentity, permissionMode: 'auto',
-      }), false);
+      }), 'not-applied');
     }
     assert.deepEqual(modeCalls, ['default']);
-    assert.equal(await setPermissionModePersistent({ ...identity, permissionMode: 'auto' }), true);
+    assert.equal(await setPermissionModePersistent({ ...identity, permissionMode: 'auto' }), 'applied');
     assert.deepEqual(modeCalls, ['default', 'auto']);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent records a mode selected while the ACP session is loading', async () => {
+  await shutdownPersistentRuntimes();
+  let releaseSessionLoad;
+  let notifySessionLoadStarted;
+  const sessionLoadStarted = new Promise((resolve) => { notifySessionLoadStarted = resolve; });
+  const sessionLoad = new Promise((resolve) => { releaseSessionLoad = resolve; });
+  const modeCalls = [];
+  const client = stubClient({
+    async ensureSession() {
+      notifySessionLoadStarted();
+      await sessionLoad;
+      return { sessionId: FIRST_SESSION, resumed: true, created: false };
+    },
+    async setMode(modeId) { modeCalls.push(modeId); },
+  });
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'mode-during-load' };
+  try {
+    const turn = sendMessagePersistent({
+      ...identity,
+      message: 'run',
+      cwd: TMP_DIR,
+      permissionMode: 'default',
+    }, { clientFactory: () => client });
+    await sessionLoadStarted;
+
+    assert.equal(await setPermissionModePersistent({
+      ...identity,
+      permissionMode: 'plan',
+    }), 'deferred-until-session-ready');
+
+    releaseSessionLoad();
+    assert.equal((await turn).outcome, 'completed');
+    assert.deepEqual(modeCalls, ['plan']);
+  } finally {
+    releaseSessionLoad?.();
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent does not report a deferred downgrade for an idle bypass runtime', async () => {
+  await shutdownPersistentRuntimes();
+  const client = stubClient();
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'idle-bypass' };
+  try {
+    const turn = await sendMessagePersistent({
+      ...identity,
+      message: 'run',
+      cwd: TMP_DIR,
+      permissionMode: 'bypassPermissions',
+    }, { clientFactory: () => client });
+    assert.equal(turn.outcome, 'completed');
+
+    assert.equal(await setPermissionModePersistent({
+      ...identity,
+      permissionMode: 'plan',
+    }), 'not-applied');
   } finally {
     await shutdownPersistentRuntimes();
   }
@@ -998,21 +1059,21 @@ test('setPermissionModePersistent hot-swaps ACP modes and enables mid-turn bypas
   const turn = await startInFlightTurn({ epoch: 'live-swap', permissionMode: 'default' });
   try {
     // 1. Live switch among ACP-native modes calls session/set_mode immediately.
-    await setPermissionModePersistent({
+    assert.equal(await setPermissionModePersistent({
       sessionId: FIRST_SESSION,
       runtimeSessionEpoch: 'live-swap',
       permissionMode: 'auto',
-    });
+    }), 'applied');
     assert.deepEqual(turn.modeCalls, ['default', 'auto']);
 
     // 2. Live switch INTO bypassPermissions updates live.permissionMode without
     // sending session/set_mode('default'), and subsequent permission requests
     // auto-approve without invoking requestPermission.
-    await setPermissionModePersistent({
+    assert.equal(await setPermissionModePersistent({
       sessionId: FIRST_SESSION,
       runtimeSessionEpoch: 'live-swap',
       permissionMode: 'bypassPermissions',
-    });
+    }), 'applied');
     assert.deepEqual(turn.modeCalls, ['default', 'auto']);
 
     await turn.requestToolPermission('c-live', 99);
@@ -1029,20 +1090,20 @@ test('setPermissionModePersistent hot-swaps ACP modes and enables mid-turn bypas
 test('setPermissionModePersistent refuses downgrade on a bypass-spawned runtime without mutating live posture', async () => {
   const turn = await startInFlightTurn({ epoch: 'bypass-no-downgrade', permissionMode: 'bypassPermissions' });
   try {
-    const applied = await setPermissionModePersistent({
+    const switchStatus = await setPermissionModePersistent({
       sessionId: FIRST_SESSION,
       runtimeSessionEpoch: 'bypass-no-downgrade',
       permissionMode: 'plan',
     });
-    assert.equal(applied, false);
+    assert.equal(switchStatus, 'deferred-until-next-turn');
     assert.deepEqual(turn.modeCalls, []);
 
     await turn.requestToolPermission('c-bypass', 100);
     assert.equal(turn.getAskCount(), 0, 'bypass runtime posture must stay consistent until next turn spawns fresh');
     assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
 
-    const result = await turn.finish();
-    assert.equal(result.outcome, 'completed');
+    const completedTurn = await turn.finish();
+    assert.equal(completedTurn.outcome, 'completed');
   } finally {
     await shutdownPersistentRuntimes();
   }
@@ -1061,7 +1122,7 @@ test('setPermissionModePersistent preserves active mid-turn bypass when a subseq
       sessionId: FIRST_SESSION,
       runtimeSessionEpoch: 'reject-keeps-bypass',
       permissionMode: 'bypassPermissions',
-    }), true);
+    }), 'applied');
 
     await assert.rejects(setPermissionModePersistent({
       sessionId: FIRST_SESSION,
@@ -1107,11 +1168,11 @@ test('setPermissionModePersistent does not let a slow in-flight setMode overwrit
       sessionId: FIRST_SESSION,
       runtimeSessionEpoch: 'in-flight-vs-bypass',
       permissionMode: 'bypassPermissions',
-    }), true);
+    }), 'applied');
 
     // Earlier setMode('auto') resolves later and must NOT overwrite bypassPermissions.
     releaseAutoRpc();
-    assert.equal(await slowAutoSwitch, true);
+    assert.equal(await slowAutoSwitch, 'applied');
 
     await turn.requestToolPermission('c-race-bypass', 102);
     assert.equal(turn.getAskCount(), 0, 'stale in-flight setMode must not clobber newer mid-turn bypass');
