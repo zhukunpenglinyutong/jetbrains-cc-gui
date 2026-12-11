@@ -458,7 +458,7 @@ export const useAppChatController = ({
       enqueueMessage(content, attachments, metadata);
       return;
     }
-    if (hookHandleSubmit(content, attachments) === 'blocked') enqueueMessage(content, attachments, metadata);
+    if (hookHandleSubmit(content, attachments, metadata?.fileReferences) === 'blocked') enqueueMessage(content, attachments, metadata);
   }, [shouldEnqueue, turnBlocksSend, enqueueMessage, hookHandleSubmit, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
 
   // ── Chat-view computations (stage 5 of TASK-P1-01) ──

@@ -29,7 +29,7 @@ export interface UseMessageQueueOptions {
   /** Whether AI is currently processing */
   isLoading: boolean;
   /** Synchronous handoff: started a turn, handled locally, or refused the message. */
-  onExecute: (content: string, attachments?: Attachment[]) => MessageDispatchResult;
+  onExecute: (content: string, attachments?: Attachment[], fileReferences?: QueuedMessage['fileReferences']) => MessageDispatchResult;
   /** Changes only when a condition that refused dispatch can have changed. */
   retryKey?: unknown;
   recoveryScope?: QueueRecoveryScope;
@@ -96,16 +96,18 @@ export function useMessageQueue({
   recoveryScope,
 }: UseMessageQueueOptions): UseMessageQueueReturn {
   const backend = useQueueRecovery(recoveryScope);
-  const [paused, setPaused] = useState(false);
+  const [backupPaused, setBackupPaused] = useState(false);
+  const restoredIdsRef = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   const restoringRef = useRef(false);
   const dispatchingRef = useRef(false);
   const mutationVersionRef = useRef(0);
   const [dirty, setDirty] = useState(false);
   const unresolvedRestoreRef = useRef<QueuedMessage[] | null>(null);
+  const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  const paused = queue.length > 0 && (backupPaused || restoredIdsRef.current.size > 0);
   const latest = useRef({ isLoading, onExecute, paused, backend });
   latest.current = { isLoading, onExecute, paused, backend };
-  const [queue, setQueue] = useState<QueuedMessage[]>([]);
   // Timestamp of the last dispatch. The drain effect re-runs synchronously after
   // its own dequeue (queue state change) while `isLoading` is still false — the
   // execute path flips it only in the next render. Without a gate the effect
@@ -125,7 +127,6 @@ export function useMessageQueue({
     dispatchingRef.current = false;
     dispatchedAtRef.current = null;
     refusedRef.current = null;
-    setPaused(false);
     setBusy(false);
   }, [backend.token]);
 
@@ -133,7 +134,7 @@ export function useMessageQueue({
     const current = latest.current.backend;
     if (!current.enabled || !current.ready || restoringRef.current || dispatchingRef.current) return;
     void current.request('write', items).catch(() => {
-      if (latest.current.backend.token === current.token) setPaused(true);
+      if (latest.current.backend.token === current.token && queueRef.current.length) setBackupPaused(true);
     });
   }, []);
 
@@ -141,6 +142,13 @@ export function useMessageQueue({
     mutationVersionRef.current++;
     if (persist) setDirty(true);
     queueRef.current = next;
+    if (restoredIdsRef.current.size > 0) {
+      const retained = new Set(next.map(item => item.id));
+      for (const id of restoredIdsRef.current) {
+        if (!retained.has(id)) restoredIdsRef.current.delete(id);
+      }
+    }
+    if (!next.length) setBackupPaused(false);
     setQueue(next);
     if (persist) save(next);
   }, [save]);
@@ -189,8 +197,9 @@ export function useMessageQueue({
 
   // Clear entire queue
   const clearQueue = useCallback((keep?: (item: QueuedMessage) => boolean) => {
+    restoredIdsRef.current.clear();
+    setBackupPaused(false);
     commitQueue(keep ? queueRef.current.filter(keep) : [], false);
-    setPaused(false);
   }, [commitQueue]);
 
   /**
@@ -209,7 +218,7 @@ export function useMessageQueue({
 
   const recover = useCallback(async (action: 'restore' | 'retryItem' | 'discard' | 'list', owner?: string, itemId?: string) => {
     if (owner === '' && itemId) {
-      setPaused(true);
+      if (action !== 'discard') restoredIdsRef.current.add(itemId);
       commitQueue(action === 'discard' ? queueRef.current.filter(item => item.id !== itemId)
         : queueRef.current.map(item => item.id === itemId ? { ...item, dispatching: false } : item));
       return;
@@ -221,7 +230,6 @@ export function useMessageQueue({
     unresolvedRestoreRef.current = before;
     restoringRef.current = true;
     setBusy(true);
-    if (action !== 'discard') setPaused(true);
     try {
       const reply = await current.request(action, queueRef.current, owners, itemId);
       if (latest.current.backend.token !== current.token) return;
@@ -230,6 +238,7 @@ export function useMessageQueue({
         const liveIds = new Set(queueRef.current.map(item => item.id));
         const restored = (reply.items ?? []).filter(item => !previousIds.has(item.id) && !liveIds.has(item.id));
         for (const item of restored) {
+          restoredIdsRef.current.add(item.id);
           // Re-key restored quote tokens so they cannot overwrite the open draft's registry.
           if (item.quotes) {
             const quotes: Record<string, string> = {};
@@ -247,7 +256,7 @@ export function useMessageQueue({
       restoringRef.current = false;
       save(queueRef.current);
     } catch {
-      if (latest.current.backend.token === current.token) setPaused(true);
+      if (latest.current.backend.token === current.token) setBackupPaused(true);
     } finally {
       if (latest.current.backend.token === current.token) setBusy(false);
     }
@@ -265,7 +274,7 @@ export function useMessageQueue({
     if (refusedRef.current?.id === nextMessage.id && Object.is(refusedRef.current.retryKey, retryKey)) return;
     const execute = () => {
       restoreQuotes(nextMessage.quotes);
-      const result = latest.current.onExecute(nextMessage.content, nextMessage.attachments);
+      const result = latest.current.onExecute(nextMessage.content, nextMessage.attachments, nextMessage.fileReferences ?? {});
       if (result !== 'started' && result !== 'handled') {
         refusedRef.current = { id: nextMessage.id, retryKey };
         return false;
@@ -285,6 +294,7 @@ export function useMessageQueue({
         await binding.request('write', queueRef.current.map(item => item.id === nextMessage.id ? { ...item, dispatching: true } : item));
         // Editing, switching, pausing, or a newly started turn can overtake disk I/O.
         if (!latest.current.backend.ready || latest.current.backend.token !== binding.token || latest.current.isLoading || latest.current.paused
+            || restoringRef.current
             || queueRef.current[0]?.id !== nextMessage.id) return;
         outcomeKnown = false;
         execute();
@@ -293,7 +303,7 @@ export function useMessageQueue({
         if (!outcomeKnown && latest.current.backend.token === binding.token) {
           commitQueue(queueRef.current.map(item => item.id === nextMessage.id ? { ...item, dispatching: true } : item), false);
         }
-        if (latest.current.backend.token === binding.token) setPaused(true);
+        if (latest.current.backend.token === binding.token && queueRef.current.length) setBackupPaused(true);
       } finally {
         if (latest.current.backend.token !== binding.token) return;
         try {
@@ -306,7 +316,7 @@ export function useMessageQueue({
             setDirty(false);
           }
         } catch {
-          if (latest.current.backend.token === binding.token) setPaused(true);
+          if (latest.current.backend.token === binding.token && queueRef.current.length) setBackupPaused(true);
         }
         if (latest.current.backend.token !== binding.token) return;
         dispatchingRef.current = false;
@@ -325,13 +335,18 @@ export function useMessageQueue({
     clearQueue,
     reorder,
     hasQueuedMessages: queue.length > 0,
-    shouldEnqueue: () => queueRef.current.length > 0 || latest.current.paused || dispatchingRef.current || restoringRef.current,
+    shouldEnqueue: () => queueRef.current.length > 0 || dispatchingRef.current || restoringRef.current,
     recovery: { status: recoveryScope?.sessionId || backend.status === 'error'
       ? (dirty && backend.status === 'saved' && dispatchingRef.current ? 'saving' : backend.status) : 'unbound',
       candidates: backend.candidates, paused, busy,
       restore: (owner, itemId) => { void recover(itemId ? 'retryItem' : 'restore', owner, itemId); },
       discard: (owner, itemId) => { void recover('discard', owner, itemId); },
-      resume: () => { refusedRef.current = null; setPaused(false); },
+      resume: () => {
+        refusedRef.current = null;
+        restoredIdsRef.current.clear();
+        setBackupPaused(false);
+        setQueue([...queueRef.current]);
+      },
       retry: () => {
         if (unresolvedRestoreRef.current) { void recover('list'); return; }
         if (!backend.ready) backend.retry();

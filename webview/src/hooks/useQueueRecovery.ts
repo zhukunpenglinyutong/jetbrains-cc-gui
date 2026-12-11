@@ -87,18 +87,20 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
     const run = async (): Promise<QueueRecoveryReply> => {
       if (!binding.valid) throw new Error('STALE_BINDING');
       const transportItems: unknown[] = [];
-      for (const item of items ?? []) {
+      const writesSnapshot = action === 'write' || action === 'restore' || action === 'retryItem';
+      const snapshotAttachments = new WeakSet<Attachment>();
+      for (const item of writesSnapshot ? items ?? [] : []) {
         const attachments = [];
         for (const attachment of item.attachments ?? []) {
           let blobHash = binding.attachmentHashes.get(attachment);
-          if (!blobHash || !binding.sentAttachments.has(attachment)) {
+          if (!blobHash || (!binding.sentAttachments.has(attachment) && !snapshotAttachments.has(attachment))) {
             const uploaded = await queueRecoveryRequest({ action: 'putAttachment', ...binding.scope,
               owner: binding.owner, attachment });
             if (!uploaded.blobHash) throw new Error('INVALID_ATTACHMENT');
             blobHash = uploaded.blobHash;
             binding.attachmentHashes.set(attachment, blobHash);
-            binding.sentAttachments.add(attachment);
           }
+          snapshotAttachments.add(attachment);
           attachments.push({ id: attachment.id, fileName: attachment.fileName, mediaType: attachment.mediaType, blobHash });
         }
         transportItems.push({ ...item, attachments: item.attachments ? attachments : undefined });
@@ -106,19 +108,22 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
       const reply = await queueRecoveryRequest({ action, ...binding.scope, owner: binding.owner,
         revision: ++binding.revision, items: transportItems, sourceOwners, itemId });
       if (!binding.valid) throw new Error('STALE_BINDING');
-      if (action === 'write' || action === 'restore' || action === 'retryItem') {
-        items?.forEach(item => item.attachments?.forEach(attachment => binding.sentAttachments.add(attachment)));
+      if (writesSnapshot) {
+        // The host may delete a blob once the last committed reference is removed.
+        binding.sentAttachments = snapshotAttachments;
       }
       if (reply.candidates) setCandidates(reply.candidates);
       return reply;
     };
-    const result = binding.chain.catch(() => {}).then(run);
+    const result = binding.chain.catch(() => {}).then(run).catch((error: unknown) => {
+      binding.sentAttachments = new WeakSet();
+      throw error;
+    });
     binding.chain = result;
     return result.then(reply => {
       if (binding.valid && --pendingRef.current === 0) setStatus('saved');
       return reply;
     }).catch((error: unknown) => {
-      binding.sentAttachments = new WeakSet();
       if (binding.valid) { pendingRef.current--; setStatus('error'); }
       throw error;
     });

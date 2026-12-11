@@ -6,8 +6,9 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
   test.setTimeout(90000);
   const snapshots = new Map<string, QueuedMessage[]>();
   const blobs = new Map<string, { id: string; fileName: string; mediaType: string; data: string }>();
-  const sent: string[] = [];
+  const sent: { text: string; fileTags: { displayPath: string; absolutePath: string }[] | null }[] = [];
   const reference = 'C:/workspace/src/App.tsx#L2-L4';
+  const draftReference = 'C:/workspace/other.txt#L1';
   let count = 0;
   await context.exposeBinding('queueTestHost', async ({ page }, raw: string) => {
     const split = raw.indexOf(':');
@@ -52,7 +53,9 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
       return { requestId: payload.requestId, ok: true, owner: current, revision: 0, items: snapshots.get(current),
         candidates: [...snapshots].filter(([owner, items]) => owner !== current && items.length).map(([owner, items]) => ({ owner, revision: 1, items })) };
     }
-    if (action === 'send_message' || action === 'send_message_with_attachments') sent.push(payload.text);
+    if (action === 'send_message' || action === 'send_message_with_attachments') {
+      sent.push({ text: payload.text, fileTags: payload.fileTags });
+    }
     if (action === 'get_dependency_status') await page.evaluate(() => window.updateDependencyStatus?.(JSON.stringify({
       'claude-sdk': { status: 'installed', meetsMinimumVersion: true }, 'codex-sdk': { status: 'installed', meetsMinimumVersion: true },
     })));
@@ -90,6 +93,8 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
   await draft.press('End');
   await first.evaluate(value => window.insertCodeSnippetAtCursor?.('@' + value), reference);
   await expect(draft.locator('.file-tag')).toHaveAttribute('data-file-path', reference);
+  const originalPath = await draft.locator('.file-tag').getAttribute('data-absolute-path');
+  expect(originalPath).toBeTruthy();
   await draft.press('Enter');
   await expect(first.locator('.message-queue-item')).toHaveCount(1);
   await first.locator('input[type=file]').first().setInputFiles([
@@ -110,6 +115,11 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
   await reopened.locator('.message-queue-item').filter({ hasText: 'second with attachment' }).locator('.message-queue-edit').click();
   await expect(reopened.locator('.input-editable')).toContainText('second with attachment');
   await expect(reopened.locator('.attachment-tag, .attachment-item').first()).toBeVisible();
+  await reopened.evaluate(value => window.insertCodeSnippetAtCursor?.('@' + value), draftReference);
+  await expect(reopened.locator('.input-editable .file-tag')).toHaveAttribute('data-file-path', draftReference);
   await reopened.getByRole('button', { name: 'Continue sending', exact: true }).click();
-  await expect.poll(() => sent).toEqual(['first @' + reference]);
+  await expect.poll(() => sent).toEqual([{
+    text: 'first @' + reference,
+    fileTags: [{ displayPath: reference, absolutePath: originalPath }],
+  }]);
 });

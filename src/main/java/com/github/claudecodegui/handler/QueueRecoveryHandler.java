@@ -40,6 +40,7 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
         super(context);
         this.store = store;
         this.executor = executor;
+        context.setSessionChanged(this::retireReplacedSessions);
     }
 
     @Override
@@ -123,6 +124,14 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
                     owner = store.bind(key, boundAlive);
                 }
                 bindings.put(owner, new Binding(key, requestedSession, session, boundAlive));
+                String activeOwner = owner;
+                bindings.keySet().removeIf(previousOwner -> {
+                    if (previousOwner.equals(activeOwner)) {
+                        return false;
+                    }
+                    store.release(previousOwner);
+                    return true;
+                });
                 response.addProperty("owner", owner);
                 response.addProperty("revision", store.revision(key, owner));
             } else {
@@ -179,11 +188,28 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
         return request.has(name) && !request.get(name).isJsonNull() ? request.get(name).getAsString() : null;
     }
 
+    private synchronized void retireReplacedSessions() {
+        if (disposed) {
+            return;
+        }
+        executor.execute(() -> {
+            ClaudeSession current = context.getSession();
+            bindings.entrySet().removeIf(entry -> {
+                if (entry.getValue().session() == current) {
+                    return false;
+                }
+                store.release(entry.getKey());
+                return true;
+            });
+        });
+    }
+
     public synchronized void dispose() {
         if (disposed) {
             return;
         }
         disposed = true;
+        context.setSessionChanged(null);
         executor.execute(() -> {
             bindings.keySet().forEach(store::release);
             bindings.clear();

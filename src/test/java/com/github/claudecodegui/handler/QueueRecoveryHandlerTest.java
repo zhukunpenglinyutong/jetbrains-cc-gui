@@ -79,6 +79,26 @@ public class QueueRecoveryHandlerTest {
     }
 
     @Test
+    public void sessionReplacementRetiresTheOldOwnerWithoutAnotherBridgeRequest() {
+        Fixture fixture = fixture("old-thread");
+        String owner = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", owner);
+        write.addProperty("revision", 1);
+        write.add("items", items());
+        assertTrue(fixture.send(write).get("ok").getAsBoolean());
+
+        fixture.context.setSession(session("other-thread"));
+        fixture.executor.drain();
+        // Reattaching the old object cannot revive its retired owner.
+        fixture.context.setSession(fixture.session);
+        JsonObject rebound = fixture.bind(owner);
+        assertNotEquals(owner, rebound.get("owner").getAsString());
+        JsonObject candidate = rebound.getAsJsonArray("candidates").get(0).getAsJsonObject();
+        assertEquals(owner, candidate.get("owner").getAsString());
+        assertEquals(items(), candidate.get("items"));
+    }
+
+    @Test
     public void invalidSnapshotsReturnCorrelatedErrorsAndDisposalIsIdempotent() {
         Fixture fixture = fixture("native-thread");
         String owner = fixture.bind(null).get("owner").getAsString();

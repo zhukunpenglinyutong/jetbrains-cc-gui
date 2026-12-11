@@ -62,7 +62,7 @@ describe('useMessageQueue', () => {
   });
 
   const renderQueue = (initialLoading: boolean) => {
-    const onExecute = vi.fn((_content: string, _attachments?: Attachment[]) => 'started' as const);
+    const onExecute = vi.fn((_content: string, _attachments?: Attachment[], _references?: Record<string, string>) => 'started' as const);
     const hook = renderHook(() => {
       // Drive `isLoading` through real component state so the auto-execute
       // path sees the same setState semantics as production, where
@@ -70,8 +70,8 @@ describe('useMessageQueue', () => {
       const [loading, setLoading] = useState(initialLoading);
       const queueApi = useMessageQueue({
         isLoading: loading,
-        onExecute: (content: string, attachments?: Attachment[]) => {
-          onExecute(content, attachments);
+        onExecute: (content, attachments, fileReferences) => {
+          onExecute(content, attachments, fileReferences);
           setLoading(true);
           return 'started';
         },
@@ -97,7 +97,7 @@ describe('useMessageQueue', () => {
     });
 
     expect(onExecute).toHaveBeenCalledTimes(1);
-    expect(onExecute).toHaveBeenCalledWith('queued message', undefined);
+    expect(onExecute).toHaveBeenCalledWith('queued message', undefined, {});
     expect(result.current.queueApi.queue).toHaveLength(0);
     expect(result.current.queueApi.hasQueuedMessages).toBe(false);
   });
@@ -130,14 +130,14 @@ describe('useMessageQueue', () => {
       result.current.setLoading(false);
     });
     expect(onExecute).toHaveBeenCalledTimes(1);
-    expect(onExecute).toHaveBeenCalledWith('first', undefined);
+    expect(onExecute).toHaveBeenCalledWith('first', undefined, {});
     expect(result.current.queueApi.queue).toHaveLength(1);
 
     act(() => {
       result.current.setLoading(false);
     });
     expect(onExecute).toHaveBeenCalledTimes(2);
-    expect(onExecute).toHaveBeenLastCalledWith('second', undefined);
+    expect(onExecute).toHaveBeenLastCalledWith('second', undefined, {});
     expect(result.current.queueApi.queue).toHaveLength(0);
   });
 
@@ -151,7 +151,7 @@ describe('useMessageQueue', () => {
     });
 
     expect(onExecute).toHaveBeenCalledTimes(1);
-    expect(onExecute).toHaveBeenCalledWith('late arrival', undefined);
+    expect(onExecute).toHaveBeenCalledWith('late arrival', undefined, {});
     expect(result.current.queueApi.queue).toHaveLength(0);
   });
 
@@ -166,7 +166,7 @@ describe('useMessageQueue', () => {
       result.current.setLoading(false);
     });
 
-    expect(onExecute).toHaveBeenCalledWith('with file', [attachment]);
+    expect(onExecute).toHaveBeenCalledWith('with file', [attachment], {});
   });
 
   it('does not execute messages removed from the queue', () => {
@@ -249,7 +249,7 @@ describe('useMessageQueue', () => {
     // 'second' too — overlapping sends on one Codex thread hit the
     // thread-writer lock conflict.
     expect(onExecute).toHaveBeenCalledTimes(1);
-    expect(onExecute).toHaveBeenCalledWith('first', undefined);
+    expect(onExecute).toHaveBeenCalledWith('first', undefined, {});
     expect(hook.result.current.queue.map(m => m.content)).toEqual(['second']);
   });
 
@@ -280,7 +280,7 @@ describe('useMessageQueue', () => {
       hook.result.current.queueApi.enqueue('next round');
     });
     expect(onExecute).toHaveBeenCalledTimes(2);
-    expect(onExecute).toHaveBeenLastCalledWith('next round', undefined);
+    expect(onExecute).toHaveBeenLastCalledWith('next round', undefined, {});
   });
 
   it('dequeueForEdit removes the message and returns its content and attachments', () => {
@@ -365,7 +365,7 @@ describe('useMessageQueue', () => {
       result.current.setLoading(false);
     });
 
-    expect(onExecute).toHaveBeenCalledExactlyOnceWith('kept for later', undefined);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('kept for later', undefined, {});
   });
 
   it('never dispatches a message taken for editing just as the turn ended', () => {
@@ -392,7 +392,7 @@ describe('useMessageQueue', () => {
 
     // The edited message is in the draft now, so sending it too would send it twice.
     expect(taken.map(message => message?.content)).toEqual(['edit me']);
-    expect(onExecute).toHaveBeenCalledExactlyOnceWith('send me', undefined);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('send me', undefined, {});
     expect(result.current.queue).toEqual([]);
   });
 

@@ -72,6 +72,46 @@ it('preserves mixed payloads, appends old tasks by ID, and waits for explicit re
   expect(result.current.recovery.candidates[0].items[0].id).toBe('uncertain');
 });
 
+it('keeps restored work paused when a refused switch rebinds the same session', async () => {
+  const execute = vi.fn(() => 'started' as const);
+  const { result, rerender } = renderHook(({ transitioning }) => useMessageQueue({
+    isLoading: transitioning, onExecute: execute, recoveryScope: { ...scope, transitioning },
+  }), { initialProps: { transitioning: false } });
+  await waitFor(() => expect(result.current.recovery.candidates).toHaveLength(1));
+  act(() => result.current.recovery.restore());
+  await waitFor(() => expect(result.current.queue).toHaveLength(2));
+  expect(result.current.recovery.paused).toBe(true);
+
+  rerender({ transitioning: true });
+  rerender({ transitioning: false });
+  await waitFor(() => expect(request.mock.calls.filter(([request]) => request.action === 'bind')).toHaveLength(2));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  expect(result.current.recovery.paused).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
+
+  act(() => result.current.recovery.resume());
+  await waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  expect(execute).toHaveBeenCalledWith(expect.stringContaining('@a.ts#L1-L2'), [file], { 'a.ts#L1-L2': '/project/a.ts' });
+});
+
+it.each(['edit', 'remove'] as const)('releases the pause when the last restored task is removed by %s', async method => {
+  candidates[0].items = [candidates[0].items[1]];
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({ isLoading: false, onExecute: execute, recoveryScope: scope }));
+  await waitFor(() => expect(result.current.recovery.candidates).toHaveLength(1));
+  act(() => result.current.recovery.restore());
+  await waitFor(() => expect(result.current.recovery.paused).toBe(true));
+  act(() => {
+    const id = result.current.queue[0].id;
+    if (method === 'edit') expect(result.current.dequeueForEdit(id)?.id).toBe(id);
+    else result.current.dequeue(id);
+  });
+  expect(result.current.recovery.paused).toBe(false);
+  expect(result.current.shouldEnqueue()).toBe(false);
+  expect(execute).not.toHaveBeenCalled();
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+});
+
 it('persists the dispatch marker before execution and only drains one model turn', async () => {
   const execute = vi.fn(() => {
     expect(stored[0].dispatching).toBe(true);
@@ -303,6 +343,28 @@ it('preserves uploaded image bytes while reordering and removing tasks that shar
   await waitFor(() => expect(stored).toHaveLength(1));
   expect(stored[0].attachments).toEqual([file]);
   expect(request.mock.calls.filter(([value]) => value.action === 'putAttachment')).toHaveLength(uploadsBeforeReorder);
+});
+
+it('uploads an edited attachment again after its last saved reference is removed', async () => {
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async value => {
+    const reply = await original(value);
+    if (value.action === 'write' && stored.length === 0) blobs.clear();
+    return reply;
+  });
+  const { result } = renderHook(() => useMessageQueue({ isLoading: true, onExecute: () => 'started', recoveryScope: scope }));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  let id = '';
+  act(() => { id = result.current.enqueue('before edit', [file]); });
+  await waitFor(() => expect(stored[0]?.attachments).toEqual([file]));
+
+  let draft: QueuedMessage | undefined;
+  act(() => { draft = result.current.dequeueForEdit(id); });
+  await waitFor(() => expect(blobs.size).toBe(0));
+  act(() => result.current.enqueue('after edit', draft?.attachments));
+  await waitFor(() => expect(stored[0]).toMatchObject({ content: 'after edit', attachments: [file] }));
+  expect(request.mock.calls.filter(([value]) => value.action === 'putAttachment')).toHaveLength(2);
+  expect(result.current.recovery.status).toBe('saved');
 });
 
 it('ignores a late ordinary backup failure after another conversation has taken ownership', async () => {
