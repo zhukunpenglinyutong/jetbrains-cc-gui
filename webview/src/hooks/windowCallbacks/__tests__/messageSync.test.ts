@@ -712,16 +712,56 @@ describe('appendOptimisticMessageIfMissing steer bubbles', () => {
     expect(superseded[1]).toBe(persisted);
   });
 
-  it('still matches an optimistic tail that is itself a pending steer', () => {
+  it('R3: keeps two pending steers with identical text and distinct steerIds across a refresh', () => {
+    // The author reproduced this with two pending "continue" messages one
+    // second apart: different steerIds, but only the first bubble survived a
+    // snapshot refresh. The second bubble (the optimistic tail) was matched to
+    // the first by text+time and collapsed. Pending steers must be matched by
+    // steerId only.
+    const firstTs = '2026-04-26T10:00:01.000Z';
+    const secondTs = '2026-04-26T10:00:02.000Z';
+    const first = makeUserMsg('continue', {
+      isOptimistic: true, steered: true, steerId: 'steer-1', steerPending: true,
+      timestamp: firstTs, raw: { steerId: 'steer-1', steered: true } as any,
+    });
+    const second = makeUserMsg('continue', {
+      isOptimistic: true, steered: true, steerId: 'steer-2', steerPending: true,
+      timestamp: secondTs, raw: { steerId: 'steer-2', steered: true } as any,
+    });
+    // Snapshot knows neither pending steer yet.
+    const next = [makeAssistantMsg('working on it')];
+
+    const result = appendOptimisticMessageIfMissing([first, second], next);
+
+    expect(result.filter(m => m.content === 'continue')).toHaveLength(2);
+    expect(result.some(m => (m as any).steerId === 'steer-1')).toBe(true);
+    expect(result.some(m => (m as any).steerId === 'steer-2')).toBe(true);
+    // The second bubble stays where it happened, not folded into the first.
+    const idx1 = result.findIndex(m => (m as any).steerId === 'steer-1');
+    const idx2 = result.findIndex(m => (m as any).steerId === 'steer-2');
+    expect(idx2).toBeGreaterThan(idx1);
+  });
+
+  it('R3: a pending steer tail is kept when the snapshot row has no matching steerId', () => {
     const ts = new Date().toISOString();
     const steer = makeSteerBubble('continue', 'steer-1', ts);
-    const backendCopy = makeUserMsg('continue', { timestamp: ts });
+    // A backend row with the same text/time but NO steerId is not this steer's
+    // copy — it may be another "continue" steer (review item R3). Keep the
+    // pending bubble so it cannot be swallowed by a text-only match.
+    const unrelated = makeUserMsg('continue', { timestamp: ts });
 
-    const result = appendOptimisticMessageIfMissing([steer], [backendCopy]);
+    const result = appendOptimisticMessageIfMissing([steer], [unrelated]);
 
-    // The tail optimistic merge matched the backend copy: exactly one row.
-    expect(result).toHaveLength(1);
-    expect(result[0]).toBe(backendCopy);
+    expect(result).toHaveLength(2);
+    expect(result.some(m => (m as any).steerId === 'steer-1')).toBe(true);
+
+    // When the snapshot DOES carry the id, the bubble is deduplicated.
+    const withId = makeUserMsg('continue', {
+      timestamp: ts, raw: { steerId: 'steer-1' } as any,
+    });
+    const deduped = appendOptimisticMessageIfMissing([steer], [withId]);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0]).toBe(withId);
   });
 });
 

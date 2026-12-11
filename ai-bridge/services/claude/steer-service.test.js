@@ -95,7 +95,7 @@ test('steerMessagePersistent writes a ledger record', async () => {
     assert.equal(written[0].sessionId, 'session-1');
     assert.equal(written[0].record.steerUuid, result.steerUuid);
     assert.equal(written[0].record.steerId, 'attempt-1');
-    assert.equal(written[0].record.text, 'use the other file');
+    assert.equal(written[0].record.text, undefined, 'ledger must not store a second copy of the prompt');
     assert.equal(typeof written[0].record.timestamp, 'number');
     assert.equal(written[0].record.origin, undefined, 'ledger record must not carry origin');
   } finally {
@@ -500,21 +500,36 @@ test('D7: cancel returns false -> folded at result (CLI already took the steer),
   assert.ok(events.every(e => e.event !== 'requeue' && e.status !== 'requeued'), 'no requeue signal');
 });
 
-test('D7: a thrown cancel is treated as refused -> folded at result, no dispose', async () => {
+test('R-2: a thrown cancel leaves delivery unknown — no folded/success receipt and no resend', async () => {
+  // A transport error is not evidence either way. The old code set
+  // cancelled=false and folded the steer, showing "Inserted into this turn"
+  // for a message that may never have been delivered. Keep it unsettled so a
+  // later authoritative receipt (or abort) is the only thing that settles it.
   const { runtime } = resultRuntime({ cancelImpl: async () => { throw new Error('cancel failed'); } });
   const { value, events } = await captureEventsAsync(() => settleSteersOnResult(runtime, null));
 
   assert.equal(value.needsDispose, false);
-  assert.equal(events.filter(e => e.event === 'steer_result' && e.status === 'folded').length, 2);
-  assert.equal(events.filter(e => e.status === 'undelivered').length, 0);
+  assert.equal(value.deferredToAbort, false);
+  assert.equal(events.filter(e => e.event === 'steer_result').length, 0,
+    'a thrown cancel must not emit any terminal receipt');
+  assert.equal(events.filter(e => e.status === 'folded').length, 0,
+    'no success/folded badge from a transport error');
+  assert.equal(events.filter(e => e.status === 'undelivered').length, 0,
+    'no undelivered badge either — delivery is unknown');
+  assert.ok(events.every(e => e.event !== 'requeue' && e.status !== 'requeued'), 'no automatic resend');
+  assert.equal(runtime.pendingSteers.size, 2, 'pending stays for a later authoritative receipt');
+  assert.equal(runtime.settledSteerUuids.size, 0, 'nothing settled');
 });
 
-test('D7: missing cancelAsyncMessage is treated as refused -> folded at result', async () => {
+test('R-2: missing cancelAsyncMessage leaves delivery unknown, no success badge', async () => {
+  // No cancel control means there is no evidence the CLI took the steer; it
+  // must not be reported as folded just like a thrown cancel.
   const { runtime } = resultRuntime({ extra: { query: {} } });
   const { value, events } = await captureEventsAsync(() => settleSteersOnResult(runtime, null));
   assert.equal(value.needsDispose, false);
-  assert.equal(events.filter(e => e.status === 'folded').length, 2);
-  assert.equal(events.filter(e => e.status === 'undelivered').length, 0);
+  assert.equal(events.filter(e => e.event === 'steer_result').length, 0,
+    'no receipt without evidence tied to the message id');
+  assert.equal(runtime.pendingSteers.size, 2, 'pending stays unsettled');
 });
 
 test('D7: no pending steers -> no events, no dispose', async () => {

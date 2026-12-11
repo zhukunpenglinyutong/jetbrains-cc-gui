@@ -239,6 +239,16 @@ const appendLastOptimisticMessage = (
 
   const matchFn = (m: ClaudeMessage) => {
     if (m.type !== 'user') return false;
+    // A pending steer bubble is matched ONLY by its own steerId — never by
+    // text or time. Two "continue" steers sent a second apart have distinct
+    // ids but identical words; a text/time match collapsed the second bubble
+    // onto the first row on refresh (review item R3). When the snapshot does
+    // carry the copy it is matched here and deduplicated; otherwise the
+    // pending-steer branch at the end re-attaches the bubble by id.
+    if (isPendingSteerTail) {
+      const pendingId = getSteerIdOfMessage(optimisticMsg);
+      return !!pendingId && getSteerIdOfMessage(m) === pendingId;
+    }
     if (getUserMessageComparableContent(m) !== optimisticText) return false;
     const candidateTime = getMessageTimestampMs(m) ?? Number.NaN;
     if (!Number.isFinite(candidateTime) || !Number.isFinite(optimisticTime)) return false;
@@ -246,7 +256,7 @@ const appendLastOptimisticMessage = (
   };
 
   let matchedIndex = nextList.findIndex(matchFn);
-  if (matchedIndex < 0 && optimisticText) {
+  if (matchedIndex < 0 && optimisticText && !isPendingSteerTail) {
     for (let i = nextList.length - 1; i >= 0; i -= 1) {
       const candidate = nextList[i];
       if (candidate?.type !== 'user') continue;

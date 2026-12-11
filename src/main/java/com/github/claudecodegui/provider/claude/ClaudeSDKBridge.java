@@ -911,12 +911,26 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
      * @param runtimeSessionEpoch runtime epoch the webview steered under
      * @return daemon {@code done} result, or a local reject when no daemon is live
      */
+    static final long STEER_REPLY_TIMEOUT_MS = 10_000;
+
     public CompletableFuture<JsonObject> steerLive(
             String steerId,
             String text,
             List<ClaudeSession.Attachment> attachments,
             String sessionId,
             String runtimeSessionEpoch
+    ) {
+        return steerLive(steerId, text, attachments, sessionId, runtimeSessionEpoch, STEER_REPLY_TIMEOUT_MS);
+    }
+
+    /** Test seam: the reply timeout is injectable so a late rejection can be exercised. */
+    CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionId,
+            String runtimeSessionEpoch,
+            long replyTimeoutMs
     ) {
         DaemonBridge db = this.daemonCoordinator.getCurrentDaemonBridge();
         if (db == null || !db.isAlive()) {
@@ -934,7 +948,50 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
         }
 
         CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
+        // Once the 10 s future has timed out the daemon reply can still arrive
+        // (attachment processing may take longer). A late explicit reject is
+        // authoritative — the CLI never took the message — so forward it as a
+        // process-level steer_result event that settles the webview row even
+        // though the original future is already done (review item R1).
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final Consumer<JsonObject> lateReceiptSink = receipt -> {
+            JsonObject event = new JsonObject();
+            event.addProperty("type", "daemon");
+            event.addProperty("event", "steer_result");
+            event.addProperty("sessionId", sessionId != null ? sessionId : "");
+            event.addProperty("runtimeSessionEpoch", runtimeSessionEpoch != null ? runtimeSessionEpoch : "");
+            for (String key : new String[] {"steerId", "status", "reason", "steerUuid"}) {
+                if (receipt.has(key) && receipt.get(key).isJsonPrimitive()) {
+                    event.add(key, receipt.get(key));
+                }
+            }
+            db.dispatchSyntheticDaemonEvent("steer_result", event);
+        };
         DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            private void settle(JsonObject result) {
+                // Exactly one terminal resolution: the first reply (onResult,
+                // onError or onComplete) wins. A late reply after the timeout
+                // is still forwarded so the webview can restore the row.
+                if (!settled.compareAndSet(false, true)) {
+                    return;
+                }
+                // isCompletedExceptionally() is the timeout signal: on-time
+                // results and local rejects complete the future normally, so
+                // there is no race with the timeout task.
+                if (resultFuture.isCompletedExceptionally()) {
+                    SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
+                    JsonObject receipt = new JsonObject();
+                    receipt.addProperty("steerId", steerId != null ? steerId : "");
+                    receipt.addProperty("sessionId", sessionId != null ? sessionId : "");
+                    receipt.addProperty("status", outcome.getStatus());
+                    if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
+                        receipt.addProperty("reason", outcome.getReason());
+                    }
+                    lateReceiptSink.accept(receipt);
+                    return;
+                }
+                resultFuture.complete(result);
+            }
             @Override
             public void onLine(String line) {
                 // The steer command emits no streaming lines; its answer is the
@@ -944,28 +1001,21 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
             public void onStderr(String text) { }
             @Override
             public void onResult(JsonObject response) {
-                if (resultFuture.isDone()) {
-                    return;
-                }
                 JsonObject result = response != null && response.has("result")
                         && response.get("result").isJsonObject()
                         ? response.getAsJsonObject("result")
                         : null;
-                resultFuture.complete(result != null ? result : steerReject(steerId, "no_active_turn"));
+                settle(result != null ? result : steerReject(steerId, "no_active_turn"));
             }
             @Override
             public void onError(String error) {
-                if (!resultFuture.isDone()) {
-                    resultFuture.complete(steerReject(steerId, "runtime_closed"));
-                }
+                settle(steerReject(steerId, "runtime_closed"));
             }
             @Override
             public void onComplete(boolean success) {
-                if (!resultFuture.isDone()) {
-                    // Completed without a result object: the daemon never
-                    // answered with an acceptance decision.
-                    resultFuture.complete(steerReject(steerId, "no_active_turn"));
-                }
+                // Completed without a result object: the daemon never answered
+                // with an acceptance decision.
+                settle(steerReject(steerId, "no_active_turn"));
             }
         };
 
@@ -982,11 +1032,13 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
             return CompletableFuture.completedFuture(steerReject(steerId, "runtime_closed"));
         }
 
-        // A timeout is not a reject: the request is not cancelled on the daemon
-        // side, so it can still inject the steer. SteerReceiptMapper turns the
-        // null result into an unconfirmed accepted receipt so the webview keeps
-        // the row in the steering state instead of putting it back in the queue.
-        return resultFuture.orTimeout(10, TimeUnit.SECONDS).exceptionally(ex -> null);
+        // Java stops waiting after 10 s, but the daemon request is not
+        // cancelled: the callback above keeps listening and forwards a late
+        // explicit reject as a process-level steer_result receipt (R1).
+        resultFuture.orTimeout(replyTimeoutMs, TimeUnit.MILLISECONDS);
+        // A timeout is not a reject: SteerReceiptMapper turns the null result
+        // into an unconfirmed accept so the webview keeps the row steering.
+        return resultFuture.exceptionally(ex -> null);
     }
 
     /**

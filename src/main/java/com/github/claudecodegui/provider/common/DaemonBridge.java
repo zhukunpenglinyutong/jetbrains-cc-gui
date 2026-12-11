@@ -1151,6 +1151,15 @@ public class DaemonBridge {
         }
     }
 
+    /**
+     * Dispatch a locally generated process-level event (e.g. a steer reply
+     * arriving after the request's 10 s timeout) through the same listener
+     * path as a daemon line, so the host treats it exactly like a live one.
+     */
+    public void dispatchSyntheticDaemonEvent(String event, JsonObject payload) {
+        this.dispatchDaemonEvent(event, payload);
+    }
+
     private void dispatchDaemonEvent(String event, JsonObject payload) {
         for (DaemonEventListener listener : this.eventListeners) {
             try {

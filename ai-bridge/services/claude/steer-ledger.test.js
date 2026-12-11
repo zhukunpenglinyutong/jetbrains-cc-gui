@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appendSteer, hasSteer, __testing } from './steer-ledger.js';
+import { appendSteer, hasSteer, deleteSteerLedger, __testing } from './steer-ledger.js';
 
 function withTempBaseDir(run) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'steer-ledger-'));
@@ -20,7 +20,6 @@ function makeRecord(steerUuid, overrides = {}) {
   return {
     steerUuid,
     steerId: `attempt-${steerUuid}`,
-    text: `text for ${steerUuid}`,
     timestamp: 1700000000000,
     sessionId: 'session-1',
     ...overrides,
@@ -40,10 +39,11 @@ test('appendSteer then hasSteer hits the steer uuid and misses unrelated ones', 
   assert.equal(lines.length, 2, 'one line per appended steer');
   const parsed = JSON.parse(lines[0]);
   assert.deepEqual(
-    { steerUuid: parsed.steerUuid, steerId: parsed.steerId, text: parsed.text, timestamp: parsed.timestamp, sessionId: parsed.sessionId },
+    { steerUuid: parsed.steerUuid, steerId: parsed.steerId, timestamp: parsed.timestamp, sessionId: parsed.sessionId },
     makeRecord('uuid-1'),
     'stored record keeps the full contract fields'
   );
+  assert.equal(parsed.text, undefined, 'the prompt text must not be persisted');
 }));
 
 test('hasSteer is scoped to the requested session', () => withTempBaseDir(async () => {
@@ -54,19 +54,32 @@ test('hasSteer is scoped to the requested session', () => withTempBaseDir(async 
   assert.equal(await hasSteer('session-1', ''), false, 'empty uuid is simply a miss');
 }));
 
-test('per-session cap drops the oldest entries beyond 500', () => withTempBaseDir(async () => {
-  const total = 503;
+test('R5: a 501st steer keeps the first id so both badges survive a history reload', () => withTempBaseDir(async () => {
+  // A 500-entry cap evicted uuid-1 when uuid-501 arrived, so an old steer row
+  // still present in history was read as a generic attachment and lost its
+  // badge. Ids are tiny; keep every one while the history exists.
+  const total = 501;
   for (let i = 1; i <= total; i += 1) {
     await appendSteer('session-1', makeRecord(`uuid-${i}`));
   }
 
   const file = __testing.ledgerPathFor('session-1');
   const lines = fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean);
-  assert.equal(lines.length, 500, 'ledger must be capped at 500 entries');
-  assert.equal(await hasSteer('session-1', 'uuid-1'), false, 'oldest entry evicted');
-  assert.equal(await hasSteer('session-1', 'uuid-3'), false, 'third-oldest entry evicted');
-  assert.equal(await hasSteer('session-1', 'uuid-4'), true, '500th-from-last entry retained');
-  assert.equal(await hasSteer('session-1', `uuid-${total}`), true, 'newest entry retained');
+  assert.equal(lines.length, total, 'no eviction: every steer id is retained');
+  assert.equal(await hasSteer('session-1', 'uuid-1'), true, 'the first insertion is still recognised');
+  assert.equal(await hasSteer('session-1', `uuid-${total}`), true, 'the 501st insertion is recognised');
+}));
+
+test('R4: deleteSteerLedger removes the session file (including records written by this version)', () => withTempBaseDir(async () => {
+  await appendSteer('session-1', makeRecord('uuid-1'));
+  const file = __testing.ledgerPathFor('session-1');
+  assert.equal(fs.existsSync(file), true);
+
+  await deleteSteerLedger('session-1');
+  assert.equal(fs.existsSync(file), false, 'ledger file is gone after session deletion');
+  assert.equal(await hasSteer('session-1', 'uuid-1'), false);
+  // Idempotent: a session that had no ledger is fine too.
+  await deleteSteerLedger('session-1');
 }));
 
 test('concurrent appends for one session all land (no lost update)', () => withTempBaseDir(async () => {

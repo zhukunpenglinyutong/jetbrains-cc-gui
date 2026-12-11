@@ -236,7 +236,9 @@ export async function steerMessagePersistent(params, deps) {
     await deps.appendSteer(ledgerSessionId, {
       steerUuid: uuid,
       steerId,
-      text: params.message || '',
+      // Prompt text is deliberately not recorded: the history reader needs
+      // only the uuid, and a deleted session must not leave a copy of its
+      // messages behind in the ledger (review item R4).
       timestamp: Date.now(),
     });
     // R1-2: the ledger write is real file I/O. Re-check the turn AFTER it — a
@@ -394,14 +396,19 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
     }
 
     const cancel = runtime.query?.cancelAsyncMessage;
-    let cancelled = false;
+    // Three states, not two: a thrown cancel is a transport error, so delivery
+    // is UNKNOWN. Treating it as a refused cancel folded the steer and showed
+    // the user a success badge for a message that may never have been taken.
+    // It must stay unsettled (no receipt, no auto-resend) until evidence tied
+    // to this uuid arrives — a later fold/abort owns settlement.
+    let cancellation = 'unknown';
     if (typeof cancel === 'function') {
       try {
         // The SDK resolves with a boolean (response.cancelled); do not inspect
         // r.cancelled — a wrapped object shape is not what this SDK returns.
-        cancelled = (await cancel.call(runtime.query, uuid)) === true;
+        cancellation = (await cancel.call(runtime.query, uuid)) === true ? 'cancelled' : 'refused';
       } catch {
-        cancelled = false;
+        cancellation = 'unknown';
       }
     }
 
@@ -410,16 +417,19 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
       break;
     }
 
-    if (cancelled) {
+    if (cancellation === 'cancelled') {
       // Cancellation succeeded: the CLI never took the steer. It is genuinely
       // undelivered and the row stays settled (never auto-requeued).
       emitUndelivered(runtime, uuid, record, 'cancelled');
-    } else {
+    } else if (cancellation === 'refused') {
       // The CLI refused the cancel because it already dequeued the uuid into
       // the live/next turn. That is a delivery, not a failure — reporting
       // `undelivered` here is what caused the message to be re-sent twice.
       emitFoldedAtResult(runtime, uuid, record);
     }
+    // 'unknown': no terminal receipt from a transport error. Keep the pending
+    // entry and the uuid unsettled so a later authoritative fold/reject (or
+    // the abort path) is the only thing that can settle it. Never resend.
   }
   return outcome;
 }

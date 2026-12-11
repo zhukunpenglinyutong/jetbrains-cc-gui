@@ -328,6 +328,13 @@ class HistoryDeleteService {
         String projectRoot = context.getProject() == null ? projectPath : context.getProject().getBasePath();
         String historyCwd = reader.resolveRepositoryHistoryCwd(sessionId, projectPath, projectRoot, context.getSettingsService());
         int[] result = deleteClaudeSession(sessionId, historyCwd);
+        // A steer ledger survives normal history deletion and holds a copy of
+        // the injected prompt. Once the chat history is gone the ids are no
+        // longer needed, so remove the ledger too (review item R4). This also
+        // cleans up records written by this version that still carry text.
+        if (result[0] == 1) {
+            deleteSteerLedger(sessionId);
+        }
         return new DeleteResult(result[0] == 1, result[1]);
     }
 
@@ -606,6 +613,27 @@ class HistoryDeleteService {
         }
         String fileName = path.getFileName().toString();
         return fileName.endsWith("-" + sessionId + ".jsonl");
+    }
+
+    /**
+     * Remove a session's steer ledger. The writer stores it at
+     * {@code <real home>/.codemoss/steer-ledger/<sessionId>.jsonl}; Java mirrors
+     * that path here so a deleted session leaves no copy of its steered prompt
+     * text behind (review item R4). A missing file is not an error.
+     *
+     * @param sessionId already validated as a single safe path segment
+     */
+    private void deleteSteerLedger(String sessionId) {
+        try {
+            String home = NodeDetector.resolveHomeForFileOps();
+            if (home == null || home.isEmpty() || !isValidSessionId(sessionId)) {
+                return;
+            }
+            Path ledger = Paths.get(home, ".codemoss", "steer-ledger", sessionId + ".jsonl").normalize();
+            Files.deleteIfExists(ledger);
+        } catch (Exception e) {
+            LOG.warn("[HistoryHandler] Could not delete steer ledger for " + sessionId + ": " + e.getMessage());
+        }
     }
 
     /**

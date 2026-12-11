@@ -218,6 +218,31 @@ describe('steerCallbacks state machine', () => {
     expect(hook.result.current.messages).toHaveLength(0);
   });
 
+  it('R1: a rejection after the 60 s UI backstop is still delivered and restores the row', () => {
+    // Java times out its original future after 10 s and maps it to an
+    // unconfirmed accept. The UI then clears the pending badge at 60 s / turn
+    // end. A daemon reject can still arrive after both: the webview must
+    // preserve that late reply, restore the queue item and clear the bubble.
+    const { harness, hook } = renderSteer();
+    act(() => { hook.result.current.queue.enqueue('late reject after timeout'); });
+    const id = hook.result.current.queue.queue[0].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+
+    // Java delivered the unconfirmed accept, then the UI backstop fired.
+    receipt({ steerId, sessionId: 'session-a', status: 'accepted' });
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+
+    // The daemon finished attachment processing and rejects the insertion.
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'no_active_turn' });
+
+    expect(hook.result.current.queue.queue.map(item => item.content)).toEqual(['late reject after timeout']);
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.messages).toHaveLength(0);
+    expect(harness.addToast).toHaveBeenCalledWith(expect.any(String), 'warning');
+  });
+
   it('ignores receipts for another session and keeps the attempt pending', () => {
     const { harness, hook } = renderSteer();
     act(() => { hook.result.current.queue.enqueue('other session'); });
