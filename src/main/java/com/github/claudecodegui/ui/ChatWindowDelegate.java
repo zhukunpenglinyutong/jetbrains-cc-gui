@@ -1037,7 +1037,7 @@ public class ChatWindowDelegate {
         }
 
         UsagePushService usagePushService = new UsagePushService(context);
-        usagePushService.pushCurrentUsageIfAvailable(resolveModelContextLimitForRecovery(
+        usagePushService.pushCurrentUsageIfAvailable(() -> resolveModelContextLimitForRecovery(
                 session.getProvider(),
                 session.getModel(),
                 session.getCwd(),

@@ -1,10 +1,13 @@
 package com.github.claudecodegui.util;
 
+import com.github.claudecodegui.provider.CustomModelContextWindowProvider;
 import com.github.claudecodegui.provider.grok.GrokContextUsageBuilder;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.google.gson.JsonObject;
 
 import java.util.List;
+import java.util.OptionalInt;
+import java.util.function.IntSupplier;
 
 /**
  * Utility class for token usage calculation across providers.
@@ -112,6 +115,18 @@ public final class TokenUsageUtils {
             }
         }
         return Math.max(0, fallbackMaxTokens);
+    }
+
+    /** Resolves the display limit without changing the provider's recorded usage snapshot. */
+    public static int resolveContextWindow(JsonObject usage, String provider, String model, IntSupplier fallback) {
+        if ("codex".equalsIgnoreCase(provider)) {
+            OptionalInt configured = CustomModelContextWindowProvider.getInstance().getContextWindow(provider, model);
+            if (configured.isPresent()) {
+                return configured.getAsInt();
+            }
+        }
+        int reported = extractMaxTokens(usage, 0);
+        return reported > 0 ? reported : Math.max(0, fallback.getAsInt());
     }
 
     /**

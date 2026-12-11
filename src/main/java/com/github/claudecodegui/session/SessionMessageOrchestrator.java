@@ -1323,15 +1323,16 @@ public class SessionMessageOrchestrator {
 
     private void restoreTokenUsage(List<JsonObject> serverMessages) {
         try {
-            JsonObject lastUsage = TokenUsageUtils.findLastUsageFromRawMessages(serverMessages, state.getProvider());
+            String provider = state.getProvider();
+            JsonObject lastUsage = TokenUsageUtils.findLastUsageFromRawMessages(serverMessages, provider);
             if (lastUsage == null) {
                 return;
             }
 
-            int usedTokens = TokenUsageUtils.extractContextTokens(lastUsage, state.getProvider());
-            int fallbackMaxTokens = ModelProviderHandler.resolveContextLimit(
-                    state.getProvider(), state.getModel(), state.getCwd(), state.getRuntimeSupplierId(state.getProvider()));
-            int maxTokens = TokenUsageUtils.extractMaxTokens(lastUsage, fallbackMaxTokens);
+            int usedTokens = TokenUsageUtils.extractContextTokens(lastUsage, provider);
+            String model = state.getModel();
+            int maxTokens = TokenUsageUtils.resolveContextWindow(lastUsage, provider, model, () ->
+                    ModelProviderHandler.resolveContextLimit(provider, model, state.getCwd(), state.getRuntimeSupplierId(provider)));
             usageDisplay.show(usedTokens, maxTokens);
             LOG.debug("Restored token usage from history: " + usedTokens + " / " + maxTokens);
         } catch (Exception e) {
