@@ -1008,15 +1008,7 @@ public class GeminiHistoryReader {
                 break;
             }
             case TOOL: {
-                byte[] callBlob = null;
-                for (byte[] blob : fields.messages(5)) {
-                    ProtoFields nested = ProtoFields.parse(blob);
-                    byte[] candidate = nested.first(4);
-                    if (candidate != null) {
-                        callBlob = candidate;
-                        break;
-                    }
-                }
+                byte[] callBlob = extractToolCallBlob(fields);
                 String toolSummary = null;
                 String resultText = null;
                 ProtoFields render = fields.firstMessage(140);
@@ -1095,6 +1087,50 @@ public class GeminiHistoryReader {
         emittedToolUseIds.add(dedupeId);
         out.add(buildToolUseMessage(dedupeId, name.trim(), parseToolInput(argsJson)));
         return dedupeId;
+    }
+
+    /** Parsed {@code invoke_subagent} call id and {@code field 140.2} result text from a tool step. */
+    record SubagentToolResult(String callId, String resultText) {}
+
+    private static byte[] extractToolCallBlob(ProtoFields fields) {
+        for (byte[] blob : fields.messages(5)) {
+            byte[] candidate = ProtoFields.parse(blob).first(4);
+            if (candidate != null) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Extracts the call id and {@code field 140.2} result text for an {@code invoke_subagent}
+     * {@code step_type = 132} payload, skipping non-subagent tools and tool input parameters.
+     */
+    static SubagentToolResult extractSubagentToolResult(byte[] stepPayload) {
+        if (stepPayload == null || stepPayload.length == 0) {
+            return null;
+        }
+        ProtoFields fields = ProtoFields.parse(stepPayload);
+        byte[] callBlob = extractToolCallBlob(fields);
+        if (callBlob == null) {
+            return null;
+        }
+        ProtoFields call = ProtoFields.parse(callBlob);
+        String name = call.string(2);
+        if (name == null || !"invoke_subagent".equalsIgnoreCase(name.trim())) {
+            return null;
+        }
+        String callId = call.string(1);
+        if (callId == null || callId.isBlank()) {
+            return null;
+        }
+        for (byte[] renderBlob : fields.messages(140)) {
+            String resultText = toolResultBody(ProtoFields.parse(renderBlob));
+            if (resultText != null && !resultText.isBlank()) {
+                return new SubagentToolResult(callId.trim(), resultText);
+            }
+        }
+        return null;
     }
 
     private static JsonObject parseToolInput(String argsJson) {

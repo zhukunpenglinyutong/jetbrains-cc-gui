@@ -1645,6 +1645,169 @@ export function extractStepToolCalls(stepType, payload) {
   return calls;
 }
 
+function consumesEntireProtobufMessage(buf) {
+  let i = 0;
+  try {
+    while (i < buf.length) {
+      const tagRes = readVarint(buf, i);
+      if (!tagRes) return false;
+      i = tagRes.end;
+      const field = Math.floor(tagRes.value / 8);
+      const wire = tagRes.value & 0x7;
+      if (field <= 0) return false;
+      if (wire === 0) {
+        const next = skipVarint(buf, i);
+        if (next === null) return false;
+        i = next;
+      } else if (wire === 1) {
+        if (i + 8 > buf.length) return false;
+        i += 8;
+      } else if (wire === 2) {
+        const lenRes = readVarint(buf, i);
+        if (!lenRes) return false;
+        i = lenRes.end;
+        if (lengthEndsWalk(lenRes.value, i, buf.length)) return false;
+        i += lenRes.value;
+      } else if (wire === 5) {
+        if (i + 4 > buf.length) return false;
+        i += 4;
+      } else {
+        return false;
+      }
+    }
+    return i === buf.length;
+  } catch {
+    return false;
+  }
+}
+
+function isPrintableUtf8(buf) {
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function unwrapToolResultField1(blob) {
+  if (!blob || blob.length < 2 || blob[0] !== 0x0a || !consumesEntireProtobufMessage(blob)) {
+    return '';
+  }
+  const lenRes = readVarint(blob, 1);
+  if (!lenRes) return '';
+  const firstFieldEnd = lenRes.end + lenRes.value;
+  if (isPrintableUtf8(blob) && firstFieldEnd !== blob.length) {
+    return '';
+  }
+  return decodeUtf8Text(blob.subarray(lenRes.end, firstFieldEnd));
+}
+
+/**
+ * Extract the stored tool result text from a `step_type = 132` protobuf payload
+ * (`field 140 -> field 2`, unwrapping `field 1` when protobuf-wrapped).
+ * Mirrors `GeminiHistoryReader.toolResultBody`.
+ *
+ * @param {Uint8Array|Buffer} payload
+ * @returns {string}
+ */
+export function extractStepToolResultText(payload) {
+  if (!payload || !(payload instanceof Uint8Array || Buffer.isBuffer(payload))) {
+    return '';
+  }
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  if (buf.length === 0) return '';
+  let direct = '';
+  let unwrapped = '';
+  try {
+    walkLengthDelimited(buf, (field, renderBlob) => {
+      if (field !== 140) return false;
+      walkLengthDelimited(renderBlob, (innerField, valueBlob) => {
+        if (innerField !== 2 || valueBlob.length === 0) return false;
+        const nested = unwrapToolResultField1(valueBlob);
+        if (nested && nested.trim()) {
+          unwrapped = nested;
+          return true;
+        }
+        if (!direct) {
+          const text = decodeUtf8Text(valueBlob);
+          if (text && text.trim()) direct = text;
+        }
+        return false;
+      });
+      return Boolean(unwrapped);
+    });
+  } catch {
+    // Keep whatever parsed cleanly
+  }
+  return unwrapped || direct;
+}
+
+/**
+ * Read all stored non-empty tool result texts (`step_type = 132`, `idx > minStepIdx`)
+ * keyed by `callId` in a single SQLite snapshot copy.
+ *
+ * @param {string} convId
+ * @param {string} [cliHome]
+ * @param {number} [minStepIdx]
+ * @returns {Map<string, string>}
+ */
+export function readStoredToolResultsSince(convId, cliHome, minStepIdx = -1) {
+  const results = new Map();
+  const normalizedId = normalizeConversationId(convId);
+  if (!normalizedId) return results;
+  const baseHome = cliHome || homedir();
+  const dbPath = join(baseHome, '.gemini', 'antigravity-cli', 'conversations', `${normalizedId}.db`);
+  if (!fs.existsSync(dbPath)) return results;
+  const minIdx = Number.isInteger(minStepIdx) ? minStepIdx : -1;
+  withConversationSnapshot(normalizedId, cliHome, 'failed to read stored tool results', (db) => {
+    try {
+      const rows = db.prepare(
+        'SELECT step_payload FROM steps WHERE step_type = 132 AND idx > ? ORDER BY idx DESC'
+      ).all(minIdx);
+      for (const row of rows) {
+        if (!row?.step_payload) continue;
+        const calls = extractStepToolCalls(132, row.step_payload);
+        if (calls.length === 0) continue;
+        const text = extractStepToolResultText(row.step_payload);
+        if (!text) continue;
+        for (const call of calls) {
+          if (call.callId && !results.has(call.callId)) {
+            results.set(call.callId, text);
+          }
+        }
+      }
+    } catch {
+      // Best-effort snapshot read
+    }
+  });
+  return results;
+}
+
+/**
+ * Read the stored result text for a specific `toolCallId` from a conversation's
+ * SQLite database (`step_type = 132`). Used by ACP turns when `agy acp` omits
+ * `rawOutput`/`content` on `invoke_subagent` `tool_call_update` notifications.
+ *
+ * @param {string} convId
+ * @param {string} toolCallId
+ * @param {string} [cliHome]
+ * @param {number} [minStepIdx]
+ * @returns {string}
+ */
+export function readStoredToolResultText(convId, toolCallId, cliHome, minStepIdx = -1) {
+  const targetCallId = typeof toolCallId === 'string' ? toolCallId.trim() : '';
+  if (!targetCallId) return '';
+  return readStoredToolResultsSince(convId, cliHome, minStepIdx).get(targetCallId) || '';
+}
+
 export function readTurnStoredSnapshot(convId, cliHome) {
   const normalizedId = normalizeConversationId(convId);
   if (!normalizedId) return null;
@@ -1709,6 +1872,18 @@ export function readTurnStoredSnapshot(convId, cliHome) {
         }
       }
 
+      const allStoredToolCallIds = new Set();
+      if (cols.has('step_payload')) {
+        const allToolRows = db.prepare(
+          'SELECT step_type, step_payload FROM steps WHERE step_type IN (15, 132) AND step_payload IS NOT NULL'
+        ).all();
+        for (const toolRow of allToolRows) {
+          for (const call of extractStepToolCalls(toolRow.step_type, toolRow.step_payload)) {
+            if (call.callId) allStoredToolCallIds.add(call.callId);
+          }
+        }
+      }
+
       return {
         conversationId: normalizedId,
         maxUserIdx,
@@ -1718,6 +1893,7 @@ export function readTurnStoredSnapshot(convId, cliHome) {
         usageByIdx,
         toolCallsByIdx,
         storedToolCallIds: new Set([...toolCallsByIdx.values()].map(call => call.callId).filter(Boolean)),
+        allStoredToolCallIds,
         agentToolCalls,
       };
     } catch {

@@ -21,6 +21,7 @@ import {
   normalizeConversationId,
   normalizeGeminiModelId,
   normalizeSentinelPath,
+  readStoredToolResultsSince,
   readTurnCompactionCheckpoint,
   readTurnStoredSnapshot,
   resolveIdleReapMinutes,
@@ -153,28 +154,38 @@ runtimeCleanupTimer.unref();
 export function extractAcpToolOutput(update) {
   if (!update || typeof update !== 'object') return '';
 
+  const isEmptyPlainObject = (obj) => {
+    const proto = Object.getPrototypeOf(obj);
+    return (proto === Object.prototype || proto === null) && Object.keys(obj).length === 0;
+  };
+
+  const extractContentBlocks = (items) => items
+    .map((item) => {
+      if (typeof item === 'string') return item;
+      if (!item || typeof item !== 'object') return '';
+      if (typeof item.text === 'string') return item.text;
+      if (typeof item.content === 'string') return item.content;
+      if (item.content && typeof item.content === 'object' && typeof item.content.text === 'string') {
+        return item.content.text;
+      }
+      if (item.type === 'diff' && typeof item.path === 'string') {
+        return `Updated ${item.path}`;
+      }
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+
   const fromValue = (val) => {
     if (val == null) return '';
     if (typeof val === 'string') return val;
     if (Array.isArray(val)) {
-      const parts = val
-        .map((item) => {
-          if (typeof item === 'string') return item;
-          if (!item || typeof item !== 'object') return '';
-          if (typeof item.text === 'string') return item.text;
-          if (item.content && typeof item.content === 'object') {
-            if (typeof item.content.text === 'string') return item.content.text;
-            if (typeof item.content === 'string') return item.content;
-          }
-          if (item.type === 'diff' && typeof item.path === 'string') {
-            return `Updated ${item.path}`;
-          }
-          return '';
-        })
-        .filter(Boolean);
-      if (parts.length > 0) return parts.join('\n');
+      if (val.length === 0) return '';
+      const blockText = extractContentBlocks(val);
+      if (blockText) return blockText;
     }
     if (typeof val === 'object') {
+      if (isEmptyPlainObject(val)) return '';
       if (typeof val.message === 'string' && val.message) return val.message;
       if (typeof val.output === 'string' && val.output) return val.output;
       if (typeof val.text === 'string' && val.text) return val.text;
@@ -188,20 +199,22 @@ export function extractAcpToolOutput(update) {
   };
 
   if (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== '') {
-    return fromValue(update.rawOutput);
-  }
-  if (update.content !== undefined && update.content !== null) {
-    const text = fromValue(update.content);
+    const text = fromValue(update.rawOutput);
     if (text) return text;
   }
-  if (update.error !== undefined && update.error !== null) {
-    return fromValue(update.error);
+  if (update.content !== undefined && update.content !== null) {
+    // ACP content is always a ToolCallContent[] block list; an empty list (or blocks
+    // carrying no text) represents missing output and must never serialize to "[]".
+    const text = Array.isArray(update.content)
+      ? extractContentBlocks(update.content)
+      : fromValue(update.content);
+    if (text) return text;
   }
-  if (update.output !== undefined && update.output !== null) {
-    return fromValue(update.output);
-  }
-  if (update.result !== undefined && update.result !== null) {
-    return fromValue(update.result);
+  for (const field of ['error', 'output', 'result']) {
+    if (update[field] !== undefined && update[field] !== null) {
+      const text = fromValue(update[field]);
+      if (text) return text;
+    }
   }
   return '';
 }
@@ -236,9 +249,12 @@ export function createAgyAcpTurnHandler({
   emitToolUse = (payload) => emitToolUseMessage(payload),
   emitToolResult = (payload) => emitToolResultMessage(payload),
   emitContextUsage = (usage) => console.log('[CONTEXT_USAGE] ' + JSON.stringify(usage)),
+  resolveToolOutput = null,
+  priorSettledTools = null,
+  onToolSettled = null,
 } = {}) {
-  const openTools = new Map(); // toolCallId -> { name, inputJson }
-  const settledTools = new Set();
+  const openTools = new Map(); // toolCallId -> { name, inputJson, status }
+  const settledTools = new Set(priorSettledTools || []);
   let streamedText = '';
   let hasContextUsage = false;
 
@@ -279,23 +295,29 @@ export function createAgyAcpTurnHandler({
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const toolCallId = String(update.toolCallId || update.tool_call_id || '').trim();
-      if (!toolCallId) return;
+      if (!toolCallId || settledTools.has(toolCallId)) return;
 
       const existing = openTools.get(toolCallId);
       const name = String(update.name || existing?.name || update.title || 'tool').trim();
       const input = mergeToolInput(update);
       const inputJson = stableJson(input);
 
-      if (!existing && !settledTools.has(toolCallId)) {
-        openTools.set(toolCallId, { name, inputJson });
+      const status = String(update.status || '').toLowerCase();
+      if (!existing) {
+        openTools.set(toolCallId, { name, inputJson, status });
         emitToolUse({ id: toolCallId, name, input });
-      } else if (existing && Object.keys(input).length > 0 && inputJson !== existing.inputJson) {
-        existing.name = name;
-        existing.inputJson = inputJson;
-        emitToolUse({ id: toolCallId, name, input });
+      } else {
+        existing.status = status || existing.status;
+        if (update.name) {
+          existing.name = name;
+        }
+        if (Object.keys(input).length > 0 && inputJson !== existing.inputJson) {
+          existing.name = name;
+          existing.inputJson = inputJson;
+          emitToolUse({ id: toolCallId, name, input });
+        }
       }
 
-      const status = String(update.status || '').toLowerCase();
       const isTerminal =
         status === 'completed' ||
         status === 'done' ||
@@ -303,20 +325,42 @@ export function createAgyAcpTurnHandler({
         status === 'error' ||
         status === 'cancelled' ||
         status === 'canceled';
-      if (isTerminal && !settledTools.has(toolCallId)) {
+      if (isTerminal) {
         settledTools.add(toolCallId);
+        onToolSettled?.(toolCallId);
         openTools.delete(toolCallId);
         const isError = status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled';
-        const output = extractAcpToolOutput(update) || (isError ? status : '');
-        emitToolResult({ toolUseId: toolCallId, content: output, isError });
+        let output = extractAcpToolOutput(update);
+        if (!output && !isError && typeof resolveToolOutput === 'function') {
+          const normalizedTool = name.toLowerCase();
+          if (normalizedTool === 'invoke_subagent'
+              || normalizedTool === 'manage_subagent'
+              || normalizedTool === 'manage_subagents') {
+            try {
+              output = resolveToolOutput(toolCallId) || '';
+            } catch {
+              output = '';
+            }
+          }
+        }
+        emitToolResult({ toolUseId: toolCallId, content: output || (isError ? status : ''), isError });
       }
     }
   };
 
-  const flushUnresolvedTools = (reason = 'interrupted') => {
-    for (const [toolCallId] of openTools) {
+  const flushUnresolvedTools = (reason = 'interrupted', { turnCompleted = false } = {}) => {
+    for (const [toolCallId, info] of openTools) {
       if (settledTools.has(toolCallId)) continue;
       settledTools.add(toolCallId);
+      onToolSettled?.(toolCallId);
+      // agy acp leaves ask_question unresolved (`pending` or `in_progress`) and ends
+      // the turn with `end_turn` so the user can answer in the next message; settle it
+      // cleanly instead of flagging it as an interrupted tool failure.
+      const isAwaitingAnswer = !info.status || info.status === 'pending' || info.status === 'in_progress';
+      if (turnCompleted && info.name.toLowerCase() === 'ask_question' && isAwaitingAnswer) {
+        emitToolResult({ toolUseId: toolCallId, content: '', isError: false });
+        continue;
+      }
       emitToolResult({ toolUseId: toolCallId, content: reason, isError: true });
     }
     openTools.clear();
@@ -591,7 +635,43 @@ export async function sendMessagePersistent(
       }
     }
 
-    turnHandler = createAgyAcpTurnHandler({ showThinking });
+    const cliHome = params.cliHome || runtime.client.env?.HOME || runtime.client.env?.USERPROFILE;
+    const before = readTurnStoredSnapshot(sessionId, cliHome);
+    const startIndex = before?.maxStepIdx ?? -1;
+
+    if (runtime.settledToolsSessionId !== sessionId) {
+      runtime.settledToolsSessionId = sessionId;
+      runtime.settledToolCallIds = new Set();
+    }
+    // agy acp replays tool_call_update (in_progress -> completed) at the start of
+    // the follow-up turn for a prior turn's ask_question using the same toolCallId.
+    // Seed with both in-memory settled IDs and persisted prior-turn IDs so the
+    // follow-up turn does not emit a duplicate card (even across runtime restarts).
+    const priorSettledTools = new Set(runtime.settledToolCallIds);
+    for (const id of before?.allStoredToolCallIds || before?.storedToolCallIds || []) {
+      priorSettledTools.add(id);
+    }
+    for (const call of before?.agentToolCalls || []) {
+      if (call?.callId) priorSettledTools.add(call.callId);
+    }
+
+    // Batch-cache SQLite tool results within the turn so parallel subagents flushed in
+    // the same WAL commit share a single snapshot copy instead of copying the DB N times.
+    const turnToolResultCache = new Map();
+    turnHandler = createAgyAcpTurnHandler({
+      showThinking,
+      priorSettledTools,
+      onToolSettled: (toolCallId) => runtime.settledToolCallIds.add(toolCallId),
+      resolveToolOutput: (toolCallId) => {
+        if (turnToolResultCache.has(toolCallId)) {
+          return turnToolResultCache.get(toolCallId);
+        }
+        for (const [id, text] of readStoredToolResultsSince(sessionId, cliHome, startIndex)) {
+          turnToolResultCache.set(id, text);
+        }
+        return turnToolResultCache.get(toolCallId) || '';
+      },
+    });
     originalOnNotification = runtime.client.onNotification;
     runtime.client.onNotification = (method, notifParams) => {
       if (signal?.aborted) return;
@@ -608,9 +688,6 @@ export async function sendMessagePersistent(
 
     const promptText = reformatFileLineReferences(message);
     const promptBlocks = buildAgyPromptBlocks(promptText, params.attachments || []);
-    const cliHome = params.cliHome || runtime.client.env?.HOME || runtime.client.env?.USERPROFILE;
-    const before = readTurnStoredSnapshot(sessionId, cliHome);
-    const startIndex = before?.maxStepIdx ?? -1;
 
     // Sliding silence watchdog (respects GEMINI_IDLE_REAP_MINUTES; 0 disables).
     // Pauses while a permission dialog is waiting for the user.
@@ -677,7 +754,9 @@ export async function sendMessagePersistent(
       const checkpoint = readTurnCompactionCheckpoint(sessionId, cliHome, startIndex);
       if (checkpoint) emitMessageMarker(createCompactionMessage(checkpoint));
     }
-    turnHandler.flushUnresolvedTools('interrupted');
+    // Only a normal end_turn awaits the user's answer to a pending ask_question;
+    // abnormal stops (e.g. max_tokens, refusal) must surface unresolved tools as interrupted.
+    turnHandler.flushUnresolvedTools('interrupted', { turnCompleted: stopReason === 'end_turn' });
     return { outcome: 'completed', sessionId };
   } catch (err) {
     turnHandler?.flushUnresolvedTools(signal?.aborted ? 'cancelled' : 'interrupted');
