@@ -10,6 +10,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.permission.PermissionRequest;
 import com.github.claudecodegui.permission.PermissionManager;
 import com.github.claudecodegui.permission.PermissionService;
+import com.github.claudecodegui.permission.nativeDiff.NativeFileReview;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.util.SoundNotificationService;
 import com.github.claudecodegui.util.SystemNotificationService;
@@ -99,6 +100,7 @@ public class PermissionHandler extends BaseMessageHandler {
     private final AskUserQuestionVisualNotifier askUserQuestionVisualNotifier;
     private final AskUserQuestionSoundNotifier askUserQuestionSoundNotifier;
     private final EdtDispatcher edtDispatcher;
+    private final NativeFileReview nativeFileReview;
 
     /**
      * A dialog request still waiting for the user's answer, retaining the escaped
@@ -272,6 +274,15 @@ public class PermissionHandler extends BaseMessageHandler {
         this.edtDispatcher = edtDispatcher;
         this.askUserQuestionVisualNotifier = askUserQuestionVisualNotifier;
         this.askUserQuestionSoundNotifier = askUserQuestionSoundNotifier;
+        this.nativeFileReview = new NativeFileReview(context, this::getDialogTimeoutSeconds);
+    }
+
+    public boolean handleCodexFileReview(String eventJson) {
+        return nativeFileReview.handle(eventJson);
+    }
+
+    public void cancelCodexFileReviews() {
+        nativeFileReview.cancelAll();
     }
 
     long getDialogTimeoutSeconds() {
@@ -801,6 +812,7 @@ public class PermissionHandler extends BaseMessageHandler {
      */
     public void clearPendingRequests() {
         LOG.info("[PERM_CLEAR] Clearing all pending permission requests");
+        cancelCodexFileReviews();
 
         List<Map.Entry<String, PendingDialogShow<Integer>>> permissionEntries = new ArrayList<>();
         List<Map.Entry<String, PendingLegacyPermission>> legacyEntries = new ArrayList<>();
