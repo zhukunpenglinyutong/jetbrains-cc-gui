@@ -330,6 +330,26 @@ function getServiceOrNull(stdinData) {
 // =============================================================================
 
 /**
+ * Modes whose tooltip promises manual approval before every file write.
+ * Writable sandboxes can apply workspace patches without issuing a file
+ * approval request, so these modes stay on read-only + on-request + user.
+ */
+function requiresManualFileReview(permissionMode) {
+  return permissionMode === 'default' || permissionMode === 'plan';
+}
+
+function enforceFileReviewSettings(settings) {
+  delete settings.sandboxPolicy;
+  delete settings.sandboxSelection;
+  delete settings.sandboxSource;
+  delete settings.approvalPreset;
+  settings.sandbox = 'read-only';
+  settings.approvalPolicy = 'on-request';
+  settings.approvalsReviewer = 'user';
+  return settings;
+}
+
+/**
  * Translate one turn's stdin payload into native app-server settings.
  *
  * Exported because this mapping is the contract the webview mirrors when it
@@ -393,6 +413,9 @@ export function buildTurnSettings(stdinData) {
   }
   if (stdinData?.sandboxSelection) {
     settings.sandbox = stdinData.sandboxSelection;
+  }
+  if (requiresManualFileReview(permissionMode)) {
+    enforceFileReviewSettings(settings);
   }
   if (stdinData?.collaborationMode) {
     settings.collaborationMode = typeof stdinData.collaborationMode === 'string'
@@ -920,6 +943,12 @@ export async function codexUpdateSettingsPersistent(stdinData) {
         developer_instructions: stdinData?.developerInstructions ?? null,
       },
     };
+  }
+  const permissionMode = typeof (overrides.permissionMode ?? stdinData?.permissionMode) === 'string'
+    ? (overrides.permissionMode ?? stdinData?.permissionMode).trim() : '';
+  delete settings.permissionMode;
+  if (requiresManualFileReview(permissionMode)) {
+    enforceFileReviewSettings(settings);
   }
   delete settings.cwd;
   const { revision } = service.updateSettings(settings);
