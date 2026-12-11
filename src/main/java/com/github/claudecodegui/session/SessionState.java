@@ -136,6 +136,11 @@ public class SessionState {
     private volatile Runnable executionChangeListener;
     private volatile SessionExecutionState executionState = new SessionExecutionState(this::notifyExecutionChanged);
 
+    /**
+     * The owning chat window installs this listener and clears it on session replacement or disposal.
+     * Each window creates its own session and state. Detaching a tab moves the same window.
+     * If windows ever share a state, each delegate will need an independent subscription.
+     */
     public void setExecutionChangeListener(Runnable listener) {
         executionChangeListener = listener;
     }
