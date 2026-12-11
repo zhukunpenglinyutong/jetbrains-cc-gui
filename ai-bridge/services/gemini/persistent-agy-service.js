@@ -250,7 +250,9 @@ export function createAgyAcpTurnHandler({
 
     if (kind === 'usage_update') {
       const { used, size } = update;
-      if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(size) && size > 0) {
+      // Ignore pre-turn used === 0 initialization placeholders so they neither flash 0%
+      // occupancy nor suppress the stored SQLite usage fallback at turn end.
+      if (Number.isSafeInteger(used) && used > 0 && Number.isSafeInteger(size) && size > 0) {
         hasContextUsage = true;
         emitContextUsage({ used, size });
       }

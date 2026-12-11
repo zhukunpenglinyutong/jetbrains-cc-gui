@@ -1184,3 +1184,24 @@ test('setPermissionModePersistent does not let a slow in-flight setMode overwrit
     await shutdownPersistentRuntimes();
   }
 });
+
+test('createAgyAcpTurnHandler ignores pre-turn used=0 usage_update placeholders', () => {
+  const seen = [];
+  const handler = createAgyAcpTurnHandler({
+    emitContextUsage: (u) => seen.push(u),
+  });
+
+  handler.handleNotification('session/update', {
+    update: { sessionUpdate: 'usage_update', used: 0, size: 1048576 },
+  });
+  assert.equal(handler.hasContextUsage(), false, 'pre-turn used=0 must not suppress stored DB usage fallback');
+  assert.deepEqual(seen, []);
+
+  handler.handleNotification('session/update', {
+    update: { sessionUpdate: 'usage_update', used: 12727, size: 1048576 },
+  });
+  assert.equal(handler.hasContextUsage(), true);
+  assert.deepEqual(seen, [
+    { used: 12727, size: 1048576 },
+  ]);
+});

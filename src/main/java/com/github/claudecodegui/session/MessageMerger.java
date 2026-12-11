@@ -82,6 +82,30 @@ public class MessageMerger {
             return;
         }
 
+        // Distinguish three snapshot shapes when baseContent already contains keyed blocks:
+        // 1. Cumulative snapshots that replay existing keys bracket each segment explicitly.
+        // 2. Partial snapshots carrying only brand-new keys belong strictly after lastKeyedIdx.
+        // 3. Unkeyed-only snapshots may either replay every segment of the turn (e.g. Grok's
+        //    turn-end text/thinking summary) or deliver only the active post-tool segment.
+        int lastKeyedIdx = lastKeyedBlockIndex(baseContent);
+        boolean replaysExistingKey = false;
+        boolean hasIncomingKey = false;
+        for (int i = 0; i < incomingContent.size(); i++) {
+            JsonElement el = incomingContent.get(i);
+            if (el.isJsonObject()) {
+                String k = getContentBlockKey(el.getAsJsonObject());
+                if (k != null) {
+                    hasIncomingKey = true;
+                    if (indexByKey.containsKey(k)) {
+                        replaysExistingKey = true;
+                        break;
+                    }
+                }
+            }
+        }
+        int unkeyedStartIndex = (!replaysExistingKey && hasIncomingKey) ? lastKeyedIdx + 1 : 0;
+        int sealedBoundaryIndex = replaysExistingKey ? 0 : lastKeyedIdx + 1;
+
         for (int i = 0; i < incomingContent.size(); i++) {
             JsonElement element = incomingContent.get(i);
             JsonElement elementCopy = element.deepCopy();
@@ -92,13 +116,31 @@ public class MessageMerger {
                 if (key != null && indexByKey.containsKey(key)) {
                     int idx = indexByKey.get(key);
                     baseContent.set(idx, elementCopy);
+                    unkeyedStartIndex = Math.max(unkeyedStartIndex, idx + 1);
                     continue;
                 } else if (key != null) {
                     baseContent.add(elementCopy);
-                    indexByKey.put(key, baseContent.size() - 1);
+                    int newIdx = baseContent.size() - 1;
+                    indexByKey.put(key, newIdx);
+                    unkeyedStartIndex = Math.max(unkeyedStartIndex, newIdx + 1);
                     continue;
                 } else {
-                    int idx = findMatchingUnkeyedBlockIndex(baseContent, block, consumedUnkeyedIndexes);
+                    int unkeyedEndExclusive = nextExistingKeyIndexInBase(
+                            incomingContent, i + 1, indexByKey, baseContent.size());
+                    int effectiveStartIndex = unkeyedStartIndex;
+                    if (!replaysExistingKey && !hasIncomingKey && lastKeyedIdx >= 0
+                            && effectiveStartIndex <= lastKeyedIdx) {
+                        int tailMatches = countUnconsumedMatchesInRange(
+                                baseContent, block, consumedUnkeyedIndexes,
+                                lastKeyedIdx + 1, unkeyedEndExclusive, 0);
+                        int remainingSameType = countIncomingBlocksOfSameType(incomingContent, i, block);
+                        if (tailMatches > 0 && remainingSameType <= tailMatches) {
+                            effectiveStartIndex = lastKeyedIdx + 1;
+                        }
+                    }
+                    int idx = findMatchingUnkeyedBlockIndex(
+                            baseContent, block, consumedUnkeyedIndexes,
+                            effectiveStartIndex, unkeyedEndExclusive, sealedBoundaryIndex);
                     if (idx >= 0) {
                         baseContent.set(idx, mergeUnkeyedBlock(baseContent.get(idx).getAsJsonObject(), block));
                         consumedUnkeyedIndexes.add(idx);
@@ -107,7 +149,7 @@ public class MessageMerger {
 
                     // Fallback: merge with last same-type block instead of adding duplicate
                     int lastSameTypeIdx = findLastSameTypeBlockIndex(baseContent, block);
-                    if (lastSameTypeIdx >= 0) {
+                    if (lastSameTypeIdx >= effectiveStartIndex && lastSameTypeIdx < unkeyedEndExclusive) {
                         baseContent.set(lastSameTypeIdx,
                                 mergeUnkeyedBlock(baseContent.get(lastSameTypeIdx).getAsJsonObject(), block));
                         continue;
@@ -155,17 +197,106 @@ public class MessageMerger {
         return null;
     }
 
+    private int lastKeyedBlockIndex(JsonArray contentArray) {
+        for (int i = contentArray.size() - 1; i >= 0; i--) {
+            JsonElement el = contentArray.get(i);
+            if (el.isJsonObject() && getContentBlockKey(el.getAsJsonObject()) != null) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private int nextExistingKeyIndexInBase(
+            JsonArray incomingContent,
+            int startIncomingIdx,
+            Map<String, Integer> indexByKey,
+            int defaultEnd
+    ) {
+        for (int i = startIncomingIdx; i < incomingContent.size(); i++) {
+            JsonElement el = incomingContent.get(i);
+            if (el.isJsonObject()) {
+                String k = getContentBlockKey(el.getAsJsonObject());
+                if (k != null && indexByKey.containsKey(k)) {
+                    return indexByKey.get(k);
+                }
+            }
+        }
+        return defaultEnd;
+    }
+
+    private int countIncomingBlocksOfSameType(
+            JsonArray incomingContent,
+            int startIncomingIdx,
+            JsonObject referenceBlock
+    ) {
+        String targetType = getContentBlockType(referenceBlock);
+        if (targetType == null) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = startIncomingIdx; i < incomingContent.size(); i++) {
+            JsonElement el = incomingContent.get(i);
+            if (el.isJsonObject() && getContentBlockKey(el.getAsJsonObject()) == null
+                    && targetType.equals(getContentBlockType(el.getAsJsonObject()))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int countUnconsumedMatchesInRange(
+            JsonArray baseContent,
+            JsonObject incomingBlock,
+            Set<Integer> consumedUnkeyedIndexes,
+            int startIndex,
+            int endExclusive,
+            int sealedBoundaryIndex
+    ) {
+        String incomingType = getContentBlockType(incomingBlock);
+        if (incomingType == null) {
+            return 0;
+        }
+        int count = 0;
+        int upper = Math.min(endExclusive, baseContent.size());
+        for (int i = Math.max(0, startIndex); i < upper; i++) {
+            if (consumedUnkeyedIndexes.contains(i)) {
+                continue;
+            }
+            JsonElement existingElement = baseContent.get(i);
+            if (!existingElement.isJsonObject()) {
+                continue;
+            }
+            JsonObject existingBlock = existingElement.getAsJsonObject();
+            if (getContentBlockKey(existingBlock) != null
+                    || !incomingType.equals(getContentBlockType(existingBlock))) {
+                continue;
+            }
+            boolean match = i < sealedBoundaryIndex
+                    ? canReplaySealedPreKeyBlock(existingBlock, incomingBlock)
+                    : blocksLikelyRepresentSameSegment(existingBlock, incomingBlock);
+            if (match) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private int findMatchingUnkeyedBlockIndex(
             JsonArray baseContent,
             JsonObject incomingBlock,
-            Set<Integer> consumedUnkeyedIndexes
+            Set<Integer> consumedUnkeyedIndexes,
+            int startIndex,
+            int endExclusive,
+            int sealedBoundaryIndex
     ) {
         String incomingType = getContentBlockType(incomingBlock);
         if (incomingType == null) {
             return -1;
         }
 
-        for (int i = 0; i < baseContent.size(); i++) {
+        int upper = Math.min(endExclusive, baseContent.size());
+        for (int i = Math.max(0, startIndex); i < upper; i++) {
             if (consumedUnkeyedIndexes.contains(i)) {
                 continue;
             }
@@ -184,12 +315,36 @@ public class MessageMerger {
                 continue;
             }
 
-            if (blocksLikelyRepresentSameSegment(existingBlock, incomingBlock)) {
+            boolean match = i < sealedBoundaryIndex
+                    ? canReplaySealedPreKeyBlock(existingBlock, incomingBlock)
+                    : blocksLikelyRepresentSameSegment(existingBlock, incomingBlock);
+            if (match) {
                 return i;
             }
         }
 
         return -1;
+    }
+
+    /**
+     * Once a tool block is recorded in {@code baseContent}, pre-tool unkeyed segments are
+     * sealed. When an incoming snapshot does not replay that tool's key, a pre-tool block
+     * may still deduplicate an already-streamed segment (or fill an empty placeholder),
+     * never absorb longer post-tool prose that merely shares a leading phrase.
+     */
+    private boolean canReplaySealedPreKeyBlock(JsonObject existingBlock, JsonObject incomingBlock) {
+        String type = getContentBlockType(incomingBlock);
+        if ("text".equals(type)) {
+            String existing = getTextContent(existingBlock);
+            String incoming = getTextContent(incomingBlock);
+            return existing.isEmpty() || existing.startsWith(incoming);
+        }
+        if ("thinking".equals(type)) {
+            String existing = getThinkingContent(existingBlock);
+            String incoming = getThinkingContent(incomingBlock);
+            return existing.isEmpty() || incoming.isEmpty() || existing.startsWith(incoming);
+        }
+        return existingBlock.equals(incomingBlock);
     }
 
     private JsonObject mergeUnkeyedBlock(JsonObject existingBlock, JsonObject incomingBlock) {

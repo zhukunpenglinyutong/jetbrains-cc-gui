@@ -314,4 +314,50 @@ public class MessageMergerTest {
         assertEquals(1, mergedContent.size());
         assertEquals("full answer", mergedContent.get(0).getAsJsonObject().get("text").getAsString());
     }
+
+    @Test
+    public void mergeAssistantMessagePreservesPreToolTextWhenPostToolSingleSegmentSharesLeadingPhrase() {
+        MessageMerger merger = new MessageMerger();
+
+        JsonObject existingRaw = assistantMessage(
+                textBlock("Okay."),
+                toolUseBlock("call-1", "run_command")
+        );
+        JsonObject newRaw = assistantMessage(
+                textBlock("Okay. All checks passed.")
+        );
+
+        JsonArray mergedContent = merger.mergeAssistantMessage(existingRaw, newRaw)
+                .getAsJsonObject("message")
+                .getAsJsonArray("content");
+
+        assertEquals(3, mergedContent.size());
+        assertEquals("Okay.", mergedContent.get(0).getAsJsonObject().get("text").getAsString());
+        assertEquals("call-1", mergedContent.get(1).getAsJsonObject().get("id").getAsString());
+        assertEquals("Okay. All checks passed.", mergedContent.get(2).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    public void mergeAssistantMessageDeduplicatesWholeTurnUnkeyedFinalSummaryAcrossToolBoundary() {
+        MessageMerger merger = new MessageMerger();
+
+        JsonObject existingRaw = assistantMessage(
+                textBlock("Okay."),
+                toolUseBlock("call-1", "run_command"),
+                textBlock("Okay.")
+        );
+        JsonObject newRaw = assistantMessage(
+                textBlock("Okay."),
+                textBlock("Okay.")
+        );
+
+        JsonArray mergedContent = merger.mergeAssistantMessage(existingRaw, newRaw)
+                .getAsJsonObject("message")
+                .getAsJsonArray("content");
+
+        assertEquals(3, mergedContent.size());
+        assertEquals("Okay.", mergedContent.get(0).getAsJsonObject().get("text").getAsString());
+        assertEquals("call-1", mergedContent.get(1).getAsJsonObject().get("id").getAsString());
+        assertEquals("Okay.", mergedContent.get(2).getAsJsonObject().get("text").getAsString());
+    }
 }

@@ -554,4 +554,56 @@ describe('onStreamEnd append guard for a pending backend snapshot', () => {
     expect(harness.getMessages()[0].content).toBe('other turn');
     expect(harness.getMessages()[0].isStreaming).toBe(true);
   });
+
+  it('preserves full post-tool text tail across multi-segment turn on stream end', () => {
+    const bubble: ClaudeMessage = {
+      type: 'assistant',
+      content: 'Running tests...Summary part 1',
+      isStreaming: true,
+      __turnId: 1,
+      raw: {
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'text', text: 'Running tests...' },
+            { type: 'tool_use', id: 'call_1', name: 'run_command', input: {} },
+            { type: 'thinking', thinking: 'Plan 2', text: 'Plan 2' },
+            { type: 'text', text: 'Summary part 1' },
+          ],
+        },
+      },
+    } as unknown as ClaudeMessage;
+
+    harness = createHarness([bubble], 1);
+    harness.refs.isStreamingRef.current = true;
+    harness.refs.streamingMessageIndexRef.current = 0;
+    harness.refs.streamingTurnIdRef.current = 1;
+    harness.refs.streamingContentRef.current = 'Running tests...Summary part 1 and final tail.';
+
+    window.__pendingUpdateJson = JSON.stringify([
+      {
+        type: 'assistant',
+        content: 'Running tests...Summary part 1 and final tail.',
+        raw: {
+          type: 'assistant',
+          message: {
+            content: [
+              { type: 'text', text: 'Running tests...' },
+              { type: 'tool_use', id: 'call_1', name: 'run_command', input: {} },
+              { type: 'thinking', thinking: 'Plan 2', text: 'Plan 2' },
+              { type: 'text', text: 'Summary part 1 and final tail.' },
+            ],
+          },
+        },
+      },
+    ]);
+
+    window.onStreamEnd!('2');
+
+    const finalized = harness.getMessages()[0];
+    expect(finalized.content).toBe('Running tests...Summary part 1 and final tail.');
+    const blocks = (finalized.raw as { message: { content: Array<{ type: string; text?: string }> } }).message.content;
+    const textBlocks = blocks.filter((b) => b.type === 'text').map((b) => b.text);
+    expect(textBlocks).toEqual(['Running tests...', 'Summary part 1 and final tail.']);
+  });
 });
