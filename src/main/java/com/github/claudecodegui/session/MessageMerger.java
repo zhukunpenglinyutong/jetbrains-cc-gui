@@ -118,15 +118,10 @@ public class MessageMerger {
                     baseContent.set(idx, elementCopy);
                     unkeyedStartIndex = Math.max(unkeyedStartIndex, idx + 1);
                     continue;
-                } else if (key != null) {
-                    baseContent.add(elementCopy);
-                    int newIdx = baseContent.size() - 1;
-                    indexByKey.put(key, newIdx);
-                    unkeyedStartIndex = Math.max(unkeyedStartIndex, newIdx + 1);
-                    continue;
-                } else {
-                    int unkeyedEndExclusive = nextExistingKeyIndexInBase(
-                            incomingContent, i + 1, indexByKey, baseContent.size());
+                }
+                int unkeyedEndExclusive = nextExistingKeyIndexInBase(
+                        incomingContent, i + 1, indexByKey, baseContent.size());
+                if (key == null) {
                     int effectiveStartIndex = unkeyedStartIndex;
                     if (!replaysExistingKey && !hasIncomingKey && lastKeyedIdx >= 0
                             && effectiveStartIndex <= lastKeyedIdx) {
@@ -144,6 +139,9 @@ public class MessageMerger {
                     if (idx >= 0) {
                         baseContent.set(idx, mergeUnkeyedBlock(baseContent.get(idx).getAsJsonObject(), block));
                         consumedUnkeyedIndexes.add(idx);
+                        if (replaysExistingKey) {
+                            unkeyedStartIndex = idx + 1;
+                        }
                         continue;
                     }
 
@@ -155,6 +153,23 @@ public class MessageMerger {
                         continue;
                     }
                 }
+
+                // A replay may fill a gap before an existing text, thinking or tool block.
+                int insertAt = replaysExistingKey
+                        ? findInsertionIndex(baseContent, incomingContent, i + 1,
+                                unkeyedStartIndex, unkeyedEndExclusive, indexByKey, consumedUnkeyedIndexes)
+                        : baseContent.size();
+                if (insertAt < baseContent.size()) {
+                    indexByKey.replaceAll((id, index) -> index >= insertAt ? index + 1 : index);
+                }
+                baseContent.asList().add(insertAt, elementCopy);
+                if (key != null) {
+                    indexByKey.put(key, insertAt);
+                }
+                if (key != null || replaysExistingKey) {
+                    unkeyedStartIndex = insertAt + 1;
+                }
+                continue;
             }
 
             baseContent.add(elementCopy);
@@ -223,6 +238,28 @@ public class MessageMerger {
             }
         }
         return defaultEnd;
+    }
+
+    private int findInsertionIndex(JsonArray base, JsonArray incoming, int next,
+                                   int start, int end, Map<String, Integer> indexByKey, Set<Integer> consumed) {
+        for (int i = next; i < incoming.size() && start < end; i++) {
+            if (!incoming.get(i).isJsonObject()) {
+                continue;
+            }
+            JsonObject block = incoming.get(i).getAsJsonObject();
+            String key = getContentBlockKey(block);
+            if (key != null) {
+                if (indexByKey.containsKey(key)) {
+                    break;
+                }
+                continue;
+            }
+            int match = findMatchingUnkeyedBlockIndex(base, block, consumed, start, end, 0);
+            if (match >= 0) {
+                return match;
+            }
+        }
+        return Math.max(start, end);
     }
 
     private int countIncomingBlocksOfSameType(

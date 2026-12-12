@@ -1273,6 +1273,33 @@ describe('useWindowCallbacks integration', () => {
     expect(window.__codexHistoryPageInfo?.fromTurn).toBe(10);
   });
 
+  it('keeps Gemini context occupancy out of turn usage when the next prompt arrives', () => {
+    const { opts, buffer } = createOptsWithMessages([
+      { type: 'user', content: 'say hi' },
+      {
+        type: 'assistant',
+        content: 'Hi',
+        durationMs: 1000,
+        raw: {
+          type: 'assistant',
+          message: {
+            content: [{ type: 'text', text: 'Hi' }],
+            usage: { input_tokens: 190000, model_context_window: 1048576 },
+          },
+        } as ClaudeMessage['raw'],
+      },
+    ]);
+    opts.currentProviderRef.current = 'gemini';
+    renderHook(() => useWindowCallbacks(opts));
+
+    act(() => window.updateMessageTail!(JSON.stringify([
+      { type: 'user', content: 'next' },
+    ]), 2, 1));
+
+    expect(buffer.current[1]?.durationMs).toBe(1000);
+    expect((buffer.current[1]?.raw as Record<string, unknown>)?.turnUsage).toBeUndefined();
+  });
+
   it('reconstructs settled turn metadata after a tail update', () => {
     const { opts, buffer } = createOptsWithMessages([]);
     renderHook(() => useWindowCallbacks(opts));

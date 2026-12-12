@@ -861,12 +861,6 @@ public class StreamMessageCoalescer {
             return "";
         }
         StringBuilder signature = new StringBuilder();
-        JsonObject usage = findMessageUsage(raw);
-        if (usage != null) {
-            signature.append("usage=");
-            appendValueSignature(signature, usage.toString());
-            signature.append('|');
-        }
         for (JsonElement element : blocks) {
             if (!element.isJsonObject()) {
                 continue;
@@ -899,20 +893,6 @@ public class StreamMessageCoalescer {
             signature.append('|');
         }
         return signature.toString();
-    }
-
-    private static JsonObject findMessageUsage(JsonObject raw) {
-        if (raw == null) {
-            return null;
-        }
-        if (raw.has("message") && raw.get("message").isJsonObject()) {
-            JsonObject msg = raw.getAsJsonObject("message");
-            if (msg.has("usage") && msg.get("usage").isJsonObject()) {
-                return msg.getAsJsonObject("usage");
-            }
-        }
-        return raw.has("usage") && raw.get("usage").isJsonObject()
-                ? raw.getAsJsonObject("usage") : null;
     }
 
     private static void appendFieldSignature(StringBuilder signature, JsonObject block, String fieldName) {

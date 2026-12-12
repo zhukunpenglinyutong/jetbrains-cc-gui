@@ -1825,4 +1825,139 @@ public class CodexMessageHandlerTest {
         assertEquals(35_000, TokenUsageUtils.extractContextTokens(latestUsage, "gemini"));
         assertEquals(1_048_576, TokenUsageUtils.extractMaxTokens(latestUsage, 1_000_000));
     }
+
+    @Test
+    public void nativeTextReplacementKeepsTheUnkeyedThinkingOnReplay() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("thinking_delta", "analysis");
+        handler.onMessage("content_delta", "draft");
+        String fixed = """
+                {"type":"assistant","codexItemId":"a","codexSnapshot":true,"codexAuthoritative":true,
+                 "message":{"content":[{"type":"text","text":"fixed"}]}}
+                """;
+        handler.onMessage("assistant", fixed);
+        handler.onMessage("assistant", fixed);
+        Message answer = state.getMessages().get(0);
+        JsonArray blocks = answer.raw.getAsJsonObject("message").getAsJsonArray("content");
+        assertEquals(2, blocks.size());
+        assertEquals("analysis", blocks.get(0).getAsJsonObject().get("thinking").getAsString());
+        assertEquals("fixed", blocks.get(1).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    public void nativeToolSnapshotKeepsEarlierUnkeyedText() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "before");
+        handler.onMessage("assistant", """
+                {"type":"assistant","codexItemId":"t","codexSnapshot":true,
+                 "message":{"content":[{"type":"tool_use","id":"t","name":"bash","input":{}}]}}
+                """);
+        Message opening = state.getMessages().get(0);
+        assertEquals("before", opening.content);
+        assertEquals("before", opening.raw.getAsJsonObject("message").getAsJsonArray("content")
+                .get(0).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    public void geminiOutputOnlyStepContributesToTotalWithoutClearingContext() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("usage", "{\"input_tokens\":31,\"output_tokens\":7}");
+        handler.onMessage("usage", "{\"output_tokens\":9}");
+        handler.onMessage("user", """
+                {"type":"user","isCompactSummary":true,
+                 "message":{"content":[{"type":"text","text":"Earlier conversation"}]}}
+                """);
+        handler.onMessage("stream_end", "");
+        JsonObject usage = TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini");
+        assertEquals(31, TokenUsageUtils.extractContextTokens(usage, "gemini"));
+        assertEquals(16, state.getMessages().get(0).raw.getAsJsonObject("turnUsage").get("output_tokens").getAsInt());
+    }
+
+    @Test
+    public void firstAuthoritativeNativeSnapshotReplacesLegacyDraftText() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "draft");
+        handler.onMessage("assistant", """
+                {"type":"assistant","codexItemId":"a","codexSnapshot":true,"codexAuthoritative":true,
+                 "message":{"role":"assistant","content":[{"type":"text","text":"fixed"}]}}
+                """);
+        handler.onMessage("stream_end", "");
+
+        assertEquals(1, state.getMessages().size());
+        Message answer = state.getMessages().get(0);
+        assertEquals("fixed", answer.content);
+        JsonArray blocks = answer.raw.getAsJsonObject("message").getAsJsonArray("content");
+        assertEquals("Only the accepted text should render", 1, blocks.size());
+        assertEquals("fixed", blocks.get(0).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    public void codexResultAfterStreamEndRetainsContextAcrossItemReplacement() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        String result = """
+                {"type":"result","usage":{"input_tokens":53383,"output_tokens":69,"cached_input_tokens":48896}}
+                """;
+        handler.onMessage("stream_start", "");
+        handler.onMessage("assistant", """
+                {"type":"assistant","codexItemId":"a","codexSnapshot":true,"codexAuthoritative":false,
+                 "message":{"role":"assistant","content":[{"type":"text","text":"fix"}]}}
+                """);
+        handler.onMessage("event_msg", """
+                {"type":"event_msg","payload":{"type":"token_count","info":{
+                 "last_token_usage":{"input_tokens":49060,"output_tokens":231,"cached_input_tokens":46848},
+                 "model_context_window":258400}}}
+                """);
+        handler.onMessage("result", result);
+        handler.onMessage("assistant", """
+                {"type":"assistant","codexItemId":"a","codexSnapshot":true,"codexAuthoritative":true,
+                 "message":{"role":"assistant","content":[{"type":"text","text":"fixed"}]}}
+                """);
+        // The app-server emits the terminal result after STREAM_END when turn.usage is present.
+        handler.onMessage("stream_end", "");
+        handler.onMessage("result", result);
+
+        JsonObject usage = TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "codex");
+        assertEquals(49060, TokenUsageUtils.extractContextTokens(usage, "codex"));
+        assertEquals(258400, TokenUsageUtils.extractMaxTokens(usage, 0));
+    }
+
+    @Test
+    public void geminiCompactionWithOnlyStoredStepUsageKeepsTheSnapshotAcceptedByTheBridge() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        // With only a zero placeholder, ACP forwards the stored step snapshots before the summary.
+        handler.onMessage("usage", """
+                {"input_tokens":42,"output_tokens":9}
+                """);
+        handler.onMessage("usage", """
+                {"input_tokens":31,"output_tokens":7}
+                """);
+        handler.onMessage("user", """
+                {"type":"user","isCompactSummary":true,"summarizeMetadata":{"native":true,"status":"completed"},
+                 "message":{"role":"user","content":[{"type":"text","text":"Earlier conversation"}]}}
+                """);
+        handler.onMessage("stream_end", "");
+
+        JsonObject usage = TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini");
+        assertEquals(31, TokenUsageUtils.extractContextTokens(usage, "gemini"));
+        JsonObject turn = state.getMessages().get(0).raw.getAsJsonObject("turnUsage");
+        assertEquals(73, turn.get("input_tokens").getAsInt());
+        assertEquals(16, turn.get("output_tokens").getAsInt());
+    }
 }

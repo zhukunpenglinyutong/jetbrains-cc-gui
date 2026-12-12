@@ -360,4 +360,40 @@ public class MessageMergerTest {
         assertEquals("call-1", mergedContent.get(1).getAsJsonObject().get("id").getAsString());
         assertEquals("Okay.", mergedContent.get(2).getAsJsonObject().get("text").getAsString());
     }
+
+    @Test
+    public void replayOfFullSnapshotAfterToolOnlyUpdatePreservesOrderAndSize() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(toolUseBlock("t", "run_command"));
+        JsonObject complete = assistantMessage(
+                textBlock("before"), toolUseBlock("t", "run_command"), textBlock("after"));
+
+        JsonObject first = merger.mergeAssistantMessage(initial, complete);
+        JsonObject repeated = merger.mergeAssistantMessage(first, complete);
+
+        assertEquals("Replaying the same snapshot must not append text", first, repeated);
+        assertEquals("The tool should stay between the two text blocks", complete, repeated);
+    }
+
+    @Test
+    public void missingProsePrecedesExistingThinkingAndToolsOnReplay() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(thinkingBlock("plan"), toolUseBlock("t", "run_command"));
+        JsonObject complete = assistantMessage(textBlock("intro"), thinkingBlock("plan"),
+                toolUseBlock("t", "run_command"), textBlock("after"));
+        JsonObject merged = merger.mergeAssistantMessage(initial, complete);
+        assertEquals(complete, merged);
+        assertEquals(merged, merger.mergeAssistantMessage(merged, complete));
+    }
+
+    @Test
+    public void replayInsertsAMissingToolAndProseBeforeTheExistingSuffix() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(toolUseBlock("t", "run_command"), textBlock("after"));
+        JsonObject complete = assistantMessage(textBlock("before"), toolUseBlock("t", "run_command"),
+                textBlock("middle"), toolUseBlock("u", "run_command"), textBlock("after"));
+        JsonObject merged = merger.mergeAssistantMessage(initial, complete);
+        assertEquals(complete, merged);
+        assertEquals(merged, merger.mergeAssistantMessage(merged, complete));
+    }
 }

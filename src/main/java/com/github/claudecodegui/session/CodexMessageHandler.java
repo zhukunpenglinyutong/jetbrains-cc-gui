@@ -60,8 +60,10 @@ public class CodexMessageHandler implements MessageCallback {
      */
     private final MessageMerger messageMerger = new MessageMerger();
 
-    /** Stable native item id to the message already materialized in the session. */
-    private final Map<String, Message> nativeItemMessages = new HashMap<>();
+    /** Deltas before an adopted draft belong to the bubble, not the native item's snapshots. */
+    private record NativeItem(Message message, int prefixSize) {}
+
+    private final Map<String, NativeItem> nativeItemMessages = new HashMap<>();
 
     /**
      * assistant content.
@@ -398,30 +400,30 @@ public class CodexMessageHandler implements MessageCallback {
             }
 
             String nativeItemId = nativeItemId(parsed.raw);
-            Message existingNativeMessage = nativeItemId == null
-                    ? null : nativeItemMessages.get(nativeItemId);
-            if (existingNativeMessage != null) {
-                if (isAuthoritativeSnapshot(parsed.raw)) {
-                    existingNativeMessage.content = parsed.content;
-                    existingNativeMessage.raw = parsed.raw;
-                } else {
-                    existingNativeMessage.content = parsed.content;
-                    existingNativeMessage.raw = messageMerger.mergeAssistantMessage(
-                            existingNativeMessage.raw, parsed.raw);
+            NativeItem item = nativeItemMessages.get(nativeItemId);
+            boolean snapshot = nativeItemId != null && isAuthoritativeSnapshot(parsed.raw);
+            if (item == null && snapshot && currentAssistantMessage != null
+                    && nativeItemId(currentAssistantMessage.raw) == null) {
+                int prefixSize = matchingDraftPrefix(currentAssistantMessage.raw, parsed.raw);
+                if (prefixSize >= 0) {
+                    item = rememberNativeItem(nativeItemId, currentAssistantMessage, prefixSize);
                 }
-                currentAssistantMessage = existingNativeMessage;
+            }
+            if (item != null) {
+                currentAssistantMessage = item.message();
+                currentAssistantMessage.raw = snapshot
+                        ? replaceNativeSnapshot(item, parsed.raw)
+                        : messageMerger.mergeAssistantMessage(currentAssistantMessage.raw, parsed.raw);
+                currentAssistantMessage.content = item.prefixSize() == 0
+                        ? parsed.content : extractMessageContent(currentAssistantMessage.raw);
                 assistantContent.setLength(0);
-                assistantContent.append(existingNativeMessage.content != null
-                        ? existingNativeMessage.content : "");
-            } else if (currentAssistantMessage != null
+                assistantContent.append(currentAssistantMessage.content);
+            } else if (!snapshot && currentAssistantMessage != null
                     && (nativeItemId == null || nativeItemId(currentAssistantMessage.raw) == null)) {
-                // A legacy delta placeholder has no native id. Adopt it when
-                // the first authoritative item snapshot arrives so the UI
-                // does not grow a second assistant bubble.
                 com.google.gson.JsonObject mergedRaw = messageMerger.mergeAssistantMessage(currentAssistantMessage.raw, parsed.raw);
                 currentAssistantMessage.raw = mergedRaw;
                 if (nativeItemId != null) {
-                    rememberNativeItem(nativeItemId, currentAssistantMessage);
+                    rememberNativeItem(nativeItemId, currentAssistantMessage, 0);
                 }
                 // Rebuild cumulative streaming prose from all merged text blocks so neither
                 // tool-only snapshots nor post-tool single-segment snapshots (including ones
@@ -441,7 +443,7 @@ public class CodexMessageHandler implements MessageCallback {
             } else {
                 state.addMessage(parsed);
                 if (nativeItemId != null) {
-                    rememberNativeItem(nativeItemId, parsed);
+                    rememberNativeItem(nativeItemId, parsed, 0);
                 }
                 currentAssistantMessage = parsed;
                 assistantContent.setLength(0);
@@ -510,7 +512,7 @@ public class CodexMessageHandler implements MessageCallback {
                 existing.raw = nativeMessage.raw;
                 String nativeItemId = nativeItemId(nativeMessage.raw);
                 if (nativeItemId != null) {
-                    rememberNativeItem(nativeItemId, existing);
+                    rememberNativeItem(nativeItemId, existing, 0);
                 }
                 return true;
             }
@@ -556,27 +558,60 @@ public class CodexMessageHandler implements MessageCallback {
         if (nativeItemId == null) {
             return false;
         }
-        Message existing = nativeItemMessages.get(nativeItemId);
-        if (existing == null) {
-            rememberNativeItem(nativeItemId, nativeMessage);
+        NativeItem item = nativeItemMessages.get(nativeItemId);
+        if (item == null) {
+            rememberNativeItem(nativeItemId, nativeMessage, 0);
             return false;
         }
+        Message existing = item.message();
         existing.content = nativeMessage.content;
         existing.raw = isAuthoritativeSnapshot(nativeMessage.raw)
                 ? nativeMessage.raw : messageMerger.mergeAssistantMessage(existing.raw, nativeMessage.raw);
         return true;
     }
 
-    private void rememberNativeItem(String nativeItemId, Message message) {
-        nativeItemMessages.put(nativeItemId, message);
-        if (nativeItemMessages.size() <= 2048) {
-            return;
+    private static int matchingDraftPrefix(JsonObject draft, JsonObject snapshot) {
+        JsonArray previous = MessageStructure.findContentArray(draft);
+        JsonArray incoming = MessageStructure.findContentArray(snapshot);
+        if (previous == null || previous.isEmpty()) {
+            return 0;
         }
-        Iterator<String> iterator = nativeItemMessages.keySet().iterator();
-        if (iterator.hasNext()) {
+        JsonElement tail = previous.get(previous.size() - 1);
+        if (!tail.isJsonObject() || incoming == null || incoming.isEmpty() || !incoming.get(0).isJsonObject()) {
+            return -1;
+        }
+        JsonElement type = tail.getAsJsonObject().get("type");
+        if (type == null || !type.isJsonPrimitive() || !Set.of("text", "thinking").contains(type.getAsString())) {
+            return -1;
+        }
+        return type.equals(incoming.get(0).getAsJsonObject().get("type")) ? previous.size() - 1 : -1;
+    }
+
+    private static JsonObject replaceNativeSnapshot(NativeItem item, JsonObject snapshot) {
+        JsonObject previous = item.message().raw;
+        JsonArray incoming = MessageStructure.findContentArray(snapshot);
+        if (item.prefixSize() > 0 && incoming != null) {
+            JsonArray blocks = MessageStructure.findContentArray(previous);
+            incoming.asList().addAll(0, blocks.asList().subList(0, item.prefixSize()));
+        }
+        // token_count and result are turn events, independent of item snapshots.
+        for (String field : Set.of("usage", "turnUsage", "turnCostUsd")) {
+            if (previous != null && previous.has(field) && !snapshot.has(field)) {
+                snapshot.add(field, previous.get(field).deepCopy());
+            }
+        }
+        return snapshot;
+    }
+
+    private NativeItem rememberNativeItem(String nativeItemId, Message message, int prefixSize) {
+        NativeItem item = new NativeItem(message, prefixSize);
+        nativeItemMessages.put(nativeItemId, item);
+        if (nativeItemMessages.size() > 2048) {
+            Iterator<String> iterator = nativeItemMessages.keySet().iterator();
             iterator.next();
             iterator.remove();
         }
+        return item;
     }
 
     private String nativeItemId(JsonObject raw) {
@@ -736,6 +771,9 @@ public class CodexMessageHandler implements MessageCallback {
             JsonElement snapshotFlag = "gemini".equals(provider) ? usage.remove("contextSnapshot") : null;
             boolean contextSnapshot = !(snapshotFlag != null && snapshotFlag.isJsonPrimitive()
                     && snapshotFlag.getAsJsonPrimitive().isBoolean() && !snapshotFlag.getAsBoolean());
+            if ("gemini".equals(provider) && TokenUsageUtils.extractContextTokens(usage, provider) <= 0) {
+                contextSnapshot = false;
+            }
             if (contextSnapshot) {
                 // An authoritative Gemini step supersedes any earlier ACP context snapshot.
                 if ("gemini".equals(provider)) {

@@ -31,6 +31,7 @@ interface ReconstructedTurnUsage {
 }
 
 export interface ReconstructTurnMetadataOptions {
+  provider?: string;
   /**
    * Leave the trailing (possibly still in-flight) turn untouched. Pass true
    * while streaming so the live stamping path stays the single writer for the
@@ -98,7 +99,7 @@ function positiveNumber(value: unknown): number {
  * belong to the same API response share message.id and carry identical usage,
  * so usage is counted once per unique id.
  */
-function sumTurnUsage(assistantMessages: ClaudeMessage[]): ReconstructedTurnUsage | null {
+function sumTurnUsage(assistantMessages: ClaudeMessage[], provider?: string): ReconstructedTurnUsage | null {
   const usage: ReconstructedTurnUsage = {
     input_tokens: 0,
     cache_creation_input_tokens: 0,
@@ -113,6 +114,10 @@ function sumTurnUsage(assistantMessages: ClaudeMessage[]): ReconstructedTurnUsag
     const rawMessage = raw?.message as Record<string, unknown> | undefined;
     const callUsage = rawMessage?.usage as Record<string, unknown> | undefined;
     if (!callUsage || typeof callUsage !== 'object') continue;
+    // Older Gemini snapshots stored ACP window occupancy in the per-call usage slot.
+    if (provider === 'gemini' && callUsage.model_context_window != null
+      && callUsage.output_tokens == null && callUsage.cache_read_input_tokens == null
+      && callUsage.cache_creation_input_tokens == null) continue;
 
     const id = typeof rawMessage?.id === 'string' ? rawMessage.id : null;
     if (id) {
@@ -178,7 +183,7 @@ export function reconstructTurnMetadata(
     // Token usage: only when the raw is an object without an existing turnUsage.
     const raw = asRawObject(lastAssistant);
     if (raw && raw.turnUsage == null) {
-      const turnUsage = sumTurnUsage(assistantMessages);
+      const turnUsage = sumTurnUsage(assistantMessages, options.provider);
       if (turnUsage) {
         updated = { ...updated, raw: { ...raw, turnUsage } };
       }
