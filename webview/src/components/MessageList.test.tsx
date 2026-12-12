@@ -176,6 +176,46 @@ describe('MessageList paged collapse', () => {
     expect(lookup).toHaveBeenCalledTimes(32);
   });
 
+  it('keeps the revealed page without reading 1,000 old prompts on each reply update', () => {
+    const messages = makeMessages(2_000);
+    let reads = 0;
+    for (const message of messages) {
+      if (message.type === 'user') message.raw = { get content() { reads++; return undefined; } };
+    }
+    const prefix = messages.slice(0, -1);
+    const view = (step: number) => <StableMessageList
+      messages={[...prefix, { ...messages.at(-1)!, content: `reply ${step}` }]}
+    />;
+    const { rerender } = render(view(0));
+    fireEvent.click(screen.getByText('Show 5 earlier turns (995 remaining)'));
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    for (let step = 1; step <= 30; step++) rerender(view(step));
+    expect(reads).toBe(0);
+    expect(screen.getByText('Show 5 earlier turns (990 remaining)')).toBeTruthy();
+    expect(screen.getAllByTestId('message-item')[0].textContent).toBe('message 1980');
+    expect(screen.getByText('reply 30')).toBeTruthy();
+  });
+
+  it('recounts turns after a middle correction, a tail role change or a history prepend', () => {
+    const messages = makeMessages(14);
+    const { rerender } = render(messageList(messages, 'codex', 'session'));
+    const firstVisible = () => screen.getAllByTestId('message-item')[0].textContent;
+    expect(firstVisible()).toBe('message 4');
+    const corrected = messages.slice();
+    corrected[6] = { ...messages[6], content: '[tool_result]' };
+    rerender(messageList(corrected, 'codex', 'session'));
+    expect(firstVisible()).toBe('message 2');
+    const question = [...corrected.slice(0, -1), { ...messages.at(-1)!, type: 'user' as const }];
+    rerender(messageList(question, 'codex', 'session'));
+    expect(firstVisible()).toBe('message 4');
+    rerender(messageList(corrected, 'codex', 'session'));
+    expect(firstVisible()).toBe('message 2');
+    rerender(messageList([...makeMessages(2, 'earlier'), ...corrected], 'codex', 'session'));
+    expect(firstVisible()).toBe('message 2');
+    expect(screen.getByText('Show 2 earlier turns (2 remaining)')).toBeTruthy();
+  });
+
   it('renders all messages when there are at most five user turns', () => {
     renderList(makeMessages(10));
     expect(screen.getAllByTestId('message-item')).toHaveLength(10);

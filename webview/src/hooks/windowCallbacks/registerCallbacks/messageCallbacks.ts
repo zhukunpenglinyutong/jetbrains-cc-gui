@@ -316,6 +316,38 @@ export function registerMessageCallbacks(
     return finalizeMessageList(prev, appendOptimisticMessageIfMissing(prev, next));
   };
 
+  // A native turn can include commentary followed by an answer. Keep the
+  // first matching index selected by finalizeMessageList, not the last item.
+  // Only arrays produced by a same-item replacement have a settled prefix.
+  const nativeStreamingIndexes = new WeakMap<ClaudeMessage[], number>();
+
+  const reviseNativeItem = (prev: ClaudeMessage[], item: ClaudeMessage, turnId: number): ClaudeMessage[] => {
+    const last = prev.length - 1;
+    const previous = prev[last];
+    let next = prev.slice();
+    const index = nativeStreamingIndexes.get(prev);
+    if (index === undefined) {
+      next[last] = item;
+      next = acceptNativeSnapshots(prev, next, true, turnId);
+    } else {
+      next[last] = {
+        ...item,
+        ...(previous.durationMs != null ? { durationMs: previous.durationMs } : {}),
+        __turnId: turnId,
+        isStreaming: true,
+      };
+      streamingMessageIndexRef.current = index;
+      streamingContentRef.current = item.content ?? '';
+    }
+
+    // Earlier duplicates inherit the old duration. A newly supplied duration
+    // must propagate on the following update, so leave that array uncached.
+    if (next[last].durationMs === previous.durationMs) {
+      nativeStreamingIndexes.set(next, streamingMessageIndexRef.current);
+    }
+    return next;
+  };
+
   // During streaming, buffer updateMessages calls and process only the latest
   // one per short (~16ms) timer. Structural snapshots are sparse, but a single
   // snapshot can still be large enough to block the browser while parsing.
@@ -696,9 +728,26 @@ export function registerMessageCallbacks(
           return prev;
         }
         const prefixLength = prependedCount + (hasFullPrefix ? baseIndex : 0);
-        let merged = prev.slice(0, prefixLength).concat(tail);
         window.__messageBaseIndex = hasFullPrefix ? 0 : baseIndex;
 
+        // A nonempty reply cannot be a duplicate tool-only tail. Leave
+        // optimistic sends, structural changes and deferred end updates to
+        // the full reconciliation path.
+        if (options.currentProviderRef.current === 'codex' && hasFullPrefix
+          && tail.length === 1 && prefixLength === prev.length - 1
+          && streamingAtDispatch && isStreamingRef.current && turnAtDispatch > 0
+          && streamingTurnIdRef.current === turnAtDispatch) {
+          const previous = prev[prefixLength];
+          const item = tail[0];
+          const id = getRawUuid(item);
+          if (id && id === getRawUuid(previous) && !previous.isOptimistic
+            && previous.__turnId === turnAtDispatch && isCodexMessageSnapshot(previous)
+            && isCodexMessageSnapshot(item) && typeof item.content === 'string' && item.content.trim()) {
+            return reviseNativeItem(prev, item, turnAtDispatch);
+          }
+        }
+
+        let merged = prev.slice(0, prefixLength).concat(tail);
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(merged[findLastAssistantIndex(merged)])) {
           return acceptNativeSnapshots(prev, merged, streamingAtDispatch, turnAtDispatch);

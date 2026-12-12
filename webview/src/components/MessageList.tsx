@@ -2,6 +2,7 @@ import { memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallbac
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
 import { sendBridgeEvent } from '../utils/bridge';
+import { hasSameMessagePrefix } from '../utils/messageTail';
 import { MessageItem } from './MessageItem';
 import WaitingIndicator from './WaitingIndicator';
 import { ContextMenu } from './ContextMenu';
@@ -210,13 +211,22 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     };
   }, [historyProvider, currentSessionId]);
 
-  const userTurnStartIndexes = useMemo(
-    () => messages.reduce<number[]>((indexes, message, index) => {
+  const committedTurns = useRef<{ sessionIdentity: string; messages: ClaudeMessage[]; indexes: number[] } | null>(null);
+  const userTurnStartIndexes = useMemo(() => {
+    // Revising an assistant reply cannot move a human turn boundary.
+    const previous = committedTurns.current;
+    if (previous?.sessionIdentity === sessionIdentity && messages.at(-1)?.type === 'assistant'
+      && hasSameMessagePrefix(previous.messages, messages)) return previous.indexes;
+    return messages.reduce<number[]>((indexes, message, index) => {
       if (isHumanUserMessage(message)) indexes.push(index);
       return indexes;
-    }, []),
-    [messages],
-  );
+    }, []);
+  }, [messages, sessionIdentity]);
+  useLayoutEffect(() => {
+    committedTurns.current = messages.at(-1)?.type === 'assistant'
+      ? { sessionIdentity, messages, indexes: userTurnStartIndexes }
+      : null;
+  }, [messages, sessionIdentity, userTurnStartIndexes]);
   const visibleTurnCount = Math.min(
     userTurnStartIndexes.length,
     INITIAL_VISIBLE_TURNS + revealedTurnCount,

@@ -182,6 +182,65 @@ order and returned to the bottom of the 10,000-turn conversation. After
 clearing, Claude retained 16.69 MiB and Codex retained 16.58 MiB. These
 are single runs with forced garbage collection.
 
+### Pagination and native Codex updates
+
+When an assistant reply changes, [MessageList](../../webview/src/components/MessageList.tsx)
+can keep the indexes of human prompts from the last committed render. It
+still checks every earlier row by reference. Changing the session, changing
+an earlier row, replacing the reply with a user message or prepending a
+page causes the list to recompute the indexes.
+
+For a live Codex item, the first single-row replacement with the same UUID
+still reconciles the entire transcript. The [bridge callback](../../webview/src/hooks/windowCallbacks/registerCallbacks/messageCallbacks.ts)
+can then copy the array and replace the last item, preserving the first
+streaming index of that turn. A new duration requires another full pass
+because earlier rows may share that UUID. Empty replies, pending sends and
+structural updates keep their normal reconciliation and deduplication.
+
+Two tests count property reads over 30 updates with 1,000 earlier turns.
+The [pagination test](../../webview/src/components/MessageList.test.tsx)
+expands the window to ten turns. Reads of historical user content fell
+from 30,000 to zero. The [native snapshot test](../../webview/src/hooks/windowCallbacks/registerCallbacks/codexSnapshots.test.ts)
+starts counting after the first replacement. Reads of historical durations
+fell from 150,030 to zero. A row can contribute several reads per update.
+
+The following `--stress` run compared `ae2c84195` with these two changes.
+The baseline ran first. Each value is in milliseconds, using three measured
+cycles per build and the same Chromium version and workload as above.
+
+| Provider | Turns | Restore median | Task time per part | Callback to DOM p95 | Scheduled to DOM p95 | Live scroll p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Claude | 1,000 | 17.6 → 16.1 | 2.81 → 4.03 | 34.9 → 35.8 | 37.4 → 39.4 | 7.9 → 8.0 |
+| Claude | 10,000 | 101.0 → 99.1 | 3.31 → 3.06 | 34.8 → 34.6 | 37.6 → 37.4 | 8.1 → 8.3 |
+| Codex | 1,000 | 15.9 → 16.0 | 3.63 → 3.95 | 3.4 → 3.3 | 4.9 → 5.0 | 8.4 → 8.0 |
+| Codex | 10,000 | 100.8 → 98.3 | 5.82 → 3.76 | 5.0 → 3.8 | 6.5 → 5.2 | 9.4 → 8.2 |
+
+At 10,000 turns, renderer task time per part fell 35% for Codex and 8%
+for Claude. After the third clear, retained heap changed from 16.79 to
+16.76 MiB for Codex and 16.70 to 16.69 MiB for Claude. The 1,000-turn
+samples took more renderer time for both providers. Repeating just the
+1,000-turn Claude case in reverse order gave 3.21 ms for the new build
+and 3.00 ms for the baseline. The size of the difference varied, and
+the measurements do not establish a speedup for shorter sessions.
+
+In the separate sequential workload, the new build ran first. At 1,000
+turns, task time per part changed from 3.88 to 3.78 ms for Claude and
+1.62 to 1.37 ms for Codex. At 100 turns it changed from 3.62 to 5.10 ms
+for Claude and 1.23 to 1.19 ms for Codex. Claude's 100-turn callback-to-DOM
+p95 changed by 0.1 ms (34.8 to 34.9 ms).
+
+Both providers also completed a single `--soak` run with all 1,500
+parts in order. At 10,000 turns the heap after clearing was 16.69 MiB
+for Claude and 16.55 MiB for Codex, measured after forced collection.
+
+A separate off-screen smoke test used the JCEF runtime bundled with
+IntelliJ IDEA Community 2024.3.1 (JBR 21.0.5) at 500 × 850 with GPU
+acceleration disabled. Both providers loaded 20,001 rows, expanded from
+five to 25 turns, received 30 sequential updates in order and kept all
+25 turns visible at stream end. Both produced paint callbacks. The test
+served the production assets over loopback and simulated the Java bridge.
+It did not measure the full IDE tool window or real provider traffic.
+
 ## Repeated work covered by tests
 
 These counts compare the same inputs before and after the changes. The tests

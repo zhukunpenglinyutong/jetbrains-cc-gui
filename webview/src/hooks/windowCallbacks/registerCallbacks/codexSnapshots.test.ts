@@ -63,17 +63,69 @@ describe('Codex native snapshots at stream end', () => {
     window.updateMessages!(JSON.stringify([...history, user, { ...snapshot('draft'), durationMs: 123 }]), 1);
     vi.advanceTimersByTime(16);
     const last = history.length + 1;
+    // Give the first replacement a full pass to settle any old durations.
+    window.updateMessageTail!(JSON.stringify([snapshot('initial')]), last, 2);
+    let reads = 0;
+    for (const row of state.getMessages().slice(0, last)) {
+      const duration = row.durationMs;
+      Object.defineProperty(row, 'durationMs', { get() { reads++; return duration; } });
+    }
     let rebuilt = 0;
     for (let i = 0; i < 30; i++) {
       const previous = state.getMessages();
-      window.updateMessageTail!(JSON.stringify([snapshot(`revision ${i}`)]), last, i + 2);
+      window.updateMessageTail!(JSON.stringify([snapshot(`revision ${i}`)]), last, i + 3);
       const next = state.getMessages();
       for (let j = 0; j < last; j++) if (previous[j] !== next[j]) rebuilt++;
       expect(next).toHaveLength(last + 1);
       expect(next[last]).toMatchObject({ content: `revision ${i}`, durationMs: 123, isStreaming: true });
-      expect(previous[last].content).toBe(i ? `revision ${i - 1}` : 'draft');
+      expect(previous[last].content).toBe(i ? `revision ${i - 1}` : 'initial');
     }
     expect(rebuilt).toBe(0);
+    expect(reads).toBe(0);
+  });
+
+  it('keeps the first live item as the streaming index while the final item is revised', () => {
+    const state = harness();
+    window.updateMessages!(JSON.stringify([user, snapshot('first', 'commentary')]), 1);
+    vi.advanceTimersByTime(16);
+    window.updateMessageTail!(JSON.stringify([snapshot('initial')]), 2, 2);
+    for (const text of ['longer answer', 'corrected', 'x', '']) {
+      window.updateMessageTail!(JSON.stringify([snapshot(text)]), 2);
+      expect(state.options.streamingMessageIndexRef.current).toBe(1);
+      expect(state.options.streamingContentRef.current).toBe(text);
+      expect(state.getMessages()[1]).toMatchObject({ content: 'first', isStreaming: false });
+      expect(state.getMessages()[2]).toMatchObject({ content: text, isStreaming: true });
+    }
+  });
+
+  it('reconciles repeated UUIDs when a duration first appears on an already streaming item', () => {
+    const state = harness();
+    window.updateMessages!(JSON.stringify([user, { ...snapshot('older'), durationMs: 12 }, snapshot('newer')]));
+    vi.advanceTimersByTime(16);
+    for (const item of [snapshot('a'), snapshot('b'), { ...snapshot('c'), durationMs: 0 }]) {
+      window.updateMessageTail!(JSON.stringify([item]), 2);
+      expect(state.getMessages()[1].durationMs).toBe(12);
+    }
+    for (const text of ['d', 'e']) {
+      window.updateMessageTail!(JSON.stringify([snapshot(text)]), 2);
+      expect(state.getMessages().map(row => row.durationMs)).toEqual([undefined, 0, 0]);
+    }
+  });
+
+  it('still removes a duplicate tool-only tail after streaming text revisions', () => {
+    const state = harness();
+    const tool = (id: string): ClaudeMessage => ({ type: 'assistant', content: '', raw: {
+      uuid: id, codexSnapshot: true,
+      message: { content: [{ type: 'tool_use', id: 'same-call', name: 'Read' }] },
+    } });
+    window.updateMessages!(JSON.stringify([user, tool('earlier')]));
+    vi.advanceTimersByTime(16);
+    for (const text of ['initial', 'second', 'third']) {
+      window.updateMessageTail!(JSON.stringify([snapshot(text)]), 2);
+    }
+    window.updateMessageTail!(JSON.stringify([tool('final')]), 2);
+    expect(state.getMessages()).toHaveLength(2);
+    expect(state.getMessages()[1].raw).toMatchObject({ uuid: 'earlier' });
   });
 
   it('settles only the former live item when appending another item after a prepended page', () => {
