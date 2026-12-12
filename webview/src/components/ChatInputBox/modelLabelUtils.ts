@@ -1,4 +1,4 @@
-import { AVAILABLE_MODELS, modelSupports1MContext } from './types';
+import { AVAILABLE_MODELS, CODEX_MODELS, GROK_MODELS, modelSupports1MContext } from './types';
 import type { ModelInfo } from './types';
 import { resolveClaudeModelMappingLabel } from '../../utils/claudeModelMapping';
 
@@ -215,9 +215,15 @@ export function resolveModelDisplayLabel(
   );
 }
 
+const BUILT_IN_DESCRIPTIONS = new Map(
+  [...AVAILABLE_MODELS, ...CODEX_MODELS, ...GROK_MODELS].map((model) => [model.id, model.description]),
+);
+
 export function resolveModelDescription(model: ModelInfo, t: Translate): string | undefined {
   const descriptionKey = MODEL_DESCRIPTION_KEYS[model.id];
-  if (descriptionKey) {
+  // Only our own built-in copy is localized; text a CLI catalog sent (Codex model/list) stays current.
+  const fromCatalog = Boolean(model.description) && model.description !== BUILT_IN_DESCRIPTIONS.get(model.id);
+  if (descriptionKey && !fromCatalog) {
     return t(descriptionKey);
   }
   return model.description;

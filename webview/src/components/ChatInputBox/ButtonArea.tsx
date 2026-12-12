@@ -347,6 +347,8 @@ export const ButtonArea = ({
           reasoningCapabilitiesUnconfirmed={cliReasoningCapabilitiesUnconfirmed}
           error={cliModelsError}
           onRetry={() => refreshCliModels(currentProvider)}
+          // Codex's catalog changes server-side without a CLI update; re-ask on every open.
+          onOpen={currentProvider === 'codex' ? () => refreshCliModels('codex', { quiet: true }) : undefined}
           onAddModel={onAddModel}
           longContextEnabled={longContextEnabled}
           onLongContextChange={onLongContextChange}
