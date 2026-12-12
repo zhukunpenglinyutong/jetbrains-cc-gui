@@ -108,6 +108,8 @@
     "currentModel": "Modèle actuel : {{model}}",
     "removeAttachment": "Supprimer la pièce jointe",
     "queue": {
+      "sendNow": "Envoyer maintenant (interrompt la réponse en cours)",
+      "sendNowLabel": "Envoyer maintenant le message {{position}} en attente",
       "edit": "Modifier le message en file d'attente",
       "remove": "Retirer de la file d'attente",
       "editLabel": "Modifier le message {{position}} en file d'attente",

@@ -133,6 +133,7 @@ export interface ChatScreenProps {
   // Message queue
   messageQueue: MessageQueueValue;
   onRemoveFromQueue: (id: string) => void;
+  onSendFromQueue?: (id: string) => void;
   /** Edit queued message: dequeue it and restore its draft into the input */
   onEditFromQueue: (id: string) => void;
   /** Drag-sort callback; orderedIds[0] is the next message to execute */
@@ -178,7 +179,7 @@ export const ChatScreen = ({
   onModeSelect, onModelSelect, onAgentSelect, onReasoningChange, onCodexFastModeChange, onDshPresetChange, onOmpApprovalModeChange, onToggleThinking,
   onStreamingEnabledChange,
   onAutoOpenFileEnabledChange, onLongContextChange,
-  messageQueue, onRemoveFromQueue, onEditFromQueue, onReorderQueue,
+  messageQueue, onRemoveFromQueue, onSendFromQueue, onEditFromQueue, onReorderQueue,
   codexPlan = null, codexPlanExecutionPending = false,
   codexCompactionPending = false,
   codexCompactionStartedAt = null,
@@ -469,6 +470,7 @@ export const ChatScreen = ({
             addToast={addToast}
             messageQueue={messageQueue}
             onRemoveFromQueue={onRemoveFromQueue}
+            onSendFromQueue={onSendFromQueue}
             onEditFromQueue={onEditFromQueue}
             onReorderQueue={onReorderQueue}
             autoOpenFileEnabled={autoOpenFileEnabled}

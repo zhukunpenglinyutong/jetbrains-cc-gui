@@ -87,6 +87,7 @@ const App = () => {
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    handleSendQueuedMessage,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     createNewSession, loadHistorySession, deleteHistorySession, deleteHistorySessions,
     exportHistorySession, toggleFavoriteSession, updateHistoryTitle,
@@ -208,6 +209,7 @@ const App = () => {
           onLongContextChange={model.handleLongContextChange}
           messageQueue={messageQueue}
           onRemoveFromQueue={dequeueMessage}
+          onSendFromQueue={handleSendQueuedMessage}
           onEditFromQueue={handleEditQueuedMessage}
           onReorderQueue={reorderMessageQueue}
           codexPlan={codexPlan}

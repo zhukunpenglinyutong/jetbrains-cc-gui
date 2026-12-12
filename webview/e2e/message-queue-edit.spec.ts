@@ -151,6 +151,20 @@ test('a turn starting during deferred submit holds the draft until it ends', asy
   await expect(page.locator('.message-queue')).toHaveCount(0);
 });
 
+test('Send now sends only the selected message and preserves the unsent draft', async ({ page }) => {
+  await startTurn(page);
+  await queueMessage(page, 'first queued');
+  await queueMessage(page, 'send this now');
+  await editable(page).fill('unsent draft');
+
+  await page.locator('.message-queue-item').filter({ hasText: 'send this now' })
+    .locator('.message-queue-send-now').click();
+
+  await expect.poll(() => sentMessages(page)).toEqual(['send this now']);
+  await expect(page.locator('.message-queue-item')).toHaveText('1first queued');
+  expect(await draftText(page)).toBe('unsent draft');
+});
+
 test('editing a queued message restores it into the draft and sends it again', async ({ page }) => {
   await startTurn(page);
   await queueMessage(page, 'restore me');

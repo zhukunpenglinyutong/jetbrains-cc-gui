@@ -33,6 +33,7 @@ export function ChatInputBoxHeader({
   onToggleStatusPanel,
   messageQueue,
   onRemoveFromQueue,
+  onSendFromQueue,
   onEditFromQueue,
   onReorderQueue,
   showOpenSourceBanner,
@@ -66,6 +67,7 @@ export function ChatInputBoxHeader({
   onToggleStatusPanel?: () => void;
   messageQueue?: QueuedMessage[];
   onRemoveFromQueue?: (id: string) => void;
+  onSendFromQueue?: (id: string) => void;
   onEditFromQueue?: (id: string) => void;
   onReorderQueue?: (orderedIds: string[]) => void;
   showOpenSourceBanner?: boolean;
@@ -98,6 +100,7 @@ export function ChatInputBoxHeader({
         <MessageQueue
           queue={messageQueue}
           onRemove={onRemoveFromQueue ?? (() => {})}
+          onSendNow={onSendFromQueue}
           onEdit={onEditFromQueue}
           onReorder={onReorderQueue}
           t={t}

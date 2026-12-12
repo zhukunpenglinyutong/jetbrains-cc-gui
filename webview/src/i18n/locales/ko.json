@@ -106,6 +106,8 @@
     "currentModel": "현재 모델: {{model}}",
     "removeAttachment": "첨부파일 제거",
     "queue": {
+      "sendNow": "지금 보내기 (현재 응답 중지)",
+      "sendNowLabel": "대기열 메시지 {{position}} 지금 보내기",
       "edit": "대기열 메시지 편집",
       "remove": "대기열에서 제거",
       "editLabel": "대기열 메시지 {{position}} 편집",

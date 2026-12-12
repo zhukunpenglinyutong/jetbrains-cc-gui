@@ -76,6 +76,46 @@ function permutations<T>(events: readonly T[]): T[][] {
 describe('session lifecycle through the registered bridge callbacks', () => {
   const attachment = { id: 'queued-file', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' };
 
+  it('interrupts for the selected message and waits for the native Codex turn to finish', () => {
+    const { result } = renderSessionController('codex');
+    const runtime = (kind: string) => window.dispatchEvent(new CustomEvent('codex-runtime-event', {
+      detail: { kind, clientOperationId: 'active', rootThreadId: 'old-session' },
+    }));
+    act(() => { window.showLoading?.('true'); runtime('turnStarted'); });
+    act(() => {
+      result.current.controller.handleSubmit('first');
+      result.current.controller.handleSubmit('send now', [attachment]);
+      result.current.controller.handleSubmit('last');
+    });
+    const [first, selected, last] = result.current.controller.messageQueue;
+    act(() => result.current.controller.handleSendQueuedMessage!(selected.id));
+    expect(window.sendToJava).toHaveBeenCalledWith('interrupt_session:');
+    expect(sentTurns()).toHaveLength(0);
+    act(() => { runtime('operationDone'); });
+    expect(sentTurns()).toHaveLength(1);
+    expect(lastRequest('send_message_with_attachments')).toMatchObject({
+      text: 'send now', attachments: [{ fileName: 'notes.txt' }],
+    });
+    expect(result.current.controller.messageQueue).toEqual([first, last]);
+    act(() => result.current.controller.handleSendQueuedMessage!(selected.id));
+    expect(vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line === 'interrupt_session:')).toHaveLength(1);
+  });
+
+  it('allows an explicit retry of a refused message without interrupting an idle chat', () => {
+    const { result } = renderSessionController();
+    window.sendToJava = vi.fn(line => { if (line.startsWith('send_message:')) throw new Error('refused'); });
+    act(() => result.current.controller.handleSubmit('retry me'));
+    const [queued] = result.current.controller.messageQueue;
+    act(() => result.current.controller.handleSendQueuedMessage!(queued.id));
+    expect(sentTurns()).toHaveLength(2);
+    expect(result.current.controller.messageQueue).toEqual([queued]);
+    window.sendToJava = vi.fn();
+    act(() => result.current.controller.handleSendQueuedMessage!(queued.id));
+    expect(window.sendToJava).not.toHaveBeenCalledWith('interrupt_session:');
+    expect(lastRequest('send_message')).toMatchObject({ text: 'retry me' });
+    expect(result.current.controller.messageQueue).toHaveLength(0);
+  });
+
   it('retains the newest history across all 120 orders of clear, completion and three snapshots', () => {
     const { result } = renderSessionController();
     const orders = permutations(['stale', 'preview', 'latest', 'clear', 'complete'] as const);

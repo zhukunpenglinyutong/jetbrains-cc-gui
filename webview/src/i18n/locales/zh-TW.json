@@ -139,6 +139,8 @@
     "currentModel": "目前模型: {{model}}",
     "removeAttachment": "移除附件",
     "queue": {
+      "sendNow": "立即傳送（會停止目前的回覆）",
+      "sendNowLabel": "立即傳送佇列中的訊息 {{position}}",
       "edit": "編輯排隊訊息",
       "remove": "從佇列移除",
       "editLabel": "編輯排隊訊息 {{position}}",

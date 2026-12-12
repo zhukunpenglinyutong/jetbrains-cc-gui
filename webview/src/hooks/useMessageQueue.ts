@@ -46,6 +46,8 @@ export interface UseMessageQueueReturn {
   clearQueue: (keep?: (item: QueuedMessage) => boolean) => void;
   /** Reorder the queue by an ordered list of ids (index 0 executes first) */
   reorder: (orderedIds: string[]) => void;
+  /** Request an explicit send on the next idle cycle. False if the row is gone. */
+  prioritizeForSend: (id: string) => boolean;
   /** A direct send started; earlier refused direct sends now wait for an edit instead of overtaking it later. */
   noteDirectSend: () => void;
   /** Whether queue has items */
@@ -165,6 +167,17 @@ export function useMessageQueue({
     commitQueue(applyQueueOrder(queueRef.current, orderedIds));
   }, [commitQueue]);
 
+  const prioritizeForSend = useCallback((id: string) => {
+    const item = peekQueuedMessage(id);
+    if (!item) return false;
+    // A click explicitly retries this row, even if readiness hasn't changed.
+    // Leave dispatch and removal to the same single-flight drain as usual.
+    directRefusals.current.delete(item);
+    queuedRefusals.current.delete(item);
+    reorder([id]);
+    return true;
+  }, [peekQueuedMessage, reorder]);
+
   // Read the live queue so an edit between render and effects cannot be sent.
   // Ownership transfers only after synchronous acceptance. Refused items keep
   // their ID, attachments, quotes and position, and retry when readiness changes.
@@ -215,6 +228,7 @@ export function useMessageQueue({
     peekQueuedMessage,
     clearQueue,
     reorder,
+    prioritizeForSend,
     noteDirectSend,
     hasQueuedMessages: queue.length > 0,
   };

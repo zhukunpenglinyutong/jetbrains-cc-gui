@@ -108,6 +108,8 @@
     "currentModel": "वर्तमान मॉडल: {{model}}",
     "removeAttachment": "अटैचमेंट हटाएं",
     "queue": {
+      "sendNow": "अभी भेजें (मौजूदा जवाब रुक जाएगा)",
+      "sendNowLabel": "कतार में संदेश {{position}} अभी भेजें",
       "edit": "कतार में संदेश संपादित करें",
       "remove": "कतार से हटाएं",
       "editLabel": "कतार में संदेश {{position}} संपादित करें",

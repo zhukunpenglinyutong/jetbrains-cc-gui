@@ -350,9 +350,15 @@ export const useAppChatController = ({
     peekQueuedMessage,
     clearQueue,
     reorder: reorderMessageQueue,
+    prioritizeForSend,
     noteDirectSend,
   } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
     onExecute: hookHandleSubmit, retryKey: queueRetryKey });
+
+  const handleSendQueuedMessage = useCallback((id: string) => {
+    if (getSessionTransitionPending() || !prioritizeForSend(id)) return;
+    if (turnBlocksSend) interruptSession();
+  }, [prioritizeForSend, turnBlocksSend, interruptSession]);
 
   // The edit flow has to look at a queued message before it removes it.
   const queuedEditSource = useMemo(
@@ -532,6 +538,7 @@ export const useAppChatController = ({
     // Message actions
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    handleSendQueuedMessage: sessionTransitionPending || reasoningCapabilitiesUnconfirmed ? undefined : handleSendQueuedMessage,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     codexPlan, codexPlanExecutionPending,
     codexCompactionPending,

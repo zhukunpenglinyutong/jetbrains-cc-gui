@@ -108,6 +108,8 @@
     "currentModel": "Modelo atual: {{model}}",
     "removeAttachment": "Remover anexo",
     "queue": {
+      "sendNow": "Enviar agora (interrompe a resposta atual)",
+      "sendNowLabel": "Enviar agora a mensagem {{position}} da fila",
       "edit": "Editar mensagem na fila",
       "remove": "Remover da fila",
       "editLabel": "Editar mensagem {{position}} na fila",

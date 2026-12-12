@@ -131,6 +131,8 @@
     "currentModel": "Current model: {{model}}",
     "removeAttachment": "Remove attachment",
     "queue": {
+      "sendNow": "Send now (stops the current response)",
+      "sendNowLabel": "Send queued message {{position}} now",
       "edit": "Edit queued message",
       "remove": "Remove from queue",
       "editLabel": "Edit queued message {{position}}",

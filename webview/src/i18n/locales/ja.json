@@ -106,6 +106,8 @@
     "currentModel": "現在のモデル: {{model}}",
     "removeAttachment": "添付ファイルを削除",
     "queue": {
+      "sendNow": "今すぐ送信（現在の応答を停止します）",
+      "sendNowLabel": "キューのメッセージ {{position}} を今すぐ送信",
       "edit": "キューのメッセージを編集",
       "remove": "キューから削除",
       "editLabel": "キューのメッセージ {{position}} を編集",

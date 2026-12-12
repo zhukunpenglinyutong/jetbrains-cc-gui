@@ -1144,6 +1144,8 @@ export interface ChatInputBoxProps {
   messageQueue?: QueuedMessage[];
   /** Remove message from queue callback */
   onRemoveFromQueue?: (id: string) => void;
+  /** Send the selected message now, interrupting any active turn. */
+  onSendFromQueue?: (id: string) => void;
   /**
    * Edit queued message callback: removes the message from the queue and
    * restores its content and attachments into the input draft.
