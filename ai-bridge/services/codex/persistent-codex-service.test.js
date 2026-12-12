@@ -26,6 +26,7 @@ const {
   codexSendPersistent,
   codexExecutePlanPersistent,
   codexPreconnectPersistent,
+  codexUpdateSettingsPersistent,
   codexRespondInteractionPersistent,
   codexAbortTurnPersistent,
   codexResetRuntimePersistent,
@@ -109,6 +110,27 @@ test('native auto review stays inside the workspace sandbox', () => {
   assert.equal(settings.sandbox, 'workspace-write');
 });
 
+test('default and plan modes enforce read-only manual file review', () => {
+  for (const permissionMode of ['default', 'plan']) {
+    for (const extra of [
+      {},
+      { approvalPreset: 'request', sandboxSelection: 'workspace-write' },
+      { approvalPreset: 'full-access', approvalPolicy: 'never', approvalsReviewer: 'auto_review',
+        sandboxSelection: 'danger-full-access' },
+      { sandbox: 'workspace-write' },
+    ]) {
+      const settings = buildTurnSettings({ permissionMode, ...extra });
+      assert.equal(settings.approvalPolicy, 'on-request');
+      assert.equal(settings.approvalsReviewer, 'user');
+      assert.equal(settings.sandbox, 'read-only');
+    }
+  }
+  const acceptEdits = buildTurnSettings({ permissionMode: 'acceptEdits' });
+  assert.equal(acceptEdits.approvalPolicy, 'on-request');
+  assert.equal(acceptEdits.approvalsReviewer, 'user');
+  assert.equal(acceptEdits.sandbox, 'workspace-write');
+});
+
 test('Ultra selects native delegation in both effort fields without changing access or instructions', () => {
   for (const permissionMode of ['default', 'plan']) {
     const settings = buildTurnSettings({ model: 'gpt-6-astra', reasoningEffort: 'ultra', permissionMode });
@@ -118,18 +140,53 @@ test('Ultra selects native delegation in both effort fields without changing acc
     assert.equal(settings.collaborationMode.mode, permissionMode);
     assert.equal(settings.collaborationMode.settings.developer_instructions, null);
     assert.equal(settings.approvalPolicy, 'on-request');
-    assert.equal(settings.sandbox, 'workspace-write');
+    assert.equal(settings.approvalsReviewer, 'user');
+    assert.equal(settings.sandbox, 'read-only');
     assert.equal(settings.multiAgentMode, undefined, 'the deprecated native field must not replace Ultra');
   }
 });
 
-test('an explicit per-turn sandbox selection wins over the mode mapping', () => {
+test('an explicit per-turn sandbox selection wins over the mode mapping for non-default modes', () => {
   const settings = buildTurnSettings({
-    permissionMode: 'default',
+    permissionMode: 'acceptEdits',
     sandboxSelection: 'danger-full-access',
   });
   assert.equal(settings.sandbox, 'danger-full-access');
   assert.equal(settings.approvalPolicy, 'on-request');
+});
+
+test('settings updates enforce read-only manual review only for default and plan modes', async (context) => {
+  const updateSettings = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  const base = { channelId: 'settings-update-modes', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('permission-settings') };
+
+  for (const permissionMode of ['default', 'plan']) {
+    await codexUpdateSettingsPersistent({ ...base, permissionMode, settings: {
+      approvalPreset: 'full-access', approvalPolicy: 'never', approvalsReviewer: 'auto_review',
+      sandboxPolicy: { type: 'dangerFullAccess' }, sandboxSelection: 'danger-full-access',
+    } });
+    const desired = updateSettings.mock.calls.at(-1).arguments[0];
+    assert.equal(desired.sandbox, 'read-only');
+    assert.equal(desired.sandboxPolicy, undefined);
+    assert.equal(desired.approvalPolicy, 'on-request');
+    assert.equal(desired.approvalsReviewer, 'user');
+    assert.equal(desired.permissionMode, undefined);
+  }
+
+  await codexUpdateSettingsPersistent({ ...base, permissionMode: 'acceptEdits', settings: {
+    approvalPreset: 'request', sandboxSelection: 'workspace-write',
+  } });
+  const acceptEditsDesired = updateSettings.mock.calls.at(-1).arguments[0];
+  assert.equal(acceptEditsDesired.sandbox, 'workspace-write');
+  assert.equal(acceptEditsDesired.approvalPolicy, 'on-request');
+  assert.equal(acceptEditsDesired.approvalsReviewer, 'user');
+
+  await codexUpdateSettingsPersistent({ ...base, settings: {
+    approvalPreset: 'full-access', sandboxSelection: 'danger-full-access',
+  } });
+  const fullAutoDesired = updateSettings.mock.calls.at(-1).arguments[0];
+  assert.equal(fullAutoDesired.sandbox, 'danger-full-access');
+  assert.equal(fullAutoDesired.approvalPolicy, 'never');
 });
 
 test('a warm managed to CLI Login switch resolves missing credentials for the new native child', async () => {
