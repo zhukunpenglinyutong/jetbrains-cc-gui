@@ -8,7 +8,7 @@
 
 import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
-import { findLatestConversationTurnStart, isToolResultOnlyUserMessage } from '../../utils/turnScope';
+import { findLatestConversationTurnStart, findStreamingAssistantIndex, isToolResultOnlyUserMessage } from '../../utils/turnScope';
 
 /** Time window (ms) for matching optimistic messages with backend messages. */
 export const OPTIMISTIC_MESSAGE_TIME_WINDOW = 5000;
@@ -1005,20 +1005,16 @@ export const ensureStreamingAssistantInList = (
 
     // Match the current turn's assistant already in the snapshot. Prefer the exact turn-id match;
     // fall back to a text match only near the end of the list (the backend's persisted copy carries
-    // no __turnId). Text is a weak identity, so bounding it to the tail avoids pointing the
-    // streaming bubble at an older identical-text turn.
+    // no __turnId). Identical text before the current prompt belongs to an earlier reply.
     const streamingText = streamingAssistant ? getAssistantComparableContent(streamingAssistant) : '';
     let existingIdx = resultList.findIndex(
       (m) => m.type === 'assistant' && m.__turnId === streamingTurnId,
     );
     if (existingIdx < 0 && streamingText) {
-      const windowStart = Math.max(0, resultList.length - 3);
-      for (let i = resultList.length - 1; i >= windowStart; i--) {
-        const m = resultList[i];
-        if (m.type === 'assistant' && getAssistantComparableContent(m) === streamingText) {
-          existingIdx = i;
-          break;
-        }
+      const candidate = findStreamingAssistantIndex(resultList);
+      if (candidate >= 0 && resultList[candidate].__turnId == null
+          && getAssistantComparableContent(resultList[candidate]) === streamingText) {
+        existingIdx = candidate;
       }
     }
     if (existingIdx >= 0) {

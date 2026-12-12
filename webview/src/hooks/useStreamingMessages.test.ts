@@ -1081,6 +1081,28 @@ describe('useStreamingMessages', () => {
     expect(rawAfter[2]).toMatchObject({ type: 'text', text: 'Turn2Content' });
   });
 
+  it('continues a Grok replay when the summary contains only the post-tool segment', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    stream.seedReplayStreamingBaseline(JSON.stringify({
+      content: 'Checking.Result',
+      boundaries: [{ contentLength: 9, thinkingLength: 0 }],
+    }));
+    stream.streamingContentRef.current += ' ready';
+    const patched = stream.patchAssistantForStreaming({
+      type: 'assistant', content: 'Result',
+      raw: { message: { content: [
+        { type: 'text', text: 'Checking.' },
+        { type: 'tool_use', id: 't', name: 'Read', input: {} },
+        { type: 'text', text: 'Result' },
+      ] } },
+    });
+    expect(patched.content).toBe('Checking.Result ready');
+    expect(stream.extractRawBlocks(patched.raw)).toMatchObject([
+      { type: 'text', text: 'Checking.' }, { type: 'tool_use', id: 't' }, { type: 'text', text: 'Result ready' },
+    ]);
+  });
+
   it('restores replay block offsets before applying the next thinking delta', () => {
     const { result } = renderHook(() => useStreamingMessages());
     const stream = result.current;

@@ -3,6 +3,7 @@ package com.github.claudecodegui.util;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.provider.ModelProviderHandler;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.MessageParser;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -61,13 +62,17 @@ public class MessageJsonConverter {
         ClaudeSession.Message assistant = null;
         for (int i = messages.size() - 1; i >= 0; i--) {
             ClaudeSession.Message message = messages.get(i);
+            // Persisted summaries can use either role and never own live deltas.
+            if (message.raw != null && new JsonPrimitive(true).equals(message.raw.get("isCompactSummary"))) {
+                continue;
+            }
             if (message.type == ClaudeSession.Message.Type.ASSISTANT) {
                 assistant = message;
                 break;
             }
             if (message.type == ClaudeSession.Message.Type.USER
-                    && !"[tool_result]".equals(message.content)
-                    && (message.raw == null || !new JsonPrimitive(true).equals(message.raw.get("isCompactSummary")))) {
+                    && !"[tool_result]".equals(message.content == null ? null : message.content.trim())
+                    && (message.raw == null || !new MessageParser().hasToolResult(message.raw))) {
                 break;
             }
         }
@@ -106,7 +111,9 @@ public class MessageJsonConverter {
         if (assistant != null && assistant.content != null && assistant.content.startsWith(renderedText)) {
             renderedText = assistant.content;
         }
-        if (awaitingBlockDelta && (renderedText.length() > 0 || thinking.length() > 0)) {
+        // A tool can precede the very first thought. Its zero offsets still
+        // tell the renderer to place the next block after the tool.
+        if (awaitingBlockDelta) {
             boundaries.add(streamingBlockBoundary(renderedText.length(), thinking.length()));
         }
         JsonObject baseline = new JsonObject();

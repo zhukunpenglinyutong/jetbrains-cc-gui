@@ -108,7 +108,12 @@ Manages streaming message state and rendering helpers.
 Java queues `onStreamStart('replay', baseline, sequence, streamId)` before the full replay
 snapshot. For Claude, Grok and ZCode, it first drains earlier deltas and captures
 the active assistant's text, thinking and block offsets, including a reset awaiting
-its first delta. Snapshot-only providers send an empty baseline. The Webview
+its first delta. A reset at zero offsets keeps the first thought after a
+tool-only prefix. Structured tool results and compact summaries of either
+role do not start a new prompt. A native Codex compact item replaces its own
+stream placeholder. Grok can report only the current segment in
+`content` while its raw blocks and replay buffer cover the entire turn.
+Snapshot-only providers send an empty baseline. The Webview
 collects later deltas while waiting for a full snapshot at that sequence or
 later to restore the transcript. Java also replays the current thinking
 status because providers only send this status when it changes. The Webview
@@ -116,6 +121,9 @@ ignores sequenced terminal events that predate the replay. When stream end
 arrives in the same batch, it flushes the replay with its buffered deltas before
 clearing the stream state. If stream end beats a queued render after the replay
 was applied, finalization uses the captured delta buffers and block offsets.
+Ordinary streams use the same capture if stopped before a render. When React
+batches a structural update with stream end, the dispatching turn ID takes
+precedence over a cached row index. Text matching stays within the current prompt.
 It can create the assistant if that snapshot contained only the new prompt.
 Ordinary start (`onStreamStart('', '', '', streamId)`) and replay share a
 window-local stream ID. A matching ID lets the Webview reuse the visible reply

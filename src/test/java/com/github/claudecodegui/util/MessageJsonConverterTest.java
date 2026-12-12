@@ -20,6 +20,31 @@ import static org.junit.Assert.assertTrue;
 
 public class MessageJsonConverterTest {
 
+    /** A tool-only prefix still separates the next thought from the previous tool. */
+    @Test
+    public void replayKeepsZeroOffsetsAfterToolOnlyPrefix() {
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "", JsonParser.parseString("""
+                {"message":{"content":[{"type":"tool_use","id":"t"}]}}
+                """).getAsJsonObject());
+        JsonObject baseline = MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant), true);
+        assertEquals(JsonParser.parseString("""
+                [{"contentLength":0,"thinkingLength":0}]
+                """), baseline.get("boundaries"));
+    }
+
+    /** History rows with a display label or an assistant-role summary do not start another turn. */
+    @Test
+    public void replayIgnoresStructuredResultsAndAssistantSummaries() {
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "Opening");
+        var result = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Result", JsonParser.parseString("""
+                {"message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"done"}]}}
+                """).getAsJsonObject());
+        var summary = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "Summary",
+                JsonParser.parseString("{\"isCompactSummary\":true}").getAsJsonObject());
+        JsonObject baseline = MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant, result, summary), false);
+        assertEquals("Opening", baseline.get("content").getAsString());
+    }
+
     @Rule
     public final TemporaryFolder temporaryFolder = new TemporaryFolder();
 

@@ -703,9 +703,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     const recoveredReplayAssistant = hasReplayDeltas && (replaySnapshotMissing || streamingMessageIndexRef.current < 0)
       ? patchAssistantForStreaming({ ...createStreamingAssistantMessage(), __turnId: currentTurnId })
       : null;
-    // A fallback terminal can beat a scheduled delta render even after the
-    // replay snapshot was applied. React will run finalization after refs clear.
-    const patchEndedReplayAssistant = isDeltaReplay
+    // Stop can beat a scheduled render on both live and replayed streams.
+    // Capture the block offsets before clearing the refs used by React.
+    const patchEndedAssistant = !nativeProvider && (streamingContentRef.current || streamingThinkingRef.current)
       ? options.captureStreamingAssistantPatch?.()
       : undefined;
     acceptFinalSequence(parsedSequence);
@@ -859,12 +859,12 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     if (options.replaySnapshotStateRef) {
       // The replay snapshot may still contain only the baseline. Reapply the
       // captured suffix when it eventually supplies the transcript structure.
-      options.replaySnapshotStateRef.current = replaySnapshotMissing && patchEndedReplayAssistant && hasReplayDeltas
+      options.replaySnapshotStateRef.current = replaySnapshotMissing && patchEndedAssistant && hasReplayDeltas
         ? {
           turnId: endedStreamingTurnId,
           sequence: parsedSequence != null && parsedSequence >= 0 ? parsedSequence : replaySequence,
           durationMs,
-          patchAssistant: patchEndedReplayAssistant,
+          patchAssistant: patchEndedAssistant,
         }
         : null;
     }
@@ -895,12 +895,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       const nativeAssistantIndex = nativeProvider ? findLastAssistantIndex(prev) : -1;
       const nativeTarget = nativeAssistantIndex >= 0 && isCodexMessageSnapshot(prev[nativeAssistantIndex])
         && prev[nativeAssistantIndex].__turnId === endedStreamingTurnId;
-      // FIX (Issue #1315 investigation, residual risk A): Prefer the snapshot
-      // index, but fall back to a __turnId scan when an interleaved
-      // updateMessages reordered/shrank the list so prev[idx] is no longer the
-      // streaming assistant. Without this, the final content flush is silently
-      // dropped. The re-scan only runs when the primary index is invalid, so the
-      // hot path (index still valid) pays no cost.
+      // A replay can move the stamped assistant while leaving an unstamped
+      // historical assistant at its old index. Prefer the explicit turn ID.
       const belongsToEndedTurn = (message: ClaudeMessage | undefined): boolean => {
         if (message?.type !== 'assistant') return false;
         if (message.__turnId != null) {
@@ -920,8 +916,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
           || compareMessageIdentity(message, backendSnapshotAssistant) !== 'conflict';
       };
       let idx = nativeTarget ? nativeAssistantIndex : endedStreamingMessageIndex;
-      if (!belongsToEndedTurn(prev[idx])
-          && endedStreamingTurnId > 0) {
+      if (endedStreamingTurnId > 0 && prev[idx]?.__turnId !== endedStreamingTurnId) {
         for (let i = prev.length - 1; i >= 0; i--) {
           const msg = prev[i];
           if (belongsToEndedTurn(msg) && msg.__turnId === endedStreamingTurnId) {
@@ -991,8 +986,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         if (!nativeTarget && endedBackendRaw != null) {
           finalRaw = mergeRawBlocksForFinalization(finalRaw, endedBackendRaw) as ClaudeMessage['raw'];
         }
-        if (patchEndedReplayAssistant) {
-          finalRaw = patchEndedReplayAssistant({ ...newMessages[idx], content: finalContent, raw: finalRaw }).raw;
+        if (patchEndedAssistant) {
+          finalRaw = patchEndedAssistant({ ...newMessages[idx], content: finalContent, raw: finalRaw }).raw;
         }
         // The bubble renders from raw text blocks. A recovered tail that lives
         // only on the content string would stay invisible.

@@ -316,8 +316,11 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     const snapshotBlocks = extractRawBlocks(assistant.raw);
     const snapshotText = getTextContent(snapshotBlocks);
     const summary = assistant.content || '';
-    // Snapshot reconciliation can pass the delta buffer in as .content.
-    const backendContent = snapshotText.startsWith(summary) || summary === deltaContent ? snapshotText : summary;
+    // Grok resets .content at tools but keeps the whole turn in raw blocks.
+    // Use that suffix only when the delta buffer confirms the entire raw prefix.
+    const segmentSummary = snapshotText.endsWith(summary) && deltaContent.startsWith(snapshotText);
+    const backendContent = snapshotText.startsWith(summary) || summary === deltaContent || segmentSummary
+      ? snapshotText : summary;
     let bestContent = deltaContent.startsWith(backendContent) ? deltaContent : backendContent;
     // Only partition actual deltas. When the raw blocks own the displayed
     // text, their trailing block can still match after an earlier revision.

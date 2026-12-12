@@ -509,6 +509,17 @@ export function registerMessageCallbacks(
     window.showLoading?.('false');
   };
 
+  // A structural update can replace the replayed row in the same React batch
+  // as stream end. The finalizer needs the dispatching turn after refs clear.
+  const stampPendingAssistant = (messages: ClaudeMessage[], turnId: number) => {
+    if (turnId <= 0) return messages;
+    const index = findStreamingAssistantIndex(messages);
+    if (index < 0 || messages[index].__turnId != null) return messages;
+    const stamped = [...messages];
+    stamped[index] = { ...messages[index], __turnId: turnId };
+    return stamped;
+  };
+
   const processUpdateMessages = (json: string, sequence: number | null = null) => {
     // Re-check the session-transition guard inside processUpdateMessages so the
     // timer-deferred path (window.updateMessages → setTimeout → processUpdateMessages)
@@ -618,6 +629,7 @@ export function registerMessageCallbacks(
             return newMsg;
           });
 
+          if (streamingAtDispatch) smartMerged = stampPendingAssistant(smartMerged, turnAtDispatch);
           smartMerged = preserveLastAssistantIdentity(prev, smartMerged, findLastAssistantIndex);
           smartMerged = preserveLatestMessagesOnShrink(prev, smartMerged, options.currentProviderRef.current);
           return finalizeMessageList(prev, appendOptimisticMessageIfMissing(prev, smartMerged));
@@ -796,6 +808,9 @@ export function registerMessageCallbacks(
         }
 
         merged = appendOptimisticMessageIfMissing(prev, merged);
+        if (streamingAtDispatch && !isStreamingRef.current) {
+          merged = stampPendingAssistant(merged, turnAtDispatch);
+        }
         merged = preserveLastAssistantIdentity(prev, merged, findLastAssistantIndex);
         merged = preserveStreamingAssistantContent(
           prev,

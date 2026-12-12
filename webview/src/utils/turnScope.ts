@@ -29,9 +29,12 @@ export function findLatestConversationTurnStart(messages: ClaudeMessage[]): numb
 export function findStreamingAssistantIndex(messages: ClaudeMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
+    // A native Codex compact item owns its snapshot. Persisted summaries
+    // of either role are notifications and cannot receive another delta.
+    const raw = typeof message.raw === 'object' ? message.raw : undefined;
+    if (raw?.isCompactSummary && !(raw.codexSnapshot || raw.codexAuthoritative)) continue;
     if (message.type === 'assistant') return i;
     if (message.type !== 'user' || isToolResultOnlyUserMessage(message)) continue;
-    if (typeof message.raw === 'object' && message.raw?.isCompactSummary) continue;
     break;
   }
   return -1;
