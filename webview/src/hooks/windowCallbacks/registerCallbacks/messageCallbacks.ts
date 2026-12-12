@@ -13,6 +13,7 @@ import { mergeCodexHistory } from '../../codexHistoryMerge';
 import type { ContextUsageData } from '../../../components/ContextUsageDialog';
 import { isStartupHistoryLoadState } from '../../../types/startupHistory';
 import { sendBridgeEvent } from '../../../utils/bridge';
+import { historyForProvider } from '../../../utils/historyProvider';
 import { debugError } from '../../../utils/debug';
 import { advanceTranscriptIdentity, commitPendingSessionTransition, deferSessionTransitionCompletion, flushSessionTransitionCompletion,
   getSessionTransitionPending, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
@@ -938,9 +939,13 @@ export function registerMessageCallbacks(
   };
   window.setHistoryData = (data) => {
     // A delayed reload for a different provider must not replace the visible history.
-    if (typeof data !== 'function' && data?.provider && options.currentProviderRef?.current
-        && data.provider !== options.currentProviderRef.current) return;
-    setHistoryData(data);
+    const provider = options.currentProviderRef?.current;
+    if (typeof data === 'function' || !data || !provider) {
+      setHistoryData(data);
+      return;
+    }
+    const scoped = historyForProvider(data, provider);
+    if (scoped) setHistoryData(scoped.provider ? scoped : { ...scoped, provider });
   };
 
   const pendingStatus = (window as unknown as Record<string, unknown>).__pendingStatusText;

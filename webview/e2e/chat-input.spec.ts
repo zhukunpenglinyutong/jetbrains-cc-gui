@@ -1392,6 +1392,47 @@ test('Codex native MCP images and interrupted web searches retain their display 
   await expect(page.locator('.tool-title-text').filter({ hasText: /^exec$/ })).toHaveCount(0);
 });
 
+test('history groups only current CLI rows before deduplication, search and selection', async ({ page }) => {
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(page.locator('.history-header')).toBeVisible();
+  await page.evaluate(() => {
+    const now = new Date();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+    window.setHistoryData?.({
+      success: true,
+      provider: 'claude',
+      sessions: [
+        { sessionId: 'same', title: 'Claude fixture', provider: 'claude', lastTimestamp: yesterday.toISOString(),
+          entrypoint: 'sdk-cli', messageCount: 6 },
+        { sessionId: 'same', title: 'Codex fixture', provider: 'codex', lastTimestamp: now.toISOString(),
+          isFavorited: true, messageCount: 99 },
+        { sessionId: 'today', title: 'Recent Claude fixture', provider: 'claude', lastTimestamp: now.toISOString(),
+          entrypoint: 'cli', messageCount: 2 },
+      ],
+    });
+    window.setHistoryData?.({ success: true, provider: 'codex', sessions: [] });
+  });
+  await expect(page.locator('.history-count')).toHaveText('2');
+  await expect(page.locator('.history-item-title > span:last-child')).toHaveText(['Recent Claude fixture', 'Claude fixture']);
+  await expect(page.locator('.history-group')).toHaveCount(2);
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('searchbox')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('.history-item').first()).toBeFocused();
+  await page.getByRole('searchbox').fill('same');
+  await expect(page.locator('.history-item-title > span:last-child')).toHaveText(['Claude fixture']);
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('menuitem', { name: /convert/i })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('searchbox').fill('');
+  await expect(page.locator('.history-group')).toHaveCount(2);
+  await page.locator('.history-group').last().click();
+  await page.locator('.history-header-actions .history-toolbar-btn').first().click();
+  await expect(page.locator('.history-selection-checkbox')).toHaveCount(1);
+  await page.locator('.history-header .back-button').click();
+  await expect(page.locator('.input-editable')).toBeVisible();
+});
+
 test('Codex native history loads through the read-only bridge without a turn prompt', async ({ page }) => {
   await switchToCodex(page);
   await page.getByRole('button', { name: /history/i }).click();

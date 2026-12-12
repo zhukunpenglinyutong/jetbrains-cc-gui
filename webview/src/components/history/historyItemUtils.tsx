@@ -1,3 +1,5 @@
+import { differenceInCalendarDays } from 'date-fns/differenceInCalendarDays';
+
 // Shared pure helpers for history list rows and dialogs.
 
 const HIGHLIGHT_MARK_STYLE: React.CSSProperties = {
@@ -10,11 +12,16 @@ export const formatTimeAgo = (timestamp: string | undefined, t: (key: string) =>
   if (!timestamp) {
     return '';
   }
-  const seconds = Math.floor((Date.now() - new Date(timestamp).getTime()) / 1000);
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return '';
+  const now = new Date();
+  const days = differenceInCalendarDays(now, date);
+  if (days === 1) return date.toTimeString().slice(0, 5);
+  if (days >= 365) return `${Math.floor(days / 365)} ${t('history.timeAgo.yearsAgo')}`;
+  if (days >= 30) return `${Math.floor(days / 30)} ${t('history.timeAgo.monthsAgo')}`;
+  if (days > 1) return `${days} ${t('history.timeAgo.daysAgo')}`;
+  const seconds = Math.floor((now.getTime() - date.getTime()) / 1000);
   const units: [number, string][] = [
-    [31536000, t('history.timeAgo.yearsAgo')],
-    [2592000, t('history.timeAgo.monthsAgo')],
-    [86400, t('history.timeAgo.daysAgo')],
     [3600, t('history.timeAgo.hoursAgo')],
     [60, t('history.timeAgo.minutesAgo')],
   ];

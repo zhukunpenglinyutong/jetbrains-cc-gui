@@ -66,7 +66,7 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
             favoritedAt: current.favoritedAt,
           }];
         });
-        return { success: true, source: 'native', nativeRequestId: requestId, sessions,
+        return { success: true, provider: 'codex', source: 'native', nativeRequestId: requestId, sessions,
           total: sumKnownHistoryMessages(sessions), cursor, partial };
       });
     };
@@ -157,7 +157,7 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
         if (/inactive|not connected|unavailable/i.test(nativeError)) {
           sendBridgeEvent('load_history_data', currentProvider);
         } else {
-          window.setHistoryData?.({ success: false, error: nativeError, source: 'native' });
+          window.setHistoryData?.({ success: false, provider: 'codex', error: nativeError, source: 'native' });
         }
         return;
       }
