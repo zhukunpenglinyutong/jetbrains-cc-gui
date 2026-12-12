@@ -339,11 +339,16 @@ async function applyModel(cli, sessionId, model) {
       // CLI is already 0.18.x — surface the real error instead of retrying
       // with a key it would only refuse again.
       if (isStrictParamsError(newErr)) throw newErr;
-      await cli.request('session/setModel', {
-        sessionId,
-        model: { modelId, providerId: runtimeModel.model.providerId },
-        runtimeModel,
-      });
+      try {
+        await cli.request('session/setModel', {
+          sessionId,
+          model: { modelId, providerId: runtimeModel.model.providerId },
+          runtimeModel,
+        });
+      } catch (legacyErr) {
+        // 0.18.x refuses the legacy key; the first error is the real cause.
+        throw isStrictParamsError(legacyErr) ? newErr : legacyErr;
+      }
     }
   });
   sessionModels.set(sessionId, modelId);

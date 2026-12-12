@@ -1,8 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { __testing } from './persistent-zcode-service.js';
 
 const { normalizeZcodeMode, handleReverseRequest, resetAll, isStrictParamsError, applyModel } = __testing;
+
+// applyModel reads the desktop config; pin it so the runner's real ~/.zcode never matters.
+const zcodeHome = mkdtempSync(join(tmpdir(), 'zcode-home-'));
+mkdirSync(join(zcodeHome, 'v2'));
+writeFileSync(join(zcodeHome, 'v2', 'config.json'), JSON.stringify({ provider: { 'builtin:bigmodel-coding-plan': {
+  kind: 'anthropic', options: { apiKey: 'k', baseURL: 'https://open.bigmodel.cn/api/anthropic' }, models: { 'GLM-5.3': {} },
+} } }));
+process.env.ZCODE_HOME = zcodeHome;
+test.after(() => rmSync(zcodeHome, { recursive: true, force: true }));
 
 test('permission mode mapping', () => {
   assert.equal(normalizeZcodeMode('default'), 'build');
@@ -160,4 +172,16 @@ test('applyModel surfaces the strict rejection instead of retrying on 0.18.x', a
   await assert.rejects(applyModel(cli, 's3', 'GLM-5.3'), (err) => err.code === -32602);
   const setModel = cli.calls.filter((c) => c.method === 'session/setModel');
   assert.equal(setModel.length, 1); // no legacy retry on a strict rejection
+});
+
+test('applyModel reports the first rejection when 0.18.x also refuses the legacy key', async () => {
+  resetAll();
+  const unsupported = Object.assign(new Error('Unsupported model: ccgui-personal/GLM-9'), { code: -32010 });
+  const strict = Object.assign(new Error('Invalid params — (root): Unrecognized key: "runtimeModel"'), { code: -32602 });
+  const cli = fakeCli([
+    { method: 'session/read', result: READ_SNAPSHOT },
+    { method: 'session/setModel', reject: () => unsupported },
+    { method: 'session/setModel', reject: () => strict },
+  ]);
+  await assert.rejects(applyModel(cli, 's4', 'GLM-9'), (err) => err === unsupported);
 });
