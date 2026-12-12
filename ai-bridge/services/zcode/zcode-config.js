@@ -8,15 +8,17 @@
  */
 
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 /** Provider id used in session/setModel for the plugin-owned personal provider rules. */
@@ -303,8 +305,8 @@ export function isZhipuHostname(baseURL) {
  * The file contains a plaintext key: written 0600 into a 0700 directory.
  */
 export function writeZcodePersonalProviderConfigFile(
-  active = resolveActiveProvider(),
-  filePath = join(homedir(), '.codemoss', 'zcode', 'personal-provider-config.json'),
+  active,
+  filePath,
   writeFile = writeFileSync,
   mkdir = mkdirSync,
   catalogModelIds = null,
@@ -344,11 +346,11 @@ export function writeZcodePersonalProviderConfigFile(
       modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
     },
   };
-  // The file carries a plaintext key: private directory, owner-only file, and
-  // re-tighten an existing file (mode only applies on creation).
+  // The caller owns a fresh private directory. Publish only the complete file.
   mkdir(join(filePath, '..'), { recursive: true, mode: 0o700 });
-  writeFile(filePath, JSON.stringify(rules, null, 2), { encoding: 'utf8', mode: 0o600 });
-  chmodSync(filePath, 0o600);
+  const staged = filePath + '.tmp';
+  writeFile(staged, JSON.stringify(rules, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  renameSync(staged, filePath);
   return resolve(filePath);
 }
 
@@ -369,30 +371,80 @@ export function buildZcodeCredentialEnv(active = resolveActiveProvider()) {
   };
 }
 
+// Only directories created by this bridge may be deleted. Never derive a
+// cleanup target from an inherited or caller-supplied environment variable.
+const privateConfigDirs = new Set();
+const interruptSignals = process.platform === 'win32' ? [] : ['SIGTERM', 'SIGINT'];
+
+function removeAllPrivateConfigs() {
+  for (const dir of privateConfigDirs) removePrivateConfig(dir);
+}
+
+function onBridgeInterrupt(signal) {
+  // Leave other providers' interrupt policies intact. With no other handler,
+  // preserve the default POSIX termination signal after synchronous cleanup.
+  if (!interruptSignals.includes(signal) || process.listenerCount(signal) > 1) return;
+  process.off(signal, onBridgeInterrupt);
+  removeAllPrivateConfigs();
+  process.kill(process.pid, signal);
+}
+
+function removePrivateConfig(dir) {
+  if (!privateConfigDirs.has(dir)) return;
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
+    privateConfigDirs.delete(dir);
+    if (privateConfigDirs.size === 0) {
+      process.off('exit', removeAllPrivateConfigs);
+      for (const signal of interruptSignals) process.off(signal, onBridgeInterrupt);
+    }
+  } catch (err) {
+    console.error(`[zcode] failed to remove private provider config: ${err.code}`);
+  }
+}
+
+/** Prepare one app-server launch. The caller owns dispose() until the child exits. */
+export function prepareZcodeEnv(active = resolveActiveProvider()) {
+  // Older releases shared one plaintext key file. Clean it even after key removal.
+  try {
+    rmSync(join(homedir(), '.codemoss', 'zcode', 'personal-provider-config.json'), { force: true });
+  } catch (err) {
+    console.error(`[zcode] failed to remove legacy provider config: ${err.code}`);
+  }
+
+  const builtinFile = resolveZcodeBuiltinProviderConfigFile();
+  let dir;
+  let personalFile;
+  if (builtinFile && nonBlank(active?.apiKey) && nonBlank(active?.baseURL) && Object.keys(active.models || {}).length) {
+    try {
+      dir = mkdtempSync(join(tmpdir(), 'ccgui-zcode-'));
+      privateConfigDirs.add(dir);
+      if (privateConfigDirs.size === 1) {
+        process.once('exit', removeAllPrivateConfigs);
+        // Run before once() listeners remove themselves, to detect competing handlers.
+        for (const signal of interruptSignals) process.prependListener(signal, onBridgeInterrupt);
+      }
+      personalFile = writeZcodePersonalProviderConfigFile(active, join(dir, 'personal-provider-config.json'));
+    } catch (err) {
+      removePrivateConfig(dir);
+      console.error(`[zcode] failed to write personal provider config: ${err.code}`);
+    }
+  }
+  return {
+    env: buildZcodeEnv(process.env, active, { builtinFile, personalFile }),
+    dispose: () => removePrivateConfig(dir),
+  };
+}
+
 /**
  * Full environment for `node zcode.cjs app-server`.
  *
  * CLI 0.18.x additionally requires the Built-in/Personal provider config file pair
  * (both at once, per resolveNodeProviderRuntimePaths — one alone throws); 0.16.x
- * ignores the variables, so they are only set when both files resolve. `paths`
- * overrides the two resolved locations (test seam).
- *
- * The personal rules file carries a plaintext key, so it is only written when the
- * builtin catalog exists — on a 0.16.x install (no cache/bundled file) the pair is
- * never injected and no key is persisted. A failed write is logged and treated as
- * "no personal file": chat/history/cli-ask keep working, just without the pair.
+ * ignores the variables, so they are only set when both files resolve.
  */
 export function buildZcodeEnv(baseEnv = process.env, active = resolveActiveProvider(), paths = {}) {
-  const builtinFile = paths?.builtinFile
-    ?? resolveZcodeBuiltinProviderConfigFile(process.platform, baseEnv);
-  let personalFile = paths?.personalFile ?? null;
-  if (!personalFile && builtinFile) {
-    try {
-      personalFile = writeZcodePersonalProviderConfigFile(active);
-    } catch (err) {
-      console.error(`[zcode] failed to write personal provider config: ${err?.message || err}`);
-    }
-  }
+  const { builtinFile, personalFile } = paths;
   return {
     ...baseEnv,
     ...buildZcodeCredentialEnv(active),

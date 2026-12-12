@@ -541,6 +541,11 @@ public class ClaudeChatWindow {
             }
 
             @Override
+            public void pushCurrentTabStateToFrontend() {
+                chatWindowDelegate.pushCurrentTabStateToFrontend();
+            }
+
+            @Override
             public void invalidateSessionCallbacks() {
                 if (sessionCallbackAdapter != null) {
                     sessionCallbackAdapter.deactivate();

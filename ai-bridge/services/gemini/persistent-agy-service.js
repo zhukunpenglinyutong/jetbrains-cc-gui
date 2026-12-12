@@ -604,15 +604,9 @@ export async function sendMessagePersistent(
     signal?.throwIfAborted();
     sessionId = sessionInfo.sessionId;
     runtime.sessionId = sessionId;
-    runtime.sessionReady = true;
     emitSessionId(sessionId);
 
-    // Apply model and mode on the live session (best-effort if CLI rejects an option).
-    const emitRejectedNotice = (kind, wanted, err, current) => emitJsonStringMarker(
-      '[CONTENT_DELTA]',
-      `[Notice] ${kind} "${wanted}" was not accepted by Antigravity CLI (${err?.message || err})`
-        + (current ? `; this turn uses "${current}"` : '') + '.\n\n',
-    );
+    // Model choice is best-effort. The requested permission mode is mandatory.
     if (wantedModel) {
       try {
         await runtime.client.setModel(wantedModel);
@@ -620,39 +614,50 @@ export async function sendMessagePersistent(
       } catch (err) {
         signal?.throwIfAborted();
         console.error(`[gemini-acp] session/set_model(${wantedModel}) failed: ${err?.message || err}`);
-        emitRejectedNotice('Model', wantedModel, err, runtime.client.currentModelId);
+        const current = runtime.client.currentModelId;
+        emitJsonStringMarker(
+          '[CONTENT_DELTA]',
+          `[Notice] Model "${wantedModel}" was not accepted by Antigravity CLI (${err?.message || err})`
+            + (current ? `; this turn uses "${current}"` : '') + '.\n\n',
+        );
       }
     }
-    // A live switch may arrive while session/load or session/set_model is pending.
-    const modeId = runtime.bypass ? null : resolveAgyAcpModeSpec(runtime.live.permissionMode).acpModeId;
-    if (modeId) {
+    // Defer live switches until setup completes. A selection can change while
+    // an earlier RPC is pending, so confirm the latest mode before prompting.
+    while (!runtime.bypass) {
+      const selection = runtime.live.permissionMode;
+      const modeId = resolveAgyAcpModeSpec(selection).acpModeId;
+      if (!modeId) break;
       try {
         await runtime.client.setMode(modeId);
       } catch (err) {
-        signal?.throwIfAborted();
-        console.error(`[gemini-acp] session/set_mode(${modeId}) failed: ${err?.message || err}`);
-        emitRejectedNotice('Mode', modeId, err, runtime.client.currentModeId);
+        throw new Error(`Mode "${modeId}" was not accepted by Antigravity CLI (${err?.message || err}). Prompt not sent.`, { cause: err });
       }
+      signal?.throwIfAborted();
+      if (runtime.live.permissionMode === selection) break;
     }
+    runtime.sessionReady = true;
 
     const cliHome = params.cliHome || runtime.client.env?.HOME || runtime.client.env?.USERPROFILE;
-    const before = readTurnStoredSnapshot(sessionId, cliHome);
-    const startIndex = before?.maxStepIdx ?? -1;
-
     if (runtime.settledToolsSessionId !== sessionId) {
       runtime.settledToolsSessionId = sessionId;
       runtime.settledToolCallIds = new Set();
+      runtime.storedToolsThrough = -1;
     }
+    const before = readTurnStoredSnapshot(sessionId, cliHome, { historyAfter: runtime.storedToolsThrough });
+    const startIndex = before?.maxStepIdx ?? -1;
     // agy acp replays tool_call_update (in_progress -> completed) at the start of
     // the follow-up turn for a prior turn's ask_question using the same toolCallId.
     // Seed with both in-memory settled IDs and persisted prior-turn IDs so the
     // follow-up turn does not emit a duplicate card (even across runtime restarts).
-    const priorSettledTools = new Set(runtime.settledToolCallIds);
-    for (const id of before?.allStoredToolCallIds || before?.storedToolCallIds || []) {
-      priorSettledTools.add(id);
-    }
-    for (const call of before?.agentToolCalls || []) {
-      if (call?.callId) priorSettledTools.add(call.callId);
+    const priorSettledTools = runtime.settledToolCallIds;
+    if (before) {
+      for (const id of before.historicalToolCallIds || []) priorSettledTools.add(id);
+      for (const id of before.storedToolCallIds) priorSettledTools.add(id);
+      for (const call of before.agentToolCalls) {
+        if (call.callId) priorSettledTools.add(call.callId);
+      }
+      runtime.storedToolsThrough = startIndex;
     }
 
     // Batch-cache SQLite tool results within the turn so parallel subagents flushed in

@@ -4,12 +4,17 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.google.gson.JsonObject;
+import com.intellij.openapi.application.Application;
+import com.intellij.openapi.application.ApplicationManager;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.assertEquals;
 
@@ -18,6 +23,30 @@ import static org.junit.Assert.assertEquals;
  * default; a supplier picked for the chat from its own menu stays.
  */
 public class ClaudeProviderOperationsRebindTest {
+
+    @Test
+    public void failedCliRouteCleanupKeepsTheCurrentProviderAndReportsFailure() {
+        Fixture fixture = new Fixture("c");
+        List<Runnable> callbacks = new ArrayList<>();
+        Application previous = ApplicationManager.getApplication();
+        ApplicationManager.setApplication((Application) Proxy.newProxyInstance(Application.class.getClassLoader(),
+                new Class<?>[]{Application.class}, (proxy, method, args) -> {
+                    if ("invokeLater".equals(method.getName())) callbacks.add((Runnable) args[0]);
+                    return method.getReturnType() == boolean.class ? false : null;
+                }));
+        try {
+            fixture.operations.handleSwitchProvider("{\"id\":\"__cli_login__\"}");
+            assertEquals(1, fixture.settings.cleanupAttempts);
+            assertEquals(0, fixture.settings.configWrites);
+            assertEquals("c", fixture.session.getState().getSupplierId("claude"));
+            assertEquals(0, fixture.persisted.get());
+            assertEquals(1, callbacks.size());
+            callbacks.get(0).run();
+            assertEquals(List.of("window.showError"), fixture.scripts);
+        } finally {
+            ApplicationManager.setApplication(previous);
+        }
+    }
 
     @Test
     public void chatFollowingThePreviousDefaultMovesToTheNewProvider() {
@@ -64,11 +93,13 @@ public class ClaudeProviderOperationsRebindTest {
         private final AtomicInteger persisted = new AtomicInteger();
         private final List<String> scripts = new ArrayList<>();
         private final ClaudeProviderOperations operations;
+        private final FakeSettings settings = new FakeSettings();
 
         private Fixture(String boundSupplier) {
-            HandlerContext context = new HandlerContext(null, null, null, new FakeSettings(), new HandlerContext.JsCallback() {
+            HandlerContext context = new HandlerContext(null, null, null, settings, new HandlerContext.JsCallback() {
                 @Override
                 public void callJavaScript(String functionName, String... args) {
+                    scripts.add(functionName);
                 }
 
                 @Override
@@ -90,6 +121,24 @@ public class ClaudeProviderOperationsRebindTest {
 
     private static final class FakeSettings extends CodemossSettingsService {
         private final List<JsonObject> providers = List.of(provider("a"), provider("b"), provider("c"));
+        private int cleanupAttempts;
+        private int configWrites;
+
+        @Override
+        public void applyCliLoginToClaudeSettings() throws IOException {
+            cleanupAttempts++;
+            throw new IOException("settings.json changed concurrently");
+        }
+
+        @Override
+        public void updateConfig(Consumer<JsonObject> update) {
+            configWrites++;
+        }
+
+        @Override
+        public JsonObject readCliLoginAccountInfo() {
+            return null;
+        }
 
         @Override
         public List<JsonObject> getClaudeProviders() {

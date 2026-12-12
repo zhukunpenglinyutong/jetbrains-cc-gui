@@ -831,7 +831,8 @@ interface Window {
   /**
    * Stream start callback - called when streaming begins
    */
-  onStreamStart?: (mode?: string | boolean) => void;
+  onStreamStart?: (mode?: string | boolean, prefixLength?: string | number) => void;
+  __seedStreamingReplay?: (snapshot: import('./types').ClaudeMessage[]) => void;
 
   /**
    * Content delta callback - called when a content delta is received

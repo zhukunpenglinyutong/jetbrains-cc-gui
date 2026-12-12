@@ -10,10 +10,12 @@
  * - the normal path appends a fresh streaming bubble.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { renderHook } from '@testing-library/react';
+import { registerMessageCallbacks } from './messageCallbacks';
 import { registerStreamingCallbacks, collectUnresolvedToolUseIds } from './streamingCallbacks';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage } from '../../../types';
-import { findLastAssistantIndex, resolveStreamingAssistantIndex } from '../../useStreamingMessages';
+import { findLastAssistantIndex, resolveStreamingAssistantIndex, useStreamingMessages } from '../../useStreamingMessages';
 
 type Ref<T> = { current: T };
 const ref = <T,>(value: T): Ref<T> => ({ current: value });
@@ -208,6 +210,62 @@ describe('stream callback ordering across stops', () => {
       }
     }
   });
+
+  it.each(['before', 'after', 'pending', 'late', 'caught-up', 'immediate-stop'])(
+    'restores a replay snapshot and suffix deltas (%s)', order => {
+      const { result } = renderHook(useStreamingMessages);
+      let messages: ClaudeMessage[] = [];
+      const options = {
+        ...result.current,
+        currentProviderRef: ref('claude'), currentSessionIdRef: ref('thread'),
+        setMessages: (next: ClaudeMessage[] | ((prev: ClaudeMessage[]) => ClaudeMessage[])) => {
+          messages = typeof next === 'function' ? next(messages) : next;
+        },
+        setStreamingActive: vi.fn(), setLoading: vi.fn(), setLoadingStartTime: vi.fn(), setIsThinking: vi.fn(),
+        setExpandedThinking: vi.fn(), addToast: vi.fn(), setStatus: vi.fn(), setHistoryData: vi.fn(),
+      } as unknown as UseWindowCallbacksOptions;
+      registerMessageCallbacks(options, vi.fn(), vi.fn());
+      registerStreamingCallbacks(options);
+      const prefix = order === 'caught-up' ? 'Hello there' : 'Hello';
+      const snapshot = () => window.updateMessages!(JSON.stringify([
+        { type: 'user', content: 'question' },
+        { type: 'assistant', content: prefix, raw: { message: { content: [
+          { type: 'thinking', thinking: 'old' }, { type: 'text', text: prefix },
+        ] } } },
+      ]), 1);
+      if (order === 'before') snapshot();
+      window.onStreamStart!('replay', order === 'before' ? undefined : '5');
+      if (order !== 'before' && order !== 'late') snapshot();
+      if (order === 'after') vi.advanceTimersByTime(100);
+      window.onContentDelta!(' there');
+      if (order === 'immediate-stop') {
+        window.onStreamEnd!();
+        expect(messages).toMatchObject([{ type: 'user' }, { content: 'Hello there', isStreaming: false }]);
+        return;
+      }
+      if (order === 'late') {
+        vi.advanceTimersByTime(100);
+        snapshot();
+      }
+      vi.advanceTimersByTime(100);
+      expect(messages.at(-1)).toMatchObject({ content: 'Hello there', isStreaming: true });
+      window.onContentDelta!(' my friend!');
+      vi.advanceTimersByTime(100);
+      expect(messages.at(-1)).toMatchObject({
+        content: 'Hello there my friend!', isStreaming: true,
+        raw: { message: { content: [
+          { type: 'thinking', thinking: 'old' }, { type: 'text', text: 'Hello there my friend!' },
+        ] } },
+      });
+      window.onStreamEnd!();
+      expect(messages.at(-1)).toMatchObject({ content: 'Hello there my friend!', isStreaming: false });
+      window.onStreamStart!();
+      window.onContentDelta!('new turn');
+      vi.advanceTimersByTime(100);
+      expect(messages.at(-1)?.content).toBe('new turn');
+      window.onStreamEnd!();
+    },
+  );
 
   it('keeps the original bubble identity when React batches start and stop together', () => {
     const { refs, getMessages, deferDuring } = createHarness([], 0);

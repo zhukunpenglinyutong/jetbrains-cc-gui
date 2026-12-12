@@ -73,6 +73,9 @@ public class SessionLifecycleManager {
 
         void setupSessionCallbacks();
 
+        /** Publish the installed session's settings before accepting a template transition. */
+        default void pushCurrentTabStateToFrontend() { }
+
         void invalidateSessionCallbacks();
 
         /** Cancel pending history reads without invalidating the currently displayed session. */
@@ -149,7 +152,7 @@ public class SessionLifecycleManager {
                              + ", provider=" + newSession.getProvider() + ", model=" + previousModel);
 
             completeNewSessionBootstrap(newSession, determineWorkingDirectory(),
-                    "New session created successfully, working directory: ", transition, clearBarrierSeq);
+                    "New session created successfully, working directory: ", transition, clearBarrierSeq, false);
         })).exceptionally(ex -> {
             LOG.warn("Failed to create new session: " + ex.getMessage(), ex);
             reportTransitionFailure(transition, "Failed to create new session: " + ex.getMessage());
@@ -187,6 +190,10 @@ public class SessionLifecycleManager {
             if (template.getPermissionMode() != null) {
                 newSession.setPermissionMode(template.getPermissionMode());
             }
+            // Older templates encode the toggle in their permission mode. Preserve that migration.
+            if (template.getGeminiSandbox() != null) {
+                newSession.setGeminiSandbox(template.getGeminiSandbox());
+            }
             if (template.getModel() != null) {
                 // Templates hold an explicit user choice (possibly a custom model id),
                 // so keep it verbatim like any other explicit selection.
@@ -205,7 +212,8 @@ public class SessionLifecycleManager {
             String workingDirectory = template.getCwd() != null && !template.getCwd().trim().isEmpty()
                     ? template.getCwd() : determineWorkingDirectory();
             completeNewSessionBootstrap(newSession, workingDirectory,
-                    "New session created from template successfully, working directory: ", transition, clearBarrierSeq);
+                    "New session created from template successfully, working directory: ", transition, clearBarrierSeq,
+                    "gemini".equals(newSession.getProvider()));
         })).exceptionally(ex -> {
             LOG.warn("Failed to create new session from template: " + ex.getMessage(), ex);
             reportTransitionFailure(transition, "Failed to create new session from template: " + ex.getMessage());
@@ -684,7 +692,7 @@ public class SessionLifecycleManager {
     }
 
     private void completeNewSessionBootstrap(ClaudeSession newSession, String workingDirectory, String successLogPrefix,
-                                             Transition transition, long clearBarrierSeq) {
+                                             Transition transition, long clearBarrierSeq, boolean publishGeminiTemplate) {
         host.clearPendingPermissionRequests();
         host.clearPermissionDecisionMemory();
         host.setSession(newSession);
@@ -692,6 +700,12 @@ public class SessionLifecycleManager {
         host.setupSessionCallbacks();
 
         newSession.setSessionInfo(null, workingDirectory);
+        if (publishGeminiTemplate) {
+            // The next Webview send includes its own sandbox flag, which overrides the session default.
+            host.getHandlerContext().setCurrentProvider(newSession.getProvider());
+            host.getHandlerContext().setCurrentModel(newSession.getModel());
+            host.pushCurrentTabStateToFrontend();
+        }
         acceptTransition(transition, clearBarrierSeq);
         LOG.info(successLogPrefix + workingDirectory + ", epoch=" + newSession.getRuntimeSessionEpoch());
         fetchSlashCommandsOnStartup(false);

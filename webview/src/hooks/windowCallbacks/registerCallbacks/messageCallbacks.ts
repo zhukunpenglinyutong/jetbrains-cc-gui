@@ -539,6 +539,7 @@ export function registerMessageCallbacks(
       window.__messageBaseIndex = 0;
 
       releaseFailedStreamStart(backendMessages);
+      window.__seedStreamingReplay?.(backendMessages);
 
       const streamingAtDispatch = isStreamingRef.current;
       const turnAtDispatch = streamingTurnIdRef.current;
@@ -708,6 +709,7 @@ export function registerMessageCallbacks(
         window.__minAcceptedUpdateSequence = sequence;
       }
       releaseFailedStreamStart(tail);
+      window.__seedStreamingReplay?.(tail);
 
       const streamingAtDispatch = isStreamingRef.current;
       const turnAtDispatch = streamingTurnIdRef.current;

@@ -273,7 +273,28 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     lastThinkingUpdateRef.current = 0;
   };
 
-  window.onStreamStart = (mode?: string | boolean) => {
+  // New hosts identify the exact point where suffix deltas begin. Older hosts
+  // can replay the entire answer, so keep overlapping prefixes only once.
+  let replay: { turnId: number; prefixLength?: number } | undefined;
+  const withReplayPrefix = (prefix: string, delta: string, length?: number): string => {
+    if (length !== undefined) return prefix.slice(0, length) + delta;
+    if (!delta) return prefix;
+    return delta.startsWith(prefix) || prefix.startsWith(delta) ? delta : prefix + delta;
+  };
+  const resumeReplay = (row: ClaudeMessage, turnId: number) => {
+    if (replay?.turnId !== turnId) return;
+    const blocks = options.extractRawBlocks?.(row.raw) ?? [];
+    const text = blocks.filter(block => block?.type === 'text').map(block => block.text).join('');
+    const thinking = blocks.filter(block => block?.type === 'thinking').map(block => block.thinking ?? block.text).join('');
+    const prefix = text || row.content || '';
+    if (prefix.length < (replay.prefixLength ?? 0) || (!prefix && !thinking)) return;
+    streamingContentRef.current = withReplayPrefix(prefix, streamingContentRef.current, replay.prefixLength);
+    streamingThinkingRef.current = withReplayPrefix(thinking, streamingThinkingRef.current);
+    replay = undefined;
+    window.__seedStreamingReplay = undefined;
+  };
+
+  window.onStreamStart = (mode?: string | boolean, prefixLength?: string | number) => {
     if (window.__sessionTransitioning) return;
     // The dispatched turn now owns the loading state — late cleanup echoes
     // from a previously interrupted turn must no longer be suppressed.
@@ -319,6 +340,18 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     turnIdCounterRef.current += 1;
     const currentTurnId = turnIdCounterRef.current;
     streamingTurnIdRef.current = currentTurnId;
+    const length = Number(prefixLength);
+    replay = isReplayStart && options.currentProviderRef.current !== 'codex'
+      ? { turnId: currentTurnId, prefixLength: Number.isSafeInteger(length) && length >= 0 ? length : undefined }
+      : undefined;
+    window.__seedStreamingReplay = replay ? (snapshot) => {
+      const last = snapshot.at(-1);
+      if (streamingTurnIdRef.current !== currentTurnId || last?.type !== 'assistant') return;
+      // Stamp the freshly parsed row before React can defer this update past
+      // onStreamEnd. The finalizer can then find it even after the refs reset.
+      snapshot[snapshot.length - 1] = { ...last, __turnId: currentTurnId };
+      resumeReplay(last, currentTurnId);
+    } : undefined;
     // React can defer the start updater until after stop. The finalizer
     // still needs the original turn stamp, but the live index has moved on.
     const recordIndex = (index: number) => {
@@ -327,6 +360,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     setMessages((prev) => {
       const last = prev[prev.length - 1];
       if (isReplayStart && last?.type === 'assistant') {
+        if (replay?.prefixLength !== undefined) resumeReplay(last, currentTurnId);
         recordIndex(prev.length - 1);
         const updated = [...prev];
         updated[prev.length - 1] = {
@@ -429,6 +463,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
             const newMessages = [...prev];
             const idx = getOrCreateStreamingAssistantIndex(newMessages);
             if (idx >= 0 && newMessages[idx]?.type === 'assistant') {
+              // A deferred snapshot can arrive after onStreamStart.
+              if (replay && replay.prefixLength === undefined) resumeReplay(newMessages[idx], renderTurnId);
               newMessages[idx] = patchAssistantForStreaming({
                 ...newMessages[idx],
                 isStreaming: true,
@@ -554,8 +590,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
 
     clearStallWatchdog();
     const nativeProvider = options.currentProviderRef.current === 'codex';
-    // Commit the whole native transcript before clearing refs, including separate final items.
-    if (nativeProvider) window.__flushPendingUpdateMessages?.();
+    // Keep the whole queued transcript, including the user row of a replay.
+    if (nativeProvider || replay?.turnId === currentTurnId) window.__flushPendingUpdateMessages?.();
     acceptFinalSequence(parsedSequence);
     // Notify backend about stream completion for tab status indicator
     sendBridgeEvent('tab_status_changed', JSON.stringify({ status: 'completed' }));
@@ -669,6 +705,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
 
     // Snapshot streaming state BEFORE clearing refs - used for post-stream merge guard
     const endedStreamingTurnId = streamingTurnIdRef.current;
+    const replayBeforeRender = replay?.turnId === endedStreamingTurnId ? replay : undefined;
+    replay = undefined;
+    window.__seedStreamingReplay = undefined;
     const endedStreamingMessageIndex = streamingMessageIndexRef.current;
 
     // Initialize denied tool ids set if not exists
@@ -814,8 +853,13 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         }
         // A replay can stop before its deltas or pending snapshot catch up
         // with the visible row. Native Codex corrections may shorten the answer.
-        const finalContent = nativeTarget ? newMessages[idx].content ?? ''
-          : chooseEndedStreamingContent(endedStreamingContent, newMessages[idx].content);
+        const visibleContent = newMessages[idx].content ?? '';
+        const finalContent = nativeTarget ? visibleContent : chooseEndedStreamingContent(
+          replayBeforeRender
+            ? withReplayPrefix(visibleContent, endedStreamingContent, replayBeforeRender.prefixLength)
+            : endedStreamingContent,
+          visibleContent,
+        );
         // Merge backend structure into the latest frontend raw instead of choosing by
         // text length. A tool-only assistant can contain more structural information
         // while having fewer text characters than the locally accumulated snapshot.

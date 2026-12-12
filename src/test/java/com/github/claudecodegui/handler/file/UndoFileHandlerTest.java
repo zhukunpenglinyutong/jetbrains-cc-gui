@@ -25,6 +25,7 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -270,6 +271,37 @@ public class UndoFileHandlerTest {
         assertThrows(FileAlreadyExistsException.class, () -> this.restore(current, original, "baseline\n"));
         assertEquals("user content\n", Files.readString(original));
         assertEquals("edited\n", Files.readString(current));
+    }
+
+    @Test
+    public void renameRollbackOnlyRemovesTheUnchangedFileItCreated() throws Exception {
+        for (String change : List.of("unchanged", "edited", "replaced")) {
+            Path root = this.temporary.newFolder(change).toPath();
+            Path current = Files.writeString(root.resolve("moved.ts"), "edited");
+            Path original = root.resolve("original.ts");
+            Document document = (Document) Proxy.newProxyInstance(Document.class.getClassLoader(),
+                    new Class<?>[]{Document.class}, (proxy, method, args) -> {
+                        if (!"getImmutableCharSequence".equals(method.getName())) return null;
+                        if (!Files.exists(original)) return "edited";
+                        // The second check of the moved file runs after the source was restored.
+                        if ("edited".equals(change)) Files.writeString(original, "external edit");
+                        if ("replaced".equals(change)) {
+                            Files.move(original, root.resolve("backup.ts"));
+                            Files.writeString(original, "baseline");
+                        }
+                        return "unsaved edit";
+                    });
+            var snapshot = new UndoFileHandler.UndoSnapshot(Files.readAllBytes(current), document, "edited");
+            assertThrows(IllegalArgumentException.class, () -> new UndoFileHandler(null)
+                    .restoreFileBaseline(current, original, "baseline", StandardCharsets.UTF_8, snapshot));
+            assertEquals("edited", Files.readString(current));
+            boolean canIdentifyFiles = Files.readAttributes(current, BasicFileAttributes.class).fileKey() != null;
+            if ("unchanged".equals(change) && canIdentifyFiles) {
+                assertFalse(Files.exists(original));
+            } else {
+                assertEquals("edited".equals(change) ? "external edit" : "baseline", Files.readString(original));
+            }
+        }
     }
 
     /** A CLI write can change the disk while IntelliJ still exposes the reviewed editor text. */

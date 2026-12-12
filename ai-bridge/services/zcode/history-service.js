@@ -11,7 +11,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ZcodeAppServerClient } from './zcode-appserver-client.js';
-import { resolveZcodeCliPath, resolveZcodeHome, buildZcodeEnv } from './zcode-config.js';
+import { resolveZcodeCliPath, resolveZcodeHome } from './zcode-config.js';
 
 const LIST_LIMIT = 500;
 
@@ -38,7 +38,6 @@ function openClient(cwd) {
     nodePath: process.execPath,
     cliPath,
     cwd,
-    env: buildZcodeEnv(),
     onReverseRequest: async (method) => {
       if (method === 'session/requestRuntimePreferences') {
         return {

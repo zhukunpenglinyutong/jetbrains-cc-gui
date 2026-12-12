@@ -1808,7 +1808,7 @@ export function readStoredToolResultText(convId, toolCallId, cliHome, minStepIdx
   return readStoredToolResultsSince(convId, cliHome, minStepIdx).get(targetCallId) || '';
 }
 
-export function readTurnStoredSnapshot(convId, cliHome) {
+export function readTurnStoredSnapshot(convId, cliHome, { historyAfter } = {}) {
   const normalizedId = normalizeConversationId(convId);
   if (!normalizedId) return null;
   const baseHome = cliHome || homedir();
@@ -1872,15 +1872,27 @@ export function readTurnStoredSnapshot(convId, cliHome) {
         }
       }
 
-      const allStoredToolCallIds = new Set();
-      if (cols.has('step_payload')) {
-        const allToolRows = db.prepare(
-          'SELECT step_type, step_payload FROM steps WHERE step_type IN (15, 132) AND step_payload IS NOT NULL'
-        ).all();
-        for (const toolRow of allToolRows) {
-          for (const call of extractStepToolCalls(toolRow.step_type, toolRow.step_payload)) {
-            if (call.callId) allStoredToolCallIds.add(call.callId);
+      // Only ACP turn startup needs older IDs for replay suppression. The current
+      // turn was decoded above. Node 22.12 lacks StatementSync.iterate(), so
+      // read bounded pages by step index, retaining only IDs between pages.
+      let historicalToolCallIds;
+      if (Number.isInteger(historyAfter) && historyAfter < maxUserIdx && cols.has('step_payload')) {
+        historicalToolCallIds = new Set();
+        const history = db.prepare(
+          'SELECT idx, step_type, step_payload FROM steps WHERE idx > ? AND idx < ? '
+          + 'AND step_type IN (15, 132) AND step_payload IS NOT NULL ORDER BY idx LIMIT ?'
+        );
+        const pageSize = 64;
+        let cursor = historyAfter;
+        while (cursor < maxUserIdx) {
+          const page = history.all(cursor, maxUserIdx, pageSize);
+          for (const row of page) {
+            for (const call of extractStepToolCalls(row.step_type, row.step_payload)) {
+              if (call.callId) historicalToolCallIds.add(call.callId);
+            }
           }
+          if (page.length < pageSize) break;
+          cursor = page.at(-1).idx;
         }
       }
 
@@ -1893,7 +1905,7 @@ export function readTurnStoredSnapshot(convId, cliHome) {
         usageByIdx,
         toolCallsByIdx,
         storedToolCallIds: new Set([...toolCallsByIdx.values()].map(call => call.callId).filter(Boolean)),
-        allStoredToolCallIds,
+        historicalToolCallIds,
         agentToolCalls,
       };
     } catch {

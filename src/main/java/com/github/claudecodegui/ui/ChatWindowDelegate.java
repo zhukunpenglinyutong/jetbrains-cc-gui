@@ -1061,7 +1061,7 @@ public class ChatWindowDelegate {
      * A native JCEF reload reuses the tab's original HTML snapshot, so Java remains
      * authoritative for provider and model selection during watchdog recovery.
      */
-    private void pushCurrentTabStateToFrontend() {
+    public void pushCurrentTabStateToFrontend() {
         ClaudeSession session = host.getSession();
         if (session == null || host.isDisposed()) {
             return;
@@ -1215,7 +1215,12 @@ public class ChatWindowDelegate {
             boolean streamActive = host.getStreamCoalescer().isStreamActive();
             if (streamActive) {
                 LOG.debug("Replaying streaming state to frontend (session was actively streaming during reload)");
-                host.callJavaScript("onStreamStart", "replay");
+                // Serialization is asynchronous and a later snapshot may already include
+                // new deltas. JS and Java string lengths both count UTF-16 code units.
+                ClaudeSession.Message last = messages.isEmpty() ? null : messages.get(messages.size() - 1);
+                int prefixLength = last != null && last.type == ClaudeSession.Message.Type.ASSISTANT
+                        && last.content != null ? last.content.length() : 0;
+                host.callJavaScript("onStreamStart", "replay", String.valueOf(prefixLength));
             }
             if (sessionId != null && !sessionId.isBlank() && "claude".equals(session.getProvider())) {
                 this.host.getClaudeSDKBridge().replayFollowUpActivity(sessionId, session.getRuntimeSessionEpoch(), active ->

@@ -165,6 +165,12 @@ export function extractAgyPermissionInfo(params = {}) {
   if (inputs.Replacement != null && inputs.new_string == null) {
     inputs.new_string = String(inputs.Replacement);
   }
+  if (typeof inputs.AllowMultiple === 'boolean') {
+    inputs.replace_all = inputs.AllowMultiple;
+  }
+  if (typeof inputs.Append === 'boolean') {
+    inputs.append = inputs.Append;
+  }
   if (inputs.Content != null && inputs.content == null) {
     inputs.content = String(inputs.Content);
   }
@@ -213,28 +219,15 @@ export function extractAgyPermissionInfo(params = {}) {
   };
 }
 
-function pickOptionId(options, preferredKindsOrIds, fallback = null) {
-  if (!Array.isArray(options) || options.length === 0) {
-    return fallback;
+function pickOptionId(options, kinds) {
+  for (const option of options) {
+    const id = option?.optionId || option?.option_id;
+    if (typeof id !== 'string' || !id.trim()) continue;
+    // ACP option IDs are opaque. Only use the ID as a legacy fallback when kind is absent.
+    const kind = String(option.kind ?? id).toLowerCase().replace(/-/g, '_');
+    if (kinds.includes(kind)) return id;
   }
-  const normalized = preferredKindsOrIds.map((p) => String(p).toLowerCase());
-  for (const pref of normalized) {
-    const prefHyphen = pref.replace(/_/g, '-');
-    const match = options.find((opt) => {
-      const id = String(opt?.optionId || opt?.option_id || '').toLowerCase();
-      const kind = String(opt?.kind || '').toLowerCase();
-      return (
-        id === pref ||
-        kind === pref ||
-        id.replace(/_/g, '-') === prefHyphen ||
-        kind.replace(/_/g, '-') === prefHyphen
-      );
-    });
-    if (match) {
-      return match.optionId || match.option_id || fallback;
-    }
-  }
-  return fallback;
+  return null;
 }
 
 /**
@@ -254,63 +247,30 @@ export async function resolveAgyPermissionDecision(
   const info = extractAgyPermissionInfo(params || {});
   const { toolName, nativeName, toolCallId, inputs, options } = info;
 
-  if (isBypassMode(permissionMode)) {
-    const allowId = pickOptionId(
-      options,
-      ['allow_always', 'allow-always', 'allow_once', 'allow-once', 'allow'],
-      'allow',
-    );
-    return {
-      allowed: true,
-      optionId: allowId,
-      toolName,
-      nativeName,
-      toolCallId,
-      source: 'bypass',
-      response: { outcome: { outcome: 'selected', optionId: allowId } },
-    };
+  // Java owns remembered approvals and bypass can end mid-session. Never grant
+  // persistent ACP permissions on the strength of a boolean decision.
+  const allowId = pickOptionId(options, ['allow_once']);
+  const bypass = isBypassMode(permissionMode);
+  let allowed = Boolean(allowId && bypass);
+  if (allowId && !bypass) {
+    const askUser = typeof requestPermission === 'function' ? requestPermission : requestPermissionFromJava;
+    try {
+      allowed = await askUser(toolName, inputs) === true;
+    } catch {
+      allowed = false;
+    }
   }
 
-  const askUser =
-    typeof requestPermission === 'function' ? requestPermission : requestPermissionFromJava;
-  let allowed = false;
-  try {
-    allowed = Boolean(await askUser(toolName, inputs));
-  } catch {
-    allowed = false;
-  }
-
-  if (allowed) {
-    const allowId = pickOptionId(
-      options,
-      ['allow_once', 'allow-once', 'allow', 'allow_always', 'allow-always'],
-      'allow',
-    );
-    return {
-      allowed: true,
-      optionId: allowId,
-      toolName,
-      nativeName,
-      toolCallId,
-      source: 'user',
-      response: { outcome: { outcome: 'selected', optionId: allowId } },
-    };
-  }
-
-  const rejectId = pickOptionId(
-    options,
-    ['reject_once', 'reject-once', 'deny', 'reject', 'reject_always', 'cancel'],
-    null,
-  );
+  const optionId = allowed ? allowId : pickOptionId(options, ['reject_once', 'deny', 'reject', 'cancel']);
   return {
-    allowed: false,
-    optionId: rejectId,
+    allowed,
+    optionId,
     toolName,
     nativeName,
     toolCallId,
-    source: 'user',
-    response: rejectId
-      ? { outcome: { outcome: 'selected', optionId: rejectId } }
+    source: bypass ? 'bypass' : 'user',
+    response: optionId
+      ? { outcome: { outcome: 'selected', optionId } }
       : { outcome: { outcome: 'cancelled' } },
   };
 }
@@ -679,6 +639,9 @@ export class AgyAcpClient {
 
   _trackSessionStateFromNotification(method, params) {
     if (method !== 'session/update' || !params || typeof params !== 'object') return;
+    // A delayed mode notification from a previous session must not suppress
+    // the active session's next session/set_mode request.
+    if (!this.activeSessionId || params.sessionId !== this.activeSessionId) return;
     const update = params.update;
     if (!update || typeof update !== 'object') return;
     if (update.sessionUpdate === 'current_mode_update' && typeof update.currentModeId === 'string') {
@@ -734,6 +697,9 @@ export class AgyAcpClient {
   }
 
   _applySessionMetadata(res) {
+    // A new or resumed session can omit mode metadata. Never deduplicate a
+    // permission switch against the previous session's mode.
+    this.currentModeId = '';
     if (!res || typeof res !== 'object') return;
     if (typeof res.sessionId === 'string' && res.sessionId.trim()) {
       this.activeSessionId = res.sessionId.trim();
@@ -821,7 +787,13 @@ export class AgyAcpClient {
         throw new Error('Antigravity ACP session changed before the permission mode could be set');
       }
       if (this.currentModeId === modeId) return;
-      await this.request('session/set_mode', { sessionId, modeId }, timeoutMs);
+      try {
+        await this.request('session/set_mode', { sessionId, modeId }, timeoutMs);
+      } catch (err) {
+        // A timed-out RPC may have changed the server despite the missing reply.
+        if (this.activeSessionId === sessionId) this.currentModeId = '';
+        throw err;
+      }
       if (this.activeSessionId !== sessionId) {
         throw new Error('Antigravity ACP session changed while setting its permission mode');
       }

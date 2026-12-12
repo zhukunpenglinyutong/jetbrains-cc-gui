@@ -543,6 +543,41 @@ test('remote tab repaint preserves input selection and IME composition without c
   expect(await sentMessages(page)).toEqual([]);
 });
 
+test('a reloaded stream keeps growing from its snapshot before the next full update', async ({ page }) => {
+  await page.evaluate(() => {
+    window.showLoading?.('true');
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Repeat the greeting' },
+      { type: 'assistant', content: 'Hello', raw: { uuid: 'replay-answer',
+        message: { content: [{ type: 'text', text: 'Hello' }] } } },
+    ]), 10);
+    window.onStreamStart?.('replay', '5');
+    window.onContentDelta?.('Hello');
+  });
+  const transcript = page.locator('.messages-container');
+  await expect(transcript).toContainText('HelloHello');
+  await page.evaluate(() => window.onContentDelta?.(' again'));
+  await expect(transcript).toContainText('HelloHello again');
+  await page.evaluate(() => window.onStreamEnd?.());
+  await expect(transcript).toContainText('HelloHello again');
+});
+
+test('stopping a reloaded stream immediately keeps its queued transcript and last suffix', async ({ page }) => {
+  await page.evaluate(() => {
+    window.onStreamStart?.('replay', '5');
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Greeting request' },
+      { type: 'assistant', content: 'Hello', raw: { uuid: 'pending-answer',
+        message: { content: [{ type: 'text', text: 'Hello' }] } } },
+    ]), 10);
+    window.onContentDelta?.(' there');
+    window.onStreamEnd?.(11);
+  });
+  const transcript = page.locator('.messages-container');
+  await expect(transcript).toContainText('Greeting request');
+  await expect(transcript).toContainText('Hello there');
+});
+
 test('remote session reconciliation repairs a missed terminal while keeping the input document', async ({ page, context }, testInfo) => {
   await page.evaluate(() => {
     window.setSessionId?.('remote-reconnect-fixture');
