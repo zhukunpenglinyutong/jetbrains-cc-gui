@@ -406,6 +406,38 @@ describe('useWindowCallbacks integration', () => {
     return { opts, buffer };
   };
 
+  describe('shorter snapshots after a local follow-up', () => {
+    const scenarios = [1, 2, 3].flatMap(parts =>
+      [false, true].flatMap(includesReply =>
+        ['继续', 'different'].map(prompt => ({ parts, includesReply, prompt }))));
+
+    it.each(scenarios)('preserves the send and its position ($parts parts, reply=$includesReply, "$prompt")',
+      ({ parts, includesReply, prompt }) => {
+        const { opts, buffer } = createOptsWithMessages([]);
+        renderHook(() => useWindowCallbacks(opts));
+        const start = { type: 'user', content: 'start' };
+        const first = { type: 'user', content: '继续', raw: { uuid: 'first' } };
+        const reply = { type: 'assistant', content: 'B' };
+        const chunks = Array.from({ length: parts }, (_, i) => ({ type: 'assistant', content: `A${i}` }));
+        act(() => {
+          window.updateMessages!(JSON.stringify([start, ...chunks, first, reply]), 1);
+          window.addUserMessage!(prompt);
+        });
+        const local = buffer.current.at(-1);
+        const merged = { type: 'assistant', content: chunks.map(c => c.content).join('') };
+        const history = [start, merged, first];
+        const snapshot = includesReply ? [...history, reply] : history;
+        for (const sequence of [2, 3]) {
+          act(() => window.updateMessages!(JSON.stringify(snapshot), sequence));
+          expect(buffer.current.map(m => m.content)).toEqual(['start', merged.content, '继续', 'B', prompt]);
+          expect(buffer.current.at(-1)).toBe(local);
+        }
+        const confirmed = { type: 'user', content: prompt, raw: { uuid: 'second' } };
+        act(() => window.updateMessages!(JSON.stringify([...history, reply, confirmed]), 4));
+        expect(buffer.current.filter(m => m.type === 'user')).toEqual([start, first, confirmed]);
+      });
+  });
+
   // ===== historyLoadComplete releases transition guard =====
 
   it('historyLoadComplete releases __sessionTransitioning guard', () => {

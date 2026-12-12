@@ -11,6 +11,38 @@ import {
 } from '../components/ChatInputBox/utils/quoteRegistry';
 
 describe('useMessageQueue', () => {
+  it('drains later queued sends after another turn without replaying a refused direct send', () => {
+    const onExecute = vi.fn(() => 'started' as const);
+    const { result, rerender } = renderHook(({ busy, retryKey }) => useMessageQueue({
+      isLoading: busy, onExecute, retryKey,
+    }), { initialProps: { busy: false, retryKey: 1 } });
+    act(() => result.current.enqueue('refused', undefined, { retryKey: 1 }));
+    expect(onExecute).not.toHaveBeenCalled();
+
+    rerender({ busy: true, retryKey: 1 });
+    act(() => result.current.enqueue('queued during the next turn'));
+    rerender({ busy: false, retryKey: 1 });
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued during the next turn', undefined);
+    expect(result.current.queue.map(item => item.content)).toEqual(['refused']);
+
+    rerender({ busy: true, retryKey: 2 });
+    rerender({ busy: false, retryKey: 2 });
+    expect(onExecute).toHaveBeenLastCalledWith('refused', undefined);
+    expect(result.current.queue).toEqual([]);
+  });
+
+  it('pauses a direct send again if the retry is refused under the new readiness key', () => {
+    const onExecute = vi.fn(() => 'blocked' as const);
+    const { result, rerender } = renderHook(({ busy, retryKey }) => useMessageQueue({
+      isLoading: busy, onExecute, retryKey,
+    }), { initialProps: { busy: false, retryKey: 1 } });
+    act(() => result.current.enqueue('refused', undefined, { retryKey: 1 }));
+    rerender({ busy: false, retryKey: 2 });
+    rerender({ busy: true, retryKey: 2 });
+    rerender({ busy: false, retryKey: 2 });
+    expect(onExecute).toHaveBeenCalledOnce();
+  });
+
   it('retains the full queued item when dispatch refuses it, and retries only after readiness changes', () => {
     const attachment: Attachment = { id: 'held', fileName: 'held.txt', mediaType: 'text/plain', data: 'aGk=' };
     const onExecute = vi.fn(() => 'blocked' as 'blocked' | 'started');

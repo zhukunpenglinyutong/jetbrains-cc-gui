@@ -30,8 +30,8 @@ export interface UseMessageQueueOptions {
 export interface UseMessageQueueReturn {
   /** Current queue */
   queue: QueuedMessage[];
-  /** Add message to queue; returns the new item's id */
-  enqueue: (content: string, attachments?: Attachment[]) => string;
+  /** Keep the readiness key of a direct attempt that was already refused. */
+  enqueue: (content: string, attachments?: Attachment[], refusal?: { retryKey: unknown }) => string;
   /** Remove message from queue by id */
   dequeue: (id: string) => void;
   /**
@@ -87,6 +87,9 @@ export function useMessageQueue({
   // the same Codex thread (writer-lock conflict).
   const dispatchedAtRef = useRef<number | null>(null);
   const refusedRef = useRef<{ id: string; retryKey: unknown } | null>(null);
+  // Several direct submissions can be refused before the queue drains.
+  // Moving or removing one must not trigger another attempt for its neighbor.
+  const directRefusals = useRef(new WeakMap<QueuedMessage, unknown>());
   // The live queue. Every mutation moves it first and then publishes it to
   // state, so a removal can report what it took out and the idle dispatch
   // never sends a message an edit already took, even when either lands
@@ -104,7 +107,7 @@ export function useMessageQueue({
   }, []);
 
   // Add message to queue
-  const enqueue = useCallback((content: string, attachments?: Attachment[]) => {
+  const enqueue = useCallback((content: string, attachments?: Attachment[], refusal?: { retryKey: unknown }) => {
     const quotes = snapshotQuotes(content);
     const newItem: QueuedMessage = {
       id: generateId(),
@@ -113,6 +116,7 @@ export function useMessageQueue({
       ...(quotes ? { quotes } : {}),
       queuedAt: Date.now(),
     };
+    if (refusal) directRefusals.current.set(newItem, refusal.retryKey);
     commitQueue([...queueRef.current, newItem]);
     return newItem.id;
   }, [generateId, commitQueue]);
@@ -165,16 +169,22 @@ export function useMessageQueue({
       refusedRef.current = null;
       return;
     }
-    const [nextMessage] = queueRef.current;
-    if (!nextMessage || dispatchedAtRef.current !== null) {
-      return;
-    }
+    if (dispatchedAtRef.current !== null) return;
+    // A failed direct send stays editable without blocking later work queued
+    // during another turn. Keep FIFO order among the eligible messages.
+    const nextMessage = queueRef.current.find(item =>
+      !directRefusals.current.has(item) || !Object.is(directRefusals.current.get(item), retryKey));
+    if (!nextMessage) return;
     if (refusedRef.current?.id === nextMessage.id && Object.is(refusedRef.current.retryKey, retryKey)) return;
     // The input may have pruned these while the message waited.
     restoreQuotes(nextMessage.quotes);
     const result = onExecute(nextMessage.content, nextMessage.attachments);
     if (result !== 'started' && result !== 'handled') {
-      refusedRef.current = { id: nextMessage.id, retryKey };
+      if (directRefusals.current.has(nextMessage)) {
+        directRefusals.current.set(nextMessage, retryKey);
+      } else {
+        refusedRef.current = { id: nextMessage.id, retryKey };
+      }
       return;
     }
     refusedRef.current = null;

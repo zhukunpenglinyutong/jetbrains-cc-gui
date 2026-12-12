@@ -390,6 +390,17 @@ afterEach(() => {
   localStorage.clear();
 });
 
+it('keeps each refused send paused when another refused message is removed', () => {
+  const { result } = renderHook(() => useController(), { wrapper: Providers });
+  window.sendToJava = vi.fn(line => { if (line.startsWith('send_message:')) throw new Error('handoff refused'); });
+  act(() => result.current.handleSubmit('first'));
+  act(() => result.current.handleSubmit('second'));
+  expect(result.current.messageQueue.map(item => item.content)).toEqual(['first', 'second']);
+  act(() => result.current.dequeueMessage(result.current.messageQueue[0].id));
+  expect(sentTurns()).toHaveLength(2);
+  expect(result.current.messageQueue.map(item => item.content)).toEqual(['second']);
+});
+
 it.each(['catalog invalidation', 'bridge refusal'])('queues a cleared submission with attachments after %s during deferred dispatch', failure => {
   const attachment = { id: 'draft-file', fileName: 'context.txt', mediaType: 'text/plain', data: 'aGk=' };
   const clearInput = vi.fn();
@@ -417,11 +428,14 @@ it.each(['catalog invalidation', 'bridge refusal'])('queues a cleared submission
   expect(result.current.controller.messageQueue).toHaveLength(1);
   expect(result.current.controller.messageQueue[0]).toMatchObject({ content: 'preserve deferred draft', attachments: [attachment] });
   expect(result.current.controller.mergedMessages.some(message => message.isOptimistic)).toBe(false);
-  if (failure === 'catalog invalidation') expect(sentTurns()).toHaveLength(0);
-  else window.sendToJava = vi.fn();
+  // A direct refusal is already an attempt. An idle render must not send
+  // the same draft again before the conditions that blocked it change.
+  expect(sentTurns()).toHaveLength(failure === 'catalog invalidation' ? 0 : 1);
+  window.sendToJava = vi.fn();
 
   act(() => updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]));
   expect(result.current.controller.messageQueue).toHaveLength(0);
+  expect(sentTurns()).toHaveLength(1);
   const sent = vi.mocked(window.sendToJava!).mock.calls.find(([line]) => line.startsWith('send_message_with_attachments:'));
   expect(sent).toBeDefined();
   expect(JSON.parse(sent![0].slice('send_message_with_attachments:'.length))).toMatchObject({

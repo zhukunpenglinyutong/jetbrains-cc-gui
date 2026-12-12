@@ -14,6 +14,19 @@ const getRenderedBlocks = (message: ClaudeMessage) =>
     localizeMessage,
   );
 
+// Enumerate every way the bridge can coalesce adjacent deltas, in order.
+function* deltaBatches(tokens: string[]): Generator<string[]> {
+  if (tokens.length === 0) {
+    yield [];
+    return;
+  }
+  for (let size = 1; size <= tokens.length; size++) {
+    for (const rest of deltaBatches(tokens.slice(size))) {
+      yield [tokens.slice(0, size).join(''), ...rest];
+    }
+  }
+}
+
 describe('useStreamingMessages', () => {
   it('sets .content from streamingContentRef and syncs a single raw text block', () => {
     const { result } = renderHook(() => useStreamingMessages());
@@ -459,6 +472,61 @@ describe('useStreamingMessages', () => {
       expect(stream.extractRawBlocks(stream.patchAssistantForStreaming(message).raw)).toEqual(
         stream.extractRawBlocks(message.raw),
       );
+    },
+  );
+
+  it.each(['text', 'thinking'] as const)(
+    'preserves tool order and the longest matching %s suffix across delta batches and snapshot replays',
+    (kind) => {
+      const { result } = renderHook(() => useStreamingMessages());
+      const stream = result.current;
+      const active = kind === 'text' ? stream.streamingContentRef : stream.streamingThinkingRef;
+      const block = (value: string) => kind === 'text' ? { type: kind, text: value } : { type: kind, thinking: value };
+      const tokens = ['答', '🚀', 'a', '!'];
+      const tools = ['first', 'second'].map(id => ({ type: 'tool_use', id, name: 'Read', input: { path: id } } as const));
+
+      for (const revised of [false, true]) {
+        const thinking = revised ? 'Updated plan' : 'Plan🤔';
+        const text = revised ? 'Updated intro' : 'Intro📚';
+        const closed = [{ type: 'thinking', thinking } as const, { type: 'text', text } as const, ...tools];
+        const summary = (tail: string) => kind === 'text' ? text + tail : text;
+        // A revised snapshot needs a nonempty prefix to identify the active
+        // block. Without a rewrite the snapshot can lag behind both channels.
+        for (let length = revised ? 1 : 0; length <= tokens.length; length++) {
+          const prefix = tokens.slice(0, length).join('');
+          const snapshot: ClaudeMessage = prefix ? {
+            type: 'assistant',
+            content: summary(prefix),
+            raw: { message: { content: [...closed, block(prefix)] } },
+          } : {
+            type: 'assistant',
+            content: 'Intro',
+            raw: { message: { content: [{ type: 'thinking', thinking: 'Plan' }, { type: 'text', text: 'Intro' }, ...tools] } },
+          };
+          for (const batches of deltaBatches(tokens)) {
+            const scenario = JSON.stringify({ revised, prefix, batches });
+            stream.resetStreamingState();
+            stream.streamingThinkingRef.current = 'Plan🤔';
+            stream.recordStreamingBlockReset();
+            stream.streamingContentRef.current = 'Intro📚';
+            stream.recordStreamingBlockReset();
+
+            let message = snapshot;
+            let received = '';
+            for (const batch of batches) {
+              received += batch;
+              active.current += batch;
+              message = stream.patchAssistantForStreaming(message);
+              const tail = received.length > prefix.length ? received : prefix;
+              expect(message, scenario).toMatchObject({
+                content: summary(tail),
+                raw: { message: { content: [...closed, block(tail)] } },
+              });
+            }
+            expect(stream.patchAssistantForStreaming(snapshot), scenario).toEqual(message);
+          }
+        }
+      }
     },
   );
 

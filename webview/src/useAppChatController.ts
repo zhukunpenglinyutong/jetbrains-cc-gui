@@ -456,8 +456,10 @@ export const useAppChatController = ({
       enqueueMessage(content, attachments);
       return;
     }
-    if (hookHandleSubmit(content, attachments) === 'blocked') enqueueMessage(content, attachments);
-  }, [turnBlocksSend, enqueueMessage, hookHandleSubmit, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
+    if (hookHandleSubmit(content, attachments) === 'blocked') {
+      enqueueMessage(content, attachments, { retryKey: queueRetryKey });
+    }
+  }, [turnBlocksSend, enqueueMessage, hookHandleSubmit, queueRetryKey, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
 
   // ── Chat-view computations (stage 5 of TASK-P1-01) ──
   const {

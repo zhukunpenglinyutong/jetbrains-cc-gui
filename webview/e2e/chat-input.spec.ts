@@ -96,6 +96,15 @@ test.beforeEach(async ({ page }) => {
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
       bridge.__bridgeMessages.push(message);
+      if (message.startsWith('create_new_session:')) {
+        // A provider change only commits when Java accepts the matching session transition.
+        const { transitionToken } = JSON.parse(message.slice('create_new_session:'.length)) as { transitionToken: string };
+        setTimeout(() => {
+          window.sessionTransitionStarted?.('', '', transitionToken);
+          window.clearMessages?.(undefined, transitionToken);
+          window.historyLoadComplete?.(0, transitionToken);
+        }, 0);
+      }
       if (message.startsWith('send_message:')) {
         const payload = JSON.parse(message.slice('send_message:'.length)) as { text: string };
         bridge.__sentMessages.push(payload.text);
@@ -546,6 +555,38 @@ test('remote session reconciliation repairs a missed terminal while keeping the 
     .filter((message) => message.startsWith('frontend_ready:')).length)).toBe(1);
   await page.screenshot({ path: testInfo.outputPath('remote-state-reconciled.png') });
 });
+
+for (const includesReply of [false, true]) {
+  const ending = includesReply ? 'assistant' : 'user';
+  test(`a shorter Claude snapshot ending with the ${ending} keeps repeated sends in their own turns`, async ({ page }) => {
+    const question = { type: 'user', content: 'Start', raw: { uuid: 'question' } };
+    const first = { type: 'user', content: '继续', raw: { uuid: 'first-follow-up' } };
+    const reply = { type: 'assistant', content: 'Second reply' };
+    // Both replays coalesce enough fragments to end just before the original position of the first “继续”.
+    const parts = includesReply ? ['First', ' reply', '.'] : ['First', ' reply'];
+    const history = [question, ...parts.map(content => ({ type: 'assistant', content })), first, reply];
+    await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages), 1), history);
+    await expect(page.locator('.message.assistant').last()).toContainText('Second reply');
+
+    const input = page.locator('.input-editable');
+    await input.fill('继续');
+    await input.press('Enter');
+    await expect.poll(() => sentMessages(page)).toEqual(['继续']);
+    const users = page.locator('.message.user');
+    await expect(users.locator('.message-content')).toHaveText(['Start', '继续', '继续']);
+    const newestAnchor = await users.last().getAttribute('data-message-anchor-id');
+    expect(newestAnchor).toBeTruthy();
+
+    // The changed text ensures we observe the replay, even if its visible order stays the same.
+    const replay = [question, { type: 'assistant', content: 'First reply (merged)' }, first];
+    if (includesReply) replay.push(reply);
+    await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages), 2), replay);
+    await expect(page.locator('.message .message-content')).toHaveText([
+      'Start', 'First reply (merged)', '继续', 'Second reply', '继续',
+    ]);
+    expect(await users.last().getAttribute('data-message-anchor-id')).toBe(newestAnchor);
+  });
+}
 
 test('Claude follow-up keeps Stop and holds queued input until the runtime is idle', async ({ page }) => {
   await page.evaluate(() => {
@@ -1973,8 +2014,12 @@ test('Codex message dispatch failure ends waiting and leaves the next explicit s
   const input = page.locator('.input-editable');
   await input.fill('keep this failed submission');
   await input.press('Enter');
-  await expect(page.locator('.message.user').filter({ hasText: 'keep this failed submission' })).toBeVisible();
   await expect(page.getByText('Bridge is not available right now', { exact: true })).toBeVisible();
+  // Refused work stays editable in the queue and has no sent bubble.
+  const failed = page.locator('.message-queue-item').filter({ hasText: 'keep this failed submission' });
+  await expect(failed).toHaveCount(1);
+  await expect(failed.locator('.message-queue-edit')).toBeVisible();
+  await expect(page.locator('.message.user').filter({ hasText: 'keep this failed submission' })).toHaveCount(0);
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   expect(await sentMessages(page)).toEqual([]);
   await input.fill('explicit next submission');
