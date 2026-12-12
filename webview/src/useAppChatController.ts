@@ -350,8 +350,11 @@ export const useAppChatController = ({
     peekQueuedMessage,
     clearQueue,
     reorder: reorderMessageQueue,
+    recovery: queueRecovery,
+    shouldEnqueue,
   } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
-    onExecute: hookHandleSubmit, retryKey: queueRetryKey });
+    onExecute: hookHandleSubmit, retryKey: queueRetryKey,
+    recoveryScope: { provider: currentProvider, sessionId: currentSessionId, transitioning: sessionTransitionPending } });
 
   // The edit flow has to look at a queued message before it removes it.
   const queuedEditSource = useMemo(
@@ -409,12 +412,12 @@ export const useAppChatController = ({
   }), []);
 
   // handleSubmit with queue support (new session and local commands bypass loading check)
-  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, target) => {
+  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, metadata, target) => {
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     if (!text && !hasAttachments) return;
     if (target === 'outgoing') {
-      enqueueMessage(content, attachments);
+      enqueueMessage(content, attachments, metadata);
       return;
     }
     // A timed-out swap can be explicitly retried; /new is a lifecycle action
@@ -424,7 +427,7 @@ export const useAppChatController = ({
       return;
     }
     if (getSessionTransitionPending()) {
-      queuedTransitionTokens.current.set(enqueueMessage(content, attachments), getSessionTransitionToken());
+      queuedTransitionTokens.current.set(enqueueMessage(content, attachments, metadata), getSessionTransitionToken());
       return;
     }
     // Local commands work even while loading
@@ -459,14 +462,14 @@ export const useAppChatController = ({
     const capabilitiesPending = currentProvider === 'codex'
       && !isCodexEffortIndependentCommand(parseCodexCommand(text))
       && isCodexUltraCapabilityUnconfirmed(selectedModel, reasoningEffort);
-    if (turnBlocksSend || capabilitiesPending) {
-      enqueueMessage(content, attachments);
+    if (shouldEnqueue() || turnBlocksSend || capabilitiesPending) {
+      enqueueMessage(content, attachments, metadata);
       return;
     }
-    if (hookHandleSubmit(content, attachments) === 'blocked') {
-      enqueueMessage(content, attachments, { retryKey: queueRetryKey });
+    if (hookHandleSubmit(content, attachments, metadata?.fileReferences) === 'blocked') {
+      enqueueMessage(content, attachments, { ...metadata, retryKey: queueRetryKey });
     }
-  }, [turnBlocksSend, enqueueMessage, hookHandleSubmit, queueRetryKey, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
+  }, [shouldEnqueue, turnBlocksSend, enqueueMessage, hookHandleSubmit, queueRetryKey, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
 
   // ── Chat-view computations (stage 5 of TASK-P1-01) ──
   const {
@@ -527,7 +530,7 @@ export const useAppChatController = ({
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
     // Message actions
     fileUndo, handleKeepAll,
-    handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    handleSubmit, interruptSession, messageQueue, queueRecovery, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     codexPlan, codexPlanExecutionPending,
     codexCompactionPending,

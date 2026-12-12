@@ -21,6 +21,11 @@ export interface FileTagInfo {
 /**
  * File attachment
  */
+export interface QueueMessageMetadata {
+  quotes?: Readonly<Record<string, string>>;
+  fileReferences?: Record<string, string>;
+}
+
 export interface Attachment {
   /** Unique identifier */
   id: string;
@@ -980,7 +985,7 @@ export interface ChatInputBoxHandle {
   /** Get current input text content */
   getValue: () => string;
   /** Set input text content */
-  setValue: (value: string) => void;
+  setValue: (value: string, fileReferences?: Record<string, string>) => void;
   /** Focus the input element */
   focus: () => void;
   /** Clear input content */
@@ -1057,8 +1062,8 @@ export interface ChatInputBoxProps {
   onRemoveCodeSnippet?: (id: string) => void;
 
   // Event callbacks
-  /** An outgoing draft was submitted before the pending switch began. */
-  onSubmit?: (content: string, attachments?: Attachment[], target?: 'outgoing') => void;
+  /** Submit message */
+  onSubmit?: (content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata, target?: 'outgoing') => void;
   /** Stop generation */
   onStop?: () => void;
   /** Input change */

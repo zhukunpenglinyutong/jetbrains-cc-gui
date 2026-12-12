@@ -1,0 +1,125 @@
+import { expect, test, type Page } from '@playwright/test';
+import { APP_VERSION } from '../src/version/version';
+import type { QueuedMessage } from '../src/hooks/useMessageQueue';
+
+test('recovers mixed tasks after closing the page and waits for explicit resume', async ({ context }) => {
+  test.setTimeout(90000);
+  const snapshots = new Map<string, QueuedMessage[]>();
+  const blobs = new Map<string, { id: string; fileName: string; mediaType: string; data: string }>();
+  const sent: { text: string; fileTags: { displayPath: string; absolutePath: string }[] | null }[] = [];
+  const reference = 'C:/workspace/src/App.tsx#L2-L4';
+  const draftReference = 'C:/workspace/other.txt#L1';
+  let count = 0;
+  await context.exposeBinding('queueTestHost', async ({ page }, raw: string) => {
+    const split = raw.indexOf(':');
+    const action = raw.slice(0, split);
+    if (action === 'load_history_data') {
+      await page.evaluate(() => window.setHistoryData?.({ success: true, total: 0, sessions: [{
+        sessionId: 'same-history-thread', title: 'Recovered chat', provider: 'claude', messageCount: 0,
+        lastTimestamp: new Date().toISOString(),
+      }] }));
+      return null;
+    }
+    let payload;
+    try { payload = JSON.parse(raw.slice(split + 1) || '{}'); } catch { return null; }
+    if (action === 'load_session') {
+      await page.evaluate(({ sessionId, transitionToken }: { sessionId: string; transitionToken: string }) => {
+        window.sessionTransitionStarted?.(sessionId, 'Recovered chat', transitionToken);
+        window.clearMessages?.(undefined, transitionToken);
+        window.historyLoadComplete?.(0, transitionToken);
+      }, payload);
+    }
+    if (action === 'queue_recovery') {
+      const current = payload.owner ?? `page-${++count}`;
+      if (payload.action === 'putAttachment') {
+        const key = payload.attachment.data;
+        blobs.set(key, payload.attachment);
+        return { requestId: payload.requestId, ok: true, blobHash: key };
+      }
+      const materialize = (items: QueuedMessage[]) => items.map(item => ({ ...item, attachments: item.attachments?.map(attachment => {
+        const reference = attachment as typeof attachment & { blobHash?: string };
+        return reference.blobHash ? { ...blobs.get(reference.blobHash)! } : attachment;
+      }) }));
+      if (payload.action === 'write') snapshots.set(current, materialize(payload.items));
+      if (payload.action === 'restore') {
+        const merged = materialize(payload.items);
+        const ids = new Set(merged.map(item => item.id));
+        for (const source of payload.sourceOwners) {
+          for (const item of snapshots.get(source) ?? []) if (!ids.has(item.id)) { merged.push(item); ids.add(item.id); }
+          snapshots.delete(source);
+        }
+        snapshots.set(current, merged);
+      }
+      return { requestId: payload.requestId, ok: true, owner: current, revision: 0, items: snapshots.get(current),
+        candidates: [...snapshots].filter(([owner, items]) => owner !== current && items.length).map(([owner, items]) => ({ owner, revision: 1, items })) };
+    }
+    if (action === 'send_message' || action === 'send_message_with_attachments') {
+      sent.push({ text: payload.text, fileTags: payload.fileTags });
+    }
+    if (action === 'get_dependency_status') await page.evaluate(() => window.updateDependencyStatus?.(JSON.stringify({
+      'claude-sdk': { status: 'installed', meetsMinimumVersion: true }, 'codex-sdk': { status: 'installed', meetsMinimumVersion: true },
+    })));
+    return null;
+  });
+  await context.addInitScript(version => {
+    localStorage.setItem('language', 'en');
+    localStorage.setItem('lastSeenChangelogVersion', version);
+    localStorage.setItem('model-selection-state', JSON.stringify({ provider: 'claude', claudeModel: 'claude-sonnet-4-6' }));
+    window.sendToJava = line => {
+      const host = window as typeof window & { queueTestHost: (raw: string) => Promise<unknown> };
+      void host.queueTestHost(line).then(reply => {
+        if (line.startsWith('queue_recovery:')) window.dispatchEvent(new CustomEvent('queue-recovery-response', { detail: reply }));
+      });
+    };
+  }, APP_VERSION);
+  const openHistory = async (page: Page, fromHistory = false) => {
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('.input-editable')).toBeVisible();
+    await page.waitForFunction(() => window.setSessionId && window.showLoading && window.setHistoryData
+      && window.insertCodeSnippetAtCursor);
+    if (fromHistory) {
+      await page.getByRole('button', { name: 'History', exact: true }).click();
+      await page.getByText('Recovered chat', { exact: true }).click();
+    } else await page.evaluate(() => window.setSessionId?.('same-history-thread'));
+    await page.addStyleTag({ content: '#__vconsole { display:none!important; }' });
+    await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
+  };
+  const first = await context.newPage();
+  await openHistory(first);
+  await first.evaluate(() => window.showLoading?.('true'));
+  await expect(first.locator('.stop-button')).toBeVisible();
+  const draft = first.locator('.input-editable');
+  await draft.fill('first ');
+  await draft.press('End');
+  await first.evaluate(value => window.insertCodeSnippetAtCursor?.('@' + value), reference);
+  await expect(draft.locator('.file-tag')).toHaveAttribute('data-file-path', reference);
+  const originalPath = await draft.locator('.file-tag').getAttribute('data-absolute-path');
+  expect(originalPath).toBeTruthy();
+  await draft.press('Enter');
+  await expect(first.locator('.message-queue-item')).toHaveCount(1);
+  await first.locator('input[type=file]').first().setInputFiles([
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('original file contents') },
+    { name: 'screenshot.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jHrsAAAAASUVORK5CYII=', 'base64') },
+  ]);
+  await draft.fill('second with attachment');
+  await draft.press('Enter');
+  await expect(first.locator('.message-queue-item')).toHaveCount(2);
+  await expect(first.getByText('Queue backed up', { exact: true })).toBeVisible();
+  expect(sent).toEqual([]);
+  await first.close();
+  const reopened = await context.newPage();
+  await openHistory(reopened, true);
+  await reopened.getByRole('button', { name: 'Restore to queue', exact: true }).click();
+  await expect(reopened.locator('.message-queue-item')).toHaveCount(2);
+  expect(sent).toEqual([]);
+  await reopened.locator('.message-queue-item').filter({ hasText: 'second with attachment' }).locator('.message-queue-edit').click();
+  await expect(reopened.locator('.input-editable')).toContainText('second with attachment');
+  await expect(reopened.locator('.attachment-tag, .attachment-item').first()).toBeVisible();
+  await reopened.evaluate(value => window.insertCodeSnippetAtCursor?.('@' + value), draftReference);
+  await expect(reopened.locator('.input-editable .file-tag')).toHaveAttribute('data-file-path', draftReference);
+  await reopened.getByRole('button', { name: 'Continue sending', exact: true }).click();
+  await expect.poll(() => sent).toEqual([{
+    text: 'first @' + reference,
+    fileTags: [{ displayPath: reference, absolutePath: originalPath }],
+  }]);
+});

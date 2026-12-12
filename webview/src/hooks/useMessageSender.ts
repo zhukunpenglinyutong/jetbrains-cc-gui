@@ -428,6 +428,7 @@ export function useMessageSender({
   const executeMessage = useCallback((
     content: string,
     attachments?: Attachment[],
+    fileReferences?: Record<string, string>,
     permissionModeOverride?: PermissionMode,
   ): MessageDispatchResult => {
     if (getSessionTransitionPending()) return 'blocked';
@@ -538,19 +539,16 @@ export function useMessageSender({
       prompt: selectedAgent.prompt,
     } : null;
 
-    // Extract file tag info
-    const fileTags = chatInputRef.current?.getFileTags() ?? [];
-    const fileTagsInfo = fileTags.length > 0 ? fileTags.map(tag => ({
-      displayPath: tag.displayPath,
-      absolutePath: tag.absolutePath,
-    })) : null;
+    const fileTags = fileReferences === undefined
+      ? (chatInputRef.current?.getFileTags() ?? []).map(({ displayPath, absolutePath }) => ({ displayPath, absolutePath }))
+      : Object.entries(fileReferences).map(([displayPath, absolutePath]) => ({ displayPath, absolutePath }));
 
     // Send message to backend
     const sent = providerSynced && sendMessageToBackend(
       text,
       attachments,
       agentInfo,
-      fileTagsInfo,
+      fileTags.length ? fileTags : null,
       permissionModeOverride ?? permissionMode,
       (userMessage.raw as { clientMessageId: string }).clientMessageId,
     );
@@ -585,7 +583,7 @@ export function useMessageSender({
   /**
    * Handle message submission (from ChatInputBox)
    */
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[]): MessageDispatchResult => {
+  const handleSubmit = useCallback((content: string, attachments?: Attachment[], fileReferences?: Record<string, string>): MessageDispatchResult => {
     // Native commands such as /review bypass executeMessage, so guard their
     // dispatch too while Java is deciding whether a session swap can commit.
     if (getSessionTransitionPending()) return 'blocked';
@@ -606,7 +604,7 @@ export function useMessageSender({
       const body = parsedCommand.body;
       if (body && handleModeSelect) {
         handleModeSelect('plan');
-        return executeMessage(body, attachments, 'plan');
+        return executeMessage(body, attachments, fileReferences, 'plan');
       }
       return 'blocked';
     }
@@ -614,7 +612,7 @@ export function useMessageSender({
     if (currentProvider === 'codex' && parsedCommand?.kind === 'init') {
       const initPrompt = 'Inspect this repository and create or update AGENTS.md with concise instructions for working in it.'
         + (parsedCommand.body ? `\n\nAdditional instructions: ${parsedCommand.body}` : '');
-      return executeMessage(initPrompt, attachments);
+      return executeMessage(initPrompt, attachments, fileReferences);
     }
 
     const controlResult = checkCodexControlCommand(text);
@@ -627,7 +625,7 @@ export function useMessageSender({
     if (checkUnimplementedCommand(text)) return 'handled';
 
     // Execute message
-    return executeMessage(content, attachments);
+    return executeMessage(content, attachments, fileReferences);
   }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect]);
 
   /**

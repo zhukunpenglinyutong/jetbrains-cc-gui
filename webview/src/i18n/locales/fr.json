@@ -89,6 +89,22 @@
     "optional": "Optional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "Récupération de la file d’attente",
+      "saving": "Sauvegarde de la file d’attente…",
+      "saved": "File d’attente sauvegardée",
+      "unbound": "La restauration depuis l’historique sera possible dès qu’un identifiant de session sera attribué",
+      "error": "Les modifications de la file d’attente ne sont pas sauvegardées",
+      "retry": "Réessayer la sauvegarde",
+      "available": "Tâches en attente à récupérer : {{count}}",
+      "restore": "Restaurer dans la file",
+      "discard": "Supprimer la sauvegarde",
+      "resume": "Reprendre l’envoi",
+      "uncertain": "Envoi incertain. Vérifiez l’historique avant de renvoyer le message",
+      "damaged": "Pièce jointe indisponible. La sauvegarde a été conservée",
+      "requeue": "Remettre en file",
+      "remove": "Retirer"
+    },
     "sendMessage": "Envoyer un message à {{provider}}",
     "createNewSession": "Créer une nouvelle session",
     "confirmNewSession": "La session actuelle contient des messages, êtes-vous sûr de vouloir créer une nouvelle session ?",

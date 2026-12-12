@@ -112,6 +112,22 @@
     "optional": "Optional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "Queue recovery",
+      "saving": "Backing up queue…",
+      "saved": "Queue backed up",
+      "unbound": "History recovery available after a session ID is assigned",
+      "error": "Queue changes are not backed up",
+      "retry": "Retry backup",
+      "available": "{{count}} queued tasks available to recover",
+      "restore": "Restore to queue",
+      "discard": "Discard backup",
+      "resume": "Continue sending",
+      "uncertain": "Delivery uncertain. Check history before resending.",
+      "damaged": "Attachment unavailable. Backup retained.",
+      "requeue": "Requeue",
+      "remove": "Remove"
+    },
     "sendMessage": "Send message to {{provider}}",
     "createNewSession": "Create New Session",
     "confirmNewSession": "Current session has messages. Are you sure you want to create a new session?",

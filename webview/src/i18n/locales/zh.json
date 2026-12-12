@@ -110,6 +110,22 @@
     "optional": "可选"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "队列恢复",
+      "saving": "正在备份队列…",
+      "saved": "队列已备份",
+      "unbound": "取得会话 ID 后可从历史恢复",
+      "error": "队列变更尚未备份",
+      "retry": "重试备份",
+      "available": "可恢复 {{count}} 条待发任务",
+      "restore": "恢复到队列",
+      "discard": "丢弃备份",
+      "resume": "继续发送",
+      "uncertain": "发送状态待确认，请先核对历史",
+      "damaged": "附件不可用，原备份已保留",
+      "requeue": "重新入队",
+      "remove": "移除"
+    },
     "sendMessage": "给 {{provider}} 发送消息",
     "createNewSession": "创建新会话",
     "confirmNewSession": "当前会话已有消息，确定要创建新会话吗？",

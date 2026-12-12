@@ -24,7 +24,7 @@ export interface QueuedDraftRestore {
 export interface QueuedDraftTarget {
   getValue: () => string;
   getAttachments: () => Attachment[];
-  setValue: (content: string) => void;
+  setValue: (content: string, fileReferences?: Record<string, string>) => void;
   /** Returns false when the target cannot take the attachments (externally controlled) */
   setAttachments: (attachments: Attachment[]) => boolean;
   /**
@@ -38,6 +38,7 @@ export interface QueuedDraftTarget {
    * draft cancels that paste, so the edit waits instead. Absent means none.
    */
   hasPendingImagePastes?: () => boolean;
+  getFileTags?: () => { displayPath: string; absolutePath: string }[];
   focus: () => void;
 }
 
@@ -111,13 +112,27 @@ export function writeQueuedMessageToDraft(
   target: QueuedDraftTarget,
   queued: QueuedMessage,
 ): QueuedDraftWrite {
+  // Preserve existing draft targets when restored chips use the same display name.
+  const basePath = (display: string) => display.replace(/#L\d+(?:-L?\d+)?$/, '');
+  const existing = new Map(target.getFileTags?.().map(tag => [basePath(tag.displayPath), tag.absolutePath]));
+  let content = queued.content;
+  const references = { ...queued.fileReferences };
+  for (const [display, absolute] of Object.entries(references)) {
+    if (!existing.has(basePath(display)) || existing.get(basePath(display)) === absolute) continue;
+    const lines = display.match(/#L\d+(?:-L?\d+)?$/)?.[0] ?? '';
+    const unique = absolute + lines;
+    const escaped = display.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    content = content.replace(new RegExp(`@${escaped}(?=$|[\\s,;:)])`, 'g'), () => `@${unique}`);
+    delete references[display];
+    references[unique] = absolute;
+  }
   const restored = mergeQueuedMessageIntoDraft(
     { content: target.getValue(), attachments: target.getAttachments() },
-    { content: queued.content, attachments: queued.attachments },
+    { content, attachments: queued.attachments },
   );
   // setValue renders the quote chips, so their text has to be registered first.
   restoreQuotes(queued.quotes);
-  target.setValue(restored.content);
+  target.setValue(restored.content, references);
   const attachmentsApplied = target.setAttachments(restored.attachments);
   target.focus();
   return {
@@ -147,7 +162,8 @@ export function takeQueuedMessageForEdit(
     return { status: 'attachments-blocked' };
   }
   if (target.hasPendingImagePastes?.() === true) return { status: 'images-pending' };
-  const removed = source.take(id);
-  if (!removed) return { status: 'not-found' };
-  return { status: 'restored', write: writeQueuedMessageToDraft(target, removed) };
+  const write = writeQueuedMessageToDraft(target, queued);
+  if (!write.attachmentsApplied && write.queuedAttachmentCount > 0) return { status: 'attachments-blocked' };
+  source.take(id);
+  return { status: 'restored', write };
 }

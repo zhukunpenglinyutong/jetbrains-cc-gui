@@ -89,6 +89,22 @@
     "optional": "Optional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "Recuperación de la cola",
+      "saving": "Guardando una copia de la cola…",
+      "saved": "Copia de la cola guardada",
+      "unbound": "Podrás recuperar la cola desde el historial cuando se asigne un ID de sesión",
+      "error": "Los cambios de la cola no se han guardado en la copia de seguridad",
+      "retry": "Reintentar copia",
+      "available": "Tareas en cola que se pueden recuperar: {{count}}",
+      "restore": "Restaurar en la cola",
+      "discard": "Descartar copia",
+      "resume": "Reanudar envío",
+      "uncertain": "Envío sin confirmar. Revisa el historial antes de volver a enviar",
+      "damaged": "Adjunto no disponible. Se ha conservado la copia de seguridad",
+      "requeue": "Volver a poner en cola",
+      "remove": "Quitar"
+    },
     "sendMessage": "Enviar mensaje a {{provider}}",
     "createNewSession": "Crear nueva sesión",
     "confirmNewSession": "La sesión actual tiene mensajes, ¿estás seguro de que quieres crear una nueva sesión?",

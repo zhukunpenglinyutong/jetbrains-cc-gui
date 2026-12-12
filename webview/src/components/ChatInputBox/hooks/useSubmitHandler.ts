@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import { expandQuoteTokens } from '../utils/quoteRegistry';
-import type { Attachment, ChatInputBoxProps, ReasoningEffort } from '../types.js';
+import { snapshotQuotes, expandQuoteTokens } from '../utils/quoteRegistry';
+import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetadata, FileTagInfo } from '../types.js';
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
@@ -13,6 +13,7 @@ interface CompletionLike {
 
 export interface UseSubmitHandlerOptions {
   getTextContent: () => string;
+  extractFileTags?: () => FileTagInfo[];
   captureReviewSubmission?: () => { text: string; onSubmitted: () => void; isCurrent?: () => boolean };
   attachments: Attachment[];
   sdkStatusLoading: boolean;
@@ -53,6 +54,7 @@ export interface UseSubmitHandlerOptions {
  */
 export function useSubmitHandler({
   getTextContent,
+  extractFileTags,
   captureReviewSubmission,
   attachments,
   sdkStatusLoading,
@@ -163,6 +165,10 @@ export function useSubmitHandler({
     // Record input history
     if (!reviews || input.trim()) recordInputHistory(reviews ? input : content);
 
+    const metadata: QueueMessageMetadata = {
+      quotes: snapshotQuotes(content),
+      fileReferences: Object.fromEntries((extractFileTags?.() ?? []).map(tag => [tag.displayPath, tag.absolutePath])),
+    };
     const attachmentsToSend = attachments.length > 0 ? [...attachments] : undefined;
 
     invalidateImagePastes?.();
@@ -190,15 +196,17 @@ export function useSubmitHandler({
       if (reviews && reviewSubmission?.isCurrent && !reviewSubmission.isCurrent()) return;
       const submit = latestSubmit.current ?? onSubmit;
       if (getSessionTransitionPending()) {
-        if (!reviews) submit(content, attachmentsToSend, 'outgoing');
+        if (!reviews) submit(content, attachmentsToSend, metadata, 'outgoing');
         return;
       }
-      submit(content, attachmentsToSend);
+      if (metadata.quotes || Object.keys(metadata.fileReferences ?? {}).length) submit(content, attachmentsToSend, metadata);
+      else submit(content, attachmentsToSend);
       reviewSubmission?.onSubmitted();
       if (reviews) clearSubmittedDraft();
     }, 10);
   }, [
     getTextContent,
+  extractFileTags,
     captureReviewSubmission,
     invalidateCache,
     attachments,

@@ -30,6 +30,7 @@ export interface UseChatInputImperativeHandleOptions {
    * restore the rendered look of the draft.
    */
   renderTags?: () => void;
+  restoreFileReferences?: (references: Record<string, string>) => void;
 }
 
 /**
@@ -55,6 +56,7 @@ export function useChatInputImperativeHandle({
   canApplyAttachments,
   hasPendingImagePastes,
   renderTags,
+  restoreFileReferences,
 }: UseChatInputImperativeHandleOptions): void {
   // Treat a missing probe as "capable": the plain uncontrolled input is the
   // common case, and refusing a restore there would be worse than trying.
@@ -67,7 +69,7 @@ export function useChatInputImperativeHandle({
         invalidateCache();
         return getTextContent();
       },
-      setValue: (newValue: string) => {
+      setValue: (newValue: string, references?: Record<string, string>) => {
         if (!editableRef.current) return;
         invalidateImagePastes?.();
         cancelPendingInput();
@@ -79,6 +81,7 @@ export function useChatInputImperativeHandle({
         // contain (@file chips, quote chips) still have to be rendered. Without
         // this a restored draft would show up as raw text instead of the
         // rendered chips the user saw before the message was queued.
+        if (references) restoreFileReferences?.(references);
         renderTags?.();
 
         if (newValue) {
@@ -121,6 +124,7 @@ export function useChatInputImperativeHandle({
       attachmentsEnabled,
       imagePastesPending,
       renderTags,
+      restoreFileReferences,
     ]
   );
 }

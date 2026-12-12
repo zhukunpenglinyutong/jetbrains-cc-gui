@@ -1,0 +1,89 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { TFunction } from 'i18next';
+import { QueueRecoveryNotice } from './QueueRecoveryNotice';
+import { MessageQueue } from './ChatInputBox/MessageQueue';
+import { useMessageQueue } from '../hooks/useMessageQueue';
+import type { QueuedMessage, UseMessageQueueReturn } from '../hooks/useMessageQueue';
+import { queueRecoveryRequest } from '../hooks/queueRecoveryBridge';
+
+vi.mock('../hooks/queueRecoveryBridge', () => ({ queueRecoveryRequest: vi.fn() }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string) => key,
+}) }));
+const request = vi.mocked(queueRecoveryRequest);
+const item: QueuedMessage = { id: 'task', content: 'one unsent task', queuedAt: 1 };
+
+function recovery(overrides: Partial<UseMessageQueueReturn['recovery']> = {}): UseMessageQueueReturn['recovery'] {
+  return { status: 'saved', candidates: [], paused: false, busy: false,
+    restore: vi.fn(), discard: vi.fn(), resume: vi.fn(), retry: vi.fn(), ...overrides };
+}
+
+beforeEach(() => { request.mockReset(); });
+
+it('does not show a queue backup error for an empty new chat without a session ID', () => {
+  const { container } = render(<QueueRecoveryNotice queue={[]} recovery={recovery({ status: 'error' })} />);
+  expect(container.firstChild).toBeNull();
+});
+
+it('offers retry for a lost restore reply while the visible queue is still empty', async () => {
+  let stored: QueuedMessage[] = [];
+  let candidates = [{ owner: 'closed', revision: 1, items: [item] }];
+  request.mockImplementation(async value => {
+    if (value.action === 'bind') return { owner: 'active', candidates };
+    if (value.action === 'restore') {
+      stored = [item];
+      candidates = [];
+      throw new Error('reply disconnected after the host commit');
+    }
+    if (value.action === 'write') stored = value.items as QueuedMessage[];
+    return { items: stored, candidates };
+  });
+  function Chat() {
+    const queue = useMessageQueue({ isLoading: true, onExecute: () => 'started', recoveryScope: {
+      provider: 'codex', sessionId: 'history-thread', transitioning: false,
+    } });
+    return <><QueueRecoveryNotice recovery={queue.recovery} queue={queue.queue} />
+      <output aria-label="queued task count">{queue.queue.length}</output></>;
+  }
+  render(<Chat />);
+  fireEvent.click(await screen.findByRole('button', { name: 'chat.queueRecovery.restore' }));
+  const retry = await screen.findByRole('button', { name: 'chat.queueRecovery.retry' });
+  expect(screen.getByLabelText('queued task count').textContent).toBe('0');
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getByLabelText('queued task count').textContent).toBe('1'));
+  expect(request.mock.calls.some(([value]) => value.action === 'list')).toBe(true);
+  expect((screen.getByRole('button', { name: 'chat.queueRecovery.resume' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('gives pure-image queued tasks a filename summary', () => {
+  const queue: QueuedMessage[] = [{ ...item, content: '', attachments: [
+    { id: 'image', fileName: 'screenshot.png', mediaType: 'image/png', data: 'aGk=' },
+  ] }];
+  const t = ((key: string) => key) as TFunction;
+  const { container } = render(<MessageQueue queue={queue} onRemove={vi.fn()} t={t} />);
+  expect(container.querySelector('.message-queue-content')?.textContent).toBe('screenshot.png');
+});
+
+it('requeues only the reviewed uncertain task and leaves unrelated candidates alone', () => {
+  const restore = vi.fn();
+  const discard = vi.fn();
+  const uncertain = { ...item, id: 'uncertain', content: '', dispatching: true, attachments: [
+    { id: 'image', fileName: 'uncertain screenshot.png', mediaType: 'image/png', data: 'aGk=' },
+  ] };
+  render(<QueueRecoveryNotice queue={[]} recovery={recovery({ restore, discard,
+    candidates: [{ owner: 'closed-page', revision: 2, items: [item, uncertain] }] })} />);
+  const preview = screen.getByText('uncertain screenshot.png');
+  const row = preview.closest('.queue-recovery-review')! as HTMLElement;
+  fireEvent.click(within(row).getByRole('button', { name: 'chat.queueRecovery.requeue' }));
+  expect(restore).toHaveBeenCalledExactlyOnceWith('closed-page', 'uncertain');
+  fireEvent.click(within(row).getByRole('button', { name: 'chat.queueRecovery.remove' }));
+  expect(discard).toHaveBeenCalledExactlyOnceWith('closed-page', 'uncertain');
+});
+
+it('keeps recovery and continue actions disabled while a restore is being committed', () => {
+  render(<QueueRecoveryNotice queue={[item]} recovery={recovery({ busy: true, paused: true,
+    candidates: [{ owner: 'closed', revision: 1, items: [item] }] })} />);
+  for (const key of ['restore', 'discard', 'resume']) {
+    expect((screen.getByRole('button', { name: `chat.queueRecovery.${key}` }) as HTMLButtonElement).disabled).toBe(true);
+  }
+});

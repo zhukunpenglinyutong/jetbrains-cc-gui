@@ -1,0 +1,175 @@
+.queue-recovery {
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  position: relative;
+  z-index: 1;
+}
+
+.queue-recovery-toolbar,
+.queue-recovery-review {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+
+.queue-recovery-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.queue-recovery-icon.codicon {
+  flex-shrink: 0;
+  color: var(--accent-primary);
+  font-size: 16px;
+}
+
+.queue-recovery-icon.codicon-loading {
+  animation: queue-recovery-spin 1s linear infinite;
+}
+
+.queue-recovery-copy,
+.queue-recovery-review-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.queue-recovery-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.queue-recovery-status {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.queue-recovery-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-width: 100%;
+  margin-left: auto;
+  gap: 6px;
+}
+
+.queue-recovery-actions:empty {
+  display: none;
+}
+
+.queue-recovery-review {
+  padding-top: 8px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border-primary);
+}
+
+.queue-recovery-review-copy {
+  flex: 1 1 180px;
+}
+
+.queue-recovery-review-status {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--text-warning, var(--color-warning));
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.queue-recovery-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
+
+.queue-recovery .queue-recovery-button {
+  justify-content: center;
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 28px;
+  max-width: 100%;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.queue-recovery .queue-recovery-button .codicon {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
+.queue-recovery .queue-recovery-button--quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-tertiary);
+}
+
+.queue-recovery .queue-recovery-button--quiet:hover:not(:disabled) {
+  color: var(--color-danger);
+  background: var(--color-button-danger-hover-bg);
+  border-color: transparent;
+}
+
+.queue-recovery button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.queue-recovery button:disabled {
+  opacity: 0.5;
+  cursor: default;
+  pointer-events: none;
+}
+
+.queue-recovery--error {
+  border-color: var(--color-notice-warning-border, var(--color-warning));
+}
+
+.queue-recovery--error .queue-recovery-icon {
+  color: var(--text-warning, var(--color-warning));
+}
+
+.queue-recovery--compact {
+  background: transparent;
+  border-color: transparent;
+  padding: 4px 8px;
+}
+
+.queue-recovery--compact .queue-recovery-title {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.queue-recovery--compact .codicon-check {
+  color: var(--color-success);
+  font-size: 13px;
+}
+
+@keyframes queue-recovery-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-recovery-icon.codicon-loading {
+    animation: none;
+  }
+}

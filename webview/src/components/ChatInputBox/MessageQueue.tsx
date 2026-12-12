@@ -117,7 +117,7 @@ export function MessageQueue({ queue, onRemove, onEdit, onReorder, t }: MessageQ
             )}
             <span className="message-queue-number">{queuePosition}</span>
             <span className="message-queue-content" title={item.content}>
-              {item.content}
+              {item.content || item.attachments?.map(attachment => attachment.fileName).join(', ')}
             </span>
             {onEdit && (
               <button
