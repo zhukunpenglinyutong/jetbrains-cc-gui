@@ -14,6 +14,7 @@ import java.util.Locale;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -63,6 +64,16 @@ public class FilePreviewTest {
     }
 
     @Test
+    public void preservesIndividualLineEndingsInMixedFiles() {
+        assertEquals("first\nsecond\r\nafter\n", FilePreview.apply(
+                "first\nsecond\r\nbefore\n",
+                "@@ -1,3 +1,3 @@\n first\n second\n-before\n+after\n"));
+        assertEquals("first\nchanged\r\nthird\n", FilePreview.apply(
+                "first\nsecond\r\nthird\n",
+                "@@ -1,3 +1,3 @@\n first\n-second\n+changed\n third\n"));
+    }
+
+    @Test
     public void acceptsBlankContextLineWithoutLeadingSpace() {
         String before = "first\n\nold\n";
         String patch = "@@ -1,3 +1,3 @@\n first\n\n-old\n+new\n";
@@ -81,6 +92,8 @@ public class FilePreviewTest {
     public void previewsAddUpdateDeleteWithoutTouchingDisk() throws Exception {
         JsonObject add = change("new.txt", "add", "+literal\n");
         FilePreview preview = FilePreview.read(root, add);
+        assertEquals(FilePreview.Kind.ADD, preview.kind());
+        assertEquals("new.txt", preview.relativePath());
         assertEquals("+literal\n", preview.after());
         assertTrue(preview.unchanged());
         assertFalse(Files.exists(preview.path()));
@@ -90,13 +103,60 @@ public class FilePreviewTest {
         assertThrowsIllegalArgument(() -> FilePreview.read(root, add));
 
         JsonObject deletion = change("new.txt", "delete", "changed\n");
-        assertEquals("", FilePreview.read(root, deletion).after());
+        FilePreview deletePreview = FilePreview.read(root, deletion);
+        assertEquals(FilePreview.Kind.DELETE, deletePreview.kind());
+        assertEquals("", deletePreview.after());
         deletion.addProperty("diff", "wrong\n");
         assertThrowsIllegalArgument(() -> FilePreview.read(root, deletion));
 
         JsonObject update = change("new.txt", "update", "@@ -1 +1 @@\n-changed\n+next\n");
-        assertEquals("next\n", FilePreview.read(root, update).after());
+        FilePreview updatePreview = FilePreview.read(root, update);
+        assertEquals(FilePreview.Kind.UPDATE, updatePreview.kind());
+        assertEquals("next\n", updatePreview.after());
         assertEquals("changed\n", Files.readString(preview.path()));
+    }
+
+    @Test
+    public void distinguishesDeletionFromEmptyingAndSupportsEmptyFiles() throws Exception {
+        Path nested = root.resolve("dir");
+        Files.createDirectories(nested);
+        Path target = nested.resolve("sample.txt");
+        Files.writeString(target, "hello\n");
+
+        FilePreview deletion = FilePreview.read(root, change("dir/sample.txt", "delete", "hello\n"));
+        FilePreview emptied = FilePreview.read(
+                root,
+                change("dir/sample.txt", "update", "@@ -1,1 +0,0 @@\n-hello\n"));
+        assertEquals(FilePreview.Kind.DELETE, deletion.kind());
+        assertEquals(FilePreview.Kind.UPDATE, emptied.kind());
+        assertEquals("dir/sample.txt", deletion.relativePath());
+        assertEquals("dir/sample.txt", emptied.relativePath());
+        assertEquals("", deletion.after());
+        assertEquals("", emptied.after());
+        assertNotEquals("Deleting a file must differ from emptying it", deletion, emptied);
+
+        // Adding a new empty file
+        FilePreview emptyAdd = FilePreview.read(root, change("dir/empty-new.txt", "add", ""));
+        assertEquals(FilePreview.Kind.ADD, emptyAdd.kind());
+        assertEquals("", emptyAdd.before());
+        assertEquals("", emptyAdd.after());
+        assertFalse(emptyAdd.existed());
+
+        // Deleting an existing empty file and updating an existing empty file
+        Path emptyExisting = nested.resolve("empty.txt");
+        Files.writeString(emptyExisting, "");
+        FilePreview emptyDelete = FilePreview.read(root, change("dir/empty.txt", "delete", ""));
+        assertEquals(FilePreview.Kind.DELETE, emptyDelete.kind());
+        assertEquals("", emptyDelete.before());
+        assertEquals("", emptyDelete.after());
+        assertTrue(emptyDelete.existed());
+
+        FilePreview emptyUpdate = FilePreview.read(
+                root,
+                change("dir/empty.txt", "update", "@@ -0,0 +1,1 @@\n+first\n"));
+        assertEquals(FilePreview.Kind.UPDATE, emptyUpdate.kind());
+        assertEquals("", emptyUpdate.before());
+        assertEquals("first\n", emptyUpdate.after());
     }
 
     @Test
@@ -158,6 +218,7 @@ public class FilePreviewTest {
         JsonObject update = change(wslPath, "update", "@@ -1 +1 @@\n-old\n+new\n");
         FilePreview preview = FilePreview.read(root, update, true, p -> null);
         assertEquals(root.resolve("wsl.txt").toAbsolutePath().normalize(), preview.path());
+        assertEquals("wsl.txt", preview.relativePath());
         assertEquals("new\n", preview.after());
 
         String outsideWslPath = "/mnt/" + (drive == 'z' ? 'y' : 'z') + "/other/wsl.txt";
