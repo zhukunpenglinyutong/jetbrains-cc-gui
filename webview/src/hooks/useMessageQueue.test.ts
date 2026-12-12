@@ -43,6 +43,54 @@ describe('useMessageQueue', () => {
     expect(onExecute).toHaveBeenCalledOnce();
   });
 
+  // All six orders of a refused direct send, a local command and a model
+  // turn. Editing takes ownership before dispatch, even during a stale drag.
+  it.each([
+    ['refused', 'local', 'turn'], ['refused', 'turn', 'local'],
+    ['local', 'refused', 'turn'], ['local', 'turn', 'refused'],
+    ['turn', 'refused', 'local'], ['turn', 'local', 'refused'],
+  ])('drains eligible work in order across retries and edits (%s, %s, %s)', (...order) => {
+    for (const edit of [undefined, ...order]) {
+      for (const retryKey of [0, 1]) {
+        const trace = JSON.stringify({ order, edit, retryKey });
+        const attempts: string[] = [];
+        const onExecute = (content: string) => {
+          attempts.push(content);
+          return content === 'refused' ? 'blocked' : content === 'local' ? 'handled' : 'started';
+        };
+        const { result, rerender, unmount } = renderHook(
+          props => useMessageQueue({ ...props, onExecute }),
+          { initialProps: { isLoading: false, retryKey: 0 } },
+        );
+        const ids: Record<string, string> = {};
+        act(() => { ids.refused = result.current.enqueue('refused', undefined, { retryKey: 0 }); });
+        rerender({ isLoading: true, retryKey: 0 });
+        act(() => {
+          ids.local = result.current.enqueue('local');
+          ids.turn = result.current.enqueue('turn');
+          if (edit) expect(result.current.dequeueForEdit(ids[edit])?.content, trace).toBe(edit);
+          result.current.reorder(order.map(name => ids[name]));
+        });
+        expect(attempts, trace).toEqual([]);
+        const remaining = order.filter(name => name !== edit);
+        const eligible = remaining.filter(name => name !== 'refused' || retryKey === 1);
+        const turn = eligible.indexOf('turn');
+        const firstIdle = turn < 0 ? eligible : eligible.slice(0, turn + 1);
+        rerender({ isLoading: false, retryKey });
+        expect(attempts, trace).toEqual(firstIdle);
+
+        // An extra render cannot start a second turn or retry a refusal.
+        act(() => result.current.reorder(order.map(name => ids[name])));
+        expect(attempts, trace).toEqual(firstIdle);
+        rerender({ isLoading: true, retryKey });
+        rerender({ isLoading: false, retryKey });
+        expect(attempts, trace).toEqual(eligible);
+        expect(result.current.queue.map(item => item.id), trace).toEqual(edit === 'refused' ? [] : [ids.refused]);
+        unmount();
+      }
+    }
+  });
+
   it('retains the full queued item when dispatch refuses it, and retries only after readiness changes', () => {
     const attachment: Attachment = { id: 'held', fileName: 'held.txt', mediaType: 'text/plain', data: 'aGk=' };
     const onExecute = vi.fn(() => 'blocked' as 'blocked' | 'started');
@@ -58,6 +106,50 @@ describe('useMessageQueue', () => {
     onExecute.mockReturnValue('started');
     rerender({ ready: true });
     expect(onExecute).toHaveBeenCalledTimes(2);
+    expect(result.current.queue).toEqual([]);
+  });
+
+  it('does not retry a blocked queue head just because another item moved ahead of it', () => {
+    const attempts: string[] = [];
+    const { result, rerender } = renderHook(({ retryKey }) => useMessageQueue({
+      isLoading: false, retryKey,
+      onExecute: content => {
+        attempts.push(content);
+        return content === 'local' ? 'handled' : 'blocked';
+      },
+    }), { initialProps: { retryKey: 0 } });
+    act(() => {
+      result.current.enqueue('first');
+      result.current.enqueue('second');
+      result.current.enqueue('local');
+    });
+    const [first, second, local] = result.current.queue;
+    act(() => result.current.reorder([second.id, first.id]));
+    act(() => result.current.reorder([local.id, first.id]));
+    expect(attempts).toEqual(['first', 'second', 'local']);
+    expect(result.current.queue).toEqual([first, second]);
+    rerender({ retryKey: 1 });
+    expect(attempts).toEqual(['first', 'second', 'local', 'first']);
+  });
+
+  it('never dispatches the old tail when a refused retry replaces the queue', () => {
+    const attempts: string[] = [];
+    const { result, rerender } = renderHook(({ isLoading, retryKey }) => useMessageQueue({
+      isLoading, retryKey,
+      onExecute: content => {
+        attempts.push(content);
+        if (content !== 'refused') return 'started';
+        result.current.clearQueue();
+        result.current.enqueue('new session');
+        return 'blocked';
+      },
+    }), { initialProps: { isLoading: true, retryKey: 0 } });
+    act(() => {
+      result.current.enqueue('refused', undefined, { retryKey: 0 });
+      result.current.enqueue('old session');
+    });
+    rerender({ isLoading: false, retryKey: 1 });
+    expect(attempts).toEqual(['refused', 'new session']);
     expect(result.current.queue).toEqual([]);
   });
 

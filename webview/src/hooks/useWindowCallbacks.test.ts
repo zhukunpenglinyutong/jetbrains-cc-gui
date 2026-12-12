@@ -896,9 +896,62 @@ describe('useWindowCallbacks integration', () => {
     vi.useRealTimers();
   });
 
-  it('buffers a Codex history page and prepends it in one ordered state update', () => {
+  it.each(['claude', 'codex'] as const)('only reports %s paging errors for the active provider and session', provider => {
+    const opts = createOptions();
+    opts.currentSessionIdRef.current = 'shared';
+    opts.currentProviderRef.current = provider;
+    renderHook(() => useWindowCallbacks(opts));
+    const report = provider === 'codex' ? window.codexHistoryPageError! : window.claudeHistoryPageError!;
+    const failed = vi.fn();
+    const event = `${provider}-history-page-error`;
+    window.addEventListener(event, failed);
+    const parseError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      report('{invalid');
+      expect(parseError).toHaveBeenCalledOnce();
+      report(JSON.stringify({ sessionId: 'other', message: 'wrong session' }));
+      opts.currentProviderRef.current = provider === 'codex' ? 'claude' : 'codex';
+      report(JSON.stringify({ sessionId: 'shared', message: 'wrong provider' }));
+      opts.currentProviderRef.current = provider;
+      report(JSON.stringify({ sessionId: 'shared', message: 'retry' }));
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(opts.addToast).toHaveBeenCalledExactlyOnceWith('retry', 'error');
+    } finally {
+      parseError.mockRestore();
+      window.removeEventListener(event, failed);
+    }
+  });
+
+  it.each(['complete', 'timeout'])('discards an in-flight Codex page after switching provider with the same id (%s)', outcome => {
+    vi.useFakeTimers();
+    try {
+      const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'current' }]);
+      opts.currentSessionIdRef.current = 'shared';
+      opts.currentProviderRef.current = 'codex';
+      renderHook(() => useWindowCallbacks(opts));
+      const previous = window.__codexHistoryPageInfo;
+      const page = JSON.stringify({ pageId: 'stale', sessionId: 'shared', mode: 'replace', loadedMessageCount: 1 });
+      window.beginCodexHistoryPage!(page);
+      window.appendCodexHistoryPageBatch!('stale', JSON.stringify([{ type: 'user', content: 'old' }]));
+      opts.currentProviderRef.current = 'claude';
+      if (outcome === 'complete') window.completeCodexHistoryPage!(page);
+      vi.advanceTimersByTime(30_000);
+      expect(buffer.current.map(message => message.content)).toEqual(['current']);
+      expect(window.__codexHistoryPageInfo).toBe(previous);
+      expect(opts.addToast).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['codex', 'claude'])('prepends Codex batches in order and guards the scroll adjustment when viewing %s', provider => {
+    vi.useFakeTimers();
     const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'newer' }]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
+    const container = document.createElement('div');
+    container.scrollTop = 12;
+    opts.messagesContainerRef.current = container;
     renderHook(() => useWindowCallbacks(opts));
     window.__codexHistoryPageInfo = {
       pageId: 'page-current', sessionId: 'session-1', mode: 'replace',
@@ -923,6 +976,11 @@ describe('useWindowCallbacks integration', () => {
 
     expect(buffer.current.map(message => message.content)).toEqual(['older-1', 'older-2', 'newer']);
     expect(window.__codexHistoryPageInfo?.fromTurn).toBe(10);
+    // A provider switch can reuse the same container before the next paint.
+    Object.defineProperty(container, 'scrollHeight', { value: 100 });
+    opts.currentProviderRef.current = provider;
+    act(() => vi.advanceTimersToNextFrame());
+    expect(container.scrollTop).toBe(provider === 'codex' ? 112 : 12);
   });
 
   it('resets the prepended history offset when a page replaces the transcript', () => {
@@ -931,6 +989,7 @@ describe('useWindowCallbacks integration', () => {
       { type: 'assistant', content: 'current-answer' },
     ]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     window.__prependedHistoryMessageCount = 1;
     renderHook(() => useWindowCallbacks(opts));
 
@@ -1033,6 +1092,7 @@ describe('useWindowCallbacks integration', () => {
       { type: 'assistant', content: 'streaming-answer', isStreaming: true },
     ]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     opts.isStreamingRef.current = true;
     opts.streamingMessageIndexRef.current = 1;
     renderHook(() => useWindowCallbacks(opts));
@@ -1064,6 +1124,7 @@ describe('useWindowCallbacks integration', () => {
   it('drops a late Codex history page from a previously selected session', () => {
     const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'current' }]);
     opts.currentSessionIdRef.current = 'session-current';
+    opts.currentProviderRef.current = 'codex';
     renderHook(() => useWindowCallbacks(opts));
 
     act(() => {
@@ -1085,6 +1146,7 @@ describe('useWindowCallbacks integration', () => {
   it('rejects a non-contiguous Codex history page and allows the UI to retry', () => {
     const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'current' }]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     renderHook(() => useWindowCallbacks(opts));
     window.__codexHistoryPageInfo = {
       pageId: 'page-current', sessionId: 'session-1', mode: 'replace',
@@ -1140,6 +1202,7 @@ describe('useWindowCallbacks integration', () => {
     }));
     const { opts, buffer } = createOptsWithMessages(initial);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     renderHook(() => useWindowCallbacks(opts));
     window.__codexHistoryPageInfo = {
       pageId: 'page-current', sessionId: 'session-1', mode: 'replace',
@@ -1177,6 +1240,7 @@ describe('useWindowCallbacks integration', () => {
       { type: 'assistant', content: 'current-answer' },
     ]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     renderHook(() => useWindowCallbacks(opts));
     window.__codexHistoryPageInfo = {
       pageId: 'page-current', sessionId: 'session-1', mode: 'replace',

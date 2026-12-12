@@ -176,6 +176,37 @@ describe('stream callback ordering across stops', () => {
     ]);
   });
 
+  it.each(['summary', 'blocks'])('keeps the longest prefix of one answer when a replay ends (%s)', shape => {
+    const tokens = ['答', '🧩', '答'];
+    const prefix = (count: number) => tokens.slice(0, count).join('');
+    const snapshot = (content: string): ClaudeMessage => ({
+      type: 'assistant', content,
+      raw: shape === 'blocks' ? { message: { content: [{ type: 'text', text: content }] } } : undefined,
+    });
+    // The visible row, replayed deltas and pending snapshot can all be at
+    // different positions when stop arrives before the next render timer.
+    for (let visible = 1; visible <= tokens.length; visible++) {
+      for (let streamed = 0; streamed <= tokens.length; streamed++) {
+        for (let pending = 0; pending <= tokens.length; pending++) {
+          const scenario = JSON.stringify({ visible, streamed, pending });
+          const { getMessages } = createHarness([snapshot(prefix(visible))], 0);
+          window.onStreamStart!('replay');
+          for (const token of tokens.slice(0, streamed)) window.onContentDelta!(token);
+          if (pending) window.__pendingUpdateJson = JSON.stringify([snapshot(prefix(pending))]);
+          window.onStreamEnd!();
+          window.onStreamEnd!();
+          vi.advanceTimersByTime(40);
+
+          const text = prefix(Math.max(visible, streamed, pending));
+          expect(getMessages(), scenario).toMatchObject([{
+            type: 'assistant', content: text, isStreaming: false,
+            raw: { message: { content: [{ type: 'text', text }] } },
+          }]);
+        }
+      }
+    }
+  });
+
   it('keeps the original bubble identity when React batches start and stop together', () => {
     const { refs, getMessages, deferDuring } = createHarness([], 0);
     const commit = deferDuring(() => {

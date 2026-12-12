@@ -125,9 +125,8 @@ function StableMessageList({
   );
 }
 
-function renderList(messages: ClaudeMessage[]) {
-  const endRef = createRef<HTMLDivElement>();
-  return render(
+function messageList(messages: ClaudeMessage[], currentProvider?: string, currentSessionId?: string) {
+  return (
     <MessageList
       messages={messages}
       messageKeys={keysFor(messages)}
@@ -140,9 +139,15 @@ function renderList(messages: ClaudeMessage[]) {
       getContentBlocks={noopGetBlocks}
       findToolResult={noopFindToolResult}
       extractMarkdownContent={noopExtractMd}
-      messagesEndRef={endRef}
+      messagesEndRef={createRef<HTMLDivElement>()}
+      currentProvider={currentProvider}
+      currentSessionId={currentSessionId}
     />
   );
+}
+
+function renderList(messages: ClaudeMessage[]) {
+  return render(messageList(messages));
 }
 
 describe('MessageList paged collapse', () => {
@@ -150,6 +155,7 @@ describe('MessageList paged collapse', () => {
     cleanup();
     delete window.sendToJava;
     delete window.__codexHistoryPageInfo;
+    delete window.__claudeHistoryPageInfo;
   });
 
   it('does not re-extract unchanged message tools across 30 text updates', () => {
@@ -328,42 +334,65 @@ describe('MessageList paged collapse', () => {
     expect(screen.getAllByTestId('message-item')).toHaveLength(10);
   });
 
+  const page = {
+    pageId: 'page-1', sessionId: 'session-1', mode: 'replace', fromTurn: 70,
+    toTurn: 100, totalTurns: 100, hasMore: true, loadedMessageCount: 20,
+  } as const;
+
+  it('resets pending pagination and uses only the new provider cache for the same session ID', () => {
+    const messages = makeMessages(4);
+    window.sendToJava = vi.fn();
+    window.__codexHistoryPageInfo = { ...page, source: 'native', cursor: 'native-cursor' };
+    const { container, rerender } = render(messageList(messages, 'codex', page.sessionId));
+    const indicator = () => container.querySelector('.collapsed-messages-indicator');
+    fireEvent.click(indicator()!);
+    expect(window.sendToJava).toHaveBeenCalledWith(
+      'load_codex_history_page:{"sessionId":"session-1","cursor":"native-cursor"}',
+    );
+    rerender(messageList(messages, 'claude', page.sessionId));
+    expect(indicator()).toBeNull();
+    act(() => {
+      window.dispatchEvent(new CustomEvent('claude-history-page-info', { detail: { ...page, fromTurn: 12 } }));
+    });
+    fireEvent.click(indicator()!);
+    expect(window.sendToJava).toHaveBeenLastCalledWith(
+      'load_claude_history_page:{"sessionId":"session-1","beforeTurn":12}',
+    );
+    rerender(messageList(messages, 'codex', page.sessionId));
+    expect(indicator()?.textContent).toBe('Load 30 earlier turns (70 remaining)');
+  });
+
+  it.each(['codex', 'claude'])('ignores unrelated history metadata and errors while %s loads', provider => {
+    const other = provider === 'codex' ? 'claude' : 'codex';
+    window.sendToJava = vi.fn();
+    window.__claudeHistoryPageInfo = page;
+    window.__codexHistoryPageInfo = page;
+    const { container } = render(messageList(makeMessages(4), provider, page.sessionId));
+    const button = container.querySelector('.collapsed-messages-indicator')!;
+    fireEvent.click(button);
+    const emit = (name: string, detail: object) => act(() => {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    });
+    emit(`${other}-history-page-error`, { sessionId: page.sessionId });
+    expect(button.textContent).toBe('Loading earlier turns...');
+    emit(`${other}-history-page-info`, { ...page, fromTurn: 5 });
+    emit(`${provider}-history-page-error`, { sessionId: 'another' });
+    emit(`${provider}-history-page-info`, { ...page, sessionId: 'another' });
+    fireEvent.click(button);
+    expect(window.sendToJava).toHaveBeenCalledTimes(1);
+    emit(`${provider}-history-page-error`, { sessionId: page.sessionId });
+    expect(button.textContent).toBe('Load 30 earlier turns (70 remaining)');
+    fireEvent.click(button);
+    expect(window.sendToJava).toHaveBeenCalledTimes(2);
+  });
+
   it('requests the previous disk page only after all loaded turns are revealed', () => {
     const sendToJava = vi.fn();
     window.sendToJava = sendToJava;
-    const endRef = createRef<HTMLDivElement>();
-    const { container } = render(
-      <MessageList
-        messages={makeMessages(20)}
-        messageKeys={keysFor(makeMessages(20))}
-        streamingActive={false}
-        isThinking={false}
-        loading={false}
-        loadingStartTime={null}
-        t={t}
-        getMessageText={noopGetText}
-        getContentBlocks={noopGetBlocks}
-        findToolResult={noopFindToolResult}
-        extractMarkdownContent={noopExtractMd}
-        messagesEndRef={endRef}
-        currentProvider="codex"
-        currentSessionId="session-1"
-      />
-    );
+    const { container } = render(messageList(makeMessages(20), 'codex', page.sessionId));
 
     act(() => {
-      window.dispatchEvent(new CustomEvent('codex-history-page-info', {
-        detail: {
-          pageId: 'page-1',
-          sessionId: 'session-1',
-          mode: 'replace',
-          fromTurn: 70,
-          toTurn: 100,
-          totalTurns: 100,
-          hasMore: true,
-          loadedMessageCount: 20,
-        },
-      }));
+      window.dispatchEvent(new CustomEvent('codex-history-page-info', { detail: page }));
     });
 
     fireEvent.click(container.querySelector('.collapsed-messages-indicator')!);

@@ -368,6 +368,7 @@ export function registerMessageCallbacks(
   const pendingCodexHistoryPages = new Map<string, {
     sessionId: string;
     mode: 'replace' | 'prepend';
+    transitionToken?: string;
     turnAtStart: number;
     sequenceAtStart: number;
     batches: ClaudeMessage[][];
@@ -383,10 +384,18 @@ export function registerMessageCallbacks(
       ? count
       : 0;
   };
+  // An accepted IDE restore can precede the provider update. Normal pages
+  // and cursor resets have no transition token and belong to Codex only.
+  const isCurrentCodexPage = (page: { mode?: string; transitionToken?: string }) =>
+    isCurrentSessionTransitionCallback(page.transitionToken) && !isSessionTransitionPreparing()
+    && (options.currentProviderRef.current === 'codex' || (page.mode === 'replace' && !!page.transitionToken));
+
   const failCodexHistoryPage = (pageId: string | undefined, message: string) => {
     const pending = pageId ? pendingCodexHistoryPages.get(pageId) : undefined;
     if (pending) clearTimeout(pending.timeoutId);
     if (pageId) pendingCodexHistoryPages.delete(pageId);
+    if (pending ? !isCurrentCodexPage(pending) || pending.sessionId !== currentSessionIdRef.current
+      : options.currentProviderRef.current !== 'codex') return;
     const detail = { sessionId: pending?.sessionId, message };
     window.dispatchEvent(new CustomEvent('codex-history-page-error', { detail }));
     addToast(message, 'error');
@@ -1055,7 +1064,7 @@ export function registerMessageCallbacks(
         mode?: 'replace' | 'prepend';
         transitionToken?: string;
       };
-      if (!isCurrentSessionTransitionCallback(info.transitionToken) || isSessionTransitionPreparing()) return;
+      if (!isCurrentCodexPage(info)) return;
       if (!info.pageId || !info.sessionId || (info.mode !== 'replace' && info.mode !== 'prepend')) {
         failCodexHistoryPage(info.pageId, 'Invalid Codex history page metadata');
         return;
@@ -1065,6 +1074,7 @@ export function registerMessageCallbacks(
       pendingCodexHistoryPages.set(info.pageId, {
         sessionId: info.sessionId,
         mode: info.mode,
+        transitionToken: info.transitionToken,
         turnAtStart: turnIdCounterRef.current,
         sequenceAtStart: window.__minAcceptedUpdateSequence ?? 0,
         batches: [],
@@ -1111,14 +1121,8 @@ export function registerMessageCallbacks(
       const info = JSON.parse(json) as CodexHistoryPageInfo;
       const pending = pendingCodexHistoryPages.get(info.pageId);
       if (!pending || pending.sessionId !== info.sessionId) return;
-      if (!isCurrentSessionTransitionCallback(info.transitionToken) || isSessionTransitionPreparing()) {
-        clearTimeout(pending.timeoutId);
-        pendingCodexHistoryPages.delete(info.pageId);
-        return;
-      }
-
-      // Ignore a page that arrives after the user selected a different session.
-      if (currentSessionIdRef.current !== info.sessionId) {
+      if (!isCurrentCodexPage(pending) || pending.transitionToken !== info.transitionToken
+        || currentSessionIdRef.current !== info.sessionId) {
         clearTimeout(pending.timeoutId);
         pendingCodexHistoryPages.delete(info.pageId);
         return;
@@ -1180,9 +1184,9 @@ export function registerMessageCallbacks(
 
       if (pending.mode === 'prepend' && container) {
         requestAnimationFrame(() => {
-          const currentContainer = messagesContainerRef.current;
-          if (!currentContainer) return;
-          currentContainer.scrollTop = oldScrollTop + currentContainer.scrollHeight - oldScrollHeight;
+          if (messagesContainerRef.current !== container || currentSessionIdRef.current !== info.sessionId
+            || options.currentProviderRef.current !== 'codex') return;
+          container.scrollTop = oldScrollTop + container.scrollHeight - oldScrollHeight;
         });
       }
     } catch (error) {
@@ -1191,16 +1195,20 @@ export function registerMessageCallbacks(
     }
   };
 
-  window.codexHistoryPageError = (json: string) => {
+  const onHistoryPageError = (provider: 'codex' | 'claude') => (json: string) => {
+    if (options.currentProviderRef.current !== provider) return;
+    const name = provider === 'codex' ? 'Codex' : 'Claude';
     try {
       const error = JSON.parse(json) as { sessionId?: string; message?: string };
       if (error.sessionId && currentSessionIdRef.current !== error.sessionId) return;
-      window.dispatchEvent(new CustomEvent('codex-history-page-error', { detail: error }));
-      addToast(error.message || 'Failed to load earlier Codex history', 'error');
+      window.dispatchEvent(new CustomEvent(`${provider}-history-page-error`, { detail: error }));
+      addToast(error.message || `Failed to load earlier ${name} history`, 'error');
     } catch (parseError) {
-      console.error('[Frontend] Failed to parse Codex history page error:', parseError);
+      console.error(`[Frontend] Failed to parse ${name} history page error:`, parseError);
     }
   };
+  window.codexHistoryPageError = onHistoryPageError('codex');
+  window.claudeHistoryPageError = onHistoryPageError('claude');
 
   window.codexHistoryFullyLoaded = (sessionId: string) => {
     const info = window.__codexHistoryPageInfo;
@@ -1252,17 +1260,6 @@ export function registerMessageCallbacks(
       }));
     } catch (error) {
       console.error('[Frontend] Failed to parse Claude history page info:', error);
-    }
-  };
-
-  window.claudeHistoryPageError = (json: string) => {
-    try {
-      const error = JSON.parse(json) as { sessionId?: string; message?: string };
-      if (error.sessionId && currentSessionIdRef.current !== error.sessionId) return;
-      window.dispatchEvent(new CustomEvent('claude-history-page-error', { detail: error }));
-      addToast(error.message || 'Failed to load earlier Claude history', 'error');
-    } catch (parseError) {
-      console.error('[Frontend] Failed to parse Claude history page error:', parseError);
     }
   };
 

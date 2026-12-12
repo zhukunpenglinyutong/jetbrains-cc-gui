@@ -1057,8 +1057,8 @@ export interface ChatInputBoxProps {
   onRemoveCodeSnippet?: (id: string) => void;
 
   // Event callbacks
-  /** Submit message */
-  onSubmit?: (content: string, attachments?: Attachment[]) => void;
+  /** An outgoing draft was submitted before the pending switch began. */
+  onSubmit?: (content: string, attachments?: Attachment[], target?: 'outgoing') => void;
   /** Stop generation */
   onStop?: () => void;
   /** Input change */

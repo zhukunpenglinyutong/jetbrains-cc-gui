@@ -129,11 +129,6 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   const [loadingEarlierHistory, setLoadingEarlierHistory] = useState(false);
   const loadingEarlierHistoryRef = useRef(false);
 
-  // Keep the ref in sync with state. Every writer sets both; the sync lives in
-  // an effect because render must stay pure (refs may not be mutated there).
-  useEffect(() => {
-    loadingEarlierHistoryRef.current = loadingEarlierHistory;
-  }, [loadingEarlierHistory]);
   const [detailedOutputEnabled, setDetailedOutputEnabled] = useState(() =>
     getDetailedOutputEnabled()
   );
@@ -168,65 +163,52 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     return () => window.removeEventListener('keydown', handleQuoteHotkey);
   }, []);
 
-  // Session-switch reset as a render-time adjustment (React-sanctioned setState
-  // during render): same resets the old prop-change effect performed, without
-  // the extra commit. Identity mirrors the old logic — explicit session id
-  // when available, else the first message boundary for isolated
-  // callers/tests.
+  // A provider switch can reuse a session ID. Reset both the visible window
+  // and the disk cursor before rendering a different conversation.
   const sessionIdentity = currentSessionId != null
-    ? `session:${currentSessionId}`
-    : `boundary:${getFirstMessageBoundaryKey(messages[0]) ?? ''}`;
+    ? `session:${currentProvider}:${currentSessionId}`
+    : `boundary:${currentProvider}:${getFirstMessageBoundaryKey(messages[0]) ?? ''}`;
   const [prevSessionIdentity, setPrevSessionIdentity] = useState(sessionIdentity);
   if (prevSessionIdentity !== sessionIdentity) {
     setPrevSessionIdentity(sessionIdentity);
     setRevealedTurnCount(0);
     setLoadingEarlierHistory(false);
-    const cached = window.__codexHistoryPageInfo;
-    const claudeCached = window.__claudeHistoryPageInfo;
-    setHistoryPageInfo(
-      currentProvider === 'codex' && cached?.sessionId === currentSessionId ? cached ?? null
-        : currentProvider === 'claude' && claudeCached?.sessionId === currentSessionId ? claudeCached ?? null
-          : null,
-    );
+    setHistoryPageInfo(null);
   }
 
-  useEffect(() => {
-    const handlePageInfo = (event: Event) => {
-      const info = (event as CustomEvent<CodexHistoryPageInfo>).detail;
-      if (!info || info.sessionId !== currentSessionId) return;
-      // Accept both codex and claude page info events
-      if (currentProvider !== 'codex' && currentProvider !== 'claude') return;
-      setHistoryPageInfo(info);
+  const historyProvider = currentProvider === 'codex' || currentProvider === 'claude' ? currentProvider : null;
+  useLayoutEffect(() => {
+    loadingEarlierHistoryRef.current = false;
+    if (!historyProvider || !currentSessionId) return;
+
+    // Page info can arrive before the list mounts. Read only the active
+    // provider's cache and subscribe to its events before the first paint.
+    const cached = historyProvider === 'codex' ? window.__codexHistoryPageInfo : window.__claudeHistoryPageInfo;
+    if (cached?.sessionId === currentSessionId) setHistoryPageInfo(cached);
+
+    const finishPage = () => {
       setLoadingEarlierHistory(false);
       loadingEarlierHistoryRef.current = false;
     };
+    const handlePageInfo = (event: Event) => {
+      const info = (event as CustomEvent<CodexHistoryPageInfo>).detail;
+      if (info?.sessionId !== currentSessionId) return;
+      setHistoryPageInfo(info);
+      finishPage();
+    };
     const handlePageError = (event: Event) => {
       const error = (event as CustomEvent<{ sessionId?: string }>).detail;
-      if (!error?.sessionId || error.sessionId === currentSessionId) {
-        setLoadingEarlierHistory(false);
-        loadingEarlierHistoryRef.current = false;
-      }
+      if (!error?.sessionId || error.sessionId === currentSessionId) finishPage();
     };
-
-    window.addEventListener('codex-history-page-info', handlePageInfo);
-    window.addEventListener('codex-history-page-error', handlePageError);
-    window.addEventListener('claude-history-page-info', handlePageInfo);
-    window.addEventListener('claude-history-page-error', handlePageError);
-    const cached = window.__codexHistoryPageInfo;
-    if (currentProvider === 'codex' && cached?.sessionId === currentSessionId) {
-      setHistoryPageInfo(cached ?? null);
-    }
-    const claudeCached = window.__claudeHistoryPageInfo;
-    if (currentProvider === 'claude' && claudeCached?.sessionId === currentSessionId) {
-      setHistoryPageInfo(claudeCached ?? null);
-    }
+    const infoEvent = `${historyProvider}-history-page-info`;
+    const errorEvent = `${historyProvider}-history-page-error`;
+    window.addEventListener(infoEvent, handlePageInfo);
+    window.addEventListener(errorEvent, handlePageError);
     return () => {
-      window.removeEventListener('codex-history-page-info', handlePageInfo);
-      window.removeEventListener('codex-history-page-error', handlePageError);
-      window.removeEventListener('claude-history-page-info', handlePageInfo);
-      window.removeEventListener('claude-history-page-error', handlePageError);
+      window.removeEventListener(infoEvent, handlePageInfo);
+      window.removeEventListener(errorEvent, handlePageError);
     };
-  }, [currentProvider, currentSessionId]);
+  }, [historyProvider, currentSessionId]);
 
   const userTurnStartIndexes = useMemo(
     () => messages.reduce<number[]>((indexes, message, index) => {
@@ -244,25 +226,22 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   const shouldCollapse = collapsedCount > 0;
   const nextTurnCount = Math.min(REVEAL_TURN_PAGE_SIZE, hiddenTurnCount);
 
-  const canLoadEarlierFromDisk = Boolean(
-    (currentProvider === 'codex' && historyPageInfo?.sessionId === currentSessionId && historyPageInfo?.hasMore)
-    || (currentProvider === 'claude' && historyPageInfo?.sessionId === currentSessionId && historyPageInfo?.hasMore)
-  );
+  const canLoadEarlierFromDisk = historyPageInfo?.hasMore === true;
   const handleRevealMore = useCallback(() => {
     if (hiddenTurnCount > 0) {
       setRevealedTurnCount((prev) => prev + REVEAL_TURN_PAGE_SIZE);
       return;
     }
-    if (!canLoadEarlierFromDisk || loadingEarlierHistoryRef.current || !currentSessionId || !historyPageInfo) {
+    if (!historyProvider || !currentSessionId || !historyPageInfo?.hasMore || loadingEarlierHistoryRef.current) {
       return;
     }
 
     loadingEarlierHistoryRef.current = true;
     setLoadingEarlierHistory(true);
-    const eventName = currentProvider === 'codex' ? 'load_codex_history_page' : 'load_claude_history_page';
+    const eventName = `load_${historyProvider}_history_page`;
     const sent = sendBridgeEvent(eventName, JSON.stringify({
       sessionId: currentSessionId,
-      ...(historyPageInfo.source === 'native'
+      ...(historyProvider === 'codex' && historyPageInfo.source === 'native'
         ? { cursor: historyPageInfo.cursor }
         : { beforeTurn: historyPageInfo.fromTurn }),
     }));
@@ -270,7 +249,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
       loadingEarlierHistoryRef.current = false;
       setLoadingEarlierHistory(false);
     }
-  }, [canLoadEarlierFromDisk, currentSessionId, hiddenTurnCount, historyPageInfo, currentProvider]);
+  }, [currentSessionId, hiddenTurnCount, historyPageInfo, historyProvider]);
 
   // Imperative API so the in-page search can expand everything before scanning.
   // Returns the number of messages that were just revealed (0 when nothing

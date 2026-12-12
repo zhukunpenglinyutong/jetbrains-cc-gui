@@ -1,6 +1,7 @@
 package com.github.claudecodegui.provider.gemini;
 
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.provider.common.HistoryMessages;
 import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -937,7 +938,7 @@ public class GeminiHistoryReader {
                     text = fields.string(1);
                 }
                 if (text != null && !text.isBlank()) {
-                    out.add(buildUserTextMessage(text, "gemini-user-" + counter));
+                    out.add(HistoryMessages.userText(text, "gemini-user-" + counter));
                 }
                 break;
             }
@@ -1042,7 +1043,7 @@ public class GeminiHistoryReader {
                     String summary = fields.string(4);
                     if (name != null && !name.isBlank()) {
                         String callId = "gemini-tool-" + counter;
-                        out.add(buildToolUseMessage(callId, name, new JsonObject()));
+                        out.add(HistoryMessages.toolUse(callId, name, new JsonObject()));
                         if (summary != null && !summary.isBlank()) {
                             out.add(buildToolResultMessage(callId, truncate(summary, MAX_TOOL_RESULT_CHARS)));
                         }
@@ -1085,7 +1086,7 @@ public class GeminiHistoryReader {
             return dedupeId;
         }
         emittedToolUseIds.add(dedupeId);
-        out.add(buildToolUseMessage(dedupeId, name.trim(), parseToolInput(argsJson)));
+        out.add(HistoryMessages.toolUse(dedupeId, name.trim(), parseToolInput(argsJson)));
         return dedupeId;
     }
 
@@ -1479,22 +1480,6 @@ public class GeminiHistoryReader {
 
     // ── Envelope builders (shared Claude-compatible load format) ─────────────
 
-    private static JsonObject buildUserTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
     /**
      * A compaction checkpoint as the shared compact-summary envelope.
      *
@@ -1577,38 +1562,8 @@ public class GeminiHistoryReader {
         message.add("content", updated);
     }
 
-    private static JsonObject buildToolUseMessage(String id, String name, JsonObject input) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_use");
-        block.addProperty("id", id);
-        block.addProperty("name", name);
-        block.add("input", input != null ? input : new JsonObject());
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
     private JsonObject buildToolResultMessage(String toolUseId, String contentText) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_result");
-        block.addProperty("tool_use_id", toolUseId);
-        block.addProperty("is_error", currentStepIsError);
-        block.addProperty("content", contentText != null ? contentText : "");
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
+        return HistoryMessages.toolResult(toolUseId, contentText, currentStepIsError);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

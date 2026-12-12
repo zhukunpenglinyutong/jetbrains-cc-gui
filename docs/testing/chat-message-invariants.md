@@ -17,6 +17,35 @@ regression checks on work repeated during streaming.
 | Tool events | Calls and results with different IDs survive repeated labels. Finalization preserves the order of known structural blocks and applies updated payloads. | [Tool and block cases](../../webview/src/hooks/windowCallbacks/__tests__/messageSync.properties.test.ts) |
 | Streaming | Ordered batches of the same deltas produce the same text and thinking blocks. Revising an earlier block preserves the active suffix and the order of tools. | [Streaming hook](../../webview/src/hooks/useStreamingMessages.test.ts) |
 | Dispatch refusal | A refused direct send remains editable. Rendering or completing another turn cannot resubmit it. A readiness change allows a retry, and later eligible work can proceed. | [Controller](../../webview/src/useAppChatController.test.tsx), [queue](../../webview/src/hooks/useMessageQueue.test.ts), [browser](../../webview/e2e/chat-input.spec.ts) |
+| Deferred input | Text and attachments stay with the transcript that accepted the keypress. A turn starting during the handoff holds the draft until the turn ends. | [Controller](../../webview/src/useAppChatController.test.tsx), [browser](../../webview/e2e/message-queue-edit.spec.ts) |
+
+## Bounded checks and counterexamples
+
+The following tests enumerate small, repeatable cases. Each check has a
+specific input domain. Passing it establishes the behavior for those cases.
+
+- **Queue order.** The [queue tests](../../webview/src/hooks/useMessageQueue.test.ts)
+  cover all six orders of a refused direct send, a local command and a model
+  turn. They vary which entry is taken for editing (including none) and
+  whether readiness changes, giving 48 combinations. If a direct retry fails
+  again, the next eligible entry must still run. A refused ordinary queue
+  head holds its place. Dragging another item ahead and back must not retry
+  that head within the same idle period.
+- **Stopping a replay.** The [stream callback tests](../../webview/src/hooks/windowCallbacks/registerCallbacks/streamingCallbacks.test.ts)
+  compare three copies of one answer at different prefix lengths. For example,
+  the visible text can be `答🧩` while the pending snapshot contains only `答`
+  and no replay deltas have arrived. Stopping twice and flushing timers must
+  preserve `答🧩` in both the message and its rendered text block. The 96 cases
+  cover two message shapes, three visible lengths and four lengths each for
+  the delta buffer and pending snapshot. Divergent answers and native Codex
+  corrections have separate rules.
+- **Changing conversations.** The [controller tests](../../webview/src/useAppChatController.test.tsx)
+  exercise all six orders of deferred handoff, accepted clear and history
+  completion after a session switch begins. The old draft leaves with the old
+  queue on acceptance. If the switch fails before or after handoff, the
+  original conversation gets one send with its attachment. The browser tests
+  start the IDE action in the same task as the send shortcut so they do not
+  depend on guessing the timer delay.
 
 ## Reproduce
 
@@ -28,8 +57,8 @@ npm run prebuild
 ./node_modules/.bin/vitest run src/hooks/windowCallbacks/ src/hooks/useWindowCallbacks.test.ts \
   src/hooks/useStreamingMessages.test.ts src/hooks/useMessageQueue.test.ts \
   src/hooks/useMessageSender.context.test.ts src/useAppChatController.test.tsx
-./node_modules/.bin/playwright test e2e/chat-input.spec.ts \
-  -g 'shorter Claude snapshot|Codex message dispatch failure'
+./node_modules/.bin/playwright test e2e/chat-input.spec.ts e2e/message-queue-edit.spec.ts \
+  -g 'shorter Claude snapshot|Codex message dispatch failure|during deferred submit'
 ```
 
 ## Extending a regression

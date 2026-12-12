@@ -199,6 +199,7 @@ describe('claudeHistoryPageInfo', () => {
 describe('native Codex opaque history pages', () => {
   it('restores the native thread name when the history page commits', () => {
     const harness = createHarness('s1');
+    harness.provider.current = 'codex';
     window.beginCodexHistoryPage?.(JSON.stringify({ pageId: 'named', sessionId: 's1', mode: 'replace' }));
     window.completeCodexHistoryPage?.(JSON.stringify({ pageId: 'named', sessionId: 's1', mode: 'replace', source: 'native',
       sessionTitle: 'Saved native title', cursor: null, hasMore: false, loadedMessageCount: 0 }));
@@ -206,6 +207,7 @@ describe('native Codex opaque history pages', () => {
   });
   it('merges overlap by identity and refuses a response for an obsolete cursor', () => {
     const harness = createHarness('s1');
+    harness.provider.current = 'codex';
     const row = (uuid: string): ClaudeMessage => ({ type: 'user', content: 'same text', raw: { uuid } });
     const deliver = (pageId: string, mode: 'replace' | 'prepend', ids: string[], requestCursor: string | null, cursor: string | null) => {
       window.beginCodexHistoryPage?.(JSON.stringify({ pageId, sessionId: 's1', mode }));
@@ -221,7 +223,7 @@ describe('native Codex opaque history pages', () => {
     expect(window.__codexHistoryPageInfo?.cursor).toBe('opaque:older');
   });
   it('closes the earlier-page loader once a full-thread reload holds the whole transcript', () => {
-    createHarness('s1');
+    createHarness('s1').provider.current = 'codex';
     window.beginCodexHistoryPage?.(JSON.stringify({ pageId: 'first', sessionId: 's1', mode: 'replace' }));
     window.completeCodexHistoryPage?.(JSON.stringify({ pageId: 'first', sessionId: 's1', mode: 'replace', source: 'native',
       cursor: 'opaque:older', hasMore: true, fromTurn: 0, toTurn: 0, totalTurns: 0, loadedMessageCount: 0 }));

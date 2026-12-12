@@ -5,6 +5,7 @@ import {
   getMessageKey,
   reconcileMessageKeys,
   getContentBlocks,
+  getMessageText,
   mergeConsecutiveAssistantMessages,
   formatCommandForDisplay,
   formatCommandForResubmit,
@@ -18,10 +19,6 @@ import {
   hasNonHumanOrigin,
   shouldShowMessage,
   isCompactCommandMessage,
-  isCompactStdoutMessage,
-  isCompactRelatedMessage,
-  extractCompactItems,
-  buildCompactNotification,
   TASK_STATUS_COLORS,
 } from './messageUtils';
 
@@ -953,9 +950,40 @@ describe('hasNonHumanOrigin', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// shouldShowMessage — message visibility filtering
-// ---------------------------------------------------------------------------
+describe('transcript text and visibility', () => {
+  const t = ((key: string) => key) as Parameters<typeof getMessageText>[2];
+  const display = (message: ClaudeMessage) => getMessageText(message, text => text, t);
+  const stdout = '<local-command-stdout>Compacted</local-command-stdout>';
+  const text = (value: string) => ({ type: 'text' as const, text: value });
+
+  it('prefers top-level display text, then flat blocks, then nested blocks', () => {
+    const raw = {
+      content: [text('first'), { type: 'thinking' as const, thinking: 'private' }, text(''), text('last')],
+      message: { content: [text(stdout)] },
+    };
+    const message = makeMsg('user', '', { raw });
+    expect(display({ ...message, content: 'label' })).toBe('label');
+    expect(display(message)).toBe('first\n\nlast');
+    expect(shouldShowMessage(message, display, () => null, t)).toBe(true);
+    const nested = makeMsg('user', '', { raw: { message: raw.message } });
+    expect(display(nested)).toBe(stdout);
+    expect(shouldShowMessage(nested, display, () => null, t)).toBe(false);
+  });
+
+  it('distinguishes missing content from explicitly empty flat payloads', () => {
+    expect(display(makeMsg('user', ''))).toBe('(chat.emptyMessage)');
+    for (const content of ['', []]) {
+      expect(display(makeMsg('user', '', { raw: { content, message: { content: [text('ignored')] } } }))).toBe('');
+    }
+  });
+
+  it('checks nested strings for command tags without using them as display text', () => {
+    const msg = makeMsg('user', '', { raw: { message: { content: stdout } } });
+    expect(display(msg)).toBe('(chat.emptyMessage)');
+    expect(shouldShowMessage(msg, () => 'fallback', () => null, t)).toBe(false);
+    expect(shouldShowMessage({ ...msg, type: 'assistant' }, display, () => null, t)).toBe(true);
+  });
+});
 
 describe('shouldShowMessage', () => {
   const mockGetMessageText = (msg: ClaudeMessage) => msg.content || '';
@@ -1134,207 +1162,6 @@ describe('isCompactCommandMessage', () => {
   });
 });
 
-describe('isCompactStdoutMessage', () => {
-  it('returns true for message with <local-command-stdout> in raw', () => {
-    const msg: ClaudeMessage = {
-      type: 'user',
-      content: '',
-      timestamp: '1',
-      raw: {
-        message: {
-          content: '<local-command-stdout>Compacted Tip: You have access to Opus 1M</local-command-stdout>',
-        },
-      },
-    };
-    expect(isCompactStdoutMessage(msg)).toBe(true);
-  });
-
-  it('returns false for message without stdout tag', () => {
-    const msg: ClaudeMessage = {
-      type: 'user',
-      content: 'regular message',
-      timestamp: '1',
-      raw: { content: 'regular message' },
-    };
-    expect(isCompactStdoutMessage(msg)).toBe(false);
-  });
-
-  it('returns false for non-user messages', () => {
-    const msg: ClaudeMessage = {
-      type: 'assistant',
-      content: '<local-command-stdout>output</local-command-stdout>',
-      timestamp: '1',
-    };
-    expect(isCompactStdoutMessage(msg)).toBe(false);
-  });
-});
-
-describe('isCompactRelatedMessage', () => {
-  it('returns true for compact command message', () => {
-    const msg: ClaudeMessage = {
-      type: 'user',
-      content: '',
-      timestamp: '1',
-      raw: { message: { content: '<command-name>/compact</command-name>' } },
-    };
-    expect(isCompactRelatedMessage(msg)).toBe(true);
-  });
-
-  it('returns true for compact stdout message', () => {
-    const msg: ClaudeMessage = {
-      type: 'user',
-      content: '',
-      timestamp: '1',
-      raw: { message: { content: '<local-command-stdout>Compacted</local-command-stdout>' } },
-    };
-    expect(isCompactRelatedMessage(msg)).toBe(true);
-  });
-
-  it('returns true for isCompactSummary message', () => {
-    const msg: ClaudeMessage = {
-      type: 'user',
-      content: 'summary',
-      timestamp: '1',
-      raw: { isCompactSummary: true },
-    };
-    expect(isCompactRelatedMessage(msg)).toBe(true);
-  });
-
-  it('returns false for regular message', () => {
-    const msg: ClaudeMessage = {
-      type: 'user',
-      content: 'hello',
-      timestamp: '1',
-    };
-    expect(isCompactRelatedMessage(msg)).toBe(false);
-  });
-});
-
-describe('extractCompactItems', () => {
-  it('extracts stdout text from messages', () => {
-    const messages: ClaudeMessage[] = [
-      {
-        type: 'user',
-        content: '',
-        timestamp: '1',
-        raw: { message: { content: '<local-command-stdout>Compacted Tip: test</local-command-stdout>' } },
-      },
-    ];
-    const items = extractCompactItems(messages);
-    expect(items).toHaveLength(1);
-    expect(items[0]).toEqual({ type: 'stdout', text: 'Compacted Tip: test' });
-  });
-
-  it('returns empty for messages without stdout', () => {
-    const messages: ClaudeMessage[] = [
-      {
-        type: 'user',
-        content: '',
-        timestamp: '1',
-        raw: { message: { content: '<command-name>/compact</command-name>' } },
-      },
-    ];
-    expect(extractCompactItems(messages)).toHaveLength(0);
-  });
-
-  it('extracts multiple stdout items from group', () => {
-    const messages: ClaudeMessage[] = [
-      {
-        type: 'user',
-        content: '',
-        timestamp: '1',
-        raw: { message: { content: '<local-command-stdout>line one</local-command-stdout>' } },
-      },
-      {
-        type: 'user',
-        content: '',
-        timestamp: '2',
-        raw: { message: { content: '<local-command-stdout>line two</local-command-stdout>' } },
-      },
-    ];
-    const items = extractCompactItems(messages);
-    expect(items).toHaveLength(2);
-    expect(items[0].text).toBe('line one');
-    expect(items[1].text).toBe('line two');
-  });
-});
-
-describe('buildCompactNotification', () => {
-  it('returns null for empty group', () => {
-    expect(buildCompactNotification([])).toBeNull();
-  });
-
-  it('returns null when group has no command message', () => {
-    const messages: ClaudeMessage[] = [
-      {
-        type: 'user',
-        content: '',
-        timestamp: '1',
-        raw: { message: { content: '<local-command-stdout>output</local-command-stdout>' } },
-      },
-    ];
-    expect(buildCompactNotification(messages)).toBeNull();
-  });
-
-  it('builds notification with command and stdout', () => {
-    const messages: ClaudeMessage[] = [
-      {
-        type: 'user',
-        content: '',
-        timestamp: '2026-01-01T00:00:00Z',
-        raw: { message: { content: '<command-name>/compact</command-name><command-message>compact</command-message>' } },
-      },
-      {
-        type: 'user',
-        content: '',
-        timestamp: '2026-01-01T00:00:01Z',
-        raw: { message: { content: '<local-command-stdout>Compacted Tip: test</local-command-stdout>' } },
-      },
-    ];
-    const result = buildCompactNotification(messages);
-    expect(result).not.toBeNull();
-    expect(result!.type).toBe('compact_notification');
-    expect(result!.content).toBe('/compact');
-    expect(result!.timestamp).toBe('2026-01-01T00:00:00Z');
-    const compactItems = (result!.raw as any)?.compactItems;
-    expect(compactItems).toHaveLength(1);
-    expect(compactItems[0]).toEqual({ type: 'stdout', text: 'Compacted Tip: test' });
-  });
-
-  it('uses formatCommandForDisplay for header text with args', () => {
-    const messages: ClaudeMessage[] = [
-      {
-        type: 'user',
-        content: '',
-        timestamp: '1',
-        raw: {
-          message: {
-            content: '<command-name>/compact</command-name><command-message>compact</command-message><command-args>注意保留cli源码地址</command-args>',
-          },
-        },
-      },
-    ];
-    const result = buildCompactNotification(messages);
-    expect(result).not.toBeNull();
-    expect(result!.content).toBe('/compact 注意保留cli源码地址');
-  });
-
-  it('falls back to /compact when formatCommandForDisplay returns null', () => {
-    const messages: ClaudeMessage[] = [
-      {
-        type: 'user',
-        content: '',
-        timestamp: '1',
-        raw: { message: { content: '<command-name>/compact</command-name>' } },
-      },
-    ];
-    const result = buildCompactNotification(messages);
-    expect(result).not.toBeNull();
-    expect(result!.content).toBe('/compact');
-  });
-});
-
-
 // ---------------------------------------------------------------------------
 // formatCommandForResubmit — real CLI tag order (command-name → command-message
 // → command-args). A combined regex used to require args to IMMEDIATELY follow
@@ -1501,6 +1328,35 @@ describe('attachCompactBoundaryMetadata', () => {
 describe('getContentBlocks — compact summary compactMetadata', () => {
   const normalizeBlocksFn = () => null;
   const localizeMessage = (text: string) => text;
+
+  it('renders legacy compact notifications with their original header and ordered output', () => {
+    const items = ['First', 'Second'].map(text => ({ type: 'stdout', text }));
+    const message = makeMsg('compact_notification', '/compact keep examples', { raw: { compactItems: items } });
+    expect(getContentBlocks(message, normalizeBlocksFn, localizeMessage)).toEqual([
+      { type: 'compact_notification', headerText: '/compact keep examples', items },
+    ]);
+    expect(getContentBlocks(makeMsg('compact_notification', ''), normalizeBlocksFn, localizeMessage))
+      .toEqual([{ type: 'compact_notification', headerText: '', items: [] }]);
+  });
+
+  it('reads summary prose from nested blocks and falls back to the label when there is none', () => {
+    const raw = { isCompactSummary: true, content: 'ignored flat text' };
+    const message = makeMsg('notification', 'fallback', { raw: { ...raw, message: { content: [
+      { type: 'text', text: 'one' }, { type: 'tool_use', name: 'Read' }, { type: 'text', text: 'two' },
+    ] } } });
+    expect(getContentBlocks(message, normalizeBlocksFn, localizeMessage)[0])
+      .toMatchObject({ type: 'compact_summary', content: 'one\ntwo' });
+    expect(getContentBlocks({ ...message, raw }, normalizeBlocksFn, localizeMessage)[0])
+      .toMatchObject({ type: 'compact_summary', content: 'fallback' });
+  });
+
+  it.each([0, false])('preserves the summary fallback for legacy text value %s', text => {
+    const message = makeMsg('notification', 'fallback', {
+      raw: { isCompactSummary: true, message: { content: [{ type: 'text', text: text as unknown as string }] } },
+    });
+    expect(getContentBlocks(message, normalizeBlocksFn, localizeMessage)[0])
+      .toMatchObject({ type: 'compact_summary', content: 'fallback' });
+  });
 
   it('exposes compactMetadata as the compact_summary block metadata', () => {
     const message: ClaudeMessage = {

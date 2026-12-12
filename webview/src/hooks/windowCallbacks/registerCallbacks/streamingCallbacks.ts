@@ -812,11 +812,10 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         if (newMessages === prev) {
           newMessages = [...prev];
         }
-        // FIX: Keep __turnId on the message for a short period to prevent
-        // incorrect merging with history messages. The __turnId will be
-        // removed later when history is loaded or a new turn starts.
+        // A replay can stop before its deltas or pending snapshot catch up
+        // with the visible row. Native Codex corrections may shorten the answer.
         const finalContent = nativeTarget ? newMessages[idx].content ?? ''
-          : endedStreamingContent || newMessages[idx].content || '';
+          : chooseEndedStreamingContent(endedStreamingContent, newMessages[idx].content);
         // Merge backend structure into the latest frontend raw instead of choosing by
         // text length. A tool-only assistant can contain more structural information
         // while having fewer text characters than the locally accumulated snapshot.

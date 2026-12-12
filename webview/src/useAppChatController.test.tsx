@@ -148,6 +148,53 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     expect(JSON.parse(sentTurns()[0].split(/:(.*)/s)[1])).toMatchObject({ text: 'typed after clicking new' });
   });
 
+  it.each(['accept', 'refuse'] as const)('keeps pending stream ownership until cleanup decides to %s the switch', outcome => {
+    const { result } = renderSessionController('codex');
+    act(() => result.current.controller.handleSubmit('awaiting stream start'));
+    const clientId = lastRequest('send_message').clientMessageId;
+    expect(clientId).toBeTruthy();
+    act(() => window.showLoading!('false'));
+    act(() => result.current.controller.loadHistorySession('next', 'codex'));
+    const token = lastRequest('load_session').transitionToken;
+    expect(window.__pendingStreamClientMessageId).toBe(clientId);
+    act(() => {
+      if (outcome === 'accept') {
+        window.clearMessages!(undefined, token);
+        window.historyLoadComplete!(0, token);
+      } else {
+        window.sessionTransitionFailed!('refused', token);
+      }
+      vi.advanceTimersByTime(8_001);
+    });
+    expect(window.__pendingStreamClientMessageId).toBe(outcome === 'accept' ? undefined : clientId);
+    const resync = vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line.startsWith('sync_loading_state:'));
+    expect(resync).toHaveLength(outcome === 'accept' ? 0 : 1);
+  });
+
+  it('keeps queued attachments with their own switch when an opening request times out', () => {
+    const { result } = renderSessionController();
+    act(() => result.current.controller.loadHistorySession('first', 'claude'));
+    const first = lastRequest('load_session').transitionToken;
+    act(() => result.current.controller.handleSubmit('same prompt', [attachment]));
+    act(() => vi.advanceTimersByTime(15_001));
+    act(() => result.current.controller.loadHistorySession('second', 'claude'));
+    const second = lastRequest('load_session').transitionToken;
+    act(() => result.current.controller.handleSubmit('same prompt', [{ ...attachment, fileName: 'second.txt' }]));
+    act(() => {
+      window.clearMessages!(undefined, first);
+      window.historyLoadComplete!(0, first);
+    });
+    expect(sentTurns()).toHaveLength(0);
+    act(() => {
+      window.clearMessages!(undefined, second);
+      window.historyLoadComplete!(0, second);
+    });
+    expect(result.current.session.currentSessionId).toBe('second');
+    expect(sentTurns()).toHaveLength(1);
+    expect(lastRequest('send_message_with_attachments')).toMatchObject({ attachments: [{ fileName: 'second.txt' }] });
+    expect(result.current.controller.messageQueue).toEqual([]);
+  });
+
 
   it('a message typed during a refused switch is dropped by a later switch', () => {
     const { result } = renderSessionController();
@@ -372,6 +419,24 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     expect(JSON.parse(sentTurns()[0].split(/:(.*)/s)[1])).toMatchObject({ text: 'send after the native turn', attachments: [{ fileName: 'notes.txt' }] });
   });
 
+  it('accepts an IDE-initiated Codex restore before provider state reaches the WebView', () => {
+    const { result } = renderSessionController('claude');
+    const token = 'backend:codex-restore';
+    const page = JSON.stringify({ sessionId: 'restored', pageId: 'initial', transitionToken: token,
+      mode: 'replace', fromTurn: 0, toTurn: 1, totalTurns: 1, hasMore: false, loadedMessageCount: 1 });
+    act(() => {
+      window.sessionTransitionStarted?.('restored', '', token);
+      window.clearMessages?.(undefined, token);
+      window.setSessionId?.('restored', token);
+      window.beginCodexHistoryPage?.(page);
+      window.appendCodexHistoryPageBatch?.('initial', JSON.stringify([{ type: 'user', content: 'restored history' }]));
+      window.completeCodexHistoryPage?.(page);
+      window.historyLoadComplete?.('', token);
+    });
+    expect(result.current.messages.messages.map(message => message.content)).toEqual(['restored history']);
+    expect(getSessionTransitionPending()).toBe(false);
+  });
+
   it('rejects stale Codex pages when a retry targets the same session', () => {
     const { result } = renderSessionController('codex');
     // A different target keeps both loads on the full-transition path (a
@@ -445,7 +510,7 @@ it('keeps each refused send paused when another refused message is removed', () 
   expect(result.current.messageQueue.map(item => item.content)).toEqual(['second']);
 });
 
-it.each(['catalog invalidation', 'bridge refusal'])('queues a cleared submission with attachments after %s during deferred dispatch', failure => {
+function renderDeferredSubmission() {
   const attachment = { id: 'draft-file', fileName: 'context.txt', mediaType: 'text/plain', data: 'aGk=' };
   const clearInput = vi.fn();
   const close = vi.fn();
@@ -462,10 +527,66 @@ it.each(['catalog invalidation', 'bridge refusal'])('queues a cleared submission
     });
     return { controller, submit };
   }, { wrapper: Providers });
+  return { result, attachment, clearInput };
+}
+
+describe('the gap between clearing the input and handing off the send', () => {
+  const orders = permutations(['handoff', 'clear', 'complete'] as const);
+  it.each(orders.map(order => ({ order, trace: order.join(' → ') })))(
+    'never sends the old text or attachment to a replacement transcript ($trace)', ({ order }) => {
+      const { result } = renderDeferredSubmission();
+      act(() => result.current.submit());
+      act(() => result.current.controller.loadHistorySession('new-thread', 'codex'));
+      const token = lastRequest('load_session').transitionToken;
+      const deliver = {
+        handoff: () => vi.advanceTimersByTime(10),
+        clear: () => window.clearMessages!(undefined, token),
+        complete: () => window.historyLoadComplete!(0, token),
+      };
+      for (const event of order) {
+        act(() => { deliver[event](); });
+        expect(sentTurns()).toHaveLength(0);
+      }
+      expect(getSessionTransitionPending()).toBe(false);
+      expect(result.current.controller.messageQueue).toEqual([]);
+    });
+
+  it.each([true, false])('sends once to the original thread after a refused switch (handoff first=%s)', handoffFirst => {
+    const { result } = renderDeferredSubmission();
+    act(() => result.current.submit());
+    act(() => result.current.controller.loadHistorySession('other', 'codex'));
+    const token = lastRequest('load_session').transitionToken;
+    if (handoffFirst) act(() => vi.advanceTimersByTime(10));
+    expect(sentTurns()).toHaveLength(0);
+    act(() => window.sessionTransitionFailed!('failed', token));
+    act(() => vi.advanceTimersByTime(10));
+    expect(sentTurns()).toHaveLength(1);
+    expect(lastRequest('send_message_with_attachments')).toMatchObject({
+      text: 'preserve deferred draft', attachments: [{ fileName: 'context.txt' }],
+    });
+  });
+
+  it('waits for a turn that started after the keypress, then sends the draft once', () => {
+    const { result, attachment } = renderDeferredSubmission();
+    act(() => result.current.submit());
+    act(() => { window.showLoading!('true'); window.onStreamStart!(); });
+    act(() => vi.advanceTimersByTime(10));
+    expect(sentTurns()).toHaveLength(0);
+    expect(result.current.controller.messageQueue).toMatchObject([
+      { content: 'preserve deferred draft', attachments: [attachment] },
+    ]);
+    act(() => { window.onStreamEnd!(); window.showLoading!('false'); });
+    expect(sentTurns()).toHaveLength(1);
+    expect(result.current.controller.messageQueue).toEqual([]);
+  });
+});
+
+it.each(['catalog invalidation', 'bridge refusal'])('queues a cleared submission with attachments after %s during deferred dispatch', failure => {
+  const { result, attachment, clearInput } = renderDeferredSubmission();
 
   act(() => result.current.submit());
   expect(clearInput).toHaveBeenCalledOnce();
-  // The deferred callback still holds the controller render before readiness changes.
+  // Readiness can change between clearing the draft and handing it off.
   if (failure === 'catalog invalidation') act(() => updateCodexReasoningCapabilities([], true));
   else window.sendToJava = vi.fn(line => { if (line.startsWith('send_message')) throw new Error('handoff refused'); });
   act(() => vi.advanceTimersByTime(10));

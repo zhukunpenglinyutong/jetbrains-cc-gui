@@ -185,6 +185,20 @@ describe('useMessageProcessing', () => {
     expect(result.current.mergedMessages[1].type).toBe('notification');
   });
 
+  it('keeps /compact arguments from text blocks and hides subsequent terminal output', () => {
+    const userBlock = (text: string) => makeMessage('user', '', {
+      raw: { type: 'user', message: { content: [{ type: 'text', text }] } },
+    });
+    const command = userBlock('<command-name>/compact</command-name><command-message>compact</command-message>'
+      + '<command-args>keep examples</command-args>');
+    const messages = [command, userBlock('<local-command-stdout>Compacted</local-command-stdout>'),
+      userBlock('<local-command-stdout>Second line</local-command-stdout>')];
+    const { result } = renderHook(() => useMessageProcessing({ messages, currentSessionId: 'session-1', t }));
+    expect(result.current.mergedMessages).toEqual([command]);
+    expect(result.current.getContentBlocks(command)).toEqual([{ type: 'text', text: '/compact keep examples' }]);
+    expect(result.current.getMessageText(command)).toBe('/compact keep examples');
+  });
+
   it('shows auto-compact summary as notification', () => {
     const messages: ClaudeMessage[] = [
       makeMessage('user', '', {

@@ -34,6 +34,107 @@ The script discards one warm-up round and reports five measured rounds in millis
 | `taskMsPerUpdate` | Median across rounds of Chromium's renderer task time divided by 24. Counts payload construction, observer callbacks and work through the last two animation frames. Idle waits are excluded. |
 | `updateMedianMs`, `updateP95Ms` | Median and 95th percentile of 120 callback-to-DOM samples. These include scheduling delays such as Claude's 33 ms throttle. |
 
+## Long history under continuous updates
+
+Run the longer workloads separately from builds, profilers and other browser
+tests. The commands below use the production WebView and the same simulated
+bridge as the sequential benchmark.
+
+```sh
+cd webview
+npm run bench:chat -- --stress
+node scripts/benchmark-chat.mjs dist --soak
+```
+
+The [stress runner](../../webview/scripts/chat-stress.mjs) uses 1,000 and
+10,000 complete question/answer pairs plus a pending question. It checks the
+accepted row count (2,001 or 20,001). It then clicks the real history reveal
+button four times to expand the initial five visible turns to 25. The history
+size changes while the rendered window stays the same size.
+
+- `--stress` warms up once and measures three cycles per provider and size.
+  Each cycle schedules 240 parts at 20 ms intervals. The last part is due
+  4,780 ms after the first. Every cycle ends with a session clear.
+- `--soak` uses a 240-part warm-up followed by a single 1,500-part reply
+  for each provider at 10,000 turns. The last part is due at 29,980 ms.
+- Both modes check every observed prefix for missing, duplicated or reordered
+  markers, check the final answer after stream end and verify the view returns
+  to the bottom. After the final send, the runner checks for missing parts
+  with a ten-second timeout.
+
+| Output | Interpretation |
+| --- | --- |
+| `restoreMedianMs` | Same history dispatch to DOM measurement as the sequential workload, before revealing more turns. |
+| `updateP95Ms`, `scheduledP95Ms` | Part to DOM latency measured from actual callback time and intended dispatch time, respectively. The latter includes stalls that prevent a timer from firing on time. Several parts can reach the DOM in one render. |
+| `sendDurationMedianMs`, `catchUpMedianMs` | Time to dispatch the last part, then time until that part appears in the DOM. The timer and renderer share a main thread. |
+| `taskMsPerUpdate` | Renderer task time per part during the combined stream and scroll workload. It includes the benchmark's observer and scrolling work. |
+| `idleScroll`, `liveScroll` | Intervals between animation callbacks during 90 scroll steps up and down, first idle and then at the start of the stream. Each sample covers one interval. These measure main-thread responsiveness. Display refresh rate affects the results. |
+| `heapMiB` | JavaScript heap in MiB after forced collection before loading, after restore, after stream end and after clearing. The script waits for two separate clears so React can release the previous render. These are retained heap samples. Peak allocations, the browser process and the IDE heap are outside their scope. |
+
+The fixture is generated locally for each restore and goes out of scope
+before sampling the loaded heap. Garbage collection runs outside timing
+windows. The [delivery tests](../../webview/scripts/chat-stress.test.mjs)
+cover batched updates, invalid timing samples and malformed output.
+
+### Long-history measurements
+
+Local production builds of 0.6.9, macOS arm64, Node 24.22.0, headless
+Chromium 148.0.7778.96. Both builds included the preceding queue and history
+changes. The only application change between these builds was the session
+callback fix below. Each cell lists three successive post-clear heap samples
+in MiB, after one warm-up on the same page.
+
+| Provider | Turns | Before | After |
+| --- | ---: | --- | --- |
+| Claude | 1,000 | 16.37, 17.02, 19.26 | 14.49, 14.76, 16.45 |
+| Claude | 10,000 | 30.94, 36.68, 43.58 | 14.99, 15.00, 16.70 |
+| Codex | 1,000 | 17.59, 18.58, 19.24 | 15.89, 16.42, 16.50 |
+| Codex | 10,000 | 32.89, 39.43, 45.21 | 16.11, 16.63, 16.80 |
+
+In a separate Claude control, loading and clearing 10,000 turns four times
+left 14.19 MiB after a short idle period. Adding just 30 streaming updates
+per cycle left 41.52 MiB. A heap snapshot showed old message arrays reachable
+through shared closure contexts of session and message command callbacks.
+The new-session confirmation only needs to know whether there are any rows.
+It now captures that boolean. Five actions that never read the loading flag
+also keep their identity when it changes. With these changes the 30-update
+control ended at 14.67 MiB and the sampled old prompt was absent from the
+heap snapshot. The equivalent Codex control went from 43.16 to 14.75 MiB,
+also with no remaining copy of the sampled prompt.
+The [session tests](../../webview/src/hooks/useSessionManagement.test.ts)
+check both callback stability and the interrupt confirmation during loading.
+
+The following timings are from the fixed build in milliseconds. Medians
+cover three measured cycles. Update p95 pools 720 parts and scroll p95
+pools 270 intervals per condition. No sampled scroll interval exceeded 50 ms.
+
+| Provider | Turns | Restore | Task time per part | Callback to DOM p95 | Scheduled to DOM p95 | Idle scroll p95 | Live scroll p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Claude | 1,000 | 16.4 | 4.23 | 41.5 | 42.7 | 7.6 | 8.3 |
+| Claude | 10,000 | 97.2 | 6.85 | 35.0 | 43.6 | 7.7 | 12.2 |
+| Codex | 1,000 | 15.9 | 4.45 | 4.3 | 5.7 | 7.8 | 8.8 |
+| Codex | 10,000 | 96.7 | 11.25 | 13.0 | 14.4 | 7.7 | 14.9 |
+
+At 10,000 turns, median heap usage with the history loaded was 28.90 MiB
+for Claude and 30.68 MiB for Codex. Clearing still leaves some variation
+between cycles. The smaller Claude case had a higher callback-to-DOM p95
+after the change (34.6 to 41.5 ms). These single local comparisons support
+the retention finding and do not establish a general speedup.
+
+### Thirty-second reply
+
+The fixed build preserved all 1,500 parts in order for both providers with
+10,000 turns loaded. Both views followed the reply after scrolling back to
+the bottom. These are individual runs. The planned last dispatch was 29,980 ms.
+
+| Provider | Actual last dispatch (ms) | Last dispatch to DOM (ms) | Scheduled to DOM p95 (ms) | Heap at end (MiB) | Heap after clearing (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Claude | 29,980.6 | 30.5 | 46.4 | 31.81 | 16.72 |
+| Codex | 29,981.5 | 10.5 | 16.5 | 32.41 | 16.62 |
+
+The fixtures use short text turns. Repeat with representative tool output
+and attachments before estimating memory requirements for real IDE sessions.
+
 ## Repeated work covered by tests
 
 These counts compare the same inputs before and after the changes. The tests

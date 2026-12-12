@@ -86,7 +86,9 @@ export function useMessageQueue({
   // drained the whole queue in one idle period, overlapping multiple sends on
   // the same Codex thread (writer-lock conflict).
   const dispatchedAtRef = useRef<number | null>(null);
-  const refusedRef = useRef<{ id: string; retryKey: unknown } | null>(null);
+  // A drag can expose several refused heads within one idle period. Each
+  // must wait for a readiness change or a new turn before retrying.
+  const queuedRefusals = useRef(new WeakMap<QueuedMessage, unknown>());
   // Several direct submissions can be refused before the queue drains.
   // Moving or removing one must not trigger another attempt for its neighbor.
   const directRefusals = useRef(new WeakMap<QueuedMessage, unknown>());
@@ -166,32 +168,35 @@ export function useMessageQueue({
   useEffect(() => {
     if (isLoading) {
       dispatchedAtRef.current = null;
-      refusedRef.current = null;
+      queuedRefusals.current = new WeakMap();
       return;
     }
     if (dispatchedAtRef.current !== null) return;
-    // A failed direct send stays editable without blocking later work queued
-    // during another turn. Keep FIFO order among the eligible messages.
-    const nextMessage = queueRef.current.find(item =>
-      !directRefusals.current.has(item) || !Object.is(directRefusals.current.get(item), retryKey));
-    if (!nextMessage) return;
-    if (refusedRef.current?.id === nextMessage.id && Object.is(refusedRef.current.retryKey, retryKey)) return;
-    // The input may have pruned these while the message waited.
-    restoreQuotes(nextMessage.quotes);
-    const result = onExecute(nextMessage.content, nextMessage.attachments);
-    if (result !== 'started' && result !== 'handled') {
-      if (directRefusals.current.has(nextMessage)) {
-        directRefusals.current.set(nextMessage, retryKey);
-      } else {
-        refusedRef.current = { id: nextMessage.id, retryKey };
+    const pending = queueRef.current;
+    for (const item of pending) {
+      // A refused direct send stays editable without blocking later work.
+      // A normal queued send holds its place at the head of the queue.
+      const direct = directRefusals.current.has(item);
+      if (direct && Object.is(directRefusals.current.get(item), retryKey)) continue;
+      if (queuedRefusals.current.has(item) && Object.is(queuedRefusals.current.get(item), retryKey)) return;
+
+      restoreQuotes(item.quotes);
+      const result = onExecute(item.content, item.attachments);
+      if (result !== 'started' && result !== 'handled') {
+        if (!direct) {
+          queuedRefusals.current.set(item, retryKey);
+          return;
+        }
+        directRefusals.current.set(item, retryKey);
+        // A retry can edit or clear the queue. Its commit schedules a fresh scan.
+        if (pending !== queueRef.current) return;
+        continue;
       }
+      if (result === 'started') dispatchedAtRef.current = Date.now();
+      // Remove only the accepted item, preserving changes made by the callback.
+      commitQueue(queueRef.current.filter(queued => queued !== item));
       return;
     }
-    refusedRef.current = null;
-    if (result === 'started') dispatchedAtRef.current = Date.now();
-    // The callback can itself change session/queue state. Never restore the
-    // captured remainder over those mutations or remove a different item.
-    commitQueue(queueRef.current.filter(item => item.id !== nextMessage.id));
   }, [isLoading, queue, onExecute, commitQueue, retryKey]);
 
   return {
