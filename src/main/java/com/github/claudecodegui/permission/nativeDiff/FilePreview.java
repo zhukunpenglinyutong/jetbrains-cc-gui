@@ -9,7 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.UnaryOperator;
@@ -19,12 +18,39 @@ import java.util.regex.Pattern;
 /** Reconstructs a native proposal in memory; never writes the target file. */
 public record FilePreview(
         Path path,
+        String relativePath,
+        Kind kind,
         String before,
         String after,
         boolean existed,
         Path realRoot,
         Path realPath
 ) {
+    public enum Kind {
+        ADD("add"),
+        UPDATE("update"),
+        DELETE("delete");
+
+        private final String wireName;
+
+        Kind(String wireName) {
+            this.wireName = wireName;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        static Kind parse(String raw) {
+            for (Kind value : values()) {
+                if (value.wireName.equals(raw)) {
+                    return value;
+                }
+            }
+            throw new IllegalArgumentException("Unknown change kind: " + raw);
+        }
+    }
+
     private static final Pattern HUNK = Pattern.compile(
             "^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@.*$");
     private static final Pattern WSL_MNT_PATH = Pattern.compile("^/mnt/([a-zA-Z])(?:/(.*))?$");
@@ -53,25 +79,34 @@ public record FilePreview(
             require(text(change, key).isEmpty() && text(kindObject, key).isEmpty(),
                     "File move/rename preview is not supported natively");
         }
-        String kind = kindObject == change ? required(change, "kind") : required(kindObject, "type");
-        require(List.of("add", "update", "delete").contains(kind), "Unknown change kind: " + kind);
+        String kindName = kindObject == change ? required(change, "kind") : required(kindObject, "type");
+        Kind kind = Kind.parse(kindName);
         boolean exists = Files.exists(path);
         require(!exists || Files.isRegularFile(path), "Target is not a regular file");
-        require("add".equals(kind) != exists, "File existence does not match patch kind");
+        require((kind == Kind.ADD) != exists, "File existence does not match patch kind");
         String before = exists ? Files.readString(path, StandardCharsets.UTF_8) : "";
         String after;
-        if (!"update".equals(kind) && (hasText(change, "content") || hasText(change, "diff"))) {
-            // Native add/delete carries literal whole-file content in diff.
+        if (kind != Kind.UPDATE && (hasText(change, "content") || hasText(change, "diff"))) {
+            // Native add/delete carries literal whole-file content in diff (which may be empty).
             String content = hasText(change, "content") ? text(change, "content") : text(change, "diff");
-            require(!"delete".equals(kind) || before.equals(content),
+            require(kind != Kind.DELETE || before.equals(content),
                     "Target file content does not match delete preview");
-            after = "add".equals(kind) ? content : "";
+            after = kind == Kind.ADD ? content : "";
         } else {
             after = apply(before, required(change, hasText(change, "diff") ? "diff" : "unified_diff"));
-            require(!"delete".equals(kind) || after.isEmpty(),
+            require(kind != Kind.DELETE || after.isEmpty(),
                     "Delete patch does not remove the entire file");
         }
-        return new FilePreview(path, before, after, exists, realRoot, exists ? path.toRealPath() : null);
+        String relativePath = normalizedRoot.relativize(path).toString().replace('\\', '/');
+        return new FilePreview(
+                path,
+                relativePath,
+                kind,
+                before,
+                after,
+                exists,
+                realRoot,
+                exists ? path.toRealPath() : null);
     }
 
     /**
@@ -155,15 +190,22 @@ public record FilePreview(
         return ancestor != null && ancestor.toRealPath().startsWith(realRoot);
     }
 
-    /** Applies unified hunks only when coordinates and source context match. */
+    /**
+     * Applies unified hunks only when coordinates and source context match,
+     * preserving each individual line's original line ending (LF vs CRLF).
+     */
     public static String apply(String before, String patch) {
-        String normalized = before.replace("\r\n", "\n");
-        List<String> source = lines(normalized);
-        List<String> output = new ArrayList<>();
+        List<String> sourceLines = new ArrayList<>();
+        List<String> sourceEndings = new ArrayList<>();
+        splitLinesPreservingEndings(before, sourceLines, sourceEndings);
+
+        List<String> outLines = new ArrayList<>();
+        List<String> outEndings = new ArrayList<>();
         String[] changes = patch.replace("\r\n", "\n").split("\n", -1);
         int cursor = 0;
         boolean found = false;
-        boolean newline = normalized.endsWith("\n");
+        String fallbackEnding = firstNonEmptyEnding(sourceEndings);
+
         for (int i = 0; i < changes.length; i++) {
             Matcher hunk = HUNK.matcher(changes[i]);
             if (!hunk.matches()) {
@@ -182,14 +224,18 @@ public record FilePreview(
             int newCount = hunk.group(4) == null ? 1 : Integer.parseInt(hunk.group(4));
             int start = Integer.parseInt(hunk.group(1));
             int target = oldCount == 0 ? start : start - 1;
-            require(target >= cursor && target <= source.size(), "Invalid hunk start line");
-            output.addAll(source.subList(cursor, target));
+            require(target >= cursor && target <= sourceLines.size(), "Invalid hunk start line");
+            for (int k = cursor; k < target; k++) {
+                outLines.add(sourceLines.get(k));
+                outEndings.add(sourceEndings.get(k));
+            }
             cursor = target;
             int newStart = Integer.parseInt(hunk.group(3));
-            require(output.size() == (newCount == 0 ? newStart : newStart - 1),
+            require(outLines.size() == (newCount == 0 ? newStart : newStart - 1),
                     "Target hunk line number mismatch");
             int oldRead = 0;
             int newRead = 0;
+            String preferredAddEnding = previousNonEmptyEnding(outEndings, fallbackEnding);
             while (i + 1 < changes.length && !changes[i + 1].startsWith("@@")) {
                 String line = changes[++i];
                 if (line.isEmpty()) {
@@ -198,13 +244,16 @@ public record FilePreview(
                     }
                     // Unified diffs sometimes omit the leading space on blank context lines.
                     if (oldRead < oldCount && newRead < newCount
-                            && cursor < source.size() && source.get(cursor).isEmpty()) {
+                            && cursor < sourceLines.size() && sourceLines.get(cursor).isEmpty()) {
+                        String ending = sourceEndings.get(cursor);
                         cursor++;
                         oldRead++;
-                        output.add("");
+                        outLines.add("");
+                        outEndings.add(ending);
                         newRead++;
-                        newline = !(i + 1 < changes.length
-                                && changes[i + 1].equals("\\ No newline at end of file"));
+                        if (!ending.isEmpty()) {
+                            preferredAddEnding = ending;
+                        }
                         continue;
                     }
                 }
@@ -214,39 +263,90 @@ public record FilePreview(
                 require(!line.isEmpty() && " +-".indexOf(line.charAt(0)) >= 0, "Invalid hunk line");
                 char prefix = line.charAt(0);
                 String value = line.substring(1);
-                if (prefix != '+') {
-                    require(cursor < source.size() && source.get(cursor).equals(value),
+                boolean noNewlineNext = i + 1 < changes.length
+                        && changes[i + 1].equals("\\ No newline at end of file");
+                if (prefix == ' ') {
+                    require(cursor < sourceLines.size() && sourceLines.get(cursor).equals(value),
                             "Hunk context does not match source file");
+                    String ending = sourceEndings.get(cursor);
                     cursor++;
                     oldRead++;
-                }
-                if (prefix != '-') {
-                    output.add(value);
+                    outLines.add(value);
+                    outEndings.add(noNewlineNext ? "" : ending);
                     newRead++;
-                    newline = !(i + 1 < changes.length
-                            && changes[i + 1].equals("\\ No newline at end of file"));
+                    if (!ending.isEmpty()) {
+                        preferredAddEnding = ending;
+                    }
+                } else if (prefix == '-') {
+                    require(cursor < sourceLines.size() && sourceLines.get(cursor).equals(value),
+                            "Hunk context does not match source file");
+                    String removedEnding = sourceEndings.get(cursor);
+                    if (!removedEnding.isEmpty()) {
+                        preferredAddEnding = removedEnding;
+                    }
+                    cursor++;
+                    oldRead++;
+                } else {
+                    outLines.add(value);
+                    outEndings.add(noNewlineNext ? "" : preferredAddEnding);
+                    newRead++;
                 }
             }
             require(oldRead == oldCount && newRead == newCount, "Hunk line count mismatch");
         }
         require(found, "Patch contains no unified diff hunks");
-        if (cursor < source.size()) {
-            newline = normalized.endsWith("\n");
+        for (int k = cursor; k < sourceLines.size(); k++) {
+            outLines.add(sourceLines.get(k));
+            outEndings.add(sourceEndings.get(k));
         }
-        output.addAll(source.subList(cursor, source.size()));
-        String after = String.join("\n", output) + (!output.isEmpty() && newline ? "\n" : "");
-        return before.contains("\r\n") ? after.replace("\n", "\r\n") : after;
+        StringBuilder result = new StringBuilder();
+        for (int k = 0; k < outLines.size(); k++) {
+            result.append(outLines.get(k)).append(outEndings.get(k));
+        }
+        return result.toString();
     }
 
-    private static List<String> lines(String text) {
+    private static void splitLinesPreservingEndings(String text, List<String> lines, List<String> endings) {
         if (text.isEmpty()) {
-            return List.of();
+            return;
         }
-        List<String> result = new ArrayList<>(Arrays.asList(text.split("\n", -1)));
-        if (text.endsWith("\n")) {
-            result.remove(result.size() - 1);
+        int start = 0;
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            if (c == '\n') {
+                if (i > start && text.charAt(i - 1) == '\r') {
+                    lines.add(text.substring(start, i - 1));
+                    endings.add("\r\n");
+                } else {
+                    lines.add(text.substring(start, i));
+                    endings.add("\n");
+                }
+                start = i + 1;
+            }
         }
-        return result;
+        if (start < len) {
+            lines.add(text.substring(start));
+            endings.add("");
+        }
+    }
+
+    private static String firstNonEmptyEnding(List<String> endings) {
+        for (String ending : endings) {
+            if (!ending.isEmpty()) {
+                return ending;
+            }
+        }
+        return "\n";
+    }
+
+    private static String previousNonEmptyEnding(List<String> endings, String fallback) {
+        for (int i = endings.size() - 1; i >= 0; i--) {
+            if (!endings.get(i).isEmpty()) {
+                return endings.get(i);
+            }
+        }
+        return fallback;
     }
 
     static String text(JsonObject object, String field) {

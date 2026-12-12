@@ -30,6 +30,8 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
 
     private final Project project;
     private final FilePreview preview;
+    private final int total;
+    private final boolean isFinalStep;
     private final boolean allowAcceptForSession;
     private final long deadlineMillis;
     private final Consumer<ReviewQueue.Decision> answer;
@@ -49,20 +51,29 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
         super(project, false);
         this.project = project;
         this.preview = preview;
+        this.total = total;
+        this.isFinalStep = position >= total;
         this.allowAcceptForSession = allowAcceptForSession;
         this.deadlineMillis = deadlineMillis;
         this.answer = answer;
-        String fileName = preview.path().getFileName() == null
-                ? preview.path().toString()
-                : preview.path().getFileName().toString();
+        String displayPath = displayPath(preview);
+        String kindLabel = kindLabel(preview.kind());
         if (total > 1) {
             setTitle(ClaudeCodeGuiBundle.message(
-                    "codex.nativeDiff.titleWithProgress", position, total, fileName));
+                    "codex.nativeDiff.titleWithProgress", position, total, kindLabel, displayPath));
         } else {
-            setTitle(ClaudeCodeGuiBundle.message("codex.nativeDiff.title", fileName));
+            setTitle(ClaudeCodeGuiBundle.message("codex.nativeDiff.title", kindLabel, displayPath));
         }
-        setOKButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.accept"));
-        setCancelButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.reject"));
+        if (!isFinalStep) {
+            setOKButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.nextFile"));
+            setCancelButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.rejectBatch"));
+        } else if (total > 1) {
+            setOKButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.acceptAll", total));
+            setCancelButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.rejectBatch"));
+        } else {
+            setOKButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.accept"));
+            setCancelButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.reject"));
+        }
         setModal(false);
         init();
     }
@@ -75,12 +86,19 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
                 ? preview.path().toString()
                 : preview.path().getFileName().toString();
         FileType type = FileTypeManager.getInstance().getFileTypeByFileName(fileName);
+        String beforeLabel = preview.kind() == FilePreview.Kind.ADD
+                ? ClaudeCodeGuiBundle.message("codex.nativeDiff.beforeNew")
+                : ClaudeCodeGuiBundle.message("codex.nativeDiff.before");
+        String afterLabel = preview.kind() == FilePreview.Kind.DELETE
+                ? ClaudeCodeGuiBundle.message("codex.nativeDiff.afterDeleted")
+                : ClaudeCodeGuiBundle.message("codex.nativeDiff.after");
+        String requestTitle = "[" + kindLabel(preview.kind()) + "] " + displayPath(preview);
         SimpleDiffRequest request = new SimpleDiffRequest(
-                preview.path().toString(),
+                requestTitle,
                 factory.create(project, preview.before(), type),
                 factory.create(project, preview.after(), type),
-                ClaudeCodeGuiBundle.message("codex.nativeDiff.before"),
-                ClaudeCodeGuiBundle.message("codex.nativeDiff.after"));
+                beforeLabel,
+                afterLabel);
         request.putUserData(DiffUserDataKeys.FORCE_READ_ONLY, true);
         panel.setRequest(request);
         panel.getComponent().setPreferredSize(new Dimension(1050, 650));
@@ -100,11 +118,13 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
 
     @Override
     protected @NotNull Action[] createActions() {
-        if (!allowAcceptForSession) {
+        if (!isFinalStep || !allowAcceptForSession) {
             return new Action[]{getOKAction(), getCancelAction()};
         }
-        DialogWrapperAction acceptForSessionAction = new DialogWrapperAction(
-                ClaudeCodeGuiBundle.message("codex.nativeDiff.acceptForSession")) {
+        String sessionLabel = total > 1
+                ? ClaudeCodeGuiBundle.message("codex.nativeDiff.acceptAllForSession")
+                : ClaudeCodeGuiBundle.message("codex.nativeDiff.acceptForSession");
+        DialogWrapperAction acceptForSessionAction = new DialogWrapperAction(sessionLabel) {
             @Override
             protected void doAction(ActionEvent event) {
                 complete(ReviewQueue.Decision.ACCEPT_FOR_SESSION);
@@ -112,6 +132,23 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
             }
         };
         return new Action[]{getOKAction(), acceptForSessionAction, getCancelAction()};
+    }
+
+    private static String displayPath(FilePreview preview) {
+        if (preview.relativePath() != null && !preview.relativePath().isEmpty()) {
+            return preview.relativePath();
+        }
+        return preview.path().getFileName() == null
+                ? preview.path().toString()
+                : preview.path().getFileName().toString();
+    }
+
+    private static String kindLabel(FilePreview.Kind kind) {
+        return switch (kind) {
+            case ADD -> ClaudeCodeGuiBundle.message("codex.nativeDiff.kind.add");
+            case DELETE -> ClaudeCodeGuiBundle.message("codex.nativeDiff.kind.delete");
+            case UPDATE -> ClaudeCodeGuiBundle.message("codex.nativeDiff.kind.update");
+        };
     }
 
     private void updateCountdown() {
