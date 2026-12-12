@@ -24,6 +24,10 @@ import {
   resolveAgyPermissionDecision,
 } from './agy-acp-client.js';
 import {
+  extractStepToolResultText,
+  readStoredToolResultText,
+} from './message-service.js';
+import {
   createAgyAcpTurnHandler,
   extractAcpToolOutput,
   getRuntimeSnapshot,
@@ -390,7 +394,7 @@ test('buildAgyPromptBlocks converts base64 images to native ACP image blocks', (
   assert.deepEqual(blocks[1], { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' });
 });
 
-test('extractAcpToolOutput handles rawOutput strings and ACP content block arrays', () => {
+test('extractAcpToolOutput handles rawOutput strings, ACP content block arrays, and treats empty content lists or empty objects as missing output', () => {
   assert.equal(extractAcpToolOutput({ rawOutput: 'plain out' }), 'plain out');
   assert.equal(
     extractAcpToolOutput({
@@ -398,6 +402,17 @@ test('extractAcpToolOutput handles rawOutput strings and ACP content block array
     }),
     'from block',
   );
+  assert.equal(
+    extractAcpToolOutput({
+      content: [{ type: 'content', content: 'from string content' }],
+    }),
+    'from string content',
+  );
+  assert.equal(extractAcpToolOutput({}), '');
+  assert.equal(extractAcpToolOutput({ rawOutput: {} }), '');
+  assert.equal(extractAcpToolOutput({ result: {} }), '');
+  assert.equal(extractAcpToolOutput({ content: [] }), '');
+  assert.equal(extractAcpToolOutput({ content: [{ type: 'content', content: { type: 'text', text: '' } }] }), '');
 });
 
 test('createAgyAcpTurnHandler emits thinking, text, native tool_use and tool_result markers', () => {
@@ -794,6 +809,550 @@ test('a model or mode the CLI rejects is reported instead of silently replaced',
     assert.match(notices, /Model "gemini-3\.8-flash-high" was not accepted by Antigravity CLI \(Unknown model ID: gemini-3\.8-flash-high\); this turn uses "gemini-4-neon-high"/);
     assert.match(notices, /Mode "plan" was not accepted by Antigravity CLI \(Unknown mode: plan\)/);
   } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+function encodeProtobufVarint(value) {
+  const bytes = [];
+  let v = value;
+  while (v > 0x7f) {
+    bytes.push((v & 0x7f) | 0x80);
+    v >>>= 7;
+  }
+  bytes.push(v);
+  return Buffer.from(bytes);
+}
+
+function encodeProtobufBytes(fieldNumber, content) {
+  const payload = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+  return Buffer.concat([
+    encodeProtobufVarint((fieldNumber << 3) | 2),
+    encodeProtobufVarint(payload.length),
+    payload,
+  ]);
+}
+
+function buildStoredToolStepPayload({ callId, name, args = {}, resultText, wrapResult = true }) {
+  const callBlob = Buffer.concat([
+    encodeProtobufBytes(1, callId),
+    encodeProtobufBytes(2, name),
+    encodeProtobufBytes(3, JSON.stringify(args)),
+  ]);
+  const field5 = encodeProtobufBytes(4, callBlob);
+  const renderField2 = wrapResult
+    ? Buffer.concat([encodeProtobufBytes(1, resultText), encodeProtobufBytes(7, 'file:///tmp/output.txt')])
+    : Buffer.from(resultText, 'utf8');
+  const field140 = encodeProtobufBytes(2, renderField2);
+  return Buffer.concat([
+    encodeProtobufBytes(5, field5),
+    encodeProtobufBytes(140, field140),
+  ]);
+}
+
+test('createAgyAcpTurnHandler backfills empty invoke_subagent output via resolveToolOutput only', () => {
+  const events = [];
+  const resolvedCalls = [];
+  const childId = 'e991ad7d-c577-44cc-887a-ba4748005903';
+  const handler = createAgyAcpTurnHandler({
+    emitToolUse: (t) => events.push(['tool_use', t.id, t.name]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+    resolveToolOutput: (...args) => {
+      resolvedCalls.push(args);
+      return `Created the following subagent:\n{"conversationId": "${childId}"}`;
+    },
+  });
+
+  // invoke_subagent completes with no rawOutput/content (live agy acp behavior) -> backfill runs
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_sub_1',
+      name: 'invoke_subagent',
+      status: 'in_progress',
+      rawInput: { Role: 'Standards Reviewer', TypeName: 'research', Prompt: 'Check code' },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_sub_1',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawInput: { Role: 'Standards Reviewer', TypeName: 'research', Prompt: 'Check code' },
+    },
+  });
+
+  // invoke_subagent completes with content: [] (empty ACP content list) -> treated as missing output, backfill runs
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_sub_empty_content',
+      name: 'invoke_subagent',
+      status: 'in_progress',
+      rawInput: { Role: 'Spec Reviewer', TypeName: 'research', Prompt: 'Check spec' },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_sub_empty_content',
+      name: 'invoke_subagent',
+      status: 'completed',
+      content: [],
+      rawInput: { Role: 'Spec Reviewer', TypeName: 'research', Prompt: 'Check spec' },
+    },
+  });
+
+  // Unrelated tool completing with empty output or content: [] must not trigger DB backfill or emit "[]"
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_read_1',
+      name: 'read_file',
+      status: 'completed',
+      content: [],
+    },
+  });
+
+  // invoke_subagent that already includes rawOutput must keep it without calling DB backfill
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_sub_with_output',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawOutput: 'ACP inline output',
+    },
+  });
+
+  // Failed invoke_subagent with empty output must report error without calling DB backfill
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_sub_failed',
+      name: 'invoke_subagent',
+      status: 'failed',
+    },
+  });
+
+  assert.deepEqual(resolvedCalls, [
+    ['call_sub_1'],
+    ['call_sub_empty_content'],
+  ]);
+  assert.deepEqual(events, [
+    ['tool_use', 'call_sub_1', 'invoke_subagent'],
+    ['tool_result', 'call_sub_1', false, `Created the following subagent:\n{"conversationId": "${childId}"}`],
+    ['tool_use', 'call_sub_empty_content', 'invoke_subagent'],
+    ['tool_result', 'call_sub_empty_content', false, `Created the following subagent:\n{"conversationId": "${childId}"}`],
+    ['tool_use', 'call_read_1', 'read_file'],
+    ['tool_result', 'call_read_1', false, ''],
+    ['tool_use', 'call_sub_with_output', 'invoke_subagent'],
+    ['tool_result', 'call_sub_with_output', false, 'ACP inline output'],
+    ['tool_use', 'call_sub_failed', 'invoke_subagent'],
+    ['tool_result', 'call_sub_failed', true, 'failed'],
+  ]);
+});
+
+test('sendMessagePersistent backfills missing invoke_subagent ACP output from conversation SQLite DB', async () => {
+  await shutdownPersistentRuntimes();
+  const cliHome = mkdtempSync(join(TMP_DIR, 'subagent-output-'));
+  const conversations = join(cliHome, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(conversations, { recursive: true });
+  const db = new DatabaseSync(join(conversations, FIRST_SESSION + '.db'));
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB, metadata BLOB)');
+  const insert = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)');
+  const childId = '99e8e096-d115-439c-bd6e-77a426a159eb';
+  const secondChildId = '44f1c201-8b42-4d6e-9f1a-33b8c9d0e112';
+  const storedOutput = `Created the following subagent:\n{\n  "conversationId":  "${childId}"\n}`;
+  const secondStoredOutput = `Created the following subagent:\n{\n  "conversationId":  "${secondChildId}"\n}`;
+  const payload = buildStoredToolStepPayload({
+    callId: 'call_sub_live',
+    name: 'invoke_subagent',
+    args: { Role: 'Spec Reviewer', TypeName: 'self', Prompt: 'Audit diff' },
+    resultText: storedOutput,
+    wrapResult: true,
+  });
+  const emptyContentPayload = buildStoredToolStepPayload({
+    callId: 'call_sub_empty_list',
+    name: 'invoke_subagent',
+    args: { Role: 'Standards Reviewer', TypeName: 'self', Prompt: 'Audit standards' },
+    resultText: secondStoredOutput,
+    wrapResult: true,
+  });
+
+  assert.equal(extractStepToolResultText(payload), storedOutput);
+
+  insert.run(1, 14, null, null);
+  const client = stubClient({
+    async prompt() {
+      insert.run(2, 14, null, null);
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_sub_live',
+          name: 'invoke_subagent',
+          status: 'in_progress',
+          rawInput: { Role: 'Spec Reviewer', TypeName: 'self', Prompt: 'Audit diff' },
+        },
+      });
+      insert.run(3, 132, payload, null);
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_sub_live',
+          name: 'invoke_subagent',
+          status: 'completed',
+          rawInput: { Role: 'Spec Reviewer', TypeName: 'self', Prompt: 'Audit diff' },
+        },
+      });
+
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_sub_empty_list',
+          name: 'invoke_subagent',
+          status: 'in_progress',
+          rawInput: { Role: 'Standards Reviewer', TypeName: 'self', Prompt: 'Audit standards' },
+        },
+      });
+      insert.run(4, 132, emptyContentPayload, null);
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_sub_empty_list',
+          name: 'invoke_subagent',
+          status: 'completed',
+          content: [],
+          rawInput: { Role: 'Standards Reviewer', TypeName: 'self', Prompt: 'Audit standards' },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    },
+  });
+
+  const lines = [];
+  const log = console.log;
+  console.log = (line) => { lines.push(String(line)); };
+  try {
+    const result = await sendMessagePersistent(
+      { sessionId: FIRST_SESSION, message: 'review', cwd: TMP_DIR, cliHome, runtimeSessionEpoch: 'subagent-output' },
+      { clientFactory: () => client },
+    );
+    assert.equal(result.outcome, 'completed');
+    assert.equal(readStoredToolResultText(FIRST_SESSION, 'call_sub_live', cliHome, 1), storedOutput);
+    assert.equal(readStoredToolResultText(FIRST_SESSION, 'call_sub_empty_list', cliHome, 1), secondStoredOutput);
+  } finally {
+    console.log = log;
+    db.close();
+    await shutdownPersistentRuntimes();
+  }
+
+  const omittedResultLine = lines.find((line) => line.includes('"type":"tool_result"') && line.includes('call_sub_live'));
+  assert.ok(omittedResultLine, 'should emit tool_result when content is omitted');
+  assert.ok(omittedResultLine.includes(childId), 'omitted content must recover conversationId from DB');
+
+  const emptyListResultLine = lines.find((line) => line.includes('"type":"tool_result"') && line.includes('call_sub_empty_list'));
+  assert.ok(emptyListResultLine, 'should emit tool_result when content is []');
+  assert.ok(emptyListResultLine.includes(secondChildId), 'content: [] must recover conversationId from DB instead of emitting "[]"');
+});
+
+test('sendMessagePersistent marks pending ask_question as error on max_tokens and refusal stops', async () => {
+  for (const stopReason of ['max_tokens', 'refusal']) {
+    await shutdownPersistentRuntimes();
+    const askId = `call_ask_${stopReason}`;
+    const client = stubClient({
+      async prompt() {
+        this.onNotification('session/update', {
+          sessionId: FIRST_SESSION,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: askId,
+            name: 'ask_question',
+            status: 'pending',
+            rawInput: { questions: [{ question: 'Proceed?', options: ['Yes', 'No'] }] },
+          },
+        });
+        return { stopReason };
+      },
+    });
+
+    const lines = [];
+    const log = console.log;
+    console.log = (line) => { lines.push(String(line)); };
+    try {
+      const result = await sendMessagePersistent(
+        { sessionId: FIRST_SESSION, message: 'ask', cwd: TMP_DIR, runtimeSessionEpoch: `abnormal-${stopReason}` },
+        { clientFactory: () => client },
+      );
+      assert.equal(result.outcome, 'completed');
+    } finally {
+      console.log = log;
+      await shutdownPersistentRuntimes();
+    }
+
+    const toolResultLine = lines.find((line) => line.includes('"type":"tool_result"') && line.includes(askId));
+    assert.ok(toolResultLine, `should emit tool_result for ${stopReason}`);
+    const payload = JSON.parse(toolResultLine.replace(/^\[MESSAGE\]\s*/, ''));
+    const block = payload.message.content[0];
+    assert.equal(block.tool_use_id, askId);
+    assert.equal(block.is_error, true, `pending ask_question must fail on ${stopReason}`);
+    assert.equal(block.content, 'interrupted');
+  }
+});
+
+test('createAgyAcpTurnHandler settles pending ask_question cleanly on turn completion without marking interrupted', () => {
+  const events = [];
+  const handler = createAgyAcpTurnHandler({
+    emitToolUse: (t) => events.push(['tool_use', t.id, t.name]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+  });
+
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_ask_1',
+      name: 'ask_question',
+      status: 'in_progress',
+      rawInput: { questions: [{ question: 'Pick a color', options: ['Red', 'Blue'] }] },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_ask_1',
+      name: 'ask_question',
+      status: 'pending',
+      rawInput: { questions: [{ question: 'Pick a color', options: ['Red', 'Blue'] }] },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_ask_in_progress',
+      name: 'ask_question',
+      status: 'in_progress',
+      rawInput: { questions: [{ question: 'Confirm?', options: ['Yes', 'No'] }] },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_cmd_1',
+      name: 'run_command',
+      status: 'in_progress',
+    },
+  });
+
+  handler.flushUnresolvedTools('interrupted', { turnCompleted: true });
+
+  assert.deepEqual(events, [
+    ['tool_use', 'call_ask_1', 'ask_question'],
+    ['tool_use', 'call_ask_in_progress', 'ask_question'],
+    ['tool_use', 'call_cmd_1', 'run_command'],
+    ['tool_result', 'call_ask_1', false, ''],
+    ['tool_result', 'call_ask_in_progress', false, ''],
+    ['tool_result', 'call_cmd_1', true, 'interrupted'],
+  ]);
+});
+
+test('createAgyAcpTurnHandler still marks pending ask_question cancelled when turn is aborted', () => {
+  const events = [];
+  const handler = createAgyAcpTurnHandler({
+    emitToolUse: (t) => events.push(['tool_use', t.id, t.name]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+  });
+
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_ask_cancel',
+      name: 'ask_question',
+      status: 'pending',
+    },
+  });
+
+  handler.flushUnresolvedTools('cancelled');
+
+  assert.deepEqual(events, [
+    ['tool_use', 'call_ask_cancel', 'ask_question'],
+    ['tool_result', 'call_ask_cancel', true, 'cancelled'],
+  ]);
+});
+
+test('createAgyAcpTurnHandler ignores priorSettledTools replayed in a follow-up turn', () => {
+  const events = [];
+  const settled = [];
+  const handler = createAgyAcpTurnHandler({
+    priorSettledTools: new Set(['call_ask_prev']),
+    onToolSettled: (id) => settled.push(id),
+    emitToolUse: (t) => events.push(['tool_use', t.id, t.name]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+  });
+
+  // Live agy acp replays in_progress -> completed for Turn 1's ask_question on Turn 2
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_ask_prev',
+      name: 'ask_question',
+      status: 'in_progress',
+      rawInput: { questions: [{ question: 'Pick one', options: ['A', 'B'] }] },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_ask_prev',
+      name: 'ask_question',
+      status: 'completed',
+      rawInput: { questions: [{ question: 'Pick one', options: ['A', 'B'] }] },
+    },
+  });
+  // A fresh tool in Turn 2 still emits normally
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_new_2',
+      name: 'read_file',
+      status: 'completed',
+      rawOutput: 'ok',
+    },
+  });
+
+  assert.deepEqual(events, [
+    ['tool_use', 'call_new_2', 'read_file'],
+    ['tool_result', 'call_new_2', false, 'ok'],
+  ]);
+  assert.deepEqual(settled, ['call_new_2']);
+});
+
+test('sendMessagePersistent does not duplicate Turn 1 ask_question card when Turn 2 replays its completion', async () => {
+  await shutdownPersistentRuntimes();
+  const cliHome = mkdtempSync(join(TMP_DIR, 'ask-dedup-'));
+  const conversations = join(cliHome, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(conversations, { recursive: true });
+  const db = new DatabaseSync(join(conversations, FIRST_SESSION + '.db'));
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB, metadata BLOB)');
+  const insert = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)');
+  const askInput = { questions: [{ question: 'Pick one', options: ['A', 'B'] }] };
+  const askPayload = buildStoredToolStepPayload({
+    callId: 'call_ask_dup',
+    name: 'ask_question',
+    args: askInput,
+    resultText: 'waiting',
+    wrapResult: true,
+  });
+
+  let turn = 0;
+  const clientFactory = () => stubClient({
+    async prompt() {
+      turn += 1;
+      if (turn === 1) {
+        insert.run(1, 14, null, null);
+        insert.run(2, 132, askPayload, null);
+        this.onNotification('session/update', {
+          sessionId: FIRST_SESSION,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'call_ask_dup',
+            name: 'ask_question',
+            status: 'in_progress',
+            rawInput: askInput,
+          },
+        });
+        this.onNotification('session/update', {
+          sessionId: FIRST_SESSION,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'call_ask_dup',
+            name: 'ask_question',
+            status: 'pending',
+            rawInput: askInput,
+          },
+        });
+        return { stopReason: 'end_turn' };
+      }
+
+      // Persist each turn's user step (step_type = 14) like real agy so maxUserIdx advances
+      // past Turn 1's idx = 2 before Turn 3 cold-restarts.
+      insert.run(turn * 10, 14, null, null);
+      // Turn 2 (and Turn 3 after cold restart): agy acp replays the Turn 1 ask_question completion
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_ask_dup',
+          name: 'ask_question',
+          status: 'in_progress',
+          rawInput: askInput,
+        },
+      });
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_ask_dup',
+          name: 'ask_question',
+          status: 'completed',
+          rawInput: askInput,
+        },
+      });
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Follow-up answer ' + turn },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    },
+  });
+
+  const lines = [];
+  const log = console.log;
+  const origWrite = process.stdout.write.bind(process.stdout);
+  console.log = (line) => { lines.push(String(line)); };
+  process.stdout.write = (chunk, ...rest) => {
+    const str = String(chunk);
+    if (str.startsWith('[')) {
+      lines.push(str.trimEnd());
+      return true;
+    }
+    return origWrite(chunk, ...rest);
+  };
+
+  try {
+    const base = { sessionId: FIRST_SESSION, cwd: TMP_DIR, cliHome, runtimeSessionEpoch: 'ask-dedup' };
+
+    // Turn 1: emits ask_question once and settles cleanly
+    const r1 = await sendMessagePersistent({ ...base, message: 'ask me' }, { clientFactory });
+    assert.equal(r1.outcome, 'completed');
+    assert.equal(lines.filter((l) => l.includes('"type":"tool_use"') && l.includes('call_ask_dup')).length, 1);
+    assert.equal(lines.filter((l) => l.includes('"type":"tool_result"') && l.includes('call_ask_dup')).length, 1);
+
+    // Turn 2 (warm runtime): must NOT emit duplicate ask_question tool_use or tool_result
+    lines.length = 0;
+    const r2 = await sendMessagePersistent({ ...base, message: 'Option A' }, { clientFactory });
+    assert.equal(r2.outcome, 'completed');
+    assert.equal(lines.filter((l) => l.includes('call_ask_dup')).length, 0);
+    assert.ok(lines.some((l) => l.includes('Follow-up answer 2')));
+
+    // Turn 3 (cold runtime after restart): SQLite snapshot still suppresses replayed call_ask_dup
+    await shutdownPersistentRuntimes();
+    lines.length = 0;
+    const r3 = await sendMessagePersistent({ ...base, message: 'Option A again' }, { clientFactory });
+    assert.equal(r3.outcome, 'completed');
+    assert.equal(lines.filter((l) => l.includes('call_ask_dup')).length, 0);
+    assert.ok(lines.some((l) => l.includes('Follow-up answer 3')));
+  } finally {
+    console.log = log;
+    process.stdout.write = origWrite;
+    db.close();
     await shutdownPersistentRuntimes();
   }
 });
