@@ -85,6 +85,8 @@ public class CodexMessageHandler implements MessageCallback {
     private boolean streamEndedThisTurn = false;
 
     private com.google.gson.JsonObject currentTurnContextUsage;
+    private boolean awaitingFirstAssistant = true;
+    private JsonObject pendingTurnUsage;
 
     /** Running whole-turn total of per-step [USAGE] markers, and the message showing it. */
     private final TurnUsageAccumulator stepTurnUsage = new TurnUsageAccumulator();
@@ -398,8 +400,20 @@ public class CodexMessageHandler implements MessageCallback {
                 LOG.debug("Codex assistant message filtered out");
                 return;
             }
-
             String nativeItemId = nativeItemId(parsed.raw);
+            JsonElement content = getMessageContentElement(parsed.raw);
+            if (content != null && content.isJsonPrimitive() && content.getAsJsonPrimitive().isString()) {
+                // A cumulative string has no tool boundaries. Only append its unseen suffix.
+                if (isStreaming && nativeItemId == null && currentAssistantMessage != null
+                        && !assistantContent.isEmpty() && parsed.content.startsWith(assistantContent.toString())) {
+                    if (parsed.content.length() > assistantContent.length()) {
+                        applyTextDeltaToRaw(parsed.content.substring(assistantContent.length()));
+                    }
+                } else {
+                    assistantMessageObject(parsed.raw).add("content", CodexMessageConverter.convertToClaudeContentBlocks(content));
+                }
+            }
+
             NativeItem item = nativeItemMessages.get(nativeItemId);
             boolean snapshot = nativeItemId != null && isAuthoritativeSnapshot(parsed.raw);
             if (item == null && snapshot && currentAssistantMessage != null
@@ -449,6 +463,7 @@ public class CodexMessageHandler implements MessageCallback {
                 assistantContent.setLength(0);
                 assistantContent.append(parsed.content != null ? parsed.content : "");
             }
+            applyPendingUsage();
             callbackHandler.notifyMessageUpdate(state.getMessages());
 
             LOG.debug("Codex assistant message synchronized with raw JSON");
@@ -961,6 +976,17 @@ public class CodexMessageHandler implements MessageCallback {
         }
     }
 
+    private void applyPendingUsage() {
+        if (!awaitingFirstAssistant) {
+            return;
+        }
+        awaitingFirstAssistant = false;
+        if (currentTurnContextUsage != null || pendingTurnUsage != null) {
+            attachUsageToLastAssistant(currentTurnContextUsage, pendingTurnUsage);
+            pendingTurnUsage = null;
+        }
+    }
+
     /**
      * Attach usage data to the last assistant message's raw field.
      * The top-level usage field feeds the context-usage status bar; the optional
@@ -972,6 +998,13 @@ public class CodexMessageHandler implements MessageCallback {
      * @since 1.0.0
      */
     private boolean attachUsageToLastAssistant(com.google.gson.JsonObject usage, com.google.gson.JsonObject turnUsage) {
+        // token_count and result can both precede the first item. Never update the previous turn.
+        if (awaitingFirstAssistant) {
+            if (turnUsage != null) {
+                pendingTurnUsage = turnUsage;
+            }
+            return false;
+        }
         java.util.List<Message> messages = state.getMessagesReference();
         for (int i = messages.size() - 1; i >= 0; i--) {
             Message msg = messages.get(i);
@@ -1311,8 +1344,8 @@ public class CodexMessageHandler implements MessageCallback {
             return;
         }
 
+        ensureAssistantForDelta("text");
         assistantContent.append(content);
-        ensureCurrentAssistantMessageExists();
         currentAssistantMessage.content = assistantContent.toString();
         applyTextDeltaToRaw(content);
 
@@ -1331,9 +1364,23 @@ public class CodexMessageHandler implements MessageCallback {
             return;
         }
 
-        ensureCurrentAssistantMessageExists();
+        ensureAssistantForDelta("thinking");
         applyThinkingDeltaToRaw(content);
         callbackHandler.notifyThinkingDelta(content);
+    }
+
+    private void ensureAssistantForDelta(String type) {
+        // An ID-less delta can continue an open native item, but must not edit a preceding tool.
+        if (currentAssistantMessage != null && nativeItemId(currentAssistantMessage.raw) != null) {
+            JsonObject raw = currentAssistantMessage.raw;
+            JsonArray blocks = MessageStructure.findContentArray(raw);
+            JsonElement tail = blocks == null || blocks.isEmpty() ? null : blocks.get(blocks.size() - 1);
+            if ((tail != null && tail.isJsonObject() && !type.equals(stringProperty(tail.getAsJsonObject(), "type")))
+                    || (raw.has("codexAuthoritative") && raw.get("codexAuthoritative").getAsBoolean())) {
+                resetStreamingAccumulator();
+            }
+        }
+        ensureCurrentAssistantMessageExists();
     }
 
     /**
@@ -1345,6 +1392,7 @@ public class CodexMessageHandler implements MessageCallback {
         if (currentAssistantMessage == null) {
             currentAssistantMessage = new Message(Message.Type.ASSISTANT, "", createAssistantRawShell());
             state.addMessage(currentAssistantMessage);
+            applyPendingUsage();
         } else {
             ensureAssistantRaw(currentAssistantMessage);
         }
@@ -1436,12 +1484,16 @@ public class CodexMessageHandler implements MessageCallback {
      * @since 1.0.0
      */
     private void handleStreamStart() {
+        // A newly bound Codex operation can report usage before turn/started.
+        if (!awaitingFirstAssistant || isStreaming || streamEndedThisTurn) {
+            currentTurnContextUsage = null;
+            resetStreamingAccumulator();
+        }
         isStreaming = true;
         streamEndedThisTurn = false;
-        currentTurnContextUsage = null;
+        awaitingFirstAssistant = true;
         stepTurnUsage.reset();
         stepTurnUsageTarget = null;
-        resetStreamingAccumulator();
         callbackHandler.notifyStreamStart();
         LOG.debug("Codex stream started");
     }
@@ -1524,5 +1576,6 @@ public class CodexMessageHandler implements MessageCallback {
     private void resetStreamingAccumulator() {
         assistantContent.setLength(0);
         currentAssistantMessage = null;
+        pendingTurnUsage = null;
     }
 }

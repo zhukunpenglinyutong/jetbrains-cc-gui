@@ -103,6 +103,15 @@ public class MessageMerger {
                 }
             }
         }
+        if (replaysExistingKey && isCompleteReplay(baseContent, incomingContent)) {
+            targetMessage.add("content", incomingContent.deepCopy());
+            return;
+        }
+        if (!hasIncomingKey && lastKeyedIdx >= 0 && lastKeyedIdx < baseContent.size() - 1
+                && mergeFullSummary(baseContent, incomingContent)) {
+            targetMessage.add("content", baseContent);
+            return;
+        }
         int unkeyedStartIndex = (!replaysExistingKey && hasIncomingKey) ? lastKeyedIdx + 1 : 0;
         int sealedBoundaryIndex = replaysExistingKey ? 0 : lastKeyedIdx + 1;
 
@@ -238,6 +247,64 @@ public class MessageMerger {
             }
         }
         return defaultEnd;
+    }
+
+    // Prefer the snapshot's own order only when every old block is accounted for.
+    // A prefix alone cannot tell which side of a missing tool a text block belongs to.
+    private boolean isCompleteReplay(JsonArray base, JsonArray incoming) {
+        if (incoming.size() < base.size()) {
+            return false;
+        }
+        Set<String> seenKeys = new HashSet<>();
+        int next = 0;
+        for (JsonElement element : incoming) {
+            if (!element.isJsonObject()) {
+                return false;
+            }
+            JsonObject block = element.getAsJsonObject();
+            String key = getContentBlockKey(block);
+            if (key != null && !seenKeys.add(key)) {
+                return false;
+            }
+            if (next == base.size() || !base.get(next).isJsonObject()) {
+                continue;
+            }
+            JsonObject previous = base.get(next).getAsJsonObject();
+            if (key != null ? key.equals(getContentBlockKey(previous)) : block.equals(previous)) {
+                next++;
+            }
+        }
+        return next == base.size();
+    }
+
+    // A full unkeyed summary can extend sealed text only if every segment, including the tail, aligns.
+    private boolean mergeFullSummary(JsonArray base, JsonArray incoming) {
+        int next = 0;
+        for (JsonElement element : base) {
+            if (!element.isJsonObject()) {
+                return false;
+            }
+            JsonObject block = element.getAsJsonObject();
+            if (getContentBlockKey(block) != null) {
+                continue;
+            }
+            if (next >= incoming.size() || !incoming.get(next).isJsonObject()
+                    || !blocksLikelyRepresentSameSegment(block, incoming.get(next).getAsJsonObject())) {
+                return false;
+            }
+            next++;
+        }
+        if (next != incoming.size()) {
+            return false;
+        }
+        next = 0;
+        for (int i = 0; i < base.size(); i++) {
+            JsonObject block = base.get(i).getAsJsonObject();
+            if (getContentBlockKey(block) == null) {
+                base.set(i, mergeUnkeyedBlock(block, incoming.get(next++).getAsJsonObject()));
+            }
+        }
+        return true;
     }
 
     private int findInsertionIndex(JsonArray base, JsonArray incoming, int next,

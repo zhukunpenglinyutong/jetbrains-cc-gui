@@ -1904,6 +1904,155 @@ public class CodexMessageHandlerTest {
     }
 
     @Test
+    public void idLessThinkingDeltaStaysWithTheOpenNativeReasoningItem() {
+        SessionState state = new SessionState();
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("assistant", """
+                {"codexItemId":"r","codexSnapshot":true,"codexAuthoritative":false,
+                 "message":{"content":[{"type":"thinking","thinking":""}]}}
+                """);
+        handler.onMessage("thinking_delta", "plan");
+        handler.onMessage("assistant", """
+                {"codexItemId":"r","codexSnapshot":true,"codexAuthoritative":true,
+                 "message":{"content":[{"type":"thinking","thinking":"plan"}]}}
+                """);
+        assertEquals(1, state.getMessages().size());
+        assertEquals("plan", state.getMessages().get(0).raw.getAsJsonObject("message")
+                .getAsJsonArray("content").get(0).getAsJsonObject().get("thinking").getAsString());
+    }
+
+    @Test
+    public void nativeToolIsNotPartOfTheNextUnkeyedDraft() {
+        SessionState state = new SessionState();
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("assistant", """
+                {"codexItemId":"t","codexSnapshot":true,
+                 "message":{"content":[{"type":"tool_use","id":"t","name":"bash","input":{}}]}}
+                """);
+        handler.onMessage("content_delta", "draft");
+        handler.onMessage("assistant", """
+                {"codexItemId":"a","codexAuthoritative":true,"message":{"content":[{"type":"text","text":"fixed"}]}}
+                """);
+        assertEquals(2, state.getMessages().size());
+        assertEquals(1, state.getMessages().get(0).raw.getAsJsonObject("message").getAsJsonArray("content").size());
+        assertEquals("fixed", state.getMessages().get(1).content);
+    }
+
+    @Test
+    public void finalStringSnapshotExtendsTheStreamedText() {
+        SessionState state = new SessionState();
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "A");
+        handler.onMessage("assistant", "{\"message\":{\"content\":\"A longer\"}}");
+        assertEquals("A longer", state.getMessages().get(0).content);
+    }
+
+    @Test
+    public void cumulativeStringOnlyAddsTheUnstreamedTailAfterATool() {
+        SessionState state = new SessionState();
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "A");
+        handler.onMessage("assistant", """
+                {"message":{"content":[{"type":"tool_use","id":"t","name":"bash","input":{}}]}}
+                """);
+        handler.onMessage("content_delta", "B");
+        handler.onMessage("assistant", "{\"message\":{\"content\":\"ABC\"}}");
+        handler.onMessage("assistant", "{\"message\":{\"content\":\"ABC\"}}");
+        Message answer = state.getMessages().get(0);
+        assertEquals("ABC", answer.content);
+        JsonArray blocks = answer.raw.getAsJsonObject("message").getAsJsonArray("content");
+        assertEquals(3, blocks.size());
+        assertEquals("BC", blocks.get(2).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    public void usageBeforeStreamStartDoesNotOverwriteLoadedHistory() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        JsonObject previous = new JsonObject();
+        state.addMessage(new Message(Message.Type.ASSISTANT, "previous", previous));
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("event_msg", """
+                {"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":120}}}}
+                """);
+        handler.onMessage("result", "{\"usage\":{\"input_tokens\":450}}");
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "answer");
+        assertFalse(previous.has("usage"));
+        assertFalse(previous.has("turnUsage"));
+        JsonObject answer = state.getMessages().get(1).raw;
+        assertEquals(120, TokenUsageUtils.extractContextTokens(answer.getAsJsonObject("usage"), "codex"));
+        assertEquals(450, answer.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+    }
+
+    @Test
+    public void earlyTokenCountBelongsToThisTurnEvenWhenResultFollowsStreamEnd() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("assistant", "{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"previous\"}]}}");
+        handler.onMessage("stream_start", "");
+        handler.onMessage("event_msg", """
+                {"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":49060},
+                 "model_context_window":258400}}}
+                """);
+        handler.onMessage("assistant", """
+                {"type":"assistant","codexItemId":"a","codexSnapshot":true,"codexAuthoritative":true,
+                 "message":{"role":"assistant","content":[{"type":"text","text":"fixed"}]}}
+                """);
+        handler.onMessage("stream_end", "");
+        handler.onMessage("result", """
+                {"usage":{"input_tokens":53383,"output_tokens":69,"cached_input_tokens":48896}}
+                """);
+
+        JsonObject answer = state.getMessages().get(1).raw;
+        assertEquals(49060, TokenUsageUtils.extractContextTokens(answer.getAsJsonObject("usage"), "codex"));
+        assertEquals(258400, TokenUsageUtils.extractMaxTokens(answer.getAsJsonObject("usage"), 0));
+        assertEquals(4487, answer.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+        assertFalse(state.getMessages().get(0).raw.has("usage"));
+    }
+
+    @Test
+    public void earlyUsageWaitsForThisTurnsFirstDeltaAndDoesNotLeakIntoTheNextTurn() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        String count = """
+                {"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":120}}}}
+                """;
+        String result = """
+                {"usage":{"input_tokens":450,"output_tokens":9}}
+                """;
+        handler.onMessage("stream_start", "");
+        handler.onMessage("event_msg", count);
+        handler.onMessage("result", result);
+        assertTrue(state.getMessages().isEmpty());
+        handler.onMessage("content_delta", "answer");
+        handler.onMessage("stream_end", "");
+
+        JsonObject first = state.getMessages().get(0).raw;
+        assertEquals(120, TokenUsageUtils.extractContextTokens(first.getAsJsonObject("usage"), "codex"));
+        assertEquals(450, first.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+
+        handler.onMessage("stream_start", "");
+        handler.onMessage("event_msg", count);
+        handler.onMessage("stream_end", "");
+        handler.onMessage("result", "{\"usage\":{\"input_tokens\":900}}");
+        assertEquals(1, state.getMessages().size());
+        assertEquals(450, first.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "next");
+        JsonObject next = state.getMessages().get(1).raw;
+        assertFalse(next.has("usage"));
+        assertFalse(next.has("turnUsage"));
+    }
+
+    @Test
     public void codexResultAfterStreamEndRetainsContextAcrossItemReplacement() {
         SessionState state = new SessionState();
         state.setProvider("codex");

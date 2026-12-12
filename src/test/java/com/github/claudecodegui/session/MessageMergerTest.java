@@ -362,6 +362,15 @@ public class MessageMergerTest {
     }
 
     @Test
+    public void fullUnkeyedSummaryCanExtendEarlierTextWhenTheTailMatches() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(textBlock("A"), toolUseBlock("t", "run_command"), textBlock("B"));
+        JsonObject summary = assistantMessage(textBlock("A longer"), textBlock("B"));
+        assertEquals(assistantMessage(textBlock("A longer"), toolUseBlock("t", "run_command"), textBlock("B")),
+                merger.mergeAssistantMessage(initial, summary));
+    }
+
+    @Test
     public void replayOfFullSnapshotAfterToolOnlyUpdatePreservesOrderAndSize() {
         MessageMerger merger = new MessageMerger();
         JsonObject initial = assistantMessage(toolUseBlock("t", "run_command"));
@@ -384,6 +393,41 @@ public class MessageMergerTest {
         JsonObject merged = merger.mergeAssistantMessage(initial, complete);
         assertEquals(complete, merged);
         assertEquals(merged, merger.mergeAssistantMessage(merged, complete));
+    }
+
+    @Test
+    public void replayKeepsShorterTextBeforeAMissingToolSeparateFromItsLongerSuffix() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(textBlock("A more"), toolUseBlock("u", "run_command"));
+        JsonObject complete = assistantMessage(textBlock("A"), toolUseBlock("t", "run_command"),
+                textBlock("A more"), toolUseBlock("u", "run_command"), textBlock("C"));
+
+        JsonObject merged = merger.mergeAssistantMessage(initial, complete);
+        assertEquals(complete, merged);
+        assertEquals(merged, merger.mergeAssistantMessage(merged, complete));
+    }
+
+    @Test
+    public void replayPreservesEveryOrderedSubsetAcrossThinkingAndRepeatedPrefixes() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject[] blocks = {thinkingBlock("plan"), textBlock("A more"), toolUseBlock("t", "run_command"),
+                thinkingBlock("planning"), textBlock("A"), toolUseBlock("u", "run_command"), textBlock("A")};
+        JsonObject complete = assistantMessage(blocks);
+        for (int mask = 1; mask < (1 << blocks.length); mask++) {
+            JsonArray subset = new JsonArray();
+            boolean hasTool = false;
+            for (int i = 0; i < blocks.length; i++) {
+                if ((mask & (1 << i)) != 0) {
+                    subset.add(blocks[i]);
+                    hasTool |= blocks[i].has("id");
+                }
+            }
+            if (hasTool) {
+                JsonObject initial = assistantMessage();
+                initial.getAsJsonObject("message").add("content", subset);
+                assertEquals("Partial snapshot: " + subset, complete, merger.mergeAssistantMessage(initial, complete));
+            }
+        }
     }
 
     @Test
