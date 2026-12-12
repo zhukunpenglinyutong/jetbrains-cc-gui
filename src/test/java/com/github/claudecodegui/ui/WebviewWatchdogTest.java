@@ -18,6 +18,95 @@ import static org.junit.Assert.assertTrue;
  */
 public class WebviewWatchdogTest {
 
+    @Test
+    public void confirmedRendererExitRecoversStreamingTabWithoutWaitingForHeartbeatTimeout() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        WebviewWatchdog watchdog = new WebviewWatchdog(
+                new ShowingPanel(true), () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> true, () -> true, now::get, queued::set);
+
+        watchdog.rendererTerminated(() -> true);
+        Runnable first = queued.get();
+        watchdog.rendererTerminated(() -> true);
+        assertTrue(first == queued.get());
+        assertEquals(0, reloads.get());
+        first.run();
+        assertEquals(1, reloads.get());
+
+        // A replacement that immediately crashes again must not start a reload loop.
+        watchdog.markFrontendReady();
+        watchdog.rendererTerminated(() -> true);
+        queued.get().run();
+        watchdog.markTabActivated();
+        queued.get().run();
+        assertEquals(1, reloads.get());
+        now.addAndGet(61_000L);
+        watchdog.checkHealth();
+        queued.get().run();
+        assertEquals(2, reloads.get());
+    }
+
+    @Test
+    public void hiddenTerminatedTabWaitsForActivationAndKeepsTheSignal() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        ShowingPanel panel = new ShowingPanel(false);
+        WebviewWatchdog watchdog = new WebviewWatchdog(
+                panel, () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> true, () -> true, now::get, Runnable::run);
+        watchdog.handleHeartbeat(heartbeat(now.get(), now.get(), "hidden"));
+        watchdog.rendererTerminated(() -> true);
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+
+        panel.setShowing(true);
+        watchdog.markTabActivated();
+        assertEquals(1, reloads.get());
+    }
+
+    @Test
+    public void staleOrRecoveredPageCannotTriggerQueuedRendererRecovery() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        AtomicBoolean current = new AtomicBoolean(true);
+        AtomicBoolean allowed = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = new WebviewWatchdog(
+                new ShowingPanel(true), () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> false, () -> true, now::get, queued::set, allowed::get);
+        watchdog.rendererTerminated(current::get);
+        queued.get().run();
+        assertEquals(0, reloads.get());
+        allowed.set(true);
+        watchdog.checkHealth();
+        current.set(false);
+        queued.get().run();
+        watchdog.rendererTerminated(() -> true);
+        watchdog.handleHeartbeat(heartbeat(now.get(), now.get(), "visible"));
+        queued.get().run();
+        watchdog.rendererTerminated(() -> true);
+        watchdog.markFrontendReady();
+        queued.get().run();
+        assertEquals(0, reloads.get());
+    }
+
+    @Test
+    public void startupRendererFailureStillUsesTheBoundedStartupPolicy() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        WebviewWatchdog watchdog = createWatchdog(
+                new ShowingPanel(true), now, reloads, new AtomicInteger(), Runnable::run);
+        watchdog.rendererTerminated(() -> true);
+        assertEquals(0, reloads.get());
+        now.addAndGet(20_000L);
+        watchdog.checkHealth();
+        assertEquals(1, reloads.get());
+        assertTrue(watchdog.tryAcquireRecoveryPermit(false));
+        assertFalse(watchdog.tryAcquireRecoveryPermit(false));
+    }
+
     /** Tab activation resets health timers but must still reconcile a disconnected transport. */
     @Test
     public void reportsOneResumePerHeartbeatGapEvenAfterActivation() {

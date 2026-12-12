@@ -673,6 +673,17 @@ public class ClaudeChatWindow {
         return disposed;
     }
 
+    boolean canReloadChatPage() {
+        return !disposed && browser != null && webviewInitializer != null && webviewInitializer.canRecoverWebview();
+    }
+
+    /** Reload only the selected page. The backend session continues and replays on frontend_ready. */
+    void reloadChatPage() {
+        if (canReloadChatPage()) {
+            webviewInitializer.reloadWebview("manual_reload");
+        }
+    }
+
     public boolean isInitialized() {
         return initialWebviewStartup.hasStarted();
     }

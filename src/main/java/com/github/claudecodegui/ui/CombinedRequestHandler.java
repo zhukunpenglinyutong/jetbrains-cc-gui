@@ -9,6 +9,7 @@ import org.cef.misc.BoolRef;
 import org.cef.network.CefRequest;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Registers all of a chat browser's request callbacks with JBCefClient as a single handler.
@@ -23,9 +24,25 @@ import java.util.List;
 final class CombinedRequestHandler extends CefRequestHandlerAdapter {
 
     private final List<CefRequestHandler> handlers;
+    private final Consumer<TerminationStatus> rendererExit;
 
     CombinedRequestHandler(CefRequestHandler... handlers) {
+        this(status -> { }, handlers);
+    }
+
+    CombinedRequestHandler(Consumer<TerminationStatus> rendererExit, CefRequestHandler... handlers) {
+        this.rendererExit = rendererExit;
         this.handlers = List.of(handlers);
+    }
+
+    // JCEF changed the callback signature. Omit @Override on both overloads so we can
+    // compile against either SDK. Only forward the enum, never the native error text.
+    public void onRenderProcessTerminated(CefBrowser browser, TerminationStatus status) {
+        rendererExit.accept(status);
+    }
+
+    public void onRenderProcessTerminated(CefBrowser browser, TerminationStatus status, int errorCode, String errorString) {
+        rendererExit.accept(status);
     }
 
     @Override
