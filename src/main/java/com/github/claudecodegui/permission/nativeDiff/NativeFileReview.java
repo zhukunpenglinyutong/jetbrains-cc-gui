@@ -1,13 +1,19 @@
 package com.github.claudecodegui.permission.nativeDiff;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.util.WslPathUtil;
 import com.google.gson.JsonObject;
+import com.intellij.notification.NotificationGroup;
+import com.intellij.notification.NotificationGroupManager;
+import com.intellij.notification.NotificationType;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Computable;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.util.concurrency.AppExecutorUtil;
@@ -22,6 +28,7 @@ import java.util.function.LongSupplier;
 /** Binds the batch coordinator to this chat's project and native Codex bridge. */
 public final class NativeFileReview {
     private static final Logger LOG = Logger.getInstance(NativeFileReview.class);
+    private static final String NOTIFICATION_GROUP_ID = "CC GUI Notifications";
     private final ReviewQueue queue;
 
     public NativeFileReview(HandlerContext context, LongSupplier timeoutSeconds) {
@@ -48,6 +55,22 @@ public final class NativeFileReview {
                 return !context.isDisposed()
                         && context.getProject() != null
                         && !context.getProject().isDisposed();
+            }
+
+            @Override
+            public boolean ownsSession(String channelId) {
+                if (!active()) {
+                    return false;
+                }
+                if (channelId == null || channelId.isEmpty()) {
+                    return true;
+                }
+                ClaudeSession session = context.getSession();
+                if (session == null) {
+                    return false;
+                }
+                String currentChannel = session.getChannelId();
+                return currentChannel == null || currentChannel.isEmpty() || channelId.equals(currentChannel);
             }
 
             @Override
@@ -115,7 +138,7 @@ public final class NativeFileReview {
             }
 
             @Override
-            public boolean respond(JsonObject event, Path root, ReviewQueue.Decision decision) {
+            public ReviewQueue.ReplyResult respond(JsonObject event, Path root, ReviewQueue.Decision decision) {
                 JsonObject result = new JsonObject();
                 result.addProperty("decision", decision.wireValue());
                 JsonObject response = context.getCodexSDKBridge().respondCodexInteraction(
@@ -124,11 +147,11 @@ public final class NativeFileReview {
                         FilePreview.text(event, "interactionKey"),
                         FilePreview.text(event, "dialogToken"),
                         result);
-                if (response == null || response.has("error")) {
-                    LOG.warn("[CodexNativeDiff] Failed to send Codex file approval response: " + response);
-                    return false;
+                ReviewQueue.ReplyResult reply = ReviewQueue.ReplyResult.fromAcknowledgement(response);
+                if (!reply.delivered()) {
+                    LOG.warn("[CodexNativeDiff] Codex file approval response not delivered: " + response);
                 }
-                return true;
+                return reply;
             }
 
             @Override
@@ -137,6 +160,33 @@ public final class NativeFileReview {
                     return;
                 }
                 context.callJavaScript("onCodexRuntimeEvent", context.escapeJs(rawEventJson));
+            }
+
+            @Override
+            public void notifyOutcome(ReviewQueue.OutcomeNotice notice, String detail) {
+                Project project = context.getProject();
+                if (project == null || project.isDisposed()) {
+                    return;
+                }
+                String key = notice == ReviewQueue.OutcomeNotice.DELIVERY_UNCONFIRMED
+                        ? "codex.nativeDiff.unconfirmed"
+                        : "codex.nativeDiff.declineFailed";
+                String message = ClaudeCodeGuiBundle.message(key);
+                LOG.warn("[CodexNativeDiff] " + notice + (detail == null || detail.isEmpty() ? "" : ": " + detail));
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    if (project.isDisposed()) {
+                        return;
+                    }
+                    try {
+                        NotificationGroupManager manager = NotificationGroupManager.getInstance();
+                        NotificationGroup group = manager == null ? null : manager.getNotificationGroup(NOTIFICATION_GROUP_ID);
+                        if (group != null) {
+                            group.createNotification(message, NotificationType.WARNING).notify(project);
+                        }
+                    } catch (RuntimeException e) {
+                        LOG.debug("[CodexNativeDiff] Unable to show notification: " + e.getMessage());
+                    }
+                });
             }
 
             @Override
