@@ -22,6 +22,7 @@ import {
   computeStatusScopeMessages,
   finalizeSubagentsForSettledTurn,
   finalizeTodosForSettledTurn,
+  isSteeredUserMessage,
   isToolResultOnlyUserMessage,
   selectLatestSubagentTurn,
   sliceLatestConversationTurn,
@@ -359,6 +360,9 @@ export function useChatComputations({
       const current = mergedMessages[userMessageIndex];
       if (current.type !== 'user') return false;
       if ((current.content || '').trim() === '[tool_result]') return false;
+      // A steered row is an insert into the running turn, not a turn start:
+      // rewinding from it would cut the turn at the remark, not the question.
+      if (isSteeredUserMessage(current)) return false;
       const raw = current.raw;
       if (raw && typeof raw !== 'string') {
         const content = raw.content ?? raw.message?.content;
@@ -368,7 +372,9 @@ export function useChatComputations({
       }
       for (let i = userMessageIndex + 1; i < mergedMessages.length; i += 1) {
         const msg = mergedMessages[i];
-        if (msg.type === 'user') break;
+        // A steered row does not end the turn: the tool calls after it still
+        // belong to the same turn, so keep scanning past it.
+        if (msg.type === 'user' && !isSteeredUserMessage(msg)) break;
         const blocks = getContentBlocks(msg);
         for (const block of blocks) {
           if (block.type !== 'tool_use') continue;

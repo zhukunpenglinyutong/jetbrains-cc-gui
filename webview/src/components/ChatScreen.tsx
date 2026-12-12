@@ -137,6 +137,12 @@ export interface ChatScreenProps {
   onEditFromQueue: (id: string) => void;
   /** Drag-sort callback; orderedIds[0] is the next message to execute */
   onReorderQueue?: (orderedIds: string[]) => void;
+  /** Put a `steered-failed` row back in the queue as `queued` (in place) */
+  onRequeue?: (id: string) => void;
+  /** Inject a queued row into the running turn */
+  onSteer?: (id: string) => void;
+  /** Whether the live runtime accepts steers (capability gate) */
+  canSteer?: boolean;
 
   // Native Codex plan actions
   codexPlan?: CodexPlanItem | null;
@@ -178,7 +184,7 @@ export const ChatScreen = ({
   onModeSelect, onModelSelect, onAgentSelect, onReasoningChange, onCodexFastModeChange, onDshPresetChange, onOmpApprovalModeChange, onToggleThinking,
   onStreamingEnabledChange,
   onAutoOpenFileEnabledChange, onLongContextChange,
-  messageQueue, onRemoveFromQueue, onEditFromQueue, onReorderQueue,
+  messageQueue, onRemoveFromQueue, onEditFromQueue, onReorderQueue, onRequeue, onSteer, canSteer = false,
   codexPlan = null, codexPlanExecutionPending = false,
   codexCompactionPending = false,
   codexCompactionStartedAt = null,
@@ -471,6 +477,9 @@ export const ChatScreen = ({
             onRemoveFromQueue={onRemoveFromQueue}
             onEditFromQueue={onEditFromQueue}
             onReorderQueue={onReorderQueue}
+            onRequeue={onRequeue}
+            onSteer={onSteer}
+            canSteer={canSteer}
             autoOpenFileEnabled={autoOpenFileEnabled}
             onAutoOpenFileEnabledChange={onAutoOpenFileEnabledChange}
             longContextEnabled={longContextEnabled}

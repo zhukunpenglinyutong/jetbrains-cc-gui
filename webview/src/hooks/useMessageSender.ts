@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore, type RefObject } from 'react';
-import type { MessageDispatchResult } from './useMessageQueue';
+import type { MessageDispatchResult, QueuedMessage } from './useMessageQueue';
 import { getSessionTransitionPending } from '../utils/sessionTransitionState';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import type { TFunction } from 'i18next';
@@ -12,7 +12,7 @@ import {
 } from '../components/ChatInputBox/types';
 import { claudeModelAllowsEffort, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
 import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent, CodexFastMode } from '../components/ChatInputBox/types';
-import { expandQuoteTokens } from '../components/ChatInputBox/utils/quoteRegistry';
+import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { encodeReviewMessage, parseReviewMessage } from '../utils/markdownReviewMessage';
 import type { ViewMode } from './useModelProviderState';
 import { parseCodexCommand } from './codexCommandDispatcher';
@@ -59,6 +59,18 @@ function shouldSendReasoningEffort(provider: string, model: string): boolean {
     return true;
   }
   return claudeModelAllowsEffort(model);
+}
+
+/**
+ * Identity a steer is dispatched under (contract 2.1). The steerId is the
+ * webview-generated attempt id that every layer must echo back unchanged.
+ */
+export interface SteerMessageOptions {
+  steerId: string;
+  /** Current session id; empty lets Java fill it from the bound session. */
+  sessionId?: string;
+  /** Epoch of the turn the steer targets; empty lets Java fill it in. */
+  runtimeSessionEpoch?: string;
 }
 
 export interface UseMessageSenderOptions {
@@ -583,6 +595,61 @@ export function useMessageSender({
   ]);
 
   /**
+   * Inject a queued message into the live turn instead of waiting for the
+   * turn to finish.
+   *
+   * The text is built exactly like `executeMessage` does, but the quotes are
+   * restored from the queued item's snapshot first: the input prunes quote
+   * tokens once the message leaves it, so without `restoreQuotes` a steered
+   * message would reach the CLI with its quoted code replaced by an empty
+   * string (R2-4).
+   *
+   * This path deliberately does not touch the loading state or add an
+   * optimistic bubble: the running turn keeps streaming, and the transcript
+   * row is owned by the steer receipt flow.
+   */
+  const steerMessage = useCallback((
+    item: QueuedMessage,
+    opts: SteerMessageOptions,
+  ): MessageDispatchResult => {
+    // The input pruned these once the message left it; restore before the
+    // tokens are expanded or the quote text becomes an empty string (R2-4).
+    restoreQuotes(item.quotes);
+    // Same text construction as executeMessage (see above).
+    const review = parseReviewMessage(item.content);
+    const text = review ? encodeReviewMessage(review.batches, expandQuoteTokens(review.userText))
+      : expandQuoteTokens(item.content).replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const attachments = item.attachments;
+    const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+
+    if (!text && !hasAttachments) return 'handled';
+
+    // Contract 2.1: only these five fields travel on the bridge. Java fills a
+    // blank sessionId / runtimeSessionEpoch from the bound session, so an
+    // unknown value stays an empty string rather than a guessed one.
+    const payload = JSON.stringify({
+      steerId: opts.steerId,
+      text,
+      ...(hasAttachments ? {
+        attachments: attachments!.map(attachment => ({
+          fileName: attachment.fileName,
+          mediaType: attachment.mediaType,
+          data: attachment.data,
+        })),
+      } : {}),
+      sessionId: opts.sessionId ?? '',
+      runtimeSessionEpoch: opts.runtimeSessionEpoch ?? '',
+    });
+    if (!sendBridgeEvent('steer_message', payload)) {
+      // Without the bridge no receipt can ever arrive, so fail here instead of
+      // leaving the row waiting on a timer.
+      addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
+      return 'blocked';
+    }
+    return 'started';
+  }, [addToast, t]);
+
+  /**
    * Handle message submission (from ChatInputBox)
    */
   const handleSubmit = useCallback((content: string, attachments?: Attachment[]): MessageDispatchResult => {
@@ -647,6 +714,7 @@ export function useMessageSender({
   return {
     handleSubmit,
     executeMessage,
+    steerMessage,
     interruptSession,
     reasoningCapabilitiesUnconfirmed,
     queueRetryKey,

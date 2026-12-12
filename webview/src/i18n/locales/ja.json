@@ -114,7 +114,34 @@
       "reorderHint": "ドラッグで並べ替え、フォーカス後に矢印キーで調整",
       "mergedIntoDraft": "キューのメッセージを現在の下書きに統合しました",
       "attachmentsNotRestored": "キューに入れたメッセージの添付ファイルを復元できませんでした",
-      "editBlockedAttachments": "このメッセージの添付ファイルは復元できないため、キューに残したままにします"
+      "editBlockedAttachments": "このメッセージの添付ファイルは復元できないため、キューに残したままにします",
+      "steerNow": "実行中のターンに挿入",
+      "steerLabel": "メッセージ {{position}} をターンに挿入",
+      "steering": "このターンに挿入中…",
+      "steered": "このターンに挿入済み",
+      "requeueNow": "キューに戻す",
+      "requeueConfirm": "このメッセージは既に実行された可能性があります。キューに戻すと二重に実行されるおそれがあります。続行しますか？",
+      "steer": "実行中のターンに挿入",
+      "requeue": "キューに戻す",
+      "requeueLabel": "メッセージ {{position}} をキューに戻す"
+    },
+    "steer": {
+      "badgeUnconfirmed": "送信済み・未確認",
+      "badgeSteered": "このターンに挿入済み",
+      "badgePending": "このターンに挿入中…",
+      "undelivered": "挿入したメッセージは届きませんでした。再送できるようキューに残ります。",
+      "rejected": {
+        "no_active_turn": "このメッセージを挿入できる実行中のターンがありません。",
+        "session_mismatch": "挿入する前にセッションが切り替わりました。",
+        "runtime_closed": "挿入する前に Claude ランタイムが終了しました。",
+        "unsupported_cli_version": "この Claude CLI のバージョンは実行中のターンにメッセージを挿入できません。",
+        "invalid_steer_id": "挿入リクエストの形式が不正なため拒否されました。",
+        "invalid_session": "この挿入にはセッションの準備ができていませんでした。",
+        "attachment_limit": "実行中のターンに挿入できる添付ファイルの上限（10 件）を超えました。",
+        "message_too_large": "このメッセージは大きすぎて実行中のターンに挿入できません。",
+        "unsupported_provider": "このプロバイダーは実行中のターンにメッセージを挿入できません。",
+        "duplicate_steer_id": "このメッセージはすでに実行中のターンに挿入されています、重複しないでください。"
+      }
     },
     "closePreview": "プレビューを閉じる",
     "loadingDropdown": "読み込み中...",

@@ -601,6 +601,59 @@ public class WebviewEventQueueTest {
         );
     }
 
+    /**
+     * A steer receipt must survive a full queue: it is the only signal that
+     * settles a queue row, so losing it loses the message.
+     */
+    @Test
+    public void steerReceiptSurvivesBackpressure() {
+        List<Runnable> scheduled = new ArrayList<>();
+        List<String> scripts = new ArrayList<>();
+        WebviewEventQueue<Object> queue = newQueue(
+                new AtomicReference<>(new Object()), new AtomicBoolean(), scheduled, scripts);
+
+        for (int i = 0; i < 300; i++) {
+            queue.enqueueRaw("filler-" + i + "()");
+        }
+        assertTrue("a critical lifecycle receipt must still be accepted",
+                queue.enqueue("onSteerReceipt", "{\"steerId\":\"steer-1\",\"status\":\"undelivered\"}"));
+        while (!scheduled.isEmpty()) {
+            scheduled.remove(0).run();
+        }
+
+        assertTrue("the undelivered receipt must reach the webview",
+                String.join("\n", scripts).contains("steer-1"));
+        queue.dispose();
+    }
+
+    /**
+     * The recovery overflow ceiling is the last drop rule, and it must not take
+     * a steer receipt with it: past the ceiling other recovery events are
+     * dropped, but a lost undelivered receipt leaves its row stuck forever.
+     */
+    @Test
+    public void steerReceiptSurvivesTheRecoveryOverflowCeiling() {
+        List<Runnable> scheduled = new ArrayList<>();
+        List<String> scripts = new ArrayList<>();
+        WebviewEventQueue<Object> queue = newQueue(
+                new AtomicReference<>(new Object()), new AtomicBoolean(), scheduled, scripts);
+
+        // CRITICAL lifecycle events fill past both the soft bound (256) and the
+        // recovery overflow ceiling (512) without being drained.
+        for (int i = 0; i < 600; i++) {
+            queue.enqueue("onStreamEnd");
+        }
+        assertTrue("a steer receipt is unlossable even past the overflow ceiling",
+                queue.enqueue("onSteerReceipt", "{\"steerId\":\"steer-ceiling\",\"status\":\"undelivered\"}"));
+        while (!scheduled.isEmpty()) {
+            scheduled.remove(0).run();
+        }
+
+        assertTrue("the undelivered receipt must reach the webview",
+                String.join("\n", scripts).contains("steer-ceiling"));
+        queue.dispose();
+    }
+
     /** Long history transfers must keep every slice while respecting script batch limits. */
     @Test
     public void deliversEveryHistorySlicePastTheRecoveryOverflowCeiling() {
@@ -727,6 +780,13 @@ public class WebviewEventQueueTest {
                 WebviewEventQueue.EVENT_CLASSES.get("onTaskEvent"));
         assertEquals(EnumSet.of(WebviewEventQueue.EventClass.CRITICAL, WebviewEventQueue.EventClass.LIFECYCLE),
                 WebviewEventQueue.EVENT_CLASSES.get("onClaudeFollowUpActivity"));
+        // A steer receipt is the only signal that settles a queue row, so it is a
+        // critical lifecycle event: backpressure must never evict it, not even
+        // past the recovery overflow ceiling.
+        assertEquals(EnumSet.of(WebviewEventQueue.EventClass.CRITICAL,
+                        WebviewEventQueue.EventClass.LIFECYCLE,
+                        WebviewEventQueue.EventClass.UNLOSSABLE),
+                WebviewEventQueue.EVENT_CLASSES.get("onSteerReceipt"));
 
         // Boundaries protect the page; consecutive slices share a pending entry.
         for (String codexPage : List.of("beginCodexHistoryPage", "completeCodexHistoryPage", "codexHistoryPageError")) {

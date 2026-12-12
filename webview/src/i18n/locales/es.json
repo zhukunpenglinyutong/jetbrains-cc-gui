@@ -116,7 +116,34 @@
       "reorderHint": "Arrastra para reordenar, o usa las flechas tras enfocar",
       "mergedIntoDraft": "El mensaje en cola se añadió al borrador actual",
       "attachmentsNotRestored": "Los archivos adjuntos del mensaje en cola no se restauraron",
-      "editBlockedAttachments": "Sus archivos adjuntos no se pueden restaurar aquí, el mensaje se queda en la cola"
+      "editBlockedAttachments": "Sus archivos adjuntos no se pueden restaurar aquí, el mensaje se queda en la cola",
+      "steerNow": "Insertar en el turno en curso",
+      "steerLabel": "Insertar mensaje {{position}} en el turno",
+      "steering": "Insertando en este turno…",
+      "steered": "Insertado en este turno",
+      "requeueNow": "Volver a poner en la cola",
+      "requeueConfirm": "Puede que este mensaje ya se haya ejecutado. Volver a ponerlo en la cola puede ejecutarlo una segunda vez. ¿Continuar?",
+      "steer": "Insertar en el turno en curso",
+      "requeue": "Volver a poner en la cola",
+      "requeueLabel": "Volver a poner el mensaje {{position}} en la cola"
+    },
+    "steer": {
+      "badgeUnconfirmed": "Enviado, sin confirmar",
+      "badgeSteered": "Insertado en este turno",
+      "badgePending": "Insertando en este turno…",
+      "undelivered": "El mensaje insertado no se entregó. Permanece en la cola para que puedas enviarlo de nuevo.",
+      "rejected": {
+        "no_active_turn": "No hay ningún turno en curso en el que insertar este mensaje.",
+        "session_mismatch": "La sesión cambió antes de que se pudiera insertar este mensaje.",
+        "runtime_closed": "El entorno de Claude se cerró antes de insertar este mensaje.",
+        "unsupported_cli_version": "Esta versión de la CLI de Claude no puede insertar mensajes en un turno en curso.",
+        "invalid_steer_id": "La solicitud de inserción se rechazó por estar mal formada.",
+        "invalid_session": "La sesión no estaba lista para esta inserción.",
+        "attachment_limit": "Demasiados archivos adjuntos para insertar en un turno en curso (límite 10).",
+        "message_too_large": "Este mensaje es demasiado grande para insertarlo en un turno en curso.",
+        "unsupported_provider": "Este proveedor no puede insertar mensajes en un turno en curso.",
+        "duplicate_steer_id": "Este mensaje ya se insertó en el turno en curso, no lo repita."
+      }
     },
     "closePreview": "Cerrar vista previa",
     "loadingDropdown": "Cargando...",

@@ -45,8 +45,18 @@ import {
   emitTaskEvent,
   waitForReaderQuiescent,
   finishForegroundTurn,
+  setInterTurnSteerFolder,
 } from './runtime-lifecycle.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
+import { appendSteer } from './steer-ledger.js';
+import {
+  steerMessagePersistent,
+  resetSteerMaps,
+  tryFoldSteerFromAttachment,
+  settleSteersOnResult,
+  settleResidualPendingSteers,
+  dumpPendingSteersAsUndeliveredOnAbort,
+} from './steer-service.js';
 import {
   SESSION_CLEANUP_INTERVAL_MS,
   clearActiveTurnRuntime,
@@ -74,6 +84,12 @@ import { getClaudeCliPathOverride, claudeCliSdkOptions } from '../../utils/claud
 import { withUltracodeSetting } from './ultracode.js';
 
 const SUPPORTED_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+// Give the perpetual reader a way to recognize a steer fold that arrives after
+// the foreground result (inter-turn). Registered here because steer-service
+// imports runtime-lifecycle, so importing it there would create a cycle.
+setInterTurnSteerFolder(tryFoldSteerFromAttachment);
+
 // Individual sends own their cancellation intent. Never keep a session-level
 // tombstone that could accidentally cancel a later message in the same chat.
 const pendingSends = new Set();
@@ -366,6 +382,14 @@ _runtimeCleanupTimer.unref();
     // Create and register turnSink after beginRuntimeTurn to avoid race
     // (ensures executeTurn is ready to consume before perpetual reader can push)
     runtime.turnSink = createTurnSink();
+    // Open the steer window only after the sink exists. Any steer still pending
+    // from a previous turn (a cross-turn race the turn-end settle missed) is
+    // settled with a terminal receipt before resetSteerMaps clears it, so the
+    // webview row never silently sticks in `steering` (design §3.1: four states
+    // all visible). Then drop the per-turn bookkeeping.
+    settleResidualPendingSteers(runtime, 'cancel_refused_disposed');
+    resetSteerMaps(runtime);
+    runtime.steerWindowOpen = true;
     if (runtime.permissionModeState) {
       runtime.permissionModeState.executionScope = requestContext.executionScope || '';
     }
@@ -459,6 +483,14 @@ _runtimeCleanupTimer.unref();
         continue;
       }
 
+      // A steer consumed by the CLI arrives as a queued_command attachment
+      // whose source_uuid matches one of our pending steers. Settle it and emit
+      // the folded receipt; the raw attachment must never leak into [MESSAGE]
+      // (it would render as an opaque user row and duplicate the steer).
+      if (tryFoldSteerFromAttachment(runtime, msg)) {
+        continue;
+      }
+
       if (msg?.type === 'stream_event' && turnState.streamingEnabled) {
         turnState.hasStreamEvents = true;
         processStreamEvent(msg, turnState);
@@ -489,11 +521,26 @@ _runtimeCleanupTimer.unref();
       }
 
       if (msg?.type === 'result') {
+        // Settle pending steers before either terminal path: both the success
+        // break and the is_error throw go through here. On success the outcome
+        // travels in turnMeta for the caller (D9 conditional dispose); on error
+        // the original error text is thrown unchanged below.
+        const steerOutcome = await settleSteersOnResult(runtime, msg);
+        if (turnMeta) {
+          turnMeta.needsDispose = steerOutcome.needsDispose;
+        }
         if (msg.is_error) {
           // The SDK puts the real error text in msg.errors (array), not in
           // result/message — extractResultError covers all three so the true
-          // failure reaches the UI instead of a generic fallback.
+          // failure reaches the UI instead of a generic fallback. Error text
+          // takes precedence even if Stop landed during settlement.
           throw new Error(extractResultError(msg));
+        }
+        if (steerOutcome.deferredToAbort) {
+          // Stop landed during settlement: the abort path owns the terminal
+          // result. Throw so sendInternal's catch emits its abort terminal
+          // instead of the success:true below.
+          throw new Error('Turn aborted');
         }
         // A result belongs to the active user turn unless the SDK explicitly marks
         // it as a background task follow-up above. Result-only turns are valid.
@@ -542,6 +589,18 @@ _runtimeCleanupTimer.unref();
       }
     }
   } finally {
+    // Close the steer window before releasing the foreground sink: no new
+    // steer may be injected into a turn that is ending.
+    runtime.steerWindowOpen = false;
+    // Reader disconnect / stall can end the turn without reaching the result
+    // branch, leaving steers pending that no cancel ever answered. Settle them
+    // as undelivered (never requeued) with the shared settledSteerUuids set so an
+    // abort or result settlement cannot emit a second terminal for the same uuid.
+    // A leftover pending steer here means the CLI may still hold it, so mark the
+    // runtime for disposal (the "cancel_refused_disposed" reason must be true).
+    if (settleResidualPendingSteers(runtime, 'cancel_refused_disposed') && turnMeta) {
+      turnMeta.needsDispose = true;
+    }
     endRuntimeTurn(runtime);
     if (runtime.permissionModeState) {
       runtime.permissionModeState.executionScope = '';
@@ -712,6 +771,13 @@ async function sendInternal(params, withAttachments) {
       return { outcome: 'cancelled' };
     }
     await executeTurn(runtime, requestContext, turnMeta);
+    // A refused steer cancel at result time means the CLI already dequeued that
+    // steer as its next top-level turn. Keeping the runtime alive would run it,
+    // so dispose it here too — not only on the error path — before reporting
+    // success, so "undelivered/cancel_refused_disposed" is actually true.
+    if (runtime && !runtime.closed && turnMeta.needsDispose === true) {
+      await disposeRuntime(runtime, { removeSession });
+    }
     return { outcome: 'completed' };
   } catch (error) {
     // Only clear if this runtime still owns the pointer (not cleared by abort)
@@ -754,8 +820,13 @@ async function sendInternal(params, withAttachments) {
     }
 
     // A failed resume must retire its query too, even if the SDK returned an
-    // error result without closing the iterator.
-    if (runtime && !runtime.closed && !abortRequested && (error?.runtimeTerminated || expiredResume)) {
+    // error result without closing the iterator. A steer whose cancelAsyncMessage
+    // was refused (needsDispose) must also be disposed: the CLI may have dequeued
+    // it as a stray top-level turn, so keeping the process alive risks a double run.
+    // A plain error result with no pending steers leaves needsDispose false and
+    // keeps the runtime reusable.
+    if (runtime && !runtime.closed && !abortRequested
+        && (error?.runtimeTerminated || expiredResume || turnMeta.needsDispose === true)) {
       await disposeRuntime(runtime, { removeSession });
     }
     return wasAborted
@@ -764,6 +835,15 @@ async function sendInternal(params, withAttachments) {
   } finally {
     pendingSends.delete(pendingSend);
   }
+}
+
+/**
+ * Inject a steer into the running foreground turn. Owns the two deps
+ * steerMessagePersistent needs: buildUserMessage (module-private here) and the
+ * per-session ledger writer. Returns the same {accepted, reason?} shape.
+ */
+export async function steerPersistent(params = {}) {
+  return steerMessagePersistent(params, { buildUserMessage, appendSteer });
 }
 
 export async function sendMessagePersistent(params = {}) {
@@ -940,6 +1020,12 @@ async function withAbortTimeout(operation, timeoutMs, message) {
 async function abortRuntime(runtime) {
   if (runtime.abortPromise) return runtime.abortPromise;
   console.log('[LIFECYCLE] abortCurrentTurn epoch=' + (runtime.runtimeSessionEpoch || '(none)'));
+
+  // Every pending steer is undelivered once the process is destroyed. Do this
+  // past the idempotence gate but before clearing the sink: the shared
+  // settledSteerUuids set dedups against any result-path settlement, so each
+  // uuid gets exactly one terminal receipt even on a result/abort race.
+  dumpPendingSteersAsUndeliveredOnAbort(runtime);
 
   // Clear turnSink first to stop incoming messages, then fail it to unblock waiting take()
   const sinkToClose = runtime.turnSink;

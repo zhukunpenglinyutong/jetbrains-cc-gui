@@ -87,6 +87,15 @@ interface UserMessageHeaderProps {
   hasCopyableText: boolean;
   isQuoted: boolean;
   isCopied: boolean;
+  /** The CLI folded this steer into the running turn. */
+  isSteered?: boolean;
+  /** The steer was dispatched but the CLI has not folded it yet. */
+  isSteerPending?: boolean;
+  /**
+   * Settled by a backstop (TTL / turn end) rather than a fold receipt: the CLI
+   * may never have taken it, so the badge must not claim it was inserted.
+   */
+  isSteerUnconfirmed?: boolean;
   onQuote: () => void;
   onCopy: () => void;
   t: TFunction;
@@ -99,6 +108,9 @@ export const UserMessageHeader = memo(function UserMessageHeader({
   hasCopyableText,
   isQuoted,
   isCopied,
+  isSteered = false,
+  isSteerPending = false,
+  isSteerUnconfirmed = false,
   onQuote,
   onCopy,
   t,
@@ -109,6 +121,21 @@ export const UserMessageHeader = memo(function UserMessageHeader({
       <div className="message-timestamp-header">
         {formatTime(timestamp)}
       </div>
+      {isSteered && !isSteerUnconfirmed && (
+        <span className="message-steer-badge message-steer-badge-delivered">
+          {t('chat.steer.badgeSteered', { defaultValue: 'Inserted into this turn' })}
+        </span>
+      )}
+      {isSteerUnconfirmed && (
+        <span className="message-steer-badge message-steer-badge-unconfirmed">
+          {t('chat.steer.badgeUnconfirmed', { defaultValue: 'Sent, not confirmed' })}
+        </span>
+      )}
+      {isSteerPending && (
+        <span className="message-steer-badge message-steer-badge-pending">
+          {t('chat.steer.badgePending', { defaultValue: 'Inserting into this turn…' })}
+        </span>
+      )}
       {hasCopyableText && (
         <>
           <QuoteButton

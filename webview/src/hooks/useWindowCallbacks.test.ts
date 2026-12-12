@@ -2861,4 +2861,89 @@ describe('useWindowCallbacks integration', () => {
       }).not.toThrow();
     });
   });
+
+  describe('steer wiring', () => {
+    const steerOptions = (overrides: Partial<UseWindowCallbacksOptions> = {}) => createOptions({
+      currentProviderRef: { current: 'claude' },
+      ...overrides,
+    });
+
+    it('requests steer capabilities once per foreground Claude turn', () => {
+      const opts = steerOptions();
+      renderHook(() => useWindowCallbacks(opts));
+      const probeCalls = () => (window.sendToJava as ReturnType<typeof vi.fn>).mock.calls
+        .filter(([payload]) => payload === 'steerCapabilitiesRequest:');
+
+      act(() => { window.onStreamStart?.(); });
+      expect(probeCalls()).toHaveLength(1);
+
+      // A replay re-establishes a turn after a page reload, so it probes too.
+      act(() => { window.onStreamStart?.('replay'); });
+      expect(probeCalls()).toHaveLength(2);
+    });
+
+    it('does not probe steer capabilities for non-Claude providers', () => {
+      renderHook(() => useWindowCallbacks(steerOptions({ currentProviderRef: { current: 'codex' } })));
+
+      act(() => { window.onStreamStart?.(); });
+
+      const probeCalls = (window.sendToJava as ReturnType<typeof vi.fn>).mock.calls
+        .filter(([payload]) => payload === 'steerCapabilitiesRequest:');
+      expect(probeCalls).toHaveLength(0);
+    });
+
+    it('applies the capability answer instead of dispatching a window event', () => {
+      const applySteerCapabilities = vi.fn();
+      renderHook(() => useWindowCallbacks(steerOptions({ applySteerCapabilities })));
+      const dispatched = vi.fn();
+      window.addEventListener('steer-capabilities', dispatched);
+
+      act(() => { window.onSteerCapabilities?.(JSON.stringify({ sessionId: 's', steer: true })); });
+
+      expect(applySteerCapabilities).toHaveBeenCalledWith({ steer: true });
+      expect(dispatched).not.toHaveBeenCalled();
+      window.removeEventListener('steer-capabilities', dispatched);
+    });
+
+    it('routes receipts into the registered state machine once queue refs are wired', () => {
+      const steerCallbacksRef: { current: import('./useWindowCallbacks').SteerCallbacksApi | null } = { current: null };
+      const steerQueueRef = { current: null };
+      const steerSenderRef = { current: null };
+      renderHook(() => useWindowCallbacks(steerOptions({
+        steerQueueRef, steerSenderRef, steerCallbacksRef,
+      })));
+
+      expect(steerCallbacksRef.current).not.toBeNull();
+      expect(typeof steerCallbacksRef.current!.handleSteerFromQueue).toBe('function');
+      // The state machine owns `onSteerReceipt`; a malformed receipt must not throw.
+      expect(() => {
+        act(() => { window.onSteerReceipt?.('not json'); });
+      }).not.toThrow();
+    });
+
+    it('keeps receipts reachable through the window event when queue refs are absent', () => {
+      renderHook(() => useWindowCallbacks(steerOptions()));
+      const received = vi.fn();
+      window.addEventListener('steer-receipt', received);
+
+      act(() => { window.onSteerReceipt?.(JSON.stringify({ steerId: 's1', status: 'rejected' })); });
+
+      expect(received).toHaveBeenCalledTimes(1);
+      window.removeEventListener('steer-receipt', received);
+    });
+
+    it('releases steer attempts through the transient reset', () => {
+      const steerCallbacksRef: { current: import('./useWindowCallbacks').SteerCallbacksApi | null } = { current: null };
+      renderHook(() => useWindowCallbacks(steerOptions({
+        steerQueueRef: { current: null },
+        steerSenderRef: { current: null },
+        steerCallbacksRef,
+      })));
+      const resetSteerState = vi.spyOn(steerCallbacksRef.current!, 'resetSteerState');
+
+      act(() => { window.__resetTransientUiState?.(); });
+
+      expect(resetSteerState).toHaveBeenCalledTimes(1);
+    });
+  });
 });

@@ -1151,6 +1151,12 @@ export interface ChatInputBoxProps {
   onEditFromQueue?: (id: string) => void;
   /** Reorder message queue callback (orderedIds[0] executes first) */
   onReorderQueue?: (orderedIds: string[]) => void;
+  /** Put a `steered-failed` row back in the queue as `queued` (in place) */
+  onRequeue?: (id: string) => void;
+  /** Inject a queued row into the running turn */
+  onSteer?: (id: string) => void;
+  /** Whether the live runtime accepts steers (capability gate, design §2.1) */
+  canSteer?: boolean;
 
   /** Whether auto open file is enabled */
   autoOpenFileEnabled?: boolean;

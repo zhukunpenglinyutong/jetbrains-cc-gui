@@ -83,24 +83,219 @@ export const preserveMessageIdentity = (
 };
 
 /**
+ * Read a steer field (`steerId` / `steerPending`) from either the message or
+ * its raw. Java forwards the raw form on replayed rows, while the optimistic
+ * bubble created by `steerCallbacks` sets both.
+ */
+const readSteerField = (message: ClaudeMessage, field: 'steerId' | 'steerPending'): unknown => {
+  const raw = parseRawMessage(message.raw);
+  if (raw && raw[field] !== undefined) return raw[field];
+  return message[field];
+};
+
+/** Frontend steer attempt id carried by a user row, if any. */
+export const getSteerIdOfMessage = (message: ClaudeMessage): string | undefined => {
+  if (message.type !== 'user') return undefined;
+  const steerId = readSteerField(message, 'steerId');
+  return typeof steerId === 'string' && steerId ? steerId : undefined;
+};
+
+/** True while a steer bubble is still waiting for the CLI to fold it. */
+export const isSteerPendingMessage = (message: ClaudeMessage): boolean =>
+  message.type === 'user' && readSteerField(message, 'steerPending') === true;
+
+/**
+ * Whether a transcript row exists only in the webview.
+ *
+ * A steer bubble is frontend-only: Java adds no row for it and reloaded history
+ * rows carry `steered` but no `steerId`, so the bubble survives for the whole
+ * session. It must never be counted when translating Java's message index into
+ * a slice of the webview list (review round 2, blocker 1).
+ */
+export const isWebviewOnlySteerRow = (message: ClaudeMessage): boolean =>
+  message.type === 'user' && getSteerIdOfMessage(message) !== undefined;
+
+/**
+ * Slice `list` so it ends at Java's `backendIndex`, ignoring webview-only
+ * steer bubbles when counting.
+ *
+ * `processMessageTail` receives an index into Java's list. Steer bubbles are
+ * not in that list, so counting them shifts every later row by one and the
+ * slice drops the user's next message until a full reload. `backendIndex` is
+ * relative to `list.slice(prependedCount)`.
+ *
+ * Bubbles inside the kept range are RETAINED (they are still the only copy of
+ * that steer in the transcript); they simply do not consume a backend index.
+ *
+ * @param list          the current webview transcript (prepended history included)
+ * @param prependedCount rows prepended from paged history, which Java does not know
+ * @param backendIndex  index into Java's message list
+ * @returns prepended rows plus the rows Java knows about up to `backendIndex`
+ */
+export const sliceBackendPrefix = (
+  list: ClaudeMessage[],
+  prependedCount: number,
+  backendIndex: number,
+): ClaudeMessage[] => {
+  let remaining = backendIndex;
+  let cut = prependedCount;
+  for (let i = prependedCount; i < list.length; i += 1) {
+    const row = list[i];
+    // A webview-only steer row consumes no backend index but is still kept.
+    if (!isWebviewOnlySteerRow(row)) {
+      if (remaining === 0) break;
+      remaining -= 1;
+    }
+    cut = i + 1;
+  }
+  return list.slice(0, cut);
+};
+
+/**
+ * Place a steer bubble where it actually happened.
+ *
+ * A steer bubble is a frontend-only row: while the turn is live the backend
+ * never carries it, so every snapshot re-attaches it here. Appending it to the
+ * end of the list sinks it below every row the backend added since — including
+ * a normal message the user sent after the steer — which is what made the
+ * "Inserted into this turn" rows pile up at the bottom of the transcript.
+ *
+ * The bubble carries the moment it was dispatched and every transcript row
+ * carries the moment it happened, so the bubble is inserted before the first
+ * row that is newer than it. Rows without a usable timestamp carry no opinion
+ * and never move the bubble.
+ */
+const insertSteerBubbleByTime = (
+  list: ClaudeMessage[],
+  bubble: ClaudeMessage,
+): ClaudeMessage[] => {
+  const bubbleTime = getMessageTimestampMs(bubble);
+  if (bubbleTime === undefined) return [...list, bubble];
+  let insertAt = list.length;
+  for (let i = 0; i < list.length; i += 1) {
+    const rowTime = getMessageTimestampMs(list[i]);
+    if (rowTime !== undefined && rowTime > bubbleTime) {
+      insertAt = i;
+      break;
+    }
+  }
+  return [...list.slice(0, insertAt), bubble, ...list.slice(insertAt)];
+};
+
+/**
+ * Keep every steer bubble that the snapshot does not carry.
+ *
+ * A steer bubble lives only in the transcript: the daemon drops the
+ * `queued_command` attachment and Java inserts no live row, so a snapshot taken
+ * before the history rewrite has no copy of it — neither while pending nor
+ * after the fold. Pending bubbles are matched by `steerId` only (never by text,
+ * since two steers can repeat the same words).
+ *
+ * A folded bubble has been persisted as a plain user row, so it is dropped once
+ * the snapshot carries one more user row with the same text than the previous
+ * list had besides the bubble itself. Counting (not mere presence) keeps a
+ * steer whose words repeat an earlier message from vanishing on the next
+ * snapshot before its own copy lands.
+ */
+const keepSteerBubbles = (
+  prevList: ClaudeMessage[],
+  nextList: ClaudeMessage[],
+  skip: ReadonlySet<ClaudeMessage> = new Set(),
+): ClaudeMessage[] => {
+  if (prevList.length === 0) return nextList;
+  const knownSteerIds = new Set<string>();
+  const nextTextCounts = new Map<string, number>();
+  for (const message of nextList) {
+    const steerId = getSteerIdOfMessage(message);
+    if (steerId) knownSteerIds.add(steerId);
+    if (message.type === 'user') {
+      const text = getUserMessageComparableContent(message);
+      if (text) nextTextCounts.set(text, (nextTextCounts.get(text) ?? 0) + 1);
+    }
+  }
+  const countText = (list: ClaudeMessage[], text: string, exclude?: ClaudeMessage): number =>
+    list.reduce((count, message) => (
+      message !== exclude && message.type === 'user'
+        && getUserMessageComparableContent(message) === text
+        ? count + 1
+        : count
+    ), 0);
+  let kept: ClaudeMessage[] | null = null;
+  for (const message of prevList) {
+    if (message.type !== 'user' || skip.has(message)) continue;
+    const steerId = getSteerIdOfMessage(message);
+    // Only rows this module created or the CLI folded are candidates.
+    if (!steerId && !isSteerPendingMessage(message)) continue;
+    if (steerId && knownSteerIds.has(steerId)) continue;
+    if (!isSteerPendingMessage(message)) {
+      // Folded: drop it once the snapshot gained its persisted copy.
+      const text = getUserMessageComparableContent(message);
+      if (text) {
+        const previousOtherCopies = countText(prevList, text, message);
+        if ((nextTextCounts.get(text) ?? 0) > previousOtherCopies) continue;
+      }
+    }
+    if (!kept) kept = [...nextList];
+    kept = insertSteerBubbleByTime(kept, message);
+    if (steerId) knownSteerIds.add(steerId);
+  }
+  return kept ?? nextList;
+};
+
+/**
  * If the previous list ended with an optimistic user message that has not yet
  * been matched by a backend message, keep it appended to nextList.
  * Also merges attachment blocks from the optimistic message into the matched
  * backend message so non-image file attachments remain visible.
+ *
+ * Pending steer bubbles anywhere in the previous list are preserved by steerId
+ * first, so a snapshot that has not folded them yet cannot drop them.
  */
 export const appendOptimisticMessageIfMissing = (
   prevList: ClaudeMessage[],
   nextList: ClaudeMessage[],
 ): ClaudeMessage[] => {
+  // Steer bubbles are re-appended before the optimistic-tail check, so a
+  // snapshot that has not folded them yet can never drop them — not even when
+  // the tail is a non-optimistic row (the early return below).
   const lastPrev = prevList[prevList.length - 1];
-  if (!lastPrev?.isOptimistic) return nextList;
+  const isOptimisticTail = lastPrev?.isOptimistic === true;
+  // An optimistic tail that is also a pending steer is handled by the original
+  // merge (its text/time match must win); only the other steers are re-appended.
+  const withSteers = keepSteerBubbles(
+    prevList,
+    nextList,
+    isOptimisticTail && isSteerPendingMessage(lastPrev) ? new Set([lastPrev]) : undefined,
+  );
+  if (!isOptimisticTail) return withSteers;
+  return appendLastOptimisticMessage(prevList, withSteers);
+};
 
-  const optimisticMsg = lastPrev;
+/** Original optimistic-tail merge, run against the snapshot plus kept steers. */
+const appendLastOptimisticMessage = (
+  prevList: ClaudeMessage[],
+  nextList: ClaudeMessage[],
+): ClaudeMessage[] => {
+  const optimisticMsg = prevList[prevList.length - 1];
   const optimisticText = getUserMessageComparableContent(optimisticMsg);
   const optimisticTime = getMessageTimestampMs(optimisticMsg) ?? Number.NaN;
+  // A pending steer is deduplicated by steerId only (R1-5): a backend row that
+  // merely repeats its text — an earlier "continue", or a second steer with the
+  // same words — is not its copy, so the content-only drop below must not run.
+  const isPendingSteerTail = isSteerPendingMessage(optimisticMsg);
 
   const matchFn = (m: ClaudeMessage) => {
     if (m.type !== 'user') return false;
+    // A pending steer bubble is matched ONLY by its own steerId — never by
+    // text or time. Two "continue" steers sent a second apart have distinct
+    // ids but identical words; a text/time match collapsed the second bubble
+    // onto the first row on refresh (review item R3). When the snapshot does
+    // carry the copy it is matched here and deduplicated; otherwise the
+    // pending-steer branch at the end re-attaches the bubble by id.
+    if (isPendingSteerTail) {
+      const pendingId = getSteerIdOfMessage(optimisticMsg);
+      return !!pendingId && getSteerIdOfMessage(m) === pendingId;
+    }
     if (getUserMessageComparableContent(m) !== optimisticText) return false;
     const candidateTime = getMessageTimestampMs(m) ?? Number.NaN;
     if (!Number.isFinite(candidateTime) || !Number.isFinite(optimisticTime)) return false;
@@ -108,7 +303,7 @@ export const appendOptimisticMessageIfMissing = (
   };
 
   let matchedIndex = nextList.findIndex(matchFn);
-  if (matchedIndex < 0 && optimisticText) {
+  if (matchedIndex < 0 && optimisticText && !isPendingSteerTail) {
     for (let i = nextList.length - 1; i >= 0; i -= 1) {
       const candidate = nextList[i];
       if (candidate?.type !== 'user') continue;
@@ -147,7 +342,7 @@ export const appendOptimisticMessageIfMissing = (
     // The previous "optimistic is newer than everything in the snapshot" time
     // heuristic could not tell these apart and dropped case 2 as well — that was
     // the "my message disappears but the agent answers it" bug.
-    if (optimisticText) {
+    if (optimisticText && !isPendingSteerTail) {
       const backendCopyExists = nextList.some(
         (m) => m.type === 'user' && getUserMessageComparableContent(m) === optimisticText,
       );
@@ -155,6 +350,13 @@ export const appendOptimisticMessageIfMissing = (
         return nextList;
       }
     }
+    // The steer row is already in `nextList` when the pending-steer pass above
+    // re-appended it; appending the same object again would duplicate it.
+    if (nextList.includes(optimisticMsg)) return nextList;
+    // A pending steer bubble belongs where it was dispatched, not at the end of
+    // the list: appending it would sink it below every row the backend added
+    // after the steer (see insertSteerBubbleByTime).
+    if (isPendingSteerTail) return insertSteerBubbleByTime(nextList, optimisticMsg);
     return [...nextList, optimisticMsg];
   }
 

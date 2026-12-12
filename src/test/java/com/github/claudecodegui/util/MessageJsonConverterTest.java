@@ -131,7 +131,9 @@ public class MessageJsonConverterTest {
         assertEquals("uuid-1", transportRaw.get("uuid").getAsString());
         assertEquals("assistant", transportRaw.get("type").getAsString());
         assertFalse(transportRaw.has("sessionId"));
-        assertFalse(transportRaw.has("parentUuid"));
+        // The daemon's steered-row rewrite keeps uuid/parentUuid/timestamp
+        // together; the transport must not cut parentUuid out of that set.
+        assertEquals("parent-1", transportRaw.get("parentUuid").getAsString());
         // Top-level usage is session-cumulative status-bar data, never per message.
         assertFalse(transportRaw.has("usage"));
         // The transcript timestamp lets the webview rebuild a restored turn's duration.
@@ -175,7 +177,7 @@ public class MessageJsonConverterTest {
         JsonObject transportRaw = MessageJsonConverter.truncateRawForTransport(raw);
 
         assertFalse(transportRaw.has("cwd"));
-        assertFalse(transportRaw.has("parentUuid"));
+        assertEquals("parent-2", transportRaw.get("parentUuid").getAsString());
 
         JsonObject transportToolResult = transportRaw
                 .getAsJsonObject("message")
@@ -185,5 +187,21 @@ public class MessageJsonConverterTest {
 
         assertEquals("tool-1", transportToolResult.get("tool_use_id").getAsString());
         assertTrue(transportToolResult.get("content").getAsString().contains("truncated"));
+    }
+
+    /** A steered user row keeps its provenance so the webview can render it. */
+    @Test
+    public void steeredRowKeepsProvenanceFieldsThroughTransport() {
+        JsonObject raw = JsonParser.parseString("""
+                {"type":"user","uuid":"user-uuid","steered":true,"steerId":"steer-1","rowUuid":"row-1",
+                 "message":{"role":"user","content":[{"type":"text","text":"use the other file"}]}}
+                """).getAsJsonObject();
+
+        JsonObject transportRaw = MessageJsonConverter.truncateRawForTransport(raw);
+
+        assertTrue(transportRaw.get("steered").getAsBoolean());
+        assertEquals("steer-1", transportRaw.get("steerId").getAsString());
+        assertEquals("row-1", transportRaw.get("rowUuid").getAsString());
+        assertEquals("user-uuid", transportRaw.get("uuid").getAsString());
     }
 }

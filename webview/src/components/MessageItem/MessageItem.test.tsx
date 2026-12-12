@@ -628,3 +628,30 @@ describe('MessageItem token usage display', () => {
     expect((tokens.getAttribute('title') ?? '')).not.toContain('思考');
   });
 });
+
+describe('steer badge renders from raw.steered on reload', () => {
+  // F-8: the history reload path stamps raw.steered only (no top-level steered),
+  // so the delivered badge must not disappear after a reload.
+  it('renders the delivered badge when only raw.steered is set (history reload)', () => {
+    const { container } = renderMessageItem({
+      type: 'user',
+      content: 'steered reloaded message',
+      timestamp: '2026-12-08T12:00:00.000Z',
+      raw: { steered: true, steerId: 'steer-1' } as any,
+    } as ClaudeMessage);
+
+    expect(container.querySelector('.message-steer-badge-delivered')).not.toBeNull();
+    cleanup();
+  });
+
+  it('does not render the delivered badge without steered', () => {
+    const { container } = renderMessageItem({
+      type: 'user',
+      content: 'plain message',
+      raw: {} as any,
+    } as ClaudeMessage);
+
+    expect(container.querySelector('.message-steer-badge-delivered')).toBeNull();
+    cleanup();
+  });
+});

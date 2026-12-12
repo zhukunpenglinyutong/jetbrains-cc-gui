@@ -262,7 +262,9 @@ final class WebviewEventQueue<T> {
                 }
                 // Recovery points must survive ordinary backpressure. History
                 // slices share entries; other recovery calls are one-shot edges.
-                if (pending.size() >= MAX_RECOVERY_OVERFLOW_EVENTS) {
+                // An UNLOSSABLE event is a terminal signal whose loss would wedge
+                // UI state forever, so it is admitted past the ceiling as well.
+                if (pending.size() >= MAX_RECOVERY_OVERFLOW_EVENTS && !isUnlossable(call)) {
                     LOG.warn("Dropping recovery event past the overflow ceiling: "
                             + (call.functionName != null ? call.functionName : "raw"));
                     return false;
@@ -455,6 +457,12 @@ final class WebviewEventQueue<T> {
         LIFECYCLE,
         /** Consecutive slices of one history page occupy one pending entry. */
         HISTORY_APPEND,
+        /**
+         * The only signal that settles a piece of UI state. Never dropped, not
+         * even past the recovery overflow ceiling: losing it leaves that state
+         * stuck forever, so it may grow the queue instead.
+         */
+        UNLOSSABLE,
     }
 
     /** Package-private so the classification is pinned by a test, like a schema. */
@@ -483,6 +491,11 @@ final class WebviewEventQueue<T> {
         classes.put("notifySessionSupplierBindingChanged", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("onBlockReset", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("onTaskEvent", EnumSet.of(EventClass.LIFECYCLE));
+        // A steer receipt is the only signal that settles a queue row. Losing an
+        // undelivered receipt loses the message, so it must survive backpressure
+        // at every level, including the recovery overflow ceiling.
+        classes.put("onSteerReceipt", EnumSet.of(
+                EventClass.CRITICAL, EventClass.LIFECYCLE, EventClass.UNLOSSABLE));
         classes.put("onClaudeFollowUpActivity", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         // A page is meaningful only when every slice arrives. Keep its slices
         // together under backpressure, then drain them within the script limit.
@@ -613,6 +626,10 @@ final class WebviewEventQueue<T> {
 
     private static boolean isCriticalLifecycle(JsCall<?> call) {
         return hasClass(call, EventClass.CRITICAL);
+    }
+
+    private static boolean isUnlossable(JsCall<?> call) {
+        return hasClass(call, EventClass.UNLOSSABLE);
     }
 
     /**

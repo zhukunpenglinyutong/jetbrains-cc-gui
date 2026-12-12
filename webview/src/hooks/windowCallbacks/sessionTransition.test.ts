@@ -51,7 +51,16 @@ describe('buildResetTransientUiState', () => {
     expect(setStartupHistoryLoadState).toHaveBeenCalledWith(null);
   });
 
-  it('resets without a queue clearer when the option is absent', () => {
+  it('releases steer attempts as part of the reset', () => {
+    const resetSteerState = vi.fn();
+    const reset = buildResetTransientUiState(buildOptions({ resetSteerState }));
+
+    reset();
+
+    expect(resetSteerState).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets without steer cleanup when the option is absent', () => {
     const reset = buildResetTransientUiState(buildOptions());
 
     expect(() => {

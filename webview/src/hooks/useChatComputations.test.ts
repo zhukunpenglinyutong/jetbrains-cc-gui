@@ -448,3 +448,62 @@ describe('deriveSessionTitle', () => {
     expect(derive({ messages: [user('abcdefghijklmnopqrstuvwxyz')] })).toBe('abcdefghijklmno...');
   });
 });
+
+describe('rewind anchors skip steered rows', () => {
+  afterEach(cleanup);
+  const translate = ((key: string) => key) as TFunction;
+  const text = (message: ClaudeMessage) => message.content ?? '';
+  const blocks = (message: ClaudeMessage): ClaudeContentBlock[] =>
+    (message as TestMessage).__blocks ?? [];
+  const editTool = (id: string): ClaudeContentBlock =>
+    ({ type: 'tool_use', id, name: 'edit_file', input: { Path: '/a.ts' } });
+  const steered = (content: string, steerId = 'steer-1'): ClaudeMessage =>
+    ({ type: 'user', content, raw: { steered: true, steerId } } as ClaudeMessage);
+  const mount = (messages: ClaudeMessage[]) => renderHook(() => useChatComputations({
+    t: translate, messages, mergedMessages: messages,
+    subagentHistories: {}, customSessionTitle: null, restoredSessionTitle: null,
+    streamingActive: false, currentProvider: 'claude', currentSessionId: 'session-a',
+    currentSessionIdRef: { current: 'session-a' }, getMessageText: text, getContentBlocks: blocks,
+  }));
+
+  it('keeps the original question as the only rewind anchor', () => {
+    // question, edit tool_use, steered insert, edit tool_use, assistant
+    const messages: ClaudeMessage[] = [
+      user('original question'),
+      assistant([editTool('t1')]),
+      steered('use the other file'),
+      assistant([editTool('t2')]),
+      assistant([]),
+    ];
+    const { result } = mount(messages);
+
+    const anchors = result.current.rewindableMessages.map(entry => entry.messageIndex);
+    // Only the original question is offered; the steered row is an insert.
+    expect(anchors).toEqual([0]);
+  });
+
+  it('still scans past a steered row for a later file-modifying tool', () => {
+    // The tool call after the insert belongs to the same turn, so the question
+    // stays rewindable even though the insert sits between them.
+    const messages: ClaudeMessage[] = [
+      user('original question'),
+      steered('insert'),
+      assistant([editTool('t1')]),
+      assistant([]),
+    ];
+    const { result } = mount(messages);
+
+    expect(result.current.rewindableMessages.map(entry => entry.messageIndex)).toEqual([0]);
+  });
+
+  it('offers no anchor for a steered row even when a tool follows it', () => {
+    const messages: ClaudeMessage[] = [
+      steered('insert'),
+      assistant([editTool('t1')]),
+      assistant([]),
+    ];
+    const { result } = mount(messages);
+
+    expect(result.current.rewindableMessages).toEqual([]);
+  });
+});

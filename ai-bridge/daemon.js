@@ -43,8 +43,11 @@ import {
   resetRuntimePersistent,
   getContextUsagePersistent,
   getSnapshot as getClaudeRuntimeSnapshot,
-  setPermissionModePersistent
+  setPermissionModePersistent,
+  steerPersistent,
 } from './services/claude/persistent-query-service.js';
+import { isSteerCapable } from './services/claude/steer-service.js';
+import { getRuntimeForSession, getActiveTurnRuntime } from './services/claude/runtime-registry.js';
 import {
   sendMessagePersistent as grokSendPersistent,
   preconnectPersistent as grokPreconnectPersistent,
@@ -960,6 +963,78 @@ async function runDaemonMain() {
           _originalStderrWrite(`[daemon] setPermissionMode error: ${e.message}\n`, 'utf8');
           writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });
         });
+      return;
+    }
+
+    // Steer injects a queued message into the RUNNING foreground turn, so it
+    // bypasses the command queue exactly like setPermissionMode. It must run
+    // fire-and-forget and emit its own done via writeRawLine: it never owns
+    // activeRequestId, and the authoritative receipt is sent out-of-band by
+    // steer-service through emitDaemonEvent (not on this request's stream).
+    if (request.method === 'claude.steer') {
+      const steerId = request.id || '0';
+      const params = request.params || {};
+      Promise.resolve()
+        .then(() => steerPersistent(params))
+        .then((result) => {
+          if (result?.accepted) {
+            writeRawLine({
+              id: steerId,
+              done: true,
+              success: true,
+              result: { accepted: true, steerId: params.steerId, steerUuid: result.steerUuid },
+            });
+          } else {
+            writeRawLine({
+              id: steerId,
+              done: true,
+              success: false,
+              result: { accepted: false, steerId: params.steerId, reason: result?.reason },
+            });
+          }
+        })
+        .catch((e) => {
+          // Keep the failure on this request's done line; never throw into the
+          // process-level uncaughtException/unhandledRejection handlers.
+          _originalStderrWrite(`[daemon] claude.steer error: ${e.message}\n`, 'utf8');
+          writeRawLine({
+            id: steerId,
+            done: true,
+            success: false,
+            result: { accepted: false, steerId: params.steerId, reason: e?.message || String(e) },
+          });
+        });
+      return;
+    }
+
+    // Capability probe for the steer gate. Source of truth for webview's
+    // capabilities.steer; no state cached here. Never owns activeRequestId.
+    if (request.method === 'claude.getCapabilities') {
+      const capId = request.id || '0';
+      const params = request.params || {};
+      try {
+        const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+        // A specific session that has no runtime yet must NOT borrow another
+        // session's capability: that runtime belongs to a different session and
+        // a real steer against this one would then be rejected session_mismatch.
+        // Only an anonymous probe (no sessionId) falls back to the active turn.
+        const runtime = sessionId ? getRuntimeForSession(sessionId) : getActiveTurnRuntime();
+        writeRawLine({
+          id: capId,
+          done: true,
+          success: true,
+          result: { steer: isSteerCapable(runtime) },
+        });
+      } catch (e) {
+        // Every request writes a done line; never leak to the process handler.
+        _originalStderrWrite(`[daemon] claude.getCapabilities error: ${e.message}\n`, 'utf8');
+        writeRawLine({
+          id: capId,
+          done: true,
+          success: false,
+          error: e?.message || String(e),
+        });
+      }
       return;
     }
 

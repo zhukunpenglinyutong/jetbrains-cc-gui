@@ -201,6 +201,16 @@ interface Window {
   /** Native inter-turn work begins with main-session output and ends on result or runtime disposal. */
   onClaudeFollowUpActivity?: (sessionId: string, active: 'true' | 'false') => void;
 
+  /**
+   * Authoritative steer receipt: { steerId, sessionId, status, steerUuid?,
+   * rowUuid?, atResult?, reason? }. status is accepted | folded | undelivered |
+   * rejected; it is the only signal that settles a steered queue row.
+   */
+  onSteerReceipt?: (json: string) => void;
+
+  /** Live runtime steer capability: { sessionId, steer }. */
+  onSteerCapabilities?: (json: string) => void;
+
   /** Structured native Codex app-server event envelope. */
   onCodexRuntimeEvent?: (eventJson: string) => void;
   /** Native Codex catalog/history response envelope. */

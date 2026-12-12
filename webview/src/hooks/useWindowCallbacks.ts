@@ -16,11 +16,21 @@ import type { PlanApprovalRequest } from '../components/PlanApprovalDialog';
 import type { RewindRequest } from '../components/RewindDialog';
 import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import { registerWindowCallbacks } from './windowCallbacks/registerCallbacks';
+import type {
+  SteerCallbacksApi,
+  SteerFoldedInfo,
+  SteerQueueApi,
+  SteerSenderApi,
+} from './windowCallbacks/registerCallbacks/steerCallbacks';
 import { sendBridgeEvent } from '../utils/bridge';
 import type { StartupHistoryLoadState } from '../types/startupHistory';
 
 // Re-export from messageSync to avoid duplicate definition
 export { OPTIMISTIC_MESSAGE_TIME_WINDOW } from './windowCallbacks/messageSync';
+
+// Steer types are part of this hook's options; re-export them so callers can
+// wire the queue/sender refs without reaching into the callback module.
+export type { SteerCallbacksApi, SteerFoldedInfo, SteerQueueApi, SteerSenderApi };
 
 export interface ContextInfo {
   file: string;
@@ -153,6 +163,23 @@ export interface UseWindowCallbacksOptions {
 
   /** Stores the CLI-derived title carried by a Claude history page payload. */
   setRestoredSessionTitle: React.Dispatch<React.SetStateAction<RestoredSessionTitle | null>>;
+
+  // ── Steer (all optional: providers and builds without steer wiring) ──
+  /**
+   * Queue API for steer rows, resolved through a ref because callbacks are
+   * registered once on mount, before the message queue hook exists.
+   */
+  steerQueueRef?: MutableRefObject<SteerQueueApi | null>;
+  /** Sender API (`steerMessage`), resolved through a ref for the same reason. */
+  steerSenderRef?: MutableRefObject<SteerSenderApi | null>;
+  /** Streaming-layer hook for a delivered steer (W5 renders atResult folds). */
+  onSteerFolded?: (info: SteerFoldedInfo) => void;
+  /** Filled with the registered state machine so callers can settle/steer. */
+  steerCallbacksRef?: MutableRefObject<SteerCallbacksApi | null>;
+  /** Applies a capability answer from `onSteerCapabilities`. */
+  applySteerCapabilities?: (capabilities: { steer: boolean }) => void;
+  /** Resets the capability on session/provider switch (no stale `steer:true`). */
+  resetSteerCapabilities?: () => void;
 }
 
 export function useWindowCallbacks(options: UseWindowCallbacksOptions): void {

@@ -2854,6 +2854,25 @@ public class ClaudeChatWindow {
                         deferredReload.defer(interTurnSessionId);
                         scheduleDeferredReloadSafetyDrain();
                     }
+                } else if ("steer_result".equals(event)) {
+                    // Authoritative steer receipt: accepted / folded / undelivered /
+                    // rejected. Filtered by sessionId only, never by epoch — an
+                    // atResult fold or an abort-time undelivered is emitted at the
+                    // turn boundary, where the epoch may already have been reset.
+                    // A late receipt for a session the user left is dropped here.
+                    if (!isSteerResultForSession(this.session, data)) {
+                        return;
+                    }
+                    // Retire the host-side in-flight record before forwarding: the
+                    // attempt is settled, so it must not be mistaken for a duplicate
+                    // if the webview ever steers under the same id again.
+                    if (isTerminalSteerStatus(data)) {
+                        ClaudeSession settled = this.session;
+                        if (settled != null && data.has("steerId") && data.get("steerId").isJsonPrimitive()) {
+                            settled.onSteerTerminalReceipt(data.get("steerId").getAsString());
+                        }
+                    }
+                    this.callJavaScript("onSteerReceipt", JsUtils.escapeJs(data.toString()));
                 }
             };
             this.claudeSDKBridge.addDaemonEventListener(this.titleEventListener);
@@ -2957,6 +2976,48 @@ public class ClaudeChatWindow {
         // The epoch distinguishes a reopened transcript from its retired runtime.
         return sessionId != null && sessionId.isJsonPrimitive() && sessionId.getAsString().equals(current.getSessionId())
                 && (epoch == null || epoch.isJsonNull() || epoch.isJsonPrimitive() && epoch.getAsString().equals(current.getRuntimeSessionEpoch()));
+    }
+
+    /**
+     * Whether a steer receipt belongs to the session this window is showing.
+     *
+     * <p>Deliberately compares the session id only. An {@code atResult} fold or
+     * an abort-time {@code undelivered} is emitted at the turn boundary, where
+     * the runtime epoch may already have been reset; requiring an epoch match
+     * would drop exactly those terminal receipts and leave the row steering
+     * forever. Session identity is the invariant that matters here.
+     *
+     * @param current the window's current session, may be null
+     * @param data    the steer_result payload
+     * @return true when the receipt names the current Claude session
+     */
+    static boolean isSteerResultForSession(ClaudeSession current, JsonObject data) {
+        if (current == null || !"claude".equals(current.getProvider()) || data == null) {
+            return false;
+        }
+        JsonElement sessionId = data.get("sessionId");
+        if (sessionId == null || !sessionId.isJsonPrimitive() || !sessionId.getAsJsonPrimitive().isString()) {
+            return false;
+        }
+        String currentSessionId = current.getSessionId();
+        return currentSessionId != null && currentSessionId.equals(sessionId.getAsString());
+    }
+
+    /**
+     * Whether a steer receipt settles its attempt for good.
+     *
+     * <p>Only these statuses release the host-side in-flight record; an
+     * {@code accepted} receipt still leaves the steer pending in the daemon.
+     *
+     * @param data steer_result payload
+     * @return true for folded, undelivered and rejected
+     */
+    static boolean isTerminalSteerStatus(JsonObject data) {
+        if (data == null || !data.has("status") || !data.get("status").isJsonPrimitive()) {
+            return false;
+        }
+        String status = data.get("status").getAsString();
+        return "folded".equals(status) || "undelivered".equals(status) || "rejected".equals(status);
     }
 
     /**

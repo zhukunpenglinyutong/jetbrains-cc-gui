@@ -67,6 +67,7 @@ public class ClaudeSession {
     private final SessionProviderRouter providerRouter;
     private final SessionSendService sendService;
     private final SessionMessageOrchestrator messageOrchestrator;
+    private final SessionSteerService steerService;
 
     // Callback facade
     private final SessionCallbackFacade callbackFacade;
@@ -222,6 +223,25 @@ public class ClaudeSession {
          */
         default void onClaudeHistoryPageError(String sessionId, String message) {
         }
+
+        /**
+         * Called with an authoritative steer receipt (accepted, folded,
+         * undelivered or rejected).
+         *
+         * @param receipt {steerId, sessionId, status, steerUuid?, rowUuid?,
+         *                atResult?, reason?}
+         */
+        default void onSteerReceipt(JsonObject receipt) {
+        }
+
+        /**
+         * Called with the live runtime's steer capability, the only source for
+         * the webview's {@code capabilities.steer}.
+         *
+         * @param capabilities {sessionId, steer}
+         */
+        default void onSteerCapabilities(JsonObject capabilities) {
+        }
     }
 
     public ClaudeSession(
@@ -269,6 +289,8 @@ public class ClaudeSession {
         this.zcodeSDKBridge = zcodeSDKBridge;
         this.providerRouter = new SessionProviderRouter(
                 claudeSDKBridge, codexSDKBridge, cliBridges, this.grokSDKBridge, this.zcodeSDKBridge);
+        this.steerService = new SessionSteerService(
+                claudeSDKBridge, callbackFacade::notifySteerReceipt);
         this.sendService = new SessionSendService(
                 project,
                 state,
@@ -561,6 +583,9 @@ public class ClaudeSession {
             }
             this.state.setCodexCwdExplicit(false);
             this.state.setRestoredSessionId(sessionId);
+            // A pending steer belongs to the session it was injected into; it must
+            // not settle (or be retried) against the newly selected one.
+            this.steerService.onSessionReplaced(sessionId);
             if (sessionId != null && !sessionId.trim().isEmpty()) {
                 // Restored controls already use this default route before a send exists.
                 // Keep Stop and the next send on that same runtime instead of claiming another writer.
@@ -1301,6 +1326,151 @@ public class ClaudeSession {
      */
     public String getRuntimeSessionEpoch() {
         return state.getRuntimeSessionEpoch();
+    }
+
+    /**
+     * Inject a queued message into the live turn of this session.
+     *
+     * <p>Only Claude can steer; any other provider is refused before a dispatch
+     * so the webview row can return to the queue. The session id and epoch are
+     * read here, under the bound state, rather than passed in by the handler.
+     *
+     * @param steerId     webview attempt id, echoed back unchanged
+     * @param text        user text, references resolved by this session
+     * @param attachments optional attachments
+     * @return completion of the dispatch attempt
+     */
+    public CompletableFuture<Void> steer(
+            String steerId,
+            String text,
+            List<Attachment> attachments
+    ) {
+        return steer(steerId, text, attachments, null, null);
+    }
+
+    /**
+     * Inject a queued message into the live turn of this session, using the
+     * identity the webview captured when it steered.
+     *
+     * <p>The payload identity is preferred over the current bound state: between
+     * the webview's click and this dispatch the session id can be rewritten (a
+     * launch backfill, a history transition) or the epoch can roll over, and the
+     * daemon's {@code idsMatch} check is what refuses a steer aimed at a turn
+     * that has already ended. Restamping with the current identity would make
+     * that check pass against the wrong turn.
+     *
+     * @param steerId             webview attempt id, echoed back unchanged
+     * @param text                user text, references resolved by this session
+     * @param attachments         optional attachments
+     * @param payloadSessionId    session id captured by the webview, or null
+     * @param payloadEpoch        runtime epoch captured by the webview, or null
+     * @return completion of the dispatch attempt
+     */
+    public CompletableFuture<Void> steer(
+            String steerId,
+            String text,
+            List<Attachment> attachments,
+            String payloadSessionId,
+            String payloadEpoch
+    ) {
+        String provider = state.getProvider();
+        if (!"claude".equals(provider)) {
+            JsonObject receipt = new JsonObject();
+            receipt.addProperty("steerId", steerId != null ? steerId : "");
+            receipt.addProperty("sessionId", state.getSessionId() != null ? state.getSessionId() : "");
+            receipt.addProperty("status", SteerReceiptMapper.REJECTED);
+            receipt.addProperty("reason", "unsupported_provider");
+            callbackFacade.notifySteerReceipt(receipt);
+            return CompletableFuture.completedFuture(null);
+        }
+        String sessionId = payloadSessionId != null && !payloadSessionId.isBlank()
+                ? payloadSessionId : state.getSessionId();
+        String runtimeSessionEpoch = payloadEpoch != null && !payloadEpoch.isBlank()
+                ? payloadEpoch : state.getRuntimeSessionEpoch();
+        String resolvedText = contextService.resolveReferences(text);
+        return steerService.steer(
+                provider,
+                sessionId,
+                runtimeSessionEpoch,
+                steerId,
+                resolvedText,
+                attachments);
+    }
+
+    /**
+     * Publish a steer receipt on this session's callback chain.
+     *
+     * <p>Used for host-side rejections that never reach the dispatcher, so the
+     * receipt still travels the bound session's path instead of writing to the
+     * webview directly from a handler.
+     *
+     * @param receipt {steerId, sessionId, status, reason?}
+     */
+    public void publishSteerReceipt(JsonObject receipt) {
+        if (receipt == null) {
+            return;
+        }
+        if (!receipt.has("sessionId")) {
+            receipt.addProperty("sessionId", state.getSessionId() != null ? state.getSessionId() : "");
+        }
+        callbackFacade.notifySteerReceipt(receipt);
+    }
+
+    /**
+     * Probe the live runtime's steer capability and publish the answer on this
+     * session's callback chain.
+     *
+     * <p>This is the only source of the webview's {@code capabilities.steer}
+     * (design §2.1): nothing is cached here, and a probe with no live runtime
+     * reports {@code steer:false} rather than advertising a capability that
+     * would then be rejected.
+     *
+     * @return completion of the probe
+     */
+    public CompletableFuture<Void> requestSteerCapabilities() {
+        String sessionId = state.getSessionId();
+        if (!"claude".equals(state.getProvider()) || claudeSDKBridge == null) {
+            // No Claude bridge means no live runtime to probe; advertising
+            // steer:true here would render a button every steer would then reject.
+            publishSteerCapabilities(sessionId, false);
+            return CompletableFuture.completedFuture(null);
+        }
+        return claudeSDKBridge.getCapabilities(sessionId).handle((caps, error) -> {
+            // Read the field off the {"steer": ...} object: getAsJsonPrimitive()
+            // on the object itself throws IllegalStateException, which silently
+            // killed publishSteerCapabilities so an explicit steer:false never
+            // reached the webview (review round 2, item 3).
+            boolean steer = false;
+            if (error == null && caps != null && caps.has("steer")) {
+                com.google.gson.JsonElement field = caps.get("steer");
+                if (field != null && field.isJsonPrimitive() && field.getAsJsonPrimitive().isBoolean()) {
+                    steer = field.getAsBoolean();
+                }
+            }
+            publishSteerCapabilities(sessionId, steer);
+            return null;
+        });
+    }
+
+    private void publishSteerCapabilities(String sessionId, boolean steer) {
+        JsonObject capabilities = new JsonObject();
+        capabilities.addProperty("sessionId", sessionId != null ? sessionId : "");
+        capabilities.addProperty("steer", steer);
+        callbackFacade.notifySteerCapabilities(capabilities);
+    }
+
+    /**
+     * Release the in-flight record for an attempt the daemon settled.
+     *
+     * <p>Authoritative receipts (folded / undelivered / rejected) reach the
+     * webview through the daemon event path, not this class; this hook lets
+     * that path also retire the host-side record so it does not outlive the
+     * attempt.
+     *
+     * @param steerId the attempt id named by the terminal receipt
+     */
+    public void onSteerTerminalReceipt(String steerId) {
+        steerService.onTerminalReceipt(steerId);
     }
 
     /**

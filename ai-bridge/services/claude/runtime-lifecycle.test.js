@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildRuntimeSignature, applyDynamicControls, applyPermissionModeToRuntime, createTurnSink } from './runtime-lifecycle.js';
+import { buildRuntimeSignature, applyDynamicControls, applyPermissionModeToRuntime, createTurnSink, emitDaemonEvent } from './runtime-lifecycle.js';
 import { findRuntimeForRequest, rememberRuntime, resetRegistryState } from './runtime-registry.js';
 import { createPreToolUseHook } from './permission-mode.js';
 
@@ -828,6 +828,66 @@ test('applyPermissionModeToRuntime ignores a transition completed after disposal
   assert.equal(await result, false);
   assert.equal(runtime.currentPermissionMode, 'default');
   assert.equal(runtime.permissionModeState.value, 'default');
+});
+
+// ============================================================================
+// Steer bookkeeping fields + emitDaemonEvent export (task D1)
+// ============================================================================
+
+test('createRuntime initializes steer bookkeeping fields empty', () => {
+  // This scenario drives buildRequestContext(), which calls setupApiKey().
+  // setupApiKey resolves credentials ONLY from ~/.codemoss + ~/.claude under the
+  // real home dir, ignoring env vars, and getRealHomeDir() caches that path on
+  // first use — so a clean CI runner (no credentials) makes it throw "API Key
+  // not configured". Run the scenario in a fresh child process whose HOME points
+  // at a temp dir carrying a CLI-login config, mirroring the [1m]-toggle scenario
+  // above. The actual assertions live in runtime-lifecycle.steer-fields.child.mjs.
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-gui-steer-fields-'));
+  try {
+    fs.mkdirSync(path.join(tempHome, '.codemoss'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tempHome, '.codemoss', 'config.json'),
+      JSON.stringify({ claude: { current: '__cli_login__', providers: {} } }),
+      'utf8'
+    );
+
+    const childPath = fileURLToPath(
+      new URL('./runtime-lifecycle.steer-fields.child.mjs', import.meta.url)
+    );
+    const output = execFileSync(process.execPath, [childPath], {
+      cwd: process.cwd(),
+      env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome },
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+
+    assert.match(output, /SCENARIO_OK/, `child scenario did not pass:\n${output}`);
+  } finally {
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('emitDaemonEvent is exported and writes a process-level event via original stdout', () => {
+  assert.equal(typeof emitDaemonEvent, 'function', 'emitDaemonEvent must be importable');
+
+  const written = [];
+  const original = process.stdout._originalStdoutWrite;
+  process.stdout._originalStdoutWrite = function (chunk) { written.push(String(chunk)); };
+  try {
+    emitDaemonEvent('steer_result', 'session-1', { steerId: 'attempt-1', status: 'folded' });
+  } finally {
+    if (original === undefined) delete process.stdout._originalStdoutWrite;
+    else process.stdout._originalStdoutWrite = original;
+  }
+
+  assert.equal(written.length, 1, 'exactly one event must be written');
+  const payload = JSON.parse(written[0].trim());
+  assert.equal(payload.type, 'daemon');
+  assert.equal(payload.event, 'steer_result');
+  assert.equal(payload.sessionId, 'session-1');
+  assert.equal(payload.steerId, 'attempt-1');
+  assert.equal(payload.status, 'folded');
+  assert.equal(payload.id, undefined, 'process-level event must not carry a request id');
 });
 
 console.log('\n✅ All TurnSink tests defined. Run with: node runtime-lifecycle.test.js');

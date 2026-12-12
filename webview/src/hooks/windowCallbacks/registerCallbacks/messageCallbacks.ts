@@ -26,9 +26,11 @@ import {
   ensureStreamingAssistantInList,
   getRawUuid,
   isCodexMessageSnapshot,
+  isWebviewOnlySteerRow,
   preserveLastAssistantIdentity,
   preserveLatestMessagesOnShrink,
   preserveStreamingAssistantContent,
+  sliceBackendPrefix,
   stripDuplicateTrailingToolMessages,
 } from '../messageSync';
 import { clearDeferredTransitionUpdateMessages, releaseSessionTransition } from '../sessionTransition';
@@ -758,7 +760,12 @@ export function registerMessageCallbacks(
         const currentBaseIndex = typeof storedBaseIndex === 'number' && Number.isSafeInteger(storedBaseIndex)
           ? Math.max(0, storedBaseIndex)
           : 0;
-        const backendMessageCount = prev.length - prependedCount;
+        // Webview-only steer bubbles are not in Java's list, so they must not
+        // consume an index: slicing at baseIndex counted them and dropped the
+        // user's next message after a steer (review round 2, blocker 1).
+        const backendMessageCount = prev
+          .slice(prependedCount)
+          .filter((row) => !isWebviewOnlySteerRow(row)).length;
         // A tail cannot bridge a missing prefix in an existing full transcript.
         // Retain it until a complete snapshot arrives; empty pages can start a window.
         const hasFullPrefix = currentBaseIndex === 0 && baseIndex <= backendMessageCount;
@@ -768,7 +775,7 @@ export function registerMessageCallbacks(
           return prev;
         }
         let merged = hasFullPrefix
-          ? [...prev.slice(0, prependedCount + baseIndex), ...tail]
+          ? [...sliceBackendPrefix(prev, prependedCount, baseIndex), ...tail]
           : [...prependedHistory, ...tail];
         window.__messageBaseIndex = hasFullPrefix ? 0 : baseIndex;
 

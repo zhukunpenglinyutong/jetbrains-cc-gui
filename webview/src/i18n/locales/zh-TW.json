@@ -140,7 +140,34 @@
       "reorderHint": "拖曳可排序，聚焦後可用方向鍵調整",
       "mergedIntoDraft": "排隊訊息已合併到目前草稿",
       "attachmentsNotRestored": "排隊訊息的附件未能回填到草稿",
-      "editBlockedAttachments": "此訊息的附件無法回填，已保留在佇列中"
+      "editBlockedAttachments": "此訊息的附件無法回填，已保留在佇列中",
+      "steerNow": "插入目前回合",
+      "steerLabel": "將訊息 {{position}} 插入目前回合",
+      "steering": "正在插入本回合…",
+      "steered": "已插入本回合",
+      "requeueNow": "重新放回佇列",
+      "requeueConfirm": "此訊息可能已經執行過，重新放回佇列可能導致重複執行。要繼續嗎？",
+      "steer": "插入目前回合",
+      "requeue": "重新放回佇列",
+      "requeueLabel": "將訊息 {{position}} 重新放回佇列"
+    },
+    "steer": {
+      "badgeUnconfirmed": "已傳送，未確認",
+      "badgeSteered": "已插入本回合",
+      "badgePending": "正在插入本回合…",
+      "undelivered": "插入的訊息未送達，已留在佇列中，方便您再次送出。",
+      "rejected": {
+        "no_active_turn": "目前沒有執行中的回合可供插入此訊息。",
+        "session_mismatch": "在插入此訊息前工作階段已切換。",
+        "runtime_closed": "在插入此訊息前 Claude 執行環境已關閉。",
+        "unsupported_cli_version": "此 Claude CLI 版本無法將訊息插入執行中的回合。",
+        "invalid_steer_id": "插入請求格式不正確，已被拒絕。",
+        "invalid_session": "工作階段尚未準備好進行此插入。",
+        "attachment_limit": "插入執行中的回合最多只能帶 10 個附件。",
+        "message_too_large": "此訊息過大，無法插入執行中的回合。",
+        "unsupported_provider": "此供應商無法將訊息插入執行中的回合。",
+        "duplicate_steer_id": "此訊息已插入執行中的回合，請勿重複操作。"
+      }
     },
     "closePreview": "關閉預覽",
     "loadingDropdown": "載入中...",
