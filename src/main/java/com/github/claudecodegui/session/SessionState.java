@@ -133,7 +133,24 @@ public class SessionState {
     // Claims and releases share messageStateLock with history application.
     private volatile Object loadingOwner;
     private volatile Object turnOwner = new Object();
-    private volatile SessionExecutionState executionState = new SessionExecutionState();
+    private volatile Runnable executionChangeListener;
+    private volatile SessionExecutionState executionState = new SessionExecutionState(this::notifyExecutionChanged);
+
+    /**
+     * The owning chat window installs this listener and clears it on session replacement or disposal.
+     * Each window creates its own session and state. Detaching a tab moves the same window.
+     * If windows ever share a state, each delegate will need an independent subscription.
+     */
+    public void setExecutionChangeListener(Runnable listener) {
+        executionChangeListener = listener;
+    }
+
+    private void notifyExecutionChanged() {
+        Runnable listener = executionChangeListener;
+        if (listener != null) {
+            listener.run();
+        }
+    }
 
 
     // Message history is also updated by daemon reader and history-loader threads.
@@ -181,6 +198,8 @@ public class SessionState {
     private volatile String reasoningEffort = null;
     // Claude's native workflow mode is independent of reasoning effort.
     private volatile boolean claudeUltracode = false;
+    // Null identifies tabs saved before the independent switch existed and allows legacy migration.
+    private volatile Boolean geminiSandbox;
     // Codex service tier: null = use Codex defaults, "fast" = Codex /fast.
     private volatile String codexServiceTier = null;
     private volatile String dshPreset = "";
@@ -388,6 +407,14 @@ public class SessionState {
         this.claudeUltracode = enabled;
     }
 
+    public Boolean getGeminiSandbox() {
+        return geminiSandbox;
+    }
+
+    public void setGeminiSandbox(Boolean enabled) {
+        this.geminiSandbox = enabled;
+    }
+
     public String getCodexServiceTier() {
         return codexServiceTier;
     }
@@ -532,7 +559,11 @@ public class SessionState {
         if ("autoEdit".equals(normalizedMode)) {
             normalizedMode = "acceptEdits";
         }
-        if ("sandbox".equals(normalizedMode) && !"gemini".equals(this.provider)) {
+        if ("sandbox".equals(normalizedMode)) {
+            // Migrate legacy Gemini "sandbox" permissionMode to the independent sandbox toggle.
+            if ("gemini".equals(this.provider)) {
+                this.geminiSandbox = true;
+            }
             normalizedMode = "default";
         }
         if (!VALID_PERMISSION_MODES.contains(normalizedMode)) {
@@ -672,12 +703,13 @@ public class SessionState {
      * history owns it. It never notifies the webview; callers that keep the page must do so.
      */
     private void rebindExecution() {
-        executionState = new SessionExecutionState();
+        executionState = new SessionExecutionState(this::notifyExecutionChanged);
         turnOwner = new Object();
         busy = false;
         if (loadingOwner == null) {
             loading = false;
         }
+        notifyExecutionChanged();
     }
 
     public void setSlashCommands(List<String> slashCommands) {

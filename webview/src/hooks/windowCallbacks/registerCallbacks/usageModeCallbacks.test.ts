@@ -56,6 +56,7 @@ afterEach(() => {
     'onUsageUpdate', 'onModeChanged', 'onModeReceived', 'onModelChanged',
     'onModelConfirmed', 'updateActiveProvider', 'updateThinkingEnabled',
     'updateStreamingEnabled', 'updateSendShortcut', 'updateAutoOpenFileEnabled',
+    'applyBackendTabState', '__INITIAL_TAB_GEMINI_SANDBOX__', '__CCGUI_RECOVERY_STATE_APPLIED__',
   ]) {
     delete w[key];
   }
@@ -102,5 +103,74 @@ describe('gemini mode from Java', () => {
 
     expect(setGeminiPermissionMode).toHaveBeenCalledTimes(1);
     expect(setClaudePermissionMode).not.toHaveBeenCalled();
+  });
+});
+
+describe('Gemini sandbox recovery', () => {
+  it.each([true, false])('restores the current tab sandbox value %s over stale HTML', (enabled) => {
+    const setGeminiSandbox = vi.fn();
+    const setReasoningEffort = vi.fn();
+    const setClaudeUltracode = vi.fn();
+    const setCodexFastMode = vi.fn();
+    const { options } = createOptions();
+    window.__INITIAL_TAB_GEMINI_SANDBOX__ = !enabled;
+    registerUsageModeCallbacks({
+      ...options, setGeminiSandbox, setReasoningEffort, setClaudeUltracode, setCodexFastMode,
+    });
+
+    window.applyBackendTabState?.(JSON.stringify({
+      provider: 'gemini',
+      model: 'auto',
+      permissionMode: 'plan',
+      geminiSandbox: enabled,
+      reasoningEffort: 'high',
+      claudeUltracode: false,
+      codexFastMode: 'normal',
+    }));
+
+    expect(setGeminiSandbox).toHaveBeenCalledWith(enabled);
+    expect(window.__INITIAL_TAB_GEMINI_SANDBOX__).toBe(enabled);
+    expect(window.__CCGUI_RECOVERY_STATE_APPLIED__).toBe(true);
+    expect(setReasoningEffort).not.toHaveBeenCalled();
+    expect(setClaudeUltracode).not.toHaveBeenCalled();
+    expect(setCodexFastMode).not.toHaveBeenCalled();
+  });
+
+  it('resets stale sandbox state to false when Gemini recovery omits geminiSandbox', () => {
+    const setGeminiSandbox = vi.fn();
+    const { options } = createOptions();
+    window.__INITIAL_TAB_GEMINI_SANDBOX__ = true;
+    registerUsageModeCallbacks({ ...options, setGeminiSandbox });
+
+    window.applyBackendTabState?.(JSON.stringify({
+      provider: 'gemini',
+      model: 'auto',
+      permissionMode: 'default',
+    }));
+
+    expect(setGeminiSandbox).toHaveBeenCalledWith(false);
+    expect(window.__INITIAL_TAB_GEMINI_SANDBOX__).toBe(false);
+    expect(window.__CCGUI_RECOVERY_STATE_APPLIED__).toBe(true);
+  });
+
+  it('does not mutate geminiSandbox when recovery payload has an invalid provider', () => {
+    const setGeminiSandbox = vi.fn();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { options } = createOptions();
+      window.__INITIAL_TAB_GEMINI_SANDBOX__ = false;
+      registerUsageModeCallbacks({ ...options, setGeminiSandbox });
+
+      window.applyBackendTabState?.(JSON.stringify({
+        provider: 'unknown-provider',
+        geminiSandbox: true,
+      }));
+
+      expect(setGeminiSandbox).not.toHaveBeenCalled();
+      expect(window.__INITIAL_TAB_GEMINI_SANDBOX__).toBe(false);
+      expect(window.__CCGUI_RECOVERY_STATE_APPLIED__).toBeUndefined();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

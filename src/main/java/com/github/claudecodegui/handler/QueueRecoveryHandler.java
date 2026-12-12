@@ -97,14 +97,14 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
                 if (owner == null) {
                     for (Map.Entry<String, Binding> entry : bindings.entrySet()) {
                         Binding existing = entry.getValue();
-                        if (existing.session() == session && existing.alive().getAsBoolean()
+                        if (existing.session() == session && store.isAlive(entry.getKey())
                                 && Objects.equals(existing.sessionId(), requestedSession)) {
                             owner = entry.getKey();
                             break;
                         }
                     }
                 }
-                if (owner != null && bindings.containsKey(owner)) {
+                if (owner != null && bindings.containsKey(owner) && store.isAlive(owner)) {
                     Binding previous = bindings.get(owner);
                     if (previous.session() == session && previous.alive().getAsBoolean()
                             && Objects.equals(previous.sessionId(), requestedSession)) {

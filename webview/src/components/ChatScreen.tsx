@@ -1,4 +1,3 @@
-import type { QueueMessageMetadata } from './ChatInputBox/types';
 import { QueueRecoveryNotice } from './QueueRecoveryNotice';
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -6,8 +5,8 @@ import { ChatInputBox } from './ChatInputBox';
 import { useSessionSuppliers } from '../hooks/useSessionSuppliers';
 import { SessionSupplierContext } from '../contexts/SessionSupplierContext';
 import type {
-  Attachment,
   ChatInputBoxHandle,
+  ChatInputBoxProps,
 } from './ChatInputBox/types';
 import { MessageAnchorRail } from './MessageAnchorRail';
 import { MessageList } from './MessageList';
@@ -87,7 +86,7 @@ export interface ChatScreenProps {
   onKeepAll: FileChangeMgmt['handleKeepAll'];
 
   // Submit / interrupt / nav
-  onSubmit: (content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata) => void;
+  onSubmit: NonNullable<ChatInputBoxProps['onSubmit']>;
   onInterrupt: () => void;
   onRewind: () => void;
   onNavigateToProviderSettings: () => void;
@@ -228,7 +227,7 @@ export const ChatScreen = ({
     () => messages.reduce((count, message) => count + (message.type === 'error' ? 1 : 0), 0),
     [messages],
   );
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata) => {
+  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, metadata, target) => {
     if (shouldToggleCodexPet(currentProvider, content, attachments?.length ?? 0)) {
       togglePet();
       setDraftInput('');
@@ -238,7 +237,7 @@ export const ChatScreen = ({
       );
       return;
     }
-    onSubmit(content, attachments, metadata);
+    onSubmit(content, attachments, metadata, target);
   }, [addToast, currentProvider, onSubmit, petEnabled, setDraftInput, t, togglePet]);
 
   // Signal that the search hook can listen to for re-scanning. Combines

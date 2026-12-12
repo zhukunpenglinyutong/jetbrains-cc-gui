@@ -301,7 +301,7 @@ public final class QueueRecoveryStore {
         }
     }
 
-    private boolean isAlive(String owner) {
+    public synchronized boolean isAlive(String owner) {
         Lease lease = leases.get(owner);
         if (lease == null) {
             return false;

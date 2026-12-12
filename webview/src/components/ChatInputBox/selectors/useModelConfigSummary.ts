@@ -105,6 +105,8 @@ interface UseModelConfigSummaryInput {
   longContextEnabled: boolean;
   claudeUltracode: boolean;
   showUltracode: boolean;
+  geminiSandbox?: boolean;
+  showGeminiSandbox?: boolean;
   codexFastMode: CodexFastMode;
   dshPreset: string;
   ompApprovalMode: OmpApprovalMode;
@@ -129,6 +131,8 @@ export const useModelConfigSummary = ({
   longContextEnabled,
   claudeUltracode,
   showUltracode,
+  geminiSandbox = false,
+  showGeminiSandbox = false,
   codexFastMode,
   dshPreset,
   ompApprovalMode,
@@ -166,6 +170,7 @@ export const useModelConfigSummary = ({
     modelLabel,
     show1MContext ? t('models.longContext.label', { defaultValue: '1M' }) : '',
     showUltracode && claudeUltracode ? t('modelConfig.ultracode.label', { defaultValue: 'Ultracode' }) : '',
+    showGeminiSandbox && geminiSandbox ? t('modelConfig.geminiSandbox.label', { defaultValue: 'Sandbox' }) : '',
     showEffortRow ? effortLabel : '',
     showSpeed && codexFastMode === 'fast' ? speedLabel : '',
     showPreset && dshPreset ? dshPresetLabel : '',

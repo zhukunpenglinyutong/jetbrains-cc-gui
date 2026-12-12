@@ -48,7 +48,7 @@ export function QueueRecoveryNotice({ recovery, queue }: Props) {
           <span className="codicon codicon-trash" aria-hidden="true" />{t('chat.queueRecovery.discard')}
         </button>}
         {recovery.paused && hasQueue && <button type="button" className="btn-small btn-primary queue-recovery-button"
-          disabled={recovery.busy || recovery.status === 'error'} onClick={recovery.resume}>
+          disabled={recovery.busy} onClick={recovery.resume}>
           <span className="codicon codicon-play" aria-hidden="true" />{t('chat.queueRecovery.resume')}
         </button>}
       </div>

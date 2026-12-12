@@ -5,6 +5,27 @@ import type { ClaudeContentBlock } from '../../types';
 const tool = (id: string, name: string): ClaudeContentBlock => ({ type: 'tool_use', id, name, input: {} });
 const text = (value: string): ClaudeContentBlock => ({ type: 'text', text: value });
 
+it('keeps original offsets and block identities across mixed tool runs and agent boundaries', () => {
+  const blocks: ClaudeContentBlock[] = [
+    tool('1', 'mcp__ide__Read'), tool('2', 'read-file'),
+    tool('3', 'Search'), tool('4', 'Glob'),
+    tool('5', 'functions.exec_command'), tool('6', 'shell_command'),
+    tool('7', 'Search Replace'), tool('8', 'apply_patch'),
+    tool('9', 'unknown'), tool('10', 'unknown'),
+    tool('11', 'Agent'), tool('12', 'unknown'), tool('13', 'Read'),
+    { type: 'thinking', thinking: 'plan' }, tool('14', 'Read'),
+  ];
+  const groups = groupBlocks(blocks);
+  expect(groups.map(g => [g.type, g.type === 'single' ? g.originalIndex : g.startIndex])).toEqual([
+    ['read_group', 0], ['search_group', 2], ['bash_group', 4], ['edit_group', 6],
+    ['single', 8], ['single', 9], ['agent_group', 10], ['single', 13], ['read_group', 14],
+  ]);
+  const flattened = groups.flatMap(g => g.type === 'single' ? [g.block]
+    : g.type === 'agent_group' ? [g.agentBlock, ...g.followingBlocks] : g.blocks);
+  expect(flattened).toHaveLength(blocks.length);
+  flattened.forEach((block, index) => expect(block).toBe(blocks[index]));
+});
+
 describe('groupBlocks - Codex edits', () => {
   it('batches native changes and namespaced patches with Claude edits', () => {
     const blocks = [tool('p1', 'functions.apply_patch'), tool('p2', 'file_change'), tool('e1', 'Edit')];

@@ -25,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -309,13 +310,14 @@ public class ModelProviderHandler {
     }
 
     /**
-     * Resolve the authoritative model before processing a frontend model command.
+     * Resolve the model currently held by the conversation.
      * A restored session may already own the saved model while the handler context
      * still contains its startup default, so session state takes precedence.
      */
-    static String resolveCurrentSessionModel(HandlerContext context) {
-        if (context != null && context.getSession() != null) {
-            String sessionModel = context.getSession().getModel();
+    public static String resolveCurrentSessionModel(HandlerContext context) {
+        var session = context == null ? null : context.getSession();
+        if (session != null) {
+            String sessionModel = session.getModel();
             if (sessionModel != null && !sessionModel.isEmpty()) {
                 return sessionModel;
             }
@@ -375,17 +377,32 @@ public class ModelProviderHandler {
     }
 
     public void handleSetClaudeUltracode(String content) {
+        applyBooleanSessionSetting(content, "claudeUltracode", "Claude ultracode",
+                enabled -> context.getSession().setClaudeUltracode(enabled));
+    }
+
+    public void handleSetGeminiSandbox(String content) {
+        applyBooleanSessionSetting(content, "geminiSandbox", "Gemini sandbox",
+                enabled -> context.getSession().setGeminiSandbox(enabled));
+    }
+
+    private void applyBooleanSessionSetting(
+            String content,
+            String fieldName,
+            String settingLabel,
+            Consumer<Boolean> setter
+    ) {
         try {
             var value = com.google.gson.JsonParser.parseString(content);
             if (value.isJsonObject()) {
-                value = value.getAsJsonObject().get("claudeUltracode");
+                value = value.getAsJsonObject().get(fieldName);
             }
             if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()
                     && context.getSession() != null) {
-                context.getSession().setClaudeUltracode(value.getAsBoolean());
+                setter.accept(value.getAsBoolean());
             }
         } catch (Exception e) {
-            LOG.warn("[ModelProviderHandler] Invalid Claude ultracode setting", e);
+            LOG.warn("[ModelProviderHandler] Invalid " + settingLabel + " setting", e);
         }
     }
 

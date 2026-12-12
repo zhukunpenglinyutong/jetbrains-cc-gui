@@ -72,8 +72,8 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      previousRef.current = bindingRef.current?.valid ? bindingRef.current : null;
       if (bindingRef.current) bindingRef.current.valid = false;
-      previousRef.current = bindingRef.current;
       bindingRef.current = null;
     };
   }, [provider, sessionId, transitioning, retry]);
@@ -124,7 +124,14 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
       if (binding.valid && --pendingRef.current === 0) setStatus('saved');
       return reply;
     }).catch((error: unknown) => {
-      if (binding.valid) { pendingRef.current--; setStatus('error'); }
+      if (binding.valid) {
+        pendingRef.current--;
+        if (error instanceof Error && error.message === 'STALE_BINDING') {
+          binding.valid = false;
+          lastRef.current = null;
+        }
+        setStatus('error');
+      }
       throw error;
     });
   }, [renderBinding]);

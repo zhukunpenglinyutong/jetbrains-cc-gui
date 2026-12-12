@@ -1,10 +1,10 @@
 package com.github.claudecodegui.provider.opencode;
 
 import com.github.claudecodegui.bridge.NodeDetector;
-import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.github.claudecodegui.provider.common.HistoryCancellation;
+import com.github.claudecodegui.provider.common.HistoryMessages;
+import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.google.gson.Gson;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -393,7 +393,7 @@ public class OpenCodeHistoryReader {
                             }
                             counter++;
                             historyUsage.finishTurn();
-                            out.add(buildUserTextMessage(body, messageId != null ? messageId : "oc-user-" + counter));
+                            out.add(HistoryMessages.userText(body, messageId != null ? messageId : "oc-user-" + counter));
                         } else if ("assistant".equals(role)) {
                             List<JsonObject> converted = convertAssistantParts(
                                     messageId != null ? messageId : "asst",
@@ -728,7 +728,7 @@ public class OpenCodeHistoryReader {
                 }
                 counter++;
                 historyUsage.finishTurn();
-                out.add(buildUserTextMessage(body, messageId != null ? messageId : "oc-user-" + counter));
+                out.add(HistoryMessages.userText(body, messageId != null ? messageId : "oc-user-" + counter));
             } else if ("assistant".equals(role)) {
                 List<JsonObject> parts = loadPartsFromJson(messageId);
                 List<JsonObject> converted = convertAssistantParts(messageId, counter, parts);
@@ -837,12 +837,12 @@ public class OpenCodeHistoryReader {
             } else if ("tool".equals(type)) {
                 if (thinkBuf.length() > 0) {
                     n++;
-                    out.add(buildAssistantThinkingMessage(thinkBuf.toString(), safeMessageId + "-think-" + n));
+                    out.add(HistoryMessages.assistantThinking(thinkBuf.toString(), safeMessageId + "-think-" + n));
                     thinkBuf.setLength(0);
                 }
                 if (textBuf.length() > 0) {
                     n++;
-                    out.add(buildAssistantTextMessage(textBuf.toString(), safeMessageId + "-text-" + n));
+                    out.add(HistoryMessages.assistantText(textBuf.toString(), safeMessageId + "-text-" + n));
                     textBuf.setLength(0);
                 }
                 String callId = text(part, "callID");
@@ -873,19 +873,19 @@ public class OpenCodeHistoryReader {
                         isError = true;
                     }
                 }
-                out.add(buildToolUseMessage(callId, toolName, input));
+                out.add(HistoryMessages.toolUse(callId, toolName, input));
                 if (resultText != null && !resultText.isBlank()) {
-                    out.add(buildToolResultMessage(callId, truncate(resultText, MAX_TOOL_RESULT_CHARS), isError));
+                    out.add(HistoryMessages.toolResult(callId, truncate(resultText, MAX_TOOL_RESULT_CHARS), isError));
                 }
             }
         }
         if (thinkBuf.length() > 0) {
             n++;
-            out.add(buildAssistantThinkingMessage(thinkBuf.toString(), safeMessageId + "-think-" + n));
+            out.add(HistoryMessages.assistantThinking(thinkBuf.toString(), safeMessageId + "-think-" + n));
         }
         if (textBuf.length() > 0) {
             n++;
-            out.add(buildAssistantTextMessage(textBuf.toString(), safeMessageId + "-text-" + n));
+            out.add(HistoryMessages.assistantText(textBuf.toString(), safeMessageId + "-text-" + n));
         }
         return out;
     }
@@ -951,88 +951,6 @@ public class OpenCodeHistoryReader {
             }
         }
         Files.deleteIfExists(root);
-    }
-
-    private static JsonObject buildUserTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildAssistantTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildAssistantThinkingMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "thinking");
-        block.addProperty("thinking", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildToolUseMessage(String id, String name, JsonObject input) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_use");
-        block.addProperty("id", id);
-        block.addProperty("name", name);
-        block.add("input", input != null ? input : new JsonObject());
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildToolResultMessage(String toolUseId, String contentText, boolean isError) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_result");
-        block.addProperty("tool_use_id", toolUseId);
-        block.addProperty("is_error", isError);
-        block.addProperty("content", contentText != null ? contentText : "");
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
     }
 
     static String normalizePath(String path) {

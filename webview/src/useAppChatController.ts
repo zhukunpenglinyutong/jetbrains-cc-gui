@@ -1,6 +1,5 @@
-import type { QueueMessageMetadata } from './components/ChatInputBox/types';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { getSessionTransitionPending, subscribeSessionTransition } from './utils/sessionTransitionState';
+import { getSessionTransitionPending, getSessionTransitionToken, subscribeSessionTransition } from './utils/sessionTransitionState';
 import type { Dispatch, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -24,7 +23,7 @@ import { isCodexUltraCapabilityUnconfirmed } from './utils/codexReasoningCapabil
 import { useCodexTurnActivity } from './hooks/useCodexTurnActivity';
 import { useClaudeFollowUpActivity } from './hooks/useClaudeFollowUpActivity';
 import { useCodexCompactionStatus } from './hooks/useCodexCompactionStatus';
-import type { Attachment, ChatInputBoxHandle, PermissionMode } from './components/ChatInputBox/types';
+import type { ChatInputBoxHandle, PermissionMode } from './components/ChatInputBox/types';
 import type { ChatScreenProps } from './components/ChatScreen';
 import { useSubagentContextValues, useSetTaskEvents } from './contexts/SubagentContext';
 import { useMessages } from './contexts/MessagesContext';
@@ -51,6 +50,7 @@ export interface ChatControllerModelSlice {
   codexNativeAutoReviewAvailable: UseMessageSenderOptions['codexNativeAutoReviewAvailable'];
   reasoningEffort: UseMessageSenderOptions['reasoningEffort'];
   claudeUltracode?: UseMessageSenderOptions['claudeUltracode'];
+  geminiSandbox?: UseMessageSenderOptions['geminiSandbox'];
   codexFastMode: UseMessageSenderOptions['codexFastMode'];
   codexCollaborationMode: UseMessageSenderOptions['codexCollaborationMode'];
   codexApprovalPreset: UseMessageSenderOptions['codexApprovalPreset'];
@@ -73,6 +73,7 @@ export interface ChatControllerModelSlice {
   setLongContextEnabled: UseWindowCallbacksOptions['setLongContextEnabled'];
   setReasoningEffort: UseWindowCallbacksOptions['setReasoningEffort'];
   setClaudeUltracode?: UseWindowCallbacksOptions['setClaudeUltracode'];
+  setGeminiSandbox?: UseWindowCallbacksOptions['setGeminiSandbox'];
   setCodexFastMode: UseWindowCallbacksOptions['setCodexFastMode'];
   setProviderConfigVersion: UseWindowCallbacksOptions['setProviderConfigVersion'];
   setActiveProviderConfig: UseWindowCallbacksOptions['setActiveProviderConfig'];
@@ -168,14 +169,14 @@ export const useAppChatController = ({
     currentProvider, selectedModel, permissionMode,
     selectedAgent, sdkStatusLoading, currentSdkInstalled,
     codexNativeAutoReviewAvailable,
-    reasoningEffort, claudeUltracode, codexFastMode, codexCollaborationMode, codexApprovalPreset,
+    reasoningEffort, claudeUltracode, geminiSandbox, codexFastMode, codexCollaborationMode, codexApprovalPreset,
     codexSandboxSelection, dshPreset, ompApprovalMode, longContextEnabled,
     handleModeSelect, handleProviderSelect,
     currentProviderRef, syncActiveProviderModelMapping,
     setPermissionMode, setCurrentProvider,
     setClaudePermissionMode, setCodexPermissionMode,
     setSelectedClaudeModel, setSelectedCodexModel, setSelectedGeminiModel, setGeminiPermissionMode,
-    setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setCodexFastMode,
+    setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setGeminiSandbox, setCodexFastMode,
     setProviderConfigVersion, setActiveProviderConfig,
     setClaudeSettingsAlwaysThinkingEnabled, setStreamingEnabledSetting,
     setSendShortcut, setAutoOpenFileEnabled,
@@ -210,7 +211,7 @@ export const useAppChatController = ({
 
   // ── Streaming messages ──
   const {
-    streamingContentRef, streamingThinkingRef, isStreamingRef, useBackendStreamingRenderRef,
+    streamingContentRef, streamingThinkingRef, isStreamingRef,
     streamingMessageIndexRef, contentUpdateTimeoutRef, thinkingUpdateTimeoutRef,
     lastContentUpdateRef, lastThinkingUpdateRef, autoExpandedThinkingKeysRef,
     streamingTurnIdRef, turnIdCounterRef, recordStreamingBlockReset,
@@ -225,9 +226,9 @@ export const useAppChatController = ({
   // from useSessionManagement). The stable wrapper keeps beginSessionTransition's
   // useCallback from re-creating on every render.
   const clearMessageQueueRef = useRef<() => void>(() => {});
-  // Sent while a session switch was pending: aimed at the incoming session, so
-  // accepting the switch must not drop them along with the outgoing session's queue.
-  const transitionQueuedIdsRef = useRef(new Set<string>());
+  // A retry can supersede a slow load without lifting the queue barrier.
+  // Only the accepted request can take its queued messages to the new chat.
+  const queuedTransitionTokens = useRef(new Map<string, string | null>());
   const clearQueuedMessages = useCallback(() => {
     clearMessageQueueRef.current();
   }, []);
@@ -265,7 +266,7 @@ export const useAppChatController = ({
     setCurrentSessionId, setUsagePercentage, setUsageUsedTokens, setUsageMaxTokens,
     setPermissionMode, setCurrentProvider, setClaudePermissionMode, setCodexPermissionMode,
     setSelectedClaudeModel, setSelectedCodexModel, setSelectedGeminiModel, setGeminiPermissionMode,
-    setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setCodexFastMode,
+    setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setGeminiSandbox, setCodexFastMode,
     setProviderConfigVersion, setActiveProviderConfig,
     setClaudeSettingsAlwaysThinkingEnabled, setStreamingEnabledSetting,
     setSendShortcut, setAutoOpenFileEnabled,
@@ -276,7 +277,7 @@ export const useAppChatController = ({
     setTaskEvents,
     currentProviderRef, messagesContainerRef, isUserAtBottomRef, userPausedRef,
     suppressNextStatusToastRef,
-    streamingContentRef, streamingThinkingRef, isStreamingRef, useBackendStreamingRenderRef,
+    streamingContentRef, streamingThinkingRef, isStreamingRef,
     autoExpandedThinkingKeysRef,
     streamingMessageIndexRef,
     streamingTurnIdRef, turnIdCounterRef, recordStreamingBlockReset,
@@ -321,7 +322,7 @@ export const useAppChatController = ({
     queueRetryKey,
   } = useMessageSender({
     t, addToast,
-    currentProvider, selectedModel, permissionMode, reasoningEffort, claudeUltracode, selectedAgent, codexFastMode,
+    currentProvider, selectedModel, permissionMode, reasoningEffort, claudeUltracode, geminiSandbox, selectedAgent, codexFastMode,
     codexCollaborationMode, codexApprovalPreset, codexSandboxSelection,
     codexNativeAutoReviewAvailable, dshPreset, ompApprovalMode,
     sdkStatusLoading, currentSdkInstalled,
@@ -400,18 +401,25 @@ export const useAppChatController = ({
 
   // Point the session-transition indirection at the real clearQueue.
   useEffect(() => {
-    clearMessageQueueRef.current = () => clearQueue(item => transitionQueuedIdsRef.current.has(item.id));
+    clearMessageQueueRef.current = () => {
+      const token = getSessionTransitionToken();
+      clearQueue(item => queuedTransitionTokens.current.get(item.id) === token);
+    };
   }, [clearQueue]);
   // Once the switch settles, those messages belong to whichever session won; a later reset drops them.
   useEffect(() => subscribeSessionTransition(() => {
-    if (!getSessionTransitionPending()) transitionQueuedIdsRef.current.clear();
+    if (!getSessionTransitionPending()) queuedTransitionTokens.current.clear();
   }), []);
 
   // handleSubmit with queue support (new session and local commands bypass loading check)
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata) => {
+  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, metadata, target) => {
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     if (!text && !hasAttachments) return;
+    if (target === 'outgoing') {
+      enqueueMessage(content, attachments, metadata);
+      return;
+    }
     // A timed-out swap can be explicitly retried; /new is a lifecycle action
     // and must not become a queued model message behind that same swap.
     if (parseCodexCommand(text)?.kind === 'new') {
@@ -419,7 +427,7 @@ export const useAppChatController = ({
       return;
     }
     if (getSessionTransitionPending()) {
-      transitionQueuedIdsRef.current.add(enqueueMessage(content, attachments, metadata));
+      queuedTransitionTokens.current.set(enqueueMessage(content, attachments, metadata), getSessionTransitionToken());
       return;
     }
     // Local commands work even while loading
@@ -458,8 +466,10 @@ export const useAppChatController = ({
       enqueueMessage(content, attachments, metadata);
       return;
     }
-    if (hookHandleSubmit(content, attachments, metadata?.fileReferences) === 'blocked') enqueueMessage(content, attachments, metadata);
-  }, [shouldEnqueue, turnBlocksSend, enqueueMessage, hookHandleSubmit, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
+    if (hookHandleSubmit(content, attachments, metadata?.fileReferences) === 'blocked') {
+      enqueueMessage(content, attachments, { ...metadata, retryKey: queueRetryKey });
+    }
+  }, [shouldEnqueue, turnBlocksSend, enqueueMessage, hookHandleSubmit, queueRetryKey, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
 
   // ── Chat-view computations (stage 5 of TASK-P1-01) ──
   const {

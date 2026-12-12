@@ -21,6 +21,7 @@ import {
   normalizeConversationId,
   normalizeGeminiModelId,
   normalizeSentinelPath,
+  readStoredToolResultsSince,
   readTurnCompactionCheckpoint,
   readTurnStoredSnapshot,
   resolveIdleReapMinutes,
@@ -69,10 +70,16 @@ function normalizePermissionMode(mode) {
   return m || 'default';
 }
 
+function resolveSandboxFlag(params = {}) {
+  return Boolean(params?.geminiSandbox ?? params?.sandbox);
+}
+
 export function makeRuntimeKey(params = {}) {
   const epoch = String(params.runtimeSessionEpoch || params.epoch || 'default').trim() || 'default';
   const workCwd = selectWorkingDirectory(params.cwd);
-  const { posture } = resolveAgyAcpModeSpec(params.permissionMode);
+  const { posture } = resolveAgyAcpModeSpec(params.permissionMode, {
+    sandbox: resolveSandboxFlag(params),
+  });
   return `${epoch}|${workCwd}|${posture}`;
 }
 
@@ -147,28 +154,38 @@ runtimeCleanupTimer.unref();
 export function extractAcpToolOutput(update) {
   if (!update || typeof update !== 'object') return '';
 
+  const isEmptyPlainObject = (obj) => {
+    const proto = Object.getPrototypeOf(obj);
+    return (proto === Object.prototype || proto === null) && Object.keys(obj).length === 0;
+  };
+
+  const extractContentBlocks = (items) => items
+    .map((item) => {
+      if (typeof item === 'string') return item;
+      if (!item || typeof item !== 'object') return '';
+      if (typeof item.text === 'string') return item.text;
+      if (typeof item.content === 'string') return item.content;
+      if (item.content && typeof item.content === 'object' && typeof item.content.text === 'string') {
+        return item.content.text;
+      }
+      if (item.type === 'diff' && typeof item.path === 'string') {
+        return `Updated ${item.path}`;
+      }
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+
   const fromValue = (val) => {
     if (val == null) return '';
     if (typeof val === 'string') return val;
     if (Array.isArray(val)) {
-      const parts = val
-        .map((item) => {
-          if (typeof item === 'string') return item;
-          if (!item || typeof item !== 'object') return '';
-          if (typeof item.text === 'string') return item.text;
-          if (item.content && typeof item.content === 'object') {
-            if (typeof item.content.text === 'string') return item.content.text;
-            if (typeof item.content === 'string') return item.content;
-          }
-          if (item.type === 'diff' && typeof item.path === 'string') {
-            return `Updated ${item.path}`;
-          }
-          return '';
-        })
-        .filter(Boolean);
-      if (parts.length > 0) return parts.join('\n');
+      if (val.length === 0) return '';
+      const blockText = extractContentBlocks(val);
+      if (blockText) return blockText;
     }
     if (typeof val === 'object') {
+      if (isEmptyPlainObject(val)) return '';
       if (typeof val.message === 'string' && val.message) return val.message;
       if (typeof val.output === 'string' && val.output) return val.output;
       if (typeof val.text === 'string' && val.text) return val.text;
@@ -182,20 +199,22 @@ export function extractAcpToolOutput(update) {
   };
 
   if (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== '') {
-    return fromValue(update.rawOutput);
-  }
-  if (update.content !== undefined && update.content !== null) {
-    const text = fromValue(update.content);
+    const text = fromValue(update.rawOutput);
     if (text) return text;
   }
-  if (update.error !== undefined && update.error !== null) {
-    return fromValue(update.error);
+  if (update.content !== undefined && update.content !== null) {
+    // ACP content is always a ToolCallContent[] block list; an empty list (or blocks
+    // carrying no text) represents missing output and must never serialize to "[]".
+    const text = Array.isArray(update.content)
+      ? extractContentBlocks(update.content)
+      : fromValue(update.content);
+    if (text) return text;
   }
-  if (update.output !== undefined && update.output !== null) {
-    return fromValue(update.output);
-  }
-  if (update.result !== undefined && update.result !== null) {
-    return fromValue(update.result);
+  for (const field of ['error', 'output', 'result']) {
+    if (update[field] !== undefined && update[field] !== null) {
+      const text = fromValue(update[field]);
+      if (text) return text;
+    }
   }
   return '';
 }
@@ -230,9 +249,12 @@ export function createAgyAcpTurnHandler({
   emitToolUse = (payload) => emitToolUseMessage(payload),
   emitToolResult = (payload) => emitToolResultMessage(payload),
   emitContextUsage = (usage) => console.log('[CONTEXT_USAGE] ' + JSON.stringify(usage)),
+  resolveToolOutput = null,
+  priorSettledTools = null,
+  onToolSettled = null,
 } = {}) {
-  const openTools = new Map(); // toolCallId -> { name, inputJson }
-  const settledTools = new Set();
+  const openTools = new Map(); // toolCallId -> { name, inputJson, status }
+  const settledTools = new Set(priorSettledTools || []);
   let streamedText = '';
   let hasContextUsage = false;
 
@@ -273,23 +295,29 @@ export function createAgyAcpTurnHandler({
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const toolCallId = String(update.toolCallId || update.tool_call_id || '').trim();
-      if (!toolCallId) return;
+      if (!toolCallId || settledTools.has(toolCallId)) return;
 
       const existing = openTools.get(toolCallId);
       const name = String(update.name || existing?.name || update.title || 'tool').trim();
       const input = mergeToolInput(update);
       const inputJson = stableJson(input);
 
-      if (!existing && !settledTools.has(toolCallId)) {
-        openTools.set(toolCallId, { name, inputJson });
+      const status = String(update.status || '').toLowerCase();
+      if (!existing) {
+        openTools.set(toolCallId, { name, inputJson, status });
         emitToolUse({ id: toolCallId, name, input });
-      } else if (existing && Object.keys(input).length > 0 && inputJson !== existing.inputJson) {
-        existing.name = name;
-        existing.inputJson = inputJson;
-        emitToolUse({ id: toolCallId, name, input });
+      } else {
+        existing.status = status || existing.status;
+        if (update.name) {
+          existing.name = name;
+        }
+        if (Object.keys(input).length > 0 && inputJson !== existing.inputJson) {
+          existing.name = name;
+          existing.inputJson = inputJson;
+          emitToolUse({ id: toolCallId, name, input });
+        }
       }
 
-      const status = String(update.status || '').toLowerCase();
       const isTerminal =
         status === 'completed' ||
         status === 'done' ||
@@ -297,20 +325,42 @@ export function createAgyAcpTurnHandler({
         status === 'error' ||
         status === 'cancelled' ||
         status === 'canceled';
-      if (isTerminal && !settledTools.has(toolCallId)) {
+      if (isTerminal) {
         settledTools.add(toolCallId);
+        onToolSettled?.(toolCallId);
         openTools.delete(toolCallId);
         const isError = status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled';
-        const output = extractAcpToolOutput(update) || (isError ? status : '');
-        emitToolResult({ toolUseId: toolCallId, content: output, isError });
+        let output = extractAcpToolOutput(update);
+        if (!output && !isError && typeof resolveToolOutput === 'function') {
+          const normalizedTool = name.toLowerCase();
+          if (normalizedTool === 'invoke_subagent'
+              || normalizedTool === 'manage_subagent'
+              || normalizedTool === 'manage_subagents') {
+            try {
+              output = resolveToolOutput(toolCallId) || '';
+            } catch {
+              output = '';
+            }
+          }
+        }
+        emitToolResult({ toolUseId: toolCallId, content: output || (isError ? status : ''), isError });
       }
     }
   };
 
-  const flushUnresolvedTools = (reason = 'interrupted') => {
-    for (const [toolCallId] of openTools) {
+  const flushUnresolvedTools = (reason = 'interrupted', { turnCompleted = false } = {}) => {
+    for (const [toolCallId, info] of openTools) {
       if (settledTools.has(toolCallId)) continue;
       settledTools.add(toolCallId);
+      onToolSettled?.(toolCallId);
+      // agy acp leaves ask_question unresolved (`pending` or `in_progress`) and ends
+      // the turn with `end_turn` so the user can answer in the next message; settle it
+      // cleanly instead of flagging it as an interrupted tool failure.
+      const isAwaitingAnswer = !info.status || info.status === 'pending' || info.status === 'in_progress';
+      if (turnCompleted && info.name.toLowerCase() === 'ask_question' && isAwaitingAnswer) {
+        emitToolResult({ toolUseId: toolCallId, content: '', isError: false });
+        continue;
+      }
       emitToolResult({ toolUseId: toolCallId, content: reason, isError: true });
     }
     openTools.clear();
@@ -361,7 +411,10 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
   }
 
   const workCwd = selectWorkingDirectory(params.cwd);
-  const modeSpec = resolveAgyAcpModeSpec(params.permissionMode);
+  const epoch = String(params.runtimeSessionEpoch || params.epoch || 'default').trim() || 'default';
+  const modeSpec = resolveAgyAcpModeSpec(params.permissionMode, {
+    sandbox: resolveSandboxFlag(params),
+  });
   const bin = clientFactory ? undefined : resolveGeminiCliPath();
   if (bin && !await supportsAcp(bin, workCwd, signal)) {
     return null;
@@ -409,6 +462,11 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
     const runtime = {
       key,
       scope,
+      epoch,
+      sessionId: '',
+      sessionReady: false,
+      modeSwitchSeq: 0,
+      bypass: modeSpec.acpModeId === null,
       client,
       live,
       createdAt: Date.now(),
@@ -433,6 +491,15 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
 // Public Daemon Operations
 // =============================================================================
 
+/**
+ * Sends a turn through ACP, or through print mode if an ACP runtime cannot start.
+ * @param {object} [params] Gemini turn payload from the bridge.
+ * @param {object} [dependencies]
+ * @param {((options: object) => object) | null} [dependencies.clientFactory] ACP client factory for tests.
+ * @param {((toolName: string, inputs: object) => Promise<boolean>) | null} [dependencies.requestPermission]
+ * @param {AbortSignal} [dependencies.signal]
+ * @param {(options: object, control: {signal?: AbortSignal}) => Promise<{outcome: string, sessionId?: string, error?: string}>} [dependencies.sendPrint]
+ */
 export async function sendMessagePersistent(
   params = {},
   { clientFactory = null, requestPermission = null, signal, sendPrint = sendPrintMessage } = {},
@@ -483,12 +550,12 @@ export async function sendMessagePersistent(
     signal?.throwIfAborted();
     const workCwd = selectWorkingDirectory(params.cwd);
     const permissionMode = normalizePermissionMode(params.permissionMode);
-    const modeSpec = resolveAgyAcpModeSpec(permissionMode);
+    const sandbox = resolveSandboxFlag(params);
     const showThinking = thinkingEnabled(params.thinking);
     const wantedSessionId = normalizeConversationId(params.sessionId);
     const wantedModel = normalizeGeminiModelId(params.model);
 
-    const runtimeParams = { ...params, cwd: workCwd };
+    const runtimeParams = { ...params, cwd: workCwd, sandbox };
     runtime = await acquireRuntime(runtimeParams, { clientFactory, signal });
     if (runtime?.pinnedModel && !wantedModel) {
       // Default (CLI) means the model a fresh agy picks; a warm one keeps the last pick.
@@ -497,8 +564,11 @@ export async function sendMessagePersistent(
     }
     signal?.throwIfAborted();
     if (!runtime) {
-      return await sendPrint(params, { signal });
+      return await sendPrint({ ...params, message, sandbox }, { signal });
     }
+    runtime.sessionId = wantedSessionId;
+    runtime.sessionReady = false;
+    runtime.modeSwitchSeq += 1;
     runtime.live.permissionMode = permissionMode;
     runtime.live.approval = { requestPermission, executionScope: params.executionScope, signal };
     runtime.activeTurnCount += 1;
@@ -533,6 +603,8 @@ export async function sendMessagePersistent(
     });
     signal?.throwIfAborted();
     sessionId = sessionInfo.sessionId;
+    runtime.sessionId = sessionId;
+    runtime.sessionReady = true;
     emitSessionId(sessionId);
 
     // Apply model and mode on the live session (best-effort if CLI rejects an option).
@@ -551,15 +623,55 @@ export async function sendMessagePersistent(
         emitRejectedNotice('Model', wantedModel, err, runtime.client.currentModelId);
       }
     }
-    try {
-      await runtime.client.setMode(modeSpec.acpModeId);
-    } catch (err) {
-      signal?.throwIfAborted();
-      console.error(`[gemini-acp] session/set_mode(${modeSpec.acpModeId}) failed: ${err?.message || err}`);
-      emitRejectedNotice('Mode', modeSpec.acpModeId, err, runtime.client.currentModeId);
+    // A live switch may arrive while session/load or session/set_model is pending.
+    const modeId = runtime.bypass ? null : resolveAgyAcpModeSpec(runtime.live.permissionMode).acpModeId;
+    if (modeId) {
+      try {
+        await runtime.client.setMode(modeId);
+      } catch (err) {
+        signal?.throwIfAborted();
+        console.error(`[gemini-acp] session/set_mode(${modeId}) failed: ${err?.message || err}`);
+        emitRejectedNotice('Mode', modeId, err, runtime.client.currentModeId);
+      }
     }
 
-    turnHandler = createAgyAcpTurnHandler({ showThinking });
+    const cliHome = params.cliHome || runtime.client.env?.HOME || runtime.client.env?.USERPROFILE;
+    const before = readTurnStoredSnapshot(sessionId, cliHome);
+    const startIndex = before?.maxStepIdx ?? -1;
+
+    if (runtime.settledToolsSessionId !== sessionId) {
+      runtime.settledToolsSessionId = sessionId;
+      runtime.settledToolCallIds = new Set();
+    }
+    // agy acp replays tool_call_update (in_progress -> completed) at the start of
+    // the follow-up turn for a prior turn's ask_question using the same toolCallId.
+    // Seed with both in-memory settled IDs and persisted prior-turn IDs so the
+    // follow-up turn does not emit a duplicate card (even across runtime restarts).
+    const priorSettledTools = new Set(runtime.settledToolCallIds);
+    for (const id of before?.allStoredToolCallIds || before?.storedToolCallIds || []) {
+      priorSettledTools.add(id);
+    }
+    for (const call of before?.agentToolCalls || []) {
+      if (call?.callId) priorSettledTools.add(call.callId);
+    }
+
+    // Batch-cache SQLite tool results within the turn so parallel subagents flushed in
+    // the same WAL commit share a single snapshot copy instead of copying the DB N times.
+    const turnToolResultCache = new Map();
+    turnHandler = createAgyAcpTurnHandler({
+      showThinking,
+      priorSettledTools,
+      onToolSettled: (toolCallId) => runtime.settledToolCallIds.add(toolCallId),
+      resolveToolOutput: (toolCallId) => {
+        if (turnToolResultCache.has(toolCallId)) {
+          return turnToolResultCache.get(toolCallId);
+        }
+        for (const [id, text] of readStoredToolResultsSince(sessionId, cliHome, startIndex)) {
+          turnToolResultCache.set(id, text);
+        }
+        return turnToolResultCache.get(toolCallId) || '';
+      },
+    });
     originalOnNotification = runtime.client.onNotification;
     runtime.client.onNotification = (method, notifParams) => {
       if (signal?.aborted) return;
@@ -576,9 +688,6 @@ export async function sendMessagePersistent(
 
     const promptText = reformatFileLineReferences(message);
     const promptBlocks = buildAgyPromptBlocks(promptText, params.attachments || []);
-    const cliHome = params.cliHome || runtime.client.env?.HOME || runtime.client.env?.USERPROFILE;
-    const before = readTurnStoredSnapshot(sessionId, cliHome);
-    const startIndex = before?.maxStepIdx ?? -1;
 
     // Sliding silence watchdog (respects GEMINI_IDLE_REAP_MINUTES; 0 disables).
     // Pauses while a permission dialog is waiting for the user.
@@ -645,7 +754,9 @@ export async function sendMessagePersistent(
       const checkpoint = readTurnCompactionCheckpoint(sessionId, cliHome, startIndex);
       if (checkpoint) emitMessageMarker(createCompactionMessage(checkpoint));
     }
-    turnHandler.flushUnresolvedTools('interrupted');
+    // Only a normal end_turn awaits the user's answer to a pending ask_question;
+    // abnormal stops (e.g. max_tokens, refusal) must surface unresolved tools as interrupted.
+    turnHandler.flushUnresolvedTools('interrupted', { turnCompleted: stopReason === 'end_turn' });
     return { outcome: 'completed', sessionId };
   } catch (err) {
     turnHandler?.flushUnresolvedTools(signal?.aborted ? 'cancelled' : 'interrupted');
@@ -685,6 +796,55 @@ export async function sendMessagePersistent(
     }
     if (streamStarted) endStream();
   }
+}
+
+/**
+ * Switches the permission mode on one live Gemini ACP session. Every supplied
+ * identifier must match, since matching a different runtime can change its permissions.
+ *
+ * @returns {Promise<string>} The live switch status; an ACP rejection rejects the promise.
+ */
+export async function setPermissionModePersistent(params = {}) {
+  const targetMode = normalizePermissionMode(params?.permissionMode);
+  const sessionId = typeof params?.sessionId === 'string' ? params.sessionId.trim() : '';
+  const epoch = String(params?.runtimeSessionEpoch || params?.epoch || '').trim();
+
+  if (!sessionId && !epoch) return 'not-applied';
+  const matches = [...runtimes.values()].filter((runtime) =>
+    !runtime.closed && runtime.client.alive
+    && (!epoch || runtime.epoch === epoch)
+    && (!sessionId || runtime.sessionId === sessionId)
+  );
+  if (matches.length !== 1) return 'not-applied';
+
+  const [runtime] = matches;
+  const { acpModeId } = resolveAgyAcpModeSpec(targetMode);
+  if (acpModeId === null) {
+    // Bridge-side auto-approval takes effect immediately on the active runtime.
+    runtime.modeSwitchSeq += 1;
+    runtime.live.permissionMode = targetMode;
+    return 'applied';
+  }
+  if (runtime.bypass) {
+    // Spawned with --dangerously-skip-permissions; CLI cannot downgrade mid-process.
+    // Keep live.permissionMode aligned with the process posture; the next turn spawns fresh.
+    return runtime.activeTurnCount > 0 ? 'deferred-until-next-turn' : 'not-applied';
+  }
+  const seq = ++runtime.modeSwitchSeq;
+  if (!runtime.sessionReady) {
+    // Session is still loading/creating; store targetMode so sendMessagePersistent
+    // applies it once ensureSession settles.
+    runtime.live.permissionMode = targetMode;
+    return 'deferred-until-session-ready';
+  }
+
+  await runtime.client.setMode(acpModeId);
+  // Only update live.permissionMode if no newer switch (e.g. mid-turn bypass)
+  // superseded this RPC while it was in flight.
+  if (runtime.modeSwitchSeq === seq) {
+    runtime.live.permissionMode = targetMode;
+  }
+  return 'applied';
 }
 
 export async function shutdownPersistentRuntimes() {

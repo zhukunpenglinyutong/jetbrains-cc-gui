@@ -46,6 +46,20 @@ public class QueueRecoveryHandlerTest {
     }
 
     @Test
+    public void retrySkipsAnExpiredStoreLeaseEvenWhenThePageIsAlive() {
+        QueueRecoveryStore store = new QueueRecoveryStore(temporary.getRoot().toPath());
+        Fixture fixture = new Fixture(store, "native-thread");
+        String old = fixture.bind(null).get("owner").getAsString();
+        store.release(old);
+        assertEquals("STALE_BINDING", fixture.send(fixture.request("list", old)).get("error").getAsString());
+        JsonObject fresh = fixture.bind(null);
+        assertTrue(fresh.get("ok").getAsBoolean());
+        String owner = fresh.get("owner").getAsString();
+        assertNotEquals(old, owner);
+        assertTrue(fixture.send(fixture.request("list", owner)).get("ok").getAsBoolean());
+    }
+
+    @Test
     public void newPageOnTheSameHandlerRetiresTheOldPageAndKeepsItsTasks() {
         Fixture fixture = fixture("native-thread");
         String old = fixture.bind(null).get("owner").getAsString();

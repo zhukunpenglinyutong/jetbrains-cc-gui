@@ -1063,7 +1063,7 @@ export interface ChatInputBoxProps {
 
   // Event callbacks
   /** Submit message */
-  onSubmit?: (content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata) => void;
+  onSubmit?: (content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata, target?: 'outgoing') => void;
   /** Stop generation */
   onStop?: () => void;
   /** Input change */

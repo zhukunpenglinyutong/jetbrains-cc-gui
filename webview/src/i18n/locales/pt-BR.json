@@ -89,6 +89,22 @@
     "optional": "Opcional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "Recuperação da fila",
+      "saving": "Fazendo backup da fila…",
+      "saved": "Backup da fila concluído",
+      "unbound": "A recuperação pelo histórico estará disponível quando a sessão receber um ID",
+      "error": "As alterações na fila ainda não foram salvas no backup",
+      "retry": "Tentar backup novamente",
+      "available": "Tarefas na fila disponíveis para recuperação: {{count}}",
+      "restore": "Restaurar na fila",
+      "discard": "Descartar backup",
+      "resume": "Retomar envio",
+      "uncertain": "Envio não confirmado. Confira o histórico antes de reenviar",
+      "damaged": "Anexo indisponível. O backup foi mantido",
+      "requeue": "Recolocar na fila",
+      "remove": "Remover"
+    },
     "sendMessage": "Enviar mensagem para {{provider}}",
     "createNewSession": "Criar Nova Sessão",
     "confirmNewSession": "A sessão atual possui mensagens. Tem certeza que deseja criar uma nova sessão?",
@@ -1531,6 +1547,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Fluxo nativo do Claude com delegação automática de tarefas. Mantém o nível de raciocínio selecionado."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Executa os comandos do Gemini CLI dentro do sandbox do terminal (--sandbox). Aplicado no próximo turno."
     }
   },
   "askUserQuestion": {

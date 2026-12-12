@@ -52,6 +52,78 @@ beforeEach(() => {
   });
 });
 
+it.each(['putAttachment', 'write', 'bind'])('sends the attachment and later text in order when %s keeps failing', async failure => {
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async value => {
+    if (value.action === failure) throw new Error(failure === 'putAttachment' ? 'QUEUE_QUOTA_EXCEEDED' : 'QUEUE_BACKUP_FAILED');
+    return original(value);
+  });
+  const execute = vi.fn(() => 'started' as const);
+  const { result, rerender } = renderHook(({ isLoading }) => useMessageQueue({ isLoading, onExecute: execute, recoveryScope: scope }),
+    { initialProps: { isLoading: true } });
+  await waitFor(() => expect(result.current.recovery.status).toBe(failure === 'bind' ? 'error' : 'saved'));
+  act(() => {
+    result.current.enqueue('large file', [file]);
+    result.current.enqueue('later text');
+  });
+  await waitFor(() => expect(result.current.recovery.status).toBe('error'));
+  expect(result.current.recovery.paused).toBe(false);
+  expect(execute).not.toHaveBeenCalled();
+  rerender({ isLoading: false });
+  await waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith('large file', [file], {}));
+  expect(result.current.queue.map(item => item.content)).toEqual(['later text']);
+  rerender({ isLoading: true });
+  rerender({ isLoading: false });
+  await waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+  expect(execute).toHaveBeenLastCalledWith('later text', undefined, {});
+  expect(result.current.queue).toEqual([]);
+});
+
+it('sends ordinary work after a subsequent backup succeeds', async () => {
+  const execute = vi.fn(() => 'started' as const);
+  const { result, rerender } = renderHook(({ isLoading }) => useMessageQueue({ isLoading, onExecute: execute, recoveryScope: scope }),
+    { initialProps: { isLoading: true } });
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  request.mockRejectedValueOnce(new Error('QUEUE_BACKUP_FAILED'));
+  act(() => result.current.enqueue('first'));
+  await waitFor(() => expect(result.current.recovery.status).toBe('error'));
+  act(() => result.current.enqueue('second'));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  rerender({ isLoading: false });
+  await waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith('first', undefined, {}));
+});
+
+it('requests a fresh owner on retry after a stale write', async () => {
+  const { result } = renderHook(() => useMessageQueue({ isLoading: true, onExecute: () => 'started', recoveryScope: scope }));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  request.mockRejectedValueOnce(new Error('STALE_BINDING'));
+  act(() => result.current.enqueue('keep me'));
+  await waitFor(() => expect(result.current.recovery.status).toBe('error'));
+  request.mockResolvedValueOnce({ owner: 'replacement' });
+  act(() => result.current.recovery.retry());
+  await waitFor(() => expect(stored[0]?.content).toBe('keep me'));
+  expect(request.mock.calls[2][0]).toMatchObject({ action: 'bind', owner: undefined });
+  expect(request.mock.calls[3][0]).toMatchObject({ action: 'write', owner: 'replacement' });
+});
+
+it('requires confirmation for restored tasks even if their backup fails', async () => {
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({ isLoading: false, onExecute: execute, recoveryScope: scope }));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async value => {
+    if (value.action === 'write') throw new Error('QUEUE_BACKUP_FAILED');
+    return original(value);
+  });
+  act(() => result.current.recovery.restore());
+  await waitFor(() => expect(result.current.recovery.status).toBe('error'));
+  expect(result.current.recovery.paused).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
+  act(() => result.current.recovery.resume());
+  await waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  expect(result.current.recovery.candidates[0].items[0].id).toBe('uncertain');
+});
+
 it('preserves mixed payloads, appends old tasks by ID, and waits for explicit resume', async () => {
   const execute = vi.fn((_content: string) => 'started' as const);
   const { result } = renderHook(() => useMessageQueue({ isLoading: true, onExecute: execute, recoveryScope: scope }));

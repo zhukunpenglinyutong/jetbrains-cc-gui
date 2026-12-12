@@ -113,6 +113,22 @@
       },
       "stale": "資料可能已過期（重新整理失敗）"
     },
+    "queueRecovery": {
+      "label": "佇列復原",
+      "saving": "正在備份佇列…",
+      "saved": "佇列已備份",
+      "unbound": "取得工作階段 ID 後即可從歷程記錄復原",
+      "error": "佇列變更尚未備份",
+      "retry": "重試備份",
+      "available": "可復原 {{count}} 個待傳送的工作",
+      "restore": "還原至佇列",
+      "discard": "捨棄備份",
+      "resume": "繼續傳送",
+      "uncertain": "傳送狀態不明，請先查看歷程記錄再重新傳送",
+      "damaged": "附件無法使用，已保留原始備份",
+      "requeue": "重新加入佇列",
+      "remove": "移除"
+    },
     "sendMessage": "給 {{provider}} 發送訊息",
     "createNewSession": "建立新會話",
     "confirmNewSession": "目前會話已有訊息，確定要建立新會話嗎？",
@@ -2193,6 +2209,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Claude 原生工作流程，自動委派子任務，保留目前推理強度。"
+    },
+    "geminiSandbox": {
+      "label": "沙盒",
+      "description": "在終端沙盒中執行 Gemini CLI 指令（--sandbox），下一輪對話生效。"
     }
   },
   "modes": {

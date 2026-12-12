@@ -87,6 +87,22 @@
     "optional": "Optional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "キューの復元",
+      "saving": "キューをバックアップ中…",
+      "saved": "キューをバックアップしました",
+      "unbound": "セッション ID の割り当て後に履歴から復元できます",
+      "error": "キューの変更はまだバックアップされていません",
+      "retry": "バックアップを再試行",
+      "available": "復元できる送信待ちのタスクが {{count}} 件あります",
+      "restore": "キューに復元",
+      "discard": "バックアップを破棄",
+      "resume": "送信を再開",
+      "uncertain": "送信状態が不明です。再送信する前に履歴を確認してください",
+      "damaged": "添付ファイルを利用できません。バックアップは保持されています",
+      "requeue": "キューに戻す",
+      "remove": "削除"
+    },
     "sendMessage": "{{provider}}にメッセージを送信",
     "createNewSession": "新規セッションを作成",
     "confirmNewSession": "現在のセッションにメッセージがあります。新規セッションを作成してもよろしいですか?",
@@ -1386,6 +1402,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "タスクを自動委任する Claude のネイティブワークフロー。選択した推論強度を保持します。"
+    },
+    "geminiSandbox": {
+      "label": "サンドボックス",
+      "description": "Gemini CLI コマンドをターミナルサンドボックス（--sandbox）内で実行します。次のターンから適用されます。"
     }
   },
   "askUserQuestion": {

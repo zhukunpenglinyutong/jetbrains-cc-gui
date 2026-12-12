@@ -10,6 +10,7 @@ import { useCliModels, useOmpRoles } from '../../hooks/providers/useCliModels';
 import { useToolbarSelectorCompact } from './hooks/useToolbarSelectorCompact';
 import { resolveProviderModels } from './resolveProviderModels';
 import { resolveVanishedGeminiSelection } from './geminiCatalog';
+import { useModelConfigToggles } from '../../contexts/ModelConfigTogglesContext';
 
 /**
  * Get custom Codex model list from localStorage
@@ -283,6 +284,7 @@ export const ButtonArea = ({
   }, [onEnhancePrompt]);
 
   // Collapse selector labels for every CLI when left cluster is about to hit the send cluster (10px).
+  const { geminiSandbox = false } = useModelConfigToggles();
   const buttonAreaRef = useRef<HTMLDivElement>(null);
   const buttonAreaLeftRef = useRef<HTMLDivElement>(null);
   const buttonAreaRightRef = useRef<HTMLDivElement>(null);
@@ -292,6 +294,7 @@ export const ButtonArea = ({
     permissionMode,
     reasoningEffort,
     claudeUltracode,
+    geminiSandbox,
     codexFastMode,
     dshPreset,
     ompApprovalMode,

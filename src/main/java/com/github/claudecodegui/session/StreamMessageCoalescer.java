@@ -47,8 +47,6 @@ public class StreamMessageCoalescer {
     private volatile int lastPayloadChars;
     private volatile long lastPushedSequence;
     private boolean snapshotPending;
-    /** The latest live list, used only while the caller still owns its state lock. */
-    private List<ClaudeSession.Message> latestLiveMessages;
     /** An immutable-in-practice copy captured before asynchronous serialization. */
     private List<ClaudeSession.Message> latestSourceMessages;
     private List<ClaudeSession.Message> lastSnapshot;
@@ -115,21 +113,13 @@ public class StreamMessageCoalescer {
      *
      * <p>Structural snapshots are copied synchronously while the provider handler
      * still owns the session-state lock. Only that stable copy is handed to the
-     * asynchronous serializer; text-only streaming updates keep a live reference
-     * until the final flush so they do not deep-copy a large transcript per delta.</p>
+     * asynchronous serializer. The adapter supplies the final list to flush, so
+     * text deltas need no separate copy of the live list here.</p>
      */
     public void enqueue(List<ClaudeSession.Message> messages) {
         if (disposed || callbackTarget.isDisposed() || messages == null) {
             return;
         }
-        // Delta-capable providers keep text flowing through the lightweight channel;
-        // snapshots remain for structure and final reconciliation.
-        //
-        // Both the signature walk and the capture below run under the caller's message
-        // lock, and copyMessagesForTransport already tolerates a null raw, so a failure
-        // in either is a genuine bug rather than a race to retry around. Neither is
-        // swallowed: a silently dropped snapshot leaves the UI stale with no signal at
-        // all, which is strictly harder to diagnose than a thrown exception.
         // Read outside the lock: this calls into HandlerContext, and a stale
         // read only schedules (or skips) one push that the stream-end flush
         // reconciles. Keep foreign calls out of the critical section.
@@ -140,16 +130,24 @@ public class StreamMessageCoalescer {
             if (disposed) {
                 return;
             }
-            String structuralSignature = getStructuralSignature(messages);
-            latestLiveMessages = List.copyOf(messages);
-            boolean structuralChanged = !Objects.equals(latestStructuralSignature, structuralSignature);
-            latestStructuralSignature = structuralSignature;
             active = streamActive;
-            snapshotPending = snapshotPending || !active || !deltaChannelAvailable || structuralChanged;
-            shouldSchedule = !active || !deltaChannelAvailable || structuralChanged;
+            if (active && deltaChannelAvailable) {
+                String signature = getStructuralSignature(messages);
+                shouldSchedule = !signature.equals(latestStructuralSignature);
+                latestStructuralSignature = signature;
+            } else {
+                // History and snapshot-only providers always need the current
+                // body. Rebuild the delta baseline if the channel changes.
+                shouldSchedule = true;
+                latestStructuralSignature = null;
+                if (!structuralSignatureCache.isEmpty()) {
+                    structuralSignatureCache = new IdentityHashMap<>();
+                }
+            }
             if (shouldSchedule) {
                 // This copy is deliberately made before the provider can mutate raw again.
                 latestSourceMessages = captureReusableMessages(messages);
+                snapshotPending = true;
             }
         }
         if (active) {
@@ -212,7 +210,7 @@ public class StreamMessageCoalescer {
             orphanedSequence = requestedSequence;
             requestedAfterFlush = null;
             requestedForceFull = false;
-            snapshotPending = latestSourceMessages != null || latestLiveMessages != null;
+            snapshotPending = latestSourceMessages != null;
         }
         // Outside the lock: the callback reaches into the adapter and the webview queue.
         runAfterFlush(orphanedCallback, orphanedSequence);
@@ -238,7 +236,6 @@ public class StreamMessageCoalescer {
             }
             transportSnapshotCache.clear();
             structuralSignatureCache.clear();
-            latestLiveMessages = messages;
             latestSourceMessages = messages;
             latestStructuralSignature = null;
             snapshotPending = true;
@@ -277,7 +274,6 @@ public class StreamMessageCoalescer {
             updateScheduled = false;
             snapshotPending = false;
             latestSourceMessages = null;
-            latestLiveMessages = null;
             lastSnapshot = null;
             lastDeliveredSnapshot = null;
             latestStructuralSignature = null;
@@ -315,25 +311,10 @@ public class StreamMessageCoalescer {
     /**
      * Flush an explicitly supplied message list as a full snapshot.
      *
-     * <p>Three sources feed the snapshot, each copied differently because only one
-     * of them can still be mutated:</p>
-     * <ul>
-     *   <li><b>{@code messages} supplied by the caller</b> — a live list. The caller
-     *       must hold {@code SessionState}'s message lock for the duration of this
-     *       call, exactly as {@link #enqueue(List)} requires, because the deep copy
-     *       below runs against it. {@link #copyMessagesForTransport(List)} treats a
-     *       concurrent mutation as a bug rather than a race to retry around.</li>
-     *   <li><b>{@code latestSourceMessages}</b> — already an independent deep copy
-     *       captured under that lock by {@link #enqueue(List)} or
-     *       {@link #replayLatestSnapshot(List)}. Reused as-is: copying it again
-     *       would double the cost of every final flush on a long transcript. This is
-     *       the newest structure the provider announced, so it is also the raw tree
-     *       the frontend should reconcile against.</li>
-     *   <li><b>{@code latestLiveMessages}</b> — a shallow list copy that still
-     *       references live raws. Copied here, and the caller must hold the lock.</li>
-     * </ul>
-     * <p>When none of the three exists the previous snapshot is replayed, so a flush
-     * with no state behind it is a no-op rather than a clear.</p>
+     * <p>Callers supplying live messages must hold the session's message lock.
+     * Otherwise reuse the stable copy captured on enqueue or replay. The first
+     * enqueue of a delta stream always captures a baseline before later text
+     * updates can be skipped. A flush without any state is a no-op.</p>
      *
      * @param messages latest message list captured under the caller's state lock, or {@code null}
      * @param afterFlush callback invoked after the snapshot has been accepted
@@ -344,36 +325,17 @@ public class StreamMessageCoalescer {
             return;
         }
 
-        final List<ClaudeSession.Message> sourceMessages;
-        final boolean sourceIsTransportCopy;
-        final List<ClaudeSession.Message> previousSnapshot;
         final List<ClaudeSession.Message> snapshot;
         final long sequence;
         synchronized (lock) {
             updateAlarm.cancelAllRequests();
             updateScheduled = false;
             snapshotPending = false;
-            if (messages != null) {
-                sourceMessages = List.copyOf(messages);
-                sourceIsTransportCopy = false;
-            } else if (latestSourceMessages != null) {
-                // enqueue/replayLatestSnapshot already captured this list as an
-                // independent deep copy under the state lock; copying it again would
-                // double the cost of every final flush on a long transcript.
-                sourceMessages = latestSourceMessages;
-                sourceIsTransportCopy = true;
-            } else {
-                sourceMessages = latestLiveMessages;
-                sourceIsTransportCopy = false;
-            }
-            previousSnapshot = lastSnapshot;
             sequence = ++updateSequence;
-            if (sourceMessages == null) {
-                snapshot = previousSnapshot;
-            } else if (sourceIsTransportCopy) {
-                snapshot = sourceMessages;
+            if (messages != null) {
+                snapshot = captureReusableMessages(messages);
             } else {
-                snapshot = captureReusableMessages(sourceMessages);
+                snapshot = latestSourceMessages != null ? latestSourceMessages : lastSnapshot;
             }
             if (snapshot != null) {
                 latestSourceMessages = snapshot;
