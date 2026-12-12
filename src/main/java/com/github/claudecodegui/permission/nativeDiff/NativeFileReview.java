@@ -98,17 +98,26 @@ public final class NativeFileReview {
                     FilePreview file,
                     int position,
                     int total,
-                    Consumer<Boolean> answer
+                    boolean allowAcceptForSession,
+                    long deadlineMillis,
+                    Consumer<ReviewQueue.Decision> answer
             ) {
-                ReviewDialog dialog = new ReviewDialog(context.getProject(), file, position, total, answer);
+                ReviewDialog dialog = new ReviewDialog(
+                        context.getProject(),
+                        file,
+                        position,
+                        total,
+                        allowAcceptForSession,
+                        deadlineMillis,
+                        answer);
                 dialog.show();
                 return dialog;
             }
 
             @Override
-            public boolean respond(JsonObject event, Path root, boolean accepted) {
+            public boolean respond(JsonObject event, Path root, ReviewQueue.Decision decision) {
                 JsonObject result = new JsonObject();
-                result.addProperty("decision", accepted ? "accept" : "decline");
+                result.addProperty("decision", decision.wireValue());
                 JsonObject response = context.getCodexSDKBridge().respondCodexInteraction(
                         FilePreview.text(event, "channelId"),
                         root.toString(),
