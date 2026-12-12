@@ -18,6 +18,27 @@ import java.util.function.Consumer;
 /** A batch receives one native accept only after every file is accepted. */
 final class ReviewQueue {
     private static final int MAX_REMEMBERED_KEYS = 256;
+    private static final String FILE_CHANGE_APPROVAL_METHOD = "item/fileChange/requestApproval";
+
+    enum Decision {
+        ACCEPT("accept"),
+        ACCEPT_FOR_SESSION("acceptForSession"),
+        DECLINE("decline");
+
+        private final String wireValue;
+
+        Decision(String wireValue) {
+            this.wireValue = wireValue;
+        }
+
+        String wireValue() {
+            return wireValue;
+        }
+
+        boolean isAllow() {
+            return this != DECLINE;
+        }
+    }
 
     interface Window {
         void close();
@@ -35,8 +56,15 @@ final class ReviewQueue {
         void execute(Runnable task);
         void ui(Runnable task);
         Timer schedule(Runnable task, long delayMillis);
-        Window show(FilePreview file, int position, int total, Consumer<Boolean> answer);
-        boolean respond(JsonObject event, Path root, boolean accepted);
+        Window show(
+                FilePreview file,
+                int position,
+                int total,
+                boolean allowAcceptForSession,
+                long deadlineMillis,
+                Consumer<Decision> answer
+        );
+        boolean respond(JsonObject event, Path root, Decision decision);
         void fallback(String rawEventJson);
         void failure(Exception error);
     }
@@ -50,19 +78,33 @@ final class ReviewQueue {
     private static final class Pending {
         volatile JsonObject event;
         volatile String rawJson;
+        final String interactionKey;
+        final String dedupeKey;
         final Path root;
         final long deadline;
         final long generation;
         List<FilePreview> files = List.of();
+        boolean allowAcceptForSession = true;
+        boolean acceptForSession;
         Window window;
         Timer timer;
         boolean ended;
         volatile boolean resolved;
         int index;
 
-        Pending(JsonObject event, String rawJson, Path root, long deadline, long generation) {
+        Pending(
+                JsonObject event,
+                String rawJson,
+                String interactionKey,
+                String dedupeKey,
+                Path root,
+                long deadline,
+                long generation
+        ) {
             this.event = event;
             this.rawJson = rawJson;
+            this.interactionKey = interactionKey;
+            this.dedupeKey = dedupeKey;
             this.root = root;
             this.deadline = deadline;
             this.generation = generation;
@@ -71,6 +113,13 @@ final class ReviewQueue {
 
     ReviewQueue(Environment env) {
         this.env = env;
+    }
+
+    static String dedupeKey(JsonObject event, String interactionKey) {
+        if (event != null && event.has("deliverySequence") && event.get("deliverySequence").isJsonPrimitive()) {
+            return interactionKey + "\u0000" + event.get("deliverySequence").getAsString();
+        }
+        return interactionKey;
     }
 
     boolean handle(String json) {
@@ -84,37 +133,32 @@ final class ReviewQueue {
         if (key.isEmpty()) {
             return false;
         }
+        String dedupeKey = dedupeKey(event, key);
         String kind = FilePreview.text(event, "kind");
         if ("interactionResolved".equals(kind)
                 || (event.has("resolved") && event.get("resolved").isJsonPrimitive()
                 && event.get("resolved").getAsBoolean())) {
-            forgetDelegated(key);
-            Pending old = pending.get(key);
-            if (old != null) {
-                old.resolved = true;
-                end(key, old, false, false, true);
-            }
-            remember(key);
+            handleResolved(event, key, dedupeKey);
             return false;
         }
         if (!"interactionRequested".equals(kind) || !event.has("payload") || !event.get("payload").isJsonObject()) {
             return false;
         }
         JsonObject payload = event.getAsJsonObject("payload");
-        if (!"item/fileChange/requestApproval".equals(FilePreview.text(payload, "method"))) {
+        if (!FILE_CHANGE_APPROVAL_METHOD.equals(FilePreview.text(payload, "method"))) {
             return false;
         }
         synchronized (delegatedToWebview) {
-            if (delegatedToWebview.contains(key)) {
+            if (delegatedToWebview.contains(dedupeKey)) {
                 return false;
             }
         }
         synchronized (completed) {
-            if (completed.contains(key)) {
+            if (completed.contains(dedupeKey)) {
                 return true;
             }
         }
-        Pending existing = pending.get(key);
+        Pending existing = pending.get(dedupeKey);
         if (existing != null) {
             // A renderer reload may replace the token even after a decision was queued.
             existing.event = event;
@@ -123,7 +167,7 @@ final class ReviewQueue {
         }
         Path root = env.root();
         if (root == null) {
-            rememberDelegated(key);
+            rememberDelegated(dedupeKey);
             return false;
         }
         JsonObject params = payload.has("params") && payload.get("params").isJsonObject()
@@ -132,21 +176,52 @@ final class ReviewQueue {
         if (params != null && params.has("deadlineAt") && !params.get("deadlineAt").isJsonNull()) {
             deadline = Math.min(deadline, params.get("deadlineAt").getAsLong());
         }
-        Pending item = new Pending(event, json, root, deadline, generation.get());
-        if (pending.putIfAbsent(key, item) != null) {
+        Pending item = new Pending(event, json, key, dedupeKey, root, deadline, generation.get());
+        if (pending.putIfAbsent(dedupeKey, item) != null) {
             return handle(json);
         }
-        env.execute(() -> prepare(key, item));
+        env.execute(() -> prepare(dedupeKey, item));
         return true;
     }
 
-    private void prepare(String key, Pending item) {
+    private void handleResolved(JsonObject event, String interactionKey, String dedupeKey) {
+        boolean hasSequence = event.has("deliverySequence") && event.get("deliverySequence").isJsonPrimitive();
+        boolean matched = false;
+        if (forgetDelegated(dedupeKey)) {
+            matched = true;
+        }
+        Pending old = pending.get(dedupeKey);
+        if (old != null) {
+            matched = true;
+            old.resolved = true;
+            end(dedupeKey, old, Decision.DECLINE, false, true);
+        } else if (!hasSequence) {
+            for (Map.Entry<String, Pending> entry : pending.entrySet()) {
+                Pending candidate = entry.getValue();
+                if (interactionKey.equals(candidate.interactionKey)) {
+                    matched = true;
+                    candidate.resolved = true;
+                    end(entry.getKey(), candidate, Decision.DECLINE, false, true);
+                }
+            }
+            if (forgetDelegatedByInteractionKey(interactionKey)) {
+                matched = true;
+            }
+        }
+        boolean isFileApproval = event.has("payload") && event.get("payload").isJsonObject()
+                && FILE_CHANGE_APPROVAL_METHOD.equals(FilePreview.text(event.getAsJsonObject("payload"), "method"));
+        if (matched || isFileApproval) {
+            remember(dedupeKey);
+        }
+    }
+
+    private void prepare(String dedupeKey, Pending item) {
         try {
             synchronized (item) {
                 if (item.ended) {
                     return;
                 }
-                item.timer = env.schedule(() -> end(key, item, false, true, false),
+                item.timer = env.schedule(() -> end(dedupeKey, item, Decision.DECLINE, true, false),
                         Math.max(1L, item.deadline - System.currentTimeMillis()));
             }
             JsonObject payload = item.event.getAsJsonObject("payload");
@@ -157,12 +232,23 @@ final class ReviewQueue {
                     || params.getAsJsonArray("proposedChanges").isEmpty()) {
                 throw new IllegalArgumentException("Missing file change preview payload");
             }
+            boolean allowAccept = true;
+            boolean allowAcceptForSession = true;
             if (params.has("availableDecisions") && params.get("availableDecisions").isJsonArray()) {
-                boolean accepts = false;
+                allowAccept = false;
+                allowAcceptForSession = false;
                 for (JsonElement value : params.getAsJsonArray("availableDecisions")) {
-                    accepts |= value.isJsonPrimitive() && "accept".equals(value.getAsString());
+                    if (!value.isJsonPrimitive()) {
+                        continue;
+                    }
+                    String decisionName = value.getAsString();
+                    if (Decision.ACCEPT.wireValue().equals(decisionName)) {
+                        allowAccept = true;
+                    } else if (Decision.ACCEPT_FOR_SESSION.wireValue().equals(decisionName)) {
+                        allowAcceptForSession = true;
+                    }
                 }
-                if (!accepts) {
+                if (!allowAccept) {
                     throw new IllegalArgumentException("Approval request does not allow accept");
                 }
             }
@@ -183,53 +269,66 @@ final class ReviewQueue {
                     return;
                 }
                 item.files = List.copyOf(files);
+                item.allowAcceptForSession = allowAcceptForSession;
             }
-            show(key, item, 0);
+            show(dedupeKey, item, 0);
         } catch (Exception error) {
             env.failure(error);
-            fallbackToWebview(key, item);
+            fallbackToWebview(dedupeKey, item);
         }
     }
 
-    private void show(String key, Pending item, int index) {
+    private void show(String dedupeKey, Pending item, int index) {
         env.ui(() -> {
             synchronized (item) {
                 if (item.ended) {
                     return;
                 }
                 if (!env.active() || System.currentTimeMillis() >= item.deadline) {
-                    end(key, item, false, true, false);
+                    end(dedupeKey, item, Decision.DECLINE, true, false);
                     return;
                 }
                 if (index == item.files.size()) {
-                    end(key, item, true, true, false);
+                    Decision finalDecision = item.acceptForSession && item.allowAcceptForSession
+                            ? Decision.ACCEPT_FOR_SESSION
+                            : Decision.ACCEPT;
+                    end(dedupeKey, item, finalDecision, true, false);
                     return;
                 }
                 item.index = index;
                 try {
-                    item.window = env.show(item.files.get(index), index + 1, item.files.size(), accepted -> {
-                        synchronized (item) {
-                            if (item.ended || item.index != index) {
-                                return;
-                            }
-                            item.index++;
-                            item.window = null;
-                        }
-                        if (!Boolean.TRUE.equals(accepted)) {
-                            end(key, item, false, true, false);
-                        } else {
-                            show(key, item, index + 1);
-                        }
-                    });
+                    item.window = env.show(
+                            item.files.get(index),
+                            index + 1,
+                            item.files.size(),
+                            item.allowAcceptForSession,
+                            item.deadline,
+                            decision -> {
+                                synchronized (item) {
+                                    if (item.ended || item.index != index) {
+                                        return;
+                                    }
+                                    item.index++;
+                                    item.window = null;
+                                    if (decision == Decision.ACCEPT_FOR_SESSION && item.allowAcceptForSession) {
+                                        item.acceptForSession = true;
+                                    }
+                                }
+                                if (decision == null || !decision.isAllow()) {
+                                    end(dedupeKey, item, Decision.DECLINE, true, false);
+                                } else {
+                                    show(dedupeKey, item, index + 1);
+                                }
+                            });
                 } catch (Exception error) {
                     env.failure(error);
-                    fallbackToWebview(key, item);
+                    fallbackToWebview(dedupeKey, item);
                 }
             }
         });
     }
 
-    private void fallbackToWebview(String key, Pending item) {
+    private void fallbackToWebview(String dedupeKey, Pending item) {
         Window window;
         synchronized (item) {
             if (item.ended) {
@@ -245,18 +344,18 @@ final class ReviewQueue {
         if (window != null) {
             env.ui(window::close);
         }
-        pending.remove(key, item);
+        pending.remove(dedupeKey, item);
         if (item.resolved) {
-            remember(key);
+            remember(dedupeKey);
             return;
         }
-        rememberDelegated(key);
+        rememberDelegated(dedupeKey);
         if (env.active()) {
             env.fallback(item.rawJson);
         }
     }
 
-    private void end(String key, Pending item, boolean accepted, boolean respond, boolean markCompleted) {
+    private void end(String dedupeKey, Pending item, Decision decision, boolean respond, boolean markCompleted) {
         Window window;
         synchronized (item) {
             if (item.ended) {
@@ -273,69 +372,96 @@ final class ReviewQueue {
             env.ui(window::close);
         }
         if (respond) {
-            env.execute(() -> deliver(key, item, accepted));
+            env.execute(() -> deliver(dedupeKey, item, decision));
         } else {
             if (markCompleted) {
-                remember(key);
+                remember(dedupeKey);
             }
-            pending.remove(key, item);
+            pending.remove(dedupeKey, item);
         }
     }
 
-    private void deliver(String key, Pending item, boolean accepted) {
+    private Decision effectiveDecision(Pending item, Decision requested) {
+        if (requested == null || !requested.isAllow()) {
+            return Decision.DECLINE;
+        }
+        boolean valid = env.active()
+                && !item.files.isEmpty()
+                && item.files.stream().allMatch(env::unchanged)
+                && generation.get() == item.generation
+                && System.currentTimeMillis() < item.deadline;
+        if (!valid) {
+            return Decision.DECLINE;
+        }
+        if (requested == Decision.ACCEPT_FOR_SESSION && !item.allowAcceptForSession) {
+            return Decision.ACCEPT;
+        }
+        return requested;
+    }
+
+    private void deliver(String dedupeKey, Pending item, Decision requested) {
         boolean delivered = false;
         try {
-            boolean valid = accepted && env.active() && !item.files.isEmpty()
-                    && item.files.stream().allMatch(env::unchanged);
             JsonObject event = item.event;
             if (item.resolved) {
                 delivered = true;
-            } else if (env.respond(event, item.root,
-                    valid && generation.get() == item.generation && System.currentTimeMillis() < item.deadline)) {
+            } else if (env.respond(event, item.root, effectiveDecision(item, requested))) {
                 delivered = true;
             } else {
                 JsonObject replay = item.event;
                 if (!item.resolved && !FilePreview.text(replay, "dialogToken")
                         .equals(FilePreview.text(event, "dialogToken"))) {
-                    delivered = env.respond(replay, item.root, false);
+                    // Re-validate and resend the user's decision with the updated token.
+                    delivered = env.respond(replay, item.root, effectiveDecision(item, requested));
                 }
             }
         } catch (RuntimeException error) {
             env.failure(error);
         } finally {
+            pending.remove(dedupeKey, item);
             if (delivered || item.resolved) {
-                remember(key);
+                remember(dedupeKey);
+            } else if (env.active()) {
+                // Fall back to the webview card right away so the user can retry without reloading.
+                rememberDelegated(dedupeKey);
+                env.fallback(item.rawJson);
             }
-            pending.remove(key, item);
         }
     }
 
     void cancelAll() {
         generation.incrementAndGet();
-        pending.forEach((key, item) -> end(key, item, false, true, false));
+        pending.forEach((dedupeKey, item) -> end(dedupeKey, item, Decision.DECLINE, true, false));
     }
 
-    private void remember(String key) {
+    private void remember(String dedupeKey) {
         synchronized (completed) {
-            completed.add(key);
+            completed.add(dedupeKey);
             if (completed.size() > MAX_REMEMBERED_KEYS) {
                 completed.remove(completed.iterator().next());
             }
         }
     }
 
-    private void rememberDelegated(String key) {
+    private void rememberDelegated(String dedupeKey) {
         synchronized (delegatedToWebview) {
-            delegatedToWebview.add(key);
+            delegatedToWebview.add(dedupeKey);
             if (delegatedToWebview.size() > MAX_REMEMBERED_KEYS) {
                 delegatedToWebview.remove(delegatedToWebview.iterator().next());
             }
         }
     }
 
-    private void forgetDelegated(String key) {
+    private boolean forgetDelegated(String dedupeKey) {
         synchronized (delegatedToWebview) {
-            delegatedToWebview.remove(key);
+            return delegatedToWebview.remove(dedupeKey);
+        }
+    }
+
+    private boolean forgetDelegatedByInteractionKey(String interactionKey) {
+        String prefix = interactionKey + "\u0000";
+        synchronized (delegatedToWebview) {
+            return delegatedToWebview.removeIf(entry -> entry.equals(interactionKey) || entry.startsWith(prefix));
         }
     }
 }

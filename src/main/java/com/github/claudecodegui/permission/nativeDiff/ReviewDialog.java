@@ -10,23 +10,47 @@ import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.DialogWrapper;
+import com.intellij.ui.components.JBLabel;
+import com.intellij.util.ui.UIUtil;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import javax.swing.Action;
 import javax.swing.JComponent;
+import javax.swing.JPanel;
+import javax.swing.Timer;
+import java.awt.BorderLayout;
 import java.awt.Dimension;
+import java.awt.event.ActionEvent;
 import java.util.function.Consumer;
 
 /** Native IDE dialog; the two documents are previews, never the target file. */
 final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
+    private static final int COUNTDOWN_REFRESH_MS = 1000;
+
     private final Project project;
     private final FilePreview preview;
-    private final Consumer<Boolean> answer;
+    private final boolean allowAcceptForSession;
+    private final long deadlineMillis;
+    private final Consumer<ReviewQueue.Decision> answer;
     private boolean answered;
+    private JBLabel countdownLabel;
+    private Timer countdownTimer;
 
-    ReviewDialog(Project project, FilePreview preview, int position, int total, Consumer<Boolean> answer) {
+    ReviewDialog(
+            Project project,
+            FilePreview preview,
+            int position,
+            int total,
+            boolean allowAcceptForSession,
+            long deadlineMillis,
+            Consumer<ReviewQueue.Decision> answer
+    ) {
         super(project, false);
         this.project = project;
         this.preview = preview;
+        this.allowAcceptForSession = allowAcceptForSession;
+        this.deadlineMillis = deadlineMillis;
         this.answer = answer;
         String fileName = preview.path().getFileName() == null
                 ? preview.path().toString()
@@ -60,26 +84,85 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
         request.putUserData(DiffUserDataKeys.FORCE_READ_ONLY, true);
         panel.setRequest(request);
         panel.getComponent().setPreferredSize(new Dimension(1050, 650));
-        return panel.getComponent();
+        if (deadlineMillis <= 0L) {
+            return panel.getComponent();
+        }
+        JPanel container = new JPanel(new BorderLayout(0, 6));
+        container.add(panel.getComponent(), BorderLayout.CENTER);
+        countdownLabel = new JBLabel(formatCountdownText(deadlineMillis - System.currentTimeMillis()));
+        countdownLabel.setForeground(UIUtil.getContextHelpForeground());
+        countdownTimer = new Timer(COUNTDOWN_REFRESH_MS, event -> updateCountdown());
+        countdownTimer.setRepeats(true);
+        countdownTimer.start();
+        container.add(countdownLabel, BorderLayout.SOUTH);
+        return container;
+    }
+
+    @Override
+    protected @NotNull Action[] createActions() {
+        if (!allowAcceptForSession) {
+            return new Action[]{getOKAction(), getCancelAction()};
+        }
+        DialogWrapperAction acceptForSessionAction = new DialogWrapperAction(
+                ClaudeCodeGuiBundle.message("codex.nativeDiff.acceptForSession")) {
+            @Override
+            protected void doAction(ActionEvent event) {
+                complete(ReviewQueue.Decision.ACCEPT_FOR_SESSION);
+                close(NEXT_USER_EXIT_CODE);
+            }
+        };
+        return new Action[]{getOKAction(), acceptForSessionAction, getCancelAction()};
+    }
+
+    private void updateCountdown() {
+        if (countdownLabel == null) {
+            return;
+        }
+        long remaining = deadlineMillis - System.currentTimeMillis();
+        countdownLabel.setText(formatCountdownText(remaining));
+        if (remaining <= 0L && countdownTimer != null) {
+            countdownTimer.stop();
+        }
+    }
+
+    private static String formatCountdownText(long remainingMillis) {
+        return ClaudeCodeGuiBundle.message("codex.nativeDiff.remainingTime", formatRemaining(remainingMillis));
+    }
+
+    static String formatRemaining(long remainingMillis) {
+        long clamped = Math.max(0L, remainingMillis);
+        long totalSeconds = (clamped + 999L) / 1000L;
+        long minutes = totalSeconds / 60L;
+        long seconds = totalSeconds % 60L;
+        return String.format("%d:%02d", minutes, seconds);
     }
 
     @Override
     protected void doOKAction() {
         super.doOKAction();
-        complete(true);
+        complete(ReviewQueue.Decision.ACCEPT);
     }
 
     @Override
     public void doCancelAction() {
         super.doCancelAction();
-        complete(false);
+        complete(ReviewQueue.Decision.DECLINE);
     }
 
-    private void complete(boolean accepted) {
+    private void complete(ReviewQueue.Decision decision) {
         if (!answered) {
             answered = true;
-            answer.accept(accepted);
+            answer.accept(decision);
         }
+    }
+
+    @Override
+    protected void dispose() {
+        if (countdownTimer != null) {
+            countdownTimer.stop();
+            countdownTimer = null;
+        }
+        super.dispose();
     }
 
     @Override
