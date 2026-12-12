@@ -1,9 +1,24 @@
 package com.github.claudecodegui.action;
 
+import com.github.claudecodegui.model.SessionTemplate;
+import com.github.claudecodegui.session.ClaudeSession;
 import org.junit.Assert;
 import org.junit.Test;
 
 public class SaveAsTemplateActionTest {
+
+    @Test
+    public void capturesTheIndependentSandboxToggleFromTheLiveSession() {
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        session.setProvider("gemini");
+        session.setPermissionMode("plan");
+        for (Boolean enabled : new Boolean[]{true, false}) {
+            session.setGeminiSandbox(enabled);
+            SessionTemplate template = SaveAsTemplateAction.createTemplate("fixture", session);
+            Assert.assertEquals(enabled, template.getGeminiSandbox());
+            Assert.assertEquals("plan", template.getPermissionMode());
+        }
+    }
 
     @Test
     public void handleNoActiveSessionShowsErrorDialog() {

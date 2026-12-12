@@ -4,9 +4,11 @@ import { normalizeToolInput } from '../utils/toolInputNormalization';
 import { normalizeToolName } from '../utils/toolConstants';
 import {
   extractAgentResultText,
+  extractConversationIds,
   extractResultText,
   isAsyncAgentInput,
   isSpawnAgentArgumentFailureNoise,
+  parseInvokeSubagentChildren,
   parseSpawnAgentMeta,
   parseGeminiSubagentStates,
   readToolUseStatus,
@@ -103,9 +105,10 @@ export function extractSubagentsFromMessages(
   findToolResult: (toolUseId?: string, messageIndex?: number) => ToolResultBlock | null,
   getToolResultRaw: GetToolResultRawFn,
   taskEvents: TaskEventMap = {},
+  subagentHistories: Record<string, SubagentHistoryResponse> = {},
 ): SubagentInfo[] {
   const subagents: SubagentInfo[] = [];
-  const geminiStatusUpdates: GeminiSubagentState[] = [];
+  const geminiStatusUpdates: Array<GeminiSubagentState & { messageIndex: number }> = [];
   const nativeStates = new Map<string, { status?: string; resultText?: string; agentPath?: string; messageIndex?: number; nativeTaskId?: string }>();
   const followups = new Set(messages.flatMap(message => getContentBlocks(message)
     .filter(block => block.type === 'tool_use' && normalizeToolName(block.name ?? '') === 'followup_task')
@@ -124,7 +127,9 @@ export function extractSubagentsFromMessages(
       // name is accepted so an older payload still updates the same rows.
       if (toolName === 'manage_subagent' || toolName === 'manage_subagents') {
         const resultText = extractResultText(findToolResult(block.id ?? '', messageIndex)) ?? '';
-        geminiStatusUpdates.push(...parseGeminiSubagentStates(resultText));
+        geminiStatusUpdates.push(
+          ...parseGeminiSubagentStates(resultText).map((state) => ({ ...state, messageIndex })),
+        );
         return;
       }
       const rawInput = block.input as Record<string, unknown> | undefined;
@@ -167,17 +172,9 @@ export function extractSubagentsFromMessages(
         const toolUseId = block.id ?? '';
         const result = findToolResult(toolUseId, messageIndex);
         const resultText = extractResultText(result) ?? '';
-        const conversationIds = [
-          ...resultText.matchAll(
-            /(?:conversationId|conversation_id)["']?\s*[:=]\s*["']?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/gi
-          ),
-        ].map((m) => m[1]);
+        const conversationIds = extractConversationIds(resultText);
 
-        const subagentsList: Array<Record<string, unknown>> = Array.isArray(rawInput.Subagents)
-          ? (rawInput.Subagents as Array<Record<string, unknown>>)
-          : Array.isArray(rawInput.subagents)
-            ? (rawInput.subagents as Array<Record<string, unknown>>)
-            : [];
+        const subagentsList = parseInvokeSubagentChildren(rawInput);
 
         const count = Math.max(subagentsList.length, conversationIds.length, 1);
         const isError = Boolean(
@@ -200,18 +197,8 @@ export function extractSubagentsFromMessages(
 
         for (let i = 0; i < count; i++) {
           const subagentItem = subagentsList[i];
-          const subagentType = String(
-            subagentItem?.Role ??
-            subagentItem?.role ??
-            subagentItem?.TypeName ??
-            subagentItem?.typeName ??
-            'Unknown'
-          );
-          const prompt = typeof subagentItem?.Prompt === 'string'
-            ? subagentItem.Prompt
-            : typeof subagentItem?.prompt === 'string'
-              ? subagentItem.prompt
-              : undefined;
+          const subagentType = subagentItem?.label ?? 'Unknown';
+          const prompt = subagentItem?.prompt;
           const agentId = conversationIds[i];
           const rowId = count > 1 ? `${id}--${i}` : id;
 
@@ -282,9 +269,32 @@ export function extractSubagentsFromMessages(
     });
   });
 
+  // Pre-seed IDs already resolved by background SQLite status/session polling so
+  // subsequent manage_subagents updates match by conversationId and narrow remaining
+  // unnamed-ID role candidates accurately.
+  for (const agent of subagents) {
+    if (!agent.agentId) {
+      const history = subagentHistories[agent.id];
+      if (history?.agentId && isSubagentHistoryCurrent(history, agent.nativeTaskId)) {
+        agent.agentId = history.agentId;
+      }
+    }
+  }
+
   for (const update of geminiStatusUpdates) {
-    const row = subagents.find((agent) => agent.agentId === update.conversationId)
-      ?? (update.role ? subagents.find((agent) => !agent.agentId && agent.type === update.role) : undefined);
+    const byId = subagents.find((agent) => agent.agentId === update.conversationId);
+    // Use role fallback only when a single non-errored candidate spawned on or before this
+    // manage_subagents call lacks an ID for that role; later turns must not retroactively
+    // invalidate an earlier turn's unambiguous match or inherit an older turn's status.
+    const roleCandidates = !byId && update.role
+      ? subagents.filter((agent) => (
+        !agent.agentId
+        && agent.status !== 'error'
+        && agent.messageIndex <= update.messageIndex
+        && agent.type === update.role
+      ))
+      : [];
+    const row = byId ?? (roleCandidates.length === 1 ? roleCandidates[0] : undefined);
     if (!row) continue;
     row.agentId = update.conversationId;
     if (update.state === 'idle') {
@@ -338,8 +348,12 @@ export function applySubagentHistoryCompletion(
       : history?.success === true && (history.completed || history.status === 'completed' || history.status === 'error')
         ? history.latestTurnId : undefined;
     // A running child may consume followup in its current turn; only exclude a proven ended one.
-    const currentSubagent = subagent.nativeTaskId
-      ? { ...subagent, nativeTaskPreviousTurnId: priorTerminalTurnId ?? undefined } : subagent;
+    const resolvedAgentId = subagent.agentId || (currentHistory ? history?.agentId : undefined);
+    const baseSubagent = resolvedAgentId && resolvedAgentId !== subagent.agentId
+      ? { ...subagent, agentId: resolvedAgentId }
+      : subagent;
+    const currentSubagent = baseSubagent.nativeTaskId
+      ? { ...baseSubagent, nativeTaskPreviousTurnId: priorTerminalTurnId ?? undefined } : baseSubagent;
     if (!currentHistory) return currentSubagent;
     // Only an authoritatively-observed failure (the backend read the sidechain
     // and saw the turn abort) may flip the agent to error. Resolution/read
@@ -371,6 +385,7 @@ export function useSubagents({
       findToolResult,
       getToolResultRaw,
       taskEvents,
+      subagentHistories,
     );
     return applySubagentHistoryCompletion(extracted, subagentHistories);
   }, [messages, getContentBlocks, findToolResult, getToolResultRaw, taskEvents, subagentHistories]);

@@ -108,6 +108,8 @@
     "currentModel": "Modelo actual: {{model}}",
     "removeAttachment": "Eliminar adjunto",
     "queue": {
+      "sendNow": "Enviar ahora (detiene la respuesta actual)",
+      "sendNowLabel": "Enviar ahora el mensaje {{position}} de la cola",
       "edit": "Editar mensaje en cola",
       "remove": "Quitar de la cola",
       "editLabel": "Editar mensaje {{position}} en cola",
@@ -175,6 +177,10 @@
     "attachmentsUploaded": "[Archivos adjuntos cargados]",
     "streamingConnected": "{{provider}} conectado, entendiendo tu pregunta",
     "showEarlierMessages": "Mostrar {{count}} mensajes anteriores",
+    "directory": {
+      "title": "Índice de preguntas",
+      "search": "Buscar preguntas"
+    },
     "showEarlierTurns": "Mostrar {{count}} turnos anteriores (quedan {{remaining}} cargados)",
     "loadEarlierTurns": "Cargar {{count}} turnos anteriores del disco (quedan {{remaining}} de {{total}})",
     "loadingEarlierTurns": "Cargando turnos anteriores...",
@@ -271,19 +277,32 @@
       "tooltipWindow": "{{period}} · {{percent}} usado",
       "tooltipReset": "Se reinicia: {{value}} (hora local)",
       "clickToSwitch": "Haga clic para cambiar de ventana",
-      "worstHint": "El punto muestra la peor ventana ({{color}})",
-      "paceColors": {
-        "green": "verde",
-        "yellow": "amarillo",
-        "red": "rojo",
-        "neutral": "desconocido"
+      "remaining": "Queda",
+      "status": {
+        "fast": "Consumo rápido",
+        "steady": "Ritmo normal",
+        "slow": "Consumo lento",
+        "low": "Cuota baja",
+        "empty": "Agotada",
+        "unused": "Sin usar",
+        "unknown": "Ritmo desconocido",
+        "stale": "Última lectura"
       },
+      "resetIn": "Se restablece en {{time}}",
+      "forecast": "A este ritmo se agotará en unos {{time}}, {{early}} antes del restablecimiento.",
+      "updated": "Actualizado el {{time}}",
       "stale": "Los datos pueden estar desactualizados (fallo al actualizar)"
     }
   },
   "settings": {
     "title": "Configuración",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "Contraer resúmenes de herramientas",
+        "hint": "En todas las CLI, si se desactiva, el último grupo queda abierto hasta que comience el siguiente. Se respetan las elecciones manuales.",
+        "enabled": "Activado",
+        "disabled": "Desactivado"
+      },
       "title": "Configuración básica",
       "description": "Configurar tema de página, idioma y entorno de ejecución Node.js",
       "tabs": {
@@ -1265,6 +1284,21 @@
     }
   },
   "history": {
+    "today": "Hoy",
+    "yesterday": "Ayer",
+    "lastWeek": "Últimos 7 días",
+    "lastMonth": "Últimos 30 días",
+    "older": "Anteriores",
+    "all": "Todas",
+    "favorites": "Favoritas",
+    "recent": "Recientes",
+    "messages": "Más mensajes",
+    "size": "Mayor tamaño",
+    "filterType": "Filtrar por tipo de sesión",
+    "sortGroup": "Ordenar dentro del grupo",
+    "current": "Actual",
+    "moreActions": "Más acciones",
+    "copyId": "Copiar ID",
     "title": "Historial de sesiones",
     "sessionDeleted": "Sesión eliminada",
     "confirmDelete": "Confirmar eliminación",
@@ -1295,7 +1329,7 @@
     "totalSessionsOnly": "{{count}} sesiones",
     "messageCount": "{{count}} mensajes",
     "messageCountUnknown": "Recuento de mensajes no disponible",
-    "searchPlaceholder": "Buscar título de sesión...",
+    "searchPlaceholder": "Buscar por título o ID",
     "noSearchResults": "No se encontraron sesiones coincidentes",
     "tryOtherKeywords": "Intente con otras palabras clave de búsqueda",
     "deepSearchTooltip": "Deep Search (clear cache and reload)",
@@ -1359,6 +1393,14 @@
     "executionDirectory": "Ejecutar en"
   },
   "permission": {
+    "waiting": {
+      "question": "Esperando tu respuesta",
+      "permission": "Esperando autorización",
+      "plan": "Esperando la aprobación del plan",
+      "queued": "En cola: {{count}}"
+    },
+    "timedOut": "Tiempo agotado",
+    "allowSession": "Permitir en esta sesión",
     "dialogTitle": "Solicitud de permiso",
     "allow": "Permitir una vez",
     "allowAlways": "Permitir siempre",
@@ -1421,6 +1463,8 @@
     "answerNotSent": "Tu respuesta a la pregunta de Codex no se envió porque ahora hay otro chat abierto. Vuelve a ese chat y envía la respuesta de nuevo."
   },
   "planApproval": {
+    "sendFeedback": "Enviar comentarios",
+    "revise": "Solicitar cambios",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -1761,6 +1805,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "Sobrescribir archivo",
     "browserAccessHint": {
       "title": "Este error del navegador ocurrió fuera de CC GUI",
       "description": "Una herramienta de navegador externa no pudo acceder a la página. No es un error de CC GUI.",
@@ -1819,6 +1864,23 @@
     "lineSingle": "Línea {{line}}",
     "filePath": "Ruta del archivo:",
     "unknownTool": "Herramienta desconocida",
+    "activity": {
+      "imageUnavailable": "Vista previa no disponible. Comprueba que la imagen original siga siendo accesible.",
+      "command": "{{count}} comandos",
+      "search": "{{count}} búsquedas",
+      "read": "{{count}} lecturas",
+      "write": "{{count}} escrituras",
+      "image": "{{count}} capturas",
+      "command_one": "{{count}} comando",
+      "search_one": "{{count}} búsqueda",
+      "read_one": "{{count}} lectura",
+      "write_one": "{{count}} escritura",
+      "image_one": "{{count}} captura",
+      "collapse": "Contraer grupo",
+      "expand": "Expandir y mantener abierto",
+      "pinned": "Abierto",
+      "unknown": "Sin resultado registrado"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",

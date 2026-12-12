@@ -108,6 +108,8 @@
     "currentModel": "Modèle actuel : {{model}}",
     "removeAttachment": "Supprimer la pièce jointe",
     "queue": {
+      "sendNow": "Envoyer maintenant (interrompt la réponse en cours)",
+      "sendNowLabel": "Envoyer maintenant le message {{position}} en attente",
       "edit": "Modifier le message en file d'attente",
       "remove": "Retirer de la file d'attente",
       "editLabel": "Modifier le message {{position}} en file d'attente",
@@ -175,6 +177,10 @@
     "attachmentsUploaded": "[Pièces jointes téléchargées]",
     "streamingConnected": "{{provider}} connecté, en train de comprendre votre question",
     "showEarlierMessages": "Afficher {{count}} messages précédents",
+    "directory": {
+      "title": "Liste des questions",
+      "search": "Rechercher une question"
+    },
     "showEarlierTurns": "Afficher les {{count}} tours précédents ({{remaining}} tours chargés restants)",
     "loadEarlierTurns": "Charger {{count}} tours précédents depuis le disque ({{remaining}} sur {{total}} restants)",
     "loadingEarlierTurns": "Chargement des tours précédents...",
@@ -271,19 +277,32 @@
       "tooltipWindow": "{{period}} · {{percent}} utilisé",
       "tooltipReset": "Réinitialisation : {{value}} (heure locale)",
       "clickToSwitch": "Cliquez pour changer de période",
-      "worstHint": "Le point montre la pire fenêtre ({{color}})",
-      "paceColors": {
-        "green": "vert",
-        "yellow": "jaune",
-        "red": "rouge",
-        "neutral": "inconnu"
+      "remaining": "Reste",
+      "status": {
+        "fast": "Rythme rapide",
+        "steady": "Rythme normal",
+        "slow": "Rythme lent",
+        "low": "Quota faible",
+        "empty": "Épuisé",
+        "unused": "Inutilisé",
+        "unknown": "Rythme inconnu",
+        "stale": "Dernier relevé"
       },
+      "resetIn": "Réinitialisation dans {{time}}",
+      "forecast": "À ce rythme, le quota sera épuisé dans environ {{time}}, soit {{early}} avant la réinitialisation.",
+      "updated": "Mis à jour le {{time}}",
       "stale": "Les données peuvent être obsolètes (échec de l'actualisation)"
     }
   },
   "settings": {
     "title": "Paramètres",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "Replier les résumés des outils",
+        "hint": "Pour toutes les CLI. Si désactivé, le dernier groupe reste ouvert jusqu’au suivant. Les choix manuels sont conservés.",
+        "enabled": "Activé",
+        "disabled": "Désactivé"
+      },
       "title": "Configuration de base",
       "description": "Configurer le thème de la page, la langue et l'environnement d'exécution Node.js",
       "tabs": {
@@ -1265,6 +1284,21 @@
     }
   },
   "history": {
+    "today": "Aujourd’hui",
+    "yesterday": "Hier",
+    "lastWeek": "7 derniers jours",
+    "lastMonth": "30 derniers jours",
+    "older": "Plus anciennes",
+    "all": "Toutes",
+    "favorites": "Favoris",
+    "recent": "Récentes",
+    "messages": "Plus de messages",
+    "size": "Taille décroissante",
+    "filterType": "Filtrer par type de session",
+    "sortGroup": "Trier dans chaque groupe",
+    "current": "En cours",
+    "moreActions": "Plus d’actions",
+    "copyId": "Copier l’ID",
     "title": "Historique des sessions",
     "sessionDeleted": "Session supprimée",
     "confirmDelete": "Confirmer la suppression",
@@ -1295,7 +1329,7 @@
     "totalSessionsOnly": "{{count}} sessions",
     "messageCount": "{{count}} messages",
     "messageCountUnknown": "Nombre de messages indisponible",
-    "searchPlaceholder": "Rechercher titre de session...",
+    "searchPlaceholder": "Rechercher par titre ou ID",
     "noSearchResults": "Aucune session correspondante trouvée",
     "tryOtherKeywords": "Essayez d'autres mots-clés de recherche",
     "deepSearchTooltip": "Deep Search (clear cache and reload)",
@@ -1359,6 +1393,14 @@
     "executionDirectory": "Exécuter dans"
   },
   "permission": {
+    "waiting": {
+      "question": "En attente de votre réponse",
+      "permission": "En attente d’autorisation",
+      "plan": "En attente de validation du plan",
+      "queued": "En file d’attente : {{count}}"
+    },
+    "timedOut": "Délai expiré",
+    "allowSession": "Autoriser pour cette session",
     "dialogTitle": "Demande de permission",
     "allow": "Autoriser une fois",
     "allowAlways": "Toujours autoriser",
@@ -1421,6 +1463,8 @@
     "answerNotSent": "Votre réponse à la question de Codex n'a pas été envoyée, car une autre conversation est ouverte. Revenez à cette conversation et renvoyez votre réponse."
   },
   "planApproval": {
+    "sendFeedback": "Envoyer les commentaires",
+    "revise": "Demander des modifications",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -1761,6 +1805,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "Écraser le fichier",
     "browserAccessHint": {
       "title": "Cette erreur de navigateur s'est produite en dehors de CC GUI",
       "description": "Un outil de navigation externe n'a pas pu accéder à la page. Il ne s'agit pas d'une erreur de CC GUI.",
@@ -1819,6 +1864,23 @@
     "lineSingle": "Ligne {{line}}",
     "filePath": "Chemin du fichier :",
     "unknownTool": "Outil inconnu",
+    "activity": {
+      "imageUnavailable": "Aperçu indisponible. Vérifiez que l’image d’origine est toujours accessible.",
+      "command": "{{count}} commandes",
+      "search": "{{count}} recherches",
+      "read": "{{count}} lectures",
+      "write": "{{count}} écritures",
+      "image": "{{count}} captures",
+      "command_one": "{{count}} commande",
+      "search_one": "{{count}} recherche",
+      "read_one": "{{count}} lecture",
+      "write_one": "{{count}} écriture",
+      "image_one": "{{count}} capture",
+      "collapse": "Replier le groupe",
+      "expand": "Déplier et garder ouvert",
+      "pinned": "Ouvert",
+      "unknown": "Aucun résultat enregistré"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",

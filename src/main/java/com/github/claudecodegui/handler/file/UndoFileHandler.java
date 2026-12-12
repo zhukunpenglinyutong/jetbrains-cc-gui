@@ -27,9 +27,11 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.List;
 
@@ -289,7 +291,15 @@ public class UndoFileHandler extends BaseMessageHandler {
         }
     }
 
-    record UndoSnapshot(byte[] diskContent, Document document, String editorContent) {
+    private static Object fileKey(Path path) throws IOException {
+        return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
+    }
+
+    record UndoSnapshot(byte[] diskContent, Document document, String editorContent, Object expectedFileKey) {
+        UndoSnapshot(byte[] diskContent, Document document, String editorContent) {
+            this(diskContent, document, editorContent, null);
+        }
+
         void verifyEditorBaseline(Charset charset) {
             // An unsynchronized buffer may already be missing a CLI or external edit at capture time.
             if (this.document != null && !LineSeparatorUtil.editorMatchesDisk(this.editorContent, new String(this.diskContent, charset))) {
@@ -300,7 +310,8 @@ public class UndoFileHandler extends BaseMessageHandler {
         void verify(Path path) {
             try {
                 // The IDE buffer can still be unchanged while the CLI is writing to disk.
-                if (Arrays.equals(this.diskContent, readDiskSnapshot(path)) && (this.document == null
+                if ((this.expectedFileKey == null || this.expectedFileKey.equals(fileKey(path)))
+                        && Arrays.equals(this.diskContent, readDiskSnapshot(path)) && (this.document == null
                         || this.editorContent.contentEquals(this.document.getImmutableCharSequence()))) {
                     return;
                 }
@@ -451,10 +462,19 @@ public class UndoFileHandler extends BaseMessageHandler {
         // CREATE_NEW also protects against a concurrently recreated source.
         Files.createDirectories(original.getParent());
         Files.writeString(original, content, charset, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        Object restoredKey = fileKey(original);
         try {
             this.deleteDiskFile(current, snapshot);
         } catch (IOException | RuntimeException failure) {
-            Files.deleteIfExists(original);
+            // The original may have been edited, replaced, or opened while waiting for the EDT.
+            // If identity cannot be verified, keep both files and report the undo failure.
+            if (restoredKey != null) {
+                try {
+                    this.deleteDiskFile(original, new UndoSnapshot(content.getBytes(charset), null, null, restoredKey));
+                } catch (IOException | RuntimeException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+            }
             throw failure;
         }
     }

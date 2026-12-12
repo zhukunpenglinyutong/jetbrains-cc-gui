@@ -1019,6 +1019,8 @@ export interface ChatInputBoxHandle {
 export interface ChatInputBoxProps {
   /** Whether loading */
   isLoading?: boolean;
+  /** Tasks that remain stoppable between replies while sending is available. */
+  backgroundTaskCount?: number;
   /** Current model */
   selectedModel?: string;
   /** Current permission mode */
@@ -1057,8 +1059,8 @@ export interface ChatInputBoxProps {
   onRemoveCodeSnippet?: (id: string) => void;
 
   // Event callbacks
-  /** Submit message */
-  onSubmit?: (content: string, attachments?: Attachment[]) => void;
+  /** An outgoing draft was submitted before the pending switch began. */
+  onSubmit?: (content: string, attachments?: Attachment[], target?: 'outgoing') => void;
   /** Stop generation */
   onStop?: () => void;
   /** Input change */
@@ -1144,6 +1146,8 @@ export interface ChatInputBoxProps {
   messageQueue?: QueuedMessage[];
   /** Remove message from queue callback */
   onRemoveFromQueue?: (id: string) => void;
+  /** Send the selected message now, interrupting any active turn. */
+  onSendFromQueue?: (id: string) => void;
   /**
    * Edit queued message callback: removes the message from the queue and
    * restores its content and attachments into the input draft.
@@ -1172,6 +1176,8 @@ export interface ButtonAreaProps {
   hasInputContent?: boolean;
   /** Whether in conversation */
   isLoading?: boolean;
+  /** Stop action offered in place of the disabled Send button between replies. */
+  backgroundStopLabel?: string;
   /** Whether enhancing prompt */
   isEnhancing?: boolean;
   /** Current model */

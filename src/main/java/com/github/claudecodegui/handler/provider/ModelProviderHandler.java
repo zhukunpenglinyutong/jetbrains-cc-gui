@@ -310,13 +310,14 @@ public class ModelProviderHandler {
     }
 
     /**
-     * Resolve the authoritative model before processing a frontend model command.
+     * Resolve the model currently held by the conversation.
      * A restored session may already own the saved model while the handler context
      * still contains its startup default, so session state takes precedence.
      */
-    static String resolveCurrentSessionModel(HandlerContext context) {
-        if (context != null && context.getSession() != null) {
-            String sessionModel = context.getSession().getModel();
+    public static String resolveCurrentSessionModel(HandlerContext context) {
+        var session = context == null ? null : context.getSession();
+        if (session != null) {
+            String sessionModel = session.getModel();
             if (sessionModel != null && !sessionModel.isEmpty()) {
                 return sessionModel;
             }

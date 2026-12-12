@@ -116,7 +116,7 @@ test('Claude Ultracode preserves effort and native background work stays visible
   expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(page.viewportSize()!.height);
   await popover.locator('.claude-bg-row').first().click();
   await expect(popover).toContainText('workflow-0');
-  await expect(page.locator('.submit-button:not(.stop-button)')).toBeVisible();
+  await expect(page.locator('.button-area .stop-button')).toHaveAccessibleName(/Stop background tasks/);
   await page.screenshot({ path: testInfo.outputPath('ultracode-background.png'), animations: 'disabled' });
   await popover.getByRole('button', { name: 'Stop background tasks' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__ultraMessages.some((line: string) => line.startsWith('interrupt_session:')))).toBe(true);
@@ -124,6 +124,7 @@ test('Claude Ultracode preserves effort and native background work stays visible
   await page.evaluate(() => window.onTaskEvent?.(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed',
     session_id: 'ultra-claude-session', tasks: [] })));
   await expect(panel).toHaveCount(0);
+  await expect(page.locator('.submit-button:not(.stop-button)')).toBeDisabled();
   await trigger.click();
   await page.getByTestId('model-config-option-ultracode').click();
   await trigger.click();
@@ -133,6 +134,57 @@ test('Claude Ultracode preserves effort and native background work stays visible
     const send = await latestSend(page);
     return [send?.reasoningEffort, send?.claudeUltracode];
   }).toEqual(['low', false]);
+});
+
+test('Claude shows background progress between replies without blocking a new message', async ({ page }) => {
+  await boot(page, 'claude');
+  const editable = page.locator('.input-editable');
+  const action = page.locator('.button-area .submit-button');
+  const originalPlaceholder = await editable.getAttribute('data-placeholder');
+  const updateTasks = (count: number) => page.evaluate(count => {
+    window.onTaskEvent?.(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed',
+      session_id: 'review', tasks: [
+        { task_id: 'observer', task_type: 'monitor_mcp', description: 'Watcher', ambient: true },
+        ...Array.from({ length: count }, (_, i) => ({ task_id: String(i), task_type: 'local_agent', description: 'Review' })),
+      ] }));
+  }, count);
+
+  await page.evaluate(() => {
+    window.setSessionId?.('review');
+    window.showLoading?.('true');
+  });
+  await updateTasks(3);
+  await expect(action).toHaveAccessibleName('Stop generation');
+  await page.evaluate(() => window.showLoading?.('false'));
+  await expect(editable).toHaveAttribute('data-placeholder', /3 background tasks running/);
+  await expect(action).toHaveAccessibleName(/Stop background tasks/);
+  await attachImage(page);
+  await expect(action.locator('.codicon-send')).toBeVisible();
+  await expect(action).toBeEnabled();
+  await page.locator('.attachment-remove').click();
+  await expect(action).toHaveAccessibleName(/Stop background tasks/);
+  await editable.fill('Check the tests too');
+  await expect(action).toBeEnabled();
+  await expect(action.locator('.codicon-send')).toBeVisible();
+  await action.click();
+  await expect.poll(async () => (await latestSend(page))?.text).toBe('Check the tests too');
+  await page.evaluate(() => {
+    window.onStreamStart?.();
+    window.onStreamEnd?.();
+  });
+  await updateTasks(1);
+  await expect(editable).toHaveAttribute('data-placeholder', /1 background task running/);
+  await page.evaluate(() => window.onClaudeFollowUpActivity?.('review', 'true'));
+  await expect(action).toHaveAccessibleName('Stop generation');
+  await page.evaluate(() => window.onClaudeFollowUpActivity?.('review', 'false'));
+  await expect(action).toHaveAccessibleName(/Stop background tasks/);
+  await action.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__ultraMessages
+    .filter((line: string) => line === 'interrupt_session:').length)).toBe(1);
+  await expect(action).toHaveAccessibleName(/Stop background tasks/);
+  await updateTasks(0);
+  await expect(editable).toHaveAttribute('data-placeholder', originalPlaceholder!);
+  await expect(action).toBeDisabled();
 });
 
 test('a new tab without an explicit effort inherits the last-used Max preference', async ({ page }) => {
@@ -248,6 +300,7 @@ test('one legacy background task has Stop and a completion received on another p
   await page.evaluate(() => window.applyBackendTabState?.(JSON.stringify({ provider: 'codex' })));
   await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
   await expect(panel).toHaveCount(0);
+  await expect(page.locator('.button-area .stop-button')).toHaveCount(0);
   await page.evaluate(() => window.onTaskEvent?.(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed',
     source: 'legacy', session_id: 'legacy-session', tasks: [] })));
   await page.evaluate(() => window.applyBackendTabState?.(JSON.stringify({ provider: 'claude' })));

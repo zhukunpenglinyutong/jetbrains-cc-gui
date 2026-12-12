@@ -209,6 +209,24 @@ public class GrokHistoryReaderRestoreTest {
     }
 
     @Test
+    public void restoresFailureFlagsEvenWithEmptyOutput() throws Exception {
+        Path root = temporary.newFolder("error-history").toPath();
+        String cwd = "/work/error";
+        Path session = root.resolve(GrokHistoryReader.encodeCwd(cwd)).resolve("errors");
+        Files.createDirectories(session);
+        Files.writeString(session.resolve("chat_history.jsonl"), """
+                {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":""}]}}
+                {"type":"tool_result","tool_call_id":"b","content":"failed","isError":true}
+                """, StandardCharsets.UTF_8);
+        List<JsonObject> messages = new GrokHistoryReader(root, new Gson()).getSessionMessages("errors", cwd);
+        assertEquals(2, messages.size());
+        for (JsonObject row : messages) {
+            JsonObject receipt = row.getAsJsonObject("message").getAsJsonArray("content").get(0).getAsJsonObject();
+            assertTrue(receipt.get("is_error").getAsBoolean());
+        }
+    }
+
+    @Test
     public void malformedContentBlockTypeDoesNotBreakHistoryLoad() throws Exception {
         Path sessionsRoot = temporary.newFolder("sessions-malformed").toPath();
         String cwd = "/work/malformed";

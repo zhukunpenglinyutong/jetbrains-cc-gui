@@ -21,6 +21,7 @@ import {
   normalizeConversationId,
   normalizeGeminiModelId,
   normalizeSentinelPath,
+  readStoredToolResultsSince,
   readTurnCompactionCheckpoint,
   readTurnStoredSnapshot,
   resolveIdleReapMinutes,
@@ -102,6 +103,7 @@ async function disposeRuntime(runtime, options) {
   if (!runtime) return;
   if (runtime.closed) return runtime.closing;
   runtime.closed = true;
+  runtime.live.approval?.controller.abort();
   runtime.closing = (async () => {
     try {
       await runtime.client?.close(options);
@@ -153,28 +155,38 @@ runtimeCleanupTimer.unref();
 export function extractAcpToolOutput(update) {
   if (!update || typeof update !== 'object') return '';
 
+  const isEmptyPlainObject = (obj) => {
+    const proto = Object.getPrototypeOf(obj);
+    return (proto === Object.prototype || proto === null) && Object.keys(obj).length === 0;
+  };
+
+  const extractContentBlocks = (items) => items
+    .map((item) => {
+      if (typeof item === 'string') return item;
+      if (!item || typeof item !== 'object') return '';
+      if (typeof item.text === 'string') return item.text;
+      if (typeof item.content === 'string') return item.content;
+      if (item.content && typeof item.content === 'object' && typeof item.content.text === 'string') {
+        return item.content.text;
+      }
+      if (item.type === 'diff' && typeof item.path === 'string') {
+        return `Updated ${item.path}`;
+      }
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+
   const fromValue = (val) => {
     if (val == null) return '';
     if (typeof val === 'string') return val;
     if (Array.isArray(val)) {
-      const parts = val
-        .map((item) => {
-          if (typeof item === 'string') return item;
-          if (!item || typeof item !== 'object') return '';
-          if (typeof item.text === 'string') return item.text;
-          if (item.content && typeof item.content === 'object') {
-            if (typeof item.content.text === 'string') return item.content.text;
-            if (typeof item.content === 'string') return item.content;
-          }
-          if (item.type === 'diff' && typeof item.path === 'string') {
-            return `Updated ${item.path}`;
-          }
-          return '';
-        })
-        .filter(Boolean);
-      if (parts.length > 0) return parts.join('\n');
+      if (val.length === 0) return '';
+      const blockText = extractContentBlocks(val);
+      if (blockText) return blockText;
     }
     if (typeof val === 'object') {
+      if (isEmptyPlainObject(val)) return '';
       if (typeof val.message === 'string' && val.message) return val.message;
       if (typeof val.output === 'string' && val.output) return val.output;
       if (typeof val.text === 'string' && val.text) return val.text;
@@ -188,20 +200,22 @@ export function extractAcpToolOutput(update) {
   };
 
   if (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== '') {
-    return fromValue(update.rawOutput);
-  }
-  if (update.content !== undefined && update.content !== null) {
-    const text = fromValue(update.content);
+    const text = fromValue(update.rawOutput);
     if (text) return text;
   }
-  if (update.error !== undefined && update.error !== null) {
-    return fromValue(update.error);
+  if (update.content !== undefined && update.content !== null) {
+    // ACP content is always a ToolCallContent[] block list; an empty list (or blocks
+    // carrying no text) represents missing output and must never serialize to "[]".
+    const text = Array.isArray(update.content)
+      ? extractContentBlocks(update.content)
+      : fromValue(update.content);
+    if (text) return text;
   }
-  if (update.output !== undefined && update.output !== null) {
-    return fromValue(update.output);
-  }
-  if (update.result !== undefined && update.result !== null) {
-    return fromValue(update.result);
+  for (const field of ['error', 'output', 'result']) {
+    if (update[field] !== undefined && update[field] !== null) {
+      const text = fromValue(update[field]);
+      if (text) return text;
+    }
   }
   return '';
 }
@@ -236,9 +250,12 @@ export function createAgyAcpTurnHandler({
   emitToolUse = (payload) => emitToolUseMessage(payload),
   emitToolResult = (payload) => emitToolResultMessage(payload),
   emitContextUsage = (usage) => console.log('[CONTEXT_USAGE] ' + JSON.stringify(usage)),
+  resolveToolOutput = null,
+  priorSettledTools = null,
+  onToolSettled = null,
 } = {}) {
-  const openTools = new Map(); // toolCallId -> { name, inputJson }
-  const settledTools = new Set();
+  const openTools = new Map(); // toolCallId -> { name, inputJson, status }
+  const settledTools = new Set(priorSettledTools || []);
   let streamedText = '';
   let hasContextUsage = false;
 
@@ -281,23 +298,29 @@ export function createAgyAcpTurnHandler({
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const toolCallId = String(update.toolCallId || update.tool_call_id || '').trim();
-      if (!toolCallId) return;
+      if (!toolCallId || settledTools.has(toolCallId)) return;
 
       const existing = openTools.get(toolCallId);
       const name = String(update.name || existing?.name || update.title || 'tool').trim();
       const input = mergeToolInput(update);
       const inputJson = stableJson(input);
 
-      if (!existing && !settledTools.has(toolCallId)) {
-        openTools.set(toolCallId, { name, inputJson });
+      const status = String(update.status || '').toLowerCase();
+      if (!existing) {
+        openTools.set(toolCallId, { name, inputJson, status });
         emitToolUse({ id: toolCallId, name, input });
-      } else if (existing && Object.keys(input).length > 0 && inputJson !== existing.inputJson) {
-        existing.name = name;
-        existing.inputJson = inputJson;
-        emitToolUse({ id: toolCallId, name, input });
+      } else {
+        existing.status = status || existing.status;
+        if (update.name) {
+          existing.name = name;
+        }
+        if (Object.keys(input).length > 0 && inputJson !== existing.inputJson) {
+          existing.name = name;
+          existing.inputJson = inputJson;
+          emitToolUse({ id: toolCallId, name, input });
+        }
       }
 
-      const status = String(update.status || '').toLowerCase();
       const isTerminal =
         status === 'completed' ||
         status === 'done' ||
@@ -305,20 +328,42 @@ export function createAgyAcpTurnHandler({
         status === 'error' ||
         status === 'cancelled' ||
         status === 'canceled';
-      if (isTerminal && !settledTools.has(toolCallId)) {
+      if (isTerminal) {
         settledTools.add(toolCallId);
+        onToolSettled?.(toolCallId);
         openTools.delete(toolCallId);
         const isError = status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled';
-        const output = extractAcpToolOutput(update) || (isError ? status : '');
-        emitToolResult({ toolUseId: toolCallId, content: output, isError });
+        let output = extractAcpToolOutput(update);
+        if (!output && !isError && typeof resolveToolOutput === 'function') {
+          const normalizedTool = name.toLowerCase();
+          if (normalizedTool === 'invoke_subagent'
+              || normalizedTool === 'manage_subagent'
+              || normalizedTool === 'manage_subagents') {
+            try {
+              output = resolveToolOutput(toolCallId) || '';
+            } catch {
+              output = '';
+            }
+          }
+        }
+        emitToolResult({ toolUseId: toolCallId, content: output || (isError ? status : ''), isError });
       }
     }
   };
 
-  const flushUnresolvedTools = (reason = 'interrupted') => {
-    for (const [toolCallId] of openTools) {
+  const flushUnresolvedTools = (reason = 'interrupted', { turnCompleted = false } = {}) => {
+    for (const [toolCallId, info] of openTools) {
       if (settledTools.has(toolCallId)) continue;
       settledTools.add(toolCallId);
+      onToolSettled?.(toolCallId);
+      // agy acp leaves ask_question unresolved (`pending` or `in_progress`) and ends
+      // the turn with `end_turn` so the user can answer in the next message; settle it
+      // cleanly instead of flagging it as an interrupted tool failure.
+      const isAwaitingAnswer = !info.status || info.status === 'pending' || info.status === 'in_progress';
+      if (turnCompleted && info.name.toLowerCase() === 'ask_question' && isAwaitingAnswer) {
+        emitToolResult({ toolUseId: toolCallId, content: '', isError: false });
+        continue;
+      }
       emitToolResult({ toolUseId: toolCallId, content: reason, isError: true });
     }
     openTools.clear();
@@ -398,14 +443,24 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
     onServerRequest: async (method, reqParams, id, acp) => {
       if (method === 'session/request_permission' || method === 'request_permission') {
         const approval = live.approval;
+        const sessionId = reqParams?.sessionId ?? reqParams?.session_id;
+        const cancelled = { outcome: { outcome: 'cancelled' } };
+        const isCurrent = () => approval && live.approval === approval && acp.hasPendingPrompt
+          && !approval.controller.signal.aborted;
+        if (!isCurrent() || !sessionId || sessionId !== approval.sessionId) {
+          acp.respond(id, cancelled);
+          return true;
+        }
+        const { signal } = approval.controller;
         const decision = await resolveAgyPermissionDecision(reqParams, live.permissionMode, {
-          requestPermission: (toolName, inputs) => withExecutionScope(approval?.executionScope, () => (
-            approval?.requestPermission
+          requestPermission: (toolName, inputs) => withExecutionScope(approval.executionScope, () => (
+            approval.requestPermission
               ? approval.requestPermission(toolName, inputs)
-              : requestPermissionFromJava(toolName, inputs, { signal: approval?.signal, cwd: workCwd })
+              : requestPermissionFromJava(toolName, inputs, { signal, cwd: workCwd })
           )),
         });
-        acp.respond(id, approval?.signal?.aborted ? { outcome: { outcome: 'cancelled' } } : decision.response);
+        // A dialog can outlive its prompt, including across turns of the same session.
+        acp.respond(id, isCurrent() ? decision.response : cancelled);
         return true;
       }
       return false;
@@ -482,11 +537,13 @@ export async function sendMessagePersistent(
   let unsubActivity = null;
   let originalOnNotification = null;
   let sessionId;
+  const approvalController = new AbortController();
 
   const forceClose = () => {
     forcedShutdown ??= disposeRuntime(runtime, { graceful: false });
   };
   const interrupt = () => {
+    approvalController.abort();
     if (!promptStarted) {
       forceClose();
       return;
@@ -528,7 +585,6 @@ export async function sendMessagePersistent(
     runtime.sessionReady = false;
     runtime.modeSwitchSeq += 1;
     runtime.live.permissionMode = permissionMode;
-    runtime.live.approval = { requestPermission, executionScope: params.executionScope, signal };
     runtime.activeTurnCount += 1;
     runtime.lastUsedAt = Date.now();
     signal?.addEventListener('abort', interrupt, { once: true });
@@ -562,15 +618,9 @@ export async function sendMessagePersistent(
     signal?.throwIfAborted();
     sessionId = sessionInfo.sessionId;
     runtime.sessionId = sessionId;
-    runtime.sessionReady = true;
     emitSessionId(sessionId);
 
-    // Apply model and mode on the live session (best-effort if CLI rejects an option).
-    const emitRejectedNotice = (kind, wanted, err, current) => emitJsonStringMarker(
-      '[CONTENT_DELTA]',
-      `[Notice] ${kind} "${wanted}" was not accepted by Antigravity CLI (${err?.message || err})`
-        + (current ? `; this turn uses "${current}"` : '') + '.\n\n',
-    );
+    // Model choice is best-effort. The requested permission mode is mandatory.
     if (wantedModel) {
       try {
         await runtime.client.setModel(wantedModel);
@@ -578,22 +628,69 @@ export async function sendMessagePersistent(
       } catch (err) {
         signal?.throwIfAborted();
         console.error(`[gemini-acp] session/set_model(${wantedModel}) failed: ${err?.message || err}`);
-        emitRejectedNotice('Model', wantedModel, err, runtime.client.currentModelId);
+        const current = runtime.client.currentModelId;
+        emitJsonStringMarker(
+          '[CONTENT_DELTA]',
+          `[Notice] Model "${wantedModel}" was not accepted by Antigravity CLI (${err?.message || err})`
+            + (current ? `; this turn uses "${current}"` : '') + '.\n\n',
+        );
       }
     }
-    // A live switch may arrive while session/load or session/set_model is pending.
-    const modeId = runtime.bypass ? null : resolveAgyAcpModeSpec(runtime.live.permissionMode).acpModeId;
-    if (modeId) {
+    // Defer live switches until setup completes. A selection can change while
+    // an earlier RPC is pending, so confirm the latest mode before prompting.
+    while (!runtime.bypass) {
+      const selection = runtime.live.permissionMode;
+      const modeId = resolveAgyAcpModeSpec(selection).acpModeId;
+      if (!modeId) break;
       try {
         await runtime.client.setMode(modeId);
       } catch (err) {
-        signal?.throwIfAborted();
-        console.error(`[gemini-acp] session/set_mode(${modeId}) failed: ${err?.message || err}`);
-        emitRejectedNotice('Mode', modeId, err, runtime.client.currentModeId);
+        throw new Error(`Mode "${modeId}" was not accepted by Antigravity CLI (${err?.message || err}). Prompt not sent.`, { cause: err });
       }
+      signal?.throwIfAborted();
+      if (runtime.live.permissionMode === selection) break;
+    }
+    runtime.sessionReady = true;
+
+    const cliHome = params.cliHome || runtime.client.env?.HOME || runtime.client.env?.USERPROFILE;
+    if (runtime.settledToolsSessionId !== sessionId) {
+      runtime.settledToolsSessionId = sessionId;
+      runtime.settledToolCallIds = new Set();
+      runtime.storedToolsThrough = -1;
+    }
+    const before = readTurnStoredSnapshot(sessionId, cliHome, { historyAfter: runtime.storedToolsThrough });
+    const startIndex = before?.maxStepIdx ?? -1;
+    // agy acp replays tool_call_update (in_progress -> completed) at the start of
+    // the follow-up turn for a prior turn's ask_question using the same toolCallId.
+    // Seed with both in-memory settled IDs and persisted prior-turn IDs so the
+    // follow-up turn does not emit a duplicate card (even across runtime restarts).
+    const priorSettledTools = runtime.settledToolCallIds;
+    if (before) {
+      for (const id of before.historicalToolCallIds || []) priorSettledTools.add(id);
+      for (const id of before.storedToolCallIds) priorSettledTools.add(id);
+      for (const call of before.agentToolCalls) {
+        if (call.callId) priorSettledTools.add(call.callId);
+      }
+      runtime.storedToolsThrough = startIndex;
     }
 
-    turnHandler = createAgyAcpTurnHandler({ showThinking });
+    // Batch-cache SQLite tool results within the turn so parallel subagents flushed in
+    // the same WAL commit share a single snapshot copy instead of copying the DB N times.
+    const turnToolResultCache = new Map();
+    turnHandler = createAgyAcpTurnHandler({
+      showThinking,
+      priorSettledTools,
+      onToolSettled: (toolCallId) => runtime.settledToolCallIds.add(toolCallId),
+      resolveToolOutput: (toolCallId) => {
+        if (turnToolResultCache.has(toolCallId)) {
+          return turnToolResultCache.get(toolCallId);
+        }
+        for (const [id, text] of readStoredToolResultsSince(sessionId, cliHome, startIndex)) {
+          turnToolResultCache.set(id, text);
+        }
+        return turnToolResultCache.get(toolCallId) || '';
+      },
+    });
     originalOnNotification = runtime.client.onNotification;
     runtime.client.onNotification = (method, notifParams) => {
       if (signal?.aborted) return;
@@ -610,9 +707,6 @@ export async function sendMessagePersistent(
 
     const promptText = reformatFileLineReferences(message);
     const promptBlocks = buildAgyPromptBlocks(promptText, params.attachments || []);
-    const cliHome = params.cliHome || runtime.client.env?.HOME || runtime.client.env?.USERPROFILE;
-    const before = readTurnStoredSnapshot(sessionId, cliHome);
-    const startIndex = before?.maxStepIdx ?? -1;
 
     // Sliding silence watchdog (respects GEMINI_IDLE_REAP_MINUTES; 0 disables).
     // Pauses while a permission dialog is waiting for the user.
@@ -646,6 +740,9 @@ export async function sendMessagePersistent(
 
     signal?.throwIfAborted();
     promptStarted = true;
+    runtime.live.approval = {
+      sessionId, controller: approvalController, requestPermission, executionScope: params.executionScope,
+    };
     const promptResult = await new Promise((resolvePrompt, rejectPrompt) => {
       rejectOnReap = rejectPrompt;
       runtime.client.prompt(promptBlocks).then(resolvePrompt, rejectPrompt);
@@ -679,7 +776,9 @@ export async function sendMessagePersistent(
       const checkpoint = readTurnCompactionCheckpoint(sessionId, cliHome, startIndex);
       if (checkpoint) emitMessageMarker(createCompactionMessage(checkpoint));
     }
-    turnHandler.flushUnresolvedTools('interrupted');
+    // Only a normal end_turn awaits the user's answer to a pending ask_question;
+    // abnormal stops (e.g. max_tokens, refusal) must surface unresolved tools as interrupted.
+    turnHandler.flushUnresolvedTools('interrupted', { turnCompleted: stopReason === 'end_turn' });
     return { outcome: 'completed', sessionId };
   } catch (err) {
     turnHandler?.flushUnresolvedTools(signal?.aborted ? 'cancelled' : 'interrupted');
@@ -698,6 +797,8 @@ export async function sendMessagePersistent(
     }
     return { outcome: 'error', error: formatted };
   } finally {
+    approvalController.abort();
+    if (runtime?.live.approval?.controller === approvalController) delete runtime.live.approval;
     clearSilenceTimer();
     clearTimeout(cancelTimer);
     signal?.removeEventListener('abort', interrupt);
@@ -710,7 +811,6 @@ export async function sendMessagePersistent(
       }
     }
     if (runtime) {
-      delete runtime.live.approval;
       if (runtime.client && originalOnNotification !== undefined) {
         runtime.client.onNotification = originalOnNotification;
       }

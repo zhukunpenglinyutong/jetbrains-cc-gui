@@ -4,9 +4,11 @@ import { resetChatZoom, stepChatZoom } from './chatZoomPreference';
 // action for both is whole-page zoom, which rescales the input box and every other
 // control along with the messages, so the gesture is intercepted here instead.
 //
-// One mouse-wheel notch reports ~100 delta; trackpad pinches emit many small deltas
-// that accumulate until the same threshold is crossed.
+// One mouse-wheel notch reports ~100 delta; trackpad and hi-res wheel deltas accumulate to a notch.
 const WHEEL_STEP_THRESHOLD = 100;
+// Chromium sends a trackpad pinch as Ctrl+wheel (Ctrl not pressed) with deltaY = -100*ln(scale),
+// so a 2x pinch sums to only ~69. Pinches step once per 10% of scale instead.
+const PINCH_WHEEL_STEP = 100 * Math.log(1.1);
 // macOS reports pinch as a multiplicative scale; step once per 5% of change.
 const PINCH_STEP_RATIO = 1.05;
 
@@ -21,7 +23,10 @@ function wheelDelta(event: WheelEvent): number {
   return event.deltaY;
 }
 
-export function createChatZoomWheelHandler(onStep: (direction: 1 | -1) => void = stepChatZoom) {
+export function createChatZoomWheelHandler(
+  onStep: (direction: 1 | -1) => void = stepChatZoom,
+  isControlPressed: () => boolean = () => true,
+) {
   let accumulatedDelta = 0;
 
   return (event: WheelEvent): void => {
@@ -34,14 +39,18 @@ export function createChatZoomWheelHandler(onStep: (direction: 1 | -1) => void =
     event.stopPropagation();
 
     const delta = wheelDelta(event);
+    // shortcut: a hi-res wheel over an unfocused chat (no Control key event) also takes the
+    // pinch rate; refine if reports of too-fast zoom come in.
+    const pinch = !isControlPressed() && event.deltaMode === 0 && !Number.isInteger(event.deltaY);
+    const threshold = pinch ? PINCH_WHEEL_STEP : WHEEL_STEP_THRESHOLD;
     // Reversing direction must answer at once, so leftover credit from the old direction is dropped.
     if (accumulatedDelta !== 0 && Math.sign(delta) !== Math.sign(accumulatedDelta)) {
       accumulatedDelta = 0;
     }
     accumulatedDelta += delta;
-    const steps = Math.trunc(accumulatedDelta / WHEEL_STEP_THRESHOLD);
+    const steps = Math.trunc(accumulatedDelta / threshold);
     if (steps === 0) return;
-    accumulatedDelta -= steps * WHEEL_STEP_THRESHOLD;
+    accumulatedDelta -= steps * threshold;
 
     // Scroll up = zoom in, scroll down = zoom out (same as IDE editors).
     const direction = steps < 0 ? 1 : -1;
@@ -93,17 +102,30 @@ export function isChatZoomActive(): boolean {
 
 export function installChatZoomGestures(target: Window = window): () => void {
   if (installed) return installed;
-  const onWheel = createChatZoomWheelHandler();
+  // A pinch carries ctrlKey without any Control key event. The chat can get wheels while unfocused,
+  // so the handler also requires the fractional deltas pinches produce.
+  let controlPressed = false;
+  const syncControl = (event: KeyboardEvent) => {
+    controlPressed = event.ctrlKey || (event.type === 'keydown' && event.key === 'Control');
+  };
+  const releaseControl = () => { controlPressed = false; };
+  const onWheel = createChatZoomWheelHandler(stepChatZoom, () => controlPressed);
   const onKeydown = createChatZoomKeyHandler();
   const pinch = createChatZoomPinchHandlers();
 
   // Capture phase: the gesture is claimed before any scroll container or React handler.
+  target.addEventListener('keydown', syncControl, { capture: true });
+  target.addEventListener('keyup', syncControl, { capture: true });
+  target.addEventListener('blur', releaseControl);
   target.addEventListener('wheel', onWheel, { passive: false, capture: true });
   target.addEventListener('keydown', onKeydown, { capture: true });
   target.addEventListener('gesturestart', pinch.start, { passive: false, capture: true });
   target.addEventListener('gesturechange', pinch.change, { passive: false, capture: true });
 
   const uninstall = () => {
+    target.removeEventListener('keydown', syncControl, true);
+    target.removeEventListener('keyup', syncControl, true);
+    target.removeEventListener('blur', releaseControl);
     target.removeEventListener('wheel', onWheel, true);
     target.removeEventListener('keydown', onKeydown, true);
     target.removeEventListener('gesturestart', pinch.start, true);

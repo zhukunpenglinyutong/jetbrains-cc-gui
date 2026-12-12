@@ -119,37 +119,13 @@ interface Window {
   /** A full-thread reload replaced the paged view: no earlier page is left to fetch. */
   codexHistoryFullyLoaded?: (sessionId: string) => void;
   codexHistoryPageRenderComplete?: () => void;
-  __codexHistoryPageInfo?: {
-    pageId: string;
-    sessionId: string;
-    mode: 'replace' | 'prepend';
-    fromTurn: number;
-    toTurn: number;
-    totalTurns: number;
-    hasMore: boolean;
-    loadedMessageCount: number;
-    cursorReset?: boolean;
-    source?: 'native' | 'legacy';
-    cursor?: unknown;
-    requestCursor?: unknown;
-    partial?: boolean;
-  };
+  __codexHistoryPageInfo?: import('./types').CodexHistoryPageInfo;
 
   // Claude history pagination callbacks
   claudeHistoryPageInfo?: (json: string) => void;
   claudeHistoryPageError?: (json: string) => void;
   /** Cached Claude pagination state so a remounted MessageList can restore it. */
-  __claudeHistoryPageInfo?: {
-    pageId: string;
-    sessionId: string;
-    mode: 'replace' | 'prepend';
-    fromTurn: number;
-    toTurn: number;
-    totalTurns: number;
-    hasMore: boolean;
-    loadedMessageCount: number;
-    cursorReset?: boolean;
-  };
+  __claudeHistoryPageInfo?: import('./types').CodexHistoryPageInfo;
 
   /**
    * History load complete callback - invoked when history messages finish loading.
@@ -855,7 +831,8 @@ interface Window {
   /**
    * Stream start callback - called when streaming begins
    */
-  onStreamStart?: (mode?: string | boolean) => void;
+  onStreamStart?: (mode?: string | boolean, prefixLength?: string | number) => void;
+  __seedStreamingReplay?: (snapshot: import('./types').ClaudeMessage[]) => void;
 
   /**
    * Content delta callback - called when a content delta is received
@@ -994,6 +971,8 @@ interface Window {
   /** Re-schedule deferred delta rendering once the pending snapshot has been applied. */
   __flushDeferredStreamingRenders?: () => void;
   __minAcceptedUpdateSequence?: number;
+  /** Positive sequence already seen before the current live turn started. */
+  __previousTurnSequence?: number;
   /** Number of paged history messages prepended ahead of the backend session snapshot. */
   __prependedHistoryMessageCount?: number;
   /** Backend index represented by the first non-prepended message; zero means its full prefix is present. */

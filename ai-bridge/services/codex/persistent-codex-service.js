@@ -44,6 +44,7 @@ import { isGuardianReviewThread } from './codex-thread-visibility.js';
 import { settleCodexSessionTitle, readCodexCustomTitles, applyCodexCustomTitles } from './codex-session-title.js';
 import { generateCodexText } from './codex-text-service.js';
 import { prepareCodexRuntimeEnvironment } from './codex-native-runtime-env.js';
+import { mergeCachedOfficialModels, readCodexModelsCache } from './models-service.js';
 
 // =============================================================================
 // State
@@ -795,8 +796,9 @@ export function projectThreadFileChanges(thread) {
     .filter(message => message.type === 'assistant'));
 }
 
-export async function codexListModelsPersistent(stdinData) {
-  return await codexReadOnlyPersistent('model/list', stdinData);
+export async function codexListModelsPersistent(stdinData, { readModelsCache = readCodexModelsCache } = {}) {
+  const response = await codexReadOnlyPersistent('model/list', stdinData);
+  return mergeCachedOfficialModels(response, readModelsCache(stdinData?.codexHome));
 }
 
 export async function codexListSkillsPersistent(stdinData) {

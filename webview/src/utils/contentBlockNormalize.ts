@@ -348,7 +348,9 @@ export function normalizeBlocks(
             ...(typeof candidate.status === 'string' ? { status: candidate.status } : {}) } : {}),
         });
       } else if (type === 'tool_use') {
+        const timestamp = candidate.startedAt ?? candidate.started_at ?? candidate.timestamp;
         blocks.push({
+          ...(typeof timestamp === 'number' || typeof timestamp === 'string' ? { timestamp } : {}),
           type: 'tool_use',
           id: typeof candidate.id === 'string' ? (candidate.id as string) : undefined,
           name: typeof candidate.name === 'string' ? (candidate.name as string) : t('tools.unknownTool'),

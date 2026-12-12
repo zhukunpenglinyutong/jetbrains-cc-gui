@@ -21,7 +21,8 @@ import {
 } from '../utils/linkifyCapabilities';
 import { useMermaidDiagrams } from './MarkdownBlock/useMermaidDiagrams';
 import { useMarkdownClickHandler } from './MarkdownBlock/useMarkdownClickHandler';
-import { ImagePreviewOverlay } from './MarkdownBlock/ImagePreviewOverlay';
+import { loadLocalImages, prepareLocalImages } from './MarkdownBlock/localImages';
+import { ImagePreviewOverlay } from './ImagePreviewOverlay';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
 import css from 'highlight.js/lib/languages/css';
@@ -679,6 +680,7 @@ function renderFullMarkdownHtml(
     });
 
     linkifyHtml(doc.body, linkifyCapabilities);
+    if (rawHtml.includes('<img')) prepareLocalImages(doc);
 
     return doc.body.innerHTML.trim();
   } catch (e) {
@@ -1006,6 +1008,13 @@ const BlockSection = memo(function BlockSection({
     [renderedSource, isStreamingTail, linkifyCapabilities, copySuccessText, copyCodeTitle],
   );
 
+  useEffect(() => {
+    // The streaming tail is rewritten on every chunk; read each image once it settles.
+    if (!isStreamingTail && html.includes('data-local-image=') && sectionRef.current) {
+      return loadLocalImages(sectionRef.current);
+    }
+  }, [html, isStreamingTail]);
+
   // Streaming selection preservation: when this block's HTML changes, its
   // innerHTML rewrite destroys the text nodes underneath an active selection.
   // Capture the selection as character offsets over the whole message
@@ -1176,6 +1185,7 @@ const MarkdownBlock = ({ content = '', isStreaming = false }: MarkdownBlockProps
       {previewSrc && (
         <ImagePreviewOverlay
           src={previewSrc}
+          dialogTitle={t('chat.imagePreview')}
           closeTitle={t('chat.closePreview')}
           onClose={() => setPreviewSrc(null)}
         />

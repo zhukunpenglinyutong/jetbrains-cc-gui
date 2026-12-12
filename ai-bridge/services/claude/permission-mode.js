@@ -234,7 +234,8 @@ export function createPreToolUseHook(permissionModeState, cwd = null, onModeChan
           return {
             hookSpecificOutput: {
               hookEventName: 'PreToolUse',
-              permissionDecision: 'deny'
+              permissionDecision: 'deny',
+              permissionDecisionReason: result?.message || 'Plan was rejected by user'
             },
             reason: result?.message || 'Plan was rejected by user'
           };

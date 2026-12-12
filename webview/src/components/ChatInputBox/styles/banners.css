@@ -302,6 +302,7 @@
   color: var(--text-secondary);
 }
 
+.message-queue-send-now,
 .message-queue-edit,
 .message-queue-remove {
   flex-shrink: 0;
@@ -319,6 +320,7 @@
   transition: all 0.15s;
 }
 
+.message-queue-send-now:hover,
 .message-queue-edit:hover {
   background: var(--button-primary);
   color: white;
@@ -329,12 +331,14 @@
   color: white;
 }
 
+.message-queue-send-now:focus-visible,
 .message-queue-edit:focus-visible,
 .message-queue-remove:focus-visible {
   outline: 2px solid var(--button-primary);
   outline-offset: 1px;
 }
 
+.message-queue-send-now .codicon,
 .message-queue-edit .codicon,
 .message-queue-remove .codicon {
   font-size: 12px;

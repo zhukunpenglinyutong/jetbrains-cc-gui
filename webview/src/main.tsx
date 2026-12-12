@@ -17,6 +17,7 @@ import { applyLinkifyCapabilitiesPayload } from './utils/linkifyCapabilities';
 import { installRuntimeProviderDispatchers } from './utils/runtimeProviderCapabilities';
 import { sendBridgeEvent } from './utils/bridge';
 import { installSessionSupplierCallbacks } from './utils/sessionSupplierEvents';
+import { isOlderSequence, parseSequence } from './hooks/windowCallbacks/parseSequence';
 import { debugLog } from './utils/debug';
 import { forceWebviewRepaint, repaintRemoteWebview } from './utils/forceWebviewRepaint';
 import { fontSizeLevelToScale } from './utils/fontScale';
@@ -506,17 +507,11 @@ if (window.__pendingLanguageConfig) {
 // Pre-register updateMessages to handle backend message snapshots that arrive before React initializes
 if (typeof window !== 'undefined' && !window.updateMessages) {
   debugLog('[Main] Pre-registering updateMessages placeholder');
-  window.updateMessages = (json: string, sequence?: string | number) => {
-    const parsedSequence =
-      typeof sequence === 'number'
-        ? sequence
-        : typeof sequence === 'string' && sequence.trim().length > 0
-          ? Number.parseInt(sequence, 10)
-          : null;
-    window.__pendingUpdateMessages = {
-      json,
-      sequence: Number.isFinite(parsedSequence) ? parsedSequence : null,
-    };
+  window.updateMessages = (json, sequenceArg) => {
+    const sequence = parseSequence(sequenceArg);
+    const pending = window.__pendingUpdateMessages;
+    if (typeof pending === 'object' && isOlderSequence(sequence, pending?.sequence)) return;
+    window.__pendingUpdateMessages = { json, sequence };
   };
 }
 

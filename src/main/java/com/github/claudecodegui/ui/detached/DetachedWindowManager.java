@@ -3,34 +3,38 @@ package com.github.claudecodegui.ui.detached;
 import com.github.claudecodegui.ui.toolwindow.ClaudeChatWindow;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.Key;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Manager for tracking detached chat windows across all projects.
- * Uses project base path as key instead of Project instance to avoid memory leaks
- * when Project objects are not properly disposed.
+ * A project-local token keeps a closing project separate from one reopened at
+ * the same path, without retaining a Project instance as a registry key.
  */
 public class DetachedWindowManager {
 
     private static final Logger LOG = Logger.getInstance(DetachedWindowManager.class);
 
-    /**
-     * Map of projectKey (basePath) -> (SessionId -> DetachedChatFrame)
-     */
+    private static final Key<String> PROJECT_KEY = Key.create("claudecodegui.detachedWindowProjectId");
     private static final Map<String, Map<String, DetachedChatFrame>> detachedWindows =
             new ConcurrentHashMap<>();
     private static final AtomicLong PENDING_WINDOW_IDS = new AtomicLong();
 
-    private static String projectKey(@NotNull Project project) {
-        String basePath = project.getBasePath();
-        return basePath != null ? basePath : project.getName();
+    static synchronized String projectKey(@NotNull Project project) {
+        String key = project.getUserData(PROJECT_KEY);
+        if (key == null) {
+            key = UUID.randomUUID().toString();
+            project.putUserData(PROJECT_KEY, key);
+        }
+        return key;
     }
 
     /**

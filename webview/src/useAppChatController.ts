@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { getSessionTransitionPending, subscribeSessionTransition } from './utils/sessionTransitionState';
+import { getSessionTransitionPending, getSessionTransitionToken, subscribeSessionTransition } from './utils/sessionTransitionState';
 import type { Dispatch, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -23,7 +23,7 @@ import { isCodexUltraCapabilityUnconfirmed } from './utils/codexReasoningCapabil
 import { useCodexTurnActivity } from './hooks/useCodexTurnActivity';
 import { useClaudeFollowUpActivity } from './hooks/useClaudeFollowUpActivity';
 import { useCodexCompactionStatus } from './hooks/useCodexCompactionStatus';
-import type { Attachment, ChatInputBoxHandle, PermissionMode } from './components/ChatInputBox/types';
+import type { ChatInputBoxHandle, PermissionMode } from './components/ChatInputBox/types';
 import type { ChatScreenProps } from './components/ChatScreen';
 import { useSubagentContextValues, useSetTaskEvents } from './contexts/SubagentContext';
 import { useMessages } from './contexts/MessagesContext';
@@ -211,7 +211,7 @@ export const useAppChatController = ({
 
   // ── Streaming messages ──
   const {
-    streamingContentRef, streamingThinkingRef, isStreamingRef, useBackendStreamingRenderRef,
+    streamingContentRef, streamingThinkingRef, isStreamingRef,
     streamingMessageIndexRef, contentUpdateTimeoutRef, thinkingUpdateTimeoutRef,
     lastContentUpdateRef, lastThinkingUpdateRef, autoExpandedThinkingKeysRef,
     streamingTurnIdRef, turnIdCounterRef, recordStreamingBlockReset,
@@ -226,9 +226,9 @@ export const useAppChatController = ({
   // from useSessionManagement). The stable wrapper keeps beginSessionTransition's
   // useCallback from re-creating on every render.
   const clearMessageQueueRef = useRef<() => void>(() => {});
-  // Sent while a session switch was pending: aimed at the incoming session, so
-  // accepting the switch must not drop them along with the outgoing session's queue.
-  const transitionQueuedIdsRef = useRef(new Set<string>());
+  // A retry can supersede a slow load without lifting the queue barrier.
+  // Only the accepted request can take its queued messages to the new chat.
+  const queuedTransitionTokens = useRef(new Map<string, string | null>());
   const clearQueuedMessages = useCallback(() => {
     clearMessageQueueRef.current();
   }, []);
@@ -277,7 +277,7 @@ export const useAppChatController = ({
     setTaskEvents,
     currentProviderRef, messagesContainerRef, isUserAtBottomRef, userPausedRef,
     suppressNextStatusToastRef,
-    streamingContentRef, streamingThinkingRef, isStreamingRef, useBackendStreamingRenderRef,
+    streamingContentRef, streamingThinkingRef, isStreamingRef,
     autoExpandedThinkingKeysRef,
     streamingMessageIndexRef,
     streamingTurnIdRef, turnIdCounterRef, recordStreamingBlockReset,
@@ -350,8 +350,15 @@ export const useAppChatController = ({
     peekQueuedMessage,
     clearQueue,
     reorder: reorderMessageQueue,
+    prioritizeForSend,
+    noteDirectSend,
   } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
     onExecute: hookHandleSubmit, retryKey: queueRetryKey });
+
+  const handleSendQueuedMessage = useCallback((id: string) => {
+    if (getSessionTransitionPending() || !prioritizeForSend(id)) return;
+    if (turnBlocksSend) interruptSession();
+  }, [prioritizeForSend, turnBlocksSend, interruptSession]);
 
   // The edit flow has to look at a queued message before it removes it.
   const queuedEditSource = useMemo(
@@ -398,18 +405,25 @@ export const useAppChatController = ({
 
   // Point the session-transition indirection at the real clearQueue.
   useEffect(() => {
-    clearMessageQueueRef.current = () => clearQueue(item => transitionQueuedIdsRef.current.has(item.id));
+    clearMessageQueueRef.current = () => {
+      const token = getSessionTransitionToken();
+      clearQueue(item => queuedTransitionTokens.current.get(item.id) === token);
+    };
   }, [clearQueue]);
   // Once the switch settles, those messages belong to whichever session won; a later reset drops them.
   useEffect(() => subscribeSessionTransition(() => {
-    if (!getSessionTransitionPending()) transitionQueuedIdsRef.current.clear();
+    if (!getSessionTransitionPending()) queuedTransitionTokens.current.clear();
   }), []);
 
   // handleSubmit with queue support (new session and local commands bypass loading check)
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[]) => {
+  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, target) => {
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     if (!text && !hasAttachments) return;
+    if (target === 'outgoing') {
+      enqueueMessage(content, attachments);
+      return;
+    }
     // A timed-out swap can be explicitly retried; /new is a lifecycle action
     // and must not become a queued model message behind that same swap.
     if (parseCodexCommand(text)?.kind === 'new') {
@@ -417,7 +431,7 @@ export const useAppChatController = ({
       return;
     }
     if (getSessionTransitionPending()) {
-      transitionQueuedIdsRef.current.add(enqueueMessage(content, attachments));
+      queuedTransitionTokens.current.set(enqueueMessage(content, attachments), getSessionTransitionToken());
       return;
     }
     // Local commands work even while loading
@@ -456,8 +470,13 @@ export const useAppChatController = ({
       enqueueMessage(content, attachments);
       return;
     }
-    if (hookHandleSubmit(content, attachments) === 'blocked') enqueueMessage(content, attachments);
-  }, [turnBlocksSend, enqueueMessage, hookHandleSubmit, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
+    const dispatch = hookHandleSubmit(content, attachments);
+    if (dispatch === 'blocked') {
+      enqueueMessage(content, attachments, { retryKey: queueRetryKey });
+    } else if (dispatch === 'started') {
+      noteDirectSend();
+    }
+  }, [turnBlocksSend, enqueueMessage, noteDirectSend, hookHandleSubmit, queueRetryKey, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
 
   // ── Chat-view computations (stage 5 of TASK-P1-01) ──
   const {
@@ -515,10 +534,11 @@ export const useAppChatController = ({
     subagentHistoryCtxValue, sessionIdCtxValue,
     startupHistoryLoadState,
     // Refs
-    chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
+    chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef, isUserAtBottomRef,
     // Message actions
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    handleSendQueuedMessage: sessionTransitionPending || reasoningCapabilitiesUnconfirmed ? undefined : handleSendQueuedMessage,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     codexPlan, codexPlanExecutionPending,
     codexCompactionPending,

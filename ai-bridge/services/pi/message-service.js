@@ -36,6 +36,7 @@ import {
   emitJsonStringMarker,
   emitSessionId,
   emitToolResultMessage,
+  createToolIds,
   emitToolUseMessage,
   emitUsage,
   isNonEmptySessionId,
@@ -168,6 +169,7 @@ export async function sendMessage(
   const workCwd = cwd && cwd !== 'undefined' && cwd !== 'null' ? cwd : process.cwd();
 
   try {
+  const ids = createToolIds();
   await runCliStreaming({
     bin,
     args,
@@ -202,7 +204,7 @@ export async function sendMessage(
         }
         case 'tool_execution_start': {
           emitToolUseMessage({
-            id: typeof event.toolCallId === 'string' ? event.toolCallId : '',
+            id: ids.start(event.toolCallId, event.toolName),
             name: typeof event.toolName === 'string' ? event.toolName : '',
             input: event.args && typeof event.args === 'object' ? event.args : {},
           });
@@ -210,7 +212,7 @@ export async function sendMessage(
         }
         case 'tool_execution_end': {
           emitToolResultMessage({
-            toolUseId: typeof event.toolCallId === 'string' ? event.toolCallId : '',
+            toolUseId: ids.finish(event.toolCallId, event.toolName),
             content: extractToolResultText(event.result),
             isError: Boolean(event.isError),
           });

@@ -34,6 +34,8 @@ interface ModelConfigSelectProps {
   reasoningCapabilitiesUnconfirmed?: boolean;
   error?: string | null;
   onRetry?: () => void;
+  /** Called each time the popover opens, e.g. to refresh a live catalog. */
+  onOpen?: () => void;
   onAddModel?: () => void;
   longContextEnabled?: boolean;
   onLongContextChange?: (enabled: boolean) => void;
@@ -66,6 +68,7 @@ export const ModelConfigSelect = ({
   reasoningCapabilitiesUnconfirmed = false,
   error = null,
   onRetry,
+  onOpen,
   onAddModel,
   longContextEnabled = true,
   onLongContextChange,
@@ -190,8 +193,9 @@ export const ModelConfigSelect = ({
     resetSubmenu();
     if (nextOpen) {
       mainRecalculate();
+      onOpen?.();
     }
-  }, [resetSubmenu, isOpen, mainRecalculate]);
+  }, [resetSubmenu, isOpen, mainRecalculate, onOpen]);
 
   const closeMenuOnOutsideClick = useEffectEvent(closeMenu);
 

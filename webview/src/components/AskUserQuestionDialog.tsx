@@ -1,5 +1,7 @@
-import { useRef, useCallback } from 'react';
+import { useRef, useCallback, useLayoutEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSheetControl } from './RequestJournal';
+import { useDialogResize } from '../hooks/useDialogResize';
 import { useDialogCountdownTimeout } from '../hooks/useDialogCountdownTimeout';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../utils/permissionDialogTimeout';
 import CollapsedHint from './AskUserQuestionDialog/CollapsedHint';
@@ -78,6 +80,7 @@ interface AskUserQuestionDialogProps {
   request: AskUserQuestionRequest | null;
   onSubmit: (requestId: string, answers: Record<string, string | string[]>) => void | boolean;
   onCancel: (requestId: string) => void | boolean;
+  onExpired?: () => void;
   timeoutSeconds?: number;
 }
 
@@ -86,18 +89,22 @@ const AskUserQuestionDialog = ({
   request,
   onSubmit,
   onCancel,
+  onExpired,
   timeoutSeconds = DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS,
 }: AskUserQuestionDialogProps) => {
   const { t } = useTranslation();
   const customInputRef = useRef<HTMLTextAreaElement>(null);
+  const { dialogRef, dialogHeight, setDialogHeight, handleResizeStart } = useDialogResize({ minHeight: 216 });
+  useLayoutEffect(() => setDialogHeight(null), [request?.requestId, request?.dialogToken, setDialogHeight]);
   const timeoutEnabled = request?.isBlocking !== false;
 
   const handleTimeout = useCallback(() => {
     if (request) {
+      if (onCancel(request.requestId) === false) return false;
       clearDialogDraft('askUserQuestion', request.requestId, request.dialogToken);
-      onCancel(request.requestId);
+      onExpired?.();
     }
-  }, [request, onCancel]);
+  }, [request, onCancel, onExpired]);
 
   const { remainingSeconds, isTimeWarning, markSubmitted, restoreSubmission } = useDialogCountdownTimeout({
     isOpen,
@@ -131,6 +138,7 @@ const AskUserQuestionDialog = ({
   }, [request, markSubmitted, restoreSubmission, onCancel]);
 
   const {
+    armKeys,
     isCollapsed,
     setIsCollapsed,
     safeQuestionIndex,
@@ -152,6 +160,8 @@ const AskUserQuestionDialog = ({
     onSubmit,
     onCancel: handleCancel,
   });
+
+  useSheetControl(isOpen && !!currentQuestion, isCollapsed, setIsCollapsed);
 
   if (!isOpen || !request) {
     return null;
@@ -180,11 +190,17 @@ const AskUserQuestionDialog = ({
   }
 
   return (
-    <div className={`permission-dialog-overlay ${isCollapsed ? 'collapsed-mode' : ''} ${request.isBlocking === false ? 'non-blocking-question' : ''}`}>
-      <div className={`ask-user-question-dialog ${isCollapsed ? 'collapsed' : 'expanded'} ${isTimeWarning ? 'time-warning' : ''}`}>
+    <div className={`permission-dialog-overlay ${isCollapsed ? 'collapsed-mode' : ''} ${request.isBlocking === false ? 'non-blocking-question' : ''}`}
+      onPointerDown={armKeys} onFocus={armKeys}>
+      <div ref={dialogRef} role="dialog" aria-label={dialogTitle}
+        style={!isCollapsed && dialogHeight ? { height: dialogHeight } : undefined}
+        className={`ask-user-question-dialog ${isCollapsed ? 'collapsed' : 'expanded'} ${isTimeWarning ? 'time-warning' : ''}`}>
+        {!isCollapsed && <div className="decision-resize" onPointerDown={handleResizeStart} onDoubleClick={() => setDialogHeight(null)} />}
         {/* Header area - with collapse/expand button */}
         <DialogHeader
           title={dialogTitle}
+          seconds={timeoutEnabled ? remainingSeconds : undefined}
+          warning={isTimeWarning}
           isCollapsed={isCollapsed}
           onToggle={() => setIsCollapsed(!isCollapsed)}
         />

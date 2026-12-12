@@ -1,8 +1,11 @@
-import { memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
+import { useRequestRecords, RequestRecords } from './RequestJournal';
+import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
 import { sendBridgeEvent } from '../utils/bridge';
+import { hasSameMessagePrefix } from '../utils/messageTail';
 import { MessageItem } from './MessageItem';
+import { ActivityChoices, activityTimeline, assistantLayout, type AssistantLayout } from './MessageItem/activityTimeline';
 import WaitingIndicator from './WaitingIndicator';
 import { ContextMenu } from './ContextMenu';
 import { useContextMenu, copySelection } from '../hooks/useContextMenu.js';
@@ -64,12 +67,11 @@ function extractToolResultPreview(result: ToolResultBlock | null | undefined): s
 }
 
 function getMessageToolResultSignature(
-  message: ClaudeMessage,
+  blocks: ClaudeContentBlock[],
   messageIndex: number,
-  getContentBlocks: (message: ClaudeMessage) => ClaudeContentBlock[],
   findToolResult: (toolId: string | undefined, messageIndex: number) => ToolResultBlock | null | undefined,
 ): string {
-  const toolUses = getContentBlocks(message).filter(
+  const toolUses = blocks.filter(
     (block): block is Extract<ClaudeContentBlock, { type: 'tool_use' }> => block.type === 'tool_use',
   );
   if (toolUses.length === 0) return '';
@@ -77,6 +79,11 @@ function getMessageToolResultSignature(
   return toolUses
     .map((block) => `${block.id ?? 'unknown'}:${extractToolResultPreview(findToolResult(block.id, messageIndex))}`)
     .join('|');
+}
+
+export interface TurnWindow {
+  startIndexes: readonly number[];
+  hiddenTurns: number;
 }
 
 interface MessageListProps {
@@ -94,8 +101,7 @@ interface MessageListProps {
   extractMarkdownContent: (message: ClaudeMessage) => string;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   onMessageNodeRef?: (id: string, node: HTMLDivElement | null) => void;
-  /** Notify parent when the number of collapsed (hidden) messages changes. */
-  onCollapsedCountChange?: (count: number) => void;
+  onTurnWindowChange?: (turns: TurnWindow) => void;
   onNavigateToProviderSettings?: () => void;
   onNavigateToDependencySettings?: () => void;
   /** Current active provider id; forwarded to MessageItem for streaming-connect label. */
@@ -118,7 +124,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   extractMarkdownContent,
   messagesEndRef,
   onMessageNodeRef,
-  onCollapsedCountChange,
+  onTurnWindowChange,
   onNavigateToProviderSettings,
   onNavigateToDependencySettings,
   currentProvider,
@@ -129,11 +135,6 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   const [loadingEarlierHistory, setLoadingEarlierHistory] = useState(false);
   const loadingEarlierHistoryRef = useRef(false);
 
-  // Keep the ref in sync with state. Every writer sets both; the sync lives in
-  // an effect because render must stay pure (refs may not be mutated there).
-  useEffect(() => {
-    loadingEarlierHistoryRef.current = loadingEarlierHistory;
-  }, [loadingEarlierHistory]);
   const [detailedOutputEnabled, setDetailedOutputEnabled] = useState(() =>
     getDetailedOutputEnabled()
   );
@@ -168,73 +169,69 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     return () => window.removeEventListener('keydown', handleQuoteHotkey);
   }, []);
 
-  // Session-switch reset as a render-time adjustment (React-sanctioned setState
-  // during render): same resets the old prop-change effect performed, without
-  // the extra commit. Identity mirrors the old logic — explicit session id
-  // when available, else the first message boundary for isolated
-  // callers/tests.
+  // A provider switch can reuse a session ID. Reset both the visible window
+  // and the disk cursor before rendering a different conversation.
   const sessionIdentity = currentSessionId != null
-    ? `session:${currentSessionId}`
-    : `boundary:${getFirstMessageBoundaryKey(messages[0]) ?? ''}`;
+    ? `session:${currentProvider}:${currentSessionId}`
+    : `boundary:${currentProvider}:${getFirstMessageBoundaryKey(messages[0]) ?? ''}`;
   const [prevSessionIdentity, setPrevSessionIdentity] = useState(sessionIdentity);
   if (prevSessionIdentity !== sessionIdentity) {
     setPrevSessionIdentity(sessionIdentity);
     setRevealedTurnCount(0);
     setLoadingEarlierHistory(false);
-    const cached = window.__codexHistoryPageInfo;
-    const claudeCached = window.__claudeHistoryPageInfo;
-    setHistoryPageInfo(
-      currentProvider === 'codex' && cached?.sessionId === currentSessionId ? cached ?? null
-        : currentProvider === 'claude' && claudeCached?.sessionId === currentSessionId ? claudeCached ?? null
-          : null,
-    );
+    setHistoryPageInfo(null);
   }
 
-  useEffect(() => {
-    const handlePageInfo = (event: Event) => {
-      const info = (event as CustomEvent<CodexHistoryPageInfo>).detail;
-      if (!info || info.sessionId !== currentSessionId) return;
-      // Accept both codex and claude page info events
-      if (currentProvider !== 'codex' && currentProvider !== 'claude') return;
-      setHistoryPageInfo(info);
+  const historyProvider = currentProvider === 'codex' || currentProvider === 'claude' ? currentProvider : null;
+  useLayoutEffect(() => {
+    loadingEarlierHistoryRef.current = false;
+    if (!historyProvider || !currentSessionId) return;
+
+    // Page info can arrive before the list mounts. Read only the active
+    // provider's cache and subscribe to its events before the first paint.
+    const cached = historyProvider === 'codex' ? window.__codexHistoryPageInfo : window.__claudeHistoryPageInfo;
+    if (cached?.sessionId === currentSessionId) setHistoryPageInfo(cached);
+
+    const finishPage = () => {
       setLoadingEarlierHistory(false);
       loadingEarlierHistoryRef.current = false;
     };
+    const handlePageInfo = (event: Event) => {
+      const info = (event as CustomEvent<CodexHistoryPageInfo>).detail;
+      if (info?.sessionId !== currentSessionId) return;
+      setHistoryPageInfo(info);
+      finishPage();
+    };
     const handlePageError = (event: Event) => {
       const error = (event as CustomEvent<{ sessionId?: string }>).detail;
-      if (!error?.sessionId || error.sessionId === currentSessionId) {
-        setLoadingEarlierHistory(false);
-        loadingEarlierHistoryRef.current = false;
-      }
+      if (!error?.sessionId || error.sessionId === currentSessionId) finishPage();
     };
-
-    window.addEventListener('codex-history-page-info', handlePageInfo);
-    window.addEventListener('codex-history-page-error', handlePageError);
-    window.addEventListener('claude-history-page-info', handlePageInfo);
-    window.addEventListener('claude-history-page-error', handlePageError);
-    const cached = window.__codexHistoryPageInfo;
-    if (currentProvider === 'codex' && cached?.sessionId === currentSessionId) {
-      setHistoryPageInfo(cached ?? null);
-    }
-    const claudeCached = window.__claudeHistoryPageInfo;
-    if (currentProvider === 'claude' && claudeCached?.sessionId === currentSessionId) {
-      setHistoryPageInfo(claudeCached ?? null);
-    }
+    const infoEvent = `${historyProvider}-history-page-info`;
+    const errorEvent = `${historyProvider}-history-page-error`;
+    window.addEventListener(infoEvent, handlePageInfo);
+    window.addEventListener(errorEvent, handlePageError);
     return () => {
-      window.removeEventListener('codex-history-page-info', handlePageInfo);
-      window.removeEventListener('codex-history-page-error', handlePageError);
-      window.removeEventListener('claude-history-page-info', handlePageInfo);
-      window.removeEventListener('claude-history-page-error', handlePageError);
+      window.removeEventListener(infoEvent, handlePageInfo);
+      window.removeEventListener(errorEvent, handlePageError);
     };
-  }, [currentProvider, currentSessionId]);
+  }, [historyProvider, currentSessionId]);
 
-  const userTurnStartIndexes = useMemo(
-    () => messages.reduce<number[]>((indexes, message, index) => {
+  const committedTurns = useRef<{ sessionIdentity: string; messages: ClaudeMessage[]; indexes: number[] } | null>(null);
+  const userTurnStartIndexes = useMemo(() => {
+    // Revising an assistant reply cannot move a human turn boundary.
+    const previous = committedTurns.current;
+    if (previous?.sessionIdentity === sessionIdentity && messages.at(-1)?.type === 'assistant'
+      && hasSameMessagePrefix(previous.messages, messages)) return previous.indexes;
+    return messages.reduce<number[]>((indexes, message, index) => {
       if (isHumanUserMessage(message)) indexes.push(index);
       return indexes;
-    }, []),
-    [messages],
-  );
+    }, []);
+  }, [messages, sessionIdentity]);
+  useLayoutEffect(() => {
+    committedTurns.current = messages.at(-1)?.type === 'assistant'
+      ? { sessionIdentity, messages, indexes: userTurnStartIndexes }
+      : null;
+  }, [messages, sessionIdentity, userTurnStartIndexes]);
   const visibleTurnCount = Math.min(
     userTurnStartIndexes.length,
     INITIAL_VISIBLE_TURNS + revealedTurnCount,
@@ -244,25 +241,22 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   const shouldCollapse = collapsedCount > 0;
   const nextTurnCount = Math.min(REVEAL_TURN_PAGE_SIZE, hiddenTurnCount);
 
-  const canLoadEarlierFromDisk = Boolean(
-    (currentProvider === 'codex' && historyPageInfo?.sessionId === currentSessionId && historyPageInfo?.hasMore)
-    || (currentProvider === 'claude' && historyPageInfo?.sessionId === currentSessionId && historyPageInfo?.hasMore)
-  );
+  const canLoadEarlierFromDisk = historyPageInfo?.hasMore === true;
   const handleRevealMore = useCallback(() => {
     if (hiddenTurnCount > 0) {
       setRevealedTurnCount((prev) => prev + REVEAL_TURN_PAGE_SIZE);
       return;
     }
-    if (!canLoadEarlierFromDisk || loadingEarlierHistoryRef.current || !currentSessionId || !historyPageInfo) {
+    if (!historyProvider || !currentSessionId || !historyPageInfo?.hasMore || loadingEarlierHistoryRef.current) {
       return;
     }
 
     loadingEarlierHistoryRef.current = true;
     setLoadingEarlierHistory(true);
-    const eventName = currentProvider === 'codex' ? 'load_codex_history_page' : 'load_claude_history_page';
+    const eventName = `load_${historyProvider}_history_page`;
     const sent = sendBridgeEvent(eventName, JSON.stringify({
       sessionId: currentSessionId,
-      ...(historyPageInfo.source === 'native'
+      ...(historyProvider === 'codex' && historyPageInfo.source === 'native'
         ? { cursor: historyPageInfo.cursor }
         : { beforeTurn: historyPageInfo.fromTurn }),
     }));
@@ -270,13 +264,18 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
       loadingEarlierHistoryRef.current = false;
       setLoadingEarlierHistory(false);
     }
-  }, [canLoadEarlierFromDisk, currentSessionId, hiddenTurnCount, historyPageInfo, currentProvider]);
+  }, [currentSessionId, hiddenTurnCount, historyPageInfo, historyProvider]);
 
   // Imperative API so the in-page search can expand everything before scanning.
   // Returns the number of messages that were just revealed (0 when nothing
   // was collapsed). This lets the search panel surface "Expanded N earlier
   // messages" exactly once per panel-open, per the agreed design.
   useImperativeHandle(ref, (): MessageListRevealHandle => ({
+    revealTurn: (turn) => {
+      // Mount only the missing prefix through the requested turn, keeping the rest collapsed.
+      const needed = userTurnStartIndexes.length - INITIAL_VISIBLE_TURNS - turn;
+      setRevealedTurnCount(previous => Math.max(previous, needed));
+    },
     revealAll: () => {
       const previouslyHidden = collapsedCount;
       if (previouslyHidden === 0) return 0;
@@ -285,10 +284,10 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     },
   }), [collapsedCount, userTurnStartIndexes.length]);
 
-  // Notify parent of collapsed count changes (for anchor rail sync)
+  // Pagination and the directory must agree on human turns, including image-only prompts.
   useLayoutEffect(() => {
-    onCollapsedCountChange?.(collapsedCount);
-  }, [collapsedCount, onCollapsedCountChange]);
+    onTurnWindowChange?.({ startIndexes: userTurnStartIndexes, hiddenTurns: hiddenTurnCount });
+  }, [userTurnStartIndexes, hiddenTurnCount, onTurnWindowChange]);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -305,10 +304,23 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     () => (shouldCollapse ? messages.slice(collapsedCount) : messages),
     [messages, shouldCollapse, collapsedCount]
   );
+  const activityChoices = useMemo(() => new Map<string, boolean>(), [sessionIdentity]);
+  const layoutCache = useMemo(() => new WeakMap<ClaudeMessage, { streaming: boolean; layout: AssistantLayout }>(),
+    [getContentBlocks, sessionIdentity]);
+  const timeline = useMemo(() => activityTimeline(visibleMessages, collapsedCount, (message, index) => {
+    const streaming = streamingActive && index === messages.length - 1;
+    const cached = layoutCache.get(message);
+    if (cached?.streaming === streaming) return cached.layout;
+    const layout = assistantLayout(cached?.layout.blocks ?? getContentBlocks(message), streaming);
+    layoutCache.set(message, { streaming, layout });
+    return layout;
+  }), [visibleMessages, collapsedCount, streamingActive, messages.length, layoutCache, getContentBlocks]);
   const toolSignatureCache = useMemo(
     () => new WeakMap<ClaudeMessage, { messageIndex: number; signature: string }>(),
     [getContentBlocks, findToolResult, currentSessionId],
   );
+  const { records, pendingAt } = useRequestRecords(sessionIdentity, messageKeys.at(-1));
+  let turnAnchor = '';
   return (
     // The root carries the conversation zoom so Ctrl+wheel scales messages only, never the input area.
     <div ref={containerRef} className="conversation-zoom" onContextMenu={handleMessageContextMenu}>
@@ -360,22 +372,29 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
         </div>
       )}
 
+      <ActivityChoices.Provider value={activityChoices}>
       {visibleMessages.map((message, visibleIndex) => {
         const messageIndex = shouldCollapse ? visibleIndex + collapsedCount : visibleIndex;
         const messageKey = messageKeys[messageIndex];
+        if (message.type === 'user') turnAnchor = messageKey;
+        const layout = timeline.layouts.get(messageIndex);
         let cachedSignature = toolSignatureCache.get(message);
         if (!cachedSignature || cachedSignature.messageIndex !== messageIndex) {
           cachedSignature = {
             messageIndex,
-            signature: getMessageToolResultSignature(message, messageIndex, getContentBlocks, findToolResult),
+            signature: getMessageToolResultSignature(layout?.blocks ?? getContentBlocks(message), messageIndex, findToolResult),
           };
           toolSignatureCache.set(message, cachedSignature);
         }
         const toolResultSignature = cachedSignature.signature;
 
         return (
+          <Fragment key={messageKey}>
           <MessageItem
-            key={messageKey}
+            layout={layout}
+            activityScope={JSON.stringify([sessionIdentity, turnAnchor])}
+            followActivity={messageIndex === timeline.latest}
+            liveActivity={streamingActive && timeline.live !== undefined && messageIndex >= timeline.live}
             message={message}
             messageIndex={messageIndex}
             messageKey={messageKey}
@@ -394,8 +413,14 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             currentProvider={currentProvider}
             detailedOutputEnabled={detailedOutputEnabled}
           />
+          {(records.has(messageKey) || pendingAt === messageKey) && (
+            <RequestRecords records={records.get(messageKey)} pending={pendingAt === messageKey} />
+          )}
+          </Fragment>
         );
       })}
+
+      </ActivityChoices.Provider>
 
       {/* Loading indicator */}
       {loading && <WaitingIndicator startTime={loadingStartTime ?? undefined} label={waitingLabel} />}

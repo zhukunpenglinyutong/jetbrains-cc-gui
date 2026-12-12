@@ -91,9 +91,18 @@
     .tooltip-bottom-center(32px);
 }
 
-.icon-button:hover {
+.icon-button:not(:disabled):hover {
     background: var(--color-chat-bars-hover-bg, var(--bg-hover));
     color: var(--color-chat-bars-text, var(--text-secondary));
+}
+
+.icon-button:disabled {
+    cursor: default;
+}
+
+/* Dim only the icon so the hover tooltip stays readable */
+.icon-button:disabled .codicon {
+    opacity: 0.4;
 }
 
 .icon-button svg {

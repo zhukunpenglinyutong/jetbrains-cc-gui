@@ -12,6 +12,7 @@ import java.util.concurrent.CompletableFuture;
 public final class SessionExecutionState {
     private static final int MAX_INTERACTIONS = 16;
     private final Clock clock;
+    private final Runnable onChanged;
     private final Map<String, Interaction> interactions = new LinkedHashMap<>();
     private final Map<String, WeakReference<CompletableFuture<?>>> interactionFutures = new LinkedHashMap<>();
     private WeakReference<CompletableFuture<?>> backendFuture = new WeakReference<>(null);
@@ -50,11 +51,25 @@ public final class SessionExecutionState {
                            String terminalEventId, long startedAt, long completedAt, long revision) { }
 
     public SessionExecutionState() {
-        this(Clock.systemUTC());
+        this(Clock.systemUTC(), () -> { });
     }
 
     SessionExecutionState(Clock clock) {
+        this(clock, () -> { });
+    }
+
+    public SessionExecutionState(Runnable onChanged) {
+        this(Clock.systemUTC(), onChanged);
+    }
+
+    SessionExecutionState(Clock clock, Runnable onChanged) {
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.onChanged = Objects.requireNonNull(onChanged, "onChanged");
+    }
+
+    private void changed() {
+        revision++;
+        onChanged.run();
     }
 
     public synchronized Turn beginTurn() {
@@ -70,7 +85,7 @@ public final class SessionExecutionState {
         interactionOverflow = false;
         stopRequested = false;
         deferredFailure = false;
-        revision++;
+        changed();
         return currentTurn;
     }
 
@@ -89,7 +104,7 @@ public final class SessionExecutionState {
         interactionOverflow = false;
         stopRequested = false;
         deferredFailure = false;
-        revision++;
+        changed();
     }
 
     public synchronized Turn currentTurn() {
@@ -164,7 +179,7 @@ public final class SessionExecutionState {
             stopRequested = true;
         }
         activity = phase;
-        revision++;
+        changed();
         return true;
     }
 
@@ -179,13 +194,13 @@ public final class SessionExecutionState {
         if (interactions.size() == MAX_INTERACTIONS) {
             if (!interactionOverflow) {
                 interactionOverflow = true;
-                revision++;
+                changed();
             }
             return null;
         }
         Interaction interaction = new Interaction(turn, UUID.randomUUID().toString(), reason);
         interactions.put(interaction.id(), interaction);
-        revision++;
+        changed();
         return interaction;
     }
 
@@ -196,7 +211,7 @@ public final class SessionExecutionState {
         }
         interactions.remove(interaction.id());
         interactionFutures.remove(interaction.id());
-        revision++;
+        changed();
         return true;
     }
 
@@ -219,7 +234,7 @@ public final class SessionExecutionState {
             if (!deferredFailure) {
                 deferredFailure = true;
                 activity = Phase.UNKNOWN;
-                revision++;
+                changed();
             }
             return false;
         }
@@ -238,7 +253,7 @@ public final class SessionExecutionState {
         interactionOverflow = false;
         stopRequested = false;
         deferredFailure = false;
-        revision++;
+        changed();
         return true;
     }
 
@@ -251,7 +266,7 @@ public final class SessionExecutionState {
             finish(turn, Outcome.FAILED);
         } else {
             activity = Phase.UNKNOWN;
-            revision++;
+            changed();
         }
     }
 

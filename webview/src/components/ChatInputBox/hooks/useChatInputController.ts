@@ -221,6 +221,19 @@ export function useChatInputController({
     flushInput: flushPendingInput,
   });
 
+  // Attachments stay retired with the old session; only the typed text returns, and never over new input.
+  const restoreSubmittedText = useCallback((content: string) => {
+    const editable = editableRef.current;
+    if (!editable || getTextContent().replace(/[\u200B-\u200D\uFEFF]/g, '').trim()) return;
+    editable.innerText = content;
+    setHasContent(!!content.trim());
+    invalidateCache();
+    adjustHeight();
+    renderTagsNowIfSafe();
+    // Publish it so the persisted draft survives a webview reload.
+    notifyInput(content);
+  }, [getTextContent, invalidateCache, adjustHeight, renderTagsNowIfSafe, notifyInput]);
+
   const handleSubmit = useSubmitHandler({
     getTextContent,
     captureReviewSubmission: artifactReviews.captureSubmission,
@@ -243,6 +256,7 @@ export function useChatInputController({
     promptCompletion,
     dollarCommandCompletion,
     recordInputHistory,
+    restoreText: restoreSubmittedText,
     onSubmit,
     onInstallSdk,
     addToast,

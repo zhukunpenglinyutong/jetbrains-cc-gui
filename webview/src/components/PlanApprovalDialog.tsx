@@ -4,8 +4,9 @@ import { formatCountdown } from '../utils/helpers';
 import { useDialogCountdownTimeout } from '../hooks/useDialogCountdownTimeout';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../utils/permissionDialogTimeout';
 import MarkdownBlock from './MarkdownBlock';
+import { useSheetControl } from './RequestJournal';
 import { useDialogResize } from '../hooks/useDialogResize';
-import { isEditableEventTarget } from '../utils/isEditableEventTarget';
+import { useRequestKeyGuard } from '../hooks/useRequestKeyGuard';
 import { clearDialogDraft, readDialogDraft, writeDialogDraft } from '../utils/dialogStateStorage';
 import './PlanApprovalDialog.css';
 
@@ -27,8 +28,9 @@ export interface PlanApprovalRequest {
 interface PlanApprovalDialogProps {
   isOpen: boolean;
   request: PlanApprovalRequest | null;
-  onApprove: (requestId: string, targetMode: string) => void;
-  onReject: (requestId: string) => void;
+  onApprove: (requestId: string, targetMode: string) => void | boolean;
+  onReject: (requestId: string, message?: string) => void | boolean;
+  onExpired?: () => void;
   timeoutSeconds?: number;
 }
 
@@ -36,6 +38,8 @@ interface PlanApprovalDraft {
   deadlineMs?: number;
   dialogToken?: string;
   selectedMode?: string;
+  feedback?: string;
+  revising?: boolean;
   isCollapsed?: boolean;
 }
 
@@ -52,22 +56,28 @@ const PlanApprovalDialog = ({
   request,
   onApprove,
   onReject,
+  onExpired,
   timeoutSeconds = DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS,
 }: PlanApprovalDialogProps) => {
   const { t } = useTranslation();
   const [selectedMode, setSelectedMode] = useState('default');
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [hydratedRequestKey, setHydratedRequestKey] = useState<string | null>(null);
+  const [revising, setRevising] = useState(false);
+  const [feedback, setFeedback] = useState('');
   const { dialogRef, dialogHeight, setDialogHeight, handleResizeStart } = useDialogResize({ minHeight: 200 });
+  const { armKeys, ignoresKey } = useRequestKeyGuard(isOpen);
 
+  useSheetControl(isOpen && !!request, isCollapsed, setIsCollapsed);
   const handleTimeout = useCallback(() => {
     if (request) {
+      if (onReject(request.requestId) === false) return false;
       clearDialogDraft('planApproval', request.requestId, request.dialogToken);
-      onReject(request.requestId);
+      onExpired?.();
     }
-  }, [request, onReject]);
+  }, [request, onReject, onExpired]);
 
-  const { remainingSeconds, isTimeWarning, markSubmitted } = useDialogCountdownTimeout({
+  const { remainingSeconds, isTimeWarning, markSubmitted, restoreSubmission } = useDialogCountdownTimeout({
     isOpen,
     requestKey: request?.dialogToken ?? request?.requestId,
     timeoutSeconds,
@@ -77,15 +87,16 @@ const PlanApprovalDialog = ({
 
   const handleApprove = useCallback(() => {
     if (!request || !markSubmitted()) return;
-    clearDialogDraft('planApproval', request.requestId, request.dialogToken);
-    onApprove(request.requestId, selectedMode);
-  }, [request, selectedMode, markSubmitted, onApprove]);
+    if (onApprove(request.requestId, selectedMode) === false) restoreSubmission();
+    else clearDialogDraft('planApproval', request.requestId, request.dialogToken);
+  }, [request, selectedMode, markSubmitted, restoreSubmission, onApprove]);
 
-  const handleReject = useCallback(() => {
+  const handleReject = useCallback((message?: string) => {
     if (!request || !markSubmitted()) return;
-    clearDialogDraft('planApproval', request.requestId, request.dialogToken);
-    onReject(request.requestId);
-  }, [request, markSubmitted, onReject]);
+    const sent = message ? onReject(request.requestId, message) : onReject(request.requestId);
+    if (sent === false) restoreSubmission();
+    else clearDialogDraft('planApproval', request.requestId, request.dialogToken);
+  }, [request, markSubmitted, restoreSubmission, onReject]);
 
   // Hydrate draft state exactly once per request via render-time adjustment:
   // the key is derived during render and the previous-key state tracks which
@@ -99,6 +110,8 @@ const PlanApprovalDialog = ({
       const selectedModeIsValid = EXECUTION_MODES.some((mode) => mode.id === restoredMode);
       setSelectedMode(selectedModeIsValid ? restoredMode! : 'default');
       setIsCollapsed(draft?.isCollapsed === true);
+      setRevising(draft?.revising === true);
+      setFeedback(typeof draft?.feedback === 'string' ? draft.feedback : '');
       setDialogHeight(null);
     }
   }
@@ -112,20 +125,23 @@ const PlanApprovalDialog = ({
     writeDialogDraft('planApproval', requestId, {
       deadlineMs,
       dialogToken: request?.dialogToken,
-      selectedMode,
+      selectedMode, feedback, revising,
       isCollapsed,
     });
-  }, [isCollapsed, isOpen, request?.requestId, request?.dialogToken, request?.deadlineMs, selectedMode]);
+  }, [isCollapsed, isOpen, request?.requestId, request?.dialogToken, request?.deadlineMs, selectedMode, feedback, revising]);
 
   // Keyboard event handling
   const handleDialogKeyDown = useEffectEvent((e: KeyboardEvent) => {
-    if (isEditableEventTarget(e.target)) {
+    if (isCollapsed || e.isComposing || e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey
+        || ignoresKey(e)) {
       return;
     }
 
     if (e.key === 'Escape') {
-      handleReject();
-    } else if (e.key === 'Enter') {
+      if (revising) setRevising(false);
+      else handleReject();
+    } else if (e.key === 'Enter' && !revising && !(e.target instanceof Element && e.target.closest('button,a,[role=separator]'))) {
+      e.preventDefault();
       handleApprove();
     }
   });
@@ -148,8 +164,8 @@ const PlanApprovalDialog = ({
   // Render collapsed mode
   if (isCollapsed) {
     return (
-      <div className="permission-dialog-overlay collapsed-mode">
-        <div className="plan-approval-dialog-collapsed">
+      <div className="permission-dialog-overlay collapsed-mode" onPointerDown={armKeys} onFocus={armKeys}>
+        <div className="plan-approval-dialog-collapsed" onClick={() => setIsCollapsed(false)}>
           <div className="collapsed-header">
             <span className="collapsed-title">
               {t('planApproval.title', '计划已准备就绪')}
@@ -172,14 +188,14 @@ const PlanApprovalDialog = ({
   }
 
   return (
-    <div className={`permission-dialog-overlay ${isTimeWarning ? 'warning-mode' : ''}`}>
+    <div className={`permission-dialog-overlay ${isTimeWarning ? 'warning-mode' : ''}`} onPointerDown={armKeys} onFocus={armKeys}>
       <div
         ref={dialogRef}
-        className="plan-approval-dialog"
-        style={dialogHeight ? { height: dialogHeight, maxHeight: '90vh' } : undefined}
+        className="plan-approval-dialog" role="dialog" aria-label={t('planApproval.title')}
+        style={dialogHeight ? { height: dialogHeight } : undefined}
       >
         {/* Resize handle at the top edge */}
-        <div className="plan-approval-resize-handle" onPointerDown={handleResizeStart} />
+        <div className="plan-approval-resize-handle" onPointerDown={handleResizeStart} onDoubleClick={() => setDialogHeight(null)} />
         {/* Timeout warning notice */}
         {isTimeWarning && (
           <div className="timeout-warning-banner">
@@ -190,6 +206,7 @@ const PlanApprovalDialog = ({
 
         {/* Header with collapse button and countdown */}
         <div className="plan-approval-dialog-header">
+          <span className="codicon codicon-checklist decision-symbol" aria-hidden />
           <div className="header-left">
             <h3 className="plan-approval-dialog-title">
               {t('planApproval.title', '计划已准备就绪')}
@@ -215,6 +232,7 @@ const PlanApprovalDialog = ({
           </div>
         </div>
 
+        <div className="decision-scroll" key={revising ? 'feedback' : 'modes'}>
         {/* Plan content (markdown) */}
         {request.plan && (
           <div className="plan-approval-content">
@@ -223,6 +241,9 @@ const PlanApprovalDialog = ({
         )}
 
         {/* Execution Mode Selection */}
+        {revising ? <textarea className="plan-feedback" aria-label={t('planApproval.revise', '提出修改')}
+          placeholder={t('planApproval.revise', '提出修改')} rows={3} value={feedback} autoFocus
+          maxLength={4000} onChange={event => setFeedback(event.target.value)} /> :
         <div className="plan-approval-mode-section">
           <h4 className="mode-header">
             {t('planApproval.executionMode', '执行模式')}
@@ -233,7 +254,7 @@ const PlanApprovalDialog = ({
           <div className="mode-options">
             {EXECUTION_MODES.map((mode) => (
               <button
-                key={mode.id}
+                key={mode.id} aria-pressed={selectedMode === mode.id}
                 className={`mode-option ${selectedMode === mode.id ? 'selected' : ''}`}
                 onClick={() => handleModeChange(mode.id)}
               >
@@ -247,35 +268,22 @@ const PlanApprovalDialog = ({
               </button>
             ))}
           </div>
+        </div>}
         </div>
 
         {/* Actions */}
         <div className="plan-approval-dialog-actions">
-          <button
-            className="action-button secondary"
-            onClick={handleReject}
-          >
-            {t('planApproval.reject', '拒绝')}
+          <button className="action-button secondary" onClick={() => revising ? setRevising(false) : handleReject()}>
+            {revising ? t('common.back', '返回') : t('planApproval.reject', '拒绝')}
           </button>
-
-          <div className="action-buttons-right">
-            <button
-              className="action-button primary"
-              onClick={handleApprove}
-            >
-              {t('planApproval.approve', '批准并执行')}
-            </button>
-          </div>
-        </div>
-
-        {/* Keyboard hints */}
-        <div className="plan-approval-hints">
-          <span className="hint">
-            <kbd>Enter</kbd> {t('planApproval.toApprove', '批准')}
-          </span>
-          <span className="hint">
-            <kbd>Esc</kbd> {t('planApproval.toReject', '拒绝')}
-          </span>
+          {revising
+            ? <button className="action-button primary" disabled={!feedback.trim()} onClick={() => handleReject(feedback.trim())}>
+                {t('planApproval.sendFeedback', '提交修改意见')}
+              </button>
+            : <div className="action-buttons-right">
+              <button className="action-button secondary" onClick={() => setRevising(true)}>{t('planApproval.revise', '提出修改')}</button>
+              <button className="action-button primary" onClick={handleApprove}>{t('planApproval.approve', '批准并执行')}</button>
+            </div>}
         </div>
       </div>
     </div>

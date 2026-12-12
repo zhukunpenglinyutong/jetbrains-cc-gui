@@ -51,9 +51,16 @@ describe('font-size persistence and startup recovery', () => {
     vi.clearAllMocks();
   });
 
+  it('applies 90% on first startup without saving a preference', () => {
+    renderHook(() => useThemeInit());
+    expect(document.documentElement.style.getPropertyValue('--font-scale')).toBe('0.9');
+    expect(localStorage.getItem('fontSizeLevel')).toBeNull();
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^set_font_size_level:/));
+  });
+
   it('does not save a default merely by opening settings', () => {
     const { result } = renderHook(() => useSettingsThemeSync());
-    expect(result.current.fontSizeLevel).toBe(3);
+    expect(result.current.fontSizeLevel).toBe(2);
     expect(localStorage.getItem('fontSizeLevel')).toBeNull();
     expect(window.sendToJava).not.toHaveBeenCalled();
   });
@@ -205,7 +212,7 @@ describe('font-size persistence and startup recovery', () => {
     }
     act(() => restoreFontSizeLevel(undefined));
     act(() => restoreFontSizeLevel('5'));
-    expect(result.current.fontSizeLevel).toBe(3);
+    expect(result.current.fontSizeLevel).toBe(2);
     expect(localStorage.getItem('fontSizeLevel')).toBeNull();
     expect(window.sendToJava).not.toHaveBeenCalled();
   });

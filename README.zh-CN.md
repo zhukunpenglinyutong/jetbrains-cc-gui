@@ -116,7 +116,7 @@ Windows 用户请看 [Windows 安装与排错指南（英文）](docs/WINDOWS_GU
 
 ### 贡献代码
 
-贡献代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)
+贡献代码前请阅读[贡献指南](CONTRIBUTING.md)。查找或提交设计稿请看[交互设计稿索引与规范](docs/prototypes/README.md)。
 
 ---
 

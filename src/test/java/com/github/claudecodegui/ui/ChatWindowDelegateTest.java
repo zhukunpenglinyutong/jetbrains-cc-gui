@@ -89,7 +89,7 @@ public class ChatWindowDelegateTest {
 
         delegate.handleRemoteTransportResumed();
 
-        assertTrue(calls.contains("onStreamStart"));
+        assertTrue(calls.contains("onStreamStart:replay:3"));
         assertFalse(calls.contains("onStreamEnd"));
     }
 
@@ -367,6 +367,9 @@ public class ChatWindowDelegateTest {
             session.getState().setSessionId("running-follow-up");
         }
         session.getState().setLoading(loading);
+        if (streaming) {
+            session.getState().addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "A🧩"));
+        }
 
         WebviewWatchdog watchdog = new WebviewWatchdog(
                 new JPanel(),
@@ -445,6 +448,10 @@ public class ChatWindowDelegateTest {
                                     return null;
                                 case "callJavaScript":
                                     String function = (String) args[0];
+                                    if ("onStreamStart".equals(function)) {
+                                        javaScriptCalls.add(function + ":" + String.join(":", (String[]) args[1]));
+                                        return null;
+                                    }
                                     javaScriptCalls.add("onClaudeFollowUpActivity".equals(function)
                                             ? function + ":" + ((String[]) args[1])[1] : function);
                                     return null;

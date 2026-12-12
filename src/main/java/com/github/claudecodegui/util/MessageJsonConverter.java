@@ -370,11 +370,12 @@ public class MessageJsonConverter {
             }
 
             int usedTokens = TokenUsageUtils.extractContextTokens(lastUsage, currentProvider);
-            int fallbackMaxTokens = ModelProviderHandler.resolveContextLimit(
-                    currentProvider, handlerContext.getCurrentModel(),
-                    ModelProviderHandler.sessionCwd(handlerContext), handlerContext.getSession() == null ? null
-                            : handlerContext.getSession().getState().getRuntimeSupplierId(currentProvider));
-            int maxTokens = TokenUsageUtils.extractMaxTokens(lastUsage, fallbackMaxTokens);
+            String model = "codex".equalsIgnoreCase(currentProvider)
+                    ? ModelProviderHandler.resolveCurrentSessionModel(handlerContext) : handlerContext.getCurrentModel();
+            int maxTokens = TokenUsageUtils.resolveContextWindow(lastUsage, currentProvider, model, () ->
+                    ModelProviderHandler.resolveContextLimit(currentProvider, model,
+                            ModelProviderHandler.sessionCwd(handlerContext), handlerContext.getSession() == null ? null
+                                    : handlerContext.getSession().getState().getRuntimeSupplierId(currentProvider)));
             int percentage = Math.min(100, maxTokens > 0 ? (int) ((usedTokens * 100.0) / maxTokens) : 0);
 
             JsonObject usageUpdate = new JsonObject();

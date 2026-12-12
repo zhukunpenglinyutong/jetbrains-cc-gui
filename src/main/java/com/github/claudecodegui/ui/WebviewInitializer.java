@@ -34,6 +34,7 @@ import org.cef.browser.CefBrowser;
 import org.cef.browser.CefFrame;
 import org.cef.handler.CefLifeSpanHandlerAdapter;
 import org.cef.handler.CefLoadHandlerAdapter;
+import org.cef.handler.CefRequestHandler.TerminationStatus;
 import org.cef.network.CefRequest;
 import org.jetbrains.annotations.NotNull;
 
@@ -463,6 +464,7 @@ public class WebviewInitializer {
             // One registration: JBCefClient 2024.1 keeps only the last handler's answer (see CombinedRequestHandler).
             createdBrowser.getJBCefClient().addRequestHandler(
                     new CombinedRequestHandler(
+                            status -> onRendererExit(createdBrowser, status),
                             new UiFontResourceRequestHandler(),
                             new WebviewAssetRequestHandler(),
                             ExternalNavigationGuard.install(createdBrowser)),
@@ -992,6 +994,19 @@ public class WebviewInitializer {
             LOG.warn("Fallback bridge injection is unavailable: " + e.getMessage(), e);
             return false;
         }
+    }
+
+    private void onRendererExit(JBCefBrowser browser, TerminationStatus status) {
+        BrowserBridges owner = this.bridges;
+        if (owner == null || !owner.belongsTo(browser) || !isCurrentBrowser(owner)) {
+            return;
+        }
+        int generation = owner.getPageGeneration();
+        WebviewWatchdog watchdog = host.getWebviewWatchdog();
+        LOG.warn("[WebviewWatchdog] renderer_terminated status=" + status
+                + ", browserId=" + System.identityHashCode(browser) + ", generation=" + generation
+                + ", " + watchdog.describeHealth());
+        watchdog.rendererTerminated(() -> isCurrentBrowser(owner) && owner.isCurrentPage(browser, generation));
     }
 
     private boolean isCurrentBrowser(BrowserBridges currentBridges) {
@@ -1691,7 +1706,9 @@ public class WebviewInitializer {
                 if (!this.host.isFrontendReady() && showMissingJawtStartupFailure(browser)) {
                     return;
                 }
-                LOG.info("[WebviewWatchdog] Reloading webview (" + reason + ")");
+                LOG.info("[WebviewWatchdog] Reloading webview (" + reason + "), browserId="
+                        + System.identityHashCode(browser) + ", " + host.getWebviewWatchdog().describeHealth()
+                        + ", " + HtmlLoader.describeHost());
                 BrowserBridges currentBridges;
                 int pageGeneration;
                 synchronized (this.bridgeLock) {

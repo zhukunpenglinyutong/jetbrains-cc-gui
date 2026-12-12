@@ -83,7 +83,6 @@ public class CodexMessageHandler implements MessageCallback {
     private boolean streamEndedThisTurn = false;
 
     private com.google.gson.JsonObject currentTurnContextUsage;
-    private boolean compactSummarySeenThisTurn = false;
 
     /** Running whole-turn total of per-step [USAGE] markers, and the message showing it. */
     private final TurnUsageAccumulator stepTurnUsage = new TurnUsageAccumulator();
@@ -238,7 +237,6 @@ public class CodexMessageHandler implements MessageCallback {
             this.callbackHandler.notifyStreamEnd();
             callbackHandler.notifyMessageUpdate(state.getMessages());
             currentTurnContextUsage = null;
-            compactSummarySeenThisTurn = false;
             resetStreamingAccumulator();
             // Controls already report the error in the transcript; a state error would also trigger a toast.
             this.callbackHandler.notifyStateChange(this.state.isBusy(), this.state.isLoading(),
@@ -283,7 +281,6 @@ public class CodexMessageHandler implements MessageCallback {
             }
 
             currentTurnContextUsage = null;
-            compactSummarySeenThisTurn = false;
             resetStreamingAccumulator();
             callbackHandler.notifyStateChange(state.isBusy(), state.isLoading(), state.getError());
         }
@@ -450,7 +447,6 @@ public class CodexMessageHandler implements MessageCallback {
                 assistantContent.setLength(0);
                 assistantContent.append(parsed.content != null ? parsed.content : "");
             }
-            applyGeminiContextUsageToMessage(currentAssistantMessage);
             callbackHandler.notifyMessageUpdate(state.getMessages());
 
             LOG.debug("Codex assistant message synchronized with raw JSON");
@@ -478,13 +474,10 @@ public class CodexMessageHandler implements MessageCallback {
             }
 
             if (MessageParser.isCompactSummaryRaw(msgJson)) {
-                compactSummarySeenThisTurn = true;
                 TokenUsageUtils.clearContextUsageFromSessionMessages(state.getMessagesReference());
-                if ("gemini".equals(state.getProvider()) && currentTurnContextUsage != null) {
-                    Message usageTarget = currentAssistantMessage != null
-                            ? currentAssistantMessage
-                            : findLastAssistantInState();
-                    applyGeminiContextUsageToMessage(usageTarget);
+                if ("gemini".equals(state.getProvider()) && currentTurnContextUsage != null
+                        && currentAssistantMessage != null) {
+                    currentAssistantMessage.raw.add("usage", currentTurnContextUsage.deepCopy());
                 }
             }
 
@@ -744,8 +737,10 @@ public class CodexMessageHandler implements MessageCallback {
             boolean contextSnapshot = !(snapshotFlag != null && snapshotFlag.isJsonPrimitive()
                     && snapshotFlag.getAsJsonPrimitive().isBoolean() && !snapshotFlag.getAsBoolean());
             if (contextSnapshot) {
-                if ("gemini".equals(provider) && currentTurnContextUsage != null) {
+                // An authoritative Gemini step supersedes any earlier ACP context snapshot.
+                if ("gemini".equals(provider)) {
                     currentTurnContextUsage = usage.deepCopy();
+                    target.raw.remove("usage");
                 }
                 assistantMessageObject(target.raw).add("usage", usage.deepCopy());
             }
@@ -782,36 +777,29 @@ public class CodexMessageHandler implements MessageCallback {
     private void handleGeminiContextUsage(String content) {
         try {
             JsonObject context = JsonParser.parseString(content).getAsJsonObject();
-            int used = readInt(context, "used");
-            int size = readInt(context, "size");
+            JsonElement usedValue = context.get("used");
+            JsonElement sizeValue = context.get("size");
+            if (usedValue == null || !usedValue.isJsonPrimitive() || !usedValue.getAsJsonPrimitive().isNumber()
+                    || sizeValue == null || !sizeValue.isJsonPrimitive() || !sizeValue.getAsJsonPrimitive().isNumber()) {
+                return;
+            }
+            int used = usedValue.getAsBigDecimal().intValueExact();
+            int size = sizeValue.getAsBigDecimal().intValueExact();
             if (used > 0 && size > 0) {
-                JsonObject usage = new JsonObject();
-                usage.addProperty("input_tokens", used);
-                usage.addProperty("model_context_window", size);
-                currentTurnContextUsage = usage;
-                Message usageTarget = currentAssistantMessage != null
-                        ? currentAssistantMessage
-                        : (compactSummarySeenThisTurn ? findLastAssistantInState() : null);
-                if (usageTarget != null) {
-                    applyGeminiContextUsageToMessage(usageTarget);
-                    callbackHandler.notifyMessageUpdate(state.getMessages());
-                }
+                // Replays and the final coalesced update read root usage. Do not put ACP
+                // occupancy in message.usage, which the UI can sum as billable steps.
+                ensureCurrentAssistantMessageExists();
+                JsonObject snapshot = new JsonObject();
+                snapshot.addProperty("input_tokens", used);
+                snapshot.addProperty("model_context_window", size);
+                currentTurnContextUsage = snapshot;
+                currentAssistantMessage.raw.add("usage", snapshot.deepCopy());
+                callbackHandler.notifyMessageUpdate(state.getMessages());
                 callbackHandler.notifyUsageUpdate(used, size);
             }
         } catch (RuntimeException e) {
             LOG.debug("Gemini ACP context usage could not be parsed", e);
         }
-    }
-
-    private Message findLastAssistantInState() {
-        java.util.List<Message> msgs = state.getMessagesReference();
-        for (int i = msgs.size() - 1; i >= 0; i--) {
-            Message candidate = msgs.get(i);
-            if (candidate != null && candidate.type == Message.Type.ASSISTANT) {
-                return candidate;
-            }
-        }
-        return null;
     }
 
     private String extractConcatenatedTextBlocks(JsonObject raw) {
@@ -835,19 +823,6 @@ public class CodexMessageHandler implements MessageCallback {
             }
         }
         return sb.toString();
-    }
-
-    /**
-     * Stamps the latest Gemini ACP context snapshot onto the turn's assistant message
-     * so {@code StreamMessageCoalescer} and {@code UsagePushService} read the live
-     * occupancy instead of reverting to an older historical message's {@code usage}.
-     */
-    private void applyGeminiContextUsageToMessage(Message target) {
-        if (!"gemini".equals(state.getProvider()) || currentTurnContextUsage == null || target == null) {
-            return;
-        }
-        ensureAssistantRaw(target);
-        assistantMessageObject(target.raw).add("usage", currentTurnContextUsage.deepCopy());
     }
 
     private void notifyContextUsageFromStep(com.google.gson.JsonObject stepUsage) {
@@ -1335,7 +1310,6 @@ public class CodexMessageHandler implements MessageCallback {
         } else {
             ensureAssistantRaw(currentAssistantMessage);
         }
-        applyGeminiContextUsageToMessage(currentAssistantMessage);
     }
 
     private static void ensureAssistantRaw(Message target) {
@@ -1427,7 +1401,6 @@ public class CodexMessageHandler implements MessageCallback {
         isStreaming = true;
         streamEndedThisTurn = false;
         currentTurnContextUsage = null;
-        compactSummarySeenThisTurn = false;
         stepTurnUsage.reset();
         stepTurnUsageTarget = null;
         resetStreamingAccumulator();
@@ -1453,7 +1426,6 @@ public class CodexMessageHandler implements MessageCallback {
         state.setLoading(false);
         state.updateLastModifiedTime();
         currentTurnContextUsage = null;
-        compactSummarySeenThisTurn = false;
         resetStreamingAccumulator();
         callbackHandler.notifyStateChange(state.isBusy(), state.isLoading(), state.getError());
         LOG.debug("Codex stream ended");

@@ -150,6 +150,17 @@ public class PermissionHandlerTest {
     }
 
     @Test
+    public void rejectedPlanCanReturnRevisionInstructions() throws Exception {
+        CompletableFuture<JsonObject> future = new CompletableFuture<>();
+        injectPlanApprovalFuture("revise", future);
+        assertTrue(handler.handle("plan_approval_response",
+                "{\"requestId\":\"revise\",\"approved\":false,\"message\":\"Add tests\"}"));
+        JsonObject result = future.get(2, TimeUnit.SECONDS);
+        assertFalse(result.get("approved").getAsBoolean());
+        assertEquals("Add tests", result.get("message").getAsString());
+    }
+
+    @Test
     public void handleDispatchesPlanApprovalResponse() throws Exception {
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
         injectPlanApprovalFuture("plan-1", future);

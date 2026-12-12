@@ -50,6 +50,7 @@ export const HistoryItemTitle = ({
   }, [onEditTitleChange]);
 
   const handleEditKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Enter') {
       handleEditSave(e);
     } else if (e.key === 'Escape') {
@@ -58,7 +59,7 @@ export const HistoryItemTitle = ({
   }, [handleEditSave, handleEditCancel]);
 
   return (
-    <div className="history-item-title">
+    <div className="history-item-title" title={extractCommandMessageContent(session.title)}>
       {/* Provider Logo */}
       {session.provider && (
         <span
@@ -66,7 +67,7 @@ export const HistoryItemTitle = ({
           style={PROVIDER_BADGE_STYLE}
           title={AVAILABLE_PROVIDERS.find((provider) => provider.id === session.provider)?.label ?? session.provider}
         >
-          <ProviderModelIcon providerId={session.provider} size={20} colored />
+          <ProviderModelIcon providerId={session.provider} size={17} colored />
         </span>
       )}
       {isEditing ? (

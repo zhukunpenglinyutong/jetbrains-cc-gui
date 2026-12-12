@@ -4,14 +4,6 @@ import { normalizeTodoStatus } from './todoShared';
 import type { RawTodoItem } from './todoShared';
 
 type ToolInputRecord = ToolInput & Record<string, unknown>;
-const PAIRED_EDIT_TOOL_NAMES = new Set(['edit_file', 'replace_file_content', 'multi_replace_file_content']);
-
-/** Missing normalized arguments are pending enrichment, not an explicit empty edit. */
-export function hasIncompleteEditPair(name: string | undefined, input: ToolInput | undefined): boolean {
-  return PAIRED_EDIT_TOOL_NAMES.has(normalizeToolName(name ?? ''))
-    && (typeof input?.old_string !== 'string' || typeof input?.new_string !== 'string');
-}
-
 function normalizePlanEntries(input: ToolInputRecord): ToolInput {
   const plan = Array.isArray(input.plan) ? input.plan : [];
   return {
@@ -184,8 +176,8 @@ export function normalizeToolInput(name: string | undefined, input: ToolInput | 
     const firstEdit = first && typeof first === 'object' ? first as Record<string, unknown> : {};
     const replaceAll = inputRecord.replace_all ?? inputRecord.replaceAll ?? inputRecord.AllowMultiple;
     const filePath = firstString(inputRecord, FILE_PATH_KEYS);
-    const isAgyEdit = normalizedName === 'replace_file_content' || normalizedName === 'multi_replace_file_content'
-      || (normalizedName === 'edit_file' && (typeof inputRecord.Path === 'string' || Array.isArray(inputRecord.Edits)));
+    // A missing side can arrive later in the stream. Only an explicit empty
+    // string describes an insertion or deletion.
     // Shared consumers can read the first pair; chunk-aware previews and the
     // ledger use the complete edits array.
     return {
@@ -196,11 +188,11 @@ export function normalizeToolInput(name: string | undefined, input: ToolInput | 
       old_string:
         firstString(inputRecord, OLD_STRING_KEYS) ??
         firstString(firstEdit, [...OLD_STRING_KEYS, 'oldText']) ??
-        firstString(inputRecord, ['Target', 'TargetContent', 'oldText']) ?? (isAgyEdit ? undefined : ''),
+        firstString(inputRecord, ['Target', 'TargetContent', 'oldText']),
       new_string:
         firstString(inputRecord, NEW_STRING_KEYS) ??
         firstString(firstEdit, [...NEW_STRING_KEYS, 'newText']) ??
-        firstString(inputRecord, ['content', 'Replacement', 'ReplacementContent', 'newText']) ?? (isAgyEdit ? undefined : ''),
+        firstString(inputRecord, ['content', 'Replacement', 'ReplacementContent', 'newText']),
     };
   }
 
