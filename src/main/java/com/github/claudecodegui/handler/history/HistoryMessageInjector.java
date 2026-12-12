@@ -567,9 +567,9 @@ public class HistoryMessageInjector {
         if (session == null) {
             return;
         }
-        int fallbackMaxTokens = ModelProviderHandler.resolveContextLimit(
-                session.getProvider(), session.getModel(), session.getCwd(), session.getState().getRuntimeSupplierId(session.getProvider()));
-        new UsagePushService(context).pushCurrentUsageIfAvailable(fallbackMaxTokens);
+        String provider = session.getProvider();
+        new UsagePushService(context).pushCurrentUsageIfAvailable(() -> ModelProviderHandler.resolveContextLimit(
+                provider, session.getModel(), session.getCwd(), session.getState().getRuntimeSupplierId(provider)));
     }
 
     static CodexHistoryPage scanCodexHistoryPage(CodexHistoryReader reader,

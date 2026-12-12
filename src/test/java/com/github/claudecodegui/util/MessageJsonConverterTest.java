@@ -1,11 +1,17 @@
 package com.github.claudecodegui.util;
 
+import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.provider.CustomModelContextWindowProvider;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -13,6 +19,44 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class MessageJsonConverterTest {
+
+    @Rule
+    public final TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    @Test
+    public void codexUsageDisplayPrefersOnlyTheSelectedModelsCustomWindow() throws Exception {
+        Path config = temporaryFolder.newFile("config.json").toPath();
+        Files.writeString(config, """
+                {"customModelContextWindows":{"codex":{"custom-model":256000}}}
+                """);
+        CustomModelContextWindowProvider.setInstanceForTests(CustomModelContextWindowProvider.createForTests(config));
+        try {
+            HandlerContext context = new HandlerContext(null, null, null, null, null);
+            context.setCurrentProvider("codex");
+            context.setCurrentModel("startup-model");
+            ClaudeSession session = new ClaudeSession(null, null, null, null);
+            session.setProvider("codex");
+            session.setModelVerbatim("custom-model");
+            context.setSession(session);
+            JsonObject raw = JsonParser.parseString("""
+                    {"usage":{"input_tokens":139800,"output_tokens":5000,"model_context_window":475000}}
+                    """).getAsJsonObject();
+            List<ClaudeSession.Message> messages = List.of(
+                    new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "done", raw));
+
+            JsonObject custom = JsonParser.parseString(MessageJsonConverter.buildUsageUpdateJson(messages, context)).getAsJsonObject();
+            assertEquals(256_000, custom.get("maxTokens").getAsInt());
+            assertEquals(139_800, custom.get("usedTokens").getAsInt());
+            assertEquals(54, custom.get("percentage").getAsInt());
+            assertEquals(475_000, raw.getAsJsonObject("usage").get("model_context_window").getAsInt());
+
+            session.setModelVerbatim("another-model");
+            JsonObject reported = JsonParser.parseString(MessageJsonConverter.buildUsageUpdateJson(messages, context)).getAsJsonObject();
+            assertEquals(475_000, reported.get("maxTokens").getAsInt());
+        } finally {
+            CustomModelContextWindowProvider.setInstanceForTests(null);
+        }
+    }
 
     @Test
     public void userTransportStripsPerTurnContextFromDisplayAndRawBlocksWithoutMutatingTranscript() {
