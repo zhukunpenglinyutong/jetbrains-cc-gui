@@ -2648,6 +2648,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Claude 原生工作流，自动委派子任务，保留当前推理强度。"
+    },
+    "geminiSandbox": {
+      "label": "沙盒",
+      "description": "在终端沙盒中运行 Gemini CLI 命令（--sandbox），下一轮对话生效。"
     }
   },
   "modes": {

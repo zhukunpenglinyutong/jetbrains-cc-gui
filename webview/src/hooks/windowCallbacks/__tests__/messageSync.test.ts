@@ -990,6 +990,20 @@ describe('preserveLastAssistantIdentity — turn ID guards', () => {
 // ---------------------------------------------------------------------------
 
 describe('stripDuplicateTrailingToolMessages', () => {
+  it('does not inspect historical raw blocks for a text-only tail', () => {
+    let reads = 0;
+    const earlier = {
+      ...makeAssistantMsg('earlier'),
+      get raw() {
+        reads++;
+        return { message: { content: [] } };
+      },
+    };
+    const list = [earlier, makeAssistantMsg('plain text')];
+    expect(stripDuplicateTrailingToolMessages(list, 'codex')).toBe(list);
+    expect(reads).toBe(0);
+  });
+
   it('removes duplicated trailing tool-only messages in Codex snapshots', () => {
     const list = [
       makeAssistantMsg('', {
@@ -1148,6 +1162,26 @@ describe('ensureStreamingAssistantInList', () => {
 // ---------------------------------------------------------------------------
 
 describe('preserveStreamingAssistantContent — raw blocks protection', () => {
+  it('uses nested blocks on both sides, including thinking stored in the text field', () => {
+    const flat = [{ type: 'text' as const, text: 'flat snapshot' }];
+    const previous = makeAssistantMsg('', { raw: {
+      content: [{ type: 'text', text: 'stale flat text' }],
+      message: { content: [{ type: 'thinking', text: 'plan ahead' }, { type: 'text', text: 'full reply' }] },
+    } });
+    const incoming = makeAssistantMsg('', { raw: {
+      content: flat,
+      message: { content: [{ type: 'text', text: 'full' }, { type: 'thinking', thinking: 'plan' }] },
+    } });
+    const [merged] = preserveStreamingAssistantContent(
+      [previous], [incoming], ref(true), ref(''), findLastAssistantIndex, patchAssistantForStreaming,
+    );
+    expect(merged.raw).toEqual({
+      content: flat,
+      message: { content: [{ type: 'text', text: 'full reply' },
+        { type: 'thinking', thinking: 'plan ahead', text: 'plan ahead' }] },
+    });
+  });
+
   // Helper: extract text from raw blocks
   const getRawTextAt = (msg: ClaudeMessage, blockIdx = 0): string | undefined =>
     ((msg.raw as any)?.message?.content?.[blockIdx] as any)?.text;

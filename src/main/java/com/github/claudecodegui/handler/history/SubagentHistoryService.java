@@ -93,8 +93,12 @@ class SubagentHistoryService {
 
         JsonObject response = new JsonObject();
         response.addProperty("toolUseId", toolUseId);
-        response.addProperty("agentId", agentId);
-        response.addProperty("agentPath", agentPath);
+        if (agentId != null) {
+            response.addProperty("agentId", agentId);
+        }
+        if (agentPath != null) {
+            response.addProperty("agentPath", agentPath);
+        }
         response.addProperty("sessionId", sessionId);
         response.addProperty("provider", provider);
         String nativeTaskId = getString(request, "nativeTaskId");
@@ -170,6 +174,9 @@ class SubagentHistoryService {
         CompletableFuture.runAsync(() -> {
             try {
                 GeminiSubagentHistoryLoader.SessionResult result = this.geminiLoader.loadChildSession(sessionId, toolUseId, agentId);
+                if (result.agentId() != null) {
+                    response.addProperty("agentId", result.agentId());
+                }
                 response.addProperty("success", result.success());
                 response.addProperty("status", result.status());
                 response.addProperty("completed", result.completed());
@@ -276,7 +283,9 @@ class SubagentHistoryService {
                     for (GeminiSubagentHistoryLoader.StatusResult res : results) {
                         JsonObject st = new JsonObject();
                         st.addProperty("toolUseId", res.toolUseId());
-                        st.addProperty("agentId", res.agentId());
+                        if (res.agentId() != null) {
+                            st.addProperty("agentId", res.agentId());
+                        }
                         st.addProperty("success", res.success());
                         st.addProperty("status", res.status());
                         st.addProperty("completed", res.completed());

@@ -18,6 +18,8 @@ import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.vfs.VirtualFile;
 
+import java.util.function.IntSupplier;
+
 /**
  * Handles usage statistics push and context bar refresh operations.
  */
@@ -48,15 +50,17 @@ public class UsagePushService {
             // is read-only, so it borrows the live list under the message lock instead
             // of paying for a full transport deep copy.
             SessionState state = session.getState();
+            String provider = context.getCurrentProvider();
             Integer usedTokens = null;
+            JsonObject codexUsage = null;
             synchronized (state.getMessageStateLock()) {
                 JsonObject lastUsage = TokenUsageUtils.findLastUsageFromSessionMessages(
-                        state.getMessagesReference(),
-                        context.getCurrentProvider()
-                );
+                        state.getMessagesReference(), provider);
                 if (lastUsage != null) {
-                    usedTokens = TokenUsageUtils.extractContextTokens(
-                            lastUsage, context.getCurrentProvider());
+                    usedTokens = TokenUsageUtils.extractContextTokens(lastUsage, provider);
+                    if ("codex".equalsIgnoreCase(provider)) {
+                        codexUsage = lastUsage.deepCopy();
+                    }
                 }
             }
             if (usedTokens == null) {
@@ -66,10 +70,11 @@ public class UsagePushService {
                 return;
             }
 
-            // Send update
-            sendUsageUpdate(usedTokens, newMaxTokens);
+            int maxTokens = codexUsage == null ? newMaxTokens
+                    : TokenUsageUtils.resolveContextWindow(codexUsage, provider, session.getModel(), () -> newMaxTokens);
+            sendUsageUpdate(usedTokens, maxTokens);
             if (context.getProject() != null) {
-                ClaudeNotifier.setTokenUsage(context.getProject(), usedTokens, newMaxTokens);
+                ClaudeNotifier.setTokenUsage(context.getProject(), usedTokens, maxTokens);
             }
 
         } catch (Exception e) {
@@ -81,11 +86,10 @@ public class UsagePushService {
      * Push the context snapshot already retained by the active session during WebView
      * recovery. Empty sessions remain untouched because their history may still be loading.
      *
-     * @param fallbackMaxTokens static model limit used only when provider metadata does not
-     *                          contain a session-specific context window
+     * @param fallbackMaxTokens resolves the model limit when no custom or reported limit is available
      * @return true when a trusted usage snapshot was scheduled for delivery
      */
-    public boolean pushCurrentUsageIfAvailable(int fallbackMaxTokens) {
+    public boolean pushCurrentUsageIfAvailable(IntSupplier fallbackMaxTokens) {
         try {
             ClaudeSession session = context.getSession();
             if (session == null) {
@@ -94,20 +98,18 @@ public class UsagePushService {
 
             String provider = session.getProvider();
             SessionState state = session.getState();
-            Integer usedTokens = null;
-            int maxTokens = 0;
+            JsonObject usage;
             synchronized (state.getMessageStateLock()) {
                 JsonObject lastUsage = TokenUsageUtils.findLastUsageFromSessionMessages(
                         state.getMessagesReference(), provider);
-                if (lastUsage != null) {
-                    usedTokens = TokenUsageUtils.extractContextTokens(lastUsage, provider);
-                    maxTokens = TokenUsageUtils.extractMaxTokens(lastUsage, fallbackMaxTokens);
+                if (lastUsage == null) {
+                    return false;
                 }
-            }
-            if (usedTokens == null) {
-                return false;
+                usage = lastUsage.deepCopy();
             }
 
+            int usedTokens = TokenUsageUtils.extractContextTokens(usage, provider);
+            int maxTokens = TokenUsageUtils.resolveContextWindow(usage, provider, session.getModel(), fallbackMaxTokens);
             sendUsageUpdate(usedTokens, maxTokens);
             return true;
         } catch (Exception e) {

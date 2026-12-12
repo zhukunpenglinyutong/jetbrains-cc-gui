@@ -117,6 +117,40 @@ test('a submission made while the chat is busy is queued instead of sent', async
   await expect(page.locator('.input-editable')).toHaveText('');
 });
 
+test('a session switch during deferred submit never sends the old draft into the new chat', async ({ page }) => {
+  await editable(page).fill('for the outgoing chat');
+  const token = 'backend:deferred-switch';
+  await page.evaluate(token => {
+    // One browser task puts the IDE action between the shortcut and its timer.
+    document.dispatchEvent(new CustomEvent('ideaSend'));
+    window.sessionTransitionStarted!('incoming', '', token);
+  }, token);
+  await expect(page.locator('.message-queue')).toContainText('for the outgoing chat');
+  expect(await sentMessages(page)).toEqual([]);
+  await page.evaluate(token => {
+    window.clearMessages!(undefined, token);
+    window.historyLoadComplete!(0, token);
+  }, token);
+  await expect(page.locator('.message-queue')).toHaveCount(0);
+  await editable(page).fill('for the new chat');
+  await editable(page).press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual(['for the new chat']);
+});
+
+test('a turn starting during deferred submit holds the draft until it ends', async ({ page }) => {
+  await editable(page).fill('after this turn');
+  await page.evaluate(() => {
+    document.dispatchEvent(new CustomEvent('ideaSend'));
+    window.showLoading!('true');
+    window.onStreamStart!();
+  });
+  await expect(page.locator('.message-queue')).toContainText('after this turn');
+  expect(await sentMessages(page)).toEqual([]);
+  await page.evaluate(() => { window.onStreamEnd!(); window.showLoading!('false'); });
+  await expect.poll(() => sentMessages(page)).toEqual(['after this turn']);
+  await expect(page.locator('.message-queue')).toHaveCount(0);
+});
+
 test('editing a queued message restores it into the draft and sends it again', async ({ page }) => {
   await startTurn(page);
   await queueMessage(page, 'restore me');

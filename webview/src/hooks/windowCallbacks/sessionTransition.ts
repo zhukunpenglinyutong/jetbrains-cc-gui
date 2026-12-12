@@ -10,6 +10,7 @@ import type { MutableRefObject } from 'react';
 import type { StartupHistoryLoadState } from '../../types/startupHistory';
 import { forceWebviewRepaint } from '../../utils/forceWebviewRepaint';
 import { resetClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
+import { clearPendingStreamStart } from '../../utils/streamLifecycle';
 import { setClaudeFollowUpSession } from '../useClaudeFollowUpActivity';
 import { finishSessionTransition, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../utils/sessionTransitionState';
 
@@ -23,7 +24,6 @@ export interface ResetTransientUiStateOptions {
 
   // Streaming refs
   isStreamingRef: MutableRefObject<boolean>;
-  useBackendStreamingRenderRef: MutableRefObject<boolean>;
   streamingMessageIndexRef: MutableRefObject<number>;
   streamingContentRef: MutableRefObject<string>;
   streamingThinkingRef: MutableRefObject<string>;
@@ -71,8 +71,9 @@ export const buildResetTransientUiState = (opts: ResetTransientUiStateOptions) =
       opts.clearQueuedMessages();
     }
     opts.setStartupHistoryLoadState?.(null);
+    // The old send's loading immunity and resync timer end with its transcript.
+    clearPendingStreamStart();
     opts.isStreamingRef.current = false;
-    opts.useBackendStreamingRenderRef.current = false;
     opts.streamingMessageIndexRef.current = -1;
     opts.streamingContentRef.current = '';
     opts.streamingThinkingRef.current = '';

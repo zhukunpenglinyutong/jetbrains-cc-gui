@@ -12,6 +12,7 @@ import type { GetToolResultRawFn } from '../contexts/SubagentContext';
 import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import type { RewindableMessage } from '../components/RewindSelectDialog';
 import { formatTime } from '../utils/helpers';
+import { hasSameMessagePrefix } from '../utils/messageTail';
 import {
   containsAnyTag,
   hasTaskNotificationTag,
@@ -59,6 +60,32 @@ interface ToolResultEntry {
 interface ToolResultSnapshot {
   sessionId: string | null;
   entries: Map<string, ToolResultEntry>;
+}
+
+type ToolScope = Pick<UseChatComputationsParams, 'currentProvider' | 'currentSessionId' | 'getContentBlocks'>;
+
+function textOnly(content: unknown): boolean {
+  return content == null || typeof content === 'string'
+    || (Array.isArray(content) && content.every(block => block?.type === 'text'));
+}
+
+/** Only tool-derived state may reuse this array. Its last reply can contain older text. */
+function useToolMessages(messages: ClaudeMessage[], scope: ToolScope | null): ClaudeMessage[] {
+  const committed = useRef<{ scope: ToolScope; messages: ClaudeMessage[] } | null>(null);
+  const snapshot = useMemo(() => {
+    const tail = messages.at(-1);
+    if (!scope || tail?.type !== 'assistant') return null;
+    // Normalization drops tool results. The result index and native edit
+    // ledger also read the two raw content fields in opposite orders.
+    const raw = typeof tail.raw === 'object' ? tail.raw : undefined;
+    if (!textOnly(raw?.content) || !textOnly(raw?.message?.content)
+      || !textOnly(scope.getContentBlocks(tail))) return null;
+    const previous = committed.current;
+    if (previous?.scope === scope && hasSameMessagePrefix(previous.messages, messages)) return previous;
+    return { scope, messages };
+  }, [messages, scope]);
+  useLayoutEffect(() => { committed.current = snapshot; }, [snapshot]);
+  return snapshot?.messages ?? messages;
 }
 
 /**
@@ -219,11 +246,16 @@ export function useChatComputations({
   getMessageText,
   getContentBlocks,
 }: UseChatComputationsParams) {
+  const toolScope = useMemo(() => streamingActive ? { currentProvider, currentSessionId, getContentBlocks } : null,
+    [streamingActive, currentProvider, currentSessionId, getContentBlocks]);
+  const toolMessages = useToolMessages(messages, toolScope);
+  // Rewind counts and indexes refer to visible rows, which can differ from the raw transcript.
+  const rewindMessages = useToolMessages(mergedMessages, currentProvider === 'claude' ? toolScope : null);
   const rawResults = useMemo(() => new WeakMap<ClaudeRawMessage, ToolResultEntry[]>(), [currentSessionId]);
   const previousSnapshot = useRef<ToolResultSnapshot | null>(null);
   const toolResults = useMemo(() => {
     const entries = new Map<string, ToolResultEntry>();
-    for (const message of messages) {
+    for (const message of toolMessages) {
       const raw = message.raw;
       if (!raw || typeof raw !== 'object') continue;
       let extracted = rawResults.get(raw);
@@ -247,7 +279,7 @@ export function useChatComputations({
     }
     previousSnapshot.current = { sessionId: currentSessionId, entries };
     return entries;
-  }, [messages, currentSessionId, rawResults]);
+  }, [toolMessages, currentSessionId, rawResults]);
 
   const findToolResult = useCallback((toolUseId?: string, messageIndex?: number): ToolResultBlock | null => (
     toolUseId && typeof messageIndex === 'number' ? toolResults.get(toolUseId)?.result ?? null : null
@@ -259,7 +291,7 @@ export function useChatComputations({
   );
 
   // File changes (depend on findToolResult which is now stable above).
-  const editMessages = useCodexSessionEdits(currentProvider, currentSessionId, messages, streamingActive);
+  const editMessages = useCodexSessionEdits(currentProvider, currentSessionId, toolMessages, streamingActive);
   const fileChangesRef = useRef<FileChangeSummary[]>([]);
   const fileChangeMgmt = useFileChangesManagement({
     currentSessionId, currentSessionIdRef, messages, currentProvider, currentProviderRef, fileChangesRef,
@@ -285,49 +317,28 @@ export function useChatComputations({
     return fileChanges.filter((fc) => !processedSet.has(fc.filePath));
   }, [fileChanges, fileChangeMgmt.processedFiles]);
 
-  const latestTurnMessages = useMemo(() => sliceLatestConversationTurn(messages), [messages]);
+  const latestTurnMessages = useMemo(() => sliceLatestConversationTurn(toolMessages), [toolMessages]);
 
-  // A run_in_background agent outlives the turn that launched it: the main turn
-  // settles while the sidechain keeps running, and its terminal report arrives
-  // as a later turn's task-notification user message. The turn-scoped narrowing
-  // below exists to focus sync tool progress on the current turn; if the
-  // session contains any async agent, narrowing would drop the agent's card
-  // from StatusPanel while the user waits for it to return — the reported
-  // "subagent list disappears after the session ends" symptom. Keep the full
-  // conversation in scope in that case. The check reuses the same extraction
-  // as the list itself (isAsyncAgentInput on the raw tool input) so the two
-  // can never disagree.
-  const asyncAgentPresence = useMemo(
-    () => extractSubagentsFromMessages(messages, getContentBlocks, findToolResult, getToolResultRaw, {})
-      .some((subagent) => subagent.isAsync === true),
-    [messages, getContentBlocks, findToolResult, getToolResultRaw],
-  );
-
-  // While streaming, focus on the current turn's task progress; once settled
-  // (history replay or idle), widen the scope to the whole conversation -
-  // otherwise a multi-turn history session whose last turn has no task tool
-  // would lose its task and subagent lists entirely.
-  //
-  // Exception: if the latest-turn slice carries no tool_use at all (e.g. a
-  // same-session reload snapshot whose latest turn predates the active work, or
-  // a text-only turn), widen to the full conversation. Without this, the
-  // StatusPanel subagent list can briefly disappear when a deferred
-  // reload's message refresh lands at the frontend a moment before the
-  // stream-end signal flips streamingActive back to false. Widening only adds
-  // content (earlier turns' settled items) - it never drops the current turn's.
-  // A session with any async agent likewise never narrows (see asyncAgentPresence).
   const statusScopeMessages = useMemo(() => {
-    const latestTurnHasToolUse = latestTurnMessages.length > 0 && sliceHasToolUse(latestTurnMessages, getContentBlocks);
-    return computeStatusScopeMessages(streamingActive, asyncAgentPresence, latestTurnMessages, messages, latestTurnHasToolUse);
-  }, [streamingActive, asyncAgentPresence, latestTurnMessages, messages, getContentBlocks]);
+    // Codex needs all turns to track agent updates. Settled conversations
+    // and text-only turns also show the full list, regardless of async work.
+    if (currentProvider === 'codex' || !streamingActive) return toolMessages;
+    const latestTurnHasToolUse = sliceHasToolUse(latestTurnMessages, getContentBlocks);
+    // An async agent launched in an earlier turn can finish during this one.
+    // Check for it only when the panel would otherwise narrow to this turn.
+    const hasAsyncAgents = latestTurnHasToolUse
+      && extractSubagentsFromMessages(toolMessages, getContentBlocks, findToolResult, getToolResultRaw, {})
+        .some(subagent => subagent.isAsync === true);
+    return computeStatusScopeMessages(streamingActive, hasAsyncAgents, latestTurnMessages, toolMessages, latestTurnHasToolUse);
+  }, [currentProvider, streamingActive, latestTurnMessages, toolMessages, getContentBlocks, findToolResult, getToolResultRaw]);
 
   // agy replaces a session-wide checklist when an update succeeds. Other
   // providers focus on the current turn while streaming, and Codex keeps that
   // scope after the turn settles.
-  const todoScopeMessages = streamingActive && currentProvider !== 'gemini' ? latestTurnMessages : messages;
+  const todoScopeMessages = streamingActive && currentProvider !== 'gemini' ? latestTurnMessages : toolMessages;
 
   const extractedSubagents = useSubagents({
-    messages: currentProvider === 'codex' ? messages : statusScopeMessages,
+    messages: statusScopeMessages,
     getContentBlocks,
     findToolResult,
     getToolResultRaw,
@@ -336,9 +347,9 @@ export function useChatComputations({
 
   const latestTurnSubagents = useMemo(
     () => (currentProvider === 'codex'
-      ? selectLatestSubagentTurn(messages, extractedSubagents)
+      ? selectLatestSubagentTurn(toolMessages, extractedSubagents)
       : extractedSubagents),
-    [currentProvider, messages, extractedSubagents],
+    [currentProvider, toolMessages, extractedSubagents],
   );
 
   const subagents = useMemo(
@@ -355,8 +366,8 @@ export function useChatComputations({
 
   const canRewindFromMessageIndex = useCallback(
     (userMessageIndex: number) => {
-      if (userMessageIndex < 0 || userMessageIndex >= mergedMessages.length) return false;
-      const current = mergedMessages[userMessageIndex];
+      if (userMessageIndex < 0 || userMessageIndex >= rewindMessages.length) return false;
+      const current = rewindMessages[userMessageIndex];
       if (current.type !== 'user') return false;
       if ((current.content || '').trim() === '[tool_result]') return false;
       const raw = current.raw;
@@ -366,8 +377,8 @@ export function useChatComputations({
           return false;
         }
       }
-      for (let i = userMessageIndex + 1; i < mergedMessages.length; i += 1) {
-        const msg = mergedMessages[i];
+      for (let i = userMessageIndex + 1; i < rewindMessages.length; i += 1) {
+        const msg = rewindMessages[i];
         if (msg.type === 'user') break;
         const blocks = getContentBlocks(msg);
         for (const block of blocks) {
@@ -377,22 +388,22 @@ export function useChatComputations({
       }
       return false;
     },
-    [mergedMessages, getContentBlocks],
+    [rewindMessages, getContentBlocks],
   );
 
   const rewindableMessages = useMemo((): RewindableMessage[] => {
     if (currentProvider !== 'claude') return [];
     const result: RewindableMessage[] = [];
-    for (let i = 0; i < mergedMessages.length - 1; i++) {
+    for (let i = 0; i < rewindMessages.length - 1; i++) {
       if (!canRewindFromMessageIndex(i)) continue;
-      const message = mergedMessages[i];
+      const message = rewindMessages[i];
       const content = message.content || getMessageText(message);
       const timestamp = message.timestamp ? formatTime(message.timestamp) : undefined;
-      const messagesAfterCount = mergedMessages.length - i - 1;
+      const messagesAfterCount = rewindMessages.length - i - 1;
       result.push({ messageIndex: i, message, displayContent: content, timestamp, messagesAfterCount });
     }
     return result;
-  }, [mergedMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
+  }, [rewindMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
 
   const sessionTitle = useMemo(() => deriveSessionTitle({
     customSessionTitle,

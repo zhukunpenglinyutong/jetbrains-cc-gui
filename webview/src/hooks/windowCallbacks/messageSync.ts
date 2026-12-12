@@ -8,6 +8,7 @@
 
 import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
+import { findLatestConversationTurnStart, isToolResultOnlyUserMessage } from '../../utils/turnScope';
 
 /** Time window (ms) for matching optimistic messages with backend messages. */
 export const OPTIMISTIC_MESSAGE_TIME_WINDOW = 5000;
@@ -82,111 +83,77 @@ export const preserveMessageIdentity = (
   return nextWithStableTimestamp;
 };
 
-/**
- * If the previous list ended with an optimistic user message that has not yet
- * been matched by a backend message, keep it appended to nextList.
- * Also merges attachment blocks from the optimistic message into the matched
- * backend message so non-image file attachments remain visible.
- */
+/** A missing identity allows text fallback. A conflicting one rules it out. */
+const sameUserIdentity = (
+  a: Record<string, unknown> | null,
+  b: Record<string, unknown> | null,
+): boolean | undefined => {
+  for (const key of ['clientMessageId', 'uuid']) {
+    const left = a?.[key];
+    const right = b?.[key];
+    if (typeof left === 'string' && left && typeof right === 'string' && right) return left === right;
+  }
+  return undefined;
+};
+
+/** Keep a pending send until its confirmation arrives, including local file attachments. */
 export const appendOptimisticMessageIfMissing = (
   prevList: ClaudeMessage[],
   nextList: ClaudeMessage[],
 ): ClaudeMessage[] => {
-  const lastPrev = prevList[prevList.length - 1];
-  if (!lastPrev?.isOptimistic) return nextList;
+  const pending = prevList.at(-1);
+  if (!pending?.isOptimistic || nextList.at(-1) === pending) return nextList;
 
-  const optimisticMsg = lastPrev;
-  const optimisticText = getUserMessageComparableContent(optimisticMsg);
-  const optimisticTime = getMessageTimestampMs(optimisticMsg) ?? Number.NaN;
-
-  const matchFn = (m: ClaudeMessage) => {
-    if (m.type !== 'user') return false;
-    if (getUserMessageComparableContent(m) !== optimisticText) return false;
-    const candidateTime = getMessageTimestampMs(m) ?? Number.NaN;
-    if (!Number.isFinite(candidateTime) || !Number.isFinite(optimisticTime)) return false;
-    return Math.abs(candidateTime - optimisticTime) < OPTIMISTIC_MESSAGE_TIME_WINDOW;
-  };
-
-  let matchedIndex = nextList.findIndex(matchFn);
-  if (matchedIndex < 0 && optimisticText) {
-    for (let i = nextList.length - 1; i >= 0; i -= 1) {
-      const candidate = nextList[i];
-      if (candidate?.type !== 'user') continue;
-      if (getUserMessageComparableContent(candidate) !== optimisticText) continue;
-      const candidateTime = getMessageTimestampMs(candidate) ?? Number.NaN;
-      // Allow match when candidate is within time window (even if older than optimistic).
-      // This handles cases where Java's timestamp (number format) may differ from
-      // frontend's ISO string format due to clock skew or async processing delays.
-      // Reject only if candidate is significantly older (> time window) to avoid
-      // matching historical duplicate messages.
-      if (Number.isFinite(optimisticTime) && Number.isFinite(candidateTime) &&
-          optimisticTime - candidateTime > OPTIMISTIC_MESSAGE_TIME_WINDOW) {
-        continue;
-      }
+  const pendingRaw = parseRawMessage(pending.raw);
+  const text = getUserMessageComparableContent(pending);
+  let matchedIndex = -1;
+  for (let i = nextList.length - 1; i >= 0; i--) {
+    const candidate = nextList[i];
+    if (candidate.type !== 'user' || isToolResultOnlyUserMessage(candidate)) continue;
+    const identity = sameUserIdentity(pendingRaw, parseRawMessage(candidate.raw));
+    if (identity) {
       matchedIndex = i;
       break;
     }
-  }
-  if (matchedIndex < 0) {
-    // No timestamp-window match. Distinguish two cases by CONTENT, not by time:
-    //
-    // 1. The snapshot already contains a user message with identical text — that
-    //    IS the backend copy of this optimistic message, whose timestamp merely
-    //    skewed outside the match window. Appending would duplicate it, so drop
-    //    the optimistic bubble and let the backend copy stand.
-    //
-    // 2. The snapshot contains no user message with this text — the just-sent
-    //    message simply hasn't been persisted into this snapshot yet (the COMMON
-    //    case: snapshots are generated before the send lands, and even more so
-    //    now that a turn can be deferred behind an in-flight CLI run or a
-    //    background session_updated reload arrives mid-send). Keep the optimistic
-    //    bubble so the user's own message never vanishes while it's being
-    //    answered. A later snapshot that includes the persisted message matches
-    //    above and replaces it.
-    //
-    // The previous "optimistic is newer than everything in the snapshot" time
-    // heuristic could not tell these apart and dropped case 2 as well — that was
-    // the "my message disappears but the agent answers it" bug.
-    if (optimisticText) {
-      const backendCopyExists = nextList.some(
-        (m) => m.type === 'user' && getUserMessageComparableContent(m) === optimisticText,
-      );
-      if (backendCopyExists) {
-        return nextList;
-      }
+    if (identity === false || matchedIndex >= 0 || getUserMessageComparableContent(candidate) !== text) continue;
+    // Confirmations can be delayed or clock-skewed. Prefer the latest text
+    // match, even when an older identical send is closer in time. Empty
+    // prompts (e.g. image only) still need a timestamp match.
+    if (!text) {
+      const sent = getMessageTimestampMs(pending);
+      const received = getMessageTimestampMs(candidate);
+      if (sent == null || received == null || Math.abs(sent - received) >= OPTIMISTIC_MESSAGE_TIME_WINDOW) continue;
     }
-    return [...nextList, optimisticMsg];
+    matchedIndex = i;
+    if (!pendingRaw?.clientMessageId && !pendingRaw?.uuid) break;
+  }
+  if (matchedIndex < 0) return [...nextList, pending];
+
+  const confirmed = nextList[matchedIndex];
+  const raw = parseRawMessage(confirmed.raw);
+  // A replay of an earlier send cannot confirm the pending one, even if
+  // the provider doesn't echo clientMessageId on this path.
+  if (sameUserIdentity(pendingRaw, raw) === undefined && (raw?.uuid || raw?.clientMessageId)
+      && prevList.some(m => m !== pending && m.type === 'user' && sameUserIdentity(parseRawMessage(m.raw), raw))) {
+    return [...nextList, pending];
   }
 
-  // Backend message matched the optimistic message.  Preserve attachment blocks
-  // from the optimistic message into the backend message's raw data; otherwise
-  // non-image file attachments won't be visible.
-  const optimisticRaw = optimisticMsg.raw as any;
-  const optimisticContent: unknown[] | undefined = optimisticRaw?.message?.content;
-  if (Array.isArray(optimisticContent)) {
-    const attachmentBlocks = optimisticContent.filter(
-      (b: any) => b && typeof b === 'object' && b.type === 'attachment',
-    );
-    if (attachmentBlocks.length > 0) {
-      const backendMsg = nextList[matchedIndex];
-      const backendRaw = (backendMsg.raw ?? {}) as any;
-      const backendContent: unknown[] = Array.isArray(backendRaw?.message?.content)
-        ? backendRaw.message.content
-        : Array.isArray(backendRaw?.content)
-          ? backendRaw.content
-          : [];
-      const mergedContent = [...attachmentBlocks, ...backendContent];
-      const mergedRaw = {
-        ...backendRaw,
-        message: { ...(backendRaw?.message ?? {}), content: mergedContent },
-      };
-      const result = [...nextList];
-      result[matchedIndex] = { ...backendMsg, raw: mergedRaw };
-      return result;
-    }
-  }
+  const attachments = getRawBlocks(pendingRaw).filter(block =>
+    block && typeof block === 'object' && 'type' in block && block.type === 'attachment');
+  if (attachments.length === 0) return nextList;
 
-  return nextList;
+  const content = getRawBlocks(raw);
+  const existing = new Set(content.map(structuralBlockKey));
+  const missing = attachments.filter(block => {
+    const key = structuralBlockKey(block);
+    return !key || !existing.has(key);
+  });
+  if (missing.length === 0) return nextList;
+  const shape = raw && Array.isArray(raw.content) ? raw : { message: {}, ...raw };
+  const merged = setRawBlocks(shape, [...missing, ...content]);
+  const result = [...nextList];
+  result[matchedIndex] = { ...confirmed, raw: merged };
+  return result;
 };
 
 /**
@@ -195,13 +162,9 @@ export const appendOptimisticMessageIfMissing = (
  */
 const getUserMessageComparableContent = (message: ClaudeMessage): string => {
   if (message.type !== 'user') return message.content || '';
-  const rawContent = (message.raw as any)?.message?.content ?? (message.raw as any)?.content;
-  if (!Array.isArray(rawContent)) {
-    return message.content || '';
-  }
   const rawTextParts: string[] = [];
-  for (const block of rawContent) {
-    if (block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+  for (const block of getMessageContentArray(message)) {
+    if (block.type === 'text' && typeof block.text === 'string') {
       rawTextParts.push(block.text);
     }
   }
@@ -311,15 +274,6 @@ const isTextLikeBlock = (block: unknown): block is Record<string, unknown> => {
   return t === 'text' || t === 'thinking';
 };
 
-const getTextLikeLength = (block: Record<string, unknown>): number => {
-  if (block.type === 'text') return typeof block.text === 'string' ? block.text.length : 0;
-  if (block.type === 'thinking') {
-    const t = typeof block.thinking === 'string' ? block.thinking : typeof block.text === 'string' ? block.text : '';
-    return t.length;
-  }
-  return 0;
-};
-
 const getTextLikeContent = (block: Record<string, unknown>): string => {
   if (block.type === 'text') return typeof block.text === 'string' ? block.text : '';
   if (block.type === 'thinking') {
@@ -339,31 +293,16 @@ const getTextLikeContent = (block: Record<string, unknown>): string => {
  *
  * Returns nextRaw unchanged (same reference) when no block needs protecting.
  */
-export const mergeRawBlocksDuringStreaming = (
+const mergeRawBlocksDuringStreaming = (
   prevRaw: unknown,
   nextRaw: unknown,
 ): unknown => {
   if (!prevRaw || typeof prevRaw !== 'object') return nextRaw;
   if (!nextRaw || typeof nextRaw !== 'object') return nextRaw;
 
-  const prevObj = prevRaw as Record<string, unknown>;
   const nextObj = nextRaw as Record<string, unknown>;
-
-  const prevMsg = prevObj.message as Record<string, unknown> | undefined;
-  const nextMsg = nextObj.message as Record<string, unknown> | undefined;
-
-  const prevBlocks: unknown[] = Array.isArray(prevMsg?.content)
-    ? (prevMsg.content as unknown[])
-    : Array.isArray(prevObj.content)
-      ? (prevObj.content as unknown[])
-      : [];
-
-  const nextBlocks: unknown[] = Array.isArray(nextMsg?.content)
-    ? (nextMsg.content as unknown[])
-    : Array.isArray(nextObj.content)
-      ? (nextObj.content as unknown[])
-      : [];
-
+  const prevBlocks = getRawBlocks(prevRaw as Record<string, unknown>);
+  const nextBlocks = getRawBlocks(nextObj);
   if (nextBlocks.length === 0) return nextRaw;
 
   const previousText = prevBlocks.filter((block) => isTextLikeBlock(block) && block.type === 'text');
@@ -381,29 +320,11 @@ export const mergeRawBlocksDuringStreaming = (
 
     if (!prevBlock) return nextBlock;
 
-    const prevLen = getTextLikeLength(prevBlock);
-    const nextLen = getTextLikeLength(nextBlock);
-    if (prevLen <= nextLen) return nextBlock; // next is at least as long — keep it
-
-    // prev is longer. Only let prev win when it is a prefix-extension of next
-    // (prev starts with next: the same segment, grown further on the frontend).
-    // When prev and next are unrelated content they belong to DIFFERENT segments —
-    // e.g. a new post-tool_use assistant turn whose last block is shorter than the
-    // previous turn's. Taking prev there would overwrite the new turn's text with
-    // the old turn's, the "dedup merged into the wrong part" symptom seen when
-    // several tabs stream concurrently and EDT coalescing delays the __turnId
-    // commit that normally guards this path. Keep next instead. MarkdownBlock
-    // renders from these raw blocks, so this guard directly protects the UI.
+    // Only extend the same segment. An unrelated shorter block can belong
+    // to a later turn, while an empty block can be a lagging snapshot.
     const prevContent = getTextLikeContent(prevBlock);
     const nextContent = getTextLikeContent(nextBlock);
-    // An empty next is a backend snapshot lagging to an empty block while the
-    // frontend already accumulated content - the same segment, just behind - so
-    // let prev fill it ("" is a prefix of every string, which the startsWith
-    // check below already honours). Only NON-empty, non-prefix next belongs to a
-    // different segment and must be kept as-is.
-    if (nextContent && !prevContent.startsWith(nextContent)) {
-      return nextBlock; // unrelated non-empty content - do not cross-merge segments
-    }
+    if (prevContent.length <= nextContent.length || !prevContent.startsWith(nextContent)) return nextBlock;
     changed = true;
     if (nextBlock.type === 'thinking') {
       return { ...nextBlock, thinking: prevContent, text: prevContent };
@@ -743,15 +664,7 @@ export const preserveStreamingAssistantContent = (
 };
 
 const getMessageContentArray = (message: ClaudeMessage): ClaudeContentOrResultBlock[] => {
-  const raw = message.raw;
-  if (!raw || typeof raw !== 'object') return [];
-
-  const content = Array.isArray(raw.message?.content)
-    ? raw.message.content
-    : Array.isArray(raw.content)
-      ? raw.content
-      : [];
-
+  const content = getRawBlocks(parseRawMessage(message.raw));
   return content.filter((entry): entry is ClaudeContentOrResultBlock => Boolean(entry) && typeof entry === 'object');
 };
 
@@ -789,7 +702,7 @@ export const stripDuplicateTrailingToolMessages = (
   provider: string,
 ): ClaudeMessage[] => {
   if (provider !== 'codex') return nextList;
-  if (nextList.length === 0) return nextList;
+  if (nextList.length === 0 || !isToolOnlyMessage(nextList[nextList.length - 1])) return nextList;
 
   // Pre-compute keys per message once, then use a reference-count map so we
   // can walk backwards from the tail in O(n) total instead of rebuilding a
@@ -805,7 +718,7 @@ export const stripDuplicateTrailingToolMessages = (
   let endIndex = nextList.length;
   while (endIndex > 0) {
     const lastMessage = nextList[endIndex - 1];
-    if (!isToolOnlyMessage(lastMessage)) break;
+    if (endIndex < nextList.length && !isToolOnlyMessage(lastMessage)) break;
 
     const candidateKeys = allKeys[endIndex - 1];
     if (candidateKeys.length === 0) break;
@@ -841,6 +754,78 @@ const countUserTexts = (list: ClaudeMessage[]): Map<string, number> => {
   return counts;
 };
 
+/** Locate the snapshot's last prompt even when earlier assistant rows were coalesced.
+ * IDs survive compaction. Without one, a lagging prefix contains the first N
+ * occurrences of a repeated prompt, leaving later sends in the local suffix.
+ */
+const findLocalPrompt = (
+  previous: ClaudeMessage[],
+  prompt: ClaudeMessage,
+  snapshotCounts: Map<string, number>,
+): number => {
+  const raw = parseRawMessage(prompt.raw);
+  if (prompt.isOptimistic || raw?.isCompactSummary) return -1;
+  const text = getUserMessageComparableContent(prompt);
+  let remaining = snapshotCounts.get(text) ?? 0;
+  let byOccurrence = -1;
+  for (let i = 0; i < previous.length; i++) {
+    const candidate = previous[i];
+    if (candidate.type !== 'user' || isToolResultOnlyUserMessage(candidate)) continue;
+    const identity = sameUserIdentity(raw, parseRawMessage(candidate.raw));
+    if (identity) return i;
+    if (remaining === 0 || getUserMessageComparableContent(candidate) !== text) continue;
+    remaining--;
+    if (remaining === 0 && identity === undefined) byOccurrence = i;
+  }
+  return byOccurrence;
+};
+
+/** Only advance past complete plain-text fragments covered by the merged reply. */
+const endOfMergedReply = (local: ClaudeMessage[], start: number, reply: ClaudeMessage): number => {
+  const plainText = (m: ClaudeMessage) => m.type === 'assistant' && !m.isStreaming
+    && getMessageContentArray(m).every(b => b.type === 'text') ? m.content : undefined;
+  const text = plainText(reply);
+  if (!text) return start;
+  let offset = 0;
+  for (let i = start; i < local.length; i++) {
+    const part = plainText(local[i]);
+    if (!part || !text.startsWith(part, offset)) break;
+    offset += part.length;
+    if (offset === text.length) return i + 1;
+  }
+  return start;
+};
+
+/** A coalesced turn may include a call before its result has reached history.
+ * Keep only results whose call is still in that turn, before the next prompt.
+ */
+const restorePreviousToolResults = (
+  local: ClaudeMessage[], localPrompt: number, snapshot: ClaudeMessage[], prompt: number,
+): ClaudeMessage[] => {
+  if (prompt <= 0 || localPrompt <= prompt) return snapshot;
+  const events = new Set<string>();
+  for (let i = prompt - 1; i >= 0; i--) {
+    const msg = snapshot[i];
+    if (msg.type === 'user' && !isToolResultOnlyUserMessage(msg)) break;
+    for (const key of getMessageToolEventKeys(msg)) events.add(key);
+  }
+  if (events.size === 0) return snapshot;
+  const missing: ClaudeMessage[] = [];
+  for (let i = localPrompt - 1; i >= 0; i--) {
+    const msg = local[i];
+    if (msg.type !== 'user') continue;
+    if (!isToolResultOnlyUserMessage(msg)) break;
+    const blocks = getMessageContentArray(msg);
+    if (blocks.length && blocks.every(b => b.type === 'tool_result' && b.tool_use_id
+        && events.has(`tool_use:${b.tool_use_id}`) && !events.has(`tool_result:${b.tool_use_id}`))) {
+      missing.push(msg);
+    }
+  }
+  return missing.length
+    ? [...snapshot.slice(0, prompt), ...missing.reverse(), ...snapshot.slice(prompt)]
+    : snapshot;
+};
+
 /**
  * When backend snapshots briefly shrink (e.g., Codex compaction or Claude
  * conversation summarization), preserve the newest in-memory turn locally
@@ -859,33 +844,52 @@ export const preserveLatestMessagesOnShrink = (
   if (nextList.length >= prevList.length) return nextList;
   if (prevList.length === 0 || nextList.length === 0) return nextList;
 
-  const preservedTail = prevList.slice(nextList.length);
-  if (preservedTail.length === 0) return nextList;
+  const resultUserTextCounts = countUserTexts(nextList);
+  const promptIndex = findLatestConversationTurnStart(nextList);
+  const localPromptIndex = promptIndex < 0 ? -1
+    : findLocalPrompt(prevList, nextList[promptIndex], resultUserTextCounts);
+  // A positional slice alone can start inside an already merged reply, or
+  // at an earlier send with the same text as the missing one.
+  let localStart = localPromptIndex + 1;
+  if (localPromptIndex >= 0 && promptIndex === nextList.length - 2) {
+    localStart = endOfMergedReply(prevList, localStart, nextList[promptIndex + 1]);
+  }
+  let result = restorePreviousToolResults(prevList, localPromptIndex, nextList, promptIndex);
+  const preservedTail = prevList.slice(Math.max(nextList.length, localStart));
+  if (preservedTail.length === 0) return result;
 
   // Check if the preserved tail contains streaming/recent assistant messages
   const hasStreamingTail = preservedTail.some((msg) => msg.type === 'assistant' && (msg.isStreaming || !!msg.__turnId));
   const hasUserTail = preservedTail.some((msg) => msg.type === 'user');
 
-  // Codex: always preserve shrink tail (handles compaction/summarization)
-  // Other providers: only preserve if tail contains streaming/recent messages
-  if (provider !== 'codex' && !hasStreamingTail && !hasUserTail) {
-    return nextList;
+  // A known prompt or tool result can be ahead of the persisted answer,
+  // even after the streaming marker has been cleared.
+  const awaitingReply = localPromptIndex >= 0 && nextList[nextList.length - 1].type === 'user'
+    && preservedTail.some(msg => msg.type === 'assistant');
+  if (provider !== 'codex' && !hasStreamingTail && !hasUserTail && !awaitingReply) {
+    return result;
   }
 
   // FIX: Filter out messages from preservedTail that nextList already contains,
   // to avoid duplicate display when a shorter snapshot (compact / background
   // reload) still carries its own copy of the tail turn.
   const prevUserTextCounts = countUserTexts(prevList);
-  const resultUserTextCounts = countUserTexts(nextList);
   const nextListAssistantTurnIds = new Set<number>();
   const nextListAssistantTexts = new Set<string>();
+  const toolEvents = new Map<string, number>();
   // Assistant text is a weak identity — two distinct turns can share short text like "Done." or
   // "ok". Only treat a text match as a duplicate within a recency window at the END of nextList,
   // where a genuinely re-appended tail turn would live; otherwise an older turn with identical
   // text could cause the newest turn to be dropped. Turn ids are exact and collected unbounded.
-  const assistantTextWindowStart = Math.max(0, nextList.length - (preservedTail.length + 2));
+  const assistantTextWindowStart = Math.max(
+    localPromptIndex >= 0 ? promptIndex + 1 : 0,
+    nextList.length - (preservedTail.length + 2),
+  );
   for (let i = 0; i < nextList.length; i++) {
     const msg = nextList[i];
+    if (i > promptIndex) {
+      for (const key of getMessageToolEventKeys(msg)) toolEvents.set(key, i + result.length - nextList.length);
+    }
     if (msg.type === 'assistant') {
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0) {
         nextListAssistantTurnIds.add(msg.__turnId);
@@ -898,16 +902,37 @@ export const preserveLatestMessagesOnShrink = (
   }
 
   const filteredTail = preservedTail.filter((msg) => {
+    // One turn can contain several calls with the same label and turn id.
+    // Key pure event rows by the call or result they represent.
+    const keys = getMessageToolEventKeys(msg);
+    if (keys.length) {
+      if (!keys.every(key => toolEvents.has(key))) return true;
+      if (getMessageContentArray(msg).every(b => getToolEventKey(b) !== null)) {
+        // A tool-only raw block can still have visible top-level text.
+        const index = toolEvents.get(keys[0]);
+        if (index !== undefined && msg.type === 'assistant' && msg.content && !getAssistantComparableContent(result[index])) {
+          if (result === nextList) result = [...nextList];
+          result[index] = { ...result[index], content: msg.content };
+        }
+        return false;
+      }
+    }
     // The tail is sliced by position, so it can hold a user row (optimistic or
     // already confirmed) that the snapshot also carries. Keep it only while the
     // result has fewer copies of that text than prev did, so a repeated text
     // ("continue") from a newer turn survives but a re-appended copy does not.
     if (msg.type === 'user') {
       const text = getUserMessageComparableContent(msg);
-      if (!text) return true;
-      const kept = resultUserTextCounts.get(text) ?? 0;
-      if (kept >= (prevUserTextCounts.get(text) ?? 0)) return false;
-      resultUserTextCounts.set(text, kept + 1);
+      if (text) {
+        const kept = resultUserTextCounts.get(text) ?? 0;
+        if (kept >= (prevUserTextCounts.get(text) ?? 0)) return false;
+        resultUserTextCounts.set(text, kept + 1);
+      }
+      // A later turn can legitimately repeat the exact same answer.
+      if (!isToolResultOnlyUserMessage(msg)) {
+        nextListAssistantTexts.clear();
+        toolEvents.clear();
+      }
       return true;
     }
     // Don't re-append an assistant turn the snapshot already contains. A
@@ -931,8 +956,8 @@ export const preserveLatestMessagesOnShrink = (
     return true;
   });
 
-  if (filteredTail.length === 0) return nextList;
-  return [...nextList, ...filteredTail];
+  if (filteredTail.length === 0) return result;
+  return [...result, ...filteredTail];
 };
 
 // ---------------------------------------------------------------------------

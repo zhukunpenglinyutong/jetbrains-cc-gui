@@ -18,6 +18,7 @@ import {
   resolveActiveProvider,
   buildRuntimeModel,
   buildZcodeEnv,
+  PLUGIN_PERSONAL_PROVIDER_ID,
 } from './zcode-config.js';
 
 // =============================================================================
@@ -49,6 +50,11 @@ let activeTurn = null;
 
 const REVERSE_UNSUPPORTED = -32601;
 const SESSION_NOT_ACTIVE = -32004;
+
+/** zod strict-schema rejection (0.18.x rejects unknown keys like runtimeModel). */
+function isStrictParamsError(err) {
+  return err?.code === -32602 || /unrecognized key/i.test(String(err?.message || ''));
+}
 
 // =============================================================================
 // Client lifecycle
@@ -175,6 +181,20 @@ async function handleReverseRequest(method, params) {
       // Captcha-gated gateway header refresh — cannot be performed headlessly.
       return { headersApplied: false };
 
+    case 'interaction/requestOfficialMcpAuthHeaders':
+      // Official MCP site auth is wired to the desktop client; report the
+      // capability as unavailable so zcode-site MCP tools degrade gracefully.
+      return { ok: false, reason: 'official_auth_unavailable' };
+
+    case 'interaction/requestCredentialCipher':
+      // OAuth credential decryption under ~/.zcode is desktop-client territory.
+      // The plugin-owned personal provider rules carry an inline key, so normal
+      // turns never hit this; decline explicitly and let the CLI degrade. The
+      // string code lives in the message: the client only forwards numeric codes.
+      throw Object.assign(new Error('CREDENTIAL_SECURE_STORAGE_UNAVAILABLE: credential cipher host is unavailable'), {
+        code: 'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
+      });
+
     case 'interaction/browserList':
       // No embedded browser in this host; protocol treats an empty list as
       // graceful "capability unavailable".
@@ -289,17 +309,48 @@ async function applyModel(cli, sessionId, model) {
   if (!modelId || modelId === 'auto' || modelId === 'default') return;
   if (sessionModels.get(sessionId) === modelId) return;
 
-  // The app-server only knows the env-injected "anthropic" provider; the
-  // desktop channel id must arrive with its full provider definition
-  // (runtimeModel) or setModel fails with "Unsupported model".
   const runtimeModel = buildRuntimeModel(modelId);
   if (!runtimeModel) return;
-  await withResumeRetry(cli, sessionId, clientCwd, () =>
-    cli.request('session/setModel', {
-      sessionId,
-      model: { modelId, providerId: runtimeModel.model.providerId },
-      runtimeModel,
-    }));
+  await withResumeRetry(cli, sessionId, clientCwd, async () => {
+    // CLI 0.18.x requires an explicit reasoning level on every setModel; default
+    // to whatever the model itself advertises (UI's reasoningEffort lands later
+    // via session/setThoughtLevel).
+    let reasoningLevel;
+    try {
+      const snapshot = await cli.request('session/read', { sessionId });
+      const available = snapshot?.settings?.model?.available || [];
+      const match = available.find((entry) => entry?.ref?.modelId === modelId)
+        || available.find((entry) => entry?.ref?.providerId === PLUGIN_PERSONAL_PROVIDER_ID);
+      reasoningLevel = match?.reasoning?.defaultLevel
+        || (Array.isArray(match?.reasoning?.levels) ? match.reasoning.levels[0]?.value : undefined);
+    } catch {
+      /* registry snapshot unavailable — let setModel surface the real error */
+    }
+    const model = { providerId: PLUGIN_PERSONAL_PROVIDER_ID, modelId };
+    if (reasoningLevel) model.options = { reasoningLevel };
+    try {
+      // CLI 0.18.x: strict ModelSelection params; the provider id refers to the
+      // plugin-owned personal provider rules written by buildZcodeEnv.
+      await cli.request('session/setModel', { sessionId, model });
+    } catch (newErr) {
+      // CLI 0.16.x: rejects the plain selection ("Unsupported model" — the
+      // env-injected provider is the only id it knows) and needs the full
+      // provider definition carried inline. A strict-schema rejection means the
+      // CLI is already 0.18.x — surface the real error instead of retrying
+      // with a key it would only refuse again.
+      if (isStrictParamsError(newErr)) throw newErr;
+      try {
+        await cli.request('session/setModel', {
+          sessionId,
+          model: { modelId, providerId: runtimeModel.model.providerId },
+          runtimeModel,
+        });
+      } catch (legacyErr) {
+        // 0.18.x refuses the legacy key; the first error is the real cause.
+        throw isStrictParamsError(legacyErr) ? newErr : legacyErr;
+      }
+    }
+  });
   sessionModels.set(sessionId, modelId);
   sessionRuntimeModels.set(sessionId, runtimeModel);
   thoughtLevelCache.delete(sessionId);
@@ -384,7 +435,14 @@ export async function sendMessagePersistent(params = {}) {
     if (err?.code === -32031 && runtimeModel) {
       console.error('[ZCODE] send hit -32031, retrying with runtimeModel');
       try {
-        await cli.request('session/send', { ...sendParams, runtimeModel });
+        // CLI 0.16.x needs the inline provider definition to clear the restore
+        // warning; 0.18.x rejects the extra key, so fall back to a plain resend.
+        try {
+          await cli.request('session/send', { ...sendParams, runtimeModel });
+        } catch (legacyErr) {
+          if (!isStrictParamsError(legacyErr)) throw legacyErr;
+          await cli.request('session/send', sendParams);
+        }
       } catch (retryErr) {
         settleActiveTurn(false, retryErr.message);
       }
@@ -613,6 +671,8 @@ export const __testing = {
   normalizeZcodeMode,
   answerPermission,
   handleReverseRequest,
+  isStrictParamsError,
+  applyModel,
   getActiveTurn: () => activeTurn,
   resetAll: () => {
     activatedSessions.clear();

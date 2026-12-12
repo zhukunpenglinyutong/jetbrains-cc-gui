@@ -359,6 +359,139 @@ public class SessionMessageOrchestratorTest {
         assertEquals("restored-session", state.getSessionId());
     }
 
+    private enum HistoryRead { RELOAD, RESTORE, EARLIER_PAGE }
+
+    @Test
+    public void emptyReloadSupersedesAnOlderStartupReadEvenWhenBothStartedEmpty() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        state.setSessionId("session");
+        state.setCwd("/workspace");
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, new MessageParser(), new SessionCallbackFacade(null), access, (used, max) -> { }, 0, 0);
+        access.beforeHistoryResult = () -> {
+            access.beforeHistoryResult = () -> { };
+            orchestrator.loadFromServer().join();
+            access.providerHistory = List.of(createProviderMessage("user", "older snapshot"));
+        };
+        try {
+            orchestrator.loadFromServer(() -> false).join();
+            fail("The startup read must not undo the empty reload");
+        } catch (java.util.concurrent.CompletionException expected) {
+            assertTrue(expected.getCause() instanceof SessionMessageOrchestrator.HistoryLoadNotCommittedException);
+        }
+        assertTrue(state.getMessages().isEmpty());
+        assertEquals(1, orchestrator.getCommittedHistoryLoadCount());
+    }
+
+    @Test
+    public void missingHistoryCannotRetireMessagesChangedDuringTheRead() {
+        for (HistoryRead read : HistoryRead.values()) {
+            assertStaleReadDiscarded(read, true, "append", state ->
+                    state.addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "new prompt")));
+            assertStaleReadDiscarded(read, true, "live send", state -> {
+                state.beginTurn();
+                state.addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "new prompt"));
+            });
+            assertStaleReadDiscarded(read, true, "stream delta", state ->
+                    state.getMessages().get(0).content += " continued");
+            assertStaleReadDiscarded(read, true, "thinking delta", state -> {
+                JsonObject thought = new JsonObject();
+                thought.addProperty("type", "thinking");
+                thought.addProperty("thinking", "still working");
+                MessageStructure.findContentArray(state.getMessages().get(0).raw).add(thought);
+            });
+            for (boolean replaceRaw : new boolean[]{false, true}) {
+                assertStaleReadDiscarded(read, true, "tool use, replaceRaw=" + replaceRaw, state -> {
+                    ClaudeSession.Message row = state.getMessages().get(0);
+                    if (replaceRaw) {
+                        row.raw = row.raw.deepCopy();
+                    }
+                    JsonObject tool = new JsonObject();
+                    tool.addProperty("type", "tool_use");
+                    tool.addProperty("id", "tool-1");
+                    MessageStructure.findContentArray(row.raw).add(tool);
+                });
+            }
+            assertStaleReadDiscarded(read, true, "same text, new row", state ->
+                    state.replaceMessages(List.of(liveSynthesizedAssistant("answer"))));
+        }
+    }
+
+    @Test
+    public void oldHistoryResultsCannotFollowAReboundSessionWithTheSameId() {
+        for (HistoryRead read : HistoryRead.values()) {
+            for (boolean missing : new boolean[]{false, true}) {
+                assertStaleReadDiscarded(read, missing, "session round trip", state -> {
+                    state.setRestoredSessionId("other");
+                    state.setRestoredSessionId("session");
+                });
+                assertStaleReadDiscarded(read, missing, "provider round trip", state -> {
+                    state.setProvider("codex");
+                    state.setProvider("claude");
+                });
+                assertStaleReadDiscarded(read, missing, "new runtime", SessionState::rotateRuntimeSessionEpoch);
+            }
+        }
+    }
+
+    /** Inject exactly one event between capturing the read and returning the provider result. */
+    private void assertStaleReadDiscarded(HistoryRead read, boolean missing, String event,
+                                          java.util.function.Consumer<SessionState> interleave) {
+        String scenario = read + " missing=" + missing + " during " + event;
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session");
+        state.setCwd("/workspace");
+        state.addMessage(liveSynthesizedAssistant("answer"));
+        SessionExecutionState binding = state.getExecutionState();
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        List<ClaudeSession.Message> expected = new ArrayList<>();
+        access.beforeHistoryResult = () -> {
+            interleave.accept(state);
+            expected.addAll(state.getMessages());
+        };
+        if (missing) {
+            access.providerHistoryFailure = access.earlierFailure = new SessionHistoryNotFoundException("session", "/workspace");
+        } else {
+            access.providerHistory = List.of(createProviderMessage("assistant", "answer"));
+            if (read == HistoryRead.EARLIER_PAGE) {
+                access.messagesPage = createHistoryPage(access.providerHistory, 0, 2, 4, false, false);
+            }
+        }
+        RecordingCallback callback = new RecordingCallback();
+        SessionCallbackFacade facade = new SessionCallbackFacade(null);
+        facade.setCallback(callback);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, new MessageParser(), facade, access, (used, max) -> { }, 0, 0);
+        var result = switch (read) {
+            case RELOAD -> orchestrator.loadFromServer();
+            case RESTORE -> orchestrator.loadFromServer(() -> false);
+            case EARLIER_PAGE -> orchestrator.loadEarlierClaudeHistoryPage("session", "/workspace", 2);
+        };
+        if (read == HistoryRead.RESTORE) {
+            try {
+                result.join();
+                fail(scenario);
+            } catch (java.util.concurrent.CompletionException expectedFailure) {
+                assertTrue(scenario, expectedFailure.getCause() instanceof SessionMessageOrchestrator.HistoryLoadNotCommittedException);
+            }
+        } else {
+            result.join();
+        }
+        assertFalse(scenario, expected.isEmpty());
+        assertEquals(scenario, "session", state.getSessionId());
+        assertEquals(scenario, expected, state.getMessages());
+        assertEquals(scenario, state.isBusy(), state.isLoading());
+        assertEquals(scenario, 0, orchestrator.getCommittedHistoryLoadCount());
+        assertTrue(scenario, callback.sessionIds.isEmpty());
+        assertTrue(scenario, callback.messageUpdates.isEmpty());
+        assertTrue(scenario, callback.claudeHistoryPageInfos.isEmpty());
+        int pageErrors = read == HistoryRead.EARLIER_PAGE && binding == state.getExecutionState() ? 1 : 0;
+        assertEquals(scenario, pageErrors, callback.claudeHistoryPageErrors.size());
+    }
+
     @Test
     public void missingStartupHistoryRetiresSessionWithinRestoreCommitGate() {
         SessionState state = new SessionState();
@@ -3054,10 +3187,12 @@ public class SessionMessageOrchestratorTest {
         private CountDownLatch earlierReadStarted;
         private CountDownLatch earlierReadRelease;
         private RuntimeException earlierFailure;
+        private Runnable beforeHistoryResult = () -> { };
 
         @Override
         public List<JsonObject> getProviderSessionMessages(String provider, String sessionId, String cwd) {
             providerHistoryRequests.incrementAndGet();
+            beforeHistoryResult.run();
             if (providerHistoryFailure != null) {
                 throw providerHistoryFailure;
             }
@@ -3101,6 +3236,7 @@ public class SessionMessageOrchestratorTest {
                         throw new AssertionError(exception);
                     }
                 }
+                beforeHistoryResult.run();
                 if (this.earlierFailure != null) {
                     throw this.earlierFailure;
                 }

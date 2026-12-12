@@ -77,162 +77,61 @@ const GroupedBlockView = memo(function GroupedBlockView({
   findToolResult,
   t,
 }: GroupedBlockViewProps) {
-  if (grouped.type === 'read_group') {
-    const readItems = grouped.blocks.map((b) => {
-      const block = b as { type: 'tool_use'; id?: string; name?: string; input?: Record<string, unknown> };
-      return {
-        name: block.name,
-        input: block.input,
-        result: findToolResult(block.id, messageIndex),
-        toolId: block.id,
-      };
-    });
-
-    if (readItems.length === 1) {
-      return (
-        <div className="content-block">
-          <ReadToolBlock
-            name={readItems[0].name}
-            input={readItems[0].input}
-            result={readItems[0].result}
-            toolId={readItems[0].toolId}
-          />
-        </div>
-      );
-    }
-
-    return (
-      <div className="content-block">
-        <ReadToolGroupBlock items={readItems} />
-      </div>
-    );
-  }
-
-  if (grouped.type === 'edit_group') {
-    const editItems = grouped.blocks.map((b) => {
-      const block = b as { type: 'tool_use'; id?: string; name?: string; input?: Record<string, unknown> };
-      return {
-        name: block.name,
-        input: block.input,
-        result: findToolResult(block.id, messageIndex),
-        toolId: block.id,
-      };
-    });
-
-    // Always route through EditToolBlock so the instance stays stable as
-    // edits stream in (1 -> 2 -> ...). It renders the inline-diff view for
-    // a single item and delegates to the grouped list view for multiple,
-    // without unmounting on the transition.
-    return (
-      <div className="content-block">
-        <EditToolBlock items={editItems} />
-      </div>
-    );
-  }
-
-  if (grouped.type === 'bash_group') {
-    const bashItems = grouped.blocks.map((b) => {
-      const block = b as { type: 'tool_use'; id?: string; name?: string; input?: Record<string, unknown> };
-      return {
-        name: block.name,
-        input: block.input,
-        result: findToolResult(block.id, messageIndex),
-        toolId: block.id,
-      };
-    });
-
-    if (bashItems.length === 1) {
-      return (
-        <div className="content-block">
-          <BashToolBlock
-            name={bashItems[0].name}
-            input={bashItems[0].input}
-            result={bashItems[0].result}
-            toolId={bashItems[0].toolId}
-          />
-        </div>
-      );
-    }
-
-    return (
-      <div className="content-block">
-        <BashToolGroupBlock items={bashItems} deniedToolIds={window.__deniedToolIds} />
-      </div>
-    );
-  }
-
-  if (grouped.type === 'search_group') {
-    const searchItems = grouped.blocks.map((b) => {
-      const block = b as { type: 'tool_use'; id?: string; name?: string; input?: Record<string, unknown> };
-      return {
-        name: block.name,
-        input: block.input,
-        result: findToolResult(block.id, messageIndex),
-      };
-    });
-
-    if (searchItems.length === 1) {
-      return (
-        <div className="content-block">
-          <ContentBlockRenderer
-            block={grouped.blocks[0]}
-            messageIndex={messageIndex}
-            messageType={messageType}
-            isStreaming={isMessageStreaming}
-            isThinkingExpanded={false}
-            isThinking={isThinking}
-            isLastMessage={isLast}
-            isLastBlock={grouped.startIndex === renderedBlockCount - 1}
-            t={t}
-            onToggleThinking={() => {}}
-            findToolResult={findToolResult}
-          />
-        </div>
-      );
-    }
-
-    return (
-      <div className="content-block">
-        <SearchToolGroupBlock items={searchItems} />
-      </div>
-    );
-  }
-
+  let content: React.ReactElement;
   if (grouped.type === 'agent_group') {
-    return (
-      <div className="content-block">
-        <AgentGroupBlock
-          agentBlock={grouped.agentBlock}
-          followingBlocks={grouped.followingBlocks}
-          messageIndex={messageIndex}
-          isStreaming={isMessageStreaming}
-          isLastMessage={isLast}
-          isThinking={isThinking}
-          findToolResult={findToolResult}
-        />
-      </div>
+    content = (
+      <AgentGroupBlock
+        agentBlock={grouped.agentBlock}
+        followingBlocks={grouped.followingBlocks}
+        messageIndex={messageIndex}
+        isStreaming={isMessageStreaming}
+        isLastMessage={isLast}
+        isThinking={isThinking}
+        findToolResult={findToolResult}
+      />
     );
-  }
-
-  const { block, originalIndex: blockIndex } = grouped;
-
-  return (
-    <div className="content-block">
+  } else if (grouped.type === 'single' || (grouped.type === 'search_group' && grouped.blocks.length === 1)) {
+    // Single searches use the generic tool renderer, which resolves its own result.
+    const single = grouped.type === 'single';
+    const blockIndex = single ? grouped.originalIndex : grouped.startIndex;
+    content = (
       <ContentBlockRenderer
-        block={block}
+        block={single ? grouped.block : grouped.blocks[0]}
         messageIndex={messageIndex}
         messageType={messageType}
         isStreaming={isMessageStreaming}
-        isThinkingExpanded={isThinkingExpanded(blockIndex)}
+        isThinkingExpanded={single && isThinkingExpanded(blockIndex)}
         isThinking={isThinking}
         isLastMessage={isLast}
         isLastBlock={blockIndex === renderedBlockCount - 1}
         t={t}
-        onToggleThinking={() => onToggleThinking(blockIndex)}
+        onToggleThinking={() => { if (single) onToggleThinking(blockIndex); }}
         findToolResult={findToolResult}
       />
-    </div>
-  );
+    );
+  } else {
+    const items = grouped.blocks.map(({ name, input, id }) => ({
+      name, input, toolId: id, result: findToolResult(id, messageIndex),
+    }));
+    switch (grouped.type) {
+      case 'read_group':
+        content = items.length === 1 ? <ReadToolBlock {...items[0]} /> : <ReadToolGroupBlock items={items} />;
+        break;
+      case 'edit_group':
+        // Keep the component mounted when the first edit grows into a batch.
+        content = <EditToolBlock items={items} />;
+        break;
+      case 'bash_group':
+        content = items.length === 1
+          ? <BashToolBlock {...items[0]} />
+          : <BashToolGroupBlock items={items} deniedToolIds={window.__deniedToolIds} />;
+        break;
+      case 'search_group':
+        content = <SearchToolGroupBlock items={items} />;
+        break;
+    }
+  }
+  return <div className="content-block">{content}</div>;
 });
 
 interface GroupedBlocksRendererProps {

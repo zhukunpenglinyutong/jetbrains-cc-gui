@@ -30,8 +30,8 @@ export interface UseMessageQueueOptions {
 export interface UseMessageQueueReturn {
   /** Current queue */
   queue: QueuedMessage[];
-  /** Add message to queue; returns the new item's id */
-  enqueue: (content: string, attachments?: Attachment[]) => string;
+  /** Keep the readiness key of a direct attempt that was already refused. */
+  enqueue: (content: string, attachments?: Attachment[], refusal?: { retryKey: unknown }) => string;
   /** Remove message from queue by id */
   dequeue: (id: string) => void;
   /**
@@ -86,7 +86,12 @@ export function useMessageQueue({
   // drained the whole queue in one idle period, overlapping multiple sends on
   // the same Codex thread (writer-lock conflict).
   const dispatchedAtRef = useRef<number | null>(null);
-  const refusedRef = useRef<{ id: string; retryKey: unknown } | null>(null);
+  // A drag can expose several refused heads within one idle period. Each
+  // must wait for a readiness change or a new turn before retrying.
+  const queuedRefusals = useRef(new WeakMap<QueuedMessage, unknown>());
+  // Several direct submissions can be refused before the queue drains.
+  // Moving or removing one must not trigger another attempt for its neighbor.
+  const directRefusals = useRef(new WeakMap<QueuedMessage, unknown>());
   // The live queue. Every mutation moves it first and then publishes it to
   // state, so a removal can report what it took out and the idle dispatch
   // never sends a message an edit already took, even when either lands
@@ -104,7 +109,7 @@ export function useMessageQueue({
   }, []);
 
   // Add message to queue
-  const enqueue = useCallback((content: string, attachments?: Attachment[]) => {
+  const enqueue = useCallback((content: string, attachments?: Attachment[], refusal?: { retryKey: unknown }) => {
     const quotes = snapshotQuotes(content);
     const newItem: QueuedMessage = {
       id: generateId(),
@@ -113,6 +118,7 @@ export function useMessageQueue({
       ...(quotes ? { quotes } : {}),
       queuedAt: Date.now(),
     };
+    if (refusal) directRefusals.current.set(newItem, refusal.retryKey);
     commitQueue([...queueRef.current, newItem]);
     return newItem.id;
   }, [generateId, commitQueue]);
@@ -162,26 +168,35 @@ export function useMessageQueue({
   useEffect(() => {
     if (isLoading) {
       dispatchedAtRef.current = null;
-      refusedRef.current = null;
+      queuedRefusals.current = new WeakMap();
       return;
     }
-    const [nextMessage] = queueRef.current;
-    if (!nextMessage || dispatchedAtRef.current !== null) {
+    if (dispatchedAtRef.current !== null) return;
+    const pending = queueRef.current;
+    for (const item of pending) {
+      // A refused direct send stays editable without blocking later work.
+      // A normal queued send holds its place at the head of the queue.
+      const direct = directRefusals.current.has(item);
+      if (direct && Object.is(directRefusals.current.get(item), retryKey)) continue;
+      if (queuedRefusals.current.has(item) && Object.is(queuedRefusals.current.get(item), retryKey)) return;
+
+      restoreQuotes(item.quotes);
+      const result = onExecute(item.content, item.attachments);
+      if (result !== 'started' && result !== 'handled') {
+        if (!direct) {
+          queuedRefusals.current.set(item, retryKey);
+          return;
+        }
+        directRefusals.current.set(item, retryKey);
+        // A retry can edit or clear the queue. Its commit schedules a fresh scan.
+        if (pending !== queueRef.current) return;
+        continue;
+      }
+      if (result === 'started') dispatchedAtRef.current = Date.now();
+      // Remove only the accepted item, preserving changes made by the callback.
+      commitQueue(queueRef.current.filter(queued => queued !== item));
       return;
     }
-    if (refusedRef.current?.id === nextMessage.id && Object.is(refusedRef.current.retryKey, retryKey)) return;
-    // The input may have pruned these while the message waited.
-    restoreQuotes(nextMessage.quotes);
-    const result = onExecute(nextMessage.content, nextMessage.attachments);
-    if (result !== 'started' && result !== 'handled') {
-      refusedRef.current = { id: nextMessage.id, retryKey };
-      return;
-    }
-    refusedRef.current = null;
-    if (result === 'started') dispatchedAtRef.current = Date.now();
-    // The callback can itself change session/queue state. Never restore the
-    // captured remainder over those mutations or remove a different item.
-    commitQueue(queueRef.current.filter(item => item.id !== nextMessage.id));
   }, [isLoading, queue, onExecute, commitQueue, retryKey]);
 
   return {

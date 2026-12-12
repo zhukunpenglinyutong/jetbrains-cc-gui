@@ -53,12 +53,13 @@ export interface UseWindowCallbacksOptions {
   setCodexPermissionMode: React.Dispatch<React.SetStateAction<PermissionMode>>;
   setSelectedClaudeModel: React.Dispatch<React.SetStateAction<string>>;
   setSelectedCodexModel: React.Dispatch<React.SetStateAction<string>>;
-  /** Optional: only the onModelConfirmed gemini branch consumes it (W2). */
+  /** Receives Gemini model confirmations and authoritative tab recovery state. */
   setSelectedGeminiModel?: React.Dispatch<React.SetStateAction<string>>;
   setGeminiPermissionMode?: React.Dispatch<React.SetStateAction<PermissionMode>>;
   setLongContextEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   setReasoningEffort: React.Dispatch<React.SetStateAction<ReasoningEffort>>;
   setClaudeUltracode?: React.Dispatch<React.SetStateAction<boolean>>;
+  setGeminiSandbox?: React.Dispatch<React.SetStateAction<boolean>>;
   setCodexFastMode: React.Dispatch<React.SetStateAction<CodexFastMode>>;
   setProviderConfigVersion: React.Dispatch<React.SetStateAction<number>>;
   setActiveProviderConfig: React.Dispatch<React.SetStateAction<ProviderConfig | null>>;
@@ -90,7 +91,6 @@ export interface UseWindowCallbacksOptions {
   streamingContentRef: MutableRefObject<string>;
   streamingThinkingRef: MutableRefObject<string>;
   isStreamingRef: MutableRefObject<boolean>;
-  useBackendStreamingRenderRef: MutableRefObject<boolean>;
   autoExpandedThinkingKeysRef: MutableRefObject<Set<string>>;
   streamingMessageIndexRef: MutableRefObject<number>;
   streamingTurnIdRef: MutableRefObject<number>;

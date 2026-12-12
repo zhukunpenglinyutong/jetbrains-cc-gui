@@ -702,6 +702,7 @@ test('buildGeminiArgs appends the permission flags for each unified mode', async
   const table = [
     ['plan', ['--mode', 'plan']],
     ['acceptEdits', ['--mode', 'accept-edits']],
+    ['auto', ['--mode', 'auto']],
     ['bypassPermissions', ['--dangerously-skip-permissions']],
     ['sandbox', ['--sandbox']],
   ];
@@ -722,7 +723,7 @@ test('sendMessage forwards the permission mode into the spawned CLI args (AC1)',
   // Expected flags come from the mapper itself — this test pins the FORWARDING
   // (mode -> mapper -> spawn argv); the literal mode->flags table is pinned by
   // permission-mapper.test.js, the single place it is spelled out.
-  const modes = ['plan', 'acceptEdits', 'bypassPermissions', 'sandbox', 'default'];
+  const modes = ['plan', 'acceptEdits', 'auto', 'bypassPermissions', 'sandbox', 'default'];
   for (const mode of modes) {
     const flags = GeminiPermissionMapper.toProvider(mode).args;
     const run = await runService({
@@ -760,6 +761,7 @@ test('AC6 conformance: mode -> spawn flags -> CLI-acknowledged posture', async (
     ['default', 'success-text-turn.jsonl', 'request-review'],
     ['plan', 'success-text-turn.jsonl', 'request-review'],
     ['acceptEdits', 'success-text-turn.jsonl', 'request-review'],
+    ['auto', 'success-text-turn.jsonl', 'request-review'],
     ['bypassPermissions', 'bypass-always-proceed.jsonl', 'always-proceed'],
     ['sandbox', 'success-text-turn.jsonl', 'request-review'],
   ];

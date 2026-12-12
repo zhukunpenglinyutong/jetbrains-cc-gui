@@ -1,8 +1,9 @@
 package com.github.claudecodegui.provider.minimax;
 
 import com.github.claudecodegui.bridge.NodeDetector;
-import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.github.claudecodegui.provider.common.HistoryCancellation;
+import com.github.claudecodegui.provider.common.HistoryMessages;
+import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -714,12 +715,12 @@ public class MiniMaxHistoryReader {
                     continue;
                 }
                 counter++;
-                messages.add(buildUserTextMessage(content, "minimax-user-" + counter));
+                messages.add(HistoryMessages.userText(content, "minimax-user-" + counter));
             } else if ("assistant".equals(role)) {
                 String thinking = text(msg, "thinking_content");
                 if (thinking != null && !thinking.isBlank()) {
                     counter++;
-                    messages.add(buildAssistantThinkingMessage(thinking, "minimax-think-" + counter));
+                    messages.add(HistoryMessages.assistantThinking(thinking, "minimax-think-" + counter));
                     if (i == targetAssistantIndex) {
                         pendingTargetAssistantLastIdx = messages.size() - 1;
                     }
@@ -727,7 +728,7 @@ public class MiniMaxHistoryReader {
                 String content = text(msg, "msg_content");
                 if (content != null && !content.isBlank()) {
                     counter++;
-                    messages.add(buildAssistantTextMessage(content, "minimax-text-" + counter));
+                    messages.add(HistoryMessages.assistantText(content, "minimax-text-" + counter));
                     if (i == targetAssistantIndex) {
                         pendingTargetAssistantLastIdx = messages.size() - 1;
                     }
@@ -748,7 +749,7 @@ public class MiniMaxHistoryReader {
                             name = "tool";
                         }
                         JsonObject input = parseJsonObject(text(call, "tool_call_args"));
-                        messages.add(buildToolUseMessage(callId, name, input));
+                        messages.add(HistoryMessages.toolUse(callId, name, input));
                         if (i == targetAssistantIndex) {
                             pendingTargetAssistantLastIdx = messages.size() - 1;
                         }
@@ -758,7 +759,7 @@ public class MiniMaxHistoryReader {
                         String resultText = extractToolResultText(resultData);
                         boolean resultError = isErrorResult(resultData);
                         if (resultData != null) {
-                            messages.add(buildToolResultMessage(
+                            messages.add(HistoryMessages.toolResult(
                                     callId, truncate(resultText, MAX_TOOL_RESULT_CHARS), resultError));
                         }
                     }
@@ -939,92 +940,6 @@ public class MiniMaxHistoryReader {
             }
         }
         Files.deleteIfExists(root);
-    }
-
-    // ------------------------------------------------------------------
-    // Message builders (Claude-shaped, same as KimiHistoryReader)
-    // ------------------------------------------------------------------
-
-    private static JsonObject buildUserTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildAssistantTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildAssistantThinkingMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "thinking");
-        block.addProperty("thinking", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildToolUseMessage(String id, String name, JsonObject input) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_use");
-        block.addProperty("id", id);
-        block.addProperty("name", name);
-        block.add("input", input != null ? input : new JsonObject());
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildToolResultMessage(String toolUseId, String contentText, boolean isError) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_result");
-        block.addProperty("tool_use_id", toolUseId);
-        block.addProperty("is_error", isError);
-        block.addProperty("content", contentText != null ? contentText : "");
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
     }
 
     // ------------------------------------------------------------------

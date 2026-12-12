@@ -232,13 +232,30 @@ public class HtmlLoader {
             Boolean claudeUltracode,
             String draftCacheKey
     ) {
+        return injectInitialPageState(
+                html, provider, model, presetIds, reasoningEffort, claudeUltracode, null, draftCacheKey);
+    }
+
+    /** Combines per-tab native preferences (including Gemini sandbox toggle) with the stable draft cache identity. */
+    public String injectInitialPageState(
+            String html,
+            String provider,
+            String model,
+            List<String> presetIds,
+            String reasoningEffort,
+            Boolean claudeUltracode,
+            Boolean geminiSandbox,
+            String draftCacheKey
+    ) {
         try {
             String safeProvider = escapeForSingleQuotedJs(provider == null ? "" : provider);
             String safeModel = escapeForSingleQuotedJs(model == null ? "" : model);
-            String nativePreferences = claudeUltracode == null ? ""
+            String nativePreferences = (claudeUltracode == null ? ""
                     : "window.__INITIAL_TAB_REASONING_EFFORT__ = "
                     + (reasoningEffort == null ? "null" : "'" + escapeForSingleQuotedJs(reasoningEffort) + "'") + ";"
-                    + "window.__INITIAL_TAB_CLAUDE_ULTRACODE__ = " + claudeUltracode + ";";
+                    + "window.__INITIAL_TAB_CLAUDE_ULTRACODE__ = " + claudeUltracode + ";")
+                    + (geminiSandbox == null ? ""
+                    : "window.__INITIAL_TAB_GEMINI_SANDBOX__ = " + geminiSandbox + ";");
             StringBuilder presetValues = new StringBuilder("[");
             if (presetIds != null) {
                 boolean first = true;

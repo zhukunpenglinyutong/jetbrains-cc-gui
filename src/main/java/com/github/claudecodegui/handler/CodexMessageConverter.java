@@ -35,10 +35,6 @@ public class CodexMessageConverter {
     private static final Pattern CODEX_IMAGE_PATH_PATTERN =
             Pattern.compile("<image\\b[^>]*\\bpath=\"([^\"]+)\"[^>]*>");
 
-    // A wrapper without a faithful static projection still carries user-visible
-    // work. Keep its generic card rather than silently discarding its result.
-    private static final Set<String> HIDDEN_HISTORY_TOOL_NAMES = Set.of();
-
     // Tracks file-writing sessions so later write_stdin events can display the target file.
     // Uses a bounded LRU map to prevent memory leaks over long IDE sessions.
     private static final Map<Integer, String> SESSION_FILE_MAP =
@@ -80,12 +76,6 @@ public class CodexMessageConverter {
      */
     public static void clearSessionState() {
         SESSION_FILE_MAP.clear();
-    }
-
-    /** Returns whether a legacy tool is intentionally omitted from history. */
-    public static boolean isHiddenHistoryToolName(String toolName) {
-        return toolName != null
-            && HIDDEN_HISTORY_TOOL_NAMES.contains(toolName.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -533,41 +523,34 @@ public class CodexMessageConverter {
 
         // Normalize tool identities first so downstream input conversion can target the displayed tool name.
         toolName = convertToolName(toolName, toolInput);
+        return toolUseMessage(payload, toolName, convertToolInput(toolName, toolInput), timestamp);
+    }
 
-        // Filter out ignored tools (e.g., write_stdin)
-        if (toolName == null) {
-            return null;
-        }
-
-        toolInput = convertToolInput(toolName, toolInput);
-
-        JsonObject frontendMsg = new JsonObject();
-        frontendMsg.addProperty("type", "assistant");
-
-        // Build tool_use format
+    private static JsonObject toolUseMessage(JsonObject payload, String toolName, JsonElement toolInput, String timestamp) {
         JsonObject toolUse = new JsonObject();
         toolUse.addProperty("type", "tool_use");
         toolUse.addProperty("id", payload.has("call_id") ? payload.get("call_id").getAsString() : "unknown");
         toolUse.addProperty("name", toolName);
-
         if (toolInput != null) {
             toolUse.add("input", toolInput);
         }
+        return toolMessage("assistant", "Tool: " + toolName, toolUse, timestamp);
+    }
 
+    private static JsonObject toolMessage(String role, String label, JsonObject block, String timestamp) {
         JsonArray content = new JsonArray();
-        content.add(toolUse);
-
-        frontendMsg.addProperty("content", "Tool: " + toolName);
-
+        content.add(block);
         JsonObject rawObj = new JsonObject();
         rawObj.add("content", content);
-        rawObj.addProperty("role", "assistant");
-        frontendMsg.add("raw", rawObj);
+        rawObj.addProperty("role", role);
 
+        JsonObject frontendMsg = new JsonObject();
+        frontendMsg.addProperty("type", role);
+        frontendMsg.addProperty("content", label);
+        frontendMsg.add("raw", rawObj);
         if (timestamp != null) {
             frontendMsg.addProperty("timestamp", timestamp);
         }
-
         return frontendMsg;
     }
 
@@ -592,13 +575,9 @@ public class CodexMessageConverter {
 
     /**
      * Smart tool name conversion (shell_command -> read/glob, update_plan -> todowrite).
-     *
-     * @return converted tool name, or null if the tool should be filtered out (e.g. write_stdin).
+     * Unknown tools keep their original name so the frontend can display a generic card.
      */
     public static String convertToolName(String toolName, JsonElement toolInput) {
-        if (isHiddenHistoryToolName(toolName)) {
-            return null;
-        }
         if ("shell_command".equals(toolName) && toolInput != null && toolInput.isJsonObject()) {
             JsonObject inputObj = toolInput.getAsJsonObject();
             if (inputObj.has("command")) {
@@ -720,9 +699,6 @@ public class CodexMessageConverter {
      * Convert Codex function_call_output to Claude tool_result format.
      */
     public static JsonObject convertFunctionCallOutputToToolResult(JsonObject payload, String timestamp) {
-        JsonObject frontendMsg = new JsonObject();
-        frontendMsg.addProperty("type", "user");
-
         JsonObject toolResult = new JsonObject();
         toolResult.addProperty("type", "tool_result");
         toolResult.addProperty("tool_use_id", payload.has("call_id") ? payload.get("call_id").getAsString() : "unknown");
@@ -734,22 +710,7 @@ public class CodexMessageConverter {
         }
         toolResult.addProperty("content", output);
         toolResult.addProperty("is_error", isExplicitToolError(payload, outputElement, output));
-
-        JsonArray content = new JsonArray();
-        content.add(toolResult);
-
-        frontendMsg.addProperty("content", "[tool_result]");
-
-        JsonObject rawObj = new JsonObject();
-        rawObj.add("content", content);
-        rawObj.addProperty("role", "user");
-        frontendMsg.add("raw", rawObj);
-
-        if (timestamp != null) {
-            frontendMsg.addProperty("timestamp", timestamp);
-        }
-
-        return frontendMsg;
+        return toolMessage("user", "[tool_result]", toolResult, timestamp);
     }
 
     /** Checks explicit failure metadata in a tool output and its transport envelopes. */
@@ -849,20 +810,7 @@ public class CodexMessageConverter {
      */
     public static JsonObject convertCustomToolCallToToolUse(JsonObject payload, String timestamp) {
         String toolName = payload.has("name") ? payload.get("name").getAsString() : "unknown";
-        if (isHiddenHistoryToolName(toolName)) {
-            return null;
-        }
-
-        JsonObject frontendMsg = new JsonObject();
-        frontendMsg.addProperty("type", "assistant");
-
         String toolInput = safeGetAsString(payload.get("input"), "");
-
-        JsonObject toolUse = new JsonObject();
-        toolUse.addProperty("type", "tool_use");
-        toolUse.addProperty("id", payload.has("call_id") ? payload.get("call_id").getAsString() : "unknown");
-        toolUse.addProperty("name", toolName);
-
         JsonObject input = new JsonObject();
         input.addProperty("patch", toolInput);
 
@@ -879,22 +827,6 @@ public class CodexMessageConverter {
             }
         }
 
-        toolUse.add("input", input);
-
-        JsonArray content = new JsonArray();
-        content.add(toolUse);
-
-        frontendMsg.addProperty("content", "Tool: " + toolName);
-
-        JsonObject rawObj = new JsonObject();
-        rawObj.add("content", content);
-        rawObj.addProperty("role", "assistant");
-        frontendMsg.add("raw", rawObj);
-
-        if (timestamp != null) {
-            frontendMsg.addProperty("timestamp", timestamp);
-        }
-
-        return frontendMsg;
+        return toolUseMessage(payload, toolName, input, timestamp);
     }
 }
