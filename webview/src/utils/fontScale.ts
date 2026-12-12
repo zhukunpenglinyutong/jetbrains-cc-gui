@@ -7,7 +7,7 @@ export const FONT_SIZE_LEVEL_STORAGE_KEY = 'fontSizeLevel';
 
 export const MIN_FONT_SIZE_LEVEL = 1;
 export const MAX_FONT_SIZE_LEVEL = 6;
-export const DEFAULT_FONT_SIZE_LEVEL = 3; // 100%
+export const DEFAULT_FONT_SIZE_LEVEL = 2; // 90%
 
 export const FONT_SIZE_LEVEL_MAP: Record<number, number> = {
   1: 0.8,
@@ -25,7 +25,7 @@ export function isValidFontSizeLevel(level: number): boolean {
 }
 
 export function fontSizeLevelToScale(level: number): number {
-  return FONT_SIZE_LEVEL_MAP[level] ?? 1.0;
+  return FONT_SIZE_LEVEL_MAP[level] ?? FONT_SIZE_LEVEL_MAP[DEFAULT_FONT_SIZE_LEVEL];
 }
 
 export function parseFontSizeLevel(rawLevel: string | null): number {
