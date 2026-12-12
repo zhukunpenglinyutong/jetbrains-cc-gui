@@ -149,6 +149,7 @@
       "requeueLabel": "将消息 {{position}} 重新放回队列"
     },
     "steer": {
+      "badgeUnconfirmed": "已发送，未确认",
       "badgeSteered": "已插入本回合",
       "badgePending": "正在插入本回合…",
       "undelivered": "插入的消息未送达，已留在队列中，方便你再次发送。",

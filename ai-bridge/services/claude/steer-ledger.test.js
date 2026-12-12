@@ -82,6 +82,23 @@ test('R4: deleteSteerLedger removes the session file (including records written 
   await deleteSteerLedger('session-1');
 }));
 
+test('C9: an append never truncates the file a concurrent reader may be reading', () => withTempBaseDir(async () => {
+  await appendSteer('session-1', makeRecord('uuid-1'));
+  const file = __testing.ledgerPathFor('session-1');
+  const before = fs.readFileSync(file, 'utf8');
+
+  // A read-modify-write rewrite would truncate first; a reader landing in that
+  // window sees an empty ledger and drops every steered row from its reload.
+  const firstLine = before.split('\n')[0];
+  assert.ok(firstLine.includes('uuid-1'), 'existing content must survive the append');
+  await appendSteer('session-1', makeRecord('uuid-2'));
+
+  const after = fs.readFileSync(file, 'utf8');
+  assert.ok(after.startsWith(before), 'the previous bytes are preserved verbatim');
+  assert.equal(await hasSteer('session-1', 'uuid-1'), true);
+  assert.equal(await hasSteer('session-1', 'uuid-2'), true);
+}));
+
 test('concurrent appends for one session all land (no lost update)', () => withTempBaseDir(async () => {
   // claude.steer is fire-and-forget, so two steers for one session can append
   // at the same time. Each append is a read-modify-write; without per-session

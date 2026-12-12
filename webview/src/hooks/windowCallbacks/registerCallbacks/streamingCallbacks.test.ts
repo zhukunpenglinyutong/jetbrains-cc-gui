@@ -602,14 +602,18 @@ describe('steer fold rendering', () => {
     const messages = getMessages();
     expect(messages[1].steerPending).toBe(false);
     expect(messages[1].isOptimistic).toBe(false);
-    // Segment 1 is closed and a fresh placeholder follows it.
-    expect(messages[2].isStreaming).toBe(false);
-    expect(messages[2].content).toBe('answer so far');
-    expect(messages[3].type).toBe('assistant');
-    expect(messages[3].isStreaming).toBe(true);
-    expect(messages[3].__turnId).toBe(2);
+    // The new segment sits directly after the steer bubble it answers: placing
+    // it at the end let Java's next update merge the post-fold text into the
+    // earlier assistant row, so the steer ended up below its own reply
+    // (review round 2, item 5).
+    expect(messages[2].type).toBe('assistant');
+    expect(messages[2].isStreaming).toBe(true);
+    expect(messages[2].__turnId).toBe(2);
+    // Segment 1 is closed behind it.
+    expect(messages[3].isStreaming).toBe(false);
+    expect(messages[3].content).toBe('answer so far');
     expect(refs.streamingTurnIdRef.current).toBe(2);
-    expect(refs.streamingMessageIndexRef.current).toBe(3);
+    expect(refs.streamingMessageIndexRef.current).toBe(2);
     expect(refs.streamingContentRef.current).toBe('');
   });
 

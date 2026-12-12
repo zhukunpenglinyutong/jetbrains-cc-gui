@@ -137,6 +137,14 @@
     border-color: var(--accent-primary);
 }
 
+/* Backstop-settled steer: sent but never confirmed by the CLI, so it must not
+   look like the delivered badge (review round 2, item 4). */
+.message-steer-badge-unconfirmed {
+    color: var(--text-tertiary);
+    border-color: var(--input-border);
+    border-style: dashed;
+}
+
 /* Assistant Message: Row layout for alignment */
 .message.assistant {
     background: transparent;

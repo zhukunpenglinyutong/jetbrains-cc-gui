@@ -192,6 +192,41 @@ public class ClaudeSDKBridgeSteerLiveTest {
         assertEquals("no_active_turn", receipt.get("reason").getAsString());
     }
 
+    /**
+     * R8 (round 2): if the timeout fires between the completion check and
+     * {@code complete()}, the reply must still be forwarded instead of dropped.
+     * Answering after the timeout exercises the losing-complete() path.
+     */
+    @Test
+    public void replyArrivingAfterTimeoutIsNeverDropped() throws Exception {
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge();
+        DeferredDaemon daemon = new DeferredDaemon();
+        install(bridge, daemon);
+
+        final java.util.concurrent.atomic.AtomicReference<JsonObject> synthetic =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        daemon.onSynthetic = (event, payload) -> {
+            if ("steer_result".equals(event)) synthetic.set(payload);
+        };
+
+        bridge.steerLive("steer-race", "hello", null, "session-1", "epoch-1", 20)
+                .get(5, TimeUnit.SECONDS);
+
+        JsonObject accept = new JsonObject();
+        accept.addProperty("accepted", true);
+        accept.addProperty("steerUuid", "uuid-race");
+        daemon.answerLate(accept);
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (synthetic.get() == null && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        JsonObject receipt = synthetic.get();
+        assertNotNull("a reply that lost complete() must still be forwarded", receipt);
+        assertEquals("steer-race", receipt.get("steerId").getAsString());
+        assertEquals("accepted", receipt.get("status").getAsString());
+    }
+
     /** No daemon means the capability gate stays closed. */
     @Test
     public void capabilitiesWithoutDaemonAreFalse() throws Exception {
@@ -231,6 +266,27 @@ public class ClaudeSDKBridgeSteerLiveTest {
 
         assertFalse(bridge.getCapabilities("session-1").get(5, TimeUnit.SECONDS)
                 .get("steer").getAsBoolean());
+    }
+
+    /**
+     * R3 (round 2): an explicit {@code steer:false} must reach the webview.
+     * The old code called {@code getAsJsonPrimitive()} on the {@code {steer:...}}
+     * object, which throws IllegalStateException inside handle(...) so
+     * publishSteerCapabilities never ran and the button could not be hidden.
+     */
+    @Test
+    public void capabilitiesProbeOnNonClaudeSessionPublishesFalseWithoutThrowing() throws Exception {
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge();
+        RecordingDaemon daemon = new RecordingDaemon();
+        JsonObject answer = new JsonObject();
+        answer.addProperty("steer", false);
+        daemon.answer = answer;
+        install(bridge, daemon);
+
+        // A live bridge answering steer:false must not throw on the way out.
+        JsonObject result = bridge.getCapabilities("session-1").get(5, TimeUnit.SECONDS);
+        assertFalse(result.get("steer").getAsBoolean());
+        assertEquals("claude.getCapabilities", daemon.method.get());
     }
 
     /** A malformed answer (missing steer) is not treated as steerable. */

@@ -1421,10 +1421,17 @@ public class ClaudeSession {
             return CompletableFuture.completedFuture(null);
         }
         return claudeSDKBridge.getCapabilities(sessionId).handle((caps, error) -> {
-            boolean steer = error == null && caps != null && caps.has("steer")
-                    && caps.get("steer").isJsonPrimitive()
-                    && caps.getAsJsonPrimitive().isBoolean()
-                    && caps.get("steer").getAsBoolean();
+            // Read the field off the {"steer": ...} object: getAsJsonPrimitive()
+            // on the object itself throws IllegalStateException, which silently
+            // killed publishSteerCapabilities so an explicit steer:false never
+            // reached the webview (review round 2, item 3).
+            boolean steer = false;
+            if (error == null && caps != null && caps.has("steer")) {
+                com.google.gson.JsonElement field = caps.get("steer");
+                if (field != null && field.isJsonPrimitive() && field.getAsJsonPrimitive().isBoolean()) {
+                    steer = field.getAsBoolean();
+                }
+            }
             publishSteerCapabilities(sessionId, steer);
             return null;
         });

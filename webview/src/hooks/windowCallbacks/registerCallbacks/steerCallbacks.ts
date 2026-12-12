@@ -23,6 +23,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeRawMessage } from '../../../types';
 import type { MessageDispatchResult, QueuedMessage } from '../../useMessageQueue';
+import { expandQuoteTokens } from '../../../components/ChatInputBox/utils/quoteRegistry';
 
 /** A steer the CLI never confirms is settled as delivered after this long. */
 export const STEER_TTL_MS = 60_000;
@@ -147,18 +148,42 @@ function createAttemptId(): string {
   return `steer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** Optimistic transcript bubble for a steer that has not been confirmed yet. */
+/**
+ * Optimistic transcript bubble for a steer that has not been confirmed yet.
+ *
+ * The bubble must show what the user will actually see in the transcript:
+ * `item.content` still carries quote TOKENS, so the chip placeholder would be
+ * rendered instead of the quoted text. The sender already restores the quote
+ * registry before expanding, so the bubble expands the same way (review round
+ * 2, item 6). Image attachments are emitted as real image blocks, otherwise
+ * `raw.steerAttachments` is stored but never rendered.
+ */
 function buildSteerBubble(item: QueuedMessage, steerId: string): ClaudeMessage {
+  const content = expandQuoteTokens(item.content);
+  const imageBlocks = (item.attachments ?? [])
+    .filter(attachment => typeof attachment.data === 'string' && attachment.data.length > 0
+      && (attachment.mediaType ?? '').startsWith('image/'))
+    .map(attachment => ({
+      type: 'image' as const,
+      source: {
+        type: 'base64' as const,
+        media_type: attachment.mediaType,
+        data: attachment.data,
+      },
+    }));
   const raw: ClaudeRawMessage = {
     steerId,
     steered: true,
     ...(item.attachments && item.attachments.length > 0
       ? { steerAttachments: item.attachments }
       : {}),
+    ...(imageBlocks.length > 0
+      ? { message: { content: imageBlocks } }
+      : {}),
   };
   return {
     type: 'user',
-    content: item.content,
+    content,
     timestamp: new Date().toISOString(),
     isOptimistic: true,
     steered: true,
@@ -183,13 +208,39 @@ function withoutSteerBubble(list: ClaudeMessage[], steerId: string): ClaudeMessa
   return next.length === list.length ? list : next;
 }
 
+/**
+ * Settle a bubble by a backstop (TTL / turn end) rather than by a fold receipt.
+ *
+ * Clears `steerPending` and flags `steerUnconfirmed`, so the badge reads
+ * "Sent, not confirmed" instead of claiming the CLI inserted it. A later
+ * authoritative fold must clear the flag; an authoritative undelivered still
+ * retracts the bubble.
+ */
+function markSteerUnconfirmed(list: ClaudeMessage[], steerId: string): ClaudeMessage[] {
+  let changed = false;
+  const next = list.map(message => {
+    if (getSteerIdOf(message) !== steerId) return message;
+    if (message.steerPending !== true && message.steerUnconfirmed !== true) return message;
+    changed = true;
+    return {
+      ...message,
+      steerPending: false,
+      steerUnconfirmed: true,
+      isOptimistic: false,
+    };
+  });
+  return changed ? next : list;
+}
+
 /** Clear the pending marker once the CLI has folded the steer into the turn. */
 function clearSteerPending(list: ClaudeMessage[], steerId: string): ClaudeMessage[] {
   let changed = false;
   const next = list.map(message => {
-    if (message.steerPending !== true || getSteerIdOf(message) !== steerId) return message;
+    if (getSteerIdOf(message) !== steerId) return message;
+    if (message.steerPending !== true && message.steerUnconfirmed !== true) return message;
     changed = true;
-    return { ...message, steerPending: false, isOptimistic: false };
+    // A real fold is the confirmation: drop the neutral backstop flag too.
+    return { ...message, steerPending: false, steerUnconfirmed: false, isOptimistic: false };
   });
   return changed ? next : list;
 }
@@ -259,10 +310,14 @@ export function registerSteerCallbacks(
     disarm(attempt);
     options.steerQueueRef.current?.markSteered(attempt.rowId);
     // The optimistic bubble must not keep saying "inserting into this turn…"
-    // after a TTL / turn-end backstop settled the row as delivered. Clearing is
-    // idempotent; do NOT touch foldNotified — a late authoritative `undelivered`
-    // must still be able to override this row to `steered-failed`.
-    options.setMessages(prev => clearSteerPending(prev, attempt.steerId));
+    // after a TTL / turn-end backstop settled the row. But this backstop is NOT
+    // a delivery confirmation: the CLI may never have taken the message, so the
+    // row must show a neutral "Sent, not confirmed" label instead of the
+    // confirmed "Inserted into this turn" badge (review round 2, item 4).
+    // A real fold receipt still upgrades it to the confirmed badge.
+    // Clearing is idempotent; do NOT touch foldNotified — a late authoritative
+    // `undelivered` must still be able to override this row to `steered-failed`.
+    options.setMessages(prev => markSteerUnconfirmed(prev, attempt.steerId));
   };
 
   /** TTL from dispatch: the CLI may still be holding the message, so keep it. */

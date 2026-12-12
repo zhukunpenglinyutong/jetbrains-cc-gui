@@ -115,6 +115,11 @@ export interface ClaudeMessage {
   steerId?: string;
   /** True while the CLI has not folded the steer into the running turn yet. */
   steerPending?: boolean;
+  /**
+   * Settled by a backstop (TTL / turn end) rather than by a fold receipt, so
+   * delivery is still unconfirmed and the badge must stay neutral.
+   */
+  steerUnconfirmed?: boolean;
   [key: string]: unknown;
 }
 

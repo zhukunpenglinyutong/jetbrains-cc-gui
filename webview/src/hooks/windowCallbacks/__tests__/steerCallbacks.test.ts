@@ -243,6 +243,46 @@ describe('steerCallbacks state machine', () => {
     expect(harness.addToast).toHaveBeenCalledWith(expect.any(String), 'warning');
   });
 
+  it('C4: the TTL backstop marks the bubble unconfirmed, not inserted', () => {
+    // A 60 s tool call is enough to fire the backstop; the CLI may never have
+    // taken the steer, so the badge must not claim it was inserted.
+    const { harness, hook } = renderSteer();
+    act(() => { hook.result.current.queue.enqueue('backstop row'); });
+    const id = hook.result.current.queue.queue[0].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
+
+    const bubble = hook.result.current.messages[0];
+    expect(bubble.steerPending).toBe(false);
+    expect(bubble.steerUnconfirmed).toBe(true);
+
+    // A real fold is the confirmation and clears the neutral flag.
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+    receipt({ steerId, sessionId: 'session-a', status: 'folded' });
+    expect(hook.result.current.messages[0].steerUnconfirmed).toBe(false);
+  });
+
+  it('C6: the bubble expands quote tokens and renders image attachments', () => {
+    const { harness, hook } = renderSteer();
+    let id = '';
+    act(() => {
+      id = hook.result.current.queue.enqueue('look at this', [
+        { id: 'att-1', fileName: 'a.png', mediaType: 'image/png', data: 'AAAA' },
+      ] as any);
+    });
+
+    act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('started'); });
+
+    const bubble = hook.result.current.messages[0];
+    const raw = bubble.raw as any;
+    expect(Array.isArray(raw?.message?.content)).toBe(true);
+    expect(raw.message.content[0]).toMatchObject({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+    });
+  });
+
   it('ignores receipts for another session and keeps the attempt pending', () => {
     const { harness, hook } = renderSteer();
     act(() => { hook.result.current.queue.enqueue('other session'); });

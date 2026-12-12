@@ -128,6 +128,7 @@
       "requeueLabel": "Remettre le message {{position}} dans la file d'attente"
     },
     "steer": {
+      "badgeUnconfirmed": "Envoyé, non confirmé",
       "badgeSteered": "Inséré dans ce tour",
       "badgePending": "Insertion dans ce tour…",
       "undelivered": "Le message inséré n'a pas été livré. Il reste dans la file d'attente pour être renvoyé.",

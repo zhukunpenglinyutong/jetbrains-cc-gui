@@ -263,8 +263,10 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     }
     setMessages((prev) => {
       const settled = prev.map((message) => (
-        message.steerPending === true && getSteerIdOf(message) === steerId
-          ? { ...message, steerPending: false, isOptimistic: false }
+        getSteerIdOf(message) === steerId
+          && (message.steerPending === true || message.steerUnconfirmed === true)
+          // A real fold is the confirmation: clear the neutral backstop flag.
+          ? { ...message, steerPending: false, steerUnconfirmed: false, isOptimistic: false }
           : message
       ));
       if (atResult) {
@@ -284,8 +286,21 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         __turnId: streamingTurnIdRef.current,
         timestamp: new Date().toISOString(),
       };
-      const next = [...withoutStaleStreaming, placeholder];
-      streamingMessageIndexRef.current = next.length - 1;
+      // The placeholder must sit directly after the steer bubble it answers.
+      // Appending it to the end let Java's next update merge the post-fold text
+      // into the earlier assistant row, so the steer ended up BELOW its own
+      // reply (review round 2, item 5).
+      const steerIndex = withoutStaleStreaming.findIndex(
+        (message) => getSteerIdOf(message) === steerId,
+      );
+      const next = steerIndex >= 0
+        ? [
+          ...withoutStaleStreaming.slice(0, steerIndex + 1),
+          placeholder,
+          ...withoutStaleStreaming.slice(steerIndex + 1),
+        ]
+        : [...withoutStaleStreaming, placeholder];
+      streamingMessageIndexRef.current = steerIndex >= 0 ? steerIndex + 1 : next.length - 1;
       return next;
     });
   };

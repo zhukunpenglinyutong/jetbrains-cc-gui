@@ -105,6 +105,53 @@ export const isSteerPendingMessage = (message: ClaudeMessage): boolean =>
   message.type === 'user' && readSteerField(message, 'steerPending') === true;
 
 /**
+ * Whether a transcript row exists only in the webview.
+ *
+ * A steer bubble is frontend-only: Java adds no row for it and reloaded history
+ * rows carry `steered` but no `steerId`, so the bubble survives for the whole
+ * session. It must never be counted when translating Java's message index into
+ * a slice of the webview list (review round 2, blocker 1).
+ */
+export const isWebviewOnlySteerRow = (message: ClaudeMessage): boolean =>
+  message.type === 'user' && getSteerIdOfMessage(message) !== undefined;
+
+/**
+ * Slice `list` so it ends at Java's `backendIndex`, ignoring webview-only
+ * steer bubbles when counting.
+ *
+ * `processMessageTail` receives an index into Java's list. Steer bubbles are
+ * not in that list, so counting them shifts every later row by one and the
+ * slice drops the user's next message until a full reload. `backendIndex` is
+ * relative to `list.slice(prependedCount)`.
+ *
+ * Bubbles inside the kept range are RETAINED (they are still the only copy of
+ * that steer in the transcript); they simply do not consume a backend index.
+ *
+ * @param list          the current webview transcript (prepended history included)
+ * @param prependedCount rows prepended from paged history, which Java does not know
+ * @param backendIndex  index into Java's message list
+ * @returns prepended rows plus the rows Java knows about up to `backendIndex`
+ */
+export const sliceBackendPrefix = (
+  list: ClaudeMessage[],
+  prependedCount: number,
+  backendIndex: number,
+): ClaudeMessage[] => {
+  let remaining = backendIndex;
+  let cut = prependedCount;
+  for (let i = prependedCount; i < list.length; i += 1) {
+    const row = list[i];
+    // A webview-only steer row consumes no backend index but is still kept.
+    if (!isWebviewOnlySteerRow(row)) {
+      if (remaining === 0) break;
+      remaining -= 1;
+    }
+    cut = i + 1;
+  }
+  return list.slice(0, cut);
+};
+
+/**
  * Place a steer bubble where it actually happened.
  *
  * A steer bubble is a frontend-only row: while the turn is live the backend

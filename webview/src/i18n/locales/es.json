@@ -128,6 +128,7 @@
       "requeueLabel": "Volver a poner el mensaje {{position}} en la cola"
     },
     "steer": {
+      "badgeUnconfirmed": "Enviado, sin confirmar",
       "badgeSteered": "Insertado en este turno",
       "badgePending": "Insertando en este turno…",
       "undelivered": "El mensaje insertado no se entregó. Permanece en la cola para que puedas enviarlo de nuevo.",

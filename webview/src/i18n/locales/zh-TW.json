@@ -152,6 +152,7 @@
       "requeueLabel": "將訊息 {{position}} 重新放回佇列"
     },
     "steer": {
+      "badgeUnconfirmed": "已傳送，未確認",
       "badgeSteered": "已插入本回合",
       "badgePending": "正在插入本回合…",
       "undelivered": "插入的訊息未送達，已留在佇列中，方便您再次送出。",

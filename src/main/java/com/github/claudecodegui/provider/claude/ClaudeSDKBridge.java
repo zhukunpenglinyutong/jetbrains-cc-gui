@@ -975,22 +975,22 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
                 if (!settled.compareAndSet(false, true)) {
                     return;
                 }
-                // isCompletedExceptionally() is the timeout signal: on-time
-                // results and local rejects complete the future normally, so
-                // there is no race with the timeout task.
-                if (resultFuture.isCompletedExceptionally()) {
-                    SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
-                    JsonObject receipt = new JsonObject();
-                    receipt.addProperty("steerId", steerId != null ? steerId : "");
-                    receipt.addProperty("sessionId", sessionId != null ? sessionId : "");
-                    receipt.addProperty("status", outcome.getStatus());
-                    if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
-                        receipt.addProperty("reason", outcome.getReason());
-                    }
-                    lateReceiptSink.accept(receipt);
+                // complete() is the authority, not isCompletedExceptionally():
+                // the timeout can fire between that check and complete(), and
+                // complete() then returns false while the reply is lost. Always
+                // forward when the future did not take this result (R8).
+                if (resultFuture.complete(result)) {
                     return;
                 }
-                resultFuture.complete(result);
+                SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
+                JsonObject receipt = new JsonObject();
+                receipt.addProperty("steerId", steerId != null ? steerId : "");
+                receipt.addProperty("sessionId", sessionId != null ? sessionId : "");
+                receipt.addProperty("status", outcome.getStatus());
+                if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
+                    receipt.addProperty("reason", outcome.getReason());
+                }
+                lateReceiptSink.accept(receipt);
             }
             @Override
             public void onLine(String line) {

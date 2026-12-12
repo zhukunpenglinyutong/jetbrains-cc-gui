@@ -16,6 +16,7 @@ import {
   preserveLatestMessagesOnShrink,
   preserveMessageIdentity,
   preserveStreamingAssistantContent,
+  sliceBackendPrefix,
   stripDuplicateTrailingToolMessages,
   stripUuidFromRaw,
 } from '../messageSync';
@@ -598,6 +599,61 @@ describe('appendOptimisticMessageIfMissing', () => {
     expect(result).toHaveLength(2);
     expect(result[0]).toBe(assistantMsg);
     expect(result[1]).toBe(backendUserMsg);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sliceBackendPrefix — webview-only steer rows must not consume a Java index
+// (review round 2, blocker 1)
+// ---------------------------------------------------------------------------
+
+describe('sliceBackendPrefix', () => {
+  const steerBubble = (steerId: string): ClaudeMessage => makeUserMsg('steered text', {
+    isOptimistic: true,
+    steered: true,
+    steerId,
+    steerPending: true,
+    raw: { steerId, steered: true } as any,
+  });
+
+  it('keeps the next user message that a steer bubble shifted past the index', () => {
+    // The webview has [q1, A1, bubble, U2] but Java knows only [q1, A1, U2],
+    // so its tail [A2]@3 must splice after q1/A1/U2. Counting the bubble made
+    // the slice stop one row early and dropped "second question" entirely.
+    const q1 = makeUserMsg('q1');
+    const a1 = makeAssistantMsg('answer 1');
+    const bubble = steerBubble('steer-1');
+    const u2 = makeUserMsg('second question');
+
+    const prefix = sliceBackendPrefix([q1, a1, bubble, u2], 0, 3);
+
+    expect(prefix).toEqual([q1, a1, bubble, u2]);
+    expect(prefix.map(m => m.content)).toContain('second question');
+  });
+
+  it('counts only backend rows, never webview-only steer bubbles', () => {
+    const q1 = makeUserMsg('q1');
+    const bubbleA = steerBubble('steer-1');
+    const bubbleB = steerBubble('steer-2');
+    const a1 = makeAssistantMsg('answer');
+
+    // backendIndex 2 = q1 + a1; both bubbles ride along without consuming one.
+    expect(sliceBackendPrefix([q1, bubbleA, bubbleB, a1], 0, 2))
+      .toEqual([q1, bubbleA, bubbleB, a1]);
+    // backendIndex 1 = q1 only; the bubbles after it still ride along.
+    expect(sliceBackendPrefix([q1, bubbleA, bubbleB, a1], 0, 1))
+      .toEqual([q1, bubbleA, bubbleB]);
+  });
+
+  it('keeps prepended history out of the backend index', () => {
+    const page = makeUserMsg('paged history');
+    const q1 = makeUserMsg('q1');
+    const bubble = steerBubble('steer-1');
+
+    // backendIndex 1 counts only q1; the bubble rides along uncounted.
+    const prefix = sliceBackendPrefix([page, q1, bubble], 1, 1);
+
+    expect(prefix).toEqual([page, q1, bubble]);
   });
 });
 

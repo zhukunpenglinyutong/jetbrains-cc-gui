@@ -128,6 +128,7 @@
       "requeueLabel": "Colocar a mensagem {{position}} de volta na fila"
     },
     "steer": {
+      "badgeUnconfirmed": "Enviado, não confirmado",
       "badgeSteered": "Inserido neste turno",
       "badgePending": "Inserindo neste turno…",
       "undelivered": "A mensagem inserida não foi entregue. Ela permanece na fila para você enviá-la de novo.",

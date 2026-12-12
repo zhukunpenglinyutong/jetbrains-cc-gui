@@ -15,6 +15,14 @@ import { randomUUID } from 'node:crypto';
 import { getActiveTurnRuntime, getRuntimeForSession } from './runtime-registry.js';
 import { emitDaemonEvent } from './runtime-lifecycle.js';
 
+/** Undelivered reasons for a steer that never entered the turn it targeted. */
+export const STEER_UNDELIVERED = {
+  CANCELLED: 'cancelled',
+  ABORTED: 'aborted',
+  /** The CLI dequeued it into its own following turn, not into this one. */
+  DEFERRED_TO_NEXT_TURN: 'deferred_to_next_turn',
+};
+
 /** Reject reasons returned on the `claude.steer` request done line. */
 export const STEER_REJECT = {
   NO_ACTIVE_TURN: 'no_active_turn',
@@ -55,6 +63,21 @@ export function logSteer(message) {
   } catch {
     // Logging must never break a steer operation.
   }
+}
+
+/**
+ * Resolve `promise`, or reject with a timeout error after `ms`.
+ *
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @returns {Promise<any>}
+ */
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('steer cancel timed out')), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -350,13 +373,62 @@ function emitFoldedAtResult(runtime, uuid, record) {
   return true;
 }
 
+/** Bound on one `cancelAsyncMessage` round trip (review round 2, item 7). */
+export const STEER_CANCEL_TIMEOUT_MS = 5_000;
+
+/**
+ * Uuids the CLI reports as folded into this turn's result.
+ *
+ * `result.user_message_uuid` (singular) is the submitMessage uuid that
+ * TRIGGERED the turn and never a steer, but SDK 0.3.311 also reports
+ * `user_message_uuids` (plural) listing every queued message folded into the
+ * turn. A steer uuid found there is authoritative evidence it was inserted.
+ *
+ * @param {object|null} resultMsg - The SDK result message.
+ * @returns {Set<string>} Steer-relevant uuids folded into this turn.
+ */
+function foldedUuidsFromResult(resultMsg) {
+  const uuids = new Set();
+  const list = resultMsg?.user_message_uuids;
+  if (Array.isArray(list)) {
+    for (const value of list) {
+      if (typeof value === 'string' && value) uuids.add(value);
+    }
+  }
+  return uuids;
+}
+
+/**
+ * Whether another CLI turn is queued behind this one.
+ *
+ * The SDK documents `cancel_async_message` as a no-op once a message is
+ * "already dequeued for execution" and notes the drain loop starts the next
+ * queued turn immediately. `queued_turn_count` tells us whether such a turn
+ * follows, so a steer that missed the last tool round can be reported as
+ * "delivered in the next turn" instead of "inserted into this one".
+ */
+function hasQueuedFollowUpTurn(resultMsg) {
+  const count = resultMsg?.queued_turn_count;
+  return typeof count === 'number' && Number.isFinite(count) && count > 0;
+}
+
 /**
  * Settle pending steers when the foreground turn reaches its `result`.
- * Cancelled and cancel-refused steers both become `undelivered` (never requeued
- * and never folded); a refused cancel additionally marks the runtime for
- * disposal so the CLI cannot execute the dequeued steer as a stray turn.
- * There is no result-time fold: `result.user_message_uuid` names the turn's
- * trigger, never a steer (see the note inside the body).
+ *
+ * Four outcomes per pending steer:
+ *  - the result frame lists its uuid in `user_message_uuids` -> `folded`
+ *    (authoritative: it was inserted into THIS turn);
+ *  - `cancelAsyncMessage` returns true -> `undelivered reason:cancelled`;
+ *  - the cancel is refused AND another CLI turn is queued -> `undelivered`
+ *    with `reason:deferred_to_next_turn`, while `cliTurnInFlight` is marked
+ *    so `waitForReaderQuiescent` does not let the next send absorb that
+ *    turn's output (the #1410 one-behind shift). The UI shows "not delivered"
+ *    and never auto-resends;
+ *  - the cancel is refused with no follow-up turn -> `folded` (the CLI
+ *    dequeued it into this turn's tail);
+ *  - a thrown / timed-out cancel -> NO receipt (delivery unknown); the pending
+ *    entry stays so a later authoritative fold or the `finally` sweep in
+ *    executeTurn settles it as undelivered. Never a success badge.
  *
  * After every await we re-check the abort/close flags: if Stop landed during
  * the cancel loop, the abort path (D10) owns settlement and we defer to it.
@@ -381,12 +453,8 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
     return outcome;
   }
 
-  // NOTE: there is deliberately no atResult fold here. The SDK's
-  // result.user_message_uuid is the submitMessage uuid that TRIGGERED the turn
-  // (sdk.d.ts:3100,4674), not a steer uuid — a steer is injected via
-  // inputStream.enqueue and never triggers its own turn. Matching a steer uuid
-  // against it can never hit, so a result-time fold has no daemon-side signal.
-  // Leftover pending steers are settled by the cancel loop below.
+  const foldedUuids = foldedUuidsFromResult(resultMsg);
+  const followUpQueued = hasQueuedFollowUpTurn(resultMsg);
 
   for (const [uuid, record] of [...runtime.pendingSteers.entries()]) {
     if (hasSettledSteer(runtime, uuid)) continue;
@@ -395,18 +463,32 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
       break;
     }
 
+    // Authoritative evidence first: the result frame names this uuid as
+    // folded into the turn, so no cancel call is needed (review round 2,
+    // blocker 2).
+    if (foldedUuids.has(uuid)) {
+      emitFoldedAtResult(runtime, uuid, record);
+      continue;
+    }
+
     const cancel = runtime.query?.cancelAsyncMessage;
-    // Three states, not two: a thrown cancel is a transport error, so delivery
-    // is UNKNOWN. Treating it as a refused cancel folded the steer and showed
-    // the user a success badge for a message that may never have been taken.
-    // It must stay unsettled (no receipt, no auto-resend) until evidence tied
-    // to this uuid arrives — a later fold/abort owns settlement.
+    // Three states, not two: a thrown OR timed-out cancel is a transport
+    // error, so delivery is UNKNOWN. Treating it as a refused cancel folded
+    // the steer and showed the user a success badge for a message that may
+    // never have been taken. It stays unsettled (no receipt, no auto-resend)
+    // until evidence tied to this uuid arrives.
     let cancellation = 'unknown';
     if (typeof cancel === 'function') {
       try {
         // The SDK resolves with a boolean (response.cancelled); do not inspect
         // r.cancelled — a wrapped object shape is not what this SDK returns.
-        cancellation = (await cancel.call(runtime.query, uuid)) === true ? 'cancelled' : 'refused';
+        // A cancel that never answers must not wedge the turn past the stall
+        // watchdog (review round 2, item 7).
+        const cancelled = await withTimeout(
+          Promise.resolve(cancel.call(runtime.query, uuid)),
+          STEER_CANCEL_TIMEOUT_MS,
+        );
+        cancellation = cancelled === true ? 'cancelled' : 'refused';
       } catch {
         cancellation = 'unknown';
       }
@@ -422,14 +504,25 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
       // undelivered and the row stays settled (never auto-requeued).
       emitUndelivered(runtime, uuid, record, 'cancelled');
     } else if (cancellation === 'refused') {
-      // The CLI refused the cancel because it already dequeued the uuid into
-      // the live/next turn. That is a delivery, not a failure — reporting
-      // `undelivered` here is what caused the message to be re-sent twice.
-      emitFoldedAtResult(runtime, uuid, record);
+      if (followUpQueued) {
+        // The cancel was refused because the CLI already dequeued the uuid,
+        // and another turn is queued behind this one: the steer missed the
+        // last tool round and runs as its own untracked turn. Mark the CLI
+        // turn in flight so the next send cannot absorb its output, and
+        // report it as NOT inserted into this turn.
+        runtime.cliTurnInFlight = true;
+        emitUndelivered(runtime, uuid, record, 'deferred_to_next_turn');
+      } else {
+        // Refused with no follow-up turn: the CLI dequeued it into this
+        // turn's tail. That is a delivery, not a failure — reporting
+        // `undelivered` here is what caused the message to be re-sent twice.
+        emitFoldedAtResult(runtime, uuid, record);
+      }
     }
     // 'unknown': no terminal receipt from a transport error. Keep the pending
     // entry and the uuid unsettled so a later authoritative fold/reject (or
-    // the abort path) is the only thing that can settle it. Never resend.
+    // executeTurn's finally sweep, which emits undelivered and disposes the
+    // runtime) is the only thing that settles it. Never resend.
   }
   return outcome;
 }

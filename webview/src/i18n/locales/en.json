@@ -151,6 +151,7 @@
       "requeueLabel": "Requeue message {{position}}"
     },
     "steer": {
+      "badgeUnconfirmed": "Sent, not confirmed",
       "badgeSteered": "Inserted into this turn",
       "badgePending": "Inserting into this turn…",
       "undelivered": "A steered message was not delivered. It stays in the queue so you can send it again.",

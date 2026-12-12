@@ -16,7 +16,7 @@
  * record is a handful of bytes. Session deletion removes the whole file.
  */
 
-import { mkdir, readFile, writeFile, rm } from 'fs/promises';
+import { mkdir, readFile, appendFile, rm } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
 import { getCodemossDir } from '../../utils/path-utils.js';
 
@@ -78,8 +78,12 @@ async function readRecords(sessionId) {
 }
 
 /**
- * Append a steer record to a session's ledger, evicting the oldest entries
- * when the per-session cap is exceeded.
+ * Append a steer record to a session's ledger.
+ *
+ * Appends ONE line (appendFile) instead of truncating and rewriting the whole
+ * file: the history reader reads this file synchronously from another process,
+ * and a reload landing inside a rewrite window would see an empty ledger and
+ * drop every steered row from that reload (review round 2, item 9).
  *
  * @param {string} sessionId - Owning session (validated as a safe path segment).
  * @param {object} record - {steerUuid, steerId, timestamp, sessionId}. Any
@@ -95,7 +99,6 @@ export async function appendSteer(sessionId, record) {
   }
 
   return withSessionLock(sessionId, async () => {
-    const existing = await readRecords(sessionId);
     const entry = {
       steerUuid: record.steerUuid,
       steerId: record.steerId,
@@ -104,10 +107,8 @@ export async function appendSteer(sessionId, record) {
     };
     // No cap: history can hold far more than 500 insertions; evicting an id
     // makes an old steer row lose its badge on reload (review item R5).
-    const records = [...existing, entry];
-
     await mkdir(dirname(filePath), { recursive: true });
-    await writeFile(filePath, records.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8');
+    await appendFile(filePath, JSON.stringify(entry) + '\n', 'utf8');
   });
 }
 

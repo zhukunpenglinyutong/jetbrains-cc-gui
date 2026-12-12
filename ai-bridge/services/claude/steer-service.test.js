@@ -500,6 +500,65 @@ test('D7: cancel returns false -> folded at result (CLI already took the steer),
   assert.ok(events.every(e => e.event !== 'requeue' && e.status !== 'requeued'), 'no requeue signal');
 });
 
+test('B2: a steer uuid listed in result.user_message_uuids is folded into THIS turn', async () => {
+  // The result frame is authoritative evidence the CLI inserted it: no cancel
+  // call is needed and the badge must say "inserted into this turn".
+  const { runtime, calls } = resultRuntime({ cancelImpl: async () => false });
+  const { events } = await captureEventsAsync(() => settleSteersOnResult(
+    runtime,
+    { type: 'result', user_message_uuids: ['uuid-a'] }
+  ));
+
+  assert.equal(calls.length, 1, 'only the unlisted steer is cancelled');
+  assert.equal(calls[0], 'uuid-b');
+  const folded = events.filter(e => e.event === 'steer_result' && e.status === 'folded');
+  assert.equal(folded.length, 2, 'the listed steer folds without a cancel call');
+  assert.ok(folded.some(e => e.steerUuid === 'uuid-a'));
+});
+
+test('B2: a refused cancel with a queued follow-up turn is undelivered, not inserted', async () => {
+  // The steer missed the last tool round and the CLI runs it as its own
+  // untracked turn. Reporting folded would show "Inserted into this turn",
+  // and cliTurnInFlight=false would let the next send absorb its output.
+  const { runtime } = resultRuntime({ cancelImpl: async () => false });
+  const { events } = await captureEventsAsync(() => settleSteersOnResult(
+    runtime,
+    { type: 'result', queued_turn_count: 1 }
+  ));
+
+  const undelivered = events.filter(e => e.status === 'undelivered');
+  assert.equal(undelivered.length, 2, 'both steers are reported as not delivered');
+  assert.ok(undelivered.every(e => e.reason === 'deferred_to_next_turn'));
+  assert.equal(events.filter(e => e.status === 'folded').length, 0,
+    'no success badge for a steer that runs as its own turn');
+  assert.equal(runtime.cliTurnInFlight, true,
+    'the CLI turn is marked in flight so the next send cannot absorb it');
+});
+
+test('B2: a refused cancel with no follow-up turn still folds into this turn', async () => {
+  const { runtime } = resultRuntime({ cancelImpl: async () => false });
+  const { events } = await captureEventsAsync(() => settleSteersOnResult(
+    runtime,
+    { type: 'result', queued_turn_count: 0 }
+  ));
+
+  assert.equal(events.filter(e => e.status === 'folded').length, 2);
+  assert.equal(runtime.cliTurnInFlight, undefined, 'no turn was marked in flight');
+});
+
+test('C7: a cancel that never answers times out into the unknown path', async () => {
+  // A hanging cancel must not wedge the turn past the stall watchdog.
+  const { runtime } = resultRuntime({
+    cancelImpl: () => new Promise(() => {}),
+  });
+  const { value, events } = await captureEventsAsync(() => settleSteersOnResult(runtime, null));
+
+  assert.equal(value.deferredToAbort, false);
+  assert.equal(events.filter(e => e.event === 'steer_result').length, 0,
+    'a timed-out cancel must not produce a receipt');
+  assert.equal(runtime.pendingSteers.size, 2, 'pending stays for a later authoritative receipt');
+});
+
 test('R-2: a thrown cancel leaves delivery unknown — no folded/success receipt and no resend', async () => {
   // A transport error is not evidence either way. The old code set
   // cancelled=false and folded the steer, showing "Inserted into this turn"
