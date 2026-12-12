@@ -23,7 +23,9 @@
  *   { "type":"message_update", "assistantMessageEvent":{"type":"thinking_delta","delta":"..."} }
  *   { "type":"tool_execution_start", "toolName":"...", "toolCallId":"...", "args":{...} }
  *   { "type":"tool_execution_end", "toolCallId":"...", "isError":false, "result":{...} }
- *   { "type":"message_end", "message":{"role":"assistant","usage":{...}} }
+ *   { "type":"message_end", "message":{"role":"assistant","usage":{...},"stopReason":"stop"|"error","errorMessage":"..."} }
+ *   { "type":"agent_end", "messages":[...], "willRetry":false }
+ *   { "type":"auto_retry_end", "success":false, "finalError":"..." }
  *
  * Auth/config comes from PI CLI native home (~/.pi).
  */
@@ -34,10 +36,12 @@ import { runCliStreaming } from '../../utils/cli-spawn.js';
 import {
   beginStream,
   emitJsonStringMarker,
+  emitSendError,
   emitSessionId,
   emitToolResultMessage,
   emitToolUseMessage,
   emitUsage,
+  endStream,
   isNonEmptySessionId,
   safePromptArg,
 } from '../../utils/marker-protocol.js';
@@ -49,6 +53,13 @@ import {
 import { reformatFileLineReferences } from '../../utils/file-line-references.js';
 
 const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+const SIGNAL_EXIT_CODES = {
+  SIGHUP: 129,
+  SIGINT: 130,
+  SIGTERM: 143,
+};
+const SIGNAL_SETTLE_MS = 150;
 
 function logDebug(...args) {
   console.error('[DEBUG][PI]', ...args);
@@ -57,7 +68,7 @@ function logDebug(...args) {
 function resolveModelFlag(model) {
   if (model == null) return null;
   const trimmed = String(model).trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.startsWith('-') || /[\r\n]/.test(trimmed)) return null;
   const lower = trimmed.toLowerCase();
   if (
     lower === '__config_default__'
@@ -72,6 +83,12 @@ function resolveModelFlag(model) {
     return null;
   }
   return trimmed;
+}
+
+function isSafePiSessionId(value) {
+  if (!isNonEmptySessionId(value)) return false;
+  const trimmed = value.trim();
+  return !/[\r\n]/.test(trimmed) && !trimmed.startsWith('-');
 }
 
 function resolveThinkingFlag(reasoningEffort) {
@@ -102,6 +119,276 @@ function extractToolResultText(result) {
   }
 }
 
+function extractErrorText(value, depth = 0, { allowMetaFallback = true } = {}) {
+  if (value == null || depth > 3) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'object') {
+    for (const key of ['errorMessage', 'finalError', 'message', 'error']) {
+      if (typeof value[key] === 'string' && value[key].trim()) {
+        return value[key].trim();
+      }
+    }
+    if (value.data && typeof value.data === 'object') {
+      const nested = extractErrorText(value.data, depth + 1, { allowMetaFallback });
+      if (nested) return nested;
+    } else if (typeof value.data === 'string' && value.data.trim()) {
+      return value.data.trim();
+    }
+    if (value.error && typeof value.error === 'object') {
+      const nested = extractErrorText(value.error, depth + 1, { allowMetaFallback });
+      if (nested) return nested;
+    }
+    if (allowMetaFallback) {
+      if (typeof value.code === 'string' && value.code.trim()) {
+        return value.code.trim();
+      }
+      if (typeof value.name === 'string' && value.name.trim()) {
+        return value.name.trim();
+      }
+    }
+  }
+  return '';
+}
+
+function extractEventErrorText(container, primary = container?.error) {
+  return (
+    extractErrorText(primary, 0, { allowMetaFallback: false })
+    || extractErrorText(container, 0, { allowMetaFallback: false })
+    || extractErrorText(primary)
+    || extractErrorText(container)
+  );
+}
+
+function findLastAssistantMessage(messages) {
+  if (!Array.isArray(messages)) return null;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg && typeof msg === 'object' && msg.role === 'assistant') {
+      return msg;
+    }
+  }
+  return null;
+}
+
+/**
+ * Stateful processor for PI CLI `--print --mode json` NDJSON events.
+ *
+ * PI exits with code 0 even when provider requests fail (including after
+ * exhausting auto-retries). Tracking the latest terminal error across
+ * retries ensures transient errors that recover on retry are suppressed,
+ * while unrecovered errors surface via `sendError` before the stream closes.
+ */
+export function createPiEventProcessor(emit = {}) {
+  let hasPendingError = false;
+  let pendingErrorText = '';
+  let truncatedByLength = false;
+  let emittedError = false;
+  let lastAssistantStopReason = '';
+
+  const recordError = (text) => {
+    hasPendingError = true;
+    truncatedByLength = false;
+    const normalized = extractErrorText(text);
+    if (normalized) {
+      pendingErrorText = normalized;
+    }
+  };
+
+  const clearPendingError = () => {
+    hasPendingError = false;
+    pendingErrorText = '';
+  };
+
+  const clearAttemptState = () => {
+    clearPendingError();
+    truncatedByLength = false;
+  };
+
+  const emitErrorOnce = (message) => {
+    if (emittedError) return false;
+    const text = extractErrorText(message) || 'Unknown PI error';
+    emittedError = true;
+    emit.sendError?.(text);
+    return true;
+  };
+
+  const observeAssistantMessage = (msg, { emitUsageOnSuccess = false } = {}) => {
+    if (!msg || typeof msg !== 'object' || msg.role !== 'assistant') return;
+    lastAssistantStopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
+    if (msg.stopReason === 'error') {
+      recordError(msg.errorMessage);
+      return;
+    }
+    if (msg.stopReason === 'aborted') {
+      clearAttemptState();
+      return;
+    }
+    if (msg.stopReason === 'pending') {
+      return;
+    }
+    if (emitUsageOnSuccess && msg.usage && typeof msg.usage === 'object') {
+      emit.usage?.(msg.usage);
+    }
+    clearPendingError();
+    truncatedByLength = msg.stopReason === 'length';
+  };
+
+  return {
+    processLine(line) {
+      if (!line || !line.trim()) return;
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (!event || typeof event !== 'object') return;
+
+      switch (event.type) {
+        case 'session': {
+          const id = typeof event.id === 'string' ? event.id.trim() : '';
+          if (isSafePiSessionId(id)) emit.sessionId?.(id);
+          break;
+        }
+        case 'message_start': {
+          // Each new assistant attempt starts with a fresh error state so a
+          // stale errorMessage from an earlier retry cannot shadow the final
+          // attempt's stderr or JSON diagnostics.
+          if (event.message && typeof event.message === 'object' && event.message.role === 'assistant') {
+            clearAttemptState();
+            if (event.message.stopReason === 'error') {
+              recordError(event.message.errorMessage);
+            }
+          }
+          break;
+        }
+        case 'message_update': {
+          const update = event.assistantMessageEvent;
+          if (!update || typeof update !== 'object') break;
+          if (update.type === 'text_delta' && typeof update.delta === 'string' && update.delta) {
+            emit.contentDelta?.(update.delta);
+          } else if (update.type === 'thinking_delta' && typeof update.delta === 'string' && update.delta) {
+            emit.thinkingDelta?.(update.delta);
+          } else if (update.type === 'error') {
+            if (update.reason === 'aborted') {
+              clearAttemptState();
+            } else {
+              recordError(extractEventErrorText(update));
+            }
+          }
+          break;
+        }
+        case 'tool_execution_start': {
+          emit.toolUse?.({
+            id: typeof event.toolCallId === 'string' ? event.toolCallId : '',
+            name: typeof event.toolName === 'string' ? event.toolName : '',
+            input: event.args && typeof event.args === 'object' ? event.args : {},
+          });
+          break;
+        }
+        case 'tool_execution_end': {
+          emit.toolResult?.({
+            toolUseId: typeof event.toolCallId === 'string' ? event.toolCallId : '',
+            content: extractToolResultText(event.result),
+            isError: Boolean(event.isError),
+          });
+          break;
+        }
+        case 'message_end': {
+          observeAssistantMessage(event.message, { emitUsageOnSuccess: true });
+          break;
+        }
+        case 'turn_end': {
+          observeAssistantMessage(event.message);
+          break;
+        }
+        case 'agent_end': {
+          observeAssistantMessage(findLastAssistantMessage(event.messages));
+          break;
+        }
+        case 'auto_retry_start': {
+          // Clear previous attempt error detail before the next attempt runs
+          // so the final attempt's own diagnostics (JSON or stderr) win.
+          clearAttemptState();
+          emit.retryStart?.(event);
+          break;
+        }
+        case 'auto_retry_end': {
+          if (event.success === true) {
+            clearPendingError();
+          } else if (event.success === false) {
+            recordError(event.finalError);
+          }
+          break;
+        }
+        case 'agent_settled': {
+          if (event.aborted === true) {
+            clearAttemptState();
+          }
+          break;
+        }
+        case 'compaction_end': {
+          if (event.aborted === true) {
+            // Compaction itself was cancelled (e.g. by an extension hook);
+            // keep any primary provider error intact. Turn-level aborts clear
+            // errors via agent_settled(aborted=true) or process signals.
+            break;
+          }
+          if (event.willRetry === true) {
+            clearAttemptState();
+            emit.retryStart?.(event);
+            break;
+          }
+          // Background auto-compaction (threshold or post-stop overflow) runs
+          // for future turns and must neither fail an already-completed reply
+          // nor mask the primary provider error from a failed turn.
+          const postTurnAutoCompaction = !hasPendingError
+            && lastAssistantStopReason === 'stop'
+            && event.reason !== 'manual';
+          if (!event.result && event.reason !== 'threshold' && !postTurnAutoCompaction) {
+            recordError(event.errorMessage);
+          }
+          break;
+        }
+        case 'error': {
+          recordError(extractEventErrorText(event));
+          break;
+        }
+        default:
+          break;
+      }
+    },
+
+    hasPendingError() {
+      return hasPendingError || truncatedByLength;
+    },
+
+    getPendingError() {
+      const resolved = this.resolveError();
+      return resolved || null;
+    },
+
+    resolveError(cliError = '', stderrTail = '') {
+      const cliText = extractErrorText(cliError);
+      const stderrText = extractErrorText(stderrTail);
+      if (pendingErrorText) return pendingErrorText;
+      if (cliText) return cliText;
+      if (hasPendingError) return stderrText || 'PI request failed';
+      if (truncatedByLength) return 'PI response truncated due to output token limit (stopReason=length)';
+      return '';
+    },
+
+    reportCliError(message, stderrTail = '') {
+      return emitErrorOnce(this.resolveError(message, stderrTail) || 'PI request failed');
+    },
+
+    flush(stderrTail = '') {
+      if (!hasPendingError && !truncatedByLength) return false;
+      return emitErrorOnce(this.resolveError('', stderrTail));
+    },
+  };
+}
+
 export function buildPiArgs({ message, sessionId, model, reasoningEffort }) {
   const args = ['--print', '--mode', 'json'];
   const modelFlag = resolveModelFlag(model);
@@ -111,7 +398,7 @@ export function buildPiArgs({ message, sessionId, model, reasoningEffort }) {
   // Resume the exact session from the previous turn so multi-turn stays in
   // context. `--continue` would bind to the cwd's most recent session, which
   // may belong to a different conversation; `--session` pins the id.
-  if (isNonEmptySessionId(sessionId)) {
+  if (isSafePiSessionId(sessionId)) {
     args.push('--session', sessionId.trim());
   }
   const thinkingFlag = resolveThinkingFlag(reasoningEffort);
@@ -166,69 +453,98 @@ export async function sendMessage(
   const env = buildCliSpawnEnv(bin, home);
 
   const workCwd = cwd && cwd !== 'undefined' && cwd !== 'null' ? cwd : process.cwd();
-
-  try {
-  await runCliStreaming({
-    bin,
-    args,
-    cwd: workCwd,
-    env,
-    label: 'PI',
-    onLine: (line) => {
-      if (!line || !line.trim()) return;
-      let event;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return;
-      }
-      if (!event || typeof event !== 'object') return;
-
-      switch (event.type) {
-        case 'session': {
-          const id = typeof event.id === 'string' ? event.id.trim() : '';
-          if (id) emitSessionId(id);
-          break;
-        }
-        case 'message_update': {
-          const update = event.assistantMessageEvent;
-          if (!update || typeof update !== 'object') break;
-          if (update.type === 'text_delta' && typeof update.delta === 'string' && update.delta) {
-            emitJsonStringMarker('[CONTENT_DELTA]', update.delta);
-          } else if (update.type === 'thinking_delta' && typeof update.delta === 'string' && update.delta) {
-            emitJsonStringMarker('[THINKING_DELTA]', update.delta);
-          }
-          break;
-        }
-        case 'tool_execution_start': {
-          emitToolUseMessage({
-            id: typeof event.toolCallId === 'string' ? event.toolCallId : '',
-            name: typeof event.toolName === 'string' ? event.toolName : '',
-            input: event.args && typeof event.args === 'object' ? event.args : {},
-          });
-          break;
-        }
-        case 'tool_execution_end': {
-          emitToolResultMessage({
-            toolUseId: typeof event.toolCallId === 'string' ? event.toolCallId : '',
-            content: extractToolResultText(event.result),
-            isError: Boolean(event.isError),
-          });
-          break;
-        }
-        case 'message_end': {
-          const msg = event.message;
-          if (msg && msg.role === 'assistant' && msg.usage && typeof msg.usage === 'object') {
-            emitUsage(msg.usage);
-          }
-          break;
-        }
-        default:
-          break;
-      }
-    },
+  const processor = createPiEventProcessor({
+    sessionId: emitSessionId,
+    contentDelta: (delta) => emitJsonStringMarker('[CONTENT_DELTA]', delta),
+    thinkingDelta: (delta) => emitJsonStringMarker('[THINKING_DELTA]', delta),
+    toolUse: emitToolUseMessage,
+    toolResult: emitToolResultMessage,
+    usage: emitUsage,
+    sendError: (errorMessage) => emitSendError(errorMessage, 'PI'),
   });
+
+  // Track plugin-initiated turn cancellation so a SIGTERM/SIGINT/SIGHUP during
+  // a retry backoff or PI's own exit(143)/exit(129) does not emit a false
+  // [SEND_ERROR] and exits non-zero so BaseSDKBridge records result.cancelled.
+  let interrupted = false;
+  let interruptExitCode = 143;
+  let onInterruptWake = null;
+  const onShutdownSignal = (signal) => {
+    interrupted = true;
+    interruptExitCode = SIGNAL_EXIT_CODES[signal] ?? 143;
+    onInterruptWake?.();
+  };
+  for (const signal of SHUTDOWN_SIGNALS) {
+    process.once(signal, onShutdownSignal);
+  }
+
+  let cliError = '';
+  try {
+    const result = await runCliStreaming({
+      bin,
+      args,
+      cwd: workCwd,
+      env,
+      label: 'PI',
+      emitEndStream: false,
+      onLine: (line) => processor.processLine(line),
+      onError: (errorMessage) => {
+        cliError = errorMessage;
+      },
+    });
+
+    const childSignal = result.signal;
+    const childNumericSignalCode = (result.code === 129 || result.code === 130 || result.code === 143)
+      ? result.code
+      : null;
+    const isSignalLikeExit = Boolean(
+      (childSignal && SHUTDOWN_SIGNALS.includes(childSignal)) || childNumericSignalCode
+    );
+
+    // PlatformUtils.terminateProcess signals descendants (pi) before this
+    // bridge process. When pi catches SIGTERM/SIGHUP and exits 143/129 before
+    // our own shutdown signal arrives, wait briefly for the Stop signal before
+    // deciding whether to suppress or report the error.
+    if (!interrupted && isSignalLikeExit) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          onInterruptWake = null;
+          resolve();
+        }, SIGNAL_SETTLE_MS);
+        onInterruptWake = () => {
+          clearTimeout(timer);
+          onInterruptWake = null;
+          resolve();
+        };
+      });
+    }
+
+    const isDirectCancelExit = childSignal === 'SIGTERM'
+      || childSignal === 'SIGINT'
+      || childNumericSignalCode === 143
+      || childNumericSignalCode === 130;
+
+    if (!interrupted && isDirectCancelExit) {
+      interrupted = true;
+      interruptExitCode = childNumericSignalCode ?? SIGNAL_EXIT_CODES[childSignal] ?? 143;
+    }
+
+    if (!interrupted) {
+      if (result.hadError || cliError) {
+        processor.reportCliError(cliError || result.errorMessage, result.stderrTail);
+      } else {
+        processor.flush(result.stderrTail);
+      }
+    }
   } finally {
+    onInterruptWake = null;
+    for (const signal of SHUTDOWN_SIGNALS) {
+      process.off(signal, onShutdownSignal);
+    }
+    endStream();
+    if (interrupted && !process.exitCode) {
+      process.exitCode = interruptExitCode;
+    }
     await cleanupMaterializedImagePaths(imagePaths);
   }
 }

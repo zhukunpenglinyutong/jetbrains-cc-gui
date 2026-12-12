@@ -261,3 +261,35 @@ test('spawnCliSync runs a CLI synchronously and returns its output', () => {
   assert.equal(result.status, 0);
   assert.equal(result.stdout, 'ok');
 });
+
+test('unexpected SIGHUP without parent cancellation reports an error instead of succeeding', { skip: process.platform === 'win32' }, async () => {
+  const errors = [];
+  const result = await runCliStreaming({
+    bin: process.execPath,
+    args: ['-e', 'console.log("Partial"); process.kill(process.pid, "SIGHUP");'],
+    cwd: process.cwd(),
+    label: 'HangupCli',
+    onLine: () => {},
+    emitEndStream: false,
+    onError: (msg) => errors.push(msg),
+  });
+  assert.equal(result.signal, 'SIGHUP');
+  assert.equal(result.hadError, true);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /SIGHUP/);
+});
+
+test('runCliStreaming exposes decoded stderrTail even when child exits 0', async () => {
+  const result = await runCliStreaming({
+    bin: process.execPath,
+    args: ['-e', 'process.stderr.write("Bad credentials\\n"); process.exit(0);'],
+    cwd: process.cwd(),
+    label: 'StderrCli',
+    onLine: () => {},
+    emitEndStream: false,
+    onError: () => {},
+  });
+  assert.equal(result.code, 0);
+  assert.equal(result.hadError, false);
+  assert.equal(result.stderrTail, 'Bad credentials');
+});
