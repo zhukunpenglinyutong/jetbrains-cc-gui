@@ -112,7 +112,7 @@ const AgentGroupBlock = memo(function AgentGroupBlock({
   }, [currentProvider, currentSessionId, summary, expanded, isCompleted, isError, resolvedAgentId, resolvedAgentPath, toolId, historyToolId, nativeTaskId, nativeTaskPreviousTurnId]);
 
   return (
-    <div className="task-container agent-group-container">
+    <div className="task-container agent-group-container inline-tool">
       <AgentGroupHeader
         agentType={derived.agentType}
         summary={summary}

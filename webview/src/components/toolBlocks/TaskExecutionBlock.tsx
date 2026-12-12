@@ -21,7 +21,7 @@ const TaskExecutionBlock = memo(function TaskExecutionBlock({ name, input, resul
   }
 
   return (
-    <div className="task-container">
+    <div className="task-container inline-tool">
       <TaskExecutionHeader
         name={name}
         expanded={expanded}

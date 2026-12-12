@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatInputBox } from './ChatInputBox';
 import { useSessionSuppliers } from '../hooks/useSessionSuppliers';
@@ -7,8 +7,8 @@ import type {
   ChatInputBoxHandle,
   ChatInputBoxProps,
 } from './ChatInputBox/types';
-import { MessageAnchorRail } from './MessageAnchorRail';
-import { MessageList } from './MessageList';
+import { TurnDirectory } from './TurnDirectory';
+import { MessageList, type TurnWindow } from './MessageList';
 import { ScrollControl } from './ScrollControl';
 import { StatusPanel, StatusPanelErrorBoundary } from './StatusPanel';
 import { ClaudeBackgroundTasksPanel } from './StatusPanel/ClaudeBackgroundTasksPanel';
@@ -74,9 +74,7 @@ export interface ChatScreenProps {
   /** Cooperate with useScrollBehavior to avoid pausing auto-follow during search scrolls. */
   isAutoScrollingRef?: React.RefObject<boolean>;
 
-  // Anchor rail
-  anchorCollapsedCount: number;
-  setAnchorCollapsedCount: React.Dispatch<React.SetStateAction<number>>;
+  isUserAtBottomRef: RefObject<boolean>;
   onMessageNodeRef: (id: string, node: HTMLDivElement | null) => void;
 
   // Status panel
@@ -166,7 +164,7 @@ export const ChatScreen = ({
   subagentHistoryCtxValue, sessionIdCtxValue, startupHistoryLoadState,
   chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef,
   messageNodeMapRef, userCollapsedRef, messageListRef, isAutoScrollingRef,
-  anchorCollapsedCount, setAnchorCollapsedCount, onMessageNodeRef,
+  isUserAtBottomRef, onMessageNodeRef,
   statusPanelExpanded, forceStatusUpdate,
   fileUndo, onKeepAll,
   onSubmit, onInterrupt, onRewind,
@@ -204,6 +202,7 @@ export const ChatScreen = ({
   const sessionSuppliers = useSessionSuppliers(currentProvider,
     loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
   const sessionThinking = sessionSuppliers.thinkingSettings;
+  const [turns, setTurns] = useState<TurnWindow>({ startIndexes: [], hiddenTurns: 0 });
   const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
   const messageKeySnapshot = useMemo(
     () => reconcileMessageKeys(
@@ -296,13 +295,19 @@ export const ChatScreen = ({
   return (
     <>
       <div className="messages-shell">
-        <MessageAnchorRail
-          messages={mergedMessages}
-          messageKeys={messageKeySnapshot.keys}
-          collapsedCount={anchorCollapsedCount}
-          containerRef={messagesContainerRef}
-          messageNodeMap={messageNodeMapRef}
-        />
+        {!searchOpen && turns.startIndexes.length > 1 && (
+          <TurnDirectory
+            key={messageKeySnapshot.scope}
+            turns={turns}
+            messages={mergedMessages}
+            messageKeys={messageKeySnapshot.keys}
+            getMessageText={getMessageText}
+            containerRef={messagesContainerRef}
+            messageNodeMap={messageNodeMapRef}
+            messageListRef={messageListRef}
+            isUserAtBottomRef={isUserAtBottomRef}
+          />
+        )}
         <ConversationSearch
           open={searchOpen}
           onClose={handleSearchClose}
@@ -341,7 +346,7 @@ export const ChatScreen = ({
                   extractMarkdownContent={extractMarkdownContent}
                   messagesEndRef={messagesEndRef}
                   onMessageNodeRef={onMessageNodeRef}
-                  onCollapsedCountChange={setAnchorCollapsedCount}
+                  onTurnWindowChange={setTurns}
                   onNavigateToProviderSettings={onNavigateToProviderSettings}
                   onNavigateToDependencySettings={handleNavigateToDependencySettings}
                   currentProvider={currentProvider}
@@ -365,6 +370,7 @@ export const ChatScreen = ({
         />
       </div>
 
+      <div className="chat-controls">
       <ScrollControl containerRef={messagesContainerRef} inputAreaRef={inputAreaRef} />
 
       {/* Zero-height anchor: its pill rides the status tabs' top border. */}
@@ -484,6 +490,7 @@ export const ChatScreen = ({
             onLongContextChange={onLongContextChange}
           />
         </SessionSupplierContext.Provider>
+      </div>
       </div>
     </>
   );

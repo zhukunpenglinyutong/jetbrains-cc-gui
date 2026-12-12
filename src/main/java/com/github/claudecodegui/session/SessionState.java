@@ -337,6 +337,13 @@ public class SessionState {
         }
     }
 
+    /** Check the current transcript before allowing a preview outside the working directories. */
+    public boolean hasCompletedImageView(String path) {
+        synchronized (messageStateLock) {
+            return MessageStructure.hasCompletedImageView(messages, path);
+        }
+    }
+
     /**
      * Return an independent deep copy suitable for asynchronous transport.
      *

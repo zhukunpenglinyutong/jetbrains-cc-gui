@@ -1,29 +1,49 @@
 import type { ClaudeContentBlock } from '../../types';
 import {
-  AGENT_TOOL_NAMES,
-  BASH_TOOL_NAMES,
-  EDIT_TOOL_NAMES,
-  READ_TOOL_NAMES,
-  SEARCH_TOOL_NAMES,
-  normalizeToolName,
+  AGENT_TOOL_NAMES, BASH_TOOL_NAMES, FILE_MODIFY_TOOL_NAMES, READ_TOOL_NAMES,
+  REPORT_FINDINGS_TOOL_NAMES, SEARCH_TOOL_NAMES, normalizeToolName, isNonRenderedToolUse,
 } from '../../utils/toolConstants';
+import { shouldRevealThinking } from '../../utils/thinkingVisibility';
 
-type ToolBlock = Extract<ClaudeContentBlock, { type: 'tool_use' }>;
-type BatchType = 'read_group' | 'edit_group' | 'bash_group' | 'search_group';
+export type ToolBlock = Extract<ClaudeContentBlock, { type: 'tool_use' }>;
+export type ActivityKind = 'command' | 'search' | 'read' | 'image';
+export type ActivityGroup = {
+  type: 'activity';
+  blocks: ToolBlock[];
+  startIndex: number;
+  // Only needed when one visual group spans multiple assistant rows.
+  sourceIndexes?: number[];
+};
+
+export type EditGroup = Omit<ActivityGroup, 'type'> & { type: 'edit_group' };
 
 export type GroupedBlock =
   | { type: 'single'; block: ClaudeContentBlock; originalIndex: number }
-  | { type: BatchType; blocks: ToolBlock[]; startIndex: number }
+  | ActivityGroup
+  | EditGroup
   | { type: 'agent_group'; agentBlock: ToolBlock; followingBlocks: ToolBlock[]; startIndex: number };
 
-function batchType(name: string): BatchType | undefined {
-  if (READ_TOOL_NAMES.has(name)) return 'read_group';
-  if (EDIT_TOOL_NAMES.has(name)) return 'edit_group';
-  if (BASH_TOOL_NAMES.has(name)) return 'bash_group';
-  if (SEARCH_TOOL_NAMES.has(name)) return 'search_group';
+const commands = new Set([...BASH_TOOL_NAMES, 'shell', 'exec', 'run_shell_command', 'terminal', 'execute_bash']);
+const searches = new Set([...SEARCH_TOOL_NAMES, 'websearch', 'web_search', 'webfetch', 'web_fetch',
+  'search_code', 'search_content', 'list_directory', 'ls', 'ripgrep', 'find_files']);
+const reads = new Set([...READ_TOOL_NAMES, 'readfile', 'readmediafile', 'read_text_file', 'get_file_text_by_path']);
+const images = new Set(['imageview', 'image_view', 'view_image', 'viewimage', 'read_image', 'open_image']);
+const standalone = new Set([...REPORT_FINDINGS_TOOL_NAMES, 'codex_user_input', 'request_user_input',
+  'ask_user_question', 'askuserquestion', 'ask_question', 'exitplanmode', 'enterplanmode']);
+
+export function activityKind(name: string): ActivityKind | undefined {
+  if (commands.has(name)) return 'command';
+  if (searches.has(name)) return 'search';
+  if (reads.has(name)) return 'read';
+  if (images.has(name)) return 'image';
 }
 
-// Group by adjacency alone so streaming and restored messages render identically.
+export function visibleBlocks(blocks: ClaudeContentBlock[], streaming: boolean) {
+  return blocks.filter(block => shouldRevealThinking(block) && !isNonRenderedToolUse(block, streaming)
+    && (block.type !== 'text' || !!block.text?.trim()));
+}
+
+// Only visible boundaries split runs. Keep specialized, interactive tools reachable.
 export function groupBlocks(blocks: ClaudeContentBlock[]): GroupedBlock[] {
   const groups: GroupedBlock[] = [];
   blocks.forEach((block, index) => {
@@ -31,23 +51,20 @@ export function groupBlocks(blocks: ClaudeContentBlock[]): GroupedBlock[] {
       groups.push({ type: 'single', block, originalIndex: index });
       return;
     }
-
     const name = normalizeToolName(block.name ?? '');
     const previous = groups.at(-1);
     if (AGENT_TOOL_NAMES.has(name)) {
       groups.push({ type: 'agent_group', agentBlock: block, followingBlocks: [], startIndex: index });
-    } else if (previous?.type === 'agent_group') {
-      // Agents absorb every subsequent tool until another agent or a non-tool block.
+    } else if (previous?.type === 'agent_group' && !standalone.has(name)) {
       previous.followingBlocks.push(block);
+    } else if (FILE_MODIFY_TOOL_NAMES.has(name)) {
+      if (previous?.type === 'edit_group') previous.blocks.push(block);
+      else groups.push({ type: 'edit_group', blocks: [block], startIndex: index });
+    } else if (activityKind(name)) {
+      if (previous?.type === 'activity') previous.blocks.push(block);
+      else groups.push({ type: 'activity', blocks: [block], startIndex: index });
     } else {
-      const type = batchType(name);
-      if (!type) {
-        groups.push({ type: 'single', block, originalIndex: index });
-      } else if (previous?.type === type) {
-        previous.blocks.push(block);
-      } else {
-        groups.push({ type, blocks: [block], startIndex: index });
-      }
+      groups.push({ type: 'single', block, originalIndex: index });
     }
   });
   return groups;

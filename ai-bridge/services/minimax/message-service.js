@@ -124,6 +124,8 @@ import {
   emitSessionId,
   emitUsage,
   emitToolResultMessage,
+  anonymousToolId,
+  createToolIds,
   emitToolUseMessage,
   isNonEmptySessionId,
   safePromptArg,
@@ -406,6 +408,12 @@ export function normalizeToolStatus(status) {
   return undefined;
 }
 
+function completedTool(toolCall, call) {
+  const isError = call.isError === true || call.is_error === true
+    || call.output?.isError === true || call.output?.is_error === true;
+  return { kind: 'tool_done', call: toolCall, output: extractToolOutputText(call.output), isError };
+}
+
 /**
  * Map one schema-A item lifecycle event (`item.started` / `item.updated` /
  * `item.completed`) onto an event descriptor.
@@ -426,11 +434,11 @@ function parseMiniMaxItemEvent(value, type) {
     const name = typeof call.name === 'string' && call.name ? call.name : 'tool';
     const id = typeof call.id === 'string' && call.id
       ? call.id
-      : (itemId || `minimax-tool-${name}`);
+      : itemId;
     const toolCall = { id, name, input: parseToolArguments(call.input) };
     const status = normalizeToolStatus(call.status);
     if (status === 2) {
-      return { kind: 'tool_done', call: toolCall, output: extractToolOutputText(call.output) };
+      return completedTool(toolCall, call);
     }
     // Statuses 4/5 are pending/running and carry no input; waiting for 1 keeps
     // the tool card from appearing with empty arguments, so they deliberately
@@ -591,11 +599,11 @@ function classifySchemaBStreamEvent(value, type, other) {
           if (!call || typeof call !== 'object') continue;
           const id = typeof call.id === 'string' ? call.id : '';
           const name = typeof call.name === 'string' && call.name ? call.name : 'tool';
-          const toolCall = { id: id || `minimax-tool-${name}`, name, input: parseToolArguments(call.input) };
+          const toolCall = { id, name, input: parseToolArguments(call.input) };
           // Same numeric contract as schema A (P5: one normalizer for both).
           const status = normalizeToolStatus(call.status);
           if (status === 2) {
-            events.push({ kind: 'tool_done', call: toolCall, output: extractToolOutputText(call.output) });
+            events.push(completedTool(toolCall, call));
           } else if (status === 1) {
             events.push({ kind: 'tool_start', call: toolCall });
           }
@@ -797,7 +805,7 @@ function createPublishBridge(emitter, state) {
     content: (text) => emitter.content(text),
     thinking: (text) => emitter.thinking(text),
     toolUse: (call) => emitter.toolUse(call),
-    toolResult: (toolUseId, content) => emitter.toolResult({ toolUseId, content }),
+    toolResult: (toolUseId, content, isError) => emitter.toolResult({ toolUseId, content, isError }),
     usage: (usage) => emitter.usage(usage),
     sendError: (message) => emitter.sendError(message, 'MiniMax'),
   };
@@ -825,22 +833,30 @@ function createStreamIdKinds(streamedIds, emit) {
 
 /** The two tool branches: a call is announced once, its result once. */
 function createToolKindHandlers(state, publish) {
+  const ids = createToolIds();
+  // A replayed completion of an anonymous call has nothing to pair with any more.
+  // Same name, input and outcome reuse the first ID.
+  const anonymousDone = new Map();
   return {
-    tool_start: (event) => {
-      if (state.seenToolUseIds.has(event.call.id)) return;
-      state.seenToolUseIds.add(event.call.id);
-      publish.toolUse(event.call);
+    tool_start: ({ call }) => {
+      const id = ids.start(call.id, call.name);
+      if (state.seenToolUseIds.has(id)) return;
+      state.seenToolUseIds.add(id);
+      publish.toolUse({ ...call, id });
     },
-    tool_done: (event) => {
+    tool_done: ({ call, output, isError }) => {
+      const signature = call.id ? null : JSON.stringify([call.name, call.input ?? {}, output ?? '', isError]);
+      const id = ids.finish(call.id, call.name) ?? anonymousDone.get(signature) ?? anonymousToolId();
+      if (signature) anonymousDone.set(signature, id);
       // A finished call that never announced itself still needs both markers,
       // so the start check repeats here.
-      if (!state.seenToolUseIds.has(event.call.id)) {
-        state.seenToolUseIds.add(event.call.id);
-        publish.toolUse(event.call);
+      if (!state.seenToolUseIds.has(id)) {
+        state.seenToolUseIds.add(id);
+        publish.toolUse({ ...call, id });
       }
-      if (!state.seenToolResultIds.has(event.call.id)) {
-        state.seenToolResultIds.add(event.call.id);
-        publish.toolResult(event.call.id, event.output);
+      if (!state.seenToolResultIds.has(id)) {
+        state.seenToolResultIds.add(id);
+        publish.toolResult(id, output, isError);
       }
     },
   };

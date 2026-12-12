@@ -24,7 +24,7 @@ export function useDialogResize({ minHeight = 150 }: UseDialogResizeOptions = {}
 
   const handleResizeStart = useCallback((e: React.PointerEvent) => {
     e.preventDefault();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
     isDraggingRef.current = true;
     dragStartYRef.current = e.clientY;
     dragStartHeightRef.current = dialogRef.current?.offsetHeight ?? 0;
@@ -35,8 +35,10 @@ export function useDialogResize({ minHeight = 150 }: UseDialogResizeOptions = {}
   useEffect(() => {
     const handleResizeMove = (e: PointerEvent) => {
       if (!isDraggingRef.current) return;
-      const delta = dragStartYRef.current - e.clientY;
-      const newHeight = Math.max(minHeight, Math.min(window.innerHeight * 0.9, dragStartHeightRef.current + delta));
+      const dialog = dialogRef.current;
+      const scale = dialog?.offsetHeight ? dialog.getBoundingClientRect().height / dialog.offsetHeight : 1;
+      const delta = (dragStartYRef.current - e.clientY) / (scale || 1);
+      const newHeight = Math.max(minHeight, Math.min(window.innerHeight * 0.76 / (scale || 1), dragStartHeightRef.current + delta));
       setDialogHeight(newHeight);
     };
     const handleResizeEnd = () => {
@@ -47,9 +49,13 @@ export function useDialogResize({ minHeight = 150 }: UseDialogResizeOptions = {}
     };
     window.addEventListener('pointermove', handleResizeMove);
     window.addEventListener('pointerup', handleResizeEnd);
+    window.addEventListener('pointercancel', handleResizeEnd);
+    window.addEventListener('blur', handleResizeEnd);
     return () => {
       window.removeEventListener('pointermove', handleResizeMove);
       window.removeEventListener('pointerup', handleResizeEnd);
+      window.removeEventListener('pointercancel', handleResizeEnd);
+      window.removeEventListener('blur', handleResizeEnd);
       if (isDraggingRef.current) {
         isDraggingRef.current = false;
         document.body.style.cursor = '';

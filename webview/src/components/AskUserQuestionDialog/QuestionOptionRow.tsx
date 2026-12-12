@@ -18,6 +18,7 @@ const QuestionOptionRow = ({
   return (
     <button
       className={`question-option ${className} ${isSelected ? 'selected' : ''}`.trim()}
+      aria-pressed={isSelected}
       onClick={onToggle}
     >
       <div className="option-checkbox">

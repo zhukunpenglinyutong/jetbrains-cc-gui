@@ -175,6 +175,10 @@
     "attachmentsUploaded": "[첨부파일 업로드됨]",
     "streamingConnected": "{{provider}} 연결됨, 질문을 이해하는 중",
     "showEarlierMessages": "이전 메시지 {{count}}개 보기",
+    "directory": {
+      "title": "질문 목록",
+      "search": "질문 검색"
+    },
     "showEarlierTurns": "이전 {{count}}개 대화 턴 표시 (로드된 턴 {{remaining}}개 남음)",
     "loadEarlierTurns": "디스크에서 이전 {{count}}개 턴 불러오기 (전체 {{total}}개 중 {{remaining}}개 남음)",
     "loadingEarlierTurns": "이전 대화를 불러오는 중...",
@@ -291,6 +295,12 @@
   "settings": {
     "title": "설정",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "도구 요약 기본 접기",
+        "hint": "모든 CLI에 적용됩니다. 끄면 다음 그룹이 시작될 때까지 최신 그룹을 펼칩니다. 수동 선택이 우선합니다.",
+        "enabled": "켜짐",
+        "disabled": "꺼짐"
+      },
       "title": "기본 설정",
       "description": "페이지 테마, 언어 및 Node.js 환경 설정",
       "tabs": {
@@ -1466,6 +1476,14 @@
     "executionDirectory": "실행 위치"
   },
   "permission": {
+    "waiting": {
+      "question": "답변 대기 중",
+      "permission": "권한 확인 대기 중",
+      "plan": "계획 승인 대기 중",
+      "queued": "대기열: {{count}}"
+    },
+    "timedOut": "시간 초과",
+    "allowSession": "이번 세션에서 허용",
     "dialogTitle": "권한 요청",
     "allow": "한 번 허용",
     "allowAlways": "항상 허용",
@@ -1528,6 +1546,8 @@
     "answerNotSent": "다른 대화가 열려 있어 Codex 질문에 대한 답변을 보내지 못했습니다. 원래 대화로 돌아가 답변을 다시 보내 주세요."
   },
   "planApproval": {
+    "sendFeedback": "의견 제출",
+    "revise": "수정 요청",
     "title": "계획 승인 대기 중",
     "subtitle": "Claude가 계획을 완료했으며 실행할 준비가 되었습니다.",
     "requestedPermissions": "요청된 권한",
@@ -1868,6 +1888,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "파일 덮어쓰기",
     "browserAccessHint": {
       "title": "이 브라우저 오류는 CC GUI 외부에서 발생했습니다",
       "description": "외부 브라우저 도구가 페이지에 접근하지 못했습니다. CC GUI의 오류가 아닙니다.",
@@ -1926,6 +1947,18 @@
     "lineSingle": "{{line}}행",
     "filePath": "파일 경로:",
     "unknownTool": "알 수 없는 도구",
+    "activity": {
+      "imageUnavailable": "미리보기를 표시할 수 없습니다. 원본 이미지에 접근할 수 있는지 확인하세요.",
+      "command": "{{count}} 개 명령",
+      "search": "{{count}} 회 검색",
+      "read": "{{count}} 회 읽기",
+      "write": "{{count}} 회 쓰기",
+      "image": "{{count}} 개 스크린샷",
+      "collapse": "그룹 접기",
+      "expand": "열린 상태 유지",
+      "pinned": "펼침 유지",
+      "unknown": "기록된 결과 없음"
+    },
     "bashGroupBatchRun": "명령 일괄 실행",
     "bashGroupBatchExecution": "일괄 실행",
     "bashGroupCompleted": "완료됨",

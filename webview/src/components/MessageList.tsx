@@ -1,9 +1,11 @@
-import { memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
+import { useRequestRecords, RequestRecords } from './RequestJournal';
+import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
 import { sendBridgeEvent } from '../utils/bridge';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import { MessageItem } from './MessageItem';
+import { ActivityChoices, activityTimeline, assistantLayout, type AssistantLayout } from './MessageItem/activityTimeline';
 import WaitingIndicator from './WaitingIndicator';
 import { ContextMenu } from './ContextMenu';
 import { useContextMenu, copySelection } from '../hooks/useContextMenu.js';
@@ -65,12 +67,11 @@ function extractToolResultPreview(result: ToolResultBlock | null | undefined): s
 }
 
 function getMessageToolResultSignature(
-  message: ClaudeMessage,
+  blocks: ClaudeContentBlock[],
   messageIndex: number,
-  getContentBlocks: (message: ClaudeMessage) => ClaudeContentBlock[],
   findToolResult: (toolId: string | undefined, messageIndex: number) => ToolResultBlock | null | undefined,
 ): string {
-  const toolUses = getContentBlocks(message).filter(
+  const toolUses = blocks.filter(
     (block): block is Extract<ClaudeContentBlock, { type: 'tool_use' }> => block.type === 'tool_use',
   );
   if (toolUses.length === 0) return '';
@@ -78,6 +79,11 @@ function getMessageToolResultSignature(
   return toolUses
     .map((block) => `${block.id ?? 'unknown'}:${extractToolResultPreview(findToolResult(block.id, messageIndex))}`)
     .join('|');
+}
+
+export interface TurnWindow {
+  startIndexes: readonly number[];
+  hiddenTurns: number;
 }
 
 interface MessageListProps {
@@ -95,8 +101,7 @@ interface MessageListProps {
   extractMarkdownContent: (message: ClaudeMessage) => string;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   onMessageNodeRef?: (id: string, node: HTMLDivElement | null) => void;
-  /** Notify parent when the number of collapsed (hidden) messages changes. */
-  onCollapsedCountChange?: (count: number) => void;
+  onTurnWindowChange?: (turns: TurnWindow) => void;
   onNavigateToProviderSettings?: () => void;
   onNavigateToDependencySettings?: () => void;
   /** Current active provider id; forwarded to MessageItem for streaming-connect label. */
@@ -119,7 +124,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   extractMarkdownContent,
   messagesEndRef,
   onMessageNodeRef,
-  onCollapsedCountChange,
+  onTurnWindowChange,
   onNavigateToProviderSettings,
   onNavigateToDependencySettings,
   currentProvider,
@@ -266,6 +271,11 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   // was collapsed). This lets the search panel surface "Expanded N earlier
   // messages" exactly once per panel-open, per the agreed design.
   useImperativeHandle(ref, (): MessageListRevealHandle => ({
+    revealTurn: (turn) => {
+      // Mount only the missing prefix through the requested turn, keeping the rest collapsed.
+      const needed = userTurnStartIndexes.length - INITIAL_VISIBLE_TURNS - turn;
+      setRevealedTurnCount(previous => Math.max(previous, needed));
+    },
     revealAll: () => {
       const previouslyHidden = collapsedCount;
       if (previouslyHidden === 0) return 0;
@@ -274,10 +284,10 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     },
   }), [collapsedCount, userTurnStartIndexes.length]);
 
-  // Notify parent of collapsed count changes (for anchor rail sync)
+  // Pagination and the directory must agree on human turns, including image-only prompts.
   useLayoutEffect(() => {
-    onCollapsedCountChange?.(collapsedCount);
-  }, [collapsedCount, onCollapsedCountChange]);
+    onTurnWindowChange?.({ startIndexes: userTurnStartIndexes, hiddenTurns: hiddenTurnCount });
+  }, [userTurnStartIndexes, hiddenTurnCount, onTurnWindowChange]);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -294,10 +304,23 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     () => (shouldCollapse ? messages.slice(collapsedCount) : messages),
     [messages, shouldCollapse, collapsedCount]
   );
+  const activityChoices = useMemo(() => new Map<string, boolean>(), [sessionIdentity]);
+  const layoutCache = useMemo(() => new WeakMap<ClaudeMessage, { streaming: boolean; layout: AssistantLayout }>(),
+    [getContentBlocks, sessionIdentity]);
+  const timeline = useMemo(() => activityTimeline(visibleMessages, collapsedCount, (message, index) => {
+    const streaming = streamingActive && index === messages.length - 1;
+    const cached = layoutCache.get(message);
+    if (cached?.streaming === streaming) return cached.layout;
+    const layout = assistantLayout(cached?.layout.blocks ?? getContentBlocks(message), streaming);
+    layoutCache.set(message, { streaming, layout });
+    return layout;
+  }), [visibleMessages, collapsedCount, streamingActive, messages.length, layoutCache, getContentBlocks]);
   const toolSignatureCache = useMemo(
     () => new WeakMap<ClaudeMessage, { messageIndex: number; signature: string }>(),
     [getContentBlocks, findToolResult, currentSessionId],
   );
+  const { records, pendingAt } = useRequestRecords(sessionIdentity, messageKeys.at(-1));
+  let turnAnchor = '';
   return (
     // The root carries the conversation zoom so Ctrl+wheel scales messages only, never the input area.
     <div ref={containerRef} className="conversation-zoom" onContextMenu={handleMessageContextMenu}>
@@ -349,22 +372,29 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
         </div>
       )}
 
+      <ActivityChoices.Provider value={activityChoices}>
       {visibleMessages.map((message, visibleIndex) => {
         const messageIndex = shouldCollapse ? visibleIndex + collapsedCount : visibleIndex;
         const messageKey = messageKeys[messageIndex];
+        if (message.type === 'user') turnAnchor = messageKey;
+        const layout = timeline.layouts.get(messageIndex);
         let cachedSignature = toolSignatureCache.get(message);
         if (!cachedSignature || cachedSignature.messageIndex !== messageIndex) {
           cachedSignature = {
             messageIndex,
-            signature: getMessageToolResultSignature(message, messageIndex, getContentBlocks, findToolResult),
+            signature: getMessageToolResultSignature(layout?.blocks ?? getContentBlocks(message), messageIndex, findToolResult),
           };
           toolSignatureCache.set(message, cachedSignature);
         }
         const toolResultSignature = cachedSignature.signature;
 
         return (
+          <Fragment key={messageKey}>
           <MessageItem
-            key={messageKey}
+            layout={layout}
+            activityScope={JSON.stringify([sessionIdentity, turnAnchor])}
+            followActivity={messageIndex === timeline.latest}
+            liveActivity={streamingActive && timeline.live !== undefined && messageIndex >= timeline.live}
             message={message}
             messageIndex={messageIndex}
             messageKey={messageKey}
@@ -383,8 +413,14 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             currentProvider={currentProvider}
             detailedOutputEnabled={detailedOutputEnabled}
           />
+          {(records.has(messageKey) || pendingAt === messageKey) && (
+            <RequestRecords records={records.get(messageKey)} pending={pendingAt === messageKey} />
+          )}
+          </Fragment>
         );
       })}
+
+      </ActivityChoices.Provider>
 
       {/* Loading indicator */}
       {loading && <WaitingIndicator startTime={loadingStartTime ?? undefined} label={waitingLabel} />}

@@ -123,7 +123,7 @@ describe('ConversationSearch', () => {
 
   it('invokes revealAll on the MessageList ref when query begins', () => {
     const ref = setupContainer('<p>hello</p>');
-    const reveal: MessageListRevealHandle = { revealAll: vi.fn(() => 5) };
+    const reveal: MessageListRevealHandle = { revealAll: vi.fn(() => 5), revealTurn: vi.fn() };
     const messageListRef = { current: reveal } as React.RefObject<MessageListRevealHandle>;
     render(
       <ConversationSearch

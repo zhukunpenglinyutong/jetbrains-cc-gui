@@ -208,6 +208,10 @@
     "attachmentsUploaded": "[已上傳附件]",
     "streamingConnected": "AI 已成功連接，正在理解問題",
     "showEarlierMessages": "顯示之前的 {{count}} 則訊息",
+    "directory": {
+      "title": "提問目錄",
+      "search": "搜尋提問"
+    },
     "showEarlierTurns": "顯示更早的 {{count}} 輪對話（目前已載入尚餘 {{remaining}} 輪）",
     "loadEarlierTurns": "從磁碟載入更早的 {{count}} 輪（共 {{total}} 輪，尚餘 {{remaining}} 輪）",
     "loadingEarlierTurns": "正在載入更早的對話...",
@@ -433,10 +437,10 @@
         "autoUnavailable": "目前沒有可用的 CLI，請切換到手動並選擇。"
       },
       "bashGroupCollapsed": {
-        "label": "預設收起批次執行命令",
+        "label": "預設收合工具摘要",
+        "hint": "適用於所有 CLI。關閉時自動展開最新一組命令、搜尋、檔案操作或截圖，下一組開始時收合上一組。保留手動展開或收合的選擇。",
         "enabled": "已開啟",
-        "disabled": "已關閉",
-        "hint": "適用於所有 CLI 的批次執行命令群組。開啟後預設僅顯示標題和執行狀態，點擊標題可展開命令清單；關閉後預設展開。設定立即生效，已手動展開或收起的群組維持原狀態。"
+        "disabled": "已關閉"
       },
       "editGroupCollapsed": {
         "label": "預設收起批次編輯檔案",
@@ -1423,6 +1427,14 @@
     "deleteFailed": "刪除會話失敗，請重試。"
   },
   "permission": {
+    "waiting": {
+      "question": "等待你的回答",
+      "permission": "等待權限確認",
+      "plan": "等待計畫審核",
+      "queued": "排隊中：{{count}}"
+    },
+    "timedOut": "已逾時",
+    "allowSession": "本次工作階段允許",
     "dialogTitle": "權限請求",
     "allow": "允許一次",
     "allowAlways": "總是允許",
@@ -1474,6 +1486,8 @@
     "answerNotSent": "你對 Codex 提問的回答沒有送出，因為目前開啟的是另一個對話。請回到原來的對話，把回答重新傳送一次。"
   },
   "planApproval": {
+    "sendFeedback": "提交修改意見",
+    "revise": "提出修改",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -1814,6 +1828,7 @@
     "nativeStatus": "原生 Codex MCP 狀態"
   },
   "tools": {
+    "overwriteFile": "覆寫檔案",
     "browserAccessHint": {
       "title": "此瀏覽器錯誤發生在 CC GUI 之外",
       "description": "外部瀏覽器工具無法存取該頁面。這不是 CC GUI 的錯誤。",
@@ -1872,6 +1887,18 @@
     "lineSingle": "第 {{line}} 行",
     "filePath": "檔案路徑：",
     "unknownTool": "未知工具",
+    "activity": {
+      "imageUnavailable": "無法預覽，請確認原圖是否仍可存取。",
+      "command": "{{count}} 條命令",
+      "search": "{{count}} 次搜尋",
+      "read": "{{count}} 次讀取",
+      "write": "{{count}} 次寫入",
+      "image": "{{count}} 張截圖",
+      "collapse": "收合這組",
+      "expand": "展開並保留這組",
+      "pinned": "保持展開",
+      "unknown": "未記錄結果"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",

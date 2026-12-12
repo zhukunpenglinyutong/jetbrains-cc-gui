@@ -274,8 +274,8 @@ describe('MessageList paged collapse', () => {
     expect(screen.getAllByTestId('message-item')).toHaveLength(10);
   });
 
-  it('reports collapsedCount changes to parent for anchor rail sync', () => {
-    const onCollapsedCountChange = vi.fn();
+  it('reports human turn boundaries and the visible window to the directory', () => {
+    const onTurnWindowChange = vi.fn();
     const messages = makeMessages(60);
     const endRef = createRef<HTMLDivElement>();
     const { rerender, container } = render(
@@ -292,16 +292,16 @@ describe('MessageList paged collapse', () => {
         findToolResult={noopFindToolResult}
         extractMarkdownContent={noopExtractMd}
         messagesEndRef={endRef}
-        onCollapsedCountChange={onCollapsedCountChange}
+        onTurnWindowChange={onTurnWindowChange}
       />
     );
 
-    expect(onCollapsedCountChange).toHaveBeenLastCalledWith(50);
+    expect(onTurnWindowChange).toHaveBeenLastCalledWith({ startIndexes: Array.from({ length: 30 }, (_, i) => i * 2), hiddenTurns: 25 });
 
     // Reveal one chunk
     const indicator = container.querySelector('.collapsed-messages-indicator');
     fireEvent.click(indicator!);
-    expect(onCollapsedCountChange).toHaveBeenLastCalledWith(40);
+    expect(onTurnWindowChange).toHaveBeenLastCalledWith(expect.objectContaining({ hiddenTurns: 20 }));
 
     // Trigger a session switch via first-message-id change
     rerender(
@@ -318,10 +318,10 @@ describe('MessageList paged collapse', () => {
         findToolResult={noopFindToolResult}
         extractMarkdownContent={noopExtractMd}
         messagesEndRef={endRef}
-        onCollapsedCountChange={onCollapsedCountChange}
+        onTurnWindowChange={onTurnWindowChange}
       />
     );
-    expect(onCollapsedCountChange).toHaveBeenLastCalledWith(40);
+    expect(onTurnWindowChange).toHaveBeenLastCalledWith(expect.objectContaining({ hiddenTurns: 20 }));
   });
 
   it('resets revealed turns when id-less history messages switch sessions', () => {

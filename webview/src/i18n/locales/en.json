@@ -235,6 +235,10 @@
     "attachmentsUploaded": "[Attachments Uploaded]",
     "streamingConnected": "{{provider}} connected, understanding your question",
     "showEarlierMessages": "Show {{count}} earlier messages",
+    "directory": {
+      "title": "Question directory",
+      "search": "Search questions"
+    },
     "showEarlierTurns": "Show {{count}} earlier turns ({{remaining}} loaded turns remaining)",
     "loadEarlierTurns": "Load {{count}} earlier turns from disk ({{remaining}} of {{total}} remaining)",
     "loadingEarlierTurns": "Loading earlier turns...",
@@ -678,10 +682,10 @@
         "autoUnavailable": "No CLI is available right now. Switch to Manual to pick one."
       },
       "bashGroupCollapsed": {
-        "label": "Collapse batch commands by default",
-        "enabled": "Enabled",
-        "disabled": "Disabled",
-        "hint": "Applies to batch command groups from all CLIs. When enabled, groups show only their title and execution status by default; click the title to expand the command list. When disabled, groups expand by default. Changes apply immediately; manually expanded or collapsed groups keep their state."
+        "label": "Collapse tool summaries by default",
+        "hint": "Applies to every CLI. When off, the latest group stays open until the next one starts. Manual choices take precedence.",
+        "enabled": "On",
+        "disabled": "Off"
       },
       "editGroupCollapsed": {
         "label": "Collapse batch file edits by default",
@@ -1819,6 +1823,14 @@
     "deleteFailed": "Failed to delete the session. Please try again."
   },
   "permission": {
+    "waiting": {
+      "question": "Waiting for your answer",
+      "permission": "Waiting for permission",
+      "plan": "Waiting for plan approval",
+      "queued": "Queued: {{count}}"
+    },
+    "timedOut": "Timed out",
+    "allowSession": "Allow for this session",
     "dialogTitle": "Permission Request",
     "allow": "Allow Once",
     "allowAlways": "Always Allow",
@@ -1870,6 +1882,8 @@
     "answerNotSent": "Your answer to the Codex question was not sent because another chat is open now. Return to that chat and send the answer again."
   },
   "planApproval": {
+    "sendFeedback": "Send feedback",
+    "revise": "Request changes",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -2229,6 +2243,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "Overwrite file",
     "browserAccessHint": {
       "title": "This browser error happened outside CC GUI",
       "description": "An external browser tool could not access the page. This is not a CC GUI error.",
@@ -2289,6 +2304,23 @@
     "editLocationsSuffix": " more",
     "filePath": "File path:",
     "unknownTool": "Unknown tool",
+    "activity": {
+      "imageUnavailable": "Preview unavailable. Check that the original image is still accessible.",
+      "command": "{{count}} commands",
+      "search": "{{count}} searches",
+      "read": "{{count}} reads",
+      "write": "{{count}} writes",
+      "image": "{{count}} screenshots",
+      "command_one": "{{count}} command",
+      "search_one": "{{count}} search",
+      "read_one": "{{count}} read",
+      "write_one": "{{count}} write",
+      "image_one": "{{count}} screenshot",
+      "collapse": "Collapse group",
+      "expand": "Expand and keep open",
+      "pinned": "Kept open",
+      "unknown": "No recorded result"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",

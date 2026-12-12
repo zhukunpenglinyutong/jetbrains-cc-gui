@@ -17,8 +17,8 @@ it('keeps original offsets and block identities across mixed tool runs and agent
   ];
   const groups = groupBlocks(blocks);
   expect(groups.map(g => [g.type, g.type === 'single' ? g.originalIndex : g.startIndex])).toEqual([
-    ['read_group', 0], ['search_group', 2], ['bash_group', 4], ['edit_group', 6],
-    ['single', 8], ['single', 9], ['agent_group', 10], ['single', 13], ['read_group', 14],
+    ['activity', 0], ['edit_group', 6],
+    ['single', 8], ['single', 9], ['agent_group', 10], ['single', 13], ['activity', 14],
   ]);
   const flattened = groups.flatMap(g => g.type === 'single' ? [g.block]
     : g.type === 'agent_group' ? [g.agentBlock, ...g.followingBlocks] : g.blocks);
@@ -34,12 +34,12 @@ describe('groupBlocks - Codex edits', () => {
 
   it('keeps visible commentary and commands as edit batch boundaries', () => {
     const blocks = [tool('p1', 'apply_patch'), text('Check the changes'), tool('p2', 'apply_patch'), tool('c1', 'bash')];
-    expect(groupBlocks(blocks).map(group => group.type)).toEqual(['edit_group', 'single', 'edit_group', 'bash_group']);
+    expect(groupBlocks(blocks).map(group => group.type)).toEqual(['edit_group', 'single', 'edit_group', 'activity']);
   });
 });
 
 describe('groupBlocks - restored Codex command batches', () => {
-  it('renders replayed shell commands as one existing Bash command group', () => {
+  it('renders replayed shell commands as one inline activity group', () => {
     const blocks: ClaudeContentBlock[] = [
       {
         type: 'tool_use',
@@ -65,7 +65,7 @@ describe('groupBlocks - restored Codex command batches', () => {
 
     expect(grouped).toHaveLength(1);
     expect(grouped[0]).toMatchObject({
-      type: 'bash_group',
+      type: 'activity',
       blocks,
       startIndex: 0,
     });
@@ -133,7 +133,7 @@ describe('groupBlocks – agent group absorption', () => {
     const blocks = [tool('a1', 'Task'), text('hello'), tool('r1', 'Read')];
     const grouped = groupBlocks(blocks);
 
-    expect(grouped.map((g) => g.type)).toEqual(['agent_group', 'single', 'read_group']);
+    expect(grouped.map((g) => g.type)).toEqual(['agent_group', 'single', 'activity']);
     const g0 = grouped[0];
     if (g0.type === 'agent_group') expect(g0.followingBlocks).toEqual([]);
   });

@@ -60,9 +60,9 @@ it('looks up each single and grouped search result once at the original message 
     { type: 'tool_use', name: 'Grep', id: 'two', input: { pattern: 'second' } },
     { type: 'tool_use', name: 'Glob', id: 'three', input: { pattern: '*.ts' } },
   ], { messageIndex: 17, findToolResult });
-  expect(container.querySelectorAll('.content-block')).toHaveLength(3);
-  expect(container.textContent).toContain('tools.searchBatchTitle');
-  expect(findToolResult.mock.calls).toEqual([['one', 17], ['read', 17], ['two', 17], ['three', 17]]);
+  expect(container.querySelectorAll('.content-block')).toHaveLength(1);
+  expect(container.textContent).toContain('tools.activity.search');
+  expect(findToolResult.mock.calls.map(args => args.slice(0, 2))).toEqual([['one', 17], ['read', 17], ['two', 17], ['three', 17]]);
 });
 
 it('preserves a denied command when a batch also has pending commands', () => {
@@ -73,8 +73,8 @@ it('preserves a denied command when a batch also has pending commands', () => {
       { type: 'tool_use', name: 'Bash', id: 'denied', input: { command: 'echo one' } },
       { type: 'tool_use', name: 'Bash', id: 'pending', input: { command: 'echo two' } },
     ]);
-    expect(container.querySelector('.bash-group-progress.error')).toBeTruthy();
-    expect(container.querySelector('.bash-group-progress .pending')).toBeTruthy();
+    expect(container.querySelector('.activity-row.error')).toBeTruthy();
+    expect(container.querySelector('.activity-row.pending')).toBeTruthy();
   } finally {
     window.__deniedToolIds = previous;
   }
@@ -103,7 +103,7 @@ describe('GroupedBlocksRenderer shared CLI collapse preferences', () => {
     localStorage.removeItem(EDIT_GROUP_COLLAPSED_KEY);
   });
 
-  const providers = ['claude', 'codex', 'grok', 'kimi', 'opencode', 'pi', 'omp', 'minimax', 'zcode'];
+  const providers = ['claude', 'codex', 'grok', 'kimi', 'opencode', 'pi', 'omp', 'dsh', 'gemini', 'minimax', 'zcode'];
 
   it.each(providers)('uses the command preference for %s command groups', (provider) => {
     bashGroupCollapsePreference.set(true);
@@ -113,11 +113,11 @@ describe('GroupedBlocksRenderer shared CLI collapse preferences', () => {
       type: 'tool_use', id: `command-${index}`, name, input: { command: `echo ${index}` },
     }));
     const { container } = renderGroups(provider, blocks);
-    expect(container.querySelector('.bash-group-count')?.textContent).toBe('5');
-    expect(container.querySelector('.bash-group-list')).toBeNull();
+    expect(container.querySelector('.activity-summary')?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('.activity-list')).toBeNull();
 
     act(() => bashGroupCollapsePreference.set(false));
-    expect(container.querySelectorAll('.bash-group-item')).toHaveLength(5);
+    expect(container.querySelectorAll('.activity-row')).toHaveLength(5);
   });
 
   it.each(providers)('uses an independent preference for %s file edit groups', (provider) => {
@@ -133,13 +133,16 @@ describe('GroupedBlocksRenderer shared CLI collapse preferences', () => {
       } },
     ];
     const { container, getByText } = renderGroups(provider, blocks);
-    expect(container.querySelectorAll('.bash-group-item')).toHaveLength(2);
+    // An edit starts the next activity. A manual look back must survive preference changes.
+    expect(container.querySelector('.activity-summary')?.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(container.querySelector('.activity-summary')!);
+    expect(container.querySelectorAll('.activity-row')).toHaveLength(2);
     expect(container.querySelector('.file-list-container')).toBeNull();
 
     act(() => editGroupCollapsePreference.set(false));
     expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
     fireEvent.click(getByText('tools.editBatchTitle').closest('.task-header') as HTMLElement);
     expect(container.querySelector('.file-list-container')).toBeNull();
-    expect(container.querySelectorAll('.bash-group-item')).toHaveLength(2);
+    expect(container.querySelectorAll('.activity-row')).toHaveLength(2);
   });
 });
