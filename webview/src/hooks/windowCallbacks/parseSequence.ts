@@ -12,3 +12,9 @@ export const parseSequence = (value: string | number | undefined): number | null
   }
   return null;
 };
+
+// Equal sequences can carry a final correction. Legacy snapshots without a
+// comparable sequence continue to use delivery order.
+export function isOlderSequence(incoming: number | null, current?: number | null): boolean {
+  return incoming != null && current != null && incoming < current;
+}

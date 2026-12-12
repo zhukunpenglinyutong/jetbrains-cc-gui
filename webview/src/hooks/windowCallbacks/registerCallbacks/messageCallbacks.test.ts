@@ -81,6 +81,7 @@ function createHarness(currentSessionId: string | null, deferUpdates = false) {
     startupHistoryUpdates,
     dispatch,
     flushInterTurnOutput,
+    provider: options.currentProviderRef,
     getMessages: () => messages,
     flushUpdates: () => {
       for (const updater of pendingUpdates.splice(0)) {
@@ -280,6 +281,17 @@ describe('onInterTurnMessage', () => {
     const harness = createHarness('other-session');
     window.onInterTurnMessage?.(followUpPayload());
     expect(harness.getMessages()).toHaveLength(0);
+  });
+
+  it('drops delayed Claude follow-ups after switching provider with the same session id', () => {
+    const harness = createHarness('s1');
+    harness.isStreaming.current = true;
+    window.onInterTurnMessage?.(followUpPayload());
+    harness.provider.current = 'codex';
+    harness.isStreaming.current = false;
+    harness.flushInterTurnOutput();
+    window.onInterTurnMessage?.(followUpPayload());
+    expect(harness.getMessages()).toEqual([]);
   });
 
   it('appends a deferred follow-up after the foreground stream concludes', () => {

@@ -32,7 +32,7 @@ import {
   stripDuplicateTrailingToolMessages,
 } from '../messageSync';
 import { clearDeferredTransitionUpdateMessages, releaseSessionTransition } from '../sessionTransition';
-import { parseSequence } from '../parseSequence';
+import { isOlderSequence, parseSequence } from '../parseSequence';
 import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstruction';
 import { isToolResultOnlyUserMessage } from '../../../utils/turnScope';
 import { collectUnresolvedToolUseIds } from './streamingCallbacks';
@@ -354,6 +354,8 @@ export function registerMessageCallbacks(
   const pendingCodexHistoryPages = new Map<string, {
     sessionId: string;
     mode: 'replace' | 'prepend';
+    turnAtStart: number;
+    sequenceAtStart: number;
     batches: ClaudeMessage[][];
     chunks: Map<string, string[]>;
     timeoutId: ReturnType<typeof setTimeout>;
@@ -407,13 +409,16 @@ export function registerMessageCallbacks(
     requestNativeHistoryRefresh();
   };
 
+  // Equal sequence corrections are valid within a turn. Once another turn
+  // starts, even the last snapshot of the old turn can no longer own its UI.
+  const isStaleUpdate = (sequence: number | null) => sequence != null
+    && (sequence < (window.__minAcceptedUpdateSequence ?? 0)
+      || (sequence > 0 && sequence <= (window.__previousTurnSequence ?? 0)));
+
   const stashDeferredTransitionUpdate = (json: string, sequence: number | null = null) => {
-    if (!json) return;
-    const minAcceptedSequence = window.__minAcceptedUpdateSequence ?? 0;
-    if (sequence != null && sequence < minAcceptedSequence) {
-      return;
-    }
-    // Keep only the latest snapshot for this transition (history load sends one authoritative list).
+    if (!json || isStaleUpdate(sequence)) return;
+    // A newer snapshot may already be waiting for clear and history completion.
+    if (isOlderSequence(sequence, window.__deferredTransitionUpdateMessages?.sequence)) return;
     window.__deferredTransitionUpdateMessages = { json, sequence };
   };
 
@@ -463,10 +468,7 @@ export function registerMessageCallbacks(
       stashDeferredTransitionUpdate(json, sequence);
       return;
     }
-    const minAcceptedSequence = window.__minAcceptedUpdateSequence ?? 0;
-    if (sequence != null && sequence < minAcceptedSequence) {
-      return;
-    }
+    if (isStaleUpdate(sequence)) return;
 
     try {
       // Reconstruct per-turn footer metadata (durationMs / turnUsage) for
@@ -477,7 +479,7 @@ export function registerMessageCallbacks(
       if (!Array.isArray(raw)) return;
       const backendMessages = raw as ClaudeMessage[];
       if (sequence != null) {
-        window.__minAcceptedUpdateSequence = Math.max(minAcceptedSequence, sequence);
+        window.__minAcceptedUpdateSequence = sequence;
       }
       window.__messageBaseIndex = 0;
 
@@ -726,8 +728,7 @@ export function registerMessageCallbacks(
     const sequence = parseSequence(sequenceArg);
     // A tail extends the backend's last delivered baseline, which may still be waiting on our timer.
     flushPendingUpdateMessages();
-    const minAcceptedSequence = window.__minAcceptedUpdateSequence ?? 0;
-    if (sequence != null && sequence < minAcceptedSequence) return;
+    if (isStaleUpdate(sequence)) return;
 
     if (isStreamingRef.current && window.__lastStreamActivityAt !== undefined) {
       window.__lastStreamActivityAt = Date.now();
@@ -742,7 +743,7 @@ export function registerMessageCallbacks(
       const tail = JSON.parse(json) as ClaudeMessage[];
       if (!Array.isArray(tail)) return;
       if (sequence != null) {
-        window.__minAcceptedUpdateSequence = Math.max(minAcceptedSequence, sequence);
+        window.__minAcceptedUpdateSequence = sequence;
       }
       releaseFailedStreamStart(tail);
 
@@ -825,10 +826,7 @@ export function registerMessageCallbacks(
       stashDeferredTransitionUpdate(json, sequence);
       return;
     }
-    const minAcceptedSequence = window.__minAcceptedUpdateSequence ?? 0;
-    if (sequence != null && sequence < minAcceptedSequence) {
-      return;
-    }
+    if (isStaleUpdate(sequence) || isOlderSequence(sequence, pendingUpdateSequence)) return;
 
     // FIX: Bump stream stall watchdog — receiving updateMessages proves the
     // backend→frontend bridge is alive even between content deltas (e.g.,
@@ -1037,6 +1035,11 @@ export function registerMessageCallbacks(
   window.clearMessages = (barrierSequenceArg, transitionToken) => {
     if (!isCurrentSessionTransitionCallback(transitionToken)) return;
     if (getSessionTransitionPending() && !isSessionTransitionPreparing()) return;
+    const barrierSequence = parseSequence(barrierSequenceArg);
+    // An explicit transition owns its clear. A delayed, unscoped clear must
+    // not retire a more recent transcript or cancel its buffered render.
+    if (!getSessionTransitionPending() && (isOlderSequence(barrierSequence, window.__minAcceptedUpdateSequence)
+        || isOlderSequence(barrierSequence, pendingUpdateSequence))) return;
     advanceTranscriptIdentity();
     const committedTransition = commitPendingSessionTransition(transitionToken);
     // Advance the sequence barrier so any updateMessages still in flight from
@@ -1046,7 +1049,6 @@ export function registerMessageCallbacks(
     // time-window guard can stop it once that guard is released. The barrier is
     // the backend coalescer's post-reset updateSequence; stale snapshots carry a
     // strictly smaller sequence. Closes the "new session does not clear" race.
-    const barrierSequence = parseSequence(barrierSequenceArg);
     if (barrierSequence != null) {
       window.__minAcceptedUpdateSequence = Math.max(
         window.__minAcceptedUpdateSequence ?? 0,
@@ -1141,9 +1143,13 @@ export function registerMessageCallbacks(
         failCodexHistoryPage(info.pageId, 'Invalid Codex history page metadata');
         return;
       }
+      // A duplicate start must not discard received chunks or leave two timers.
+      if (pendingCodexHistoryPages.has(info.pageId)) return;
       pendingCodexHistoryPages.set(info.pageId, {
         sessionId: info.sessionId,
         mode: info.mode,
+        turnAtStart: turnIdCounterRef.current,
+        sequenceAtStart: window.__minAcceptedUpdateSequence ?? 0,
         batches: [],
         chunks: new Map(),
         timeoutId: setTimeout(() => {
@@ -1201,6 +1207,14 @@ export function registerMessageCallbacks(
         return;
       }
       const currentPageInfo = window.__codexHistoryPageInfo;
+      // Prepends merge into the current transcript. A replacement would
+      // discard a turn or live update received while this page was in flight.
+      if (pending.mode === 'replace' && (turnIdCounterRef.current !== pending.turnAtStart
+        || (window.__minAcceptedUpdateSequence ?? 0) > pending.sequenceAtStart
+        || (info.cursorReset && (isStreamingRef.current || window.__pendingStreamClientMessageId)))) {
+        failCodexHistoryPage(info.pageId, 'Codex history changed while loading; please retry');
+        return;
+      }
       if (pending.mode === 'prepend'
         && (!currentPageInfo
           || currentPageInfo.sessionId !== info.sessionId
@@ -1211,9 +1225,13 @@ export function registerMessageCallbacks(
         return;
       }
 
+      const pageMessages = pending.batches.flat();
+      if (pending.chunks.size > 0 || (info.loadedMessageCount != null && pageMessages.length !== info.loadedMessageCount)) {
+        failCodexHistoryPage(info.pageId, 'Incomplete Codex history page. Please retry.');
+        return;
+      }
       clearTimeout(pending.timeoutId);
       pendingCodexHistoryPages.delete(info.pageId);
-      const pageMessages = pending.batches.flat();
       const container = messagesContainerRef.current;
       const oldScrollHeight = container?.scrollHeight ?? 0;
       const oldScrollTop = container?.scrollTop ?? 0;
@@ -1224,8 +1242,11 @@ export function registerMessageCallbacks(
         ? storedPrependedCount
         : 0;
       const streamingIndexBeforePage = streamingMessageIndexRef.current;
+      if (pending.mode === 'replace') window.__messageBaseIndex = 0;
       setMessages((prev) => {
-        const next = pending.mode === 'replace' ? pageMessages : mergeCodexHistory(pageMessages, prev);
+        const next = pending.mode === 'replace'
+          ? appendOptimisticMessageIfMissing(prev, pageMessages)
+          : mergeCodexHistory(pageMessages, prev);
         const added = pending.mode === 'prepend' ? next.length - prev.length : 0;
         window.__prependedHistoryMessageCount = pending.mode === 'replace' ? 0 : prependedCount + added;
         if (pending.mode === 'prepend' && isStreamingRef.current && streamingMessageIndexRef.current >= 0) {
@@ -1452,7 +1473,7 @@ export function registerMessageCallbacks(
   // follow-up report into the previous turn's bubble.
   const applyInterTurnMessage = (json: string) => {
     try {
-      if (window.__sessionTransitioning) return;
+      if (window.__sessionTransitioning || options.currentProviderRef.current !== 'claude') return;
       const payload = JSON.parse(json) as { sessionId?: unknown; message?: unknown };
       if (typeof payload.sessionId !== 'string' || payload.sessionId !== currentSessionIdRef.current) return;
       const raw = payload.message as ClaudeRawMessage | undefined;

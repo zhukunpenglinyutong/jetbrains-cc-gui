@@ -79,7 +79,7 @@ for (const fontSizeLevel of [1, 2, 3, 6]) {
   });
 }
 
-test.beforeEach(async ({ page }) => {
+async function openChat(page: Page) {
   await page.addInitScript((appVersion) => {
     localStorage.setItem('lastSeenChangelogVersion', appVersion);
     localStorage.setItem('model-selection-state', JSON.stringify({
@@ -186,6 +186,37 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.input-editable')).toBeVisible();
   await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
   await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
+}
+
+test.beforeEach(async ({ page }) => openChat(page));
+
+test('keeps reordered history isolated in two windows sharing a session id', async ({ page, context }) => {
+  const second = await context.newPage();
+  await openChat(second);
+  const restore = async (target: Page, text: string) => {
+    await target.evaluate(content => {
+      const token = 'backend:restore';
+      window.sessionTransitionStarted!('shared-id', '', token);
+      window.updateMessages!(JSON.stringify([{ type: 'user', content }]), 12);
+      window.updateMessages!(JSON.stringify([{ type: 'user', content: 'old preview' }]), '11');
+      window.historyLoadComplete!(1, token);
+      window.clearMessages!(10, token);
+    }, text);
+    await expect(target.locator('.message.user .message-content')).toHaveText([text]);
+  };
+  await restore(page, 'first history');
+  await restore(second, 'second history');
+  await page.evaluate(() => {
+    const token = 'backend:next';
+    window.sessionTransitionStarted!('next-id', '', token);
+    window.clearMessages!(20, token);
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'new history' }]), 21);
+    window.historyLoadComplete!(1, token);
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'late old history' }]), 13);
+    window.clearMessages!(10);
+  });
+  await expect(page.locator('.message.user .message-content')).toHaveText(['new history']);
+  await expect(second.locator('.message.user .message-content')).toHaveText(['second history']);
 });
 
 /** The batch command card shows its title and count in separate nodes. */
@@ -696,6 +727,49 @@ test('Codex compact Stop and stale replies keep the conversation waiting for its
   expect(await sentMessages(page)).toEqual([]);
   await expect(page.locator('.toast-container')).not.toContainText('compact');
 });
+
+for (const source of ['legacy', 'native'] as const) {
+  test(`Codex retries an incomplete history page without losing the visible turn (${source})`, async ({ page }) => {
+    await switchToCodex(page);
+    const deliver = (pageId: 'initial' | 'interrupted' | 'retry') =>
+      page.evaluate(({ pageId, source }) => {
+        const sessionId = 'reset-thread';
+        const initial = pageId === 'initial';
+        const prepend = source === 'native' && !initial;
+        if (initial) window.setSessionId!(sessionId);
+        const info = {
+          pageId, sessionId, source, mode: prepend ? 'prepend' : 'replace',
+          fromTurn: initial ? 1 : 0, toTurn: prepend ? 1 : 2, totalTurns: 2, hasMore: initial,
+          cursorReset: !initial && !prepend, loadedMessageCount: initial || prepend ? 1 : 2,
+          cursor: initial ? 'cursor-1' : null, requestCursor: prepend ? 'cursor-1' : null,
+        };
+        const rows = initial ? ['visible turn'] : prepend ? ['earlier turn'] : ['earlier turn', 'visible turn'];
+        if (pageId === 'interrupted') rows.pop();
+        window.beginCodexHistoryPage!(JSON.stringify(info));
+        if (rows.length) {
+          window.appendCodexHistoryPageBatch!(pageId, JSON.stringify(rows.map(content => ({ type: 'user', content }))));
+        }
+        window.completeCodexHistoryPage!(JSON.stringify(info));
+      }, { pageId, source });
+    await deliver('initial');
+    const turns = page.locator('.message.user .message-content');
+    const earlier = page.locator('.collapsed-messages-indicator');
+    const requests = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+      .filter(line => line.startsWith('load_codex_history_page:'))
+      .map(line => JSON.parse(line.slice('load_codex_history_page:'.length))));
+    const expected = source === 'native' ? { cursor: 'cursor-1' } : { beforeTurn: 1 };
+    await expect(turns).toHaveText(['visible turn']);
+    await earlier.click();
+    await expect.poll(requests).toMatchObject([expected]);
+    await deliver('interrupted');
+    await expect(turns).toHaveText(['visible turn']);
+    await earlier.click();
+    await expect.poll(requests).toMatchObject([expected, expected]);
+    await deliver('retry');
+    await expect(turns).toHaveText(['earlier turn', 'visible turn']);
+    await expect(earlier).toHaveCount(0);
+  });
+}
 
 test('Codex growing item snapshots render before stream end after history restore', async ({ page }, testInfo) => {
   await switchToCodex(page);

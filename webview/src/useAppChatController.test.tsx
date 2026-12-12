@@ -42,6 +42,8 @@ beforeEach(() => {
   clearPendingStreamStart();
   window.__sessionTransitioning = false;
   window.__sessionTransitionToken = undefined;
+  window.__minAcceptedUpdateSequence = 0;
+  window.__deferredTransitionUpdateMessages = null;
   window.sendToJava = vi.fn();
   updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]);
 });
@@ -65,8 +67,50 @@ function renderSessionController(provider: 'claude' | 'codex' = 'claude') {
   return hook;
 }
 
+function permutations<T>(events: readonly T[]): T[][] {
+  if (events.length === 0) return [[]];
+  return events.flatMap((event, index) =>
+    permutations(events.filter((_, i) => i !== index)).map(rest => [event, ...rest]));
+}
+
 describe('session lifecycle through the registered bridge callbacks', () => {
   const attachment = { id: 'queued-file', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' };
+
+  it('retains the newest history across all 120 orders of clear, completion and three snapshots', () => {
+    const { result } = renderSessionController();
+    const orders = permutations(['stale', 'preview', 'latest', 'clear', 'complete'] as const);
+    expect(orders).toHaveLength(120);
+    for (const [i, order] of orders.entries()) {
+      const barrier = 10 * (i + 1);
+      const target = `session-${i}`;
+      const snapshot = (content: string, sequence: number) =>
+        window.updateMessages!(JSON.stringify([{ type: 'user', content }]), String(sequence));
+      act(() => result.current.controller.loadHistorySession(target, 'claude'));
+      const token = lastRequest('load_session').transitionToken;
+      const deliver = {
+        stale: () => snapshot('outgoing session', barrier - 1),
+        preview: () => snapshot('preview', barrier + 1),
+        latest: () => snapshot(target, barrier + 2),
+        clear: () => window.clearMessages!(barrier, token),
+        complete: () => window.historyLoadComplete!(1, token),
+      };
+      act(() => { for (const event of order) deliver[event](); });
+      const trace = order.join(' → ');
+      expect(getSessionTransitionPending(), trace).toBe(false);
+      expect(result.current.session.currentSessionId, trace).toBe(target);
+      expect(result.current.messages.messages.map(m => m.content), trace).toEqual([target]);
+      expect(window.__minAcceptedUpdateSequence, trace).toBe(barrier + 2);
+    }
+  });
+
+  it('ignores a delayed unscoped clear older than the rendered transcript', () => {
+    const { result } = renderSessionController();
+    act(() => window.updateMessages!(JSON.stringify([{ type: 'user', content: 'already restored' }]), 12));
+    act(() => window.clearMessages!('10'));
+    expect(result.current.messages.messages.map(m => m.content)).toEqual(['already restored']);
+    act(() => window.clearMessages!(13));
+    expect(result.current.messages.messages).toEqual([]);
+  });
 
   it('keeps the old conversation and attached queue after failed cleanup, then resumes one send', () => {
     const { result } = renderSessionController();

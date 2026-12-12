@@ -994,6 +994,8 @@ interface Window {
   /** Re-schedule deferred delta rendering once the pending snapshot has been applied. */
   __flushDeferredStreamingRenders?: () => void;
   __minAcceptedUpdateSequence?: number;
+  /** Positive sequence already seen before the current live turn started. */
+  __previousTurnSequence?: number;
   /** Number of paged history messages prepended ahead of the backend session snapshot. */
   __prependedHistoryMessageCount?: number;
   /** Backend index represented by the first non-prepended message; zero means its full prefix is present. */

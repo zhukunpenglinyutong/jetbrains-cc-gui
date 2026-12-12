@@ -64,7 +64,7 @@ public class ChatWindowDelegateUnreadTest {
         final AtomicBoolean ready = new AtomicBoolean(true);
         final AtomicBoolean disposed = new AtomicBoolean();
         final AtomicInteger saves = new AtomicInteger();
-        final AtomicReference<ClaudeSession> session = new AtomicReference<>();
+        final AtomicReference<ClaudeSession> session = new AtomicReference<>(new ClaudeSession(null, null, null, null));
         final AtomicReference<Tab> tab = new AtomicReference<>(new Tab());
         final ArrayDeque<Runnable> queue = new ArrayDeque<>();
         final JPanel panel = new JPanel() {
@@ -87,6 +87,112 @@ public class ChatWindowDelegateUnreadTest {
                 });
         final ChatWindowDelegate delegate = new ChatWindowDelegate(host, queue::add);
         void drain() { while (!queue.isEmpty()) queue.removeFirst().run(); }
+
+        ClaudeSession open(String id) {
+            ClaudeSession next = new ClaudeSession(null, null, null, null);
+            next.getState().setSessionId(id);
+            session.set(next);
+            delegate.bindExecutionState();
+            return next;
+        }
+    }
+
+    @Test
+    public void queuedNotificationsCannotFollowAReusedSessionIdOrProviderSwitch() {
+        for (boolean failure : new boolean[]{false, true}) {
+            for (String change : new String[]{"replacement", "provider", "runtime", "history"}) {
+                Fixture f = new Fixture();
+                ClaudeSession original = f.open("shared");
+                f.drain();
+                if (failure) f.delegate.onTurnFailed();
+                else f.delegate.onAssistantActivity();
+                switch (change) {
+                    case "replacement" -> f.open("shared");
+                    case "provider" -> original.setProvider("codex");
+                    case "runtime" -> original.getState().rotateRuntimeSessionEpoch();
+                    case "history" -> original.getState().setRestoredSessionId("other");
+                }
+                f.drain();
+                String context = change + (failure ? " failure" : " activity");
+                assertFalse(context, f.delegate.hasUnread());
+                assertNull(context, f.tab.get().icon.get());
+                assertEquals(context, 0, f.saves.get());
+                f.delegate.dispose();
+            }
+        }
+    }
+
+    @Test
+    public void pendingActivityDoesNotSuppressTheNextBindingOrAnotherTab() {
+        Fixture f = new Fixture();
+        Fixture peer = new Fixture();
+        f.open("shared");
+        peer.open("shared");
+        f.drain();
+        peer.drain();
+        f.delegate.onAssistantActivity();
+        peer.delegate.onAssistantActivity();
+        f.open("shared");
+        for (int i = 0; i < 100; i++) f.delegate.onAssistantActivity();
+        f.queue.removeFirst().run();
+        assertFalse(f.delegate.hasUnread());
+        f.drain();
+        peer.drain();
+        assertTrue(f.delegate.hasUnread());
+        assertTrue(peer.delegate.hasUnread());
+        assertEquals(1, f.saves.get());
+        assertEquals(1, peer.saves.get());
+        f.delegate.dispose();
+        peer.delegate.dispose();
+    }
+
+    @Test
+    public void queuedActivitySurvivesProviderIdDiscoveryDuringALiveTurn() {
+        Fixture f = new Fixture();
+        ClaudeSession session = f.open(null);
+        session.getState().beginTurn();
+        f.delegate.onAssistantActivity();
+        session.getState().setSessionId("assigned");
+        f.drain();
+        assertTrue(f.delegate.hasUnread());
+        assertEquals(1, f.saves.get());
+        f.delegate.dispose();
+    }
+
+    @Test
+    public void queuedReadDoesNotClearTheReplacementTabsRestoredUnreadBadge() {
+        Fixture f = new Fixture();
+        f.open("first");
+        f.delegate.restoreUnread(true);
+        f.drain();
+        f.selected.set(true);
+        f.delegate.markTabReadIfVisible();
+        f.open("second");
+        f.delegate.restoreUnread(true);
+        f.drain();
+        assertTrue(f.delegate.hasUnread());
+        assertEquals(0, f.saves.get());
+        f.delegate.dispose();
+    }
+
+    @Test
+    public void delayedFailureCannotReplaceTheNextTurnsIndicator() {
+        Fixture f = new Fixture();
+        ClaudeSession session = f.open("same");
+        session.getState().beginTurn();
+        SessionExecutionState execution = session.getState().getExecutionState();
+        assertTrue(execution.finish(execution.currentTurn(), SessionExecutionState.Outcome.FAILED));
+        f.drain();
+        f.delegate.onTurnFailed(session);
+        session.getState().beginTurn();
+        f.delegate.updateTabStatus(ChatWindowDelegate.TabAnswerStatus.ANSWERING);
+        f.drain();
+        assertEquals(0, f.saves.get());
+        assertNotNull(f.tab.get().icon.get());
+        f.delegate.updateTabStatus(ChatWindowDelegate.TabAnswerStatus.IDLE);
+        f.drain();
+        assertNull(f.tab.get().icon.get());
+        f.delegate.dispose();
     }
 
     @Test

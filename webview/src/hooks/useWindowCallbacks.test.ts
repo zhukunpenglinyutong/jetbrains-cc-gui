@@ -2,7 +2,7 @@ import { createElement, useState } from 'react';
 import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { useWindowCallbacks } from './useWindowCallbacks.js';
 import type { UseWindowCallbacksOptions } from './useWindowCallbacks.js';
-import type { ClaudeMessage } from '../types/index.js';
+import type { ClaudeMessage, CodexHistoryPageInfo } from '../types/index.js';
 import { forceWebviewRepaint } from '../utils/forceWebviewRepaint.js';
 import { CODEX_SUBAGENT_STATUS_SETTLED_EVENT, trackCodexStatusRequest, trackCodexSubagentTasks } from '../utils/codexStatusRequestTracker';
 import type { SubagentHistoryResponse } from '../types/subagent';
@@ -950,6 +950,82 @@ describe('useWindowCallbacks integration', () => {
 
     expect(buffer.current.map(message => message.content)).toEqual(['replacement']);
     expect(window.__prependedHistoryMessageCount).toBe(0);
+  });
+
+  it.each(['missing batch', 'duplicate batch', 'unfinished transfer'])(
+    'keeps the visible conversation and cursor on an incomplete Codex page (%s)', problem => {
+      const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'current' }]);
+      opts.currentSessionIdRef.current = 'session-1';
+      opts.currentProviderRef.current = 'codex';
+      renderHook(() => useWindowCallbacks(opts));
+      const current: CodexHistoryPageInfo = {
+        pageId: 'current', sessionId: 'session-1', mode: 'replace', source: 'native',
+        fromTurn: 0, toTurn: 0, totalTurns: 0, hasMore: true, cursor: 'older', loadedMessageCount: 1,
+      };
+      window.__codexHistoryPageInfo = current;
+      const page = { ...current, pageId: 'incomplete', hasMore: false, cursor: null };
+      const batch = JSON.stringify([{ type: 'user', content: 'partial' }]);
+      act(() => {
+        window.beginCodexHistoryPage!(JSON.stringify(page));
+        if (problem !== 'missing batch') window.appendCodexHistoryPageBatch!(page.pageId, batch);
+        if (problem === 'duplicate batch') window.appendCodexHistoryPageBatch!(page.pageId, batch);
+        if (problem === 'unfinished transfer') window.appendCodexHistoryPageChunk!(page.pageId, '[', 'part', false);
+        window.completeCodexHistoryPage!(JSON.stringify(page));
+        window.completeCodexHistoryPage!(JSON.stringify(page));
+      });
+      expect(buffer.current.map(message => message.content)).toEqual(['current']);
+      expect(window.__codexHistoryPageInfo).toBe(current);
+      expect(opts.addToast).toHaveBeenCalledTimes(1);
+    });
+
+  it('keeps received chunks across a repeated Codex page start and cancels its timeout on success', () => {
+    vi.useFakeTimers();
+    const { opts, buffer } = createOptsWithMessages([]);
+    opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
+    renderHook(() => useWindowCallbacks(opts));
+    window.__messageBaseIndex = 15;
+    const page = JSON.stringify({ pageId: 'p', sessionId: 'session-1', mode: 'replace', loadedMessageCount: 1 });
+    act(() => {
+      window.beginCodexHistoryPage!(page);
+      window.appendCodexHistoryPageChunk!('p', '[{"type":"user",', 'transfer', false);
+      window.beginCodexHistoryPage!(page);
+      window.appendCodexHistoryPageChunk!('p', '"content":"restored"}]', 'transfer', true);
+      window.completeCodexHistoryPage!(page);
+      vi.advanceTimersByTime(30_001);
+    });
+    expect(buffer.current.map(message => message.content)).toEqual(['restored']);
+    expect(window.__messageBaseIndex).toBe(0);
+    expect(opts.addToast).not.toHaveBeenCalled();
+  });
+
+  it.each(['stream', 'snapshot', 'submission'])('does not replace a newer %s with a late Codex page', newer => {
+    const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'live' }]);
+    opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
+    renderHook(() => useWindowCallbacks(opts));
+    const page = JSON.stringify({ pageId: 'p', sessionId: 'session-1', mode: 'replace', cursorReset: true, loadedMessageCount: 1 });
+    const settleLoader = vi.fn();
+    window.addEventListener('codex-history-page-error', settleLoader);
+    act(() => {
+      window.beginCodexHistoryPage!(page);
+      window.appendCodexHistoryPageBatch!('p', JSON.stringify([{ type: 'user', content: 'earlier' }]));
+      if (newer === 'snapshot') window.updateMessages!(JSON.stringify([{ type: 'user', content: 'sent' }]), 20);
+      else if (newer === 'submission') {
+        buffer.current = [...buffer.current, { type: 'user', content: 'sent', isOptimistic: true }];
+        window.__pendingStreamClientMessageId = 'outgoing';
+      } else window.onStreamStart!();
+    });
+    const live = buffer.current;
+    try {
+      act(() => window.completeCodexHistoryPage!(page));
+      expect(buffer.current).toBe(live);
+      expect(settleLoader).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('codex-history-page-error', settleLoader);
+      delete window.__pendingStreamClientMessageId;
+      if (newer === 'stream') act(() => window.onStreamEnd!());
+    }
   });
 
   it('keeps the streaming assistant index aligned when history is prepended', () => {

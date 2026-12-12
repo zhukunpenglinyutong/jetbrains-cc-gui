@@ -54,6 +54,41 @@ describe('Codex native snapshots at stream end', () => {
     if (window.__stallWatchdogInterval != null) clearInterval(window.__stallWatchdogInterval);
     vi.useRealTimers();
   });
+  it.each(['full', 'tail'])('ignores a replay of the previous turn’s final %s during a new turn', kind => {
+    const state = harness();
+    const old = snapshot('old');
+    window.updateMessages!(JSON.stringify([user, old]), 10);
+    window.onStreamEnd!(10);
+    window.onStreamStart!();
+    window.onContentDelta!('new');
+    const before = state.getMessages();
+    if (kind === 'full') window.updateMessages!(JSON.stringify([user, old]), '10');
+    else window.updateMessageTail!(JSON.stringify([old]), 1, 10);
+    vi.advanceTimersByTime(16);
+    expect(state.options.streamingContentRef.current).toBe('new');
+    expect(state.getMessages()).toEqual(before);
+    window.updateMessages!(JSON.stringify([user, old, snapshot('new', 'next')]), 11);
+    window.onStreamEnd!(11);
+    expect(state.getMessages().map(message => message.content)).toEqual(['question', 'old', 'new']);
+  });
+  it('coalesces by sequence even when an older snapshot arrives last within the frame', () => {
+    const state = harness();
+    const send = (content: string, sequence?: number) =>
+      window.updateMessages!(JSON.stringify([user, snapshot(content)]), sequence);
+    send('preview', 8);
+    send('done', 9);
+    send('longer but superseded preview', 8);
+    vi.advanceTimersByTime(16);
+    expect(state.getMessages().at(-1)?.content).toBe('done');
+    expect(window.__minAcceptedUpdateSequence).toBe(9);
+    send('final', 9);
+    vi.advanceTimersByTime(16);
+    expect(state.getMessages().at(-1)?.content).toBe('final');
+    send('legacy first');
+    send('legacy second');
+    window.onStreamEnd!();
+    expect(state.getMessages().at(-1)?.content).toBe('legacy second');
+  });
   it('keeps the turn duration on the rendered message when a turn has several native items', () => {
     const state = harness();
     window.updateMessages!(JSON.stringify([user, snapshot('先检查代码', 'commentary'), snapshot('完成', 'final')]));

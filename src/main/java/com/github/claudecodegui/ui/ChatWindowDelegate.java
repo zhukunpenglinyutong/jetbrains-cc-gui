@@ -77,6 +77,7 @@ import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -164,7 +165,7 @@ public class ChatWindowDelegate {
 
     private final DelegateHost host;
     private final Consumer<Runnable> uiScheduler;
-    private final AtomicBoolean unreadUpdateQueued = new AtomicBoolean();
+    private final AtomicReference<SessionExecutionState> pendingActivity = new AtomicReference<>();
     private final AtomicBoolean executionUpdateQueued = new AtomicBoolean();
     private SessionState observedExecutionOwner;
     private boolean executionObserverDisposed;
@@ -248,14 +249,33 @@ public class ChatWindowDelegate {
         }
     }
 
-    /** Coalesce streaming notifications; already-unread tabs do no additional EDT work. */
+    // Rebinding a provider, runtime or history replaces this object. An ID assigned
+    // during a live turn preserves it, so a pending reply still belongs to the tab.
+    private SessionExecutionState currentExecution() {
+        ClaudeSession session = host.getSession();
+        return session == null ? null : session.getState().getExecutionState();
+    }
+
     public void onAssistantActivity() {
-        if (host.isDisposed() || unread || !unreadUpdateQueued.compareAndSet(false, true)) {
+        onAssistantActivity(host.getSession());
+    }
+
+    /** Coalesce streaming notifications per binding, even when the EDT is behind. */
+    public void onAssistantActivity(ClaudeSession source) {
+        if (source == null || host.isDisposed() || unread) {
             return;
         }
+        SessionExecutionState owner = source.getState().getExecutionState();
+        SessionExecutionState pending;
+        do {
+            pending = pendingActivity.get();
+            if (pending == owner || currentExecution() != owner) {
+                return;
+            }
+        } while (!pendingActivity.compareAndSet(pending, owner));
         uiScheduler.accept(() -> {
-            unreadUpdateQueued.set(false);
-            if (host.isDisposed() || isChatVisibleForReading() || unread) {
+            if (!pendingActivity.compareAndSet(owner, null) || host.isDisposed()
+                    || currentExecution() != owner || isChatVisibleForReading() || unread) {
                 return;
             }
             unread = true;
@@ -273,8 +293,10 @@ public class ChatWindowDelegate {
         if (!unread && !failedTurn) {
             return;
         }
+        SessionExecutionState owner = currentExecution();
         uiScheduler.accept(() -> {
-            if (!host.isDisposed() && (unread || failedTurn) && isChatVisibleForReading()) {
+            if (!host.isDisposed() && currentExecution() == owner
+                    && (unread || failedTurn) && isChatVisibleForReading()) {
                 unread = false;
                 failedTurn = false;
                 renderTabIndicator();
@@ -295,8 +317,17 @@ public class ChatWindowDelegate {
      * failure is read, so it does not disappear before the user looks at the tab.
      */
     public void onTurnFailed() {
+        onTurnFailed(host.getSession());
+    }
+
+    public void onTurnFailed(ClaudeSession source) {
+        if (source == null || host.isDisposed()) {
+            return;
+        }
+        // A newer turn on the same binding also supersedes a queued failure.
+        Object turn = source.getState().getTurnOwner();
         uiScheduler.accept(() -> {
-            if (host.isDisposed()) {
+            if (host.isDisposed() || host.getSession() != source || !source.getState().isCurrentTurn(turn)) {
                 return;
             }
             if (isChatVisibleForReading()) {
