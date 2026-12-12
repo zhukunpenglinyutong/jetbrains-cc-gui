@@ -94,21 +94,21 @@ public final class StreamDeltaThrottler {
     }
 
     private void flushPending() {
-        final String text;
-        synchronized (lock) {
-            scheduled = false;
-            if (pending.length() == 0) {
-                lastFlushAtMs = nowSupplier.getAsLong();
+        synchronized (this.lock) {
+            this.scheduled = false;
+            this.lastFlushAtMs = this.nowSupplier.getAsLong();
+            if (this.pending.length() == 0) {
                 return;
             }
-            text = pending.toString();
-            pending.setLength(0);
-            lastFlushAtMs = nowSupplier.getAsLong();
-        }
-
-        if (!disposed) {
+            String text = this.pending.toString();
+            this.pending.setLength(0);
+            if (this.disposed) {
+                return;
+            }
+            // A concurrent flushNow must wait until these deltas have been queued
+            // before its caller publishes a block reset or replay boundary.
             try {
-                flushConsumer.accept(text);
+                this.flushConsumer.accept(text);
             } catch (Exception e) {
                 // FIX: Prevent consumer exceptions from killing the scheduler thread.
                 // A failed flush (e.g., JCEF callJavaScript error) must not stop

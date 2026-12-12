@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import type { ClaudeMessage } from '../types';
+import { findStreamingAssistantIndex } from '../utils/turnScope';
 
 /** A single block inside `raw.message.content`. */
 interface ContentBlock {
@@ -16,6 +17,24 @@ export const THROTTLE_INTERVAL = 33;
 interface StreamingBlockBoundary {
   contentLength: number;
   thinkingLength: number;
+}
+
+interface PendingStreamingBlock {
+  block: ContentBlock;
+  closedAt: number;
+}
+
+export type ReplaySnapshotState = 'waiting' | 'timedOut' | null;
+
+/** Create a row for deltas that arrive before the backend assistant snapshot. */
+export function createStreamingAssistantMessage(): ClaudeMessage {
+  return {
+    type: 'assistant',
+    content: '',
+    isStreaming: true,
+    timestamp: new Date().toISOString(),
+    raw: { message: { content: [] } },
+  };
 }
 
 interface UseStreamingMessagesReturn {
@@ -40,12 +59,15 @@ interface UseStreamingMessagesReturn {
   turnIdCounterRef: React.MutableRefObject<number>;
   recordStreamingBlockReset: () => void;
   clearStreamingBlockResets: () => void;
+  replaySnapshotStateRef: React.MutableRefObject<ReplaySnapshotState>;
+  seedReplayStreamingBaseline: (baselineJson: string) => void;
 
   // Helper functions
   findLastAssistantIndex: (list: ClaudeMessage[]) => number;
   extractRawBlocks: (raw: unknown) => ContentBlock[];
   getOrCreateStreamingAssistantIndex: (list: ClaudeMessage[]) => number;
   patchAssistantForStreaming: (assistant: ClaudeMessage) => ClaudeMessage;
+  captureStreamingAssistantPatch: () => (assistant: ClaudeMessage) => ClaudeMessage;
 
   // Reset function
   resetStreamingState: () => void;
@@ -75,6 +97,7 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
   const streamingTurnIdRef = useRef(-1);
   const turnIdCounterRef = useRef(0);
   const streamingBlockBoundariesRef = useRef<StreamingBlockBoundary[]>([]);
+  const replaySnapshotStateRef = useRef<ReplaySnapshotState>(null);
 
   const recordStreamingBlockReset = (): void => {
     streamingBlockBoundariesRef.current.push({
@@ -107,8 +130,10 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     blocks: ContentBlock[],
     kind: 'text' | 'thinking',
     cumulative: string,
+    blockBoundaries: readonly StreamingBlockBoundary[],
+    pendingBlocks: PendingStreamingBlock[],
   ): ContentBlock[] => {
-    if (!cumulative || streamingBlockBoundariesRef.current.length === 0) {
+    if (!cumulative || blockBoundaries.length === 0) {
       return blocks;
     }
 
@@ -123,13 +148,13 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     });
 
     const boundaries: number[] = [0];
-    for (const boundary of streamingBlockBoundariesRef.current.map((item) =>
-      kind === 'thinking' ? item.thinkingLength : item.contentLength)) {
-      if (boundary >= cumulative.length || boundaries[boundaries.length - 1] === boundary) {
-        continue;
-      }
-      boundaries.push(boundary);
-    }
+    const closingOrder = new Map<number, number>();
+    blockBoundaries.forEach((item, index) => {
+      const offset = kind === 'thinking' ? item.thinkingLength : item.contentLength;
+      if (offset <= 0 || offset > cumulative.length || closingOrder.has(offset)) return;
+      closingOrder.set(offset, index);
+      if (offset < cumulative.length) boundaries.push(offset);
+    });
 
     const segments = boundaries.map((start, index) => ({
       start,
@@ -186,15 +211,15 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
       nextBlocks[blockIndex] = setBlockText(nextBlocks[blockIndex], expectedText);
     }
 
-    // The remaining segments have no backend block yet. Append them after the
-    // snapshot so existing structural-block order stays intact.
+    // Keep unmaterialized segments in their shared boundary order. Processing
+    // text and thinking separately must not move later reasoning before prose.
     for (let i = blockIndexes.length; i < segments.length; i += 1) {
       const { start, end } = segments[i];
       const segment = cumulative.slice(start, end);
       const newBlock: ContentBlock = kind === 'thinking'
         ? { type: 'thinking', thinking: segment, text: segment }
         : { type: 'text', text: segment };
-      nextBlocks = [...nextBlocks, newBlock];
+      pendingBlocks.push({ block: newBlock, closedAt: closingOrder.get(end) ?? Infinity });
     }
 
     return nextBlocks;
@@ -371,20 +396,14 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     if (currentIdx >= 0 && currentIdx < list.length && list[currentIdx]?.type === 'assistant') {
       return currentIdx;
     }
-    const lastAssistantIdx = findLastAssistantIndex(list);
+    const lastAssistantIdx = findStreamingAssistantIndex(list);
     if (lastAssistantIdx >= 0) {
       streamingMessageIndexRef.current = lastAssistantIdx;
       return lastAssistantIdx;
     }
     // No assistant: append a placeholder (mutates the list)
     streamingMessageIndexRef.current = list.length;
-    list.push({
-      type: 'assistant',
-      content: '',
-      isStreaming: true,
-      timestamp: new Date().toISOString(),
-      raw: { message: { content: [] } } as ClaudeMessage['raw'],
-    });
+    list.push({ ...createStreamingAssistantMessage(), __turnId: streamingTurnIdRef.current });
     return streamingMessageIndexRef.current;
   };
 
@@ -394,8 +413,12 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
   // the UI renders primarily from raw blocks. A matching delta buffer can
   // advance the snapshot as a whole or extend a matching trailing block
   // without changing earlier snapshot text.
-  const patchAssistantForStreaming = (assistant: ClaudeMessage): ClaudeMessage => {
-    const deltaContent = streamingContentRef.current || '';
+  const patchAssistant = (
+    assistant: ClaudeMessage,
+    deltaContent: string,
+    deltaThinking: string,
+    blockBoundaries: readonly StreamingBlockBoundary[],
+  ): ClaudeMessage => {
     const snapshotBlocks = extractRawBlocks(assistant.raw);
     const snapshotText = getTextContent(snapshotBlocks);
     const summary = assistant.content || '';
@@ -406,35 +429,25 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     // text, their trailing block can still match after an earlier revision.
     const deltaForBlockResets = bestContent === deltaContent || backendContent === snapshotText ? deltaContent : '';
 
-    const deltaThinking = streamingThinkingRef.current || '';
     let patchedRaw = assistant.raw;
-
-    if (patchedRaw && typeof patchedRaw === 'object') {
-      const rawObj = patchedRaw as Record<string, unknown>;
-      const msg = rawObj.message as Record<string, unknown> | undefined;
-
-      let blocks = snapshotBlocks;
-      blocks = materializePendingStreamingBlocks(blocks, 'thinking', deltaThinking);
-      const textBlocks = materializePendingStreamingBlocks(blocks, 'text', deltaForBlockResets);
-      if (textBlocks !== blocks && bestContent !== deltaContent) {
-        const renderedText = getTextContent(textBlocks);
+    const rawObj = patchedRaw && typeof patchedRaw === 'object' ? patchedRaw : null;
+    if (rawObj || deltaThinking) {
+      const pendingBlocks: PendingStreamingBlock[] = [];
+      const thinkingBlocks = materializePendingStreamingBlocks(snapshotBlocks, 'thinking', deltaThinking, blockBoundaries, pendingBlocks);
+      const textBlocks = materializePendingStreamingBlocks(thinkingBlocks, 'text', deltaForBlockResets, blockBoundaries, pendingBlocks);
+      const mergedBlocks = pendingBlocks.length > 0
+        ? [...textBlocks, ...pendingBlocks.sort((a, b) => a.closedAt - b.closedAt).map(({ block }) => block)]
+        : textBlocks;
+      if (mergedBlocks !== thinkingBlocks && bestContent !== deltaContent) {
+        const renderedText = getTextContent(mergedBlocks);
         if (renderedText.startsWith(bestContent)) {
           bestContent = renderedText;
         }
       }
-      blocks = syncThinkingBlocksWithContent(textBlocks, deltaThinking);
-      blocks = syncTextBlocksWithContent(blocks, bestContent);
-
-      patchedRaw = (msg
-        ? { ...rawObj, message: { ...msg, content: blocks } }
-        : { ...rawObj, content: blocks }) as ClaudeMessage['raw'];
-    } else if (deltaThinking) {
-      let blocks: ContentBlock[] = [];
-      blocks = materializePendingStreamingBlocks(blocks, 'thinking', deltaThinking);
-      blocks = materializePendingStreamingBlocks(blocks, 'text', deltaForBlockResets);
-      blocks = syncThinkingBlocksWithContent(blocks, deltaThinking);
-      blocks = syncTextBlocksWithContent(blocks, bestContent);
-      patchedRaw = { message: { content: blocks } } as ClaudeMessage['raw'];
+      const blocks = syncTextBlocksWithContent(syncThinkingBlocksWithContent(mergedBlocks, deltaThinking), bestContent);
+      patchedRaw = (rawObj && !rawObj.message
+        ? { ...rawObj, content: blocks }
+        : { ...rawObj, message: { ...rawObj?.message, content: blocks } }) as ClaudeMessage['raw'];
     }
 
     return {
@@ -445,7 +458,43 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     } as ClaudeMessage;
   };
 
-  // Reset all streaming state
+  const patchAssistantForStreaming = (assistant: ClaudeMessage): ClaudeMessage => patchAssistant(
+    assistant, streamingContentRef.current, streamingThinkingRef.current, streamingBlockBoundariesRef.current,
+  );
+
+  const captureStreamingAssistantPatch = () => {
+    const content = streamingContentRef.current;
+    const thinking = streamingThinkingRef.current;
+    const boundaries = [...streamingBlockBoundariesRef.current];
+    return (assistant: ClaudeMessage): ClaudeMessage => patchAssistant(assistant, content, thinking, boundaries);
+  };
+
+  const seedReplayStreamingBaseline = (baselineJson: string): void => {
+    // A malformed baseline must not abort onStreamStart after it marked the replay
+    // pending: that would suppress every later delta until stream end. Fall back to
+    // the empty baseline and let the authoritative snapshot rebuild the text.
+    try {
+      const baseline = JSON.parse(baselineJson) as {
+        content?: unknown;
+        thinking?: unknown;
+        boundaries?: unknown;
+      };
+      streamingContentRef.current = typeof baseline.content === 'string' ? baseline.content : '';
+      streamingThinkingRef.current = typeof baseline.thinking === 'string' ? baseline.thinking : '';
+      streamingBlockBoundariesRef.current = Array.isArray(baseline.boundaries)
+        ? baseline.boundaries.filter((item): item is StreamingBlockBoundary => (
+            Boolean(item)
+            && typeof (item as StreamingBlockBoundary).contentLength === 'number'
+            && typeof (item as StreamingBlockBoundary).thinkingLength === 'number'
+          ))
+        : [];
+    } catch {
+      streamingContentRef.current = '';
+      streamingThinkingRef.current = '';
+      streamingBlockBoundariesRef.current = [];
+    }
+  };
+
   const resetStreamingState = () => {
     streamingContentRef.current = '';
     streamingThinkingRef.current = '';
@@ -455,6 +504,7 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     autoExpandedThinkingKeysRef.current.clear();
     streamingTurnIdRef.current = -1;
     clearStreamingBlockResets();
+    replaySnapshotStateRef.current = null;
 
     if (contentUpdateTimeoutRef.current != null) {
       clearTimeout(contentUpdateTimeoutRef.current);
@@ -488,12 +538,15 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     turnIdCounterRef,
     recordStreamingBlockReset,
     clearStreamingBlockResets,
+    replaySnapshotStateRef,
+    seedReplayStreamingBaseline,
 
     // Helper functions
     findLastAssistantIndex,
     extractRawBlocks,
     getOrCreateStreamingAssistantIndex,
     patchAssistantForStreaming,
+    captureStreamingAssistantPatch,
 
     // Reset function
     resetStreamingState,

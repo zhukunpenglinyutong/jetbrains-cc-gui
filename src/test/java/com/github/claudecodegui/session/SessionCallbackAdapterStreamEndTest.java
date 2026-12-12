@@ -280,4 +280,24 @@ public class SessionCallbackAdapterStreamEndTest {
         assertTrue(jsTarget.calls.contains("onThinkingDelta:thinking-tail"));
         adapter.deactivate();
     }
+
+    /** Recovery preserves a block reset until the next text or thinking delta arrives. */
+    @Test
+    public void replayReportsBlockResetUntilNextDelta() {
+        SessionCallbackAdapter adapter = new SessionCallbackAdapter(
+                null, (name, args) -> { }, null, () -> true, null);
+        try {
+            assertFalse(adapter.flushPendingDeltasForReplay());
+            adapter.onBlockReset();
+            assertTrue(adapter.flushPendingDeltasForReplay());
+            adapter.onThinkingDelta("next segment");
+            assertFalse(adapter.flushPendingDeltasForReplay());
+            adapter.onThinkingStatusChanged(true);
+            assertTrue(adapter.isThinking());
+            adapter.onThinkingStatusChanged(false);
+            assertFalse(adapter.isThinking());
+        } finally {
+            adapter.dispose();
+        }
+    }
 }

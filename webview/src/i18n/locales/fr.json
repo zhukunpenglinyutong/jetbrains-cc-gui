@@ -211,7 +211,6 @@
       "nativeInProgress": "Compactage du contexte",
       "nativeFailed": "Échec du compactage",
       "nativeInterrupted": "Compactage interrompu",
-      "writerOccupied": "Le verrou d’écriture natif de cette conversation est occupé. Il peut être détenu par le moteur de ce plugin ou un autre processus Codex. Vérifiez si la conversation reste chargée dans une autre fenêtre ou en arrière-plan.",
       "manual": "Manuel",
       "auto": "Automatique",
       "timeUnknown": "Heure inconnue",

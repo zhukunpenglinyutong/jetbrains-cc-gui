@@ -853,9 +853,9 @@ interface Window {
   // ============================================================================
 
   /**
-   * Stream start callback - called when streaming begins
+   * Starts streaming. Replay may carry pre-boundary text, thinking and block offsets for delta providers.
    */
-  onStreamStart?: (mode?: string | boolean) => void;
+  onStreamStart?: (mode?: string | boolean, replayBaselineJson?: string, replaySequence?: string) => void;
 
   /**
    * Content delta callback - called when a content delta is received

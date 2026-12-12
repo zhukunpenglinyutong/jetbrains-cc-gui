@@ -260,7 +260,6 @@
       "nativeInProgress": "正在压缩上下文",
       "nativeFailed": "上下文压缩失败",
       "nativeInterrupted": "上下文压缩已中断",
-      "writerOccupied": "此会话的原生写入锁正在被占用。可能由本插件的运行时或其他 Codex 进程持有；请检查同一会话是否仍在其他窗口或后台加载。",
       "manual": "手动",
       "auto": "自动",
       "timeUnknown": "时间未知",

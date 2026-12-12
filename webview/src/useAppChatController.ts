@@ -216,8 +216,10 @@ export const useAppChatController = ({
     lastContentUpdateRef, lastThinkingUpdateRef, autoExpandedThinkingKeysRef,
     streamingTurnIdRef, turnIdCounterRef, recordStreamingBlockReset,
     clearStreamingBlockResets,
+    replaySnapshotStateRef, seedReplayStreamingBaseline,
     findLastAssistantIndex, extractRawBlocks,
     getOrCreateStreamingAssistantIndex, patchAssistantForStreaming,
+    captureStreamingAssistantPatch,
   } = useStreamingMessages();
 
   // Ref indirection breaks a hook-ordering cycle: useSessionManagement wants the
@@ -282,10 +284,12 @@ export const useAppChatController = ({
     streamingMessageIndexRef,
     streamingTurnIdRef, turnIdCounterRef, recordStreamingBlockReset,
     clearStreamingBlockResets,
+    replaySnapshotStateRef, seedReplayStreamingBaseline,
     lastContentUpdateRef, contentUpdateTimeoutRef,
     lastThinkingUpdateRef, thinkingUpdateTimeoutRef,
     findLastAssistantIndex, extractRawBlocks,
     getOrCreateStreamingAssistantIndex, patchAssistantForStreaming,
+    captureStreamingAssistantPatch,
     syncActiveProviderModelMapping,
     openPermissionDialog, openAskUserQuestionDialog, openPlanApprovalDialog,
     forceClosePermissionDialog, forceCloseAskUserQuestionDialog, forceClosePlanApprovalDialog,

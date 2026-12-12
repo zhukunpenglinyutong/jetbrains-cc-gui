@@ -211,7 +211,6 @@
       "nativeInProgress": "Compactando contexto",
       "nativeFailed": "Error de compactación",
       "nativeInterrupted": "Compactación interrumpida",
-      "writerOccupied": "El bloqueo nativo de escritura de esta conversación está ocupado. Puede estar retenido por el entorno de ejecución de este complemento u otro proceso de Codex. Comprueba si la conversación sigue cargada en otra ventana o en segundo plano.",
       "manual": "Manual",
       "auto": "Automática",
       "timeUnknown": "Hora desconocida",

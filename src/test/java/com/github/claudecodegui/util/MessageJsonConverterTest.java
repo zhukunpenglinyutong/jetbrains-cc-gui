@@ -14,6 +14,40 @@ import static org.junit.Assert.assertTrue;
 
 public class MessageJsonConverterTest {
 
+    /** A replay starts after the active assistant's text, reasoning and closed blocks. */
+    @Test
+    public void replayBaselineUsesActiveAssistantAcrossToolResults() {
+        JsonObject raw = JsonParser.parseString("""
+                {"message":{"content":[
+                  {"type":"thinking","thinking":"Plan"},
+                  {"type":"text","text":"Checking"},
+                  {"type":"tool_use","id":"tool-1","name":"Read"},
+                  {"type":"thinking","text":"Next"}
+                ]}}
+                """).getAsJsonObject();
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "Checking", raw);
+        var toolResult = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "[tool_result]");
+        var summary = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Compact summary",
+                JsonParser.parseString("{\"isCompactSummary\":true}").getAsJsonObject());
+        var question = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Next question");
+
+        var messages = List.of(assistant, toolResult, summary);
+        JsonObject baseline = MessageJsonConverter.buildStreamingReplayBaseline(messages, false);
+        assertEquals("Checking", baseline.get("content").getAsString());
+        assertEquals("PlanNext", baseline.get("thinking").getAsString());
+        assertEquals(JsonParser.parseString("""
+                [{"contentLength":0,"thinkingLength":4},{"contentLength":8,"thinkingLength":4}]
+                """), baseline.get("boundaries"));
+
+        JsonArray closed = MessageJsonConverter.buildStreamingReplayBaseline(messages, true).getAsJsonArray("boundaries");
+        assertEquals(JsonParser.parseString("{\"contentLength\":8,\"thinkingLength\":8}"), closed.get(2));
+
+        JsonObject nextTurn = MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant, toolResult, summary, question), false);
+        assertEquals("", nextTurn.get("content").getAsString());
+        assertEquals("", nextTurn.get("thinking").getAsString());
+        assertTrue(nextTurn.getAsJsonArray("boundaries").isEmpty());
+    }
+
     @Test
     public void userTransportStripsPerTurnContextFromDisplayAndRawBlocksWithoutMutatingTranscript() {
         JsonObject raw = JsonParser.parseString("""

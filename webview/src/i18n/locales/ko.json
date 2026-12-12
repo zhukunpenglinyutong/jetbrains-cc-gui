@@ -209,7 +209,6 @@
       "nativeInProgress": "컨텍스트 압축 중",
       "nativeFailed": "압축 실패",
       "nativeInterrupted": "압축 중단",
-      "writerOccupied": "이 대화의 네이티브 쓰기 잠금이 사용 중입니다. 이 플러그인의 런타임이나 다른 Codex 프로세스가 보유하고 있을 수 있습니다. 같은 대화가 다른 창이나 백그라운드에 계속 로드되어 있는지 확인하세요.",
       "manual": "수동",
       "auto": "자동",
       "timeUnknown": "시간 알 수 없음",

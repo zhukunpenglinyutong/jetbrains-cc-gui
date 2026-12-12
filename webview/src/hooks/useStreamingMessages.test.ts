@@ -972,6 +972,61 @@ describe('useStreamingMessages', () => {
     expect(rawAfter[0]).toMatchObject({ type: 'text', text: 'Turn1Content' });
     expect(rawAfter[2]).toMatchObject({ type: 'text', text: 'Turn2Content' });
   });
+
+  it('restores replay block offsets before applying the next thinking delta', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    stream.seedReplayStreamingBaseline(JSON.stringify({
+      content: 'Checked.',
+      thinking: 'Initial thought.',
+      boundaries: [
+        { contentLength: 0, thinkingLength: 'Initial thought.'.length },
+        { contentLength: 'Checked.'.length, thinkingLength: 'Initial thought.'.length },
+      ],
+    }));
+    stream.streamingThinkingRef.current += 'Next thought.';
+
+    const patched = stream.patchAssistantForStreaming({
+      type: 'assistant',
+      content: 'Checked.',
+      raw: {
+        message: {
+          content: [
+            { type: 'thinking', thinking: 'Initial thought.' },
+            { type: 'text', text: 'Checked.' },
+            { type: 'tool_use', id: 't1', name: 'Read', input: {} },
+          ],
+        },
+      },
+    });
+
+    expect(stream.extractRawBlocks(patched.raw)).toMatchObject([
+      { type: 'thinking', thinking: 'Initial thought.' },
+      { type: 'text', text: 'Checked.' },
+      { type: 'tool_use', id: 't1' },
+      { type: 'thinking', thinking: 'Next thought.' },
+    ]);
+  });
+
+  it('falls back to an empty replay baseline when the payload is malformed', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    stream.seedReplayStreamingBaseline(JSON.stringify({
+      content: 'stale', thinking: 'stale', boundaries: [{ contentLength: 1, thinkingLength: 1 }],
+    }));
+
+    stream.seedReplayStreamingBaseline('{not json');
+    expect(stream.streamingContentRef.current).toBe('');
+    expect(stream.streamingThinkingRef.current).toBe('');
+
+    // A well-formed payload with a wrong-typed field keeps the remaining fields usable.
+    stream.seedReplayStreamingBaseline(JSON.stringify({
+      content: 'text', thinking: 7, boundaries: 'nope',
+    }));
+    expect(stream.streamingContentRef.current).toBe('text');
+    expect(stream.streamingThinkingRef.current).toBe('');
+  });
+
 });
 
 interface ContentBlockTest {

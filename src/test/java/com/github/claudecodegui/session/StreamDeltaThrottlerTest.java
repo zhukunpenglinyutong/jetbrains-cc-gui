@@ -4,9 +4,15 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class StreamDeltaThrottlerTest {
@@ -52,6 +58,46 @@ public class StreamDeltaThrottlerTest {
 
         assertEquals(List.of("partial"), flushed);
         assertEquals(1, scheduler.cancelCount);
+    }
+
+    /** Replay cannot publish its boundary while a scheduled flush still owns earlier deltas. */
+    @Test
+    public void flushNowWaitsForInFlightDelivery() throws Exception {
+        var scheduler = new RecordingScheduler();
+        var deliveryStarted = new CountDownLatch(1);
+        var releaseDelivery = new CountDownLatch(1);
+        var replayStarted = new CountDownLatch(1);
+        var delivered = new ArrayList<String>();
+        StreamDeltaThrottler throttler = new StreamDeltaThrottler(50, delta -> {
+            deliveryStarted.countDown();
+            try {
+                assertTrue(releaseDelivery.await(5, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            delivered.add(delta);
+        }, scheduler, () -> 0L);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            throttler.append("before replay");
+            var scheduled = executor.submit(scheduler::runScheduled);
+            assertTrue(deliveryStarted.await(5, TimeUnit.SECONDS));
+            var replay = executor.submit(() -> {
+                replayStarted.countDown();
+                throttler.flushNow();
+                delivered.add("replay boundary");
+            });
+            assertTrue(replayStarted.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> replay.get(100, TimeUnit.MILLISECONDS));
+            releaseDelivery.countDown();
+            scheduled.get(5, TimeUnit.SECONDS);
+            replay.get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("before replay", "replay boundary"), delivered);
+        } finally {
+            releaseDelivery.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test

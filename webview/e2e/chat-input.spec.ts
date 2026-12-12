@@ -96,6 +96,15 @@ test.beforeEach(async ({ page }) => {
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
       bridge.__bridgeMessages.push(message);
+      if (message.startsWith('create_new_session:')) {
+        const { transitionToken } = JSON.parse(message.slice('create_new_session:'.length)) as { transitionToken: string };
+        // Provider selection waits for Java to accept the replacement session.
+        setTimeout(() => {
+          bridge.sessionTransitionStarted?.('', '', transitionToken);
+          bridge.clearMessages?.(undefined, transitionToken);
+          bridge.historyLoadComplete?.(0, transitionToken);
+        }, 0);
+      }
       if (message.startsWith('send_message:')) {
         const payload = JSON.parse(message.slice('send_message:'.length)) as { text: string };
         bridge.__sentMessages.push(payload.text);
@@ -929,7 +938,7 @@ test('Codex compact displays its native boundary and reports completion or write
     window.onCodexInteractionResponse?.(JSON.stringify({ requestType: 'codex_compact', requestId: request.requestId,
       threadId: 'compact-feedback-thread', success: false, error: 'thread already has an active writer' }));
   });
-  await expect(page.getByText(/This conversation's native write lock is occupied/)).toBeVisible();
+  await expect(page.getByText('Codex conversation is in use', { exact: true })).toBeVisible();
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   await expect(page.locator('.toast-container')).not.toContainText('Compaction failed');
   await submitCodexCompact(page);
@@ -962,7 +971,9 @@ test('Codex Java-reported writer failure ends the wait and allows the next submi
     window.onCodexInteractionResponse?.(JSON.stringify({ ...request, requestType: 'codex_compact',
       success: false, outcome: 'failed', error, errorReported: true }));
   });
-  await expect(page.locator('.messages-container')).toContainText("It may be held by this plugin's runtime or another Codex process");
+  // The card renders the localised codexWriterConflict copy instead of the removed
+  // writerOccupied sentence; the raw error text and retry guidance still follow it.
+  await expect(page.locator('.messages-container')).toContainText('Another Codex client or chat window owns this conversation');
   await expect(page.getByText('Stop the turn in the client using this conversation, then send again after it has ended.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('thread native-writer-thread already has an active writer', { exact: true })).toHaveCount(1);
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
@@ -1772,7 +1783,7 @@ test('Codex startup errors end waiting and descriptive package links reach file 
   });
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   await expect(page.getByText('Codex thread is busy', { exact: true })).toHaveCount(0);
-  await expect(page.getByText(/This conversation's native write lock is occupied/)).toBeVisible();
+  await expect(page.getByText('Codex conversation is in use', { exact: true })).toBeVisible();
   await expect(page.getByText('thread fixture already has an active writer', { exact: true })).toHaveCount(1);
   await expect(page.getByText(/stops the previous turn automatically/)).toHaveCount(0);
   await page.evaluate(() => {
@@ -1955,7 +1966,7 @@ for (const errorTransport of ['user-and-error', 'error-only'] as const) {
   });
 }
 
-test('Codex message dispatch failure ends waiting and leaves the next explicit send usable', async ({ page }) => {
+test('Codex message dispatch failure keeps the submission queued and retries it', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {
     window.historyLoadComplete?.();
@@ -1973,13 +1984,21 @@ test('Codex message dispatch failure ends waiting and leaves the next explicit s
   const input = page.locator('.input-editable');
   await input.fill('keep this failed submission');
   await input.press('Enter');
-  await expect(page.locator('.message.user').filter({ hasText: 'keep this failed submission' })).toBeVisible();
+  // A refused dispatch leaves the submission with the queue; the idle retry
+  // delivers it without the user resending.
   await expect(page.getByText('Bridge is not available right now', { exact: true })).toBeVisible();
+  await expect.poll(() => sentMessages(page)).toEqual(['keep this failed submission']);
+  // The accepted retry opens a turn in the fixture so the composer returns to idle.
+  await page.evaluate(() => {
+    window.onStreamStart?.();
+    window.onStreamEnd?.();
+  });
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
-  expect(await sentMessages(page)).toEqual([]);
+  expect(await sentMessages(page)).toEqual(['keep this failed submission']);
   await input.fill('explicit next submission');
   await input.press('Enter');
-  await expect.poll(() => sentMessages(page)).toEqual(['explicit next submission']);
+  await expect.poll(() => sentMessages(page))
+    .toEqual(['keep this failed submission', 'explicit next submission']);
 });
 
 test('Codex mixed wrappers share edit and command batches without exec or polling surfaces', async ({ page }, testInfo) => {
@@ -2077,7 +2096,7 @@ test('Codex session edits include older pages, remember undo and reopen for new 
     const sessionId = 'whole-edits-session';
     const allEdits = Array.from({ length: 40 }, (_, index) => ({ type: 'assistant', codexThreadId: sessionId,
       codexTurnId: `turn-${index}`, uuid: `edit-${index}`, message: { content: [{ type: 'tool_use', id: `edit-${index}`,
-        name: 'file_change', input: { status: 'completed', changes: [{ path: `src/file-${index}.ts`, kind: 'add', diff: '+created' }] } }] } }));
+        name: 'file_change', input: { status: 'completed', changes: [{ path: `src/file-${index}.ts`, kind: 'add', diff: 'created\n' }] } }] } }));
     const bridge = window as InputTestWindow;
     const previous = bridge.sendToJava;
     bridge.sendToJava = message => {
