@@ -1,6 +1,9 @@
 package com.github.claudecodegui.ui;
 
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.SessionState;
+import com.github.claudecodegui.session.SessionExecutionState;
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.settings.SessionSupplierCatalog;
 import com.github.claudecodegui.handler.AgentHandler;
@@ -162,6 +165,12 @@ public class ChatWindowDelegate {
     private final DelegateHost host;
     private final Consumer<Runnable> uiScheduler;
     private final AtomicBoolean unreadUpdateQueued = new AtomicBoolean();
+    private final AtomicBoolean executionUpdateQueued = new AtomicBoolean();
+    private SessionState observedExecutionOwner;
+    private boolean executionObserverDisposed;
+    private Content tooltipContent;
+    private String previousTooltip;
+    private String appliedTooltip;
     private volatile boolean unread;
     /** Content currently painted with a status dot, and what it looked like before. */
     private Content indicatorContent;
@@ -179,6 +188,7 @@ public class ChatWindowDelegate {
      * The tab name is never rewritten; the dot carries the state.
      */
     enum TabIndicator {
+        WAITING("/icons/tab-status-waiting.svg"),
         ANSWERING("/icons/tab-status-streaming.svg"),
         ERROR("/icons/tab-status-error.svg"),
         COMPLETED("/icons/tab-status-completed.svg");
@@ -207,6 +217,35 @@ public class ChatWindowDelegate {
 
     public boolean hasUnread() {
         return unread;
+    }
+
+    public synchronized void bindExecutionState() {
+        if (executionObserverDisposed || host.isDisposed()) {
+            return;
+        }
+        ClaudeSession session = host.getSession();
+        SessionState owner = session == null ? null : session.getState();
+        if (owner != observedExecutionOwner) {
+            if (observedExecutionOwner != null) {
+                observedExecutionOwner.setExecutionChangeListener(null);
+            }
+            observedExecutionOwner = owner;
+            if (owner != null) {
+                owner.setExecutionChangeListener(this::queueExecutionRefresh);
+            }
+        }
+        queueExecutionRefresh();
+    }
+
+    private void queueExecutionRefresh() {
+        if (!host.isDisposed() && executionUpdateQueued.compareAndSet(false, true)) {
+            uiScheduler.accept(() -> {
+                executionUpdateQueued.set(false);
+                if (!host.isDisposed()) {
+                    renderTabIndicator();
+                }
+            });
+        }
     }
 
     /** Coalesce streaming notifications; already-unread tabs do no additional EDT work. */
@@ -297,6 +336,18 @@ public class ChatWindowDelegate {
     private void renderTabIndicator() {
         Content content = host.getParentContent();
         TabIndicator indicator = resolveTabIndicator();
+        if (tooltipContent != null && (tooltipContent != content || indicator != TabIndicator.WAITING)) {
+            if (java.util.Objects.equals(tooltipContent.getDescription(), appliedTooltip)) {
+                tooltipContent.setDescription(previousTooltip);
+            }
+            tooltipContent = null;
+        }
+        if (content != null && indicator == TabIndicator.WAITING && tooltipContent == null) {
+            tooltipContent = content;
+            previousTooltip = content.getDescription();
+            appliedTooltip = ClaudeCodeGuiBundle.message("tab.status.waitingForResponse");
+            content.setDescription(appliedTooltip);
+        }
         if (indicatorContent != null && (indicator == null || indicatorContent != content)) {
             restoreIndicatorIcon();
         }
@@ -334,10 +385,20 @@ public class ChatWindowDelegate {
     }
 
     private TabIndicator resolveTabIndicator() {
-        return resolveTabIndicator(currentTabStatus, unread, failedTurn);
+        ClaudeSession session = host.getSession();
+        boolean waiting = session != null && session.getState().getExecutionSnapshot().phase()
+                == SessionExecutionState.Phase.WAITING_USER;
+        return resolveTabIndicator(currentTabStatus, unread, failedTurn, waiting);
     }
 
     static TabIndicator resolveTabIndicator(TabAnswerStatus status, boolean unread, boolean failed) {
+        return resolveTabIndicator(status, unread, failed, false);
+    }
+
+    static TabIndicator resolveTabIndicator(TabAnswerStatus status, boolean unread, boolean failed, boolean waiting) {
+        if (waiting) {
+            return TabIndicator.WAITING;
+        }
         if (status == TabAnswerStatus.ANSWERING) {
             return TabIndicator.ANSWERING;
         }
@@ -1158,6 +1219,13 @@ public class ChatWindowDelegate {
 
     /** Release clipboard snapshots and window-scoped callbacks during teardown. */
     public void dispose() {
+        synchronized (this) {
+            executionObserverDisposed = true;
+            if (observedExecutionOwner != null) {
+                observedExecutionOwner.setExecutionChangeListener(null);
+                observedExecutionOwner = null;
+            }
+        }
         ClipboardHandler handler = this.clipboardHandler;
         this.clipboardHandler = null;
         if (handler != null) {
