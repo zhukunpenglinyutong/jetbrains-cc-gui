@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 
 import { BackIcon } from '../Icons';
-import { SessionIdCopyButton } from '../SessionIdCopyButton';
 
 export interface ChatHeaderProps {
   currentView: 'chat' | 'history' | 'settings';
@@ -22,8 +21,6 @@ export interface ChatHeaderProps {
   onRegenerateTitle?: () => void;
   /** Spinner state of onRegenerateTitle; disables the button while in flight. */
   isRegeneratingTitle?: boolean;
-  sessionId?: string | null;
-  addToast: (message: string, type: 'success' | 'error') => void;
 }
 
 export function ChatHeader({
@@ -39,8 +36,6 @@ export function ChatHeader({
   titleEditable = false,
   onRegenerateTitle,
   isRegeneratingTitle = false,
-  sessionId,
-  addToast,
 }: ChatHeaderProps): React.ReactElement | null {
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
@@ -155,7 +150,6 @@ export function ChatHeader({
       <div className="header-right">
         {currentView === 'chat' && (
           <>
-            <SessionIdCopyButton sessionId={sessionId} className="icon-button" addToast={addToast} />
             <button className="icon-button" onClick={onNewSession} data-tooltip={t('common.newSession')} aria-label={t('common.newSession')}>
               <span className="codicon codicon-plus" />
             </button>
