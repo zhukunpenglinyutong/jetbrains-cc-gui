@@ -271,13 +271,20 @@
       "tooltipWindow": "{{period}} · {{percent}} usado",
       "tooltipReset": "Se reinicia: {{value}} (hora local)",
       "clickToSwitch": "Haga clic para cambiar de ventana",
-      "worstHint": "El punto muestra la peor ventana ({{color}})",
-      "paceColors": {
-        "green": "verde",
-        "yellow": "amarillo",
-        "red": "rojo",
-        "neutral": "desconocido"
+      "remaining": "Queda",
+      "status": {
+        "fast": "Consumo rápido",
+        "steady": "Ritmo normal",
+        "slow": "Consumo lento",
+        "low": "Cuota baja",
+        "empty": "Agotada",
+        "unused": "Sin usar",
+        "unknown": "Ritmo desconocido",
+        "stale": "Última lectura"
       },
+      "resetIn": "Se restablece en {{time}}",
+      "forecast": "A este ritmo se agotará en unos {{time}}, {{early}} antes del restablecimiento.",
+      "updated": "Actualizado el {{time}}",
       "stale": "Los datos pueden estar desactualizados (fallo al actualizar)"
     }
   },

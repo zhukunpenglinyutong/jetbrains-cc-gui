@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type KeyboardEvent, type ReactNode } from 'react';
 import Tooltip from 'antd/es/tooltip';
 
+const TOOLTIP_WIDTH = 'min(340px, calc(100vw - 16px))';
+
 interface PlanUsageTooltipProps {
   tooltip: string;
+  details?: ReactNode;
   className: string;
   children: ReactNode;
 }
 
 /** Keep full usage details outside the input's clipping and zoom containers. */
-export function PlanUsageTooltip({ tooltip, className, children }: PlanUsageTooltipProps) {
+export function PlanUsageTooltip({ tooltip, details, className, children }: PlanUsageTooltipProps) {
   const [open, setOpen] = useState(false);
   const summaryRef = useRef<HTMLDivElement>(null);
   const detailsRef = useRef<HTMLDivElement>(null);
@@ -33,7 +36,7 @@ export function PlanUsageTooltip({ tooltip, className, children }: PlanUsageTool
   // Apply alignment again after a new placement or height limit reaches the DOM.
   useLayoutEffect(() => {
     if (open) tooltipRef.current?.forceAlign();
-  }, [open, layout]);
+  }, [open, layout, tooltip]);
 
   useEffect(() => {
     if (!open) return;
@@ -92,12 +95,12 @@ export function PlanUsageTooltip({ tooltip, className, children }: PlanUsageTool
   return (
     <Tooltip
       ref={tooltipRef}
-      title={<div ref={detailsRef} className="plan-usage-details" style={{ maxHeight: layout.maxHeight }}>{tooltip}</div>}
+      title={<div ref={detailsRef} className="plan-usage-details" style={{ maxHeight: layout.maxHeight }}>{details ?? tooltip}</div>}
       trigger={['hover', 'focus']}
       placement={layout.placement}
       color="var(--dropdown-bg)"
       classNames={{ root: 'plan-usage-tooltip' }}
-      styles={{ root: { maxWidth: 'min(340px, calc(100vw - 16px))' } }}
+      styles={{ root: { width: details ? TOOLTIP_WIDTH : undefined, maxWidth: TOOLTIP_WIDTH } }}
       mouseEnterDelay={0.15}
       mouseLeaveDelay={0.1}
       destroyOnHidden

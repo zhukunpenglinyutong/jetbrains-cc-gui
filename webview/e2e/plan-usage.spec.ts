@@ -46,7 +46,7 @@ async function openUsage(page: Page, language = 'en', fontSizeLevel = 3, theme =
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
   await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
-  await expect(page.locator('.plan-usage-pct')).toHaveText('51%');
+  await expect(page.locator('.plan-usage-pct')).toHaveText('49%');
   await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
 }
 
@@ -111,7 +111,7 @@ test('keyboard dismissal and period switching work with the detail tooltip', asy
 
   await summary.getByRole('button', { name: 'Click period label to switch window' }).click();
   await expect(page.locator('.plan-usage-window')).toHaveText('7d');
-  await expect(page.locator('.plan-usage-pct')).toHaveText('72%');
+  await expect(page.locator('.plan-usage-pct')).toHaveText('28%');
   expect(await page.evaluate(() => localStorage.getItem('ccgui.planUsage.windowId'))).toBe('7d');
 
   await summary.hover();
@@ -194,14 +194,9 @@ test('keyboard scrolls all usage details without losing summary focus', async ({
     element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(1);
   // Verify the last line is in the visible area, not just present in the DOM.
   expect(await details.evaluate((element) => {
-    const text = element.firstChild;
-    if (!text?.textContent) return false;
-    const start = text.textContent.lastIndexOf('\n') + 1;
-    if (!text.textContent.slice(start).includes('刷新失败')) return false;
-    const range = document.createRange();
-    range.setStart(text, start);
-    range.setEnd(text, text.textContent.length);
-    const line = range.getBoundingClientRect();
+    const footer = element.querySelector('.quota-stale');
+    if (!footer?.textContent?.includes('刷新失败')) return false;
+    const line = footer.getBoundingClientRect();
     const viewport = element.getBoundingClientRect();
     return line.top >= viewport.top - 1 && line.bottom <= viewport.bottom + 1;
   })).toBe(true);
@@ -224,7 +219,7 @@ test('keyboard scrolls all usage details without losing summary focus', async ({
     element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(1);
   await page.keyboard.press('Enter');
   await expect(page.locator('.plan-usage-window')).toHaveText('7d');
-  await expect(page.locator('.plan-usage-pct')).toHaveText('72%');
+  await expect(page.locator('.plan-usage-pct')).toHaveText('28%');
   await expect(summary.getByRole('button')).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(summary).toBeFocused();

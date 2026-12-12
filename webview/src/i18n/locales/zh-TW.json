@@ -104,13 +104,20 @@
       "tooltipWindow": "{{period}} · 已用 {{percent}}",
       "tooltipReset": "重設時間：{{value}}（本地時間）",
       "clickToSwitch": "點擊切換時間視窗",
-      "worstHint": "圓點顯示最差視窗（{{color}}）",
-      "paceColors": {
-        "green": "綠色",
-        "yellow": "黃色",
-        "red": "紅色",
-        "neutral": "未知"
+      "remaining": "剩餘",
+      "status": {
+        "fast": "消耗偏快",
+        "steady": "接近均速",
+        "slow": "消耗較慢",
+        "low": "額度不足",
+        "empty": "已用完",
+        "unused": "尚未使用",
+        "unknown": "速度未知",
+        "stale": "上次讀數"
       },
+      "resetIn": "距重設 {{time}}",
+      "forecast": "依目前速度，約 {{time}}後用完，比重設早 {{early}}。",
+      "updated": "更新於 {{time}}",
       "stale": "資料可能已過期（重新整理失敗）"
     },
     "sendMessage": "給 {{provider}} 發送訊息",

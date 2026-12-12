@@ -168,13 +168,20 @@
       "tooltipWindow": "{{period}} · 已使用 {{percent}}",
       "tooltipReset": "重置时间：{{value}}（本地时间）",
       "clickToSwitch": "点击周期标签切换额度窗口",
-      "worstHint": "圆点表示消耗节奏最紧张的窗口（{{color}}）",
-      "paceColors": {
-        "green": "绿色",
-        "yellow": "黄色",
-        "red": "红色",
-        "neutral": "未知"
+      "remaining": "剩余",
+      "status": {
+        "fast": "消耗偏快",
+        "steady": "接近匀速",
+        "slow": "消耗较慢",
+        "low": "额度不足",
+        "empty": "已用完",
+        "unused": "尚未使用",
+        "unknown": "节奏未知",
+        "stale": "上次读数"
       },
+      "resetIn": "距重置 {{time}}",
+      "forecast": "按当前速度，约 {{time}}后用完，比重置早 {{early}}。",
+      "updated": "更新于 {{time}}",
       "stale": "刷新失败，当前展示的额度可能已过期"
     },
     "noMatchingFiles": "无匹配文件",

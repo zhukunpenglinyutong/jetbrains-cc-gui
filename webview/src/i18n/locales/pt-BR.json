@@ -271,13 +271,20 @@
       "tooltipWindow": "{{period}} · {{percent}} usado",
       "tooltipReset": "Reinicia em {{value}} (horário local)",
       "clickToSwitch": "Clique para alternar entre janelas",
-      "worstHint": "O ponto mostra a pior janela ({{color}})",
-      "paceColors": {
-        "green": "verde",
-        "yellow": "amarelo",
-        "red": "vermelho",
-        "neutral": "desconhecido"
+      "remaining": "Saldo",
+      "status": {
+        "fast": "Consumo rápido",
+        "steady": "Ritmo normal",
+        "slow": "Consumo lento",
+        "low": "Cota baixa",
+        "empty": "Esgotada",
+        "unused": "Sem uso",
+        "unknown": "Ritmo desconhecido",
+        "stale": "Última leitura"
       },
+      "resetIn": "Redefinição em {{time}}",
+      "forecast": "Nesse ritmo, a cota se esgotará em cerca de {{time}}, {{early}} antes da redefinição.",
+      "updated": "Atualizado em {{time}}",
       "stale": "Os dados podem estar desatualizados (falha na atualização)"
     }
   },

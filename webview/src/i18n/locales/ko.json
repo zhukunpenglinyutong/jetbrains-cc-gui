@@ -269,13 +269,20 @@
       "tooltipWindow": "{{period}} · {{percent}} 사용됨",
       "tooltipReset": "재설정: {{value}}(현지 시간)",
       "clickToSwitch": "클릭하여 기간 전환",
-      "worstHint": "점은 최악의 창을 표시합니다({{color}})",
-      "paceColors": {
-        "green": "녹색",
-        "yellow": "노란색",
-        "red": "빨간색",
-        "neutral": "알 수 없음"
+      "remaining": "남음",
+      "status": {
+        "fast": "빠른 소진",
+        "steady": "적정 속도",
+        "slow": "느린 소진",
+        "low": "잔여량 부족",
+        "empty": "소진됨",
+        "unused": "미사용",
+        "unknown": "속도 불명",
+        "stale": "이전 수치"
       },
+      "resetIn": "초기화까지 {{time}}",
+      "forecast": "현재 속도라면 약 {{time}} 후에 소진됩니다. 초기화보다 {{early}} 빠릅니다.",
+      "updated": "업데이트 {{time}}",
       "stale": "데이터가 오래되었을 수 있습니다(새로고침 실패)"
     }
   },

@@ -271,13 +271,20 @@
       "tooltipWindow": "{{period}} · {{percent}} उपयोग किया गया",
       "tooltipReset": "रीसेट: {{value}} (स्थानीय समय)",
       "clickToSwitch": "विंडो बदलने के लिए क्लिक करें",
-      "worstHint": "बिंदु सबसे खराब विंडो दिखाता है ({{color}})",
-      "paceColors": {
-        "green": "हरा",
-        "yellow": "पीला",
-        "red": "लाल",
-        "neutral": "अज्ञात"
+      "remaining": "शेष",
+      "status": {
+        "fast": "तेज़ खपत",
+        "steady": "सामान्य गति",
+        "slow": "धीमी खपत",
+        "low": "कोटा कम है",
+        "empty": "समाप्त",
+        "unused": "अप्रयुक्त",
+        "unknown": "गति अज्ञात",
+        "stale": "पिछला आँकड़ा"
       },
+      "resetIn": "रीसेट में {{time}}",
+      "forecast": "इस गति से कोटा लगभग {{time}} में खत्म होगा, रीसेट से {{early}} पहले।",
+      "updated": "अपडेट {{time}}",
       "stale": "डेटा पुराना हो सकता है (रीफ्रेश विफल)"
     }
   },

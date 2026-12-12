@@ -45,9 +45,9 @@ describe('PlanUsageIndicator', () => {
         }}
       />,
     );
-    expect(screen.getByText('47%')).toBeTruthy();
-    expect(container.querySelector('.plan-usage-bar')).toBeTruthy();
-    expect(container.querySelector('.plan-usage-fill')).toBeTruthy();
+    expect(screen.getByText('53%')).toBeTruthy();
+    expect(container.querySelector('.quota-ring')).toBeTruthy();
+    expect(screen.getByText('Left')).toBeTruthy();
     expect(container.querySelector('.plan-usage-reset')).toBeNull();
     expect(screen.queryByRole('tooltip')).toBeNull();
     expect(container.querySelector('.plan-usage')?.textContent).not.toContain('2026');
@@ -90,7 +90,7 @@ describe('PlanUsageIndicator', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Click period label to switch window' }));
 
-    expect(screen.getByText('72%')).toBeTruthy();
+    expect(screen.getByRole('group').querySelector('.plan-usage-pct')?.textContent).toBe('28%');
     expect(localStorage.getItem(PLAN_USAGE_WINDOW_STORAGE_KEY)).toBe('7d');
     expect(screen.getByRole('tooltip').textContent).toContain('7d · 72% used');
 
@@ -102,15 +102,15 @@ describe('PlanUsageIndicator', () => {
       ],
     }} />);
 
-    expect(screen.getByText('81%')).toBeTruthy();
+    expect(screen.getByRole('group').querySelector('.plan-usage-pct')?.textContent).toBe('19%');
     expect(screen.getByRole('tooltip').textContent).toContain('7d · 81% used');
     expect(screen.getByRole('tooltip').textContent).toContain(formatFullReset('2026-10-21T08:00:00Z', 'en'));
   });
 
-  it('uses the same tiny percentage in the summary and details', async () => {
+  it('does not round tiny usage to a full remaining quota', async () => {
     render(<PlanUsageIndicator status="ready" snapshot={{ present: true, capacityPct: 0.2, periodType: '5h' }} />);
 
-    expect(screen.getByText('<1%')).toBeTruthy();
+    expect(screen.getByRole('group').querySelector('.plan-usage-pct')?.textContent).toBe('>99%');
     fireEvent.mouseEnter(screen.getByRole('group'));
     expect((await screen.findByRole('tooltip')).textContent).toContain('5h · <1% used');
   });
@@ -186,7 +186,7 @@ describe('PlanUsageIndicator', () => {
     expect(windowSwitch.textContent).toBe('7d');
     fireEvent.click(windowSwitch);
     expect(windowSwitch.textContent).toBe('Argon');
-    expect(screen.getByRole('tooltip').textContent?.split('\n').slice(1, 3)).toEqual(['Argon · 20% used', '']);
+    expect(screen.getByRole('tooltip').querySelector('.quota-body')?.textContent).toContain('Argon · 20% used');
   });
 
   it('names the third-party family so its week is not read as a Gemini week', async () => {
@@ -231,8 +231,7 @@ describe('PlanUsageIndicator', () => {
     expect(tooltip.textContent).not.toContain('%%');
   });
 
-  it('applies pace color class from TP vs TT', () => {
-    // end far future, start far past → TT high → TP low → green
+  it('marks a slow pace independently of the remaining ring', () => {
     const far = new Date();
     far.setDate(far.getDate() + 3);
     const start = new Date();
@@ -248,7 +247,36 @@ describe('PlanUsageIndicator', () => {
         }}
       />,
     );
-    expect(container.querySelector('.pace-green')).toBeTruthy();
+    expect(container.querySelector('.quota-trend[data-status="slow"]')).toBeTruthy();
+  });
+
+  it('shows the remaining share and separates a fast pace from a low quota', async () => {
+    await i18n.changeLanguage('zh');
+    const snapshot = {
+      present: true, provider: 'codex', capacityPct: 24, periodType: '7d',
+      resetAt: new Date(Date.now() + 161 * 3600000).toISOString(),
+    };
+    const { container, rerender } = render(<PlanUsageIndicator status="ready" snapshot={snapshot} />);
+    expect(container.querySelector('.quota-summary')?.textContent).toBe('剩余76%');
+    expect(container.querySelector('.quota-ring circle:last-child')?.getAttribute('stroke-dasharray')).toBe('76 100');
+    fireEvent.mouseEnter(screen.getByRole('group'));
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip.textContent).toContain('消耗偏快');
+    expect(tooltip.textContent).toContain('已使用 24%');
+    expect(tooltip.textContent).toContain('比重置早');
+    rerender(<PlanUsageIndicator status="ready" snapshot={{ ...snapshot, stale: true }} />);
+    expect(tooltip.textContent).toContain('上次读数');
+    expect(tooltip.textContent).not.toContain('比重置早');
+  });
+
+  it('warns about an exhausted second window without changing the selected share', () => {
+    const { container } = render(<PlanUsageIndicator status="ready" snapshot={{
+      ...SNAPSHOT, windows: [SNAPSHOT.windows![0], { id: '7d', usedPct: 100 }],
+    }} />);
+    expect(container.querySelector('.plan-usage-pct')?.textContent).toBe('49%');
+    expect(container.querySelector('.quota-warning')?.textContent).toBe('7d');
+    fireEvent.click(screen.getByRole('button'));
+    expect(container.querySelector('.quota-summary[data-status="empty"]')?.textContent).toBe('Left0%');
   });
 
   it('returns null when idle', () => {
@@ -256,7 +284,7 @@ describe('PlanUsageIndicator', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('renders the balance amount instead of the bar for prepaid vendors', async () => {
+  it('renders the balance amount instead of the ring for prepaid vendors', async () => {
     const { container } = render(
       <PlanUsageIndicator
         status="ready"
@@ -268,7 +296,7 @@ describe('PlanUsageIndicator', () => {
       />,
     );
     expect(screen.getByText('Balance: ¥42.50')).toBeTruthy();
-    expect(container.querySelector('.plan-usage-bar')).toBeNull();
+    expect(container.querySelector('.quota-ring')).toBeNull();
     expect(container.querySelector('.plan-usage-balance')).toBeTruthy();
 
     fireEvent.mouseEnter(screen.getByRole('group'));
@@ -344,7 +372,7 @@ describe('PlanUsageIndicator', () => {
         }}
       />,
     );
-    expect(container.querySelector('.plan-usage-bar')).toBeTruthy();
+    expect(container.querySelector('.quota-ring')).toBeTruthy();
     expect(container.querySelector('.plan-usage-balance')).toBeNull();
   });
 });

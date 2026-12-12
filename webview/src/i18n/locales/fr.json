@@ -271,13 +271,20 @@
       "tooltipWindow": "{{period}} · {{percent}} utilisé",
       "tooltipReset": "Réinitialisation : {{value}} (heure locale)",
       "clickToSwitch": "Cliquez pour changer de période",
-      "worstHint": "Le point montre la pire fenêtre ({{color}})",
-      "paceColors": {
-        "green": "vert",
-        "yellow": "jaune",
-        "red": "rouge",
-        "neutral": "inconnu"
+      "remaining": "Reste",
+      "status": {
+        "fast": "Rythme rapide",
+        "steady": "Rythme normal",
+        "slow": "Rythme lent",
+        "low": "Quota faible",
+        "empty": "Épuisé",
+        "unused": "Inutilisé",
+        "unknown": "Rythme inconnu",
+        "stale": "Dernier relevé"
       },
+      "resetIn": "Réinitialisation dans {{time}}",
+      "forecast": "À ce rythme, le quota sera épuisé dans environ {{time}}, soit {{early}} avant la réinitialisation.",
+      "updated": "Mis à jour le {{time}}",
       "stale": "Les données peuvent être obsolètes (échec de l'actualisation)"
     }
   },

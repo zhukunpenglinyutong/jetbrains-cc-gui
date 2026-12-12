@@ -281,7 +281,7 @@ async function replyToCodexQuota(page: Page, requestIndex = 0) {
     fetchedAt: Date.now(),
     windows: {
       fiveHour: { remainingPercent: 20, resetsAt: Date.now() + 3_600_000 },
-      weekly: { remainingPercent: 32, resetsAt: Date.now() + 86_400_000 },
+      weekly: { remainingPercent: 76, resetsAt: Date.now() + 161 * 3_600_000 },
     },
   }), (window as BridgeWindow).codexQuotaRequests?.[index]), requestIndex);
 }
@@ -325,11 +325,22 @@ async function expectCodexQuotaToLeaveRowsClickable(page: Page) {
   // A Codex session bound to CLI login reads the subscription quota in the input bar.
   await replyToCodexQuota(page, 1);
   const indicator = page.locator('.plan-usage');
-  await expect(indicator.locator('.plan-usage-pct')).toHaveText('80%');
+  await expect(indicator.locator('.plan-usage-pct')).toHaveText('20%');
   await expectInsideViewport(page, indicator, 'Codex usage indicator');
   await indicator.getByRole('button').click();
   await expect(indicator.locator('.plan-usage-window')).toHaveText('7d');
-  await expect(indicator.locator('.plan-usage-pct')).toHaveText('68%');
+  await expect(indicator.locator('.plan-usage-pct')).toHaveText('76%');
+  await expect(indicator.locator('.quota-trend')).toHaveAttribute('data-status', 'fast');
+  const ring = indicator.locator('.quota-ring');
+  const ringColor = await ring.evaluate(el => getComputedStyle(el).color);
+  await expect(indicator.locator('.quota-trend')).not.toHaveCSS('color', ringColor);
+  await indicator.hover();
+  const details = page.locator('.quota-details');
+  await expect(details).toContainText('7d · 24% used');
+  await expect(details).toContainText('before reset');
+  await expect(async () => {
+    await expectInsideViewport(page, page.locator('.plan-usage-details'), 'weekly usage details');
+  }).toPass({ timeout: 3000 });
 }
 
 test('Codex quota stays within the viewport without moving provider rows', async ({ page }) => {
@@ -479,7 +490,7 @@ for (const fontSizeLevel of [3, 6]) {
     await expectInsideViewport(page, quotaPanel, 'interactive quota panel');
 
     await page.keyboard.press('End');
-    const remaining = quotaPanel.getByText(/32% remaining/);
+    const remaining = quotaPanel.getByText(/76% remaining/);
     await expect(remaining).toBeInViewport();
     await remaining.dblclick();
     await expect.poll(() => page.evaluate(() => window.getSelection()?.toString().length ?? 0)).toBeGreaterThan(0);

@@ -3,90 +3,21 @@ import {
   clampPercent,
   formatBalance,
   formatFullReset,
-  paceColor,
-  resolveTimeBudget,
+  LOW_REMAINING_PCT,
+  usageProjection,
   windowShortLabel,
-  worstPaceColor,
   type CapacityWindow,
-  type PaceColor,
   type PlanUsageDisplay,
   type PlanUsageSnapshot,
 } from '../../utils/planUsagePace';
-
-export interface PlanUsageBalanceView {
-  /** Formatted remaining amount, e.g. "¥42.50". */
-  amount: string;
-  /** Red when the balance is exhausted, neutral otherwise. */
-  color: PaceColor;
-}
-
-export interface PlanUsageView {
-  present: boolean;
-  tp: number;
-  color: PaceColor;
-  worstColor: PaceColor;
-  fullReset: string;
-  winLabel: string;
-  /** Non-null only for prepaid balance vendors without pct windows. */
-  balance: PlanUsageBalanceView | null;
-}
-
-/**
- * Derived view values for the indicator.
- * Bar/% = selected window; trailing dot = worst across all windows.
- * Prepaid balance vendors (DeepSeek/Moonshot/OpenRouter/…) have no
- * percentage denominator — when a balance exists and there are no windows,
- * the indicator renders the labeled amount instead of the bar.
- */
-export function derivePlanUsageView(
-  snapshot: PlanUsageSnapshot | null,
-  display: PlanUsageDisplay | null,
-  language: string,
-): PlanUsageView {
-  const present = !!display && typeof display.capacityPct === 'number' && !!snapshot?.present;
-  const tp = present ? clampPercent(display!.capacityPct) : 0;
-  const tt = present
-    ? resolveTimeBudget({
-      resetAt: display!.resetAt,
-      periodStart: snapshot?.periodStart,
-      periodType: display!.periodType,
-    })
-    : null;
-  const color = present ? paceColor(tp, tt) : 'neutral';
-  const worstColor = present && snapshot ? worstPaceColor(snapshot) : 'neutral';
-  const fullReset = present ? formatFullReset(display!.resetAt, language) : '';
-  const winLabel = display?.label ?? windowShortLabel(display?.windowId || display?.periodType);
-  const balance = snapshot?.balance;
-  const balanceView: PlanUsageBalanceView | null =
-    balance && (snapshot?.windows ?? []).length === 0
-      ? {
-        amount: formatBalance(balance.remaining, balance.unit),
-        // Color follows the displayed amount (rounded to cents), so a
-        // remaining $0.004 renders as a red "$0.00", not a green one.
-        color: (Math.round(balance.remaining * 100) / 100 <= 0 ? 'red' : 'neutral') as PaceColor,
-      }
-      : null;
-  return { present, tp, color, worstColor, fullReset, winLabel, balance: balanceView };
-}
 
 /** Use the same percentage in the summary and details, including tiny usage. */
 export function formatPlanUsagePercent(value: number): string {
   const pct = clampPercent(value);
   const rounded = Math.round(pct);
-  return pct > 0 && rounded === 0 ? '<1%' : `${rounded}%`;
-}
-
-export interface PlanUsageTooltipArgs {
-  present: boolean;
-  snapshot: PlanUsageSnapshot | null;
-  tp: number;
-  fullReset: string;
-  display: PlanUsageDisplay | null;
-  windows: CapacityWindow[];
-  worstColor: PaceColor;
-  color: PaceColor;
-  language: string;
-  t: TFunction;
+  if (pct > 0 && rounded === 0) return '<1%';
+  if (pct < 100 && rounded === 100) return '>99%';
+  return `${rounded}%`;
 }
 
 /**
@@ -130,85 +61,78 @@ function planUsagePeriodCaption(window: CapacityWindow | null | undefined, fallb
   return series ? `${series} · ${period}` : period;
 }
 
-/** Multi-line tooltip text for the indicator. */
-export function buildPlanUsageTooltip({
-  present,
-  snapshot,
-  tp,
-  fullReset,
-  display,
-  windows,
-  worstColor,
-  color,
-  language,
-  t,
-}: PlanUsageTooltipArgs): string {
-  if (!present) {
-    return snapshot?.message
-      || t('chat.planUsage.unavailable', { defaultValue: 'Usage unavailable' });
-  }
-  const shownWindow = windows.find((candidate) => candidate.id === display?.windowId);
-  const period = planUsagePeriodCaption(
-    shownWindow,
-    display?.label || display?.periodType || display?.windowId || 'limit',
-    t,
-  );
-  const lines = [planUsageTitle(snapshot?.provider, t)];
-  if (snapshot?.level) {
-    lines.push(snapshot.level.toUpperCase());
-  }
-  const appendWindow = (windowPeriod: string, usedPct: number, reset: string) => {
-    lines.push(
-      t('chat.planUsage.tooltipWindow', {
-        period: windowPeriod,
-        percent: formatPlanUsagePercent(usedPct),
-        defaultValue: '{{period}} · {{percent}} used',
-      }),
-    );
-    if (reset) {
-      lines.push(t('chat.planUsage.tooltipReset', {
-        value: reset,
-        defaultValue: 'Resets: {{value}} (local time)',
-      }));
-    }
-  };
-  appendWindow(period, tp, fullReset);
-  if (windows.length > 1) {
-    for (const window of windows) {
-      if (window.id === display?.windowId) continue;
-      lines.push('');
-      appendWindow(
-        planUsagePeriodCaption(window, window.label ?? window.id, t),
-        window.usedPct,
-        formatFullReset(window.resetAt, language),
-      );
-    }
-    if (worstColor !== color && worstColor !== 'neutral' && worstColor !== 'green') {
-      lines.push(
-        t('chat.planUsage.worstHint', {
-          color: t(`chat.planUsage.paceColors.${worstColor}`, { defaultValue: worstColor }),
-          defaultValue: 'Dot shows worst window ({{color}})',
-        }),
-      );
-    }
-    lines.push(
-      t('chat.planUsage.clickToSwitch', {
-        defaultValue: 'Click period label to switch window',
-      }),
-    );
-  }
-  if (snapshot?.stale) {
-    // Dormant: nothing failed, the Grok daemon simply is not running to ask.
-    lines.push(snapshot.dormant
-      ? t('chat.planUsage.staleIdle', {
-        defaultValue: 'Last reading. It refreshes the next time you use Grok',
-      })
-      : t('chat.planUsage.stale', {
-        defaultValue: 'Data may be outdated (refresh failed)',
-      }));
-  }
-  return lines.join('\n');
+/** Show at most two meaningful units. Short windows need minute precision. */
+function duration(ms: number, language: string) {
+  const total = Math.max(1, Math.round(ms / 60000));
+  const units = [
+    ['day', Math.floor(total / 1440)],
+    ['hour', Math.floor(total / 60) % 24],
+    ['minute', total % 60],
+  ] as const;
+  return units.filter(([, n]) => n).slice(0, 2).map(([unit, n]) =>
+    new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: 'short' }).format(n),
+  ).join(' ');
 }
+
+export function derivePlanUsageView(snapshot: PlanUsageSnapshot, display: PlanUsageDisplay, language: string, t: TFunction) {
+  const windows = snapshot.windows ?? [];
+  const selected = windows.find(w => w.id === display.windowId);
+  const now = new Date();
+  const projection = usageProjection(display.capacityPct, {
+    ...display,
+    // Two limits can reset at the same instant but start at different times.
+    periodStart: display.resetAt === snapshot.resetAt && display.periodType === snapshot.periodType
+      ? snapshot.periodStart : null,
+    stale: snapshot.stale,
+  }, now);
+  const { remaining, status, resetMs, untilEmpty } = projection;
+  const remainingText = formatPlanUsagePercent(remaining);
+  const remainingLabel = t('chat.planUsage.remaining', { defaultValue: 'Left' });
+  const title = planUsageTitle(snapshot.provider, t);
+  const tier = snapshot.level?.toUpperCase();
+  const badge = t(`chat.planUsage.status.${status}`, { defaultValue: status });
+  const resetIn = resetMs && !snapshot.stale
+    ? t('chat.planUsage.resetIn', { time: duration(resetMs, language) }) : '';
+  const forecast = untilEmpty !== null && resetMs !== null && resetMs - untilEmpty >= 60000
+    ? t('chat.planUsage.forecast', {
+      time: duration(untilEmpty, language),
+      early: duration(resetMs - untilEmpty, language),
+    }) : '';
+  const row = (period: string, used: number, resetAt?: string | null) => {
+    const reset = formatFullReset(resetAt, language);
+    return {
+      usage: t('chat.planUsage.tooltipWindow', {
+        period, percent: formatPlanUsagePercent(used), defaultValue: '{{period}} · {{percent}} used',
+      }),
+      reset: reset ? t('chat.planUsage.tooltipReset', { value: reset, defaultValue: 'Resets: {{value}} (local time)' }) : '',
+    };
+  };
+  const main = row(planUsagePeriodCaption(selected, display.label || display.periodType || display.windowId || 'limit', t),
+    display.capacityPct, display.resetAt);
+  const others = windows.filter(w => w !== selected).map(w => ({
+    ...row(planUsagePeriodCaption(w, w.id, t), w.usedPct, w.resetAt),
+    id: w.id,
+    label: w.label ?? windowShortLabel(w.periodType ?? w.id),
+    used: w.usedPct,
+  }));
+  const warning = snapshot.stale ? undefined : others
+    .filter(w => w.used >= 100 - LOW_REMAINING_PCT && w.used > display.capacityPct)
+    .sort((a, b) => b.used - a.used)[0];
+  const switchHint = windows.length > 1
+    ? t('chat.planUsage.clickToSwitch', { defaultValue: 'Click period label to switch window' }) : '';
+  const updated = snapshot.fetchedAt && snapshot.fetchedAt > 0 && snapshot.fetchedAt <= now.getTime()
+    ? t('chat.planUsage.updated', { time: new Date(snapshot.fetchedAt).toLocaleString(language) }) : '';
+  const stale = snapshot.stale ? t(snapshot.dormant ? 'chat.planUsage.staleIdle' : 'chat.planUsage.stale') : '';
+  const tooltip = [title, tier, remainingLabel + ' ' + remainingText, badge, main.usage, resetIn, forecast, main.reset,
+    ...others.flatMap(w => [w.usage, w.reset]), switchHint, updated, stale].filter(Boolean).join('\n');
+  return {
+    remaining, remainingText, remainingLabel, status, title, tier, badge, resetIn, forecast, main, others,
+    warning, switchHint, updated, stale, tooltip,
+    winLabel: display.label ?? windowShortLabel(display.windowId || display.periodType),
+  };
+}
+
+export type PlanUsageView = ReturnType<typeof derivePlanUsageView>;
 
 /** Multi-line tooltip text for the prepaid balance view. */
 export function buildBalanceTooltip(
