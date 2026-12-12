@@ -169,7 +169,7 @@ export function killChildTree(child, label) {
  *   returns true for a parsed stdout line, the child tree is killed and the
  *   stream is finished as a success (for CLIs that keep running after emitting
  *   a final result line, e.g. `mcode exec` exec.result).
- * @param {(payload: { code: number|null, signal: NodeJS.Signals|null, hadError: boolean }) => void} [options.onCloseBeforeEnd] - called before endStream once
+ * @param {(payload: { code: number|null, signal: NodeJS.Signals|null, hadError: boolean, stderrTail: string, intentionallyTerminated: boolean }) => void} [options.onCloseBeforeEnd] - called before endStream once
  * @param {(message: string) => void} [options.onError] - when set, called instead of
  *   writing `[SEND_ERROR]` (used by session-less ask paths: prompt enhance / commit)
  * @param {boolean} [options.emitEndStream=true] - when false, skip chat stream end markers
@@ -183,7 +183,7 @@ export function killChildTree(child, label) {
  *   (and stdio[0] becomes 'pipe'). For payloads that cannot ride argv: Windows
  *   cmd.exe command lines truncate at the first newline and cap near 32k chars,
  *   so multi-line/oversized prompts must go through a stdin pipe instead.
- * @returns {Promise<{ code: number|null, signal: NodeJS.Signals|null, hadError: boolean, errorMessage?: string }>}
+ * @returns {Promise<{ code: number|null, signal: NodeJS.Signals|null, hadError: boolean, stderrTail?: string, intentionallyTerminated?: boolean, errorMessage?: string }>}
  */
 export function runCliStreaming({
   bin,
@@ -248,7 +248,7 @@ export function runCliStreaming({
     } catch (error) {
       hadError = true;
       reportError(`Failed to spawn ${label} CLI (${bin}): ${error?.message || error}`);
-      finish({ code: null, signal: null, hadError });
+      finish({ code: null, signal: null, hadError, stderrTail: '', intentionallyTerminated: false });
       return;
     }
 
@@ -269,7 +269,11 @@ export function runCliStreaming({
       }
     }
 
-    const onParentSignal = () => killChildTree(child, label);
+    let parentSignalled = false;
+    const onParentSignal = () => {
+      parentSignalled = true;
+      killChildTree(child, label);
+    };
     process.once('SIGTERM', onParentSignal);
     process.once('SIGINT', onParentSignal);
     process.once('SIGHUP', onParentSignal);
@@ -339,25 +343,26 @@ export function runCliStreaming({
       process.off('SIGINT', onParentSignal);
       process.off('SIGHUP', onParentSignal);
 
+      // Decode the complete tail once: UTF-8 first, GBK retry on win32 only
+      // (cmd.exe emits localized messages in the OEM codepage — GBK on
+      // Chinese Windows — which a forced UTF-8 read turns into U+FFFD).
+      const rawTail = stderrTailTruncated ? trimPartialUtf8Head(stderrTailBytes) : stderrTailBytes;
+      const stderrTail = rawTail.length > 0 ? decodeCliOutput(rawTail).trim().slice(-800) : '';
+
       if (!hadError
         && !intentionallyTerminated
         && code !== 0
         && signal !== 'SIGTERM'
         && signal !== 'SIGINT'
-        && signal !== 'SIGHUP') {
-        // Decode the complete tail once: UTF-8 first, GBK retry on win32 only
-        // (cmd.exe emits localized messages in the OEM codepage — GBK on
-        // Chinese Windows — which a forced UTF-8 read turns into U+FFFD).
-        const rawTail = stderrTailTruncated ? trimPartialUtf8Head(stderrTailBytes) : stderrTailBytes;
-        const tail = decodeCliOutput(rawTail).trim().slice(-800);
+        && !(parentSignalled && signal === 'SIGHUP')) {
         reportError(
           `${label} CLI exited with code ${code}${signal ? ` (signal ${signal})` : ''}`
-          + (tail ? `\n${tail}` : '')
+          + (stderrTail ? `\n${stderrTail}` : '')
         );
         hadError = true;
       }
 
-      finish({ code, signal, hadError });
+      finish({ code, signal, hadError, stderrTail, intentionallyTerminated });
     });
   });
 }

@@ -71,8 +71,9 @@ function isDefaultModelToken(model) {
 function resolveModelFlag(model) {
   if (isDefaultModelToken(model)) return null;
   const value = String(model).trim();
-  // A leading dash would be parsed as a new flag instead of the --model value.
-  if (value.startsWith('-')) {
+  // A leading dash would be parsed as a new flag instead of the --model value,
+  // and embedded newlines would split Windows cmd.exe command lines.
+  if (value.startsWith('-') || /[\r\n]/.test(value)) {
     console.error(`[CliAsk] dropping suspicious model id: ${value}`);
     return null;
   }
@@ -234,9 +235,15 @@ async function collectFromStreamingCli({
 
   if (result.hadError) {
     const fallback = streamError || result.errorMessage || `${label} CLI failed`;
-    throw new Error(resolveError?.(fallback) || fallback);
+    throw new Error(resolveError?.(fallback, result.stderrTail) || fallback);
   }
-  const structuredError = resolveError?.('');
+  // Never treat unexpected signal termination as a successful one-shot reply
+  // (intentional early shutdown via shouldTerminate, e.g. MiniMax exec.result,
+  // is allowed).
+  if (result.signal && !result.intentionallyTerminated) {
+    throw new Error(`${label} CLI terminated by signal ${result.signal}`);
+  }
+  const structuredError = resolveError?.('', result.stderrTail);
   if (structuredError) {
     throw new Error(structuredError);
   }
@@ -436,11 +443,11 @@ async function askPiJsonCli({ bin, label, prompt, model, cwd, onDelta }) {
     cwd: buildWorkCwd(cwd),
     label,
     onDelta,
-    resolveError: (cliError) => {
-      const resolved = processor.resolveError(cliError);
+    resolveError: (cliError, stderrTail) => {
+      const resolved = processor.resolveError(cliError, stderrTail);
       if (!resolved) return '';
-      if (resolved === 'PI request failed' && label !== 'PI') {
-        return `${label} request failed`;
+      if (label !== 'PI' && resolved.startsWith('PI ')) {
+        return `${label} ${resolved.slice(3)}`;
       }
       return resolved;
     },
