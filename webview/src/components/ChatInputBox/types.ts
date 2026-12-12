@@ -1019,6 +1019,8 @@ export interface ChatInputBoxHandle {
 export interface ChatInputBoxProps {
   /** Whether loading */
   isLoading?: boolean;
+  /** Tasks that remain stoppable between replies while sending is available. */
+  backgroundTaskCount?: number;
   /** Current model */
   selectedModel?: string;
   /** Current permission mode */
@@ -1174,6 +1176,8 @@ export interface ButtonAreaProps {
   hasInputContent?: boolean;
   /** Whether in conversation */
   isLoading?: boolean;
+  /** Stop action offered in place of the disabled Send button between replies. */
+  backgroundStopLabel?: string;
   /** Whether enhancing prompt */
   isEnhancing?: boolean;
   /** Current model */

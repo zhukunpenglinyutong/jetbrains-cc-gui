@@ -19,6 +19,12 @@ let snapshot = EMPTY;
 const listeners = new Set<() => void>();
 
 export const getClaudeBackgroundTasks = (): BackgroundSnapshot => snapshot;
+
+/** A first snapshot can arrive before the session ID is bound in the webview. */
+export function getVisibleClaudeBackgroundTasks(provider: string, sessionId: string | null) {
+  return provider === 'claude' && (!sessionId || snapshot.sessionId === sessionId) ? snapshot.tasks : EMPTY.tasks;
+}
+
 export function subscribeClaudeBackgroundTasks(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };

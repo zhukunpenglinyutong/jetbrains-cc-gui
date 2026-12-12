@@ -46,6 +46,7 @@ export const ButtonArea = ({
   disabled = false,
   hasInputContent = false,
   isLoading = false,
+  backgroundStopLabel,
   isEnhancing = false,
   selectedModel = DEFAULT_CLAUDE_MODEL_ID,
   permissionMode = 'default',
@@ -308,6 +309,8 @@ export const ButtonArea = ({
     selectorContentKey,
   );
 
+  const stopLabel = isLoading ? t('chat.stopGeneration') : backgroundStopLabel;
+
   return (
     <div
       ref={buttonAreaRef}
@@ -381,13 +384,15 @@ export const ButtonArea = ({
         </button>
 
         {/* Send/Stop button */}
-        {isLoading ? (
+        {isLoading || backgroundStopLabel ? (
           <button
-            className="submit-button stop-button"
+            key="stop"
+            className={`submit-button stop-button${backgroundStopLabel ? ' background-stop' : ''}`}
             onClick={handleStopClick}
-            title={t('chat.stopGeneration')}
+            title={stopLabel}
+            aria-label={stopLabel}
           >
-            <span className="codicon codicon-debug-stop" />
+            {!backgroundStopLabel && <span className="codicon codicon-debug-stop" aria-hidden="true" />}
           </button>
         ) : (
           <button
@@ -396,7 +401,7 @@ export const ButtonArea = ({
             disabled={disabled || !hasInputContent}
             title={t('chat.sendMessageEnter')}
           >
-            <span className="codicon codicon-send" />
+            <span className="codicon codicon-send" aria-hidden="true" />
           </button>
         )}
       </div>

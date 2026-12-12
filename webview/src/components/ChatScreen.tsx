@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatInputBox } from './ChatInputBox';
 import { useSessionSuppliers } from '../hooks/useSessionSuppliers';
@@ -12,6 +12,7 @@ import { MessageList } from './MessageList';
 import { ScrollControl } from './ScrollControl';
 import { StatusPanel, StatusPanelErrorBoundary } from './StatusPanel';
 import { ClaudeBackgroundTasksPanel } from './StatusPanel/ClaudeBackgroundTasksPanel';
+import { getVisibleClaudeBackgroundTasks, subscribeClaudeBackgroundTasks } from '../utils/claudeBackgroundTasks';
 import { WelcomeScreen } from './WelcomeScreen';
 import { ConversationSearch } from './ConversationSearch';
 import type { MessageListRevealHandle } from './ConversationSearch/types';
@@ -197,6 +198,9 @@ export const ChatScreen = ({
   // follow-up turn, which streams via inter-turn fragments without `loading`.
   const waiting = loading || codexCompactionPending || codexTurnActive || claudeFollowUpActive;
   const { currentSessionId } = useSession();
+  // Long-running tasks can outlive a reply. Keep the composer active without blocking new sends.
+  const backgroundTaskCount = useSyncExternalStore(subscribeClaudeBackgroundTasks,
+    () => getVisibleClaudeBackgroundTasks(currentProvider, currentSessionId).length);
   const sessionSuppliers = useSessionSuppliers(currentProvider,
     loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
   const sessionThinking = sessionSuppliers.thinkingSettings;
@@ -396,6 +400,7 @@ export const ChatScreen = ({
           <ChatInputBox
             ref={chatInputRef}
             isLoading={waiting}
+            backgroundTaskCount={backgroundTaskCount}
             selectedModel={selectedModel}
             permissionMode={permissionMode}
             codexNativeAutoReviewAvailable={codexNativeAutoReviewAvailable}
