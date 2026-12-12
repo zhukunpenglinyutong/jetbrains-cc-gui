@@ -64,6 +64,7 @@ public class StreamMessageCoalescer {
     private long requestedDeliveryEpoch;
     private boolean requestedForceFull;
     private long deliveryEpoch;
+    private long streamId;
     private LongConsumer requestedAfterFlush;
 
     /**
@@ -173,16 +174,30 @@ public class StreamMessageCoalescer {
 
     /**
      * Notify that a stream has started.
+     * @return the window-local identity shared by stream start and replay
      */
-    public void onStreamStart() {
-        synchronized (lock) {
-            streamActive = true;
+    public long onStreamStart() {
+        final long id;
+        synchronized (this.lock) {
+            this.streamActive = true;
+            id = ++this.streamId;
             // The signature mode depends on the provider. Rebaseline so the first live
             // snapshot in this turn compares against the mode in use, not the last one.
-            latestStructuralSignature = null;
-            structuralSignatureCache = new IdentityHashMap<>();
+            this.latestStructuralSignature = null;
+            this.structuralSignatureCache = new IdentityHashMap<>();
         }
-        startHeartbeat();
+        this.startHeartbeat();
+        return id;
+    }
+
+    /**
+     * Read the identity most recently assigned to a stream.
+     * @return the window-local identity last assigned to a stream
+     */
+    public long getStreamId() {
+        synchronized (this.lock) {
+            return this.streamId;
+        }
     }
 
     /**

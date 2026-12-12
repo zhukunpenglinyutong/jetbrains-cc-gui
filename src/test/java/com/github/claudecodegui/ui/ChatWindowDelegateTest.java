@@ -460,9 +460,7 @@ public class ChatWindowDelegateTest {
                         }
                 );
         StreamMessageCoalescer coalescer = new StreamMessageCoalescer(coalescerTarget);
-        if (streaming) {
-            coalescer.onStreamStart();
-        }
+        long streamId = streaming ? coalescer.onStreamStart() : 0;
         // handleFrontendReady replays pending dialogs through the host's permission
         // handler, so the double needs a real (empty) one rather than a null.
         PermissionHandler permissionHandler = new PermissionHandler(new HandlerContext(
@@ -508,6 +506,7 @@ public class ChatWindowDelegateTest {
                                     if ("onStreamStart".equals(function)) {
                                         assertEquals("replay", jsArgs[0]);
                                         assertTrue(Long.parseLong(jsArgs[2]) > 0);
+                                        assertEquals(String.valueOf(streamId), jsArgs[3]);
                                         if ("claude".equals(session.getProvider())) {
                                             assertTrue(jsArgs[1].contains("boundaries"));
                                             assertTrue(jsArgs[1].contains("A🧩"));

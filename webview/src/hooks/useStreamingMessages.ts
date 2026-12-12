@@ -24,7 +24,12 @@ interface PendingStreamingBlock {
   closedAt: number;
 }
 
-export type ReplaySnapshotState = 'waiting' | 'timedOut' | null;
+export type ReplaySnapshotState = 'waiting' | 'timedOut' | {
+  turnId: number;
+  sequence: number;
+  durationMs?: number;
+  patchAssistant: (assistant: ClaudeMessage) => ClaudeMessage;
+} | null;
 
 /** Create a row for deltas that arrive before the backend assistant snapshot. */
 export function createStreamingAssistantMessage(): ClaudeMessage {
@@ -320,7 +325,9 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
 
     let patchedRaw = assistant.raw;
     const rawObj = patchedRaw && typeof patchedRaw === 'object' ? patchedRaw : null;
-    if (rawObj || deltaThinking) {
+    // A reused text-only placeholder can predate the first structural
+    // snapshot. Materialize its boundaries before finalization flattens it.
+    if (rawObj || deltaThinking || (!patchedRaw && deltaContent && blockBoundaries.length > 0)) {
       const pendingBlocks: PendingStreamingBlock[] = [];
       const thinkingBlocks = materializePendingStreamingBlocks(snapshotBlocks, 'thinking', deltaThinking, blockBoundaries, pendingBlocks);
       const textBlocks = materializePendingStreamingBlocks(thinkingBlocks, 'text', deltaForBlockResets, blockBoundaries, pendingBlocks);

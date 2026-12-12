@@ -830,8 +830,11 @@ interface Window {
 
   /**
    * Starts streaming. Replay may carry pre-boundary text, thinking and block offsets for delta providers.
+   * The optional stream ID lets a replay reuse the reply an ordinary start created on this page.
    */
-  onStreamStart?: (mode?: string | boolean, replayBaseline?: string | number, replaySequence?: string | number) => void;
+  onStreamStart?: (
+    mode?: string | boolean, replayBaseline?: string | number, replaySequence?: string | number, streamId?: string,
+  ) => void;
   __seedStreamingReplay?: (snapshot: import('./types').ClaudeMessage[]) => void;
 
   /**

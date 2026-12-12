@@ -545,7 +545,12 @@ export function registerMessageCallbacks(
 
       const streamingAtDispatch = isStreamingRef.current;
       const turnAtDispatch = streamingTurnIdRef.current;
-      const isReplaySnapshot = options.replaySnapshotStateRef?.current != null;
+      const replayState = options.replaySnapshotStateRef?.current;
+      // A new prompt can arrive before its stream start. Only the outstanding
+      // replay or final sequence can still need the previous turn's deltas.
+      const endedReplay = replayState && typeof replayState === 'object' && replayState.sequence === sequence
+        ? replayState : null;
+      const isReplaySnapshot = typeof replayState === 'string' || endedReplay != null;
       if (options.replaySnapshotStateRef) {
         options.replaySnapshotStateRef.current = null;
       }
@@ -553,14 +558,19 @@ export function registerMessageCallbacks(
       // React runs this snapshot's updater. Capture the replayed row now so the
       // terminal updater can finish it by turn ID even when the index moved.
       let replayMessages = backendMessages;
-      if (isReplaySnapshot && streamingAtDispatch && options.currentProviderRef.current !== 'codex') {
+      const patchReplayAssistant = endedReplay?.patchAssistant
+        ?? (isReplaySnapshot && streamingAtDispatch ? patchAssistantForStreaming : undefined);
+      if (patchReplayAssistant && options.currentProviderRef.current !== 'codex') {
         const index = findStreamingAssistantIndex(backendMessages);
-        if (index >= 0 || streamingContentRef.current || options.streamingThinkingRef.current) {
+        if (index >= 0 || endedReplay || streamingContentRef.current || options.streamingThinkingRef.current) {
           replayMessages = [...backendMessages];
           const assistant = index >= 0 ? replayMessages[index] : createStreamingAssistantMessage();
-          replayMessages[index >= 0 ? index : replayMessages.length] = patchAssistantForStreaming({
-            ...assistant, __turnId: turnAtDispatch,
-          });
+          replayMessages[index >= 0 ? index : replayMessages.length] = {
+            ...patchReplayAssistant(assistant),
+            __turnId: endedReplay?.turnId ?? turnAtDispatch,
+            isStreaming: streamingAtDispatch,
+            ...(endedReplay?.durationMs != null ? { durationMs: endedReplay.durationMs } : {}),
+          };
         }
       }
 

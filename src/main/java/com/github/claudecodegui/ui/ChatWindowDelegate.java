@@ -1219,13 +1219,14 @@ public class ChatWindowDelegate {
                 // event may not arrive until the current reasoning block closes.
                 this.host.callJavaScript("showThinkingStatus", String.valueOf(replayLoading && this.host.isStreamingThinking()));
                 if (streamActive) {
+                    String streamId = String.valueOf(coalescer.getStreamId());
                     String baseline = usesDeltas
                             ? JsUtils.escapeJs(MessageJsonConverter.buildStreamingReplayBaseline(messages, awaitingBlockDelta).toString())
                             : "";
                     // Later snapshots may coalesce with this one. The boundary uses its
                     // own delta buffers and excludes work captured before the replay.
                     coalescer.replayLatestSnapshot(messages, sequence -> {
-                        this.host.callJavaScript("onStreamStart", "replay", baseline, String.valueOf(sequence));
+                        this.host.callJavaScript("onStreamStart", "replay", baseline, String.valueOf(sequence), streamId);
                         this.host.callJavaScript("showLoading", String.valueOf(replayLoading));
                     });
                 } else {

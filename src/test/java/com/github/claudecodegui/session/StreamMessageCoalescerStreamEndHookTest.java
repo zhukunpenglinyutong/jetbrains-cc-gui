@@ -427,6 +427,30 @@ public class StreamMessageCoalescerStreamEndHookTest {
         }
     }
 
+    /** A page reset keeps the stream ID, but the next turn must never claim the same bubble. */
+    @Test
+    public void publishesDistinctStreamIdsAcrossTurnsAndKeepsThemAcrossPageResets() {
+        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new CountingTarget());
+        List<String> starts = new ArrayList<>();
+        SessionCallbackAdapter adapter = new SessionCallbackAdapter(coalescer, (name, args) -> {
+            if ("onStreamStart".equals(name)) {
+                starts.add(args[3]);
+            }
+        }, null, () -> true, null);
+        try {
+            adapter.onStreamStart();
+            coalescer.resetDeliveryBaseline();
+            assertEquals(List.of(String.valueOf(coalescer.getStreamId())), starts);
+            adapter.onStreamEnd();
+            adapter.onStreamStart();
+            assertEquals(2, starts.stream().distinct().count());
+            assertEquals(String.valueOf(coalescer.getStreamId()), starts.get(1));
+        } finally {
+            adapter.dispose();
+            coalescer.dispose();
+        }
+    }
+
     @Test
     public void streamActiveFollowsEachTurnAcrossMultipleTurns() {
         // A long session fans out many turns; each boundary must toggle the

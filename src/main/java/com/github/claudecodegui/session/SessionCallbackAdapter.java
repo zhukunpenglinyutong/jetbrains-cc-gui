@@ -295,8 +295,8 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         thinkingDeltaThrottler.reset();
         // The queue preserves this lifecycle edge ahead of all following deltas.
         jsTarget.callJavaScript("showLoading", "true");
-        jsTarget.callJavaScript("onStreamStart");
-        streamCoalescer.onStreamStart();
+        long streamId = this.streamCoalescer.onStreamStart();
+        this.jsTarget.callJavaScript("onStreamStart", "", "", "", String.valueOf(streamId));
         LOG.debug("Stream started - notified frontend with loading=true");
     }
 

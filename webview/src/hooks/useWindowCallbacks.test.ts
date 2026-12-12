@@ -3278,6 +3278,149 @@ describe('useWindowCallbacks integration', () => {
       });
     });
 
+    it.each([
+      { initialStream: undefined, replayStream: undefined, sameTurn: true, delay: 0 },
+      { initialStream: '1', replayStream: '1', sameTurn: true, delay: 0 },
+      { initialStream: '1', replayStream: '1', sameTurn: true, delay: 5_050 },
+      { initialStream: '1', replayStream: '2', sameTurn: false, delay: 0 },
+    ])('reconciles a replay without a snapshot ($initialStream to $replayStream, delay $delay)', ({
+      initialStream, replayStream, sameTurn, delay,
+    }) => {
+      vi.useFakeTimers();
+      try {
+        const { result } = renderStreamingCallbacks();
+        act(() => window.onStreamStart?.(undefined, undefined, undefined, initialStream));
+        act(() => {
+          window.onContentDelta?.('Opening');
+          vi.advanceTimersByTime(50);
+        });
+        const opening = result.current[0];
+        expect(opening).toMatchObject({ content: 'Opening', isStreaming: true });
+
+        act(() => {
+          window.onStreamStart?.('replay', JSON.stringify({ content: 'Opening', boundaries: [] }), '40', replayStream);
+          window.onContentDelta?.(' finished');
+          if (delay === 0) window.onStreamEnd?.('-1');
+        });
+        if (delay > 0) {
+          act(() => vi.advanceTimersByTime(delay));
+          expect(result.current).toMatchObject([{ content: 'Opening finished', isStreaming: true }]);
+          act(() => window.onStreamEnd?.('-1'));
+        }
+
+        expect(result.current).toMatchObject(sameTurn
+          ? [{ content: 'Opening finished', isStreaming: false, timestamp: opening.timestamp, durationMs: delay + 50 }]
+          : [{ content: 'Opening', isStreaming: false }, { content: 'Opening finished', isStreaming: false, durationMs: delay }]);
+        expect(result.current.at(-1)?.raw).toMatchObject({
+          message: { content: [{ type: 'text', text: 'Opening finished' }] },
+        });
+
+        if (sameTurn) {
+          act(() => {
+            window.updateMessages?.(JSON.stringify([{
+              type: 'assistant',
+              content: 'Opening',
+              raw: { message: { content: [{ type: 'text', text: 'Opening' }] } },
+            }]), '40');
+            vi.advanceTimersByTime(50);
+          });
+          expect(result.current).toMatchObject([{
+            content: 'Opening finished', isStreaming: false, durationMs: delay + 50,
+            raw: { message: { content: [{ type: 'text', text: 'Opening finished' }] } },
+          }]);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['prompt', 'watchdog', 'legacy snapshot'])('reuses the visible answer after a %s on reconnect', (source) => {
+      vi.useFakeTimers();
+      try {
+        const { result } = renderStreamingCallbacks();
+        const streamId = source === 'legacy snapshot' ? undefined : '7';
+        const question = { type: 'user', content: 'Question' };
+        act(() => {
+          if (source === 'prompt') {
+            window.onStreamStart?.('replay', emptyBaseline, '39', streamId);
+            window.updateMessages?.(JSON.stringify([question]), '39');
+          } else {
+            window.onStreamStart?.('', '', '', streamId);
+            window.updateMessages?.(JSON.stringify([question, { type: 'assistant', content: 'Opening' }]), '39');
+          }
+          vi.advanceTimersByTime(50);
+        });
+        if (source === 'prompt') {
+          act(() => {
+            window.onContentDelta?.('Opening');
+            vi.advanceTimersByTime(50);
+          });
+        }
+        expect(result.current.at(-1)).toMatchObject({ content: 'Opening', isStreaming: true });
+        if (source === 'watchdog') act(() => vi.advanceTimersByTime(60_000));
+        act(() => {
+          window.onStreamStart?.('replay', JSON.stringify({ content: 'Opening' }), '40', streamId);
+          window.onContentDelta?.(' finished');
+          window.onStreamEnd?.('-1');
+        });
+        expect(result.current).toMatchObject([question, { content: 'Opening finished', isStreaming: false }]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reuses an empty streaming placeholder on a legacy reconnect', () => {
+      const { result } = renderStreamingCallbacks();
+      act(() => window.onStreamStart?.());
+      act(() => {
+        window.onStreamStart?.('replay', emptyBaseline, '40');
+        window.onContentDelta?.('Answer');
+        window.onStreamEnd?.('-1');
+      });
+      expect(result.current).toMatchObject([{ content: 'Answer', isStreaming: false }]);
+    });
+
+    it('keeps a replayed text boundary when the visible bubble has no raw blocks yet', () => {
+      vi.useFakeTimers();
+      try {
+        const { result } = renderStreamingCallbacks();
+        act(() => window.onStreamStart?.('', '', '', '7'));
+        act(() => {
+          window.onContentDelta?.('Opening');
+          vi.advanceTimersByTime(50);
+        });
+        act(() => {
+          window.onStreamStart?.('replay', JSON.stringify({
+            content: 'Opening', boundaries: [{ contentLength: 7, thinkingLength: 0 }],
+          }), '40', '7');
+          window.onContentDelta?.('Answer');
+          window.onStreamEnd?.('-1');
+        });
+        expect(result.current).toMatchObject([{
+          content: 'OpeningAnswer', isStreaming: false,
+          raw: { message: { content: [{ type: 'text', text: 'Opening' }, { type: 'text', text: 'Answer' }] } },
+        }]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not append a finished replay to the next prompt before its stream starts', () => {
+      const { result } = renderStreamingCallbacks();
+      const transcript = [
+        { type: 'user', content: 'Question' },
+        { type: 'assistant', content: 'Answer' },
+        { type: 'user', content: 'Next question' },
+      ];
+      act(() => {
+        window.onStreamStart?.('replay', emptyBaseline, '40', '7');
+        window.onContentDelta?.('Answer');
+        window.onStreamEnd?.('-1');
+      });
+      act(() => window.updateMessages?.(JSON.stringify(transcript), '42'));
+      expect(result.current).toMatchObject(transcript);
+    });
+
     it('keeps replaying when a terminal event predates the replay sequence', () => {
       const { result } = renderStreamingCallbacks();
       act(() => {

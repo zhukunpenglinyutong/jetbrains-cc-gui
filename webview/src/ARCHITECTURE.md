@@ -105,22 +105,28 @@ Manages streaming message state and rendering helpers.
 - `getOrCreateStreamingAssistantIndex()` - Get/create streaming message index
 - `patchAssistantForStreaming()` - Patch message with streaming segments
 
-Java queues `onStreamStart('replay', baseline, sequence)` before the full replay
+Java queues `onStreamStart('replay', baseline, sequence, streamId)` before the full replay
 snapshot. For Claude, Grok and ZCode, it first drains earlier deltas and captures
 the active assistant's text, thinking and block offsets, including a reset awaiting
 its first delta. Snapshot-only providers send an empty baseline. The Webview
-collects later deltas and waits for a full snapshot at that sequence or later
-before selecting the active assistant. Java also replays the current thinking
+collects later deltas while waiting for a full snapshot at that sequence or
+later to restore the transcript. Java also replays the current thinking
 status because providers only send this status when it changes. The Webview
 ignores sequenced terminal events that predate the replay. When stream end
 arrives in the same batch, it flushes the replay with its buffered deltas before
 clearing the stream state. If stream end beats a queued render after the replay
 was applied, finalization uses the captured delta buffers and block offsets.
 It can create the assistant if that snapshot contained only the new prompt.
-If the full snapshot is delayed, buffered deltas can render in a temporary row
-for that turn. The first full snapshot still replaces the transcript. If the
-stream ends before the snapshot arrives, the temporary row retains the buffered
-text and reasoning in block order.
+Ordinary start (`onStreamStart('', '', '', streamId)`) and replay share a
+window-local stream ID. A matching ID lets the Webview reuse the visible reply
+even after a local watchdog timeout. Older hosts without IDs fall back to an
+empty placeholder or a matching nonempty text or reasoning prefix in the active
+turn. A different ID always starts a separate reply, even with identical text.
+If the snapshot is delayed, buffered
+deltas render after five seconds or at stream end, whichever comes first.
+After finalization, only the expected replay or terminal sequence can restore
+the transcript with those buffered deltas and the original duration. A new
+prompt can arrive before its stream starts and must not inherit that reply.
 ZCode publishes a block reset when its delta kind changes, in addition to the
 tool boundaries reported by its normalizer.
 
@@ -217,7 +223,7 @@ const [selectedAgent, setSelectedAgent] = useState<SelectedAgent | null>(null);
 ### Message Flow
 1. User types in ChatInputBox
 2. `handleSubmit()` creates user message and calls `sendBridgeEvent('send_message', ...)`
-3. Java backend processes and calls `window.onStreamStart()`
+3. Java backend processes and calls `window.onStreamStart('', '', '', streamId)`
 4. Streaming deltas arrive via `window.onContentDelta()` / `window.onThinkingDelta()`
 5. Stream ends via `window.onStreamEnd()`
 6. Full message sync via `window.updateMessages()`
