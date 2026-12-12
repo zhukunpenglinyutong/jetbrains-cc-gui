@@ -3,6 +3,7 @@ package com.github.claudecodegui.session;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.session.ClaudeSession.Message;
 import com.github.claudecodegui.permission.PermissionRequest;
+import com.github.claudecodegui.util.TokenUsageUtils;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import org.junit.Test;
@@ -15,6 +16,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -1416,6 +1418,91 @@ public class CodexMessageHandlerTest {
     }
 
     @Test
+    public void geminiContextUsagePersistsOnCurrentAssistantMessageWithoutRevertingToHistory() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        state.setModel("gemini-4-carbon-high");
+        // Seed a resumed session whose historical assistant message carries an older usage snapshot.
+        JsonObject oldRaw = new JsonObject();
+        oldRaw.addProperty("type", "assistant");
+        JsonObject oldMsg = new JsonObject();
+        JsonObject oldUsage = new JsonObject();
+        oldUsage.addProperty("input_tokens", 120_000);
+        oldUsage.addProperty("model_context_window", 1_048_576);
+        oldMsg.add("usage", oldUsage);
+        oldRaw.add("message", oldMsg);
+        state.addMessage(new Message(Message.Type.ASSISTANT, "Earlier turn", oldRaw));
+
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+
+        handler.onMessage("stream_start", "");
+        // Pre-turn placeholder used=0 must not flash 0% or overwrite the previous turn.
+        handler.onMessage("context_usage", "{\"used\":0,\"size\":1048576}");
+        assertEquals(0, callback.usageUpdates.size());
+        assertEquals(120_000, TokenUsageUtils.extractContextTokens(
+                TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini"), "gemini"));
+
+        // Live ACP usage_update arrives before text, and text-only streaming must persist it
+        // immediately (before any [USAGE] marker arrives or even when no [USAGE] arrives at all).
+        handler.onMessage("context_usage", "{\"used\":245000,\"size\":1048576}");
+        handler.onMessage("content_delta", "Updated reply");
+        JsonObject afterDeltaUsage = TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini");
+        assertNotNull(afterDeltaUsage);
+        assertEquals(245_000, TokenUsageUtils.extractContextTokens(afterDeltaUsage, "gemini"));
+        assertEquals(1_048_576, TokenUsageUtils.extractMaxTokens(afterDeltaUsage, 1_000_000));
+
+        // Later context_usage update during the same text-only turn also overwrites cleanly.
+        handler.onMessage("context_usage", "{\"used\":260000,\"size\":1048576}");
+        handler.onMessage("usage", "{\"input_tokens\":5000,\"output_tokens\":200,\"contextSnapshot\":false}");
+        handler.onMessage("stream_end", "");
+
+        JsonObject latestUsage = TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini");
+        assertNotNull(latestUsage);
+        assertEquals(260_000, TokenUsageUtils.extractContextTokens(latestUsage, "gemini"));
+        assertEquals(1_048_576, TokenUsageUtils.extractMaxTokens(latestUsage, 1_000_000));
+        // Turn footer still reflects per-turn [USAGE] totals separately from context occupancy.
+        Message assistant = lastAssistantMessage(handler, state);
+        assertEquals(5_000, assistant.raw.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+        assertEquals(2, callback.usageUpdates.size());
+        assertEquals(260_000, callback.usageUpdates.get(1)[0]);
+        assertEquals(1_048_576, callback.usageUpdates.get(1)[1]);
+    }
+
+    @Test
+    public void geminiPureTextTurnWithoutUsageMarkerStillRetainsContextUsageAfterStreamEnd() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        state.setModel("gemini-4-carbon-high");
+        JsonObject oldRaw = new JsonObject();
+        oldRaw.addProperty("type", "assistant");
+        JsonObject oldMsg = new JsonObject();
+        JsonObject oldUsage = new JsonObject();
+        oldUsage.addProperty("input_tokens", 80_000);
+        oldUsage.addProperty("model_context_window", 1_048_576);
+        oldMsg.add("usage", oldUsage);
+        oldRaw.add("message", oldMsg);
+        state.addMessage(new Message(Message.Type.ASSISTANT, "Older turn", oldRaw));
+
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "Reply arriving before late context_usage");
+        handler.onMessage("context_usage", "{\"used\":190000,\"size\":1048576}");
+        handler.onMessage("stream_end", "");
+
+        JsonObject latestUsage = TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini");
+        assertNotNull(latestUsage);
+        assertEquals(190_000, TokenUsageUtils.extractContextTokens(latestUsage, "gemini"));
+        assertEquals(1_048_576, TokenUsageUtils.extractMaxTokens(latestUsage, 1_000_000));
+    }
+
+    @Test
     public void ompUsageMarkersFeedTheTurnFooterCostAndContextRing() {
         SessionState state = new SessionState();
         state.setProvider("omp");
@@ -1540,5 +1627,141 @@ public class CodexMessageHandlerTest {
         assertEquals(202, turnUsage.get("output_tokens").getAsInt());
         assertEquals(10500, turnUsage.get("cache_read_input_tokens").getAsInt());
         assertEquals(150, turnUsage.get("thinking_tokens").getAsInt());
+    }
+
+    @Test
+    public void multiSegmentStreamingPreservesPreAndPostToolTextBlocksAndCumulativeContent() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+        handler.onMessage("stream_start", "");
+        handler.onMessage("thinking_delta", "Plan 1");
+        handler.onMessage("content_delta", "Running tests...");
+        handler.onMessage("assistant", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":["
+                + "{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"run_command\",\"input\":{\"CommandLine\":\"test\"}}]}}");
+        handler.onMessage("user", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":["
+                + "{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"ok\",\"is_error\":false}]}}");
+        handler.onMessage("thinking_delta", "Plan 2");
+        handler.onMessage("content_delta", "Summary part 1");
+        handler.onMessage("content_delta", " and final tail.");
+        handler.onMessage("stream_end", "");
+
+        Message assistant = lastAssistantMessage(handler, state);
+        assertNotNull(assistant);
+        assertEquals("Running tests...Summary part 1 and final tail.", assistant.content);
+        assertNotNull(assistant.raw);
+        JsonArray blocks = assistant.raw.getAsJsonObject("message").getAsJsonArray("content");
+        assertEquals(5, blocks.size());
+        assertEquals("thinking", blocks.get(0).getAsJsonObject().get("type").getAsString());
+        assertEquals("Plan 1", blocks.get(0).getAsJsonObject().get("thinking").getAsString());
+        assertEquals("text", blocks.get(1).getAsJsonObject().get("type").getAsString());
+        assertEquals("Running tests...", blocks.get(1).getAsJsonObject().get("text").getAsString());
+        assertEquals("tool_use", blocks.get(2).getAsJsonObject().get("type").getAsString());
+        assertEquals("call_1", blocks.get(2).getAsJsonObject().get("id").getAsString());
+        assertEquals("thinking", blocks.get(3).getAsJsonObject().get("type").getAsString());
+        assertEquals("Plan 2", blocks.get(3).getAsJsonObject().get("thinking").getAsString());
+        assertEquals("text", blocks.get(4).getAsJsonObject().get("type").getAsString());
+        assertEquals("Summary part 1 and final tail.", blocks.get(4).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    public void postToolSingleSegmentSnapshotWithUnstreamedTailAndPrefixOverlapPreservesSegmentOne() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "Okay.");
+        handler.onMessage("assistant", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":["
+                + "{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"run_command\",\"input\":{\"CommandLine\":\"ls\"}}]}}");
+        handler.onMessage("user", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":["
+                + "{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"done\",\"is_error\":false}]}}");
+        // Segment 2 partially streams, then lands as a fuller single-segment snapshot whose text
+        // shares a prefix ("Okay.") with Segment 1 before the tool call.
+        handler.onMessage("content_delta", "Okay. ");
+        handler.onMessage("assistant", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":["
+                + "{\"type\":\"text\",\"text\":\"Okay. All checks passed.\"}]}}");
+        handler.onMessage("stream_end", "");
+
+        Message assistant = lastAssistantMessage(handler, state);
+        assertNotNull(assistant);
+        assertEquals("Okay.Okay. All checks passed.", assistant.content);
+        JsonArray blocks = assistant.raw.getAsJsonObject("message").getAsJsonArray("content");
+        assertEquals(3, blocks.size());
+        assertEquals("Okay.", blocks.get(0).getAsJsonObject().get("text").getAsString());
+        assertEquals("call_1", blocks.get(1).getAsJsonObject().get("id").getAsString());
+        assertEquals("Okay. All checks passed.", blocks.get(2).getAsJsonObject().get("text").getAsString());
+    }
+
+    @Test
+    public void geminiCompactTurnRetainsPostCompactionContextUsageWithoutRevertingToPreCompactionHistory() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        state.setModel("gemini-4-carbon-high");
+        JsonObject oldRaw = new JsonObject();
+        oldRaw.addProperty("type", "assistant");
+        JsonObject oldMsg = new JsonObject();
+        JsonObject oldUsage = new JsonObject();
+        oldUsage.addProperty("input_tokens", 820_000);
+        oldUsage.addProperty("model_context_window", 1_048_576);
+        oldMsg.add("usage", oldUsage);
+        oldRaw.add("message", oldMsg);
+        state.addMessage(new Message(Message.Type.ASSISTANT, "Pre-compact turn", oldRaw));
+
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+
+        handler.onMessage("stream_start", "");
+        handler.onMessage("context_usage", "{\"used\":35000,\"size\":1048576}");
+        handler.onMessage("user", "{\"type\":\"user\",\"isCompactSummary\":true,"
+                + "\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Compacted summary\"}]}}");
+        handler.onMessage("stream_end", "");
+
+        JsonObject latestUsage = TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini");
+        assertNotNull(latestUsage);
+        assertEquals(35_000, TokenUsageUtils.extractContextTokens(latestUsage, "gemini"));
+        assertEquals(1_048_576, TokenUsageUtils.extractMaxTokens(latestUsage, 1_000_000));
+    }
+
+    @Test
+    public void geminiCompactTurnWithThinkingDeltaReStampsPostCompactionContextUsageOnCurrentAssistant() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        state.setModel("gemini-4-carbon-high");
+        JsonObject oldRaw = new JsonObject();
+        oldRaw.addProperty("type", "assistant");
+        JsonObject oldMsg = new JsonObject();
+        JsonObject oldUsage = new JsonObject();
+        oldUsage.addProperty("input_tokens", 820_000);
+        oldUsage.addProperty("model_context_window", 1_048_576);
+        oldMsg.add("usage", oldUsage);
+        oldRaw.add("message", oldMsg);
+        state.addMessage(new Message(Message.Type.ASSISTANT, "Pre-compact turn", oldRaw));
+
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+
+        handler.onMessage("stream_start", "");
+        handler.onMessage("thinking_delta", "Summarizing context...");
+        handler.onMessage("context_usage", "{\"used\":35000,\"size\":1048576}");
+        handler.onMessage("user", "{\"type\":\"user\",\"isCompactSummary\":true,"
+                + "\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Compacted summary\"}]}}");
+        handler.onMessage("stream_end", "");
+
+        JsonObject latestUsage = TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini");
+        assertNotNull(latestUsage);
+        assertEquals(35_000, TokenUsageUtils.extractContextTokens(latestUsage, "gemini"));
+        assertEquals(1_048_576, TokenUsageUtils.extractMaxTokens(latestUsage, 1_000_000));
     }
 }
