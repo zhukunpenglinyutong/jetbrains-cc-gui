@@ -94,6 +94,25 @@ public class ClaudeSettingsSyncPlanCliLoginTest {
     }
 
     @Test
+    public void unresolvedWriterBlocksModelAndCloudRoutesButNotDisabledFlags() {
+        JsonObject settings = new JsonObject();
+        settings.addProperty("codemossProviderId", "deleted");
+        JsonObject env = new JsonObject();
+        settings.add("env", env);
+        env.addProperty("CLAUDE_CODE_USE_VERTEX", false);
+        assertEquals(ClaudeSettingsSyncPlan.Action.SKIP,
+                ClaudeSettingsSyncPlan.planCliLogin(settings, null).action);
+
+        env.addProperty("CLAUDE_CODE_USE_VERTEX", "1");
+        assertEquals(ClaudeSettingsSyncPlan.Action.BLOCK,
+                ClaudeSettingsSyncPlan.planCliLogin(settings, null).action);
+        env.remove("CLAUDE_CODE_USE_VERTEX");
+        settings.addProperty("model", "previous-model");
+        assertEquals(ClaudeSettingsSyncPlan.Action.BLOCK,
+                ClaudeSettingsSyncPlan.planCliLogin(settings, null).action);
+    }
+
+    @Test
     public void leavesHandWrittenSettingsAloneWhenNoProviderWroteThem() {
         JsonObject current = new JsonObject();
         JsonObject env = new JsonObject();

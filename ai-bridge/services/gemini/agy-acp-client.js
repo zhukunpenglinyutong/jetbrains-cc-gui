@@ -425,6 +425,12 @@ export class AgyAcpClient {
     );
   }
 
+  // The RPC leaves pending synchronously, before the awaiting turn resumes.
+  // More stdout lines can arrive in that same batch.
+  get hasPendingPrompt() {
+    return [...this.pending.values()].some(entry => entry.method === 'session/prompt');
+  }
+
   addActivityListener(fn) {
     if (typeof fn === 'function') this._activityListeners.add(fn);
     return () => this._activityListeners.delete(fn);
@@ -696,30 +702,15 @@ export class AgyAcpClient {
     return res;
   }
 
-  _applySessionMetadata(res) {
-    // A new or resumed session can omit mode metadata. Never deduplicate a
-    // permission switch against the previous session's mode.
-    this.currentModeId = '';
-    if (!res || typeof res !== 'object') return;
-    if (typeof res.sessionId === 'string' && res.sessionId.trim()) {
-      this.activeSessionId = res.sessionId.trim();
-    }
-    if (res.models && typeof res.models === 'object') {
-      if (Array.isArray(res.models.availableModels)) {
-        this.availableModels = res.models.availableModels;
-      }
-      if (typeof res.models.currentModelId === 'string') {
-        this.currentModelId = res.models.currentModelId;
-      }
-    }
-    if (res.modes && typeof res.modes === 'object') {
-      if (Array.isArray(res.modes.availableModes)) {
-        this.availableModes = res.modes.availableModes;
-      }
-      if (typeof res.modes.currentModeId === 'string') {
-        this.currentModeId = res.modes.currentModeId;
-      }
-    }
+  _applySessionMetadata(res, fallbackSessionId = '') {
+    // Replace the whole binding. Omitted metadata says nothing about the
+    // new session, even if the previous session used the requested model.
+    const { sessionId, models, modes } = res ?? {};
+    this.activeSessionId = (typeof sessionId === 'string' && sessionId.trim()) || fallbackSessionId;
+    this.currentModelId = typeof models?.currentModelId === 'string' ? models.currentModelId : '';
+    this.currentModeId = typeof modes?.currentModeId === 'string' ? modes.currentModeId : '';
+    this.availableModels = Array.isArray(models?.availableModels) ? models.availableModels : [];
+    this.availableModes = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
   }
 
   /**
@@ -755,8 +746,7 @@ export class AgyAcpClient {
           timeoutMs,
         );
         // A successful load/resume can legally return an empty result.
-        this.activeSessionId = wantedId;
-        this._applySessionMetadata(loaded);
+        this._applySessionMetadata(loaded, wantedId);
         return { sessionId: this.activeSessionId, resumed: true, created: false };
       } finally {
         this._suppressNotifications = false;
@@ -805,14 +795,15 @@ export class AgyAcpClient {
   }
 
   async setModel(modelId, timeoutMs = DEFAULT_RPC_TIMEOUT_MS) {
-    if (!this.activeSessionId || !modelId) return;
+    const sessionId = this.activeSessionId;
+    if (!sessionId || !modelId) return;
     if (this.currentModelId === modelId) return;
     await this.request(
       'session/set_model',
-      { sessionId: this.activeSessionId, modelId },
+      { sessionId, modelId },
       timeoutMs,
     );
-    this.currentModelId = modelId;
+    if (this.activeSessionId === sessionId) this.currentModelId = modelId;
   }
 
   /**

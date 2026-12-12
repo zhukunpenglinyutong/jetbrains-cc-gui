@@ -610,6 +610,9 @@ test('ACP session/load binds the requested ID even if the result omits it', asyn
   client.initResult = { agentCapabilities: { loadSession: true } };
   client.activeSessionId = FIRST_SESSION;
   client.currentModeId = 'plan';
+  client.currentModelId = 'model-a';
+  client.availableModels = [{ modelId: 'model-a' }];
+  client.availableModes = [{ id: 'plan' }];
   const requests = [];
   client.request = async (method, params) => {
     requests.push({ method, sessionId: params.sessionId });
@@ -617,16 +620,29 @@ test('ACP session/load binds the requested ID even if the result omits it', asyn
   };
 
   assert.equal((await client.ensureSession({ sessionId: SECOND_SESSION })).sessionId, SECOND_SESSION);
+  assert.deepEqual(client.availableModels, []);
+  assert.deepEqual(client.availableModes, []);
   client._trackSessionStateFromNotification('session/update', {
     sessionId: FIRST_SESSION, update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' },
   });
   await client.setMode('plan');
+  await client.setModel('model-a');
   await client.prompt([]);
   assert.deepEqual(requests, [
     { method: 'session/load', sessionId: SECOND_SESSION },
     { method: 'session/set_mode', sessionId: SECOND_SESSION },
+    { method: 'session/set_model', sessionId: SECOND_SESSION },
     { method: 'session/prompt', sessionId: SECOND_SESSION },
   ]);
+});
+
+test('ACP session/new cannot reuse a previous session ID when the response omits it', async () => {
+  const client = new AgyAcpClient({ bin: 'mock-agy' });
+  client.initialized = true;
+  client.activeSessionId = FIRST_SESSION;
+  client.request = async () => ({});
+  await assert.rejects(client.ensureSession(), /did not return a sessionId/);
+  assert.equal(client.activeSessionId, '');
 });
 
 test('an unsuccessful mode RPC invalidates the cached mode before the next turn', async () => {
@@ -1646,7 +1662,7 @@ test('setPermissionModePersistent reports RPC rejection', async () => {
   }
 });
 
-async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode = null }) {
+async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode = null, onPermission }) {
   await shutdownPersistentRuntimes();
   const modeCalls = [];
   let serverRequestHandler = null;
@@ -1691,7 +1707,7 @@ async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode 
       clientFactory: factory,
       requestPermission: async () => {
         askCount += 1;
-        return false;
+        return onPermission ? onPermission() : false;
       },
     },
   );
@@ -1703,14 +1719,15 @@ async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode 
     modeCalls,
     getAskCount: () => askCount,
     getLastResponse: () => lastResponse,
-    requestToolPermission: (toolCallId, requestId) => serverRequestHandler(
+    requestToolPermission: (toolCallId, requestId, identity = { sessionId: FIRST_SESSION }) => serverRequestHandler(
       'session/request_permission',
       {
+        ...identity,
         toolCall: { toolCallId, name: 'run_command', rawInput: { CommandLine: 'ls' } },
         options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
       },
       requestId,
-      { respond: (_id, res) => { lastResponse = res; } },
+      { hasPendingPrompt: true, respond: (_id, res) => { lastResponse = res; } },
     ),
     finish: async () => {
       resolvePrompt({ stopReason: 'end_turn' });
@@ -1719,9 +1736,79 @@ async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode 
   };
 }
 
+test('bypass only approves permission requests for the session currently prompting', async () => {
+  const turn = await startInFlightTurn({ epoch: 'permission-owner', permissionMode: 'bypassPermissions' });
+  const cancelled = { outcome: { outcome: 'cancelled' } };
+  try {
+    await turn.requestToolPermission('foreign', 1, { sessionId: SECOND_SESSION });
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    await turn.requestToolPermission('missing', 2, {});
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    await turn.requestToolPermission('current', 3, { session_id: FIRST_SESSION });
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+    await turn.finish();
+    await turn.requestToolPermission('idle', 4);
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    assert.equal(turn.getAskCount(), 0);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a late approval cannot outlive its turn', async () => {
+  let approve;
+  const turn = await startInFlightTurn({
+    epoch: 'permission-expiry',
+    onPermission: () => new Promise((resolve) => { approve = resolve; }),
+  });
+  try {
+    const pending = turn.requestToolPermission('current', 1);
+    assert.equal(turn.getAskCount(), 1);
+    await turn.finish();
+    approve(true);
+    await pending;
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'cancelled' } });
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a permission request in the same stdout batch as end_turn is cancelled', async () => {
+  let response;
+  const clientFactory = (opts) => {
+    const client = new AgyAcpClient(opts);
+    client.initialized = true;
+    client.activeSessionId = FIRST_SESSION;
+    client._writeJson = (msg) => {
+      if (msg.method !== 'session/prompt') return;
+      client._handleStdoutLine(JSON.stringify({ id: msg.id, result: { stopReason: 'end_turn' } }));
+      client._handleStdoutLine(JSON.stringify({
+        id: 'late', method: 'session/request_permission',
+        params: { sessionId: FIRST_SESSION, options: [{ optionId: 'allow_once', kind: 'allow_once' }] },
+      }));
+    };
+    client.respond = (_, result) => { response = result; };
+    return client;
+  };
+  try {
+    const result = await sendMessagePersistent({
+      message: 'run', cwd: TMP_DIR, runtimeSessionEpoch: 'same-batch',
+      sessionId: FIRST_SESSION, permissionMode: 'bypassPermissions',
+    }, { clientFactory });
+    assert.equal(result.outcome, 'completed');
+    assert.deepEqual(response, { outcome: { outcome: 'cancelled' } });
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
 test('setPermissionModePersistent hot-swaps ACP modes and enables mid-turn bypass auto-approve', async () => {
   const turn = await startInFlightTurn({ epoch: 'live-swap', permissionMode: 'default' });
   try {
+    await turn.requestToolPermission('foreign', 98, { session_id: SECOND_SESSION });
+    assert.equal(turn.getAskCount(), 0);
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'cancelled' } });
+
     // 1. Live switch among ACP-native modes calls session/set_mode immediately.
     assert.equal(await setPermissionModePersistent({
       sessionId: FIRST_SESSION,

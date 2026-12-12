@@ -103,6 +103,7 @@ async function disposeRuntime(runtime, options) {
   if (!runtime) return;
   if (runtime.closed) return runtime.closing;
   runtime.closed = true;
+  runtime.live.approval?.controller.abort();
   runtime.closing = (async () => {
     try {
       await runtime.client?.close(options);
@@ -440,14 +441,24 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
     onServerRequest: async (method, reqParams, id, acp) => {
       if (method === 'session/request_permission' || method === 'request_permission') {
         const approval = live.approval;
+        const sessionId = reqParams?.sessionId ?? reqParams?.session_id;
+        const cancelled = { outcome: { outcome: 'cancelled' } };
+        const isCurrent = () => approval && live.approval === approval && acp.hasPendingPrompt
+          && !approval.controller.signal.aborted;
+        if (!isCurrent() || !sessionId || sessionId !== approval.sessionId) {
+          acp.respond(id, cancelled);
+          return true;
+        }
+        const { signal } = approval.controller;
         const decision = await resolveAgyPermissionDecision(reqParams, live.permissionMode, {
-          requestPermission: (toolName, inputs) => withExecutionScope(approval?.executionScope, () => (
-            approval?.requestPermission
+          requestPermission: (toolName, inputs) => withExecutionScope(approval.executionScope, () => (
+            approval.requestPermission
               ? approval.requestPermission(toolName, inputs)
-              : requestPermissionFromJava(toolName, inputs, { signal: approval?.signal, cwd: workCwd })
+              : requestPermissionFromJava(toolName, inputs, { signal, cwd: workCwd })
           )),
         });
-        acp.respond(id, approval?.signal?.aborted ? { outcome: { outcome: 'cancelled' } } : decision.response);
+        // A dialog can outlive its prompt, including across turns of the same session.
+        acp.respond(id, isCurrent() ? decision.response : cancelled);
         return true;
       }
       return false;
@@ -524,11 +535,13 @@ export async function sendMessagePersistent(
   let unsubActivity = null;
   let originalOnNotification = null;
   let sessionId;
+  const approvalController = new AbortController();
 
   const forceClose = () => {
     forcedShutdown ??= disposeRuntime(runtime, { graceful: false });
   };
   const interrupt = () => {
+    approvalController.abort();
     if (!promptStarted) {
       forceClose();
       return;
@@ -570,7 +583,6 @@ export async function sendMessagePersistent(
     runtime.sessionReady = false;
     runtime.modeSwitchSeq += 1;
     runtime.live.permissionMode = permissionMode;
-    runtime.live.approval = { requestPermission, executionScope: params.executionScope, signal };
     runtime.activeTurnCount += 1;
     runtime.lastUsedAt = Date.now();
     signal?.addEventListener('abort', interrupt, { once: true });
@@ -726,6 +738,9 @@ export async function sendMessagePersistent(
 
     signal?.throwIfAborted();
     promptStarted = true;
+    runtime.live.approval = {
+      sessionId, controller: approvalController, requestPermission, executionScope: params.executionScope,
+    };
     const promptResult = await new Promise((resolvePrompt, rejectPrompt) => {
       rejectOnReap = rejectPrompt;
       runtime.client.prompt(promptBlocks).then(resolvePrompt, rejectPrompt);
@@ -780,6 +795,8 @@ export async function sendMessagePersistent(
     }
     return { outcome: 'error', error: formatted };
   } finally {
+    approvalController.abort();
+    if (runtime?.live.approval?.controller === approvalController) delete runtime.live.approval;
     clearSilenceTimer();
     clearTimeout(cancelTimer);
     signal?.removeEventListener('abort', interrupt);
@@ -792,7 +809,6 @@ export async function sendMessagePersistent(
       }
     }
     if (runtime) {
-      delete runtime.live.approval;
       if (runtime.client && originalOnNotification !== undefined) {
         runtime.client.onNotification = originalOnNotification;
       }
