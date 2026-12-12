@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { registerStreamingCallbacks, collectUnresolvedToolUseIds } from './streamingCallbacks';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage } from '../../../types';
+import { findLastAssistantIndex, resolveStreamingAssistantIndex } from '../../useStreamingMessages';
 
 type Ref<T> = { current: T };
 const ref = <T,>(value: T): Ref<T> => ({ current: value });
@@ -65,10 +66,11 @@ function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) 
     setLoadingStartTime: () => {},
     setIsThinking: () => {},
     setExpandedThinking: () => {},
-    getOrCreateStreamingAssistantIndex: () => refs.streamingMessageIndexRef.current,
+    // The production lookup, so timer paths see the same fallback as the app.
+    getOrCreateStreamingAssistantIndex: (list: ClaudeMessage[]) =>
+      resolveStreamingAssistantIndex(list, refs.streamingMessageIndexRef),
     patchAssistantForStreaming,
-    findLastAssistantIndex: (list: ClaudeMessage[]) =>
-      list.reduce((acc, m, i) => (m.type === 'assistant' ? i : acc), -1),
+    findLastAssistantIndex,
   } as unknown as UseWindowCallbacksOptions;
 
   registerStreamingCallbacks(options);

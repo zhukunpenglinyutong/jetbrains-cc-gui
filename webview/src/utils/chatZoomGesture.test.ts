@@ -116,6 +116,28 @@ describe('createChatZoomWheelHandler', () => {
     expect(onStep).toHaveBeenCalledTimes(2);
   });
 
+  it('turns a Chromium trackpad pinch into one step per 10% of scale', () => {
+    const onStep = vi.fn();
+    const handler = createChatZoomWheelHandler(onStep, () => false);
+    // A 2x pinch: Chromium spreads deltaY = -100*ln(2) over many fractional events.
+    const perEvent = (-100 * Math.log(2)) / 20;
+    for (let i = 0; i < 20; i += 1) handler(makeWheelEvent({ ctrlKey: true, deltaY: perEvent }));
+    expect(onStep).toHaveBeenCalledTimes(7);
+    expect(onStep).toHaveBeenNthCalledWith(7, 1);
+
+    onStep.mockClear();
+    for (let i = 0; i < 20; i += 1) handler(makeWheelEvent({ ctrlKey: true, deltaY: -perEvent }));
+    expect(onStep).toHaveBeenCalledTimes(7);
+    expect(onStep).toHaveBeenNthCalledWith(1, -1);
+  });
+
+  it('keeps a hi-res wheel at one step per notch while Ctrl is pressed', () => {
+    const onStep = vi.fn();
+    const handler = createChatZoomWheelHandler(onStep, () => true);
+    for (let i = 0; i < 15; i += 1) handler(makeWheelEvent({ ctrlKey: true, deltaY: 100 / 15 }));
+    expect(onStep).toHaveBeenCalledTimes(1);
+  });
+
   it('follows a direction reversal inside one gesture', () => {
     const onStep = vi.fn();
     const handler = createChatZoomWheelHandler(onStep);
@@ -283,6 +305,27 @@ describe('installChatZoomGestures', () => {
       expect(onScrollIntent).toHaveBeenCalledTimes(1);
     } finally {
       scroller.remove();
+      uninstall();
+    }
+  });
+
+  it('tells a pinch from Ctrl+wheel by whether Control is actually pressed', () => {
+    const uninstall = installChatZoomGestures();
+    try {
+      typeOnPage(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }));
+      for (let i = 0; i < 4; i += 1) typeOnPage(ctrlWheel(-25.25));
+      expect(stepChatZoom).toHaveBeenCalledTimes(1);
+      typeOnPage(new KeyboardEvent('keyup', { key: 'Control' }));
+
+      vi.mocked(stepChatZoom).mockClear();
+      for (let i = 0; i < 4; i += 1) typeOnPage(ctrlWheel(-25.25));
+      expect(stepChatZoom).toHaveBeenCalledTimes(10);
+
+      // An unfocused chat sees no key events; a plain notch still takes one step.
+      vi.mocked(stepChatZoom).mockClear();
+      typeOnPage(ctrlWheel(-100));
+      expect(stepChatZoom).toHaveBeenCalledTimes(1);
+    } finally {
       uninstall();
     }
   });

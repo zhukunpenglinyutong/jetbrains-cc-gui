@@ -350,6 +350,7 @@ export const useAppChatController = ({
     peekQueuedMessage,
     clearQueue,
     reorder: reorderMessageQueue,
+    noteDirectSend,
   } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
     onExecute: hookHandleSubmit, retryKey: queueRetryKey });
 
@@ -463,10 +464,13 @@ export const useAppChatController = ({
       enqueueMessage(content, attachments);
       return;
     }
-    if (hookHandleSubmit(content, attachments) === 'blocked') {
+    const dispatch = hookHandleSubmit(content, attachments);
+    if (dispatch === 'blocked') {
       enqueueMessage(content, attachments, { retryKey: queueRetryKey });
+    } else if (dispatch === 'started') {
+      noteDirectSend();
     }
-  }, [turnBlocksSend, enqueueMessage, hookHandleSubmit, queueRetryKey, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
+  }, [turnBlocksSend, enqueueMessage, noteDirectSend, hookHandleSubmit, queueRetryKey, forceCreateNewSession, currentProvider, selectedModel, reasoningEffort, handleModeSelect, setCurrentView, addToast, t]);
 
   // ── Chat-view computations (stage 5 of TASK-P1-01) ──
   const {

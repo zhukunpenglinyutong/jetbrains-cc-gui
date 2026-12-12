@@ -683,6 +683,7 @@ public class SessionMessageOrchestrator {
      * <p>Missing history retires the session identity and cached transcript.</p>
      */
     public CompletableFuture<Void> loadEarlierClaudeHistoryPage(String sessionId, String cwd, int beforeTurn) {
+        BooleanSupplier awaitsPage;
         BooleanSupplier ownsPage;
         List<ClaudeSession.Message> messageOwnersBeforeRead;
         List<ClaudeSession.Message> messagesBeforeRead;
@@ -705,9 +706,10 @@ public class SessionMessageOrchestrator {
             long requestedVersion = this.claudeHistoryVersion;
             // Normal prepends can coexist with a new turn, but never with a new session binding.
             SessionExecutionState binding = state.getExecutionState();
-            ownsPage = () -> binding == state.getExecutionState()
-                    && requestedVersion == this.claudeHistoryVersion
+            // A new turn can rebind the same session; no newer page settled the webview's spinner then.
+            awaitsPage = () -> requestedVersion == this.claudeHistoryVersion
                     && this.recognizesClaudeHistorySession(sessionId, cwd);
+            ownsPage = () -> binding == state.getExecutionState() && awaitsPage.getAsBoolean();
             messageOwnersBeforeRead = this.state.getMessages();
             // Streams grow existing rows in place, so identities alone cannot protect a reset.
             messagesBeforeRead = this.state.getMessagesSnapshot();
@@ -721,7 +723,7 @@ public class SessionMessageOrchestrator {
                             : "History page query failed";
                     LOG.warn("Failed to load earlier Claude history page: " + error);
                     synchronized (this.state.getMessageStateLock()) {
-                        if (ownsPage.getAsBoolean()) {
+                        if (awaitsPage.getAsBoolean()) {
                             this.callbackFacade.notifyClaudeHistoryPageError(sessionId, error);
                         }
                     }
@@ -739,8 +741,10 @@ public class SessionMessageOrchestrator {
                 Set<String> loadedStructure = MessageStructure.structuralBlockKeys(newMessages);
                 synchronized (this.state.getMessageStateLock()) {
                     if (!ownsPage.getAsBoolean()) {
-                        // The winning commit already settled the old page's spinner. Its late
-                        // reply must not settle a newer request or report an obsolete failure.
+                        // A winning commit already settled the spinner; a rebind did not.
+                        if (awaitsPage.getAsBoolean()) {
+                            this.callbackFacade.notifyClaudeHistoryPageError(sessionId, "History changed while loading; retry the earlier page");
+                        }
                         return;
                     }
                     // The cursor is meaningful only for the transcript that requested it.
@@ -776,6 +780,9 @@ public class SessionMessageOrchestrator {
             } catch (SessionHistoryNotFoundException e) {
                 synchronized (this.state.getMessageStateLock()) {
                     if (!ownsPage.getAsBoolean()) {
+                        if (awaitsPage.getAsBoolean()) {
+                            this.callbackFacade.notifyClaudeHistoryPageError(sessionId, "History changed while loading; retry the earlier page");
+                        }
                         return;
                     }
                     List<ClaudeSession.Message> currentMessages = state.getMessages();
@@ -792,7 +799,7 @@ public class SessionMessageOrchestrator {
             } catch (Exception e) {
                 LOG.warn("Failed to load earlier Claude history page: " + e.getMessage(), e);
                 synchronized (this.state.getMessageStateLock()) {
-                    if (ownsPage.getAsBoolean()) {
+                    if (awaitsPage.getAsBoolean()) {
                         this.callbackFacade.notifyClaudeHistoryPageError(sessionId, e.getMessage());
                     }
                 }

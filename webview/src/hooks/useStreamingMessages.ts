@@ -47,6 +47,35 @@ interface UseStreamingMessagesReturn {
   patchAssistantForStreaming: (assistant: ClaudeMessage) => ClaudeMessage;
 }
 
+export const findLastAssistantIndex = (list: ClaudeMessage[]): number => {
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.type === 'assistant') return i;
+  }
+  return -1;
+};
+
+/** Mutates `list` by appending a placeholder when it has no assistant; pass a copy. */
+export function resolveStreamingAssistantIndex(list: ClaudeMessage[], indexRef: { current: number }): number {
+  const currentIdx = indexRef.current;
+  if (currentIdx >= 0 && currentIdx < list.length && list[currentIdx]?.type === 'assistant') {
+    return currentIdx;
+  }
+  const lastAssistantIdx = findLastAssistantIndex(list);
+  if (lastAssistantIdx >= 0) {
+    indexRef.current = lastAssistantIdx;
+    return lastAssistantIdx;
+  }
+  indexRef.current = list.length;
+  list.push({
+    type: 'assistant',
+    content: '',
+    isStreaming: true,
+    timestamp: new Date().toISOString(),
+    raw: { message: { content: [] } } as ClaudeMessage['raw'],
+  });
+  return indexRef.current;
+}
+
 /**
  * Hook for managing streaming message state and helper functions
  */
@@ -185,14 +214,6 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     return nextBlocks;
   };
 
-  // Helper: Find last assistant message index
-  const findLastAssistantIndex = (list: ClaudeMessage[]): number => {
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (list[i]?.type === 'assistant') return i;
-    }
-    return -1;
-  };
-
   // Helper: Extract raw blocks from message
   const extractRawBlocks = (raw: unknown): ContentBlock[] => {
     if (!raw || typeof raw !== 'object') return [];
@@ -253,27 +274,8 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
    * @param list - Mutable message array (should be a copy, not the original state)
    * @returns The index of the assistant message
    */
-  const getOrCreateStreamingAssistantIndex = (list: ClaudeMessage[]): number => {
-    const currentIdx = streamingMessageIndexRef.current;
-    if (currentIdx >= 0 && currentIdx < list.length && list[currentIdx]?.type === 'assistant') {
-      return currentIdx;
-    }
-    const lastAssistantIdx = findLastAssistantIndex(list);
-    if (lastAssistantIdx >= 0) {
-      streamingMessageIndexRef.current = lastAssistantIdx;
-      return lastAssistantIdx;
-    }
-    // No assistant: append a placeholder (mutates the list)
-    streamingMessageIndexRef.current = list.length;
-    list.push({
-      type: 'assistant',
-      content: '',
-      isStreaming: true,
-      timestamp: new Date().toISOString(),
-      raw: { message: { content: [] } } as ClaudeMessage['raw'],
-    });
-    return streamingMessageIndexRef.current;
-  };
+  const getOrCreateStreamingAssistantIndex = (list: ClaudeMessage[]): number =>
+    resolveStreamingAssistantIndex(list, streamingMessageIndexRef);
 
   // Helper: Patch assistant message for streaming.
   // Backend snapshots remain the source of truth for structure, but the currently

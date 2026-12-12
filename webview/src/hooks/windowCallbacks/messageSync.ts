@@ -853,6 +853,19 @@ export const preserveLatestMessagesOnShrink = (
   let localStart = localPromptIndex + 1;
   if (localPromptIndex >= 0 && promptIndex === nextList.length - 2) {
     localStart = endOfMergedReply(prevList, localStart, nextList[promptIndex + 1]);
+  } else if (localPromptIndex >= 0 && promptIndex >= 0 && promptIndex < nextList.length - 2) {
+    // Tool rows can sit between the prompt and the merged reply; find the local fragments
+    // that compose it within the same turn, so they are not kept as a tail beside it.
+    const reply = nextList[nextList.length - 1];
+    for (let i = localStart; i < prevList.length; i++) {
+      const msg = prevList[i];
+      if (msg.type === 'user' && !isToolResultOnlyUserMessage(msg)) break;
+      const end = endOfMergedReply(prevList, i, reply);
+      if (end > i) {
+        localStart = end;
+        break;
+      }
+    }
   }
   let result = restorePreviousToolResults(prevList, localPromptIndex, nextList, promptIndex);
   const preservedTail = prevList.slice(Math.max(nextList.length, localStart));

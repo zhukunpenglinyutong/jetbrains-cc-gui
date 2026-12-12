@@ -422,7 +422,8 @@ public class StreamMessageCoalescer {
                 snapshotPending = false;
                 lastUpdateAtMs = System.currentTimeMillis();
                 sourceMessages = latestSourceMessages;
-                sequence = updateSequence;
+                // A replay may have pushed the number reserved at scheduling; a different snapshot needs its own.
+                sequence = ++updateSequence;
             }
             snapshot = sourceMessages;
 

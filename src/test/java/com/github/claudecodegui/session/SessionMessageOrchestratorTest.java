@@ -445,7 +445,6 @@ public class SessionMessageOrchestratorTest {
         state.setSessionId("session");
         state.setCwd("/workspace");
         state.addMessage(liveSynthesizedAssistant("answer"));
-        SessionExecutionState binding = state.getExecutionState();
         RecordingHistoryAccess access = new RecordingHistoryAccess();
         List<ClaudeSession.Message> expected = new ArrayList<>();
         access.beforeHistoryResult = () -> {
@@ -488,8 +487,8 @@ public class SessionMessageOrchestratorTest {
         assertTrue(scenario, callback.sessionIds.isEmpty());
         assertTrue(scenario, callback.messageUpdates.isEmpty());
         assertTrue(scenario, callback.claudeHistoryPageInfos.isEmpty());
-        int pageErrors = read == HistoryRead.EARLIER_PAGE && binding == state.getExecutionState() ? 1 : 0;
-        assertEquals(scenario, pageErrors, callback.claudeHistoryPageErrors.size());
+        // The page is never applied, but the webview still waits on it and must be told to retry.
+        assertEquals(scenario, read == HistoryRead.EARLIER_PAGE ? 1 : 0, callback.claudeHistoryPageErrors.size());
     }
 
     @Test

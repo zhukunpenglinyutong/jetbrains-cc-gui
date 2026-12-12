@@ -46,6 +46,8 @@ export interface UseMessageQueueReturn {
   clearQueue: (keep?: (item: QueuedMessage) => boolean) => void;
   /** Reorder the queue by an ordered list of ids (index 0 executes first) */
   reorder: (orderedIds: string[]) => void;
+  /** A direct send started; earlier refused direct sends now wait for an edit instead of overtaking it later. */
+  noteDirectSend: () => void;
   /** Whether queue has items */
   hasQueuedMessages: boolean;
 }
@@ -91,7 +93,10 @@ export function useMessageQueue({
   const queuedRefusals = useRef(new WeakMap<QueuedMessage, unknown>());
   // Several direct submissions can be refused before the queue drains.
   // Moving or removing one must not trigger another attempt for its neighbor.
-  const directRefusals = useRef(new WeakMap<QueuedMessage, unknown>());
+  const directRefusals = useRef(new WeakMap<QueuedMessage, { retryKey: unknown; epoch: number }>());
+  // Bumped by each accepted direct send. A refusal from an older epoch was overtaken
+  // by newer input, so auto-sending it later would reorder or duplicate the user's turns.
+  const directSendEpoch = useRef(0);
   // The live queue. Every mutation moves it first and then publishes it to
   // state, so a removal can report what it took out and the idle dispatch
   // never sends a message an edit already took, even when either lands
@@ -118,7 +123,7 @@ export function useMessageQueue({
       ...(quotes ? { quotes } : {}),
       queuedAt: Date.now(),
     };
-    if (refusal) directRefusals.current.set(newItem, refusal.retryKey);
+    if (refusal) directRefusals.current.set(newItem, { retryKey: refusal.retryKey, epoch: directSendEpoch.current });
     commitQueue([...queueRef.current, newItem]);
     return newItem.id;
   }, [generateId, commitQueue]);
@@ -176,8 +181,9 @@ export function useMessageQueue({
     for (const item of pending) {
       // A refused direct send stays editable without blocking later work.
       // A normal queued send holds its place at the head of the queue.
-      const direct = directRefusals.current.has(item);
-      if (direct && Object.is(directRefusals.current.get(item), retryKey)) continue;
+      const refusal = directRefusals.current.get(item);
+      const direct = refusal !== undefined;
+      if (refusal && (refusal.epoch !== directSendEpoch.current || Object.is(refusal.retryKey, retryKey))) continue;
       if (queuedRefusals.current.has(item) && Object.is(queuedRefusals.current.get(item), retryKey)) return;
 
       restoreQuotes(item.quotes);
@@ -187,7 +193,7 @@ export function useMessageQueue({
           queuedRefusals.current.set(item, retryKey);
           return;
         }
-        directRefusals.current.set(item, retryKey);
+        directRefusals.current.set(item, { retryKey, epoch: refusal.epoch });
         // A retry can edit or clear the queue. Its commit schedules a fresh scan.
         if (pending !== queueRef.current) return;
         continue;
@@ -199,6 +205,8 @@ export function useMessageQueue({
     }
   }, [isLoading, queue, onExecute, commitQueue, retryKey]);
 
+  const noteDirectSend = useCallback(() => { directSendEpoch.current += 1; }, []);
+
   return {
     queue,
     enqueue,
@@ -207,6 +215,7 @@ export function useMessageQueue({
     peekQueuedMessage,
     clearQueue,
     reorder,
+    noteDirectSend,
     hasQueuedMessages: queue.length > 0,
   };
 }

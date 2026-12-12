@@ -994,8 +994,29 @@ public class HistoryMessageInjectorTest {
                 fixture.session.getState().replaceMessages(turns("reopened"));
             });
             assertEquals(List.of("reopened"), contents(fixture.session));
-            assertTrue(fixture.events.isEmpty());
+            // The webview still shows this thread and waits on the page, so it is told to retry.
+            assertEquals(List.of("codexHistoryPageError"), fixture.events);
         }
+    }
+
+    @Test
+    public void aTurnThatRebindsTheShownThreadSettlesThePendingPage() throws Exception {
+        for (boolean reset : List.of(false, true)) {
+            var fixture = new EarlierPageFixture();
+            fixture.load(reset, () -> fixture.session.getState().rotateRuntimeSessionEpoch());
+            assertEquals(List.of("current"), contents(fixture.session));
+            assertEquals(List.of("codexHistoryPageError"), fixture.events);
+        }
+    }
+
+    @Test
+    public void aPageForAThreadNoLongerShownStaysSilent() throws Exception {
+        var fixture = new EarlierPageFixture();
+        fixture.load(false, () -> {
+            fixture.session.getState().rotateRuntimeSessionEpoch();
+            fixture.session.getState().setSessionId("other");
+        });
+        assertTrue(fixture.events.isEmpty());
     }
 
     @Test

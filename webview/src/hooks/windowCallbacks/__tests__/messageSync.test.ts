@@ -871,6 +871,23 @@ describe('preserveLatestMessagesOnShrink', () => {
     expect(result).toEqual([...next, streaming]);
   });
 
+  it('does not repeat a merged fragment when the coalesced turn contains a tool call', () => {
+    const toolUse = () => makeAssistantMsg('', {
+      raw: { message: { content: [{ type: 'tool_use', id: 'cmd-1', name: 'shell_command', input: {} }] } } as any,
+    });
+    const toolResult = () => makeUserMsg('', {
+      raw: { message: { content: [{ type: 'tool_result', tool_use_id: 'cmd-1', content: 'ok' }] } } as any,
+    });
+    const start = makeUserMsg('start');
+    const followUp = makeUserMsg('continue', { isOptimistic: true });
+    const reply = makeAssistantMsg('OK', { isStreaming: true, __turnId: 2 });
+    const prev = [start, toolUse(), toolResult(), makeAssistantMsg('A'), makeAssistantMsg('B'), followUp, reply];
+    const next = [start, toolUse(), toolResult(), makeAssistantMsg('AB')];
+
+    const result = preserveLatestMessagesOnShrink(prev, next, 'claude');
+    expect(result.map(m => m.content)).toEqual(['start', '', '', 'AB', 'continue', 'OK']);
+  });
+
   it('keeps a repeated user text from the new turn when the stale snapshot only has the older copy', () => {
     const older = makeUserMsg('continue');
     const newer = makeUserMsg('continue', { isOptimistic: true });

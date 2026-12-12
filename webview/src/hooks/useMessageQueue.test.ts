@@ -31,6 +31,27 @@ describe('useMessageQueue', () => {
     expect(result.current.queue).toEqual([]);
   });
 
+  it('keeps a refused direct send for editing once a newer direct send started', () => {
+    const onExecute = vi.fn(() => 'started' as const);
+    const { result, rerender } = renderHook(({ busy, retryKey }) => useMessageQueue({
+      isLoading: busy, onExecute, retryKey,
+    }), { initialProps: { busy: false, retryKey: 1 } });
+    act(() => {
+      result.current.enqueue('refused', undefined, { retryKey: 1 });
+      result.current.noteDirectSend();
+    });
+    rerender({ busy: true, retryKey: 1 });
+    act(() => result.current.enqueue('queued behind the newer turn'));
+    rerender({ busy: false, retryKey: 2 });
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued behind the newer turn', undefined);
+    rerender({ busy: true, retryKey: 3 });
+    rerender({ busy: false, retryKey: 4 });
+    expect(onExecute).toHaveBeenCalledOnce();
+    const id = result.current.queue[0].id;
+    act(() => { expect(result.current.dequeueForEdit(id)?.content).toBe('refused'); });
+    expect(result.current.queue).toEqual([]);
+  });
+
   it('pauses a direct send again if the retry is refused under the new readiness key', () => {
     const onExecute = vi.fn(() => 'blocked' as const);
     const { result, rerender } = renderHook(({ busy, retryKey }) => useMessageQueue({

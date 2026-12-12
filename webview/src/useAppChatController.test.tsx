@@ -510,6 +510,23 @@ it('keeps each refused send paused when another refused message is removed', () 
   expect(result.current.messageQueue.map(item => item.content)).toEqual(['second']);
 });
 
+it('never auto-sends a refused message after a newer send overtook it', () => {
+  const { result } = renderHook(() => useController('claude'), { wrapper: Providers });
+  window.sendToJava = vi.fn(line => { if (line.startsWith('send_message')) throw new Error('handoff refused'); });
+  act(() => result.current.handleSubmit('first try'));
+  expect(result.current.messageQueue.map(item => item.content)).toEqual(['first try']);
+
+  window.sendToJava = vi.fn();
+  act(() => result.current.handleSubmit('retyped'));
+  act(() => { window.showLoading!('true'); window.onStreamStart!(); });
+  act(() => { window.onStreamEnd!(); window.showLoading!('false'); });
+  // Any later readiness change, even an unrelated catalog refresh, must not replay it behind newer turns.
+  act(() => updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high'] }]));
+  expect(sentTurns()).toHaveLength(1);
+  expect(JSON.parse(sentTurns()[0].slice(sentTurns()[0].indexOf(':') + 1))).toMatchObject({ text: 'retyped' });
+  expect(result.current.messageQueue.map(item => item.content)).toEqual(['first try']);
+});
+
 function renderDeferredSubmission() {
   const attachment = { id: 'draft-file', fileName: 'context.txt', mediaType: 'text/plain', data: 'aGk=' };
   const clearInput = vi.fn();

@@ -493,6 +493,7 @@ public class HistoryMessageInjector {
     private void retryNativeDelivery(EarlierCodexRead read, String sessionId, JsonElement cursor) {
         NativeDelivery last = lastNativeDelivery;
         if (!read.stillBound(context.getSession()) || !sessionId.equals(read.session().getSessionId())) {
+            notifyReboundCodexPage(sessionId, null);
             return;
         }
         if (read.session().getCommittedHistoryLoadCount() != codexPageCommitBaseline) {
@@ -558,6 +559,10 @@ public class HistoryMessageInjector {
                 publishIfCurrent(generation, () -> {
                     PageCommit commit = commitEarlierCodexPage(read, requestedSessionId, page);
                     if (commit == PageCommit.STALE) {
+                        // A still-bound loser of two same-cursor reads: the winner already settled the page.
+                        if (!read.stillBound(context.getSession())) {
+                            notifyReboundCodexPage(requestedSessionId, requestedBeforeTurn);
+                        }
                         return;
                     }
                     if (commit == PageCommit.RELOADED) {
@@ -589,6 +594,8 @@ public class HistoryMessageInjector {
                 publishIfCurrent(generation, () -> {
                     if (read.stillBound(context.getSession())) {
                         notifyCodexHistoryPageError(failedSessionId, failedBeforeTurn, e.getMessage());
+                    } else {
+                        notifyReboundCodexPage(failedSessionId, failedBeforeTurn);
                     }
                 });
             }
@@ -2062,6 +2069,15 @@ public class HistoryMessageInjector {
                 + " batches, mode=" + (replace ? "replace" : "prepend")
                 + ", messages=" + page.messages.size()
                 + ", largestBatchChars=" + largestBatchChars);
+    }
+
+    /** A new turn can rebind the same thread; the webview still waits on this page, so let it retry. */
+    private void notifyReboundCodexPage(String sessionId, Integer beforeTurn) {
+        ClaudeSession current = context.getSession();
+        if (sessionId != null && current != null && "codex".equals(current.getProvider())
+                && sessionId.equals(current.getSessionId())) {
+            notifyCodexHistoryPageError(sessionId, beforeTurn, "Codex history changed while loading. Retry the earlier page.");
+        }
     }
 
     private void notifyCodexHistoryPageError(String sessionId, Integer beforeTurn, String errorMessage) {
