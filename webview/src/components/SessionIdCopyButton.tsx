@@ -13,7 +13,7 @@ export function SessionIdCopyButton({ sessionId, className, addToast }: SessionI
 
   return (
     <button type="button" className={className} disabled={!sessionId}
-      aria-label={label} title={sessionId ? `${label}: ${sessionId}` : label}
+      aria-label={label} data-tooltip={label}
       onClick={async event => {
         event.stopPropagation();
         if (!sessionId) return;

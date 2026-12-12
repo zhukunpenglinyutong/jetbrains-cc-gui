@@ -135,6 +135,8 @@ describe('Chat header session ID', () => {
     render(<AppHeader {...actions} sessionTitle="New session" onNewSession={vi.fn()} onUpdateHistoryTitle={vi.fn()} />);
     const copy = screen.getByRole('button', { name: 'history.copySessionId' }) as HTMLButtonElement;
     expect(copy.disabled).toBe(true);
+    // The header's CSS tooltip draws an empty box unless data-tooltip is set.
+    expect(copy.getAttribute('data-tooltip')).toBe('history.copySessionId');
     fireEvent.click(copy);
     expect(mocks.copy).not.toHaveBeenCalled();
   });
