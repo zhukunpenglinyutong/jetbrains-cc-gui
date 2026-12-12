@@ -216,7 +216,6 @@ export function registerMessageCallbacks(
     suppressNextStatusToastRef,
     streamingContentRef,
     isStreamingRef,
-    useBackendStreamingRenderRef,
     streamingMessageIndexRef,
     streamingTurnIdRef,
     turnIdCounterRef,
@@ -515,103 +514,6 @@ export function registerMessageCallbacks(
             && isCodexMessageSnapshot(parsed[findLastAssistantIndex(parsed)])) {
           return acceptNativeSnapshots(prev, parsed, streamingAtDispatch, turnAtDispatch);
         }
-        // If streaming is active, delegate to the streaming logic
-        if (isStreamingRef.current) {
-          if (useBackendStreamingRenderRef.current) {
-            let smartMerged = parsed.map((newMsg, i) => {
-              if (i === parsed.length - 1) return newMsg;
-              if (i < prev.length) {
-                const oldMsg = prev[i];
-                // Preserve frontend-only durationMs across backend updates
-                if (typeof oldMsg.durationMs === 'number' && newMsg.type === 'assistant') {
-                  newMsg = { ...newMsg, durationMs: oldMsg.durationMs };
-                }
-                if (
-                  oldMsg.timestamp === newMsg.timestamp &&
-                  oldMsg.type === newMsg.type &&
-                  oldMsg.content === newMsg.content
-                ) {
-                  return oldMsg;
-                }
-              }
-              return newMsg;
-            });
-
-            smartMerged = preserveLastAssistantIdentity(prev, smartMerged, findLastAssistantIndex);
-            smartMerged = preserveStreamingAssistantContent(
-              prev,
-              smartMerged,
-              isStreamingRef,
-              streamingContentRef,
-              findLastAssistantIndex,
-              patchAssistantForStreaming,
-            );
-            const result = preserveLatestMessagesOnShrink(
-              prev,
-              appendOptimisticMessageIfMissing(prev, smartMerged),
-              options.currentProviderRef.current,
-            );
-
-            // FIX: In Claude mode, update streamingMessageIndexRef so that
-            // onContentDelta knows which assistant message to update.
-            let lastAssistantIdx = findLastAssistantIndex(result);
-            // Verify the found assistant belongs to the current streaming turn
-            if (lastAssistantIdx >= 0 && streamingTurnIdRef.current > 0 &&
-                result[lastAssistantIdx].__turnId !== streamingTurnIdRef.current) {
-              // Scan for the correct turn ID match (from end, consistent with findLastAssistantIndex)
-              for (let i = result.length - 1; i >= 0; i--) {
-                if (result[i].type === 'assistant' && result[i].__turnId === streamingTurnIdRef.current) {
-                  lastAssistantIdx = i;
-                  break;
-                }
-              }
-            }
-            if (lastAssistantIdx >= 0) {
-              streamingMessageIndexRef.current = lastAssistantIdx;
-
-              // Always stamp __turnId so ensureStreamingAssistantPreserved can find it,
-              // even before any content delta arrives (streamingContentRef may be empty).
-              if (result[lastAssistantIdx]?.__turnId !== streamingTurnIdRef.current) {
-                result[lastAssistantIdx] = {
-                  ...result[lastAssistantIdx],
-                  __turnId: streamingTurnIdRef.current,
-                };
-              }
-
-              // FIX: If there is buffered streaming content (onContentDelta may
-              // fire before updateMessages), apply it to the assistant message
-              // immediately to prevent content loss.
-              if (streamingContentRef.current && result[lastAssistantIdx]?.type === 'assistant') {
-                const backendContent = result[lastAssistantIdx].content || '';
-                if (streamingContentRef.current.length >= backendContent.length) {
-                  result[lastAssistantIdx] = patchAssistantForStreaming({
-                    ...result[lastAssistantIdx],
-                    content: streamingContentRef.current,
-                    isStreaming: true,
-                  });
-                } else {
-                  // Backend has more complete content; sync buffer
-                  streamingContentRef.current = backendContent;
-                }
-              }
-            }
-
-            return finalizeMessageList(prev, result);
-          }
-
-          const lastAssistantIdx = findLastAssistantIndex(parsed);
-          if (lastAssistantIdx < 0) {
-            return finalizeMessageList(
-              prev,
-              preserveLatestMessagesOnShrink(
-                prev,
-                appendOptimisticMessageIfMissing(prev, parsed),
-                options.currentProviderRef.current,
-              ),
-            );
-          }
-        }
-
         // Non-streaming case (or streaming hasn't started yet)
         if (!isStreamingRef.current) {
           // Smart merge: reuse old message objects for performance
@@ -640,15 +542,19 @@ export function registerMessageCallbacks(
           return finalizeMessageList(prev, appendOptimisticMessageIfMissing(prev, smartMerged));
         }
 
-        // Streaming + !useBackendStreamingRender: always accept the backend snapshot
-        // but preserve the streaming assistant's text content (which arrives via
-        // onContentDelta and is more up-to-date than the coalesced snapshot).
-        //
-        // Previously this branch only accepted snapshots containing tool_use blocks,
-        // which caused ALL updateMessages to be silently dropped during pure-text
-        // streaming.  When onStreamEnd was subsequently lost (JCEF async chain),
-        // the UI appeared permanently frozen.
+        if (findLastAssistantIndex(parsed) < 0) {
+          return finalizeMessageList(
+            prev,
+            preserveLatestMessagesOnShrink(
+              prev,
+              appendOptimisticMessageIfMissing(prev, parsed),
+              options.currentProviderRef.current,
+            ),
+          );
+        }
 
+        // A coalesced snapshot supplies the structure. Live deltas can already
+        // contain a longer reply, even on a turn without tool calls.
         let patched = [...parsed];
         patched = appendOptimisticMessageIfMissing(prev, patched);
         patched = preserveLastAssistantIdentity(prev, patched, findLastAssistantIndex);

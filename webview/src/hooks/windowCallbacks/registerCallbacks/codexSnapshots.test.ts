@@ -20,7 +20,7 @@ function harness(setMessages?: UseWindowCallbacksOptions['setMessages']) {
   const options = {
     currentProviderRef: ref('codex'), currentSessionIdRef: ref('thread'),
     streamingContentRef: ref(''), streamingThinkingRef: ref(''), isStreamingRef: ref(false),
-    useBackendStreamingRenderRef: ref(false), streamingMessageIndexRef: ref(-1), streamingTurnIdRef: ref(-1),
+    streamingMessageIndexRef: ref(-1), streamingTurnIdRef: ref(-1),
     turnIdCounterRef: ref(0), autoExpandedThinkingKeysRef: ref(new Set()),
     lastContentUpdateRef: ref(0), lastThinkingUpdateRef: ref(0),
     contentUpdateTimeoutRef: ref(null), thinkingUpdateTimeoutRef: ref(null),

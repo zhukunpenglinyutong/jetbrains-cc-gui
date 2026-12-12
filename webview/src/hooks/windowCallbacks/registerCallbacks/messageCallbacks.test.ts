@@ -50,7 +50,6 @@ function createHarness(currentSessionId: string | null, deferUpdates = false) {
     suppressNextStatusToastRef: ref(false),
     streamingContentRef: ref(''),
     isStreamingRef: isStreaming,
-    useBackendStreamingRenderRef: ref(false),
     streamingMessageIndexRef: ref(-1),
     streamingTurnIdRef: ref(-1),
     turnIdCounterRef: ref(0),

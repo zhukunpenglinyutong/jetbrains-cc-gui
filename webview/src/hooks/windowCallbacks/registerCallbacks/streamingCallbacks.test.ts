@@ -39,7 +39,6 @@ function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) 
     streamingContentRef: ref(''),
     streamingThinkingRef: ref(''),
     isStreamingRef: ref(false),
-    useBackendStreamingRenderRef: ref(false),
     autoExpandedThinkingKeysRef: ref(new Set<string>()),
     streamingMessageIndexRef: ref(-1),
     streamingTurnIdRef: ref(-1),
@@ -66,7 +65,7 @@ function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) 
     setLoadingStartTime: () => {},
     setIsThinking: () => {},
     setExpandedThinking: () => {},
-    getOrCreateStreamingAssistantIndex: () => -1,
+    getOrCreateStreamingAssistantIndex: () => refs.streamingMessageIndexRef.current,
     patchAssistantForStreaming,
     findLastAssistantIndex: (list: ClaudeMessage[]) =>
       list.reduce((acc, m, i) => (m.type === 'assistant' ? i : acc), -1),
@@ -192,9 +191,8 @@ describe('stream callback ordering across stops', () => {
   it.each(['onContentDelta', 'onThinkingDelta'] as const)(
     'coalesces a burst on %s at the 33 ms deadline without an extra timer tick',
     (channel) => {
-      const { refs, patchAssistantForStreaming } = createHarness([], 0);
+      const { patchAssistantForStreaming } = createHarness([], 0);
       window.onStreamStart!();
-      refs.useBackendStreamingRenderRef.current = true;
       const emit = window[channel]!;
       emit('first');
       vi.advanceTimersByTime(16);
@@ -214,7 +212,6 @@ describe('stream callback ordering across stops', () => {
   it('recovers from a backwards clock jump instead of retrying until wall time catches up', () => {
     const { refs, patchAssistantForStreaming } = createHarness([], 0);
     window.onStreamStart!();
-    refs.useBackendStreamingRenderRef.current = true;
     window.onContentDelta!('first');
     vi.advanceTimersByTime(16);
     window.onContentDelta!('second');
@@ -232,7 +229,6 @@ describe('stream callback ordering across stops', () => {
     window.onThinkingDelta!('old thought');
     vi.advanceTimersByTime(15);
     window.onStreamStart!(mode);
-    refs.useBackendStreamingRenderRef.current = true;
     window.onContentDelta!('fresh');
     vi.advanceTimersByTime(1);
     expect(patchAssistantForStreaming).not.toHaveBeenCalled();
@@ -243,14 +239,13 @@ describe('stream callback ordering across stops', () => {
   });
 
   it('drops queued text and thinking renders when React resumes during a new turn', () => {
-    const { refs, deferDuring, patchAssistantForStreaming } = createHarness([], 0);
+    const { deferDuring, patchAssistantForStreaming } = createHarness([], 0);
     window.onStreamStart!();
     window.onContentDelta!('partial');
     window.onThinkingDelta!('old thought');
     const resume = deferDuring(() => vi.advanceTimersByTime(16));
     window.onStreamEnd!();
     window.onStreamStart!();
-    refs.useBackendStreamingRenderRef.current = true;
     resume();
     expect(patchAssistantForStreaming).not.toHaveBeenCalled();
     window.onContentDelta!('new');

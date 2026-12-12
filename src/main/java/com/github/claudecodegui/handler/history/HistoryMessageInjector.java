@@ -923,38 +923,12 @@ public class HistoryMessageInjector {
         }
     }
 
-    private static boolean isInternalHistoryToolCall(JsonObject payload) {
-        String payloadType = getStringProperty(payload, "type");
-        String toolName = getStringProperty(payload, "name");
-        if (payloadType == null || toolName == null) {
-            return false;
-        }
-
-        if (!"function_call".equals(payloadType) && !"custom_tool_call".equals(payloadType)) {
-            return false;
-        }
-        return CodexMessageConverter.isHiddenHistoryToolName(toolName);
-    }
-
     private static boolean isToolOutputPayload(JsonObject payload) {
         String payloadType = getStringProperty(payload, "type");
         if (payloadType == null) {
             return false;
         }
         return "function_call_output".equals(payloadType) || "custom_tool_call_output".equals(payloadType);
-    }
-
-    private static boolean isOutputForInternalHistoryTool(
-            JsonObject payload,
-            Set<String> internalToolCallIds
-    ) {
-        String callId = getStringProperty(payload, "call_id");
-        if (callId == null) {
-            return false;
-        }
-
-        return isToolOutputPayload(payload)
-            && internalToolCallIds.contains(callId);
     }
 
     private static JsonObject getResponseItemPayload(JsonObject message) {

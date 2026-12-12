@@ -195,7 +195,6 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     streamingContentRef,
     streamingThinkingRef,
     isStreamingRef,
-    useBackendStreamingRenderRef,
     autoExpandedThinkingKeysRef,
     streamingMessageIndexRef,
     streamingTurnIdRef,
@@ -311,7 +310,6 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     clearStreamingBlockResets?.();
     isStreamingRef.current = true;
     startStallWatchdog();
-    useBackendStreamingRenderRef.current = false;
     autoExpandedThinkingKeysRef.current.clear();
     setStreamingActive(true);
 
@@ -429,13 +427,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
             // A queued React transition can outlive its timer and its turn.
             if (!isStreamingRef.current || streamingTurnIdRef.current !== renderTurnId) return prev;
             const newMessages = [...prev];
-            let idx: number;
-            if (useBackendStreamingRenderRef.current) {
-              idx = streamingMessageIndexRef.current;
-              if (idx < 0) return prev;
-            } else {
-              idx = getOrCreateStreamingAssistantIndex(newMessages);
-            }
+            const idx = getOrCreateStreamingAssistantIndex(newMessages);
             if (idx >= 0 && newMessages[idx]?.type === 'assistant') {
               newMessages[idx] = patchAssistantForStreaming({
                 ...newMessages[idx],
@@ -709,7 +701,6 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     //
     // Streaming state refs (isStreaming flag)
     isStreamingRef.current = false;
-    useBackendStreamingRenderRef.current = false;
 
     // Index refs (message position tracking)
     streamingMessageIndexRef.current = -1;
@@ -848,17 +839,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         };
       }
 
-      // FIX: Merge tool_result user messages that were in the pending snapshot
-      // but would otherwise be lost when the pending timer is cancelled.  Without this,
-      // tool cards remain stuck in "pending" spinner state.
-      //
-      // Runs INDEPENDENTLY of the assistant-patch branch above: a completed
-      // tool_result can land in the pending snapshot even when there is no active
-      // streaming assistant message to finalize (endedStreamingMessageIndex < 0,
-      // e.g. backend-streaming-render paths or a message list mutated between the
-      // last delta and stream end).  Coupling it to the assistant branch would
-      // silently drop those completed results in exactly the stuck-spinner case
-      // this fix targets.
+      // A pending snapshot can contain completed tool results even when
+      // the streaming assistant was removed before the final delta arrived.
       if (pendingToolResultMsgs.length > 0) {
         // Preserve immutability: lazily clone prev once before the first push so
         // the updater never mutates the previous state array in place (the

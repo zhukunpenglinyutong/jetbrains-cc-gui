@@ -268,6 +268,45 @@ describe('useStreamingMessages', () => {
     expect(rawContent[2]).toMatchObject({ type: 'thinking', thinking: 'Now I need...' });
   });
 
+  it('places new thinking before the first tool and new prose after it', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const tool = { type: 'tool_use', name: 'Read', id: 'tool', input: {} } as const;
+    stream.streamingThinkingRef.current = 'Plan';
+    stream.streamingContentRef.current = 'Answer';
+    const patched = stream.patchAssistantForStreaming({ type: 'assistant', raw: { content: [tool] } });
+    expect(stream.extractRawBlocks(patched.raw)).toEqual([
+      { type: 'thinking', thinking: 'Plan', text: 'Plan' }, tool, { type: 'text', text: 'Answer' },
+    ]);
+  });
+
+  it('keeps closed prose intact when only a thinking block follows it', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const blocks = [{ type: 'text', text: 'Intro' } as const, { type: 'thinking', thinking: 'Plan' } as const];
+    stream.streamingContentRef.current = 'IntroNext';
+    const patched = stream.patchAssistantForStreaming({ type: 'assistant', raw: { content: blocks } });
+    expect(patched.content).toBe('IntroNext');
+    expect(stream.extractRawBlocks(patched.raw)).toBe(blocks);
+    expect(blocks[0]).toEqual({ type: 'text', text: 'Intro' });
+  });
+
+  it('reads text-only thinking segments and extends just the matching tail in both fields', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const first = { type: 'thinking', text: 'First' } as const;
+    const last = { type: 'thinking', text: 'Sec', native: true } as const;
+    const blocks = [first, last];
+    const assistant: ClaudeMessage = { type: 'assistant', raw: { content: blocks } };
+    stream.streamingThinkingRef.current = 'FirstDifferent';
+    expect(stream.extractRawBlocks(stream.patchAssistantForStreaming(assistant).raw)).toBe(blocks);
+    stream.streamingThinkingRef.current = 'FirstSecond';
+    const patched = stream.extractRawBlocks(stream.patchAssistantForStreaming(assistant).raw);
+    expect(patched[0]).toBe(first);
+    expect(patched[1]).toEqual({ ...last, text: 'Second', thinking: 'Second' });
+    expect(last.text).toBe('Sec');
+  });
+
   it('appends streamed text after trailing tool_use blocks instead of moving the tool card to the bottom', () => {
     const { result } = renderHook(() => useStreamingMessages());
 
@@ -505,7 +544,8 @@ describe('useStreamingMessages', () => {
           };
           for (const batches of deltaBatches(tokens)) {
             const scenario = JSON.stringify({ revised, prefix, batches });
-            stream.resetStreamingState();
+            stream.clearStreamingBlockResets();
+            stream.streamingContentRef.current = '';
             stream.streamingThinkingRef.current = 'Plan🤔';
             stream.recordStreamingBlockReset();
             stream.streamingContentRef.current = 'Intro📚';

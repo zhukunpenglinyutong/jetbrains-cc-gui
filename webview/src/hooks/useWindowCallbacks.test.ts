@@ -81,7 +81,6 @@ describe('useWindowCallbacks integration', () => {
     streamingContentRef: { current: '' },
     streamingThinkingRef: { current: '' },
     isStreamingRef: { current: false },
-    useBackendStreamingRenderRef: { current: false },
     autoExpandedThinkingKeysRef: { current: new Set<string>() },
     streamingMessageIndexRef: { current: -1 },
     streamingTurnIdRef: { current: -1 },

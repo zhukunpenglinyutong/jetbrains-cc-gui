@@ -274,15 +274,6 @@ const isTextLikeBlock = (block: unknown): block is Record<string, unknown> => {
   return t === 'text' || t === 'thinking';
 };
 
-const getTextLikeLength = (block: Record<string, unknown>): number => {
-  if (block.type === 'text') return typeof block.text === 'string' ? block.text.length : 0;
-  if (block.type === 'thinking') {
-    const t = typeof block.thinking === 'string' ? block.thinking : typeof block.text === 'string' ? block.text : '';
-    return t.length;
-  }
-  return 0;
-};
-
 const getTextLikeContent = (block: Record<string, unknown>): string => {
   if (block.type === 'text') return typeof block.text === 'string' ? block.text : '';
   if (block.type === 'thinking') {
@@ -302,31 +293,16 @@ const getTextLikeContent = (block: Record<string, unknown>): string => {
  *
  * Returns nextRaw unchanged (same reference) when no block needs protecting.
  */
-export const mergeRawBlocksDuringStreaming = (
+const mergeRawBlocksDuringStreaming = (
   prevRaw: unknown,
   nextRaw: unknown,
 ): unknown => {
   if (!prevRaw || typeof prevRaw !== 'object') return nextRaw;
   if (!nextRaw || typeof nextRaw !== 'object') return nextRaw;
 
-  const prevObj = prevRaw as Record<string, unknown>;
   const nextObj = nextRaw as Record<string, unknown>;
-
-  const prevMsg = prevObj.message as Record<string, unknown> | undefined;
-  const nextMsg = nextObj.message as Record<string, unknown> | undefined;
-
-  const prevBlocks: unknown[] = Array.isArray(prevMsg?.content)
-    ? (prevMsg.content as unknown[])
-    : Array.isArray(prevObj.content)
-      ? (prevObj.content as unknown[])
-      : [];
-
-  const nextBlocks: unknown[] = Array.isArray(nextMsg?.content)
-    ? (nextMsg.content as unknown[])
-    : Array.isArray(nextObj.content)
-      ? (nextObj.content as unknown[])
-      : [];
-
+  const prevBlocks = getRawBlocks(prevRaw as Record<string, unknown>);
+  const nextBlocks = getRawBlocks(nextObj);
   if (nextBlocks.length === 0) return nextRaw;
 
   const previousText = prevBlocks.filter((block) => isTextLikeBlock(block) && block.type === 'text');
@@ -344,29 +320,11 @@ export const mergeRawBlocksDuringStreaming = (
 
     if (!prevBlock) return nextBlock;
 
-    const prevLen = getTextLikeLength(prevBlock);
-    const nextLen = getTextLikeLength(nextBlock);
-    if (prevLen <= nextLen) return nextBlock; // next is at least as long — keep it
-
-    // prev is longer. Only let prev win when it is a prefix-extension of next
-    // (prev starts with next: the same segment, grown further on the frontend).
-    // When prev and next are unrelated content they belong to DIFFERENT segments —
-    // e.g. a new post-tool_use assistant turn whose last block is shorter than the
-    // previous turn's. Taking prev there would overwrite the new turn's text with
-    // the old turn's, the "dedup merged into the wrong part" symptom seen when
-    // several tabs stream concurrently and EDT coalescing delays the __turnId
-    // commit that normally guards this path. Keep next instead. MarkdownBlock
-    // renders from these raw blocks, so this guard directly protects the UI.
+    // Only extend the same segment. An unrelated shorter block can belong
+    // to a later turn, while an empty block can be a lagging snapshot.
     const prevContent = getTextLikeContent(prevBlock);
     const nextContent = getTextLikeContent(nextBlock);
-    // An empty next is a backend snapshot lagging to an empty block while the
-    // frontend already accumulated content - the same segment, just behind - so
-    // let prev fill it ("" is a prefix of every string, which the startsWith
-    // check below already honours). Only NON-empty, non-prefix next belongs to a
-    // different segment and must be kept as-is.
-    if (nextContent && !prevContent.startsWith(nextContent)) {
-      return nextBlock; // unrelated non-empty content - do not cross-merge segments
-    }
+    if (prevContent.length <= nextContent.length || !prevContent.startsWith(nextContent)) return nextBlock;
     changed = true;
     if (nextBlock.type === 'thinking') {
       return { ...nextBlock, thinking: prevContent, text: prevContent };
