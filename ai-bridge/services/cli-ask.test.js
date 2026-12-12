@@ -279,3 +279,110 @@ process.exit(0);
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('askCliProvider(pi/omp) rejects partial output when child dies from unexpected SIGHUP or SIGTERM', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-signal-'));
+  try {
+    const scriptFor = (signal) => `console.log(JSON.stringify({
+  type: 'message_update',
+  assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial' }
+}));
+setTimeout(() => process.kill(process.pid, '${signal}'), 30);
+`;
+    const fakePiHup = writeFakeCli(dir, 'fake-pi-hup', scriptFor('SIGHUP'));
+    const fakeOmpHup = writeFakeCli(dir, 'fake-omp-hup', scriptFor('SIGHUP'));
+    const fakePiTerm = writeFakeCli(dir, 'fake-pi-term', scriptFor('SIGTERM'));
+
+    await withEnv({ PI_BIN: fakePiHup }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'pi', prompt: 'enhance', cwd: dir }),
+        /SIGHUP/,
+      );
+    });
+    await withEnv({ OMP_BIN: fakeOmpHup }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'omp', prompt: 'enhance', cwd: dir }),
+        /SIGHUP/,
+      );
+    });
+    await withEnv({ PI_BIN: fakePiTerm }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'pi', prompt: 'enhance', cwd: dir }),
+        /SIGTERM/,
+      );
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('askCliProvider(pi) prefers final attempt stderr over stale earlier retry error (exit 1 and exit 0)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-final-err-'));
+  try {
+    const buildRetryScript = (exitCode) => `console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '529 overloaded' }
+}));
+console.log(JSON.stringify({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, errorMessage: '529 overloaded' }));
+console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [], stopReason: 'error' }
+}));
+process.stderr.write('Bad credentials\\n');
+process.exit(${exitCode});
+`;
+    const fakeExit1 = writeFakeCli(dir, 'fake-pi-e1', buildRetryScript(1));
+    const fakeExit0 = writeFakeCli(dir, 'fake-pi-e0', buildRetryScript(0));
+
+    await withEnv({ PI_BIN: fakeExit1 }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'pi', prompt: 'enhance', cwd: dir }),
+        (err) => {
+          assert.match(err.message, /Bad credentials/);
+          assert.doesNotMatch(err.message, /529 overloaded/);
+          return true;
+        },
+      );
+    });
+    await withEnv({ PI_BIN: fakeExit0 }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'pi', prompt: 'enhance', cwd: dir }),
+        (err) => {
+          assert.match(err.message, /Bad credentials/);
+          assert.doesNotMatch(err.message, /529 overloaded/);
+          return true;
+        },
+      );
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('askCliProvider(pi) rejects unrecovered stopReason=length instead of returning truncated text', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-length-'));
+  try {
+    const fakePi = writeFakeCli(
+      dir,
+      'fake-pi',
+      `console.log(JSON.stringify({
+  type: 'message_update',
+  assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Half-written commit' }
+}));
+console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', content: [{ type: 'text', text: 'Half-written commit' }], stopReason: 'length' }
+}));
+process.exit(0);
+`,
+    );
+    await withEnv({ PI_BIN: fakePi }, async () => {
+      await assert.rejects(
+        () => askCliProvider({ provider: 'pi', prompt: 'commit msg', cwd: dir }),
+        /truncated.*stopReason=length/i,
+      );
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
