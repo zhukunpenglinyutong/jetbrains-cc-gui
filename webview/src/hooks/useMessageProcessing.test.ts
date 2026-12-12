@@ -17,6 +17,86 @@ const makeMessage = (
 });
 
 describe('useMessageProcessing', () => {
+  it('only projects the changing reply, including transitions to and from a hidden tail', () => {
+    let reads = 0;
+    const prompt = makeMessage('user', 'prompt');
+    Object.defineProperty(prompt, 'raw', { get() { reads++; return undefined; } });
+    const reply = (content: string, isMeta = false) =>
+      makeMessage('assistant', content, { isStreaming: true, raw: { uuid: 'reply', isMeta } });
+    const { result, rerender } = renderHook((tail: ClaudeMessage) => useMessageProcessing({
+      messages: [prompt, tail], currentSessionId: 'thread', t,
+    }), { initialProps: reply('start') });
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    rerender(reply('hidden', true));
+    expect(result.current.mergedMessages).toEqual([prompt]);
+    const final = reply('done');
+    rerender(final);
+    expect(result.current.mergedMessages).toEqual([prompt, final]);
+    expect(reads).toBe(0);
+  });
+
+  it('rechecks grouping across skipped tool results when a tool becomes text', () => {
+    const first = makeMessage('assistant', 'first', { __turnId: 1 });
+    const resultRow = makeMessage('user', '[tool_result]');
+    const tool = makeMessage('assistant', '', { __turnId: 1, raw: {
+      uuid: 'tail', content: [{ type: 'tool_use', id: 'tool', name: 'Read' }],
+    } });
+    const { result, rerender } = renderHook((tail: ClaudeMessage) => useMessageProcessing({
+      messages: [first, resultRow, tail], currentSessionId: 'thread', t,
+    }), { initialProps: tool });
+    expect(result.current.mergedMessages).toEqual([first, tool]);
+    rerender(makeMessage('assistant', 'second', { __turnId: 1, raw: { uuid: 'tail' } }));
+    expect(result.current.mergedMessages.map(m => m.content)).toEqual(['first\nsecond']);
+  });
+
+  it('matches a fresh projection when the last reply changes into a Codex answer or compaction row', () => {
+    const question = makeMessage('assistant', '', { raw: { content: [{
+      type: 'tool_use', id: 'question', name: 'codex_user_input',
+      input: { questions: [{ id: 'pick', question: 'Pick one.' }] },
+    }] } });
+    const prompt = makeMessage('user', 'continue');
+    const reply = makeMessage('assistant', 'reply');
+    const render = (tail: ClaudeMessage) => useMessageProcessing({
+      messages: [question, prompt, tail], currentSessionId: 'thread', t,
+    }).mergedMessages;
+    const { result, rerender } = renderHook(render, { initialProps: reply });
+    for (const tail of [
+      makeMessage('assistant', 'reply delta'),
+      makeMessage('user', 'Answers to your questions:\n\nPick one.\nBlue', { isOptimistic: true }),
+      reply,
+      makeMessage('assistant', '', { raw: { type: 'system', subtype: 'compact_boundary' } }),
+      reply,
+      makeMessage('assistant', 'summary', { raw: { isCompactSummary: true } }),
+    ]) {
+      rerender(tail);
+      const fresh = renderHook(render, { initialProps: tail });
+      expect(result.current).toEqual(fresh.result.current);
+      fresh.unmount();
+    }
+  });
+
+  it('regroups earlier turns after the stream-ended marker expires', () => {
+    const prefix = [
+      makeMessage('assistant', 'one', { __turnId: 7 }),
+      makeMessage('assistant', 'two', { __turnId: 7 }),
+      makeMessage('user', 'next'),
+    ];
+    window.__lastStreamEndedTurnId = 7;
+    window.__lastStreamEndedAt = Date.now();
+    try {
+      const { result, rerender } = renderHook((text: string) => useMessageProcessing({
+        messages: [...prefix, makeMessage('assistant', text)], currentSessionId: 'thread', t,
+      }), { initialProps: 'partial' });
+      expect(result.current.mergedMessages).toHaveLength(4);
+      window.__lastStreamEndedAt = Date.now() - 6000;
+      rerender('done');
+      expect(result.current.mergedMessages.map(m => m.content)).toEqual(['one\ntwo', 'next', 'done']);
+    } finally {
+      window.__lastStreamEndedAt = window.__lastStreamEndedTurnId = undefined;
+    }
+  });
+
   it('refreshes visibility when the translation of a placeholder changes', () => {
     const placeholder = makeMessage('user', '(empty)');
     const firstT = ((key: string) => key === 'chat.emptyMessage' ? 'empty' : key) as typeof t;

@@ -37,6 +37,37 @@ describe('session tool result snapshots', () => {
   };
   const histories = {};
   const sessionRef = { current: 'session-a' };
+  const reply = (content: string): ClaudeMessage => ({
+    type: 'assistant', content, raw: { message: { content: [{ type: 'text', text: content }] } },
+  });
+
+  it.each(['claude', 'codex'])('skips historical block reads for 30 streaming %s text revisions', (provider) => {
+    const history = [user('earlier'), reply('done'), user('current')];
+    let reads = 0;
+    const read = (message: ClaudeMessage) => {
+      if (history.includes(message)) reads++;
+      return blocks(message);
+    };
+    const { result, rerender } = renderHook(({ messages, sessionId, streamingActive }) => useChatComputations({
+      t: translate, messages, mergedMessages: messages, subagentHistories: histories,
+      customSessionTitle: null, restoredSessionTitle: null, streamingActive,
+      currentProvider: provider, currentSessionId: sessionId, currentSessionIdRef: sessionRef,
+      getMessageText: text, getContentBlocks: read,
+    }), { initialProps: { messages: [...history, reply('')], sessionId: 'session-a', streamingActive: true } });
+    const agents = result.current.allSubagents;
+    reads = 0;
+    for (let i = 1; i <= 30; i++) {
+      rerender({ messages: [...history, reply('x'.repeat(i))], sessionId: 'session-a', streamingActive: true });
+    }
+    expect(reads).toBe(0);
+    expect(result.current.allSubagents).toBe(agents);
+    rerender({ messages: [...history, reply('new session')], sessionId: 'session-b', streamingActive: true });
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    rerender({ messages: [...history, reply('done')], sessionId: 'session-b', streamingActive: false });
+    expect(reads).toBeGreaterThan(0);
+  });
+
   it.each([
     ['claude', true], ['claude', false], ['codex', true],
   ] as const)('avoids a second full subagent scan for %s (streaming=%s)', (provider, streamingActive) => {
@@ -71,6 +102,81 @@ describe('session tool result snapshots', () => {
     }),
     { initialProps: { messages, sessionId: 'session-a' } },
   );
+
+  it('refreshes the tool index for middle corrections and results hidden by normalized text', () => {
+    const first = user('first');
+    const last = user('last');
+    const original = resultMessage('tool', 'old');
+    const revised = resultMessage('tool', 'revised');
+    const { result, rerender } = mount([first, original, last, reply('a')]);
+    const update = (tail: ClaudeMessage) => rerender({
+      messages: [first, revised, last, tail], sessionId: 'session-a',
+    });
+    update(reply('b'));
+    expect(result.current.findToolResult('tool', 1)?.content).toBe('revised');
+    update({ type: 'assistant', raw: {
+      content: [{ type: 'tool_result', tool_use_id: 'hidden', content: 'success' }],
+      message: { content: [{ type: 'text', text: 'c' }] },
+    } });
+    expect(result.current.findToolResult('hidden', 3)?.content).toBe('success');
+    update(reply('d'));
+    expect(result.current.findToolResult('hidden', 3)).toBeNull();
+  });
+
+  it('refreshes rewind candidates when a streaming text tail gains or loses an edit', () => {
+    const prompt = user('edit');
+    const { result, rerender } = mount([prompt, reply('starting')]);
+    const edit: ClaudeMessage = { type: 'assistant', raw: {
+      message: { content: [toolUse('edit', 'Edit', { file_path: '/project/file.txt' })] },
+    } };
+    rerender({ messages: [prompt, edit], sessionId: 'session-a' });
+    expect(result.current.rewindableMessages).toMatchObject([{ message: prompt, messagesAfterCount: 1 }]);
+    rerender({ messages: [prompt, reply('done')], sessionId: 'session-a' });
+    expect(result.current.rewindableMessages).toEqual([]);
+  });
+
+  it('keeps results from hidden rows while counting rewind positions in visible rows', () => {
+    const hidden = resultMessage('earlier', 'receipt');
+    const prompt = user('edit');
+    const edit: ClaudeMessage = { type: 'assistant', raw: {
+      content: [toolUse('edit', 'Edit', { file_path: '/project/file.txt' })],
+    } };
+    const { result, rerender } = renderHook((tail: ClaudeMessage) => useChatComputations({
+      t: translate, messages: [hidden, prompt, edit, tail], mergedMessages: [prompt, edit, tail],
+      subagentHistories: histories, customSessionTitle: null, restoredSessionTitle: null, streamingActive: true,
+      currentProvider: 'claude', currentSessionId: 'session-a', currentSessionIdRef: sessionRef,
+      getMessageText: text, getContentBlocks: blocks,
+    }), { initialProps: reply('partial') });
+    const rewind = result.current.rewindableMessages;
+    rerender(reply('longer'));
+    expect(result.current.findToolResult('earlier', 0)?.content).toBe('receipt');
+    expect(result.current.rewindableMessages).toBe(rewind);
+    expect(rewind).toMatchObject([{ messageIndex: 0, message: prompt, messagesAfterCount: 2 }]);
+  });
+
+  it('applies background completions while the streamed text reuses the tool history', () => {
+    const history = [user('start'), assistant([toolUse('agent', 'Agent', {
+      subagent_type: 'research', description: 'Check a file', prompt: 'Read', run_in_background: true,
+    })]), user('continue')];
+    const { result, rerender } = renderHook(({ tail, subagentHistories }) => {
+      const messages = [...history, tail];
+      return useChatComputations({
+        t: translate, messages, mergedMessages: messages, subagentHistories,
+        customSessionTitle: null, restoredSessionTitle: null, streamingActive: true,
+        currentProvider: 'claude', currentSessionId: 'session-a', currentSessionIdRef: sessionRef,
+        getMessageText: text, getContentBlocks,
+      });
+    }, { initialProps: { tail: reply('partial'), subagentHistories: histories } });
+    expect(result.current.subagents).toMatchObject([{ id: 'agent', status: 'running' }]);
+    rerender({ tail: reply('longer'), subagentHistories: {
+      agent: { success: true, completed: true, resultText: 'found it' },
+    } });
+    expect(result.current.subagents).toMatchObject([{ status: 'completed', resultText: 'found it' }]);
+    rerender({ tail: assistant([toolUse('plan', 'TodoWrite', {
+      todos: [{ content: 'verify', status: 'pending' }],
+    })]), subagentHistories: histories });
+    expect(result.current.globalTodos).toMatchObject([{ content: 'verify' }]);
+  });
 
   it('keeps lookups stable across 30 text deltas while pending lookups stay empty', () => {
     const completed = resultMessage('done', 'ok');

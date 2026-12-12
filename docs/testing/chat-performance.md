@@ -135,6 +135,53 @@ the bottom. These are individual runs. The planned last dispatch was 29,980 ms.
 The fixtures use short text turns. Repeat with representative tool output
 and attachments before estimating memory requirements for real IDE sessions.
 
+### Incremental updates to the last reply
+
+With 10,000 turns loaded, CPU samples during a growing text reply showed
+repeated message projection, tool lookups, file edit tracking and subagent
+extraction. The WebView now checks that the list has the same length and
+that every earlier row is the same immutable object.
+
+- The [transcript](../../webview/src/hooks/useMessageProcessing.ts) can
+  replace, hide or reveal an independent last assistant row. A possible
+  merge with an earlier assistant, a changed stream-end marker, a new
+  session or locale, or a structural edit triggers a full projection.
+- [Tool computations](../../webview/src/hooks/useChatComputations.ts) reuse
+  the last committed tool input during text-only streaming. Both raw content
+  fields and the normalized blocks must be free of tools. Rewind positions
+  use visible rows. File management and the session title still receive
+  current messages. Background agent completions can refresh independently.
+
+The prefix check and visible array copy still scale with history length.
+In the [30-update test](../../webview/src/hooks/useChatComputations.test.ts),
+the tool and rewind calculations read blocks from the three earlier rows
+180 times for Claude and 150 times for Codex before this change. Both
+counts fell to zero.
+
+The table compares production builds of `3d96369e9` and this change in that
+order, using `--stress` on the same machine and Chromium version as above.
+Each cell shows before → after in milliseconds across three measured cycles.
+
+| Provider | Turns | Restore median | Task time per part | Callback to DOM p95 | Scheduled to DOM p95 | Live scroll p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Claude | 1,000 | 15.9 → 16.0 | 3.98 → 3.78 | 34.8 → 35.4 | 39.3 → 38.1 | 8.2 → 9.3 |
+| Claude | 10,000 | 97.0 → 99.1 | 6.30 → 3.10 | 34.8 → 34.5 | 43.4 → 37.0 | 12.5 → 8.1 |
+| Codex | 1,000 | 15.5 → 15.2 | 4.61 → 4.44 | 4.5 → 3.6 | 6.1 → 5.4 | 8.4 → 8.2 |
+| Codex | 10,000 | 98.5 → 96.4 | 11.57 → 5.40 | 11.5 → 4.9 | 12.7 → 6.4 | 14.8 → 9.1 |
+
+At 10,000 turns, renderer task time per part fell 51% for Claude and 53%
+for Codex. Claude still batches text at roughly 33 ms. Its callback-to-DOM
+p95 barely changed, and the median wait for the last part rose from 21.8
+to 34.1 ms. At 1,000 turns its live scroll p95 increased by 1.1 ms.
+After the third clear at 10,000 turns, the retained heap was 16.70 MiB
+for Claude in both builds and 16.80 → 16.79 MiB for Codex. The measurements
+cover synthetic text and a simulated bridge in headless Chromium.
+
+In a separate `--soak` check, both providers preserved all 1,500 parts in
+order and returned to the bottom of the 10,000-turn conversation. After
+clearing, Claude retained 16.69 MiB and Codex retained 16.58 MiB. These
+are single runs with forced garbage collection.
+
 ## Repeated work covered by tests
 
 These counts compare the same inputs before and after the changes. The tests

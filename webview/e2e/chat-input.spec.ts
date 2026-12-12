@@ -2196,7 +2196,9 @@ test('Codex session edits include older pages, remember undo and reopen for new 
     const sessionId = 'whole-edits-session';
     const allEdits = Array.from({ length: 40 }, (_, index) => ({ type: 'assistant', codexThreadId: sessionId,
       codexTurnId: `turn-${index}`, uuid: `edit-${index}`, message: { content: [{ type: 'tool_use', id: `edit-${index}`,
-        name: 'file_change', input: { status: 'completed', changes: [{ path: `src/file-${index}.ts`, kind: 'add', diff: '+created' }] } }] } }));
+        // Native adds carry literal file contents, including a leading plus or missing final newline.
+        name: 'file_change', input: { status: 'completed', changes: [{ path: `src/file-${index}.ts`, kind: 'add',
+          diff: index === 2 ? '+created' : 'created\n' }] } }] } }));
     const bridge = window as InputTestWindow;
     const previous = bridge.sendToJava;
     bridge.sendToJava = message => {
@@ -2241,9 +2243,13 @@ test('Codex session edits include older pages, remember undo and reopen for new 
   await page.locator('.undo-confirm-dialog .confirm-btn').click();
   await expect(firstFile.locator('.undo-btn')).toBeDisabled();
   await expect(secondFile.locator('.undo-btn')).toBeDisabled();
-  const undo = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages.find(message => message.startsWith('undo_file_changes:'))!);
-  const undoRequest = JSON.parse(undo.slice('undo_file_changes:'.length));
-  expect(undoRequest.operations[0]).toMatchObject({ fileChangeKind: 'add', toolUseId: 'edit-0', newString: 'created\n' });
+  const undos = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('undo_file_changes:'))
+    .map(message => JSON.parse(message.slice('undo_file_changes:'.length)).operations[0]));
+  expect(undos).toMatchObject([
+    { fileChangeKind: 'add', toolUseId: 'edit-0', newString: 'created\n' },
+    { fileChangeKind: 'add', toolUseId: 'edit-2', newString: '+created' },
+  ]);
   await page.evaluate(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: 'src/file-0.ts' })));
   await expect(page.locator('.file-change-item')).toHaveCount(40);
   await expect(secondFile.locator('.undo-btn')).toBeDisabled();
