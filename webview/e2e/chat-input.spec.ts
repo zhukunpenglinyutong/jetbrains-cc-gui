@@ -1444,6 +1444,48 @@ test('Codex native history loads through the read-only bridge without a turn pro
   expect(nativeRequests).toHaveLength(1);
 });
 
+test('Codex history prefetches near the end and appends without moving the viewport', async ({ page }) => {
+  await switchToCodex(page);
+  await page.getByRole('button', { name: /history/i }).click();
+  await expect(page.getByText('Native history fixture')).toBeVisible();
+  const list = page.locator('.history-list');
+  const requests = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('codex_native_list_threads_page:'))
+    .map(message => JSON.parse(message.slice('codex_native_list_threads_page:'.length))));
+  const deliver = (start: number, nextCursor: string | null, requestId?: string) =>
+    page.evaluate(({ start, nextCursor, requestId }) => {
+      window.onCodexNativeData?.(JSON.stringify({
+        requestType: start ? 'codex_native_list_threads_page' : 'codex_native_list_threads',
+        requestId, nextCursor,
+        data: Array.from({ length: 20 }, (_, i) => ({
+          id: 'thread-' + (start + i), title: 'Session ' + (start + i), messageCount: 1,
+        })),
+      }));
+    }, { start, nextCursor, requestId });
+
+  await deliver(0, 'next');
+  await expect(page.locator('.history-count')).toHaveText('20');
+  expect(await requests()).toHaveLength(0);
+  await list.evaluate(node => { node.scrollTop = node.scrollHeight - node.clientHeight - 180; });
+  await expect.poll(requests).toMatchObject([{ cursor: 'next' }]);
+  const top = await list.evaluate(node => {
+    node.scrollTop += 60;
+    return node.scrollTop;
+  });
+  await expect(page.locator('.history-footer [role="status"]')).toBeVisible();
+  await deliver(20, 'last', (await requests())[0].requestId);
+  await expect(page.locator('.history-count')).toHaveText('40');
+  expect(await list.evaluate(node => node.scrollTop)).toBe(top);
+  expect(await requests()).toHaveLength(1);
+  await list.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect.poll(requests).toMatchObject([{ cursor: 'next' }, { cursor: 'last' }]);
+  await deliver(40, null, (await requests())[1].requestId);
+  await expect(page.locator('.history-count')).toHaveText('60');
+  await list.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect(page.getByText('Session 59', { exact: true })).toBeVisible();
+  expect(await requests()).toHaveLength(2);
+});
+
 for (const [label, summary] of [['empty', ''], ['plaintext', 'Visible native reasoning summary']] as const) {
   test(`Codex native ${label} reasoning renders only readable summaries through streaming, completion and history`, async ({ page }, testInfo) => {
     await switchToCodex(page);

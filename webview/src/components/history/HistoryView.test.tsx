@@ -99,10 +99,38 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe('HistoryView native message counts', () => {
+describe('HistoryView native history', () => {
   const actions = { currentProvider: 'codex', onLoadSession: vi.fn(), onDeleteSession: vi.fn(),
     onDeleteSessions: vi.fn(), onExportSession: vi.fn(), onToggleFavorite: vi.fn(), onUpdateTitle: vi.fn(),
     onRegenerateTitle: vi.fn(), regeneratingTitleSessionIds: new Set<string>(), onConvertToCliSession: vi.fn() };
+
+  it('fills a short list, pauses on failure, and does not auto-fill hidden results', () => {
+    const load = vi.fn();
+    window.loadCodexHistoryPage = load;
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(550);
+    try {
+      const page: HistoryData = { ...codexData, source: 'native', partial: true, cursor: 'next' };
+      const view = (data: HistoryData) => <HistoryView {...actions} historyData={data} />;
+      const { rerender } = render(view({ ...page, sessions: [], cursor: 'empty' }));
+      expect(load).toHaveBeenCalledWith('empty');
+      rerender(view(page));
+      expect(load).toHaveBeenCalledWith('next');
+      expect(screen.queryByText('history.loadMore')).toBeNull();
+      rerender(view({ ...page, pageStatus: 'error' }));
+      expect(load).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: 'startupHistory.retry' }));
+      expect(load).toHaveBeenCalledTimes(3);
+      rerender(view({ ...page, pageStatus: 'loading' }));
+      fireEvent.click(screen.getByRole('button', { name: 'history.favorites' }));
+      rerender(view({ ...page, cursor: 'filtered' }));
+      expect(load).toHaveBeenCalledTimes(3);
+      fireEvent.click(screen.getByRole('button', { name: 'history.loadMore' }));
+      expect(load).toHaveBeenLastCalledWith('filtered');
+    } finally {
+      height.mockRestore();
+      delete window.loadCodexHistoryPage;
+    }
+  });
 
   it.each(['claude', 'codex'])('confirms the original cwd before opening cross-directory %s history', provider => {
     const onLoadSession = vi.fn();

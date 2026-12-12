@@ -64,6 +64,14 @@ const ProviderHistory = ({
   const [copyFailedSessionId, setCopyFailedSessionId] = useState<string | null>(null); // Track which session ID copy failed
 
   const { groups, entrypoints, count, total } = useHistorySessions(historyData, searchQuery, favoritesOnly, entrypoint, order);
+  const hasFilters = !!searchQuery || favoritesOnly || !!entrypoint;
+  const cursor = currentProvider === 'codex' && historyData?.source === 'native' && historyData.partial
+    ? historyData.cursor : null;
+  const loadNextPage = useCallback(() => window.loadCodexHistoryPage?.(cursor), [cursor]);
+  const canLoadMore = cursor != null && !!window.loadCodexHistoryPage;
+  // A local filter or collapsed group can hide every new row. Keep a manual
+  // fallback there and only prefetch on scroll, so we don't fetch every page.
+  const autoFill = canLoadMore && !hasFilters && collapsed.size === 0;
   const visibleGroups = useMemo(() => groups.map(group => {
     if (currentProvider !== 'codex' || !currentSessionId) return group;
     return { ...group, sessions: group.sessions.map(session => {
@@ -340,19 +348,19 @@ const ProviderHistory = ({
             collapsed={collapsed}
             onToggleGroup={toggleGroup}
             renderItem={renderHistoryItem}
-            hasFilters={!!searchQuery || favoritesOnly || !!entrypoint}
+            hasFilters={hasFilters}
+            onNearEnd={canLoadMore && !historyData.pageStatus ? loadNextPage : undefined}
+            autoFill={autoFill}
             t={t}
           />
           <div className="history-footer">
             <span>{t(total === undefined ? 'history.totalSessionsOnly' : 'history.totalSessions', { count, total })}</span>
-            {currentProvider === 'codex' && historyData.source === 'native' && historyData.partial
-              && historyData.cursor != null && window.loadCodexHistoryPage && (
-              <button
-                type="button"
-                className="history-toolbar-btn"
-                onClick={() => window.loadCodexHistoryPage?.(historyData.cursor)}
-              >
-                {t('history.loadMore')}
+            {canLoadMore && historyData.pageStatus === 'loading' && (
+              <span role="status">{t('common.loading')}</span>
+            )}
+            {canLoadMore && historyData.pageStatus !== 'loading' && (!autoFill || historyData.pageStatus === 'error') && (
+              <button type="button" className="history-toolbar-btn" onClick={loadNextPage}>
+                {historyData.pageStatus === 'error' ? t('startupHistory.retry') : t('history.loadMore')}
               </button>
             )}
           </div>

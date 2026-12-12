@@ -184,6 +184,7 @@ export interface HistoryData {
   nativeRequestId?: string;
   cursor?: unknown;
   partial?: boolean;
+  pageStatus?: 'loading' | 'error';
 }
 
 // File changes types
