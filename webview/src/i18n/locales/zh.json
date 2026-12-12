@@ -307,6 +307,8 @@
   "settings": {
     "title": "设置",
     "pet": {
+      "openOffice": "打开办公室",
+      "exitOffice": "返回悬浮宠物",
       "title": "Codex 宠物",
       "description": "管理悬浮在当前 IDE 窗口中的宠物。",
       "temporarilyUnavailable": "宠物功能暂时不可用，敬请期待。",
