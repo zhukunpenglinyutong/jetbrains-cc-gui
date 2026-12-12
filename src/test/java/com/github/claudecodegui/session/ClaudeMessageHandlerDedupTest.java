@@ -1,8 +1,10 @@
 package com.github.claudecodegui.session;
 
+import com.github.claudecodegui.provider.common.SDKResult;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -77,6 +79,94 @@ public class ClaudeMessageHandlerDedupTest {
         assertEquals("second thought", content.get(1).getAsJsonObject().get("thinking").getAsString());
     }
 
+    /** Publish both rows so the card can render even without a streaming response. */
+    @Test
+    public void compactRowsArePublishedWithoutAStream() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler compactHandler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson());
+
+        compactHandler.onMessage("system", """
+                {"type":"system","subtype":"compact_boundary","uuid":"boundary-uuid",
+                 "compact_metadata":{"trigger":"manual","pre_tokens":81779,"post_tokens":10676,
+                 "duration_ms":83390},"logical_parent_uuid":"tail-uuid"}
+                """);
+        compactHandler.onMessage("user", """
+                {"type":"user","uuid":"summary-uuid","isCompactSummary":true,
+                 "message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context. Summary follows."}}
+                """);
+        compactHandler.onComplete(SDKResult.success(""));
+
+        List<ClaudeSession.Message> messages = this.callbackHandler.messageUpdates.get(this.callbackHandler.messageUpdates.size() - 1);
+        assertEquals(state.getMessages(), messages);
+        assertEquals(2, messages.size());
+
+        ClaudeSession.Message boundary = messages.get(0);
+        assertEquals(ClaudeSession.Message.Type.SYSTEM, boundary.type);
+        assertEquals("compact_boundary", boundary.raw.get("subtype").getAsString());
+        JsonObject metadata = boundary.raw.getAsJsonObject("compactMetadata");
+        assertEquals("manual", metadata.get("trigger").getAsString());
+        assertEquals(81779, metadata.get("preTokens").getAsInt());
+        assertEquals(10676, metadata.get("postTokens").getAsInt());
+        assertEquals(83390, metadata.get("durationMs").getAsInt());
+        assertTrue(!metadata.has("native"));
+
+        ClaudeSession.Message summary = messages.get(1);
+        assertEquals(ClaudeSession.Message.Type.USER, summary.type);
+        assertEquals("summary-uuid", summary.raw.get("uuid").getAsString());
+        assertTrue(summary.raw.get("isCompactSummary").getAsBoolean());
+    }
+
+    /** A live frame can repeat a row that a history load already displayed. */
+    @Test
+    public void compactRowsKeepExistingMetadataAndDoNotDuplicateOnReplay() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler compactHandler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson());
+
+        String boundary = """
+                {"type":"system","subtype":"compact_boundary","uuid":"boundary-uuid",
+                 "compactMetadata":{"trigger":"auto","preTokens":90000,"postTokens":5000,"durationMs":800}}
+                """;
+        String summary = """
+                {"type":"user","uuid":"summary-uuid","isCompactSummary":true,
+                 "message":{"role":"user","content":"Summary"}}
+                """;
+        compactHandler.onMessage("system", boundary);
+        compactHandler.onMessage("user", summary);
+        compactHandler.onMessage("system", boundary);
+        compactHandler.onMessage("user", summary);
+
+        List<ClaudeSession.Message> rows = state.getMessages();
+        assertEquals(2, rows.size());
+        JsonObject metadata = rows.get(0).raw.getAsJsonObject("compactMetadata");
+        assertEquals(90000, metadata.get("preTokens").getAsInt());
+        assertEquals(5000, metadata.get("postTokens").getAsInt());
+        assertEquals(800, metadata.get("durationMs").getAsInt());
+    }
+
+    /** A literal user message that merely starts like a summary must stay a normal message. */
+    @Test
+    public void userTypedSummaryPreambleIsNotPromoted() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler handler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson());
+
+        ClaudeSession.Message optimistic = new ClaudeSession.Message(
+                ClaudeSession.Message.Type.USER,
+                "This session is being continued from a previous conversation", null);
+        state.addMessage(optimistic);
+
+        handler.onMessage("user", """
+                {"type":"user","uuid":"typed-uuid",
+                 "message":{"role":"user","content":"This session is being continued from a previous conversation"}}
+                """);
+
+        assertEquals("typed-uuid", optimistic.raw.get("uuid").getAsString());
+        assertEquals(1, state.getMessages().size());
+        assertTrue("no compact card for typed text", optimistic.raw.get("isCompactSummary") == null);
+    }
+
     /**
      * Test that content delta is skipped when it duplicates existing content after conservative sync.
      */
@@ -136,12 +226,11 @@ public class ClaudeMessageHandlerDedupTest {
 
         String fullMessage = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ABC\"}]}}";
         handler.onMessage("assistant", fullMessage);
-        callbackHandler.clear();
 
         handler.onMessage("content_delta", "BCD");
 
-        assertEquals("Only the unsynced suffix should be notified",
-                List.of("D"), callbackHandler.contentDeltas);
+        assertEquals("Deliver the snapshot's new suffix and only the novel part of the replay",
+                List.of("BC", "D"), callbackHandler.contentDeltas);
     }
 
     /**
@@ -195,6 +284,58 @@ public class ClaudeMessageHandlerDedupTest {
         handler.onMessage("thinking_delta", " more");
         assertEquals("Novel thinking after replay should still be notified",
                 List.of(" more"), callbackHandler.thinkingDeltas);
+    }
+
+    /**
+     * Thinking replay content must concatenate blocks the way the delta stream
+     * does. The webview needs both the snapshot's suffix and subsequent novel deltas.
+     */
+    @Test
+    public void thinkingReplayAcrossToolSeparatedSegmentsStaysAlignedWithTheDeltaStream() {
+        handler.onMessage("stream_start", "");
+
+        String firstSnapshot = "{\"type\":\"assistant\",\"message\":{\"content\":["
+                + "{\"type\":\"thinking\",\"thinking\":\"AB\",\"text\":\"AB\"},"
+                + "{\"type\":\"tool_use\",\"id\":\"tool-1\",\"name\":\"Read\"}"
+                + "]}}";
+        handler.onMessage("assistant", firstSnapshot);
+        handler.onMessage("thinking_delta", "A");
+        handler.onMessage("thinking_delta", "B");
+        callbackHandler.clear();
+
+        String secondSnapshot = "{\"type\":\"assistant\",\"message\":{\"content\":["
+                + "{\"type\":\"thinking\",\"thinking\":\"AB\",\"text\":\"AB\"},"
+                + "{\"type\":\"tool_use\",\"id\":\"tool-1\",\"name\":\"Read\"},"
+                + "{\"type\":\"thinking\",\"thinking\":\"C\",\"text\":\"C\"}"
+                + "]}}";
+        this.handler.onMessage("assistant", secondSnapshot);
+
+        this.handler.onMessage("thinking_delta", "CD");
+
+        assertEquals("The second segment reaches the webview without a gap or repeated prefix",
+                List.of("C", "D"), this.callbackHandler.thinkingDeltas);
+    }
+
+    /** Replayed text leaves the active thinking block available to a novel suffix. */
+    @Test
+    public void replayedTextKeepsTheSnapshotThinkingBlockOpen() {
+        this.handler.onMessage("stream_start", "");
+        this.handler.onMessage("assistant", """
+                {"type":"assistant","message":{"content":[
+                  {"type":"text","text":"A"},
+                  {"type":"tool_use","id":"tool-1","name":"Read"},
+                  {"type":"thinking","thinking":"B"}
+                ]}}
+                """);
+
+        this.handler.onMessage("content_delta", "A");
+        this.handler.onMessage("thinking_delta", "BC");
+        this.handler.onMessage("stream_end", "");
+
+        List<List<ClaudeSession.Message>> updates = this.callbackHandler.messageUpdates;
+        JsonArray blocks = updates.get(updates.size() - 1).get(0).raw.getAsJsonObject("message").getAsJsonArray("content");
+        assertEquals(3, blocks.size());
+        assertEquals("BC", blocks.get(2).getAsJsonObject().get("thinking").getAsString());
     }
 
     /**

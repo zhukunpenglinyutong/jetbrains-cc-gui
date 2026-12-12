@@ -2,6 +2,7 @@ package com.github.claudecodegui.ui;
 
 import org.cef.browser.CefBrowser;
 import org.cef.browser.CefFrame;
+import org.cef.handler.CefRequestHandler.TerminationStatus;
 import org.cef.handler.CefRequestHandlerAdapter;
 import org.cef.handler.CefResourceRequestHandler;
 import org.cef.handler.CefResourceRequestHandlerAdapter;
@@ -9,6 +10,10 @@ import org.cef.misc.BoolRef;
 import org.cef.network.CefRequest;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -49,6 +54,17 @@ public class CombinedRequestHandlerTest {
 
     private static CefResourceRequestHandler resourceFor(CombinedRequestHandler handler) {
         return handler.getResourceRequestHandler(null, null, null, false, false, null, new BoolRef());
+    }
+
+    @Test
+    public void bothJcefTerminationSignaturesReachTheSameListener() {
+        List<TerminationStatus> statuses = new ArrayList<>();
+        CombinedRequestHandler handler = new CombinedRequestHandler(statuses::add, serving(ASSET));
+        handler.onRenderProcessTerminated(null, TerminationStatus.TS_PROCESS_CRASHED);
+        handler.onRenderProcessTerminated(null, TerminationStatus.TS_PROCESS_OOM, 1, "ignored");
+
+        assertEquals(List.of(TerminationStatus.TS_PROCESS_CRASHED, TerminationStatus.TS_PROCESS_OOM), statuses);
+        assertSame(ASSET, resourceFor(handler));
     }
 
     @Test

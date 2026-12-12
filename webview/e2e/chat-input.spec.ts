@@ -79,7 +79,7 @@ for (const fontSizeLevel of [1, 2, 3, 6]) {
   });
 }
 
-test.beforeEach(async ({ page }) => {
+async function openChat(page: Page) {
   await page.addInitScript((appVersion) => {
     localStorage.setItem('lastSeenChangelogVersion', appVersion);
     localStorage.setItem('model-selection-state', JSON.stringify({
@@ -96,6 +96,15 @@ test.beforeEach(async ({ page }) => {
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
       bridge.__bridgeMessages.push(message);
+      if (message.startsWith('create_new_session:')) {
+        // A provider change only commits when Java accepts the matching session transition.
+        const { transitionToken } = JSON.parse(message.slice('create_new_session:'.length)) as { transitionToken: string };
+        setTimeout(() => {
+          window.sessionTransitionStarted?.('', '', transitionToken);
+          window.clearMessages?.(undefined, transitionToken);
+          window.historyLoadComplete?.(0, transitionToken);
+        }, 0);
+      }
       if (message.startsWith('send_message:')) {
         const payload = JSON.parse(message.slice('send_message:'.length)) as { text: string };
         bridge.__sentMessages.push(payload.text);
@@ -177,6 +186,37 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.input-editable')).toBeVisible();
   await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
   await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
+}
+
+test.beforeEach(async ({ page }) => openChat(page));
+
+test('keeps reordered history isolated in two windows sharing a session id', async ({ page, context }) => {
+  const second = await context.newPage();
+  await openChat(second);
+  const restore = async (target: Page, text: string) => {
+    await target.evaluate(content => {
+      const token = 'backend:restore';
+      window.sessionTransitionStarted!('shared-id', '', token);
+      window.updateMessages!(JSON.stringify([{ type: 'user', content }]), 12);
+      window.updateMessages!(JSON.stringify([{ type: 'user', content: 'old preview' }]), '11');
+      window.historyLoadComplete!(1, token);
+      window.clearMessages!(10, token);
+    }, text);
+    await expect(target.locator('.message.user .message-content')).toHaveText([text]);
+  };
+  await restore(page, 'first history');
+  await restore(second, 'second history');
+  await page.evaluate(() => {
+    const token = 'backend:next';
+    window.sessionTransitionStarted!('next-id', '', token);
+    window.clearMessages!(20, token);
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'new history' }]), 21);
+    window.historyLoadComplete!(1, token);
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'late old history' }]), 13);
+    window.clearMessages!(10);
+  });
+  await expect(page.locator('.message.user .message-content')).toHaveText(['new history']);
+  await expect(second.locator('.message.user .message-content')).toHaveText(['second history']);
 });
 
 /** The batch command card shows its title and count in separate nodes. */
@@ -503,6 +543,41 @@ test('remote tab repaint preserves input selection and IME composition without c
   expect(await sentMessages(page)).toEqual([]);
 });
 
+test('a reloaded stream keeps growing from its snapshot before the next full update', async ({ page }) => {
+  await page.evaluate(() => {
+    window.showLoading?.('true');
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Repeat the greeting' },
+      { type: 'assistant', content: 'Hello', raw: { uuid: 'replay-answer',
+        message: { content: [{ type: 'text', text: 'Hello' }] } } },
+    ]), 10);
+    window.onStreamStart?.('replay', '5');
+    window.onContentDelta?.('Hello');
+  });
+  const transcript = page.locator('.messages-container');
+  await expect(transcript).toContainText('HelloHello');
+  await page.evaluate(() => window.onContentDelta?.(' again'));
+  await expect(transcript).toContainText('HelloHello again');
+  await page.evaluate(() => window.onStreamEnd?.());
+  await expect(transcript).toContainText('HelloHello again');
+});
+
+test('stopping a reloaded stream immediately keeps its queued transcript and last suffix', async ({ page }) => {
+  await page.evaluate(() => {
+    window.onStreamStart?.('replay', '5');
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Greeting request' },
+      { type: 'assistant', content: 'Hello', raw: { uuid: 'pending-answer',
+        message: { content: [{ type: 'text', text: 'Hello' }] } } },
+    ]), 10);
+    window.onContentDelta?.(' there');
+    window.onStreamEnd?.(11);
+  });
+  const transcript = page.locator('.messages-container');
+  await expect(transcript).toContainText('Greeting request');
+  await expect(transcript).toContainText('Hello there');
+});
+
 test('remote session reconciliation repairs a missed terminal while keeping the input document', async ({ page, context }, testInfo) => {
   await page.evaluate(() => {
     window.setSessionId?.('remote-reconnect-fixture');
@@ -545,6 +620,95 @@ test('remote session reconciliation repairs a missed terminal while keeping the 
   await expect.poll(() => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
     .filter((message) => message.startsWith('frontend_ready:')).length)).toBe(1);
   await page.screenshot({ path: testInfo.outputPath('remote-state-reconciled.png') });
+});
+
+for (const includesReply of [false, true]) {
+  const ending = includesReply ? 'assistant' : 'user';
+  test(`a shorter Claude snapshot ending with the ${ending} keeps repeated sends in their own turns`, async ({ page }) => {
+    const question = { type: 'user', content: 'Start', raw: { uuid: 'question' } };
+    const first = { type: 'user', content: '继续', raw: { uuid: 'first-follow-up' } };
+    const reply = { type: 'assistant', content: 'Second reply' };
+    // Both replays coalesce enough fragments to end just before the original position of the first “继续”.
+    const parts = includesReply ? ['First', ' reply', '.'] : ['First', ' reply'];
+    const history = [question, ...parts.map(content => ({ type: 'assistant', content })), first, reply];
+    await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages), 1), history);
+    await expect(page.locator('.message.assistant').last()).toContainText('Second reply');
+
+    const input = page.locator('.input-editable');
+    await input.fill('继续');
+    await input.press('Enter');
+    await expect.poll(() => sentMessages(page)).toEqual(['继续']);
+    const users = page.locator('.message.user');
+    await expect(users.locator('.message-content')).toHaveText(['Start', '继续', '继续']);
+    const newestAnchor = await users.last().getAttribute('data-message-anchor-id');
+    expect(newestAnchor).toBeTruthy();
+
+    // The changed text ensures we observe the replay, even if its visible order stays the same.
+    const replay = [question, { type: 'assistant', content: 'First reply (merged)' }, first];
+    if (includesReply) replay.push(reply);
+    await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages), 2), replay);
+    await expect(page.locator('.message .message-content')).toHaveText([
+      'Start', 'First reply (merged)', '继续', 'Second reply', '继续',
+    ]);
+    expect(await users.last().getAttribute('data-message-anchor-id')).toBe(newestAnchor);
+  });
+}
+
+test('Claude follow-up keeps Stop and holds queued input until the runtime is idle', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('claude-follow-up');
+    window.onClaudeFollowUpActivity?.('claude-follow-up', 'true');
+  });
+  const stop = page.locator('.stop-button');
+  await expect(stop).toBeVisible();
+
+  const editable = page.locator('.input-editable');
+  await editable.fill('Continue after the follow-up');
+  await editable.press('Enter');
+  await expect(editable).toBeEmpty();
+  expect(await sentMessages(page)).toEqual([]);
+
+  await stop.click();
+  await expect.poll(() => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message === 'interrupt_session:').length)).toBe(1);
+  await expect(stop).toBeVisible();
+  expect(await sentMessages(page)).toEqual([]);
+
+  await page.evaluate(() => window.onClaudeFollowUpActivity?.('claude-follow-up', 'false'));
+  await expect.poll(() => sentMessages(page)).toEqual(['Continue after the follow-up']);
+});
+
+test('Claude renders a fast follow-up after the foreground final snapshot', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('claude-follow-up');
+    window.showLoading?.('true');
+    window.onStreamStart?.();
+    window.onContentDelta?.('The task started.');
+  });
+  const messages = page.locator('.messages-container');
+  await expect(messages).toContainText('The task started.');
+
+  await page.evaluate(() => {
+    window.onClaudeFollowUpActivity?.('claude-follow-up', 'true');
+    window.onInterTurnMessage?.(JSON.stringify({
+      sessionId: 'claude-follow-up',
+      message: {
+        type: 'assistant', uuid: 'follow-up-report',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'The task finished.' }] },
+      },
+    }));
+    window.onClaudeFollowUpActivity?.('claude-follow-up', 'false');
+  });
+  await expect(messages.getByText('The task finished.')).toHaveCount(0);
+
+  await page.evaluate(() => {
+    window.updateMessages?.(JSON.stringify([
+      { type: 'assistant', content: 'The task started.', raw: { uuid: 'first-reply' } },
+    ]), 100);
+    window.onStreamEnd?.(100);
+  });
+  await expect(messages).toContainText(/The task started\.[\s\S]*The task finished\./);
+  await expect(messages.getByText('The task finished.')).toHaveCount(1);
 });
 
 test('Codex compact waits like a message and releases queued input only at its terminal', async ({ page }) => {
@@ -598,6 +762,49 @@ test('Codex compact Stop and stale replies keep the conversation waiting for its
   expect(await sentMessages(page)).toEqual([]);
   await expect(page.locator('.toast-container')).not.toContainText('compact');
 });
+
+for (const source of ['legacy', 'native'] as const) {
+  test(`Codex retries an incomplete history page without losing the visible turn (${source})`, async ({ page }) => {
+    await switchToCodex(page);
+    const deliver = (pageId: 'initial' | 'interrupted' | 'retry') =>
+      page.evaluate(({ pageId, source }) => {
+        const sessionId = 'reset-thread';
+        const initial = pageId === 'initial';
+        const prepend = source === 'native' && !initial;
+        if (initial) window.setSessionId!(sessionId);
+        const info = {
+          pageId, sessionId, source, mode: prepend ? 'prepend' : 'replace',
+          fromTurn: initial ? 1 : 0, toTurn: prepend ? 1 : 2, totalTurns: 2, hasMore: initial,
+          cursorReset: !initial && !prepend, loadedMessageCount: initial || prepend ? 1 : 2,
+          cursor: initial ? 'cursor-1' : null, requestCursor: prepend ? 'cursor-1' : null,
+        };
+        const rows = initial ? ['visible turn'] : prepend ? ['earlier turn'] : ['earlier turn', 'visible turn'];
+        if (pageId === 'interrupted') rows.pop();
+        window.beginCodexHistoryPage!(JSON.stringify(info));
+        if (rows.length) {
+          window.appendCodexHistoryPageBatch!(pageId, JSON.stringify(rows.map(content => ({ type: 'user', content }))));
+        }
+        window.completeCodexHistoryPage!(JSON.stringify(info));
+      }, { pageId, source });
+    await deliver('initial');
+    const turns = page.locator('.message.user .message-content');
+    const earlier = page.locator('.collapsed-messages-indicator');
+    const requests = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+      .filter(line => line.startsWith('load_codex_history_page:'))
+      .map(line => JSON.parse(line.slice('load_codex_history_page:'.length))));
+    const expected = source === 'native' ? { cursor: 'cursor-1' } : { beforeTurn: 1 };
+    await expect(turns).toHaveText(['visible turn']);
+    await earlier.click();
+    await expect.poll(requests).toMatchObject([expected]);
+    await deliver('interrupted');
+    await expect(turns).toHaveText(['visible turn']);
+    await earlier.click();
+    await expect.poll(requests).toMatchObject([expected, expected]);
+    await deliver('retry');
+    await expect(turns).toHaveText(['earlier turn', 'visible turn']);
+    await expect(earlier).toHaveCount(0);
+  });
+}
 
 test('Codex growing item snapshots render before stream end after history restore', async ({ page }, testInfo) => {
   await switchToCodex(page);
@@ -1916,8 +2123,12 @@ test('Codex message dispatch failure ends waiting and leaves the next explicit s
   const input = page.locator('.input-editable');
   await input.fill('keep this failed submission');
   await input.press('Enter');
-  await expect(page.locator('.message.user').filter({ hasText: 'keep this failed submission' })).toBeVisible();
   await expect(page.getByText('Bridge is not available right now', { exact: true })).toBeVisible();
+  // Refused work stays editable in the queue and has no sent bubble.
+  const failed = page.locator('.message-queue-item').filter({ hasText: 'keep this failed submission' });
+  await expect(failed).toHaveCount(1);
+  await expect(failed.locator('.message-queue-edit')).toBeVisible();
+  await expect(page.locator('.message.user').filter({ hasText: 'keep this failed submission' })).toHaveCount(0);
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   expect(await sentMessages(page)).toEqual([]);
   await input.fill('explicit next submission');
@@ -2020,7 +2231,9 @@ test('Codex session edits include older pages, remember undo and reopen for new 
     const sessionId = 'whole-edits-session';
     const allEdits = Array.from({ length: 40 }, (_, index) => ({ type: 'assistant', codexThreadId: sessionId,
       codexTurnId: `turn-${index}`, uuid: `edit-${index}`, message: { content: [{ type: 'tool_use', id: `edit-${index}`,
-        name: 'file_change', input: { status: 'completed', changes: [{ path: `src/file-${index}.ts`, kind: 'add', diff: '+created' }] } }] } }));
+        // Native adds carry literal file contents, including a leading plus or missing final newline.
+        name: 'file_change', input: { status: 'completed', changes: [{ path: `src/file-${index}.ts`, kind: 'add',
+          diff: index === 2 ? '+created' : 'created\n' }] } }] } }));
     const bridge = window as InputTestWindow;
     const previous = bridge.sendToJava;
     bridge.sendToJava = message => {
@@ -2065,9 +2278,13 @@ test('Codex session edits include older pages, remember undo and reopen for new 
   await page.locator('.undo-confirm-dialog .confirm-btn').click();
   await expect(firstFile.locator('.undo-btn')).toBeDisabled();
   await expect(secondFile.locator('.undo-btn')).toBeDisabled();
-  const undo = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages.find(message => message.startsWith('undo_file_changes:'))!);
-  const undoRequest = JSON.parse(undo.slice('undo_file_changes:'.length));
-  expect(undoRequest.operations[0]).toMatchObject({ fileChangeKind: 'add', toolUseId: 'edit-0', newString: 'created\n' });
+  const undos = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('undo_file_changes:'))
+    .map(message => JSON.parse(message.slice('undo_file_changes:'.length)).operations[0]));
+  expect(undos).toMatchObject([
+    { fileChangeKind: 'add', toolUseId: 'edit-0', newString: 'created\n' },
+    { fileChangeKind: 'add', toolUseId: 'edit-2', newString: '+created' },
+  ]);
   await page.evaluate(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: 'src/file-0.ts' })));
   await expect(page.locator('.file-change-item')).toHaveCount(40);
   await expect(secondFile.locator('.undo-btn')).toBeDisabled();

@@ -168,7 +168,7 @@ public class DiffReviewService {
      * @return The proposed new content, or null if computation fails
      */
     @Nullable
-    private static String computeProposedContent(
+    static String computeProposedContent(
             @NotNull String toolName,
             @NotNull JsonObject inputs,
             @Nullable String originalContent,
@@ -178,7 +178,7 @@ public class DiffReviewService {
             case "Edit":
                 return computeEditProposedContent(inputs, originalContent, filePath);
             case "Write":
-                return computeWriteProposedContent(inputs);
+                return computeWriteProposedContent(inputs, originalContent);
             default:
                 return null;
         }
@@ -293,12 +293,15 @@ public class DiffReviewService {
 
     /**
      * Compute proposed content for the Write tool.
-     * The Write tool provides the complete new file content.
+     * Gemini write_file can append a fragment to an existing file.
      */
     @Nullable
-    private static String computeWriteProposedContent(@NotNull JsonObject inputs) {
+    private static String computeWriteProposedContent(@NotNull JsonObject inputs, @Nullable String originalContent) {
         if (inputs.has("content") && !inputs.get("content").isJsonNull()) {
-            return inputs.get("content").getAsString();
+            String content = inputs.get("content").getAsString();
+            boolean append = inputs.has("append") && !inputs.get("append").isJsonNull()
+                    && inputs.get("append").getAsBoolean();
+            return append && originalContent != null ? originalContent + content : content;
         }
         LOG.warn("DiffReview: Write tool missing content field");
         return null;

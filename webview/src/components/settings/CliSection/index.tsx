@@ -171,9 +171,11 @@ const CliSection = ({ addToast }: CliSectionProps) => {
             className={styles.refreshBtn}
             onClick={requestStatus}
             disabled={loading}
+            title={t('settings.cli.refresh')}
+            aria-label={t('settings.cli.refresh')}
           >
             <span className={`codicon codicon-refresh ${loading ? 'codicon-modifier-spin' : ''}`} />
-            {t('settings.cli.refresh')}
+            <span className={styles.refreshLabel}>{t('settings.cli.refresh')}</span>
           </button>
         </div>
         <p className={styles.headerHint}>{t('settings.cli.hint')}</p>

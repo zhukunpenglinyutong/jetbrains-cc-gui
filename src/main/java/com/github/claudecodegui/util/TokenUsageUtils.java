@@ -1,10 +1,13 @@
 package com.github.claudecodegui.util;
 
+import com.github.claudecodegui.provider.CustomModelContextWindowProvider;
 import com.github.claudecodegui.provider.grok.GrokContextUsageBuilder;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.google.gson.JsonObject;
 
 import java.util.List;
+import java.util.OptionalInt;
+import java.util.function.IntSupplier;
 
 /**
  * Utility class for token usage calculation across providers.
@@ -114,6 +117,18 @@ public final class TokenUsageUtils {
         return Math.max(0, fallbackMaxTokens);
     }
 
+    /** Resolves the display limit without changing the provider's recorded usage snapshot. */
+    public static int resolveContextWindow(JsonObject usage, String provider, String model, IntSupplier fallback) {
+        if ("codex".equalsIgnoreCase(provider)) {
+            OptionalInt configured = CustomModelContextWindowProvider.getInstance().getContextWindow(provider, model);
+            if (configured.isPresent()) {
+                return configured.getAsInt();
+            }
+        }
+        int reported = extractMaxTokens(usage, 0);
+        return reported > 0 ? reported : Math.max(0, fallback.getAsInt());
+    }
+
     /**
      * Find the last usage JSON from a list of raw server messages (JsonObject).
      * Scans from end to find the last assistant message with usage data.
@@ -123,7 +138,7 @@ public final class TokenUsageUtils {
     }
 
     public static JsonObject findLastUsageFromRawMessages(List<JsonObject> messages, String provider) {
-        boolean preferRootUsage = "codex".equals(provider);
+        boolean preferRootUsage = "codex".equals(provider) || "gemini".equals(provider);
         for (int i = messages.size() - 1; i >= 0; i--) {
             JsonObject msg = messages.get(i);
             if (!msg.has("type") || !"assistant".equals(msg.get("type").getAsString())) { continue; }
@@ -157,7 +172,7 @@ public final class TokenUsageUtils {
             List<ClaudeSession.Message> messages,
             String provider
     ) {
-        boolean preferRootUsage = "codex".equals(provider);
+        boolean preferRootUsage = "codex".equals(provider) || "gemini".equals(provider);
         for (int i = messages.size() - 1; i >= 0; i--) {
             ClaudeSession.Message msg = messages.get(i);
             if (msg.type != ClaudeSession.Message.Type.ASSISTANT || msg.raw == null) { continue; }

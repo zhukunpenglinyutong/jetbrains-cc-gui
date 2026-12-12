@@ -63,6 +63,8 @@
   "common": {
     "ready": "Listo",
     "loading": "Cargando",
+    "expand": "Expandir",
+    "collapse": "Colapsar",
     "save": "Guardar",
     "cancel": "Cancelar",
     "confirm": "Confirmar",
@@ -134,6 +136,7 @@
     "noAvailableAgents": "Sin agentes disponibles",
     "collapse": "Colapsar",
     "expand": "Expandir",
+    "bridgeUnavailable": "El puente no está disponible ahora mismo",
     "backToTop": "Volver arriba",
     "backToBottom": "Volver abajo",
     "refresh": "Actualizar",
@@ -268,13 +271,20 @@
       "tooltipWindow": "{{period}} · {{percent}} usado",
       "tooltipReset": "Se reinicia: {{value}} (hora local)",
       "clickToSwitch": "Haga clic para cambiar de ventana",
-      "worstHint": "El punto muestra la peor ventana ({{color}})",
-      "paceColors": {
-        "green": "verde",
-        "yellow": "amarillo",
-        "red": "rojo",
-        "neutral": "desconocido"
+      "remaining": "Queda",
+      "status": {
+        "fast": "Consumo rápido",
+        "steady": "Ritmo normal",
+        "slow": "Consumo lento",
+        "low": "Cuota baja",
+        "empty": "Agotada",
+        "unused": "Sin usar",
+        "unknown": "Ritmo desconocido",
+        "stale": "Última lectura"
       },
+      "resetIn": "Se restablece en {{time}}",
+      "forecast": "A este ritmo se agotará en unos {{time}}, {{early}} antes del restablecimiento.",
+      "updated": "Actualizado el {{time}}",
       "stale": "Los datos pueden estar desactualizados (fallo al actualizar)"
     }
   },
@@ -1390,6 +1400,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Flujo nativo de Claude con delegación automática de tareas. Mantiene el nivel de razonamiento elegido."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Ejecuta los comandos de Gemini CLI dentro del sandbox de terminal (--sandbox). Se aplica en el siguiente turno."
     }
   },
   "askUserQuestion": {
@@ -1876,6 +1890,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "Los cambios registrados se actualizaron. Vuelve a revisarlos antes de deshacerlos.",
     "todoTab": "Plan",
     "tasksTab": "Tareas",
     "subagentTab": "Subagente",

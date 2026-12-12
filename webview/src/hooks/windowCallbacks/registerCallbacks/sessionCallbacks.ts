@@ -13,8 +13,9 @@ import { releaseSessionTransition } from '../sessionTransition';
 import { drainPendingDependencyStatus } from '../settingsBootstrap';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { resetClaudeBackgroundTasks } from '../../../utils/claudeBackgroundTasks';
-import { getSessionTransitionPending, isCurrentSessionTransitionCallback, isExpectedSessionTransitionId,
-  isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
+import { setClaudeFollowUpSession } from '../../useClaudeFollowUpActivity';
+import { advanceTranscriptIdentity, getSessionTransitionPending, isCurrentSessionTransitionCallback, isExpectedSessionTransitionId,
+  isSessionTransitionPreparing, noteTranscriptSessionId } from '../../../utils/sessionTransitionState';
 import {
   isDependencyStatusResponse,
   settleDependencyStatusRequest,
@@ -66,12 +67,17 @@ export function registerSessionAndSdkCallbacks(
     if (!liveOldIdentity && !acceptedRestoreIdentity && !isExpectedSessionTransitionId(sessionId)) return;
     const wasTransitioning = getSessionTransitionPending();
     const oldId = currentSessionIdRef.current;
-    if (!sessionId || oldId && oldId !== sessionId) resetClaudeBackgroundTasks();
+    if (!sessionId || oldId && oldId !== sessionId) {
+      resetClaudeBackgroundTasks();
+      setClaudeFollowUpSession(null);
+    }
     if (!wasTransitioning) releaseSessionTransition();
     // Java sends an empty ID when a restored transcript expires. Keep the
     // canonical no-session state and wait for a real ID before migrating titles.
     currentSessionIdRef.current = sessionId || null;
     setCurrentSessionId(sessionId || null);
+    if (sessionId) noteTranscriptSessionId(sessionId);
+    else if (oldId) advanceTranscriptIdentity();
     if (!sessionId) return;
 
     // B-011 + B-014: Persist custom title under the real SDK session ID.

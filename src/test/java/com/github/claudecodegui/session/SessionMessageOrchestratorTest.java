@@ -163,6 +163,123 @@ public class SessionMessageOrchestratorTest {
         assertTrue(callback.stateChanges.contains("false:false:null"));
     }
 
+    /** Keep the typed command intact when the CLI wraps it after attachment text. */
+    @Test
+    public void reloadAcceptsCompactArgumentsWithAttachmentAndMultilineText() {
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session-compact");
+        MessageParser parser = new MessageParser();
+
+        // The SDK doesn't echo the command record for local slash commands.
+        String arguments = "keep  decisions\n\n## Workspace Context\n\nKeep the test workspace";
+        state.addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "/compact " + arguments));
+        JsonObject boundary = compactBoundary();
+        state.addMessage(parser.parseServerMessage(boundary));
+        state.addMessage(parser.parseServerMessage(this.compactSummary("Preview summary")));
+
+        String attachment = "[Attachment: notes.txt]";
+        JsonObject command = this.createProviderMessage("user", compactCommandRecord(arguments), "cmd-uuid");
+        JsonObject commandBody = command.getAsJsonObject("message");
+        JsonArray blocks = new JsonArray();
+        JsonObject attachmentBlock = new JsonObject();
+        attachmentBlock.addProperty("type", "text");
+        attachmentBlock.addProperty("text", attachment);
+        blocks.add(attachmentBlock);
+        blocks.addAll(commandBody.getAsJsonArray("content"));
+        commandBody.add("content", blocks);
+
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        access.providerHistory = List.of(boundary, this.compactSummary("Persisted summary"), command);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, parser, new SessionCallbackFacade(null), access, (usedTokens, maxTokens) -> { }, 0, 0);
+        orchestrator.loadFromServer().join();
+
+        assertEquals(1, orchestrator.getCommittedHistoryLoadCount());
+        assertEquals(List.of("", "Persisted summary", attachment + "\n" + compactCommandRecord(arguments)),
+                state.getMessages().stream().map(message -> message.content).toList());
+    }
+
+    /** The page must retain the whole compaction, even if the command UUID matches. */
+    @Test
+    public void pagedReloadKeepsOlderTurnsAndBothCompactRows() {
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session-compact-page");
+        MessageParser parser = new MessageParser();
+
+        state.addMessage(liveMessage(ClaudeSession.Message.Type.USER, "older prompt", 0));
+        state.addMessage(liveMessage(ClaudeSession.Message.Type.USER, "prompt 1", 1));
+        state.addMessage(liveMessage(ClaudeSession.Message.Type.ASSISTANT, "answer 1", 1));
+        state.addMessage(parser.parseServerMessage(this.createProviderMessage("user", "/compact", "cmd-uuid")));
+        JsonObject boundary = compactBoundary();
+        state.addMessage(parser.parseServerMessage(boundary));
+        state.addMessage(parser.parseServerMessage(this.compactSummary("Preview summary")));
+
+        List<JsonObject> page = List.of(
+                this.createProviderMessage("user", "prompt 1", "uuid-1-user"),
+                this.createProviderMessage("assistant", "answer 1", "uuid-1-assistant"),
+                boundary,
+                this.compactSummary("Persisted summary"),
+                this.createProviderMessage("user", compactCommandRecord(""), "cmd-uuid"),
+                this.createProviderMessage("assistant", "post-compact answer", "post-uuid"));
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        access.messagesPage = createHistoryPage(page, 1, 3, 3, true, false);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, parser, new SessionCallbackFacade(null), access, (usedTokens, maxTokens) -> { }, 0, 0);
+        orchestrator.loadFromServer().join();
+
+        assertEquals(1, orchestrator.getCommittedHistoryLoadCount());
+        List<ClaudeSession.Message> messages = state.getMessages();
+        assertEquals(List.of("older prompt", "prompt 1", "answer 1", "", "Persisted summary",
+                        compactCommandRecord(""), "post-compact answer"),
+                messages.stream().map(message -> message.content).toList());
+        assertEquals(boundary, messages.get(3).raw);
+    }
+
+    /** Keep a live compact card when a history read outruns the CLI's write. */
+    @Test
+    public void pagedReloadKeepsLiveCompactSummaryUntilItReachesDisk() {
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session-compact-page");
+        MessageParser parser = new MessageParser();
+        JsonObject question = this.createProviderMessage("user", "prompt", "prompt-uuid");
+        state.addMessage(parser.parseServerMessage(question));
+        state.addMessage(parser.parseServerMessage(compactBoundary()));
+        state.addMessage(parser.parseServerMessage(this.compactSummary("Live summary")));
+        List<ClaudeSession.Message> live = state.getMessages();
+
+        List<JsonObject> page = List.of(question, compactBoundary());
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        access.messagesPage = createHistoryPage(page, 0, 1, 1, false, false);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, parser, new SessionCallbackFacade(null), access, (usedTokens, maxTokens) -> { }, 0, 0);
+        orchestrator.loadFromServer().join();
+
+        assertEquals(0, orchestrator.getCommittedHistoryLoadCount());
+        assertEquals(live, state.getMessages());
+        state.setSessionId(null);
+    }
+
+    private static JsonObject compactBoundary() {
+        return JsonParser.parseString("""
+                {"type":"system","subtype":"compact_boundary","uuid":"boundary-uuid",
+                 "compactMetadata":{"trigger":"manual","preTokens":81779}}
+                """).getAsJsonObject();
+    }
+
+    private JsonObject compactSummary(String content) {
+        JsonObject summary = this.createProviderMessage("user", content, "summary-uuid");
+        summary.addProperty("isCompactSummary", true);
+        return summary;
+    }
+
+    private static String compactCommandRecord(String args) {
+        return "<command-name>/compact</command-name>\n    <command-message>compact</command-message>\n"
+                + "    <command-args>" + args + "</command-args>";
+    }
+
     @Test
     public void invisibleHistoryRestoreDoesNotTakeOwnershipFromUserLoad() {
         SessionState state = new SessionState();
@@ -240,6 +357,138 @@ public class SessionMessageOrchestratorTest {
         assertEquals(List.of("live send"), state.getMessages().stream().map(message -> message.content).toList());
         assertTrue(callback.messageUpdates.isEmpty());
         assertEquals("restored-session", state.getSessionId());
+    }
+
+    private enum HistoryRead { RELOAD, RESTORE, EARLIER_PAGE }
+
+    @Test
+    public void emptyReloadSupersedesAnOlderStartupReadEvenWhenBothStartedEmpty() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        state.setSessionId("session");
+        state.setCwd("/workspace");
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, new MessageParser(), new SessionCallbackFacade(null), access, (used, max) -> { }, 0, 0);
+        access.beforeHistoryResult = () -> {
+            access.beforeHistoryResult = () -> { };
+            orchestrator.loadFromServer().join();
+            access.providerHistory = List.of(createProviderMessage("user", "older snapshot"));
+        };
+        try {
+            orchestrator.loadFromServer(() -> false).join();
+            fail("The startup read must not undo the empty reload");
+        } catch (java.util.concurrent.CompletionException expected) {
+            assertTrue(expected.getCause() instanceof SessionMessageOrchestrator.HistoryLoadNotCommittedException);
+        }
+        assertTrue(state.getMessages().isEmpty());
+        assertEquals(1, orchestrator.getCommittedHistoryLoadCount());
+    }
+
+    @Test
+    public void missingHistoryCannotRetireMessagesChangedDuringTheRead() {
+        for (HistoryRead read : HistoryRead.values()) {
+            assertStaleReadDiscarded(read, true, "append", state ->
+                    state.addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "new prompt")));
+            assertStaleReadDiscarded(read, true, "live send", state -> {
+                state.beginTurn();
+                state.addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "new prompt"));
+            });
+            assertStaleReadDiscarded(read, true, "stream delta", state ->
+                    state.getMessages().get(0).content += " continued");
+            assertStaleReadDiscarded(read, true, "thinking delta", state -> {
+                JsonObject thought = new JsonObject();
+                thought.addProperty("type", "thinking");
+                thought.addProperty("thinking", "still working");
+                MessageStructure.findContentArray(state.getMessages().get(0).raw).add(thought);
+            });
+            for (boolean replaceRaw : new boolean[]{false, true}) {
+                assertStaleReadDiscarded(read, true, "tool use, replaceRaw=" + replaceRaw, state -> {
+                    ClaudeSession.Message row = state.getMessages().get(0);
+                    if (replaceRaw) {
+                        row.raw = row.raw.deepCopy();
+                    }
+                    JsonObject tool = new JsonObject();
+                    tool.addProperty("type", "tool_use");
+                    tool.addProperty("id", "tool-1");
+                    MessageStructure.findContentArray(row.raw).add(tool);
+                });
+            }
+            assertStaleReadDiscarded(read, true, "same text, new row", state ->
+                    state.replaceMessages(List.of(liveSynthesizedAssistant("answer"))));
+        }
+    }
+
+    @Test
+    public void oldHistoryResultsCannotFollowAReboundSessionWithTheSameId() {
+        for (HistoryRead read : HistoryRead.values()) {
+            for (boolean missing : new boolean[]{false, true}) {
+                assertStaleReadDiscarded(read, missing, "session round trip", state -> {
+                    state.setRestoredSessionId("other");
+                    state.setRestoredSessionId("session");
+                });
+                assertStaleReadDiscarded(read, missing, "provider round trip", state -> {
+                    state.setProvider("codex");
+                    state.setProvider("claude");
+                });
+                assertStaleReadDiscarded(read, missing, "new runtime", SessionState::rotateRuntimeSessionEpoch);
+            }
+        }
+    }
+
+    /** Inject exactly one event between capturing the read and returning the provider result. */
+    private void assertStaleReadDiscarded(HistoryRead read, boolean missing, String event,
+                                          java.util.function.Consumer<SessionState> interleave) {
+        String scenario = read + " missing=" + missing + " during " + event;
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session");
+        state.setCwd("/workspace");
+        state.addMessage(liveSynthesizedAssistant("answer"));
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        List<ClaudeSession.Message> expected = new ArrayList<>();
+        access.beforeHistoryResult = () -> {
+            interleave.accept(state);
+            expected.addAll(state.getMessages());
+        };
+        if (missing) {
+            access.providerHistoryFailure = access.earlierFailure = new SessionHistoryNotFoundException("session", "/workspace");
+        } else {
+            access.providerHistory = List.of(createProviderMessage("assistant", "answer"));
+            if (read == HistoryRead.EARLIER_PAGE) {
+                access.messagesPage = createHistoryPage(access.providerHistory, 0, 2, 4, false, false);
+            }
+        }
+        RecordingCallback callback = new RecordingCallback();
+        SessionCallbackFacade facade = new SessionCallbackFacade(null);
+        facade.setCallback(callback);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, new MessageParser(), facade, access, (used, max) -> { }, 0, 0);
+        var result = switch (read) {
+            case RELOAD -> orchestrator.loadFromServer();
+            case RESTORE -> orchestrator.loadFromServer(() -> false);
+            case EARLIER_PAGE -> orchestrator.loadEarlierClaudeHistoryPage("session", "/workspace", 2);
+        };
+        if (read == HistoryRead.RESTORE) {
+            try {
+                result.join();
+                fail(scenario);
+            } catch (java.util.concurrent.CompletionException expectedFailure) {
+                assertTrue(scenario, expectedFailure.getCause() instanceof SessionMessageOrchestrator.HistoryLoadNotCommittedException);
+            }
+        } else {
+            result.join();
+        }
+        assertFalse(scenario, expected.isEmpty());
+        assertEquals(scenario, "session", state.getSessionId());
+        assertEquals(scenario, expected, state.getMessages());
+        assertEquals(scenario, state.isBusy(), state.isLoading());
+        assertEquals(scenario, 0, orchestrator.getCommittedHistoryLoadCount());
+        assertTrue(scenario, callback.sessionIds.isEmpty());
+        assertTrue(scenario, callback.messageUpdates.isEmpty());
+        assertTrue(scenario, callback.claudeHistoryPageInfos.isEmpty());
+        // The page is never applied, but the webview still waits on it and must be told to retry.
+        assertEquals(scenario, read == HistoryRead.EARLIER_PAGE ? 1 : 0, callback.claudeHistoryPageErrors.size());
     }
 
     @Test
@@ -1373,6 +1622,20 @@ public class SessionMessageOrchestratorTest {
             assertTrue(callback.messageUpdates.isEmpty());
             assertFalse(state.isLoading());
         }
+    }
+
+    /** The native result releases the transcript before the transport completion reaches an idle non-streaming send. */
+    @Test
+    public void interTurnRowsCanFollowANonStreamingResultBeforeCommandCompletion() {
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        SessionState state = session.getState();
+        state.beginTurn();
+        SessionExecutionState execution = state.getExecutionState();
+        execution.finish(execution.currentTurn(), SessionExecutionState.Outcome.SUCCEEDED);
+        assertTrue(state.isBusy());
+
+        assertTrue(session.appendInterTurnMessage(createProviderMessage("assistant", "Task completed.", "follow-up")));
+        assertEquals(List.of("Task completed."), state.getMessages().stream().map(message -> message.content).toList());
     }
 
     /**
@@ -2923,10 +3186,12 @@ public class SessionMessageOrchestratorTest {
         private CountDownLatch earlierReadStarted;
         private CountDownLatch earlierReadRelease;
         private RuntimeException earlierFailure;
+        private Runnable beforeHistoryResult = () -> { };
 
         @Override
         public List<JsonObject> getProviderSessionMessages(String provider, String sessionId, String cwd) {
             providerHistoryRequests.incrementAndGet();
+            beforeHistoryResult.run();
             if (providerHistoryFailure != null) {
                 throw providerHistoryFailure;
             }
@@ -2970,6 +3235,7 @@ public class SessionMessageOrchestratorTest {
                         throw new AssertionError(exception);
                     }
                 }
+                beforeHistoryResult.run();
                 if (this.earlierFailure != null) {
                     throw this.earlierFailure;
                 }

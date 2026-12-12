@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { resolveModelDisplayLabel, resolveMappedModelName, resolveModelIdForIcon } from './modelLabelUtils';
+import { resolveModelDescription, resolveModelDisplayLabel, resolveMappedModelName, resolveModelIdForIcon } from './modelLabelUtils';
+import { CODEX_MODELS } from './types';
 
 describe('Claude route and direct display names', () => {
   const t = (key: string) => key;
@@ -11,6 +12,19 @@ describe('Claude route and direct display names', () => {
   });
   it('falls back to actual direct model ids when no display name is configured', () => {
     expect(resolveModelDisplayLabel({ id: 'claude-sonnet-5', label: 'Sonnet' }, { t, modelMapping: { sonnet: 'glm-flash' } })).toBe('glm-flash');
+  });
+});
+
+describe('model descriptions', () => {
+  const t = (key: string) => key;
+  const builtIn = CODEX_MODELS.find((m) => m.id === 'gpt-6.1-sol')!;
+  it('localizes the built-in copy, including entries without a description', () => {
+    expect(resolveModelDescription(builtIn, t)).toBe('models.codex.gpt61sol.description');
+    expect(resolveModelDescription({ id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol' }, t)).toBe('models.codex.gpt61sol.description');
+  });
+  it('keeps the description the CLI sent for a known model id', () => {
+    const live = { ...builtIn, description: 'Previous generation model for coding and everyday work.' };
+    expect(resolveModelDescription(live, t)).toBe(live.description);
   });
 });
 

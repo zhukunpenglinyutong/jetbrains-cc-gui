@@ -69,6 +69,7 @@ export interface UseMessageSenderOptions {
   permissionMode: PermissionMode;
   reasoningEffort: ReasoningEffort;
   claudeUltracode?: boolean;
+  geminiSandbox?: boolean;
   codexFastMode: CodexFastMode;
   codexCollaborationMode?: 'default' | 'plan';
   codexApprovalPreset?: 'request' | 'auto' | 'sandboxed-auto' | 'full-access';
@@ -111,6 +112,7 @@ export function useMessageSender({
   permissionMode,
   reasoningEffort,
   claudeUltracode = false,
+  geminiSandbox = false,
   codexFastMode,
   codexCollaborationMode = 'default',
   codexApprovalPreset = 'request',
@@ -377,6 +379,10 @@ export function useMessageSender({
     const reasoningEffortPayload = shouldSendReasoningEffort(currentProvider, selectedModel)
       ? { reasoningEffort: effectiveEffort }
       : {};
+    // A reloaded page can still display the initial HTML value before Java
+    // replays its settings. Omit the switch so that send uses the current tab value.
+    const awaitingTabRecovery = window.__CCGUI_RECOVERY_RELOAD__ === true
+      && window.__CCGUI_RECOVERY_STATE_APPLIED__ !== true;
 
     try {
       const payload = JSON.stringify({
@@ -390,6 +396,7 @@ export function useMessageSender({
         clientMessageId,
         ...reasoningEffortPayload,
         ...(currentProvider === 'claude' ? { claudeUltracode } : {}),
+        ...(currentProvider === 'gemini' && !awaitingTabRecovery ? { geminiSandbox } : {}),
         ...(currentProvider === 'dsh' ? { dshPreset: dshPreset || '' } : {}),
         ...(currentProvider === 'omp' ? { ompApprovalMode: ompApprovalMode || OMP_APPROVAL_DEFAULT } : {}),
         codexFastMode,
@@ -413,7 +420,7 @@ export function useMessageSender({
       return false;
     }
   }, [claudeUltracode, codexApprovalPreset, codexCollaborationMode, codexFastMode, codexNativeAutoReviewAvailable,
-    codexSandboxSelection, currentProvider, dshPreset, ompApprovalMode, selectedModel, reasoningEffort, longContextEnabled]);
+    codexSandboxSelection, currentProvider, dshPreset, geminiSandbox, ompApprovalMode, selectedModel, reasoningEffort, longContextEnabled]);
 
   /**
    * Execute message sending (from queue or directly)

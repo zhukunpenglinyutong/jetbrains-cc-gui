@@ -11,6 +11,50 @@ import static org.junit.Assert.assertNull;
 
 public class MessageParserTest {
 
+    /**
+     * A history reload must forward the compact boundary so the webview can
+     * pair it with the summary row instead of losing the compaction stats.
+     */
+    @Test
+    public void parseServerMessageForwardsCompactBoundaryAsSystemMessage() {
+        MessageParser parser = new MessageParser();
+
+        JsonObject metadata = new JsonObject();
+        metadata.addProperty("trigger", "manual");
+        metadata.addProperty("preTokens", 81779);
+
+        JsonObject raw = new JsonObject();
+        raw.addProperty("type", "system");
+        raw.addProperty("subtype", "compact_boundary");
+        raw.addProperty("uuid", "boundary-uuid");
+        raw.add("compactMetadata", metadata);
+
+        ClaudeSession.Message parsed = parser.parseServerMessage(raw);
+
+        assertNotNull(parsed);
+        assertEquals(ClaudeSession.Message.Type.SYSTEM, parsed.type);
+        assertEquals(raw, parsed.raw);
+    }
+
+    /** Keep transcript text quoted by the compactor, including user-context headings. */
+    @Test
+    public void parseServerMessagePreservesCompactionSummaryText() {
+        String text = "Earlier command used <command-args>keep notes</command-args>."
+                + "\n\n## Workspace Context\n\nThe user wanted to retain this section.";
+        JsonObject message = new JsonObject();
+        message.addProperty("content", text);
+        JsonObject raw = new JsonObject();
+        raw.addProperty("type", "user");
+        raw.addProperty("isCompactSummary", true);
+        raw.add("message", message);
+
+        ClaudeSession.Message parsed = new MessageParser().parseServerMessage(raw);
+
+        assertNotNull(parsed);
+        assertEquals(text, parsed.content);
+        assertEquals(raw, parsed.raw);
+    }
+
     @Test
     public void parseServerMessageKeepsUserMessageWithOnlyImageBlocks() {
         MessageParser parser = new MessageParser();

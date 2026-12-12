@@ -83,6 +83,8 @@
   "common": {
     "ready": "就绪",
     "loading": "加载中",
+    "expand": "展开",
+    "collapse": "收起",
     "save": "保存",
     "cancel": "取消",
     "confirm": "确定",
@@ -166,13 +168,20 @@
       "tooltipWindow": "{{period}} · 已使用 {{percent}}",
       "tooltipReset": "重置时间：{{value}}（本地时间）",
       "clickToSwitch": "点击周期标签切换额度窗口",
-      "worstHint": "圆点表示消耗节奏最紧张的窗口（{{color}}）",
-      "paceColors": {
-        "green": "绿色",
-        "yellow": "黄色",
-        "red": "红色",
-        "neutral": "未知"
+      "remaining": "剩余",
+      "status": {
+        "fast": "消耗偏快",
+        "steady": "接近匀速",
+        "slow": "消耗较慢",
+        "low": "额度不足",
+        "empty": "已用完",
+        "unused": "尚未使用",
+        "unknown": "节奏未知",
+        "stale": "上次读数"
       },
+      "resetIn": "距重置 {{time}}",
+      "forecast": "按当前速度，约 {{time}}后用完，比重置早 {{early}}。",
+      "updated": "更新于 {{time}}",
       "stale": "刷新失败，当前展示的额度可能已过期"
     },
     "noMatchingFiles": "无匹配文件",
@@ -181,6 +190,7 @@
     "noAvailableAgents": "无可用智能体",
     "collapse": "收起",
     "expand": "展开",
+    "bridgeUnavailable": "桥接当前不可用",
     "backToTop": "回到顶部",
     "backToBottom": "回到底部",
     "refresh": "刷新",
@@ -1224,6 +1234,17 @@
     },
     "community": "官方交流群",
     "communityDesc": "扫描作者个人公众号二维码，获取微信交流群二维码，加群获得最新资讯和技术支持",
+    "courseBanner": {
+      "title": "AI编程课程",
+      "subtitle": "能用AI · AI 编程体系化课程",
+      "fromAuthor": "CCGUI插件作者出品",
+      "cta": "去看看",
+      "dismiss": "隐藏课程推荐",
+      "confirmTitle": "隐藏课程推荐？",
+      "confirmMessage": "隐藏后，供应商管理页将不再显示这条推荐。",
+      "confirmHint": "课程入口仍保留在「官方交流群」页，之后想看随时可以去那里找到。",
+      "confirmOk": "隐藏"
+    },
     "versionHistory": "版本记录",
     "versionHistoryDesc": "查看所有版本更新记录",
     "communityQrTip": "使用微信扫一扫",
@@ -2321,6 +2342,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "已记录的编辑发生变化，请重新确认后再撤销。",
     "todoTab": "计划",
     "tasksTab": "任务",
     "subagentTab": "子代理",
@@ -2631,6 +2653,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Claude 原生工作流，自动委派子任务，保留当前推理强度。"
+    },
+    "geminiSandbox": {
+      "label": "沙盒",
+      "description": "在终端沙盒中运行 Gemini CLI 命令（--sandbox），下一轮对话生效。"
     }
   },
   "modes": {

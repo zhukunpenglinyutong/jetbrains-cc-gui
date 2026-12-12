@@ -61,6 +61,8 @@
   "common": {
     "ready": "就緒",
     "loading": "載入中",
+    "expand": "展開",
+    "collapse": "收起",
     "save": "儲存",
     "cancel": "取消",
     "confirm": "確定",
@@ -102,13 +104,20 @@
       "tooltipWindow": "{{period}} · 已用 {{percent}}",
       "tooltipReset": "重設時間：{{value}}（本地時間）",
       "clickToSwitch": "點擊切換時間視窗",
-      "worstHint": "圓點顯示最差視窗（{{color}}）",
-      "paceColors": {
-        "green": "綠色",
-        "yellow": "黃色",
-        "red": "紅色",
-        "neutral": "未知"
+      "remaining": "剩餘",
+      "status": {
+        "fast": "消耗偏快",
+        "steady": "接近均速",
+        "slow": "消耗較慢",
+        "low": "額度不足",
+        "empty": "已用完",
+        "unused": "尚未使用",
+        "unknown": "速度未知",
+        "stale": "上次讀數"
       },
+      "resetIn": "距重設 {{time}}",
+      "forecast": "依目前速度，約 {{time}}後用完，比重設早 {{early}}。",
+      "updated": "更新於 {{time}}",
       "stale": "資料可能已過期（重新整理失敗）"
     },
     "sendMessage": "給 {{provider}} 發送訊息",
@@ -158,6 +167,7 @@
     "noAvailableAgents": "無可用代理程式",
     "collapse": "收起",
     "expand": "展開",
+    "bridgeUnavailable": "橋接目前無法使用",
     "backToTop": "回到頂部",
     "backToBottom": "回到底部",
     "refresh": "重新整理",
@@ -692,6 +702,17 @@
     },
     "community": "官方交流群",
     "communityDesc": "掃描下方二維碼加入官方微信交流群，獲取最新資訊和技術支援",
+    "courseBanner": {
+      "title": "跟 CC GUI 的作者學 AI 程式設計",
+      "subtitle": "能用AI · AI 程式設計系統化課程",
+      "fromAuthor": "來自外掛作者",
+      "cta": "去看看",
+      "dismiss": "隱藏課程推薦",
+      "confirmTitle": "隱藏課程推薦？",
+      "confirmMessage": "隱藏後，供應商管理頁將不再顯示這則推薦。",
+      "confirmHint": "課程入口仍保留在「官方交流群」頁，之後想看隨時可以去那裡找到。",
+      "confirmOk": "隱藏"
+    },
     "communityQrTip": "使用微信掃一掃加入交流群",
     "communityQrAlt": "官方微信交流群二維碼",
     "socialDocs": "官方文檔",
@@ -1898,6 +1919,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "已記錄的變更有更新，請重新確認後再復原。",
     "todoTab": "計畫",
     "tasksTab": "任務",
     "subagentTab": "子代理",
@@ -2178,6 +2200,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Claude 原生工作流程，自動委派子任務，保留目前推理強度。"
+    },
+    "geminiSandbox": {
+      "label": "沙盒",
+      "description": "在終端沙盒中執行 Gemini CLI 指令（--sandbox），下一輪對話生效。"
     }
   },
   "modes": {

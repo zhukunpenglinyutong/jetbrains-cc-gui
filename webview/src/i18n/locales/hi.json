@@ -63,6 +63,8 @@
   "common": {
     "ready": "तैयार",
     "loading": "लोड हो रहा है",
+    "expand": "विस्तार करें",
+    "collapse": "संक्षिप्त करें",
     "save": "सहेजें",
     "cancel": "रद्द करें",
     "confirm": "पुष्टि करें",
@@ -134,6 +136,7 @@
     "noAvailableAgents": "कोई उपलब्ध एजेंट नहीं",
     "collapse": "संक्षिप्त करें",
     "expand": "विस्तार करें",
+    "bridgeUnavailable": "ब्रिज अभी उपलब्ध नहीं है",
     "backToTop": "शीर्ष पर वापस",
     "backToBottom": "नीचे वापस",
     "refresh": "रिफ्रेश",
@@ -268,13 +271,20 @@
       "tooltipWindow": "{{period}} · {{percent}} उपयोग किया गया",
       "tooltipReset": "रीसेट: {{value}} (स्थानीय समय)",
       "clickToSwitch": "विंडो बदलने के लिए क्लिक करें",
-      "worstHint": "बिंदु सबसे खराब विंडो दिखाता है ({{color}})",
-      "paceColors": {
-        "green": "हरा",
-        "yellow": "पीला",
-        "red": "लाल",
-        "neutral": "अज्ञात"
+      "remaining": "शेष",
+      "status": {
+        "fast": "तेज़ खपत",
+        "steady": "सामान्य गति",
+        "slow": "धीमी खपत",
+        "low": "कोटा कम है",
+        "empty": "समाप्त",
+        "unused": "अप्रयुक्त",
+        "unknown": "गति अज्ञात",
+        "stale": "पिछला आँकड़ा"
       },
+      "resetIn": "रीसेट में {{time}}",
+      "forecast": "इस गति से कोटा लगभग {{time}} में खत्म होगा, रीसेट से {{early}} पहले।",
+      "updated": "अपडेट {{time}}",
       "stale": "डेटा पुराना हो सकता है (रीफ्रेश विफल)"
     }
   },
@@ -1390,6 +1400,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "स्वचालित कार्य प्रत्यायोजन वाला Claude का मूल वर्कफ़्लो। चुने गए तर्क स्तर को बनाए रखता है।"
+    },
+    "geminiSandbox": {
+      "label": "सैंडबॉक्स",
+      "description": "टर्मिनल सैंडबॉक्स (--sandbox) के भीतर Gemini CLI कमांड चलाएँ। अगले टर्न से लागू होगा।"
     }
   },
   "askUserQuestion": {
@@ -1875,6 +1889,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "दर्ज किए गए बदलाव बदल गए हैं। उन्हें पूर्ववत करने से पहले दोबारा देखें।",
     "todoTab": "योजना",
     "tasksTab": "कार्य",
     "subagentTab": "उप-एजेंट",

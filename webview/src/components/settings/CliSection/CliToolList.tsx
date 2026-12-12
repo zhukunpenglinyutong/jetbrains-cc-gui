@@ -1,5 +1,5 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ProviderModelIcon } from '../../shared/ProviderModelIcon';
 import CliToolCard from './CliToolCard';
 import DshConnectionCard from './DshConnectionCard';
 import GeminiIdleReapCard from './GeminiIdleReapCard';
@@ -22,60 +22,6 @@ interface CliToolListProps {
   onToggleSwitcherVisibility: (id: CliToolId, hidden: boolean) => void;
 }
 
-interface DshGroupProps {
-  tool: CliToolDefinition;
-  statusMap: CliStatusMap;
-  onOpenInstall: (id: CliToolId) => void;
-  onOpenDocs: (url: string) => void;
-  hiddenProviders: ReadonlySet<string>;
-  onToggleSwitcherVisibility: (id: CliToolId, hidden: boolean) => void;
-}
-
-const DshGroup = ({
-  tool,
-  statusMap,
-  onOpenInstall,
-  onOpenDocs,
-  hiddenProviders,
-  onToggleSwitcherVisibility,
-}: DshGroupProps) => {
-  const { t } = useTranslation();
-  const dshInstalled = statusMap.dsh?.installed === true;
-
-  return (
-    <div
-      className={`${styles.dshGroup} ${dshInstalled ? styles.installed : ''}`}
-      data-testid="dsh-group"
-      role="group"
-      aria-labelledby="dsh-group-title"
-    >
-      <div className={styles.dshGroupHeader}>
-        <div className={styles.cliIcon}>
-          <ProviderModelIcon providerId={tool.id} size={16} colored />
-        </div>
-        <span
-          id="dsh-group-title"
-          className={styles.dshGroupTitle}
-          title={t('settings.cli.dsh.groupTitle')}
-        >
-          {t('settings.cli.dsh.groupTitle')}
-        </span>
-      </div>
-      <CliToolCard
-        tool={tool}
-        status={statusMap[tool.id]}
-        onOpenInstall={onOpenInstall}
-        onOpenDocs={onOpenDocs}
-        switcherHidden={hiddenProviders.has(tool.id)}
-        onToggleSwitcherVisibility={onToggleSwitcherVisibility}
-        nested
-        displayName={t('settings.cli.dsh.cliRowTitle')}
-      />
-      {dshInstalled && <DshConnectionCard nested />}
-    </div>
-  );
-};
-
 const CliToolList = ({
   loading,
   statusError,
@@ -87,6 +33,7 @@ const CliToolList = ({
   onToggleSwitcherVisibility,
 }: CliToolListProps) => {
   const { t } = useTranslation();
+  const [missingCollapsed, setMissingCollapsed] = useState(false);
 
   if (loading && Object.keys(statusMap).length === 0) {
     return (
@@ -114,52 +61,56 @@ const CliToolList = ({
     );
   }
 
+  const isInstalled = (tool: CliToolDefinition) => statusMap[tool.id]?.installed === true;
+  const installedTools = CLI_TOOL_DEFINITIONS.filter(isInstalled);
+  const missingTools = CLI_TOOL_DEFINITIONS.filter((tool) => !isInstalled(tool));
+
+  const renderTool = (tool: CliToolDefinition) => (
+    <CliToolCard
+      key={tool.id}
+      tool={tool}
+      status={statusMap[tool.id]}
+      onOpenInstall={onOpenInstall}
+      onOpenDocs={onOpenDocs}
+      switcherHidden={hiddenProviders.has(tool.id)}
+      onToggleSwitcherVisibility={onToggleSwitcherVisibility}
+      // Only installed tools carry live extras: the DSH host and Gemini's idle-reap window.
+      subRow={tool.id === 'dsh' && isInstalled(tool) ? <DshConnectionCard nested /> : undefined}
+      extraDetails={tool.id === 'gemini' && isInstalled(tool) ? <GeminiIdleReapCard /> : undefined}
+    />
+  );
+
   return (
     <div className={styles.cliList}>
-      {CLI_TOOL_DEFINITIONS.map((tool) => {
-        if (tool.id === 'gemini') {
-          // Gemini carries the only provider-settings field in this list:
-          // the idle-reap window card, shown once the CLI is installed.
-          const geminiInstalled = statusMap.gemini?.installed === true;
-          return (
-            <div key={tool.id}>
-              <CliToolCard
-                tool={tool}
-                status={statusMap[tool.id]}
-                onOpenInstall={onOpenInstall}
-                onOpenDocs={onOpenDocs}
-                switcherHidden={hiddenProviders.has(tool.id)}
-                onToggleSwitcherVisibility={onToggleSwitcherVisibility}
+      {installedTools.length > 0 ? (
+        <section data-testid="cli-installed-group">
+          <h5 className={styles.groupLabel}>
+            {`${t('settings.cli.status.installed')} · ${installedTools.length}`}
+          </h5>
+          <div className={styles.cliGroup}>{installedTools.map(renderTool)}</div>
+        </section>
+      ) : null}
+      {missingTools.length > 0 ? (
+        <section data-testid="cli-missing-group">
+          <h5 className={styles.groupLabel}>
+            <button
+              type="button"
+              className={styles.groupToggle}
+              aria-expanded={!missingCollapsed}
+              onClick={() => setMissingCollapsed((prev) => !prev)}
+            >
+              <span
+                className={`codicon ${missingCollapsed ? 'codicon-chevron-right' : 'codicon-chevron-down'}`}
+                aria-hidden="true"
               />
-              {geminiInstalled && <GeminiIdleReapCard />}
-            </div>
-          );
-        }
-        if (tool.id === 'dsh') {
-          return (
-            <DshGroup
-              key={tool.id}
-              tool={tool}
-              statusMap={statusMap}
-              onOpenInstall={onOpenInstall}
-              onOpenDocs={onOpenDocs}
-              hiddenProviders={hiddenProviders}
-              onToggleSwitcherVisibility={onToggleSwitcherVisibility}
-            />
-          );
-        }
-        return (
-          <CliToolCard
-            key={tool.id}
-            tool={tool}
-            status={statusMap[tool.id]}
-            onOpenInstall={onOpenInstall}
-            onOpenDocs={onOpenDocs}
-            switcherHidden={hiddenProviders.has(tool.id)}
-            onToggleSwitcherVisibility={onToggleSwitcherVisibility}
-          />
-        );
-      })}
+              {`${t('settings.cli.status.notInstalled')} · ${missingTools.length}`}
+            </button>
+          </h5>
+          {missingCollapsed ? null : (
+            <div className={styles.cliGroup}>{missingTools.map(renderTool)}</div>
+          )}
+        </section>
+      ) : null}
     </div>
   );
 };

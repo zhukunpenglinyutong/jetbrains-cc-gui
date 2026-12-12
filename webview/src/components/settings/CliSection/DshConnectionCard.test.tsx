@@ -65,9 +65,9 @@ describe('DshConnectionCard', () => {
     expect(window.sendToJava).toHaveBeenCalledWith('get_dsh_status');
   });
 
-  it('uses the nested card class so the host row matches the CLI row inset', () => {
+  it('renders as the host sub-row so its label lines up with the DSH tool name', () => {
     render(<DshConnectionCard nested />);
-    expect(screen.getByTestId('dsh-host-card').className).toMatch(/nestedCard/);
+    expect(screen.getByTestId('dsh-host-card').className).toMatch(/hostRow/);
   });
 
   it('keeps globe, stop, and auto-start inside the more menu while connected', () => {

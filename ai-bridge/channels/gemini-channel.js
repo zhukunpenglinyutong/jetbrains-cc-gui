@@ -55,6 +55,8 @@ export async function handleGeminiCommand(command, args, stdinData) {
           // substitution notice (AC5). `cwd` stays the guarded workspace.
           requestedCwd,
           permissionMode,
+          geminiSandbox,
+          sandbox,
           // Plugin Thinking toggle (MarkerCliBridge stdin `thinking`).
           // agy has no --thinking flag; message-service emits stored summaries
           // only when this is not false. Omitted stays on.
@@ -85,6 +87,7 @@ export async function handleGeminiCommand(command, args, stdinData) {
           // Applied per turn: the unified mode becomes the CLI posture flags
           // inside the service (headless print mode has no mid-turn switch).
           permissionMode: typeof permissionMode === 'string' ? permissionMode : '',
+          sandbox: Boolean(geminiSandbox ?? sandbox),
           thinking,
         });
       } else {

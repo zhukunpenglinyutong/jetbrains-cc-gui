@@ -6,12 +6,14 @@ import com.github.claudecodegui.bridge.NodeProcessRunner;
 import com.github.claudecodegui.bridge.ProcessManager;
 import com.github.claudecodegui.provider.common.SessionHistoryIncompleteException;
 import com.github.claudecodegui.provider.common.SessionHistoryNotFoundException;
-import com.github.claudecodegui.util.UserMessageSanitizer;
 import com.github.claudecodegui.util.PluginIdeContext;
+import com.github.claudecodegui.util.TagExtractor;
+import com.github.claudecodegui.util.UserMessageSanitizer;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.File;
@@ -307,7 +309,10 @@ class ClaudeSessionQueryService {
     }
 
     static JsonObject normalizeClaudeHistoryMessage(JsonObject originalMessage) {
+        // A summary quotes conversation text. Neither attachment recovery nor
+        // legacy user-context cleanup applies to that quoted content.
         if (originalMessage == null
+                || new JsonPrimitive(true).equals(originalMessage.get("isCompactSummary"))
                 || !originalMessage.has("type")
                 || !"user".equals(originalMessage.get("type").getAsString())
                 || !originalMessage.has("message")
@@ -382,8 +387,8 @@ class ClaudeSessionQueryService {
     }
 
     private static ClaudeImageReferenceRewrite rewriteClaudeImageReferenceText(String text) {
-        if (text == null) {
-            return ClaudeImageReferenceRewrite.unchanged(null);
+        if (text == null || TagExtractor.extractTypedSlashCommand(text) != null) {
+            return ClaudeImageReferenceRewrite.unchanged(text);
         }
 
         Matcher matcher = IMAGE_REFERENCE_PATTERN.matcher(text);

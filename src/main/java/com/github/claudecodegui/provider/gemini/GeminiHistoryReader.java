@@ -1,6 +1,7 @@
 package com.github.claudecodegui.provider.gemini;
 
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.provider.common.HistoryMessages;
 import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -937,7 +938,7 @@ public class GeminiHistoryReader {
                     text = fields.string(1);
                 }
                 if (text != null && !text.isBlank()) {
-                    out.add(buildUserTextMessage(text, "gemini-user-" + counter));
+                    out.add(HistoryMessages.userText(text, "gemini-user-" + counter));
                 }
                 break;
             }
@@ -1008,15 +1009,7 @@ public class GeminiHistoryReader {
                 break;
             }
             case TOOL: {
-                byte[] callBlob = null;
-                for (byte[] blob : fields.messages(5)) {
-                    ProtoFields nested = ProtoFields.parse(blob);
-                    byte[] candidate = nested.first(4);
-                    if (candidate != null) {
-                        callBlob = candidate;
-                        break;
-                    }
-                }
+                byte[] callBlob = extractToolCallBlob(fields);
                 String toolSummary = null;
                 String resultText = null;
                 ProtoFields render = fields.firstMessage(140);
@@ -1050,7 +1043,7 @@ public class GeminiHistoryReader {
                     String summary = fields.string(4);
                     if (name != null && !name.isBlank()) {
                         String callId = "gemini-tool-" + counter;
-                        out.add(buildToolUseMessage(callId, name, new JsonObject()));
+                        out.add(HistoryMessages.toolUse(callId, name, new JsonObject()));
                         if (summary != null && !summary.isBlank()) {
                             out.add(buildToolResultMessage(callId, truncate(summary, MAX_TOOL_RESULT_CHARS)));
                         }
@@ -1093,8 +1086,52 @@ public class GeminiHistoryReader {
             return dedupeId;
         }
         emittedToolUseIds.add(dedupeId);
-        out.add(buildToolUseMessage(dedupeId, name.trim(), parseToolInput(argsJson)));
+        out.add(HistoryMessages.toolUse(dedupeId, name.trim(), parseToolInput(argsJson)));
         return dedupeId;
+    }
+
+    /** Parsed {@code invoke_subagent} call id and {@code field 140.2} result text from a tool step. */
+    record SubagentToolResult(String callId, String resultText) {}
+
+    private static byte[] extractToolCallBlob(ProtoFields fields) {
+        for (byte[] blob : fields.messages(5)) {
+            byte[] candidate = ProtoFields.parse(blob).first(4);
+            if (candidate != null) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Extracts the call id and {@code field 140.2} result text for an {@code invoke_subagent}
+     * {@code step_type = 132} payload, skipping non-subagent tools and tool input parameters.
+     */
+    static SubagentToolResult extractSubagentToolResult(byte[] stepPayload) {
+        if (stepPayload == null || stepPayload.length == 0) {
+            return null;
+        }
+        ProtoFields fields = ProtoFields.parse(stepPayload);
+        byte[] callBlob = extractToolCallBlob(fields);
+        if (callBlob == null) {
+            return null;
+        }
+        ProtoFields call = ProtoFields.parse(callBlob);
+        String name = call.string(2);
+        if (name == null || !"invoke_subagent".equalsIgnoreCase(name.trim())) {
+            return null;
+        }
+        String callId = call.string(1);
+        if (callId == null || callId.isBlank()) {
+            return null;
+        }
+        for (byte[] renderBlob : fields.messages(140)) {
+            String resultText = toolResultBody(ProtoFields.parse(renderBlob));
+            if (resultText != null && !resultText.isBlank()) {
+                return new SubagentToolResult(callId.trim(), resultText);
+            }
+        }
+        return null;
     }
 
     private static JsonObject parseToolInput(String argsJson) {
@@ -1443,22 +1480,6 @@ public class GeminiHistoryReader {
 
     // ── Envelope builders (shared Claude-compatible load format) ─────────────
 
-    private static JsonObject buildUserTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
     /**
      * A compaction checkpoint as the shared compact-summary envelope.
      *
@@ -1541,38 +1562,8 @@ public class GeminiHistoryReader {
         message.add("content", updated);
     }
 
-    private static JsonObject buildToolUseMessage(String id, String name, JsonObject input) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_use");
-        block.addProperty("id", id);
-        block.addProperty("name", name);
-        block.add("input", input != null ? input : new JsonObject());
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
     private JsonObject buildToolResultMessage(String toolUseId, String contentText) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_result");
-        block.addProperty("tool_use_id", toolUseId);
-        block.addProperty("is_error", currentStepIsError);
-        block.addProperty("content", contentText != null ? contentText : "");
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
+        return HistoryMessages.toolResult(toolUseId, contentText, currentStepIsError);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

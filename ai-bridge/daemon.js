@@ -69,6 +69,12 @@ import {
   getRuntimeSnapshot as getZcodeRuntimeSnapshot
 } from './services/zcode/persistent-zcode-service.js';
 import {
+  sendMessagePersistent as geminiSendPersistent,
+  setPermissionModePersistent as geminiSetPermissionModePersistent,
+  shutdownPersistentRuntimes as geminiShutdownPersistentRuntimes,
+  getRuntimeSnapshot as getGeminiRuntimeSnapshot
+} from './services/gemini/persistent-agy-service.js';
+import {
   codexSendPersistent,
   codexExecutePlanPersistent,
   codexCompactPersistent,
@@ -432,7 +438,7 @@ async function preloadSdks() {
 /**
  * Process a single request from stdin.
  */
-async function processRequest(request) {
+async function processRequest(request, signal) {
   const { id, method, params = {} } = request;
 
   // --- Heartbeat (no request ID needed) ---
@@ -478,6 +484,7 @@ async function processRequest(request) {
     await shutdownPersistentRuntimes();
     await grokShutdownPersistentRuntimes().catch(() => {});
     await zcodeShutdownPersistentRuntimes().catch(() => {});
+    await geminiShutdownPersistentRuntimes().catch(() => {});
     await codexShutdownPersistentRuntimes().catch(() => {});
     sendDaemonEvent('shutdown', { reason: 'requested' });
     writeRawLine({ id: id || '0', done: true, success: true });
@@ -573,6 +580,8 @@ async function processRequest(request) {
       await zcodeGetContextUsagePersistent(stdinData);
     } else if (provider === 'zcode' && command === 'getUsage') {
       await zcodeGetUsagePersistent(stdinData);
+    } else if (provider === 'gemini' && command === 'send') {
+      providerResult = await geminiSendPersistent(stdinData, { signal });
     } else if (provider === 'codex' && command === 'send') {
       providerResult = await codexSendPersistent(stdinData);
     } else if (provider === 'codex' && command === 'executePlan') {
@@ -712,6 +721,10 @@ async function runDaemonMain() {
   // for stdout interception. Heartbeats/status are safe to run concurrently.
   let commandQueue = Promise.resolve();
   const queuedClaudeSends = new Set();
+  const geminiSends = new Map();
+  const cancelGeminiSends = () => {
+    for (const controller of geminiSends.values()) controller.abort();
+  };
   let pendingIdleShutdownToken = null;
   const deferredIdleLines = [];
 
@@ -742,7 +755,9 @@ async function runDaemonMain() {
     const zcodeBusy = zcode.clientActive || zcode.turnActive;
     const codex = getCodexRuntimeSnapshot();
     const codexBusy = codex.busy || codex.sessionCount > 0;
-    if (claudeBusy || grokBusy || zcodeBusy || codexBusy) return;
+    const gemini = getGeminiRuntimeSnapshot();
+    const geminiBusy = gemini.runtimeCount > 0 || gemini.activeTurnCount > 0;
+    if (claudeBusy || grokBusy || zcodeBusy || codexBusy || geminiBusy) return;
 
     idleShutdownInFlight = true;
     const shutdownGeneration = ++idleShutdownGeneration;
@@ -750,6 +765,7 @@ async function runDaemonMain() {
       await shutdownPersistentRuntimes();
       await grokShutdownPersistentRuntimes().catch(() => {});
       await zcodeShutdownPersistentRuntimes().catch(() => {});
+      await geminiShutdownPersistentRuntimes().catch(() => {});
       await codexShutdownPersistentRuntimes().catch(() => {});
       // Commands arriving during provider cleanup wait until every close has
       // finished, then resume on this daemon with fresh runtimes.
@@ -1019,6 +1035,23 @@ async function runDaemonMain() {
       return;
     }
 
+    if (request.method === 'gemini.setPermissionMode') {
+      const switchId = request.id || '0';
+      geminiSetPermissionModePersistent(request.params || {})
+        .then((status) => writeRawLine({ id: switchId, done: true, success: true, result: { status } }))
+        .catch((e) => {
+          _originalStderrWrite(`[daemon] gemini.setPermissionMode error: ${e.message}\n`, 'utf8');
+          writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });
+        });
+      return;
+    }
+
+    if (request.method === 'gemini.abortTurn') {
+      geminiSends.get(request.params?.turnId)?.abort();
+      writeRawLine({ id: request.id || '0', done: true, success: true });
+      return;
+    }
+
     // Settings updates also bypass the queue: they become effective before a
     // later FIFO operation and never mutate an active native turn in place.
     if (request.method === 'codex.updateSettings') {
@@ -1088,6 +1121,12 @@ async function runDaemonMain() {
     const queuedClaudeSend = ['claude.send', 'claude.sendWithAttachments'].includes(request.method)
       ? { request, cancelled: false } : null;
     if (queuedClaudeSend) queuedClaudeSends.add(queuedClaudeSend);
+    const geminiTurnId = request.method === 'gemini.send' ? request.params?.turnId || request.id : null;
+    const geminiAbortController = geminiTurnId ? new AbortController() : null;
+    if (geminiAbortController) {
+      geminiSends.set(geminiTurnId, geminiAbortController);
+    }
+    if (request.method === 'shutdown') cancelGeminiSends();
     pendingCommandCount++;
     commandQueue = commandQueue
       .then(() => {
@@ -1095,9 +1134,14 @@ async function runDaemonMain() {
           queuedClaudeSends.delete(queuedClaudeSend);
           if (queuedClaudeSend.cancelled) return;
         }
-        return processRequest(request);
+        return processRequest(request, geminiAbortController?.signal);
       })
-      .finally(() => { pendingCommandCount = Math.max(0, pendingCommandCount - 1); })
+      .finally(() => {
+        if (geminiAbortController && geminiSends.get(geminiTurnId) === geminiAbortController) {
+          geminiSends.delete(geminiTurnId);
+        }
+        pendingCommandCount = Math.max(0, pendingCommandCount - 1);
+      })
       .catch((e) => {
         _originalStderrWrite(
           `[daemon] Request queue error: ${e.message}\n`,
@@ -1113,6 +1157,7 @@ async function runDaemonMain() {
     if (!isDaemonMode) {
       return;
     }
+    cancelGeminiSends();
     // stdin closed — Java process disconnected, exit gracefully
     // Force-exit after 5s to prevent zombie processes when SDK network connections hang
     const forceExitTimer = setTimeout(() => {
@@ -1126,6 +1171,7 @@ async function runDaemonMain() {
       await shutdownPersistentRuntimes();
       await grokShutdownPersistentRuntimes();
       await zcodeShutdownPersistentRuntimes();
+      await geminiShutdownPersistentRuntimes();
       await codexShutdownPersistentRuntimes();
     } catch (e) {
       _originalStderrWrite(`[daemon] Failed to shutdown persistent runtimes: ${e.message}\n`, 'utf8');

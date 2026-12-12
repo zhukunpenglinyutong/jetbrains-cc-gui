@@ -211,6 +211,12 @@ public class MessageJsonConverter {
         copyFieldIfPresent(raw, transport, "isCompactSummary");
         copyFieldIfPresent(raw, transport, "isVisibleInTranscriptOnly");
         copyFieldIfPresent(raw, transport, "summarizeMetadata");
+        // The CLI carries the real compaction stats on a separate
+        // `type:system, subtype:compact_boundary` row. The webview pairs that
+        // row with the summary to render the stats subtitle, so both its
+        // discriminator and metadata must survive transport.
+        copyFieldIfPresent(raw, transport, "subtype");
+        copyFieldIfPresent(raw, transport, "compactMetadata");
         // Origin field for distinguishing human input from synthetic messages
         copyFieldIfPresent(raw, transport, "origin");
         // Whole-turn aggregated usage stamped by ClaudeMessageHandler.handleResult /
@@ -364,11 +370,12 @@ public class MessageJsonConverter {
             }
 
             int usedTokens = TokenUsageUtils.extractContextTokens(lastUsage, currentProvider);
-            int fallbackMaxTokens = ModelProviderHandler.resolveContextLimit(
-                    currentProvider, handlerContext.getCurrentModel(),
-                    ModelProviderHandler.sessionCwd(handlerContext), handlerContext.getSession() == null ? null
-                            : handlerContext.getSession().getState().getRuntimeSupplierId(currentProvider));
-            int maxTokens = TokenUsageUtils.extractMaxTokens(lastUsage, fallbackMaxTokens);
+            String model = "codex".equalsIgnoreCase(currentProvider)
+                    ? ModelProviderHandler.resolveCurrentSessionModel(handlerContext) : handlerContext.getCurrentModel();
+            int maxTokens = TokenUsageUtils.resolveContextWindow(lastUsage, currentProvider, model, () ->
+                    ModelProviderHandler.resolveContextLimit(currentProvider, model,
+                            ModelProviderHandler.sessionCwd(handlerContext), handlerContext.getSession() == null ? null
+                                    : handlerContext.getSession().getState().getRuntimeSupplierId(currentProvider)));
             int percentage = Math.min(100, maxTokens > 0 ? (int) ((usedTokens * 100.0) / maxTokens) : 0);
 
             JsonObject usageUpdate = new JsonObject();

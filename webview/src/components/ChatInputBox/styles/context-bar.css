@@ -399,13 +399,34 @@ button.context-file-placeholder:focus-visible {
   white-space: nowrap;
 }
 
-.plan-usage:hover {
+.plan-usage-toggle {
+  display: flex;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+
+.plan-usage:hover,
+.plan-usage:has(.plan-usage-toggle[aria-pressed="true"]) {
   background: var(--button-hover);
 }
 
-.plan-usage:focus-visible {
+.plan-usage:has(.plan-usage-toggle[aria-pressed="true"]) {
+  box-shadow: inset 0 0 0 1px var(--input-border);
+}
+
+.plan-usage:focus-visible,
+.plan-usage-toggle:focus-visible {
   outline: 2px solid var(--input-focus-border);
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plan-usage { transition: background-color 120ms ease-out; }
+  .quota-ring circle[stroke-dasharray] { transition: stroke-dasharray 180ms ease-out; }
 }
 
 /* The body portal uses viewport coordinates; only its text follows app scaling. */
@@ -423,61 +444,124 @@ button.context-file-placeholder:focus-visible {
   font-weight: 600;
 }
 
-@container (max-width: 360px) {
-  .plan-usage-bar {
-    display: none;
-  }
+.plan-usage,
+.plan-usage-details {
+  --quota-caption: #abaeb6;
+  --quota-blue: #589aff;
+  --quota-orange: #ffba63;
+  --quota-red: #ff797b;
+  --quota-green: #69cfa8;
 }
 
-/* Leading dot = worst pace across all windows (not just selected). */
-.plan-usage-worst-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--text-secondary);
-  opacity: 0.85;
-}
-.plan-usage-worst-dot.pace-green {
-  background: #3ba55d;
-  opacity: 1;
-}
-.plan-usage-worst-dot.pace-yellow {
-  background: #d4a017;
-  opacity: 1;
-}
-.plan-usage-worst-dot.pace-red {
-  background: #e34850;
-  opacity: 1;
-}
-.plan-usage-worst-dot.pace-neutral {
-  background: var(--text-secondary);
-  opacity: 0.5;
+[data-theme="light"] :is(.plan-usage, .plan-usage-details) {
+  --quota-caption: #606572;
+  --quota-blue: #2777ed;
+  --quota-orange: #a75600;
+  --quota-red: #cb3341;
+  --quota-green: #08745b;
 }
 
-.plan-usage-bar {
-  width: 36px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--input-border);
-  overflow: hidden;
-  flex-shrink: 0;
+:is(.plan-usage, .plan-usage-details) [data-status="fast"] { --trend: var(--quota-orange); }
+:is(.plan-usage, .plan-usage-details) [data-status="slow"] { --trend: var(--quota-green); }
+:is(.plan-usage, .plan-usage-details) [data-status="low"] {
+  --trend: var(--quota-orange);
+  --ring: var(--quota-orange);
+}
+:is(.plan-usage, .plan-usage-details) [data-status="empty"] {
+  --trend: var(--quota-red);
+  --ring: var(--quota-red);
+  --quota-number: var(--quota-red);
+}
+:is(.plan-usage, .plan-usage-details) [data-status="stale"] { --ring: var(--text-secondary); }
+
+.quota-summary,
+.quota-heading,
+.quota-body,
+.quota-badge,
+.quota-warning {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.plan-usage-fill {
-  height: 100%;
-  border-radius: 2px;
-  background: var(--text-secondary);
-  transition: width 0.25s ease, background 0.2s ease;
-}
-
-.plan-usage-pct {
+.quota-summary,
+.quota-details {
+  color: var(--text-primary);
   font-variant-numeric: tabular-nums;
-  font-weight: 500;
-  flex-shrink: 0;
 }
 
-/* Prepaid balance amount replaces the bar (DeepSeek/Moonshot/OpenRouter/…). */
+.quota-warning,
+.quota-badge {
+  color: var(--trend, var(--text-secondary));
+}
+
+.quota-ring {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--ring, var(--quota-blue));
+}
+
+.quota-ring svg,
+.quota-center { grid-area: 1 / 1; }
+.quota-ring svg { width: 100%; height: 100%; }
+.quota-track { stroke: color-mix(in srgb, var(--text-primary) 20%, transparent); }
+.quota-ring.large { width: 6.25em; height: 6.25em; flex: none; }
+.quota-ring.large strong { font-size: 1.35em; }
+.quota-ring strong,
+.plan-usage-pct {
+  font-weight: 600;
+  color: var(--quota-number, var(--text-primary));
+}
+
+.quota-details {
+  padding: .45em;
+  white-space: normal;
+}
+
+.quota-heading { flex-wrap: wrap; gap: .5em; }
+.quota-heading strong { font-size: 1.1em; }
+.quota-tier,
+.quota-badge {
+  font-size: .92em;
+  border-radius: 5px;
+  padding: .1em .55em;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.quota-tier { color: var(--quota-caption); }
+.quota-badge { margin-left: auto; }
+.quota-body { gap: 1.15em; margin: 1em 0 .7em; }
+.quota-center { display: grid; justify-items: center; line-height: 1.3; }
+.quota-center span { font-size: .83em; color: var(--quota-caption); }
+.quota-caption {
+  color: var(--quota-caption);
+  font-size: .94em;
+  margin-top: .2em;
+}
+.quota-forecast,
+.quota-stale { margin-top: .5em; }
+.quota-body + .quota-caption,
+.quota-other {
+  margin-top: .65em;
+  padding-top: .65em;
+  border-top: 1px solid var(--dropdown-border);
+}
+.quota-other svg { color: var(--quota-orange); margin-right: .4em; vertical-align: middle; }
+
+@container (max-width: 360px) {
+  .plan-usage { gap: 3px; padding-inline: 2px; }
+}
+
+@container (max-width: 290px) {
+  .context-bar:has(.plan-usage) .context-file-placeholder-wrapper { min-width: 16px; }
+  .context-bar:has(.plan-usage) button.context-file-placeholder { padding-inline: 1px; }
+  .context-bar:has(.plan-usage) .context-file-placeholder .placeholder-text { display: none; }
+  .context-tools-right:has(.plan-usage) { gap: 0; }
+  .plan-usage .quota-summary { gap: 2px; }
+}
+
+/* Prepaid balance amount replaces the ring (DeepSeek/Moonshot/OpenRouter/…). */
 .plan-usage-balance {
   font-variant-numeric: tabular-nums;
   font-weight: 500;
@@ -514,31 +598,6 @@ button.context-file-placeholder:focus-visible {
   background: var(--button-hover);
   color: var(--text-primary);
 }
-.plan-usage-window:disabled {
-  opacity: 0.85;
-}
-
-.plan-usage.pace-green .plan-usage-fill {
-  background: #3ba55d;
-}
-.plan-usage.pace-green .plan-usage-pct {
-  color: #3ba55d;
-}
-
-.plan-usage.pace-yellow .plan-usage-fill {
-  background: #d4a017;
-}
-.plan-usage.pace-yellow .plan-usage-pct {
-  color: #d4a017;
-}
-
-.plan-usage.pace-red .plan-usage-fill {
-  background: #e34850;
-}
-.plan-usage.pace-red .plan-usage-pct {
-  color: #e34850;
-}
-
 .plan-usage.unavailable {
   opacity: 0.75;
 }

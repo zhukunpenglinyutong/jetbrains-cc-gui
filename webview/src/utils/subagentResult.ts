@@ -23,8 +23,9 @@ export function extractResultText(result?: ToolResultBlock | null): string | und
 /** A spawn receipt names the child; only its later report belongs in the result panel. */
 export function extractAgentResultText(result?: ToolResultBlock | null, toolName?: string): string | undefined {
   const text = extractResultText(result);
+  if (!text || !text.trim()) return undefined;
   const baseName = toolName?.split('.').at(-1);
-  if (baseName === 'spawn_agent' && text) {
+  if (baseName === 'spawn_agent') {
     try {
       const value = JSON.parse(text) as Record<string, unknown>;
       const identityKeys = ['task_name', 'taskName', 'agent_id', 'agentId', 'agent_path', 'agentPath'];
@@ -36,8 +37,8 @@ export function extractAgentResultText(result?: ToolResultBlock | null, toolName
       // Plain text and structured reports remain available unchanged.
     }
   }
-  if (baseName === 'invoke_subagent' && text) {
-    if (/Created the following subagents/i.test(text)) return undefined;
+  if (baseName === 'invoke_subagent') {
+    if (/Created the following subagents?\b/i.test(text)) return undefined;
   }
   return text;
 }
@@ -209,6 +210,54 @@ export function parseSpawnAgentMeta(
     ...(model && { model }),
     ...(reasoningEffort && { reasoningEffort }),
   };
+}
+
+export interface InvokeSubagentChild {
+  label: string;
+  prompt?: string;
+}
+
+const CONVERSATION_ID_RE = /(?:conversationId|conversation_id)["']?\s*[:=]\s*["']?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/gi;
+
+/** Extract all Gemini subagent conversationId UUIDs from a launch receipt string. */
+export function extractConversationIds(text?: string): string[] {
+  if (!text) return [];
+  return [...text.matchAll(CONVERSATION_ID_RE)].map((m) => m[1]);
+}
+
+function normalizeInvokeSubagentChild(item: Record<string, unknown> | undefined): InvokeSubagentChild {
+  const rawLabel = item?.Role ?? item?.role ?? item?.TypeName ?? item?.typeName;
+  const label = typeof rawLabel === 'string' && rawLabel.trim()
+    ? rawLabel
+    : rawLabel != null ? String(rawLabel) : 'Unknown';
+  const prompt = typeof item?.Prompt === 'string'
+    ? item.Prompt
+    : typeof item?.prompt === 'string'
+      ? item.prompt
+      : undefined;
+  return { label, ...(prompt !== undefined ? { prompt } : {}) };
+}
+
+/** Normalize Gemini invoke_subagent children from either Subagents[] or flat { Role, TypeName, Prompt }. */
+export function parseInvokeSubagentChildren(
+  input?: Record<string, unknown>,
+): InvokeSubagentChild[] {
+  if (!input || typeof input !== 'object') return [];
+  if (Array.isArray(input.Subagents) && input.Subagents.length > 0) {
+    return (input.Subagents as Array<Record<string, unknown>>).map(normalizeInvokeSubagentChild);
+  }
+  if (Array.isArray(input.subagents) && input.subagents.length > 0) {
+    return (input.subagents as Array<Record<string, unknown>>).map(normalizeInvokeSubagentChild);
+  }
+  const hasFlatChildFields = [
+    input.Role,
+    input.role,
+    input.TypeName,
+    input.typeName,
+    input.Prompt,
+    input.prompt,
+  ].some((value) => typeof value === 'string' && value.trim().length > 0);
+  return hasFlatChildFields ? [normalizeInvokeSubagentChild(input)] : [];
 }
 
 export interface GeminiSubagentState {

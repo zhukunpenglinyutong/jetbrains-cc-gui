@@ -161,7 +161,8 @@ describe('useModelProviderState gemini model wiring (Story 1.4 review)', () => {
     // The LAST set_model must carry the gemini slot ('auto' until the user
     // picks) — a claude slug forwarded to the agy CLI would be a
     // wrong-vendor model.
-    expect(window.sendToJava).toHaveBeenLastCalledWith('set_model:auto');
+    expect(window.sendToJava).toHaveBeenCalledWith('set_model:auto');
+    expect(window.sendToJava).toHaveBeenCalledWith('set_gemini_sandbox:false');
     const setModelCalls = (window.sendToJava as ReturnType<typeof vi.fn>).mock.calls.filter(
       ([event]) => typeof event === 'string' && event.startsWith('set_model:')
     );

@@ -46,6 +46,7 @@ public final class ClaudeSettingsSyncPlan {
     );
 
     public enum Action {
+        BLOCK,
         SKIP,
         WRITE
     }
@@ -102,8 +103,8 @@ public final class ClaudeSettingsSyncPlan {
             return Decision.skip("no-managed-provider");
         }
 
-        // Idea tracks CLI login only in codemoss config and does not mutate settings.json
-        // for that mode (see ClaudeSettingsManager.applyCliLoginToClaudeSettings).
+        // CLI login writes no provider into settings.json; switching to it only removes the
+        // previous provider's route (see planCliLogin).
         if (CLI_LOGIN_PROVIDER_ID.equals(id)) {
             return Decision.skip("cli-login-no-settings-write");
         }
@@ -173,6 +174,91 @@ public final class ClaudeSettingsSyncPlan {
         }
 
         return Decision.write(next);
+    }
+
+    /**
+     * Plan the settings.json change when switching to CLI login.
+     *
+     * The Claude CLI applies settings.json env with overwrite semantics, so a route left behind
+     * by the outgoing provider (ANTHROPIC_BASE_URL / AUTH_TOKEN / model tiers) would keep sending
+     * "CLI login" requests to that provider under Claude model names. Only values the outgoing
+     * provider itself wrote (settings.json still names it in {@code codemossProviderId}) and that
+     * still hold the written value are removed; anything the user set or edited by hand stays.
+     * {@code alwaysThinkingEnabled} also stays: it is not routing, and the native thinking toggle
+     * writes the same field, so removing it could drop the user's own choice.
+     *
+     * @param currentSettings  existing ~/.claude/settings.json
+     * @param previousProvider the provider named by {@code codemossProviderId}, or null
+     */
+    public static Decision planCliLogin(JsonObject currentSettings, JsonObject previousProvider) {
+        JsonElement writer = currentSettings == null ? null : currentSettings.get("codemossProviderId");
+        if (writer == null || !writer.isJsonPrimitive() || writer.getAsString().isBlank()) {
+            return Decision.skip("cli-login-no-provider-residue");
+        }
+        if (previousProvider == null || !wroteSettings(previousProvider, currentSettings)) {
+            // A deleted provider leaves no snapshot to distinguish its routing
+            // values from hand edits. Never delete them or silently inherit them.
+            return hasProviderRoute(currentSettings)
+                    ? new Decision(Action.BLOCK, "cli-login-unknown-provider-route", null)
+                    : Decision.skip("cli-login-no-provider-residue");
+        }
+        JsonObject next = currentSettings.deepCopy();
+
+        JsonObject nextEnv = new JsonObject();
+        if (next.has("env") && next.get("env").isJsonObject()) {
+            for (String key : next.getAsJsonObject("env").keySet()) {
+                nextEnv.add(key, next.getAsJsonObject("env").get(key));
+            }
+        }
+        removeEnvWrittenBy(previousProvider, next, nextEnv);
+        next.add("env", nextEnv);
+
+        if (previousProvider.has("settingsConfig") && previousProvider.get("settingsConfig").isJsonObject()) {
+            JsonObject settingsConfig = previousProvider.getAsJsonObject("settingsConfig");
+            for (String key : settingsConfig.keySet()) {
+                if ("env".equals(key)
+                        || "alwaysThinkingEnabled".equals(key)
+                        || ClaudeSettingsManager.PROTECTED_SYSTEM_FIELDS.contains(key)
+                        || !ClaudeSettingsManager.PROVIDER_MANAGED_FIELDS.contains(key)) {
+                    continue;
+                }
+                JsonElement written = settingsConfig.get(key);
+                if (written != null && !written.isJsonNull() && written.equals(next.get(key))) {
+                    next.remove(key);
+                }
+            }
+        }
+        next.remove("codemossProviderId");
+        return Decision.write(next);
+    }
+
+    private static boolean hasProviderRoute(JsonObject settings) {
+        if (hasValue(settings.get("model")) || hasValue(settings.get("modelPicker"))) {
+            return true;
+        }
+        if (!settings.has("env") || !settings.get("env").isJsonObject()) {
+            return false;
+        }
+        JsonObject env = settings.getAsJsonObject("env");
+        for (String key : CLAUDE_MANAGED_ENV_KEYS) {
+            if (key.startsWith("ANTHROPIC_") && hasValue(env.get(key))) {
+                return true;
+            }
+        }
+        // Match the cloud provider switches honored by ai-bridge/config/api-config.js.
+        for (String key : Set.of("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")) {
+            JsonElement flag = env.get(key);
+            if (flag != null && flag.isJsonPrimitive()
+                    && ("1".equals(flag.getAsString()) || "true".equals(flag.getAsString()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasValue(JsonElement value) {
+        return value != null && !value.isJsonNull()
+                && (!value.isJsonPrimitive() || !value.getAsString().isBlank());
     }
 
     /**

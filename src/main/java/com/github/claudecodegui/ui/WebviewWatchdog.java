@@ -8,10 +8,12 @@ import com.intellij.ui.jcef.JBCefBrowser;
 import com.intellij.util.concurrency.AppExecutorUtil;
 
 import javax.swing.*;
+import java.awt.Window;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -42,10 +44,16 @@ public class WebviewWatchdog {
     private volatile long lastRafAtMs;
     private volatile long rafTrustedSinceMs;
     private volatile String lastVisibility = null;
-    private volatile Boolean lastHasFocus = null;
+    /** Observed start of the current inactive-window stretch, or -1 while active; guarded by this. */
+    private long windowInactiveSinceMs = -1L;
+    private boolean delayReported;
     private volatile int stallCount = 0;
     private volatile long lastRecoveryAtMs = 0L;
     private volatile ScheduledFuture<?> watchdogFuture = null;
+    // A renderer exit is definitive even during streaming. Check ownership on the EDT
+    // because a manual reload or browser replacement may win before recovery runs.
+    private final AtomicReference<BooleanSupplier> terminatedPage = new AtomicReference<>();
+    private long lastRendererRecoveryAtMs = -RECOVERY_COOLDOWN_MS;
     private final AtomicBoolean recoveryPending = new AtomicBoolean();
     private final AtomicInteger startupRecoveryAttempts = new AtomicInteger();
     private final AtomicBoolean startupFailureReported = new AtomicBoolean();
@@ -202,6 +210,7 @@ public class WebviewWatchdog {
      * Stop the watchdog scheduler.
      */
     public void stop() {
+        terminatedPage.set(null);
         if (watchdogFuture != null) {
             watchdogFuture.cancel(true);
             watchdogFuture = null;
@@ -214,6 +223,7 @@ public class WebviewWatchdog {
      *         heartbeat intervals now; see {@link #takePendingResume(long)}
      */
     public boolean handleHeartbeat(String content) {
+        terminatedPage.set(null);
         long now = currentTimeMillis.getAsLong();
         // Health resets on tab activation must not hide a transport gap from session recovery.
         if (now - lastReceivedHeartbeatAtMs >= HEARTBEAT_RESUME_GAP_MS) {
@@ -225,7 +235,6 @@ public class WebviewWatchdog {
         if (content == null || content.isEmpty()) {
             lastRafAtMs = now;
             lastVisibility = null;
-            lastHasFocus = null;
             return takePendingResume(now);
         }
 
@@ -244,10 +253,8 @@ public class WebviewWatchdog {
                 if (json.has("visibility")) {
                     lastVisibility = json.get("visibility").getAsString();
                 }
+                observeWindowActivation(now);
                 lastRafAtMs = effectiveRafAtMs(reportedRafAtMs, wasHidden, now);
-                if (json.has("focus")) {
-                    lastHasFocus = json.get("focus").getAsBoolean();
-                }
             }
         } catch (Exception ignored) {
             // Non-JSON heartbeat payload (backward compatibility)
@@ -256,17 +263,42 @@ public class WebviewWatchdog {
         return takePendingResume(now);
     }
 
+    boolean isContainingWindowActive() {
+        Window window = SwingUtilities.getWindowAncestor(mainPanel);
+        return window == null || window.isActive();
+    }
+
+    /**
+     * An inactive window's compositor may stop producing frames, so render age is only charged
+     * while the window is active: the clock pauses on deactivation and, on reactivation, resumes
+     * with the stall already accrued while active, so window switching cannot hide a frozen page.
+     */
+    private synchronized boolean observeWindowActivation(long now) {
+        boolean active = isContainingWindowActive();
+        if (!active) {
+            if (windowInactiveSinceMs < 0) {
+                windowInactiveSinceMs = now;
+            }
+        } else if (windowInactiveSinceMs >= 0) {
+            long activeStallMs = Math.max(0L,
+                    windowInactiveSinceMs - Math.max(lastRafAtMs, rafTrustedSinceMs));
+            rafTrustedSinceMs = now - activeStallMs;
+            windowInactiveSinceMs = -1L;
+        }
+        return active;
+    }
+
     /**
      * A hidden page does not run requestAnimationFrame, so its render age says nothing about
      * health. Staleness only counts from the moment the page became visible: the first visible
      * heartbeat can be sent before the first frame, carrying a render time from before the hide.
      */
-    private long effectiveRafAtMs(long reportedRafAtMs, boolean wasHidden, long now) {
+    private long effectiveRafAtMs(long reportedRafAtMs, boolean resumed, long now) {
         boolean visible = lastVisibility == null || "visible".equals(lastVisibility);
         if (!visible) {
             return now;
         }
-        if (wasHidden) {
+        if (resumed) {
             rafTrustedSinceMs = now;
         }
         return Math.max(reportedRafAtMs, rafTrustedSinceMs);
@@ -296,10 +328,10 @@ public class WebviewWatchdog {
         lastRafAtMs = now;
         rafTrustedSinceMs = now;
         lastVisibility = null;
-        lastHasFocus = null;
     }
 
     public void markFrontendReady() {
+        terminatedPage.set(null);
         resetTimestamps();
         lastReceivedHeartbeatAtMs = currentTimeMillis.getAsLong();
         // frontend_ready replays the whole session into the new page.
@@ -311,19 +343,45 @@ public class WebviewWatchdog {
     public void markTabActivated() {
         resetTimestamps();
         resetRecoveryState();
+        if (terminatedPage.get() != null) {
+            scheduleRecoveryCheck();
+        }
+    }
+
+    void rendererTerminated(BooleanSupplier stillCurrent) {
+        // Unready pages already have a short, bounded startup recovery policy.
+        if (disposedCheck.isDisposed() || !readyCheck.isFrontendReady()) { return; }
+        terminatedPage.set(stillCurrent);
+        scheduleRecoveryCheck();
+    }
+
+    String describeHealth() {
+        long now = currentTimeMillis.getAsLong();
+        String visibility = lastVisibility;
+        return "frontendReady=" + readyCheck.isFrontendReady()
+                + ", streaming=" + streamActiveCheck.isStreamActive()
+                + ", visibility=" + (visibility == null ? "unknown" : "visible".equals(visibility) ? "visible" : "hidden")
+                + ", heartbeatAgeMs=" + (now - lastReceivedHeartbeatAtMs)
+                + ", rafAgeMs=" + (now - Math.max(lastRafAtMs, rafTrustedSinceMs));
     }
 
     void checkHealth() {
         if (disposedCheck.isDisposed()) { return; }
+        if (terminatedPage.get() != null) {
+            if (mainPanel.isShowing()) {
+                scheduleRecoveryCheck();
+            }
+            return;
+        }
         boolean frontendReady = readyCheck.isFrontendReady();
 
         long now = currentTimeMillis.getAsLong();
         long heartbeatAgeMs = now - lastHeartbeatAtMs;
-        long rafAgeMs = now - lastRafAtMs;
 
         boolean visible = lastVisibility == null || "visible".equals(lastVisibility);
-        boolean focused = lastHasFocus == null || lastHasFocus;
-        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible, focused)) {
+        boolean windowActive = observeWindowActivation(now);
+        long rafAgeMs = now - Math.max(lastRafAtMs, rafTrustedSinceMs);
+        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible)) {
             return;
         }
 
@@ -339,8 +397,15 @@ public class WebviewWatchdog {
         boolean streaming = streamActiveCheck.isStreamActive();
         long effectiveTimeoutMs = heartbeatTimeoutMs(frontendReady, streaming);
 
-        boolean stalled = heartbeatAgeMs > effectiveTimeoutMs || rafAgeMs > effectiveTimeoutMs;
+        boolean stalled = heartbeatAgeMs > effectiveTimeoutMs || (windowActive && rafAgeMs > effectiveTimeoutMs);
         if (!stalled) {
+            // Record a visible stall even when the page recovers before the streaming timeout.
+            boolean delayed = frontendReady && windowActive
+                    && Math.max(heartbeatAgeMs, rafAgeMs) >= HEARTBEAT_RESUME_GAP_MS;
+            if (delayed && !delayReported) {
+                LOG.info("[WebviewWatchdog] delayed, timeoutMs=" + effectiveTimeoutMs + ", " + describeHealth());
+            }
+            delayReported = delayed;
             stallCount = 0;
             return;
         }
@@ -384,13 +449,12 @@ public class WebviewWatchdog {
 
     static boolean shouldMonitor(boolean frontendReady,
                                  boolean panelShowing,
-                                 boolean pageVisible,
-                                 boolean pageFocused) {
+                                 boolean pageVisible) {
         // A hidden JCEF page cannot advance requestAnimationFrame or complete
         // frontend startup reliably. Treat visibility as a lifecycle gate for
         // both startup and runtime health checks; tab activation resets the
         // timestamps before monitoring resumes.
-        // Editor focus is independent from webview render health.
+        // Window activity only pauses the render-age test; heartbeats are checked regardless.
         return panelShowing && pageVisible;
     }
 
@@ -415,27 +479,39 @@ public class WebviewWatchdog {
     private void executeRecoveryIfStillRequired() {
         if (disposedCheck.isDisposed()) { return; }
         boolean frontendReady = readyCheck.isFrontendReady();
-        boolean visible = lastVisibility == null || "visible".equals(lastVisibility);
-        boolean focused = lastHasFocus == null || lastHasFocus;
-        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible, focused)) {
+        BooleanSupplier exit = terminatedPage.get();
+        if (exit != null && (!frontendReady || !exit.getAsBoolean())) {
+            terminatedPage.compareAndSet(exit, null);
+            return;
+        }
+        // A dead renderer cannot send another visibility update. Swing still gates hidden tabs.
+        boolean visible = exit != null || lastVisibility == null || "visible".equals(lastVisibility);
+        long now = currentTimeMillis.getAsLong();
+        boolean windowActive = observeWindowActivation(now);
+        if (!shouldMonitor(frontendReady, mainPanel.isShowing(), visible)) {
             return;
         }
 
-        long now = currentTimeMillis.getAsLong();
-        if (now - lastRecoveryAtMs < recoveryCooldownMs(frontendReady)) {
+        if (exit == null && now - lastRecoveryAtMs < recoveryCooldownMs(frontendReady)) {
             return;
         }
         long heartbeatAgeMs = now - lastHeartbeatAtMs;
-        long rafAgeMs = now - lastRafAtMs;
+        long rafAgeMs = now - Math.max(lastRafAtMs, rafTrustedSinceMs);
         long effectiveTimeoutMs = heartbeatTimeoutMs(
                 frontendReady, streamActiveCheck.isStreamActive());
-        if (heartbeatAgeMs <= effectiveTimeoutMs && rafAgeMs <= effectiveTimeoutMs) {
+        if (exit == null && heartbeatAgeMs <= effectiveTimeoutMs && (!windowActive || rafAgeMs <= effectiveTimeoutMs)) {
             stallCount = 0;
             return;
         }
         // Preparing or quarantined browsers cannot be recreated. A skipped request must
         // leave the startup budget, escalation stage and cooldown untouched.
         if (!recoveryAllowed.getAsBoolean()) { return; }
+        if (exit != null) {
+            // Unlike normal startup bookkeeping, this limit survives readiness and tab switches.
+            if (now - lastRendererRecoveryAtMs < RECOVERY_COOLDOWN_MS
+                    || !terminatedPage.compareAndSet(exit, null)) { return; }
+            lastRendererRecoveryAtMs = now;
+        }
         if (!tryAcquireRecoveryPermit(frontendReady)) {
             // Give the last replacement its own startup window before reporting failure. The
             // browser and fallback bridge retries stay alive so late readiness can still win.
@@ -446,10 +522,11 @@ public class WebviewWatchdog {
         }
 
         stallCount += 1;
-        String reason = "frontendReady=" + frontendReady
-                + ", heartbeatAgeMs=" + heartbeatAgeMs + ", rafAgeMs=" + rafAgeMs;
+        String reason = exit != null ? "renderer_terminated"
+                : heartbeatAgeMs > effectiveTimeoutMs ? "heartbeat_timeout" : "frame_timeout";
         LOG.warn("[WebviewWatchdog] Webview appears stalled (" + stallCount
-                + "), attempting recovery. " + reason);
+                + "), attempting recovery. reason=" + reason + ", timeoutMs=" + effectiveTimeoutMs
+                + ", " + describeHealth());
 
         lastRecoveryAtMs = now;
         lastHeartbeatAtMs = now;

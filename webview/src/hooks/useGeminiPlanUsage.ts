@@ -106,6 +106,7 @@ export function useGeminiPlanUsage(options: GeminiPlanUsageOptions = {}) {
     window.updateGeminiPlanUsage = receiveQuota;
     // Keep timers only for in-flight requests so polling doesn't accumulate cleanup work.
     const timers = new Map<string, number>();
+    let retryOnReady = false;
 
     const finish = (id: string, snapshot: GeminiQuotaSnapshot) => {
       const timer = timers.get(id);
@@ -117,6 +118,7 @@ export function useGeminiPlanUsage(options: GeminiPlanUsageOptions = {}) {
     };
 
     const request = () => {
+      if (timers.size > 0) return;
       const id = String(++nextRequestId);
       timers.set(id, window.setTimeout(
         () => finish(id, { status: 'unavailable', reasonCode: 'timeout' }),
@@ -129,14 +131,14 @@ export function useGeminiPlanUsage(options: GeminiPlanUsageOptions = {}) {
           finish(id, UNAVAILABLE);
         }
       });
-      if (!sendBridgeEvent('get_gemini_plan_usage', id)) finish(id, UNAVAILABLE);
+      retryOnReady = !sendBridgeEvent('get_gemini_plan_usage', id);
+      if (retryOnReady) finish(id, UNAVAILABLE);
     };
 
     // A mount-time request refused before the bridge handshake is lost; the
     // ready event re-issues it so the bar does not wait a full poll cycle.
     const onBridgeReady = () => {
-      // Skip while a dispatched request is still awaiting its reply.
-      if (timers.size === 0) request();
+      if (retryOnReady) request();
     };
     window.addEventListener(BRIDGE_READY_EVENT, onBridgeReady);
     request();

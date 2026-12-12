@@ -125,9 +125,8 @@ function StableMessageList({
   );
 }
 
-function renderList(messages: ClaudeMessage[]) {
-  const endRef = createRef<HTMLDivElement>();
-  return render(
+function messageList(messages: ClaudeMessage[], currentProvider?: string, currentSessionId?: string) {
+  return (
     <MessageList
       messages={messages}
       messageKeys={keysFor(messages)}
@@ -140,9 +139,15 @@ function renderList(messages: ClaudeMessage[]) {
       getContentBlocks={noopGetBlocks}
       findToolResult={noopFindToolResult}
       extractMarkdownContent={noopExtractMd}
-      messagesEndRef={endRef}
+      messagesEndRef={createRef<HTMLDivElement>()}
+      currentProvider={currentProvider}
+      currentSessionId={currentSessionId}
     />
   );
+}
+
+function renderList(messages: ClaudeMessage[]) {
+  return render(messageList(messages));
 }
 
 describe('MessageList paged collapse', () => {
@@ -150,6 +155,7 @@ describe('MessageList paged collapse', () => {
     cleanup();
     delete window.sendToJava;
     delete window.__codexHistoryPageInfo;
+    delete window.__claudeHistoryPageInfo;
   });
 
   it('does not re-extract unchanged message tools across 30 text updates', () => {
@@ -168,6 +174,46 @@ describe('MessageList paged collapse', () => {
     for (let index = 0; index < 30; index += 1) rerender(view('x'.repeat(index + 1)));
     expect(getBlocks.mock.calls.filter(([message]) => message === historical)).toHaveLength(1);
     expect(lookup).toHaveBeenCalledTimes(32);
+  });
+
+  it('keeps the revealed page without reading 1,000 old prompts on each reply update', () => {
+    const messages = makeMessages(2_000);
+    let reads = 0;
+    for (const message of messages) {
+      if (message.type === 'user') message.raw = { get content() { reads++; return undefined; } };
+    }
+    const prefix = messages.slice(0, -1);
+    const view = (step: number) => <StableMessageList
+      messages={[...prefix, { ...messages.at(-1)!, content: `reply ${step}` }]}
+    />;
+    const { rerender } = render(view(0));
+    fireEvent.click(screen.getByText('Show 5 earlier turns (995 remaining)'));
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    for (let step = 1; step <= 30; step++) rerender(view(step));
+    expect(reads).toBe(0);
+    expect(screen.getByText('Show 5 earlier turns (990 remaining)')).toBeTruthy();
+    expect(screen.getAllByTestId('message-item')[0].textContent).toBe('message 1980');
+    expect(screen.getByText('reply 30')).toBeTruthy();
+  });
+
+  it('recounts turns after a middle correction, a tail role change or a history prepend', () => {
+    const messages = makeMessages(14);
+    const { rerender } = render(messageList(messages, 'codex', 'session'));
+    const firstVisible = () => screen.getAllByTestId('message-item')[0].textContent;
+    expect(firstVisible()).toBe('message 4');
+    const corrected = messages.slice();
+    corrected[6] = { ...messages[6], content: '[tool_result]' };
+    rerender(messageList(corrected, 'codex', 'session'));
+    expect(firstVisible()).toBe('message 2');
+    const question = [...corrected.slice(0, -1), { ...messages.at(-1)!, type: 'user' as const }];
+    rerender(messageList(question, 'codex', 'session'));
+    expect(firstVisible()).toBe('message 4');
+    rerender(messageList(corrected, 'codex', 'session'));
+    expect(firstVisible()).toBe('message 2');
+    rerender(messageList([...makeMessages(2, 'earlier'), ...corrected], 'codex', 'session'));
+    expect(firstVisible()).toBe('message 2');
+    expect(screen.getByText('Show 2 earlier turns (2 remaining)')).toBeTruthy();
   });
 
   it('renders all messages when there are at most five user turns', () => {
@@ -328,42 +374,65 @@ describe('MessageList paged collapse', () => {
     expect(screen.getAllByTestId('message-item')).toHaveLength(10);
   });
 
+  const page = {
+    pageId: 'page-1', sessionId: 'session-1', mode: 'replace', fromTurn: 70,
+    toTurn: 100, totalTurns: 100, hasMore: true, loadedMessageCount: 20,
+  } as const;
+
+  it('resets pending pagination and uses only the new provider cache for the same session ID', () => {
+    const messages = makeMessages(4);
+    window.sendToJava = vi.fn();
+    window.__codexHistoryPageInfo = { ...page, source: 'native', cursor: 'native-cursor' };
+    const { container, rerender } = render(messageList(messages, 'codex', page.sessionId));
+    const indicator = () => container.querySelector('.collapsed-messages-indicator');
+    fireEvent.click(indicator()!);
+    expect(window.sendToJava).toHaveBeenCalledWith(
+      'load_codex_history_page:{"sessionId":"session-1","cursor":"native-cursor"}',
+    );
+    rerender(messageList(messages, 'claude', page.sessionId));
+    expect(indicator()).toBeNull();
+    act(() => {
+      window.dispatchEvent(new CustomEvent('claude-history-page-info', { detail: { ...page, fromTurn: 12 } }));
+    });
+    fireEvent.click(indicator()!);
+    expect(window.sendToJava).toHaveBeenLastCalledWith(
+      'load_claude_history_page:{"sessionId":"session-1","beforeTurn":12}',
+    );
+    rerender(messageList(messages, 'codex', page.sessionId));
+    expect(indicator()?.textContent).toBe('Load 30 earlier turns (70 remaining)');
+  });
+
+  it.each(['codex', 'claude'])('ignores unrelated history metadata and errors while %s loads', provider => {
+    const other = provider === 'codex' ? 'claude' : 'codex';
+    window.sendToJava = vi.fn();
+    window.__claudeHistoryPageInfo = page;
+    window.__codexHistoryPageInfo = page;
+    const { container } = render(messageList(makeMessages(4), provider, page.sessionId));
+    const button = container.querySelector('.collapsed-messages-indicator')!;
+    fireEvent.click(button);
+    const emit = (name: string, detail: object) => act(() => {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    });
+    emit(`${other}-history-page-error`, { sessionId: page.sessionId });
+    expect(button.textContent).toBe('Loading earlier turns...');
+    emit(`${other}-history-page-info`, { ...page, fromTurn: 5 });
+    emit(`${provider}-history-page-error`, { sessionId: 'another' });
+    emit(`${provider}-history-page-info`, { ...page, sessionId: 'another' });
+    fireEvent.click(button);
+    expect(window.sendToJava).toHaveBeenCalledTimes(1);
+    emit(`${provider}-history-page-error`, { sessionId: page.sessionId });
+    expect(button.textContent).toBe('Load 30 earlier turns (70 remaining)');
+    fireEvent.click(button);
+    expect(window.sendToJava).toHaveBeenCalledTimes(2);
+  });
+
   it('requests the previous disk page only after all loaded turns are revealed', () => {
     const sendToJava = vi.fn();
     window.sendToJava = sendToJava;
-    const endRef = createRef<HTMLDivElement>();
-    const { container } = render(
-      <MessageList
-        messages={makeMessages(20)}
-        messageKeys={keysFor(makeMessages(20))}
-        streamingActive={false}
-        isThinking={false}
-        loading={false}
-        loadingStartTime={null}
-        t={t}
-        getMessageText={noopGetText}
-        getContentBlocks={noopGetBlocks}
-        findToolResult={noopFindToolResult}
-        extractMarkdownContent={noopExtractMd}
-        messagesEndRef={endRef}
-        currentProvider="codex"
-        currentSessionId="session-1"
-      />
-    );
+    const { container } = render(messageList(makeMessages(20), 'codex', page.sessionId));
 
     act(() => {
-      window.dispatchEvent(new CustomEvent('codex-history-page-info', {
-        detail: {
-          pageId: 'page-1',
-          sessionId: 'session-1',
-          mode: 'replace',
-          fromTurn: 70,
-          toTurn: 100,
-          totalTurns: 100,
-          hasMore: true,
-          loadedMessageCount: 20,
-        },
-      }));
+      window.dispatchEvent(new CustomEvent('codex-history-page-info', { detail: page }));
     });
 
     fireEvent.click(container.querySelector('.collapsed-messages-indicator')!);
@@ -479,5 +548,17 @@ describe('MessageList container behaviour', () => {
       />
     );
     expect(screen.getByTestId('waiting-indicator')).toBeTruthy();
+  });
+});
+
+describe('MessageList conversation zoom', () => {
+  afterEach(cleanup);
+
+  // Ctrl+wheel scales this root through --chat-zoom; the input area lives outside of it.
+  it('marks its root as the conversation zoom target', () => {
+    const { container } = renderList(makeMessages(2));
+
+    expect(container.firstElementChild?.className).toBe('conversation-zoom');
+    expect(screen.getAllByTestId('message-item')).toHaveLength(2);
   });
 });

@@ -1272,6 +1272,30 @@ test('BLOCK_RESET: later content_block_start separates streamed thinking blocks'
   );
 });
 
+test('snapshot blocks preserve Java replay across structural snapshots and reset on delta-only snapshots', () => {
+  const state = makeTurnState(true);
+  const assistant = (id, thinking, tool) => ({
+    type: 'assistant',
+    message: {
+      id,
+      content: [{ type: 'thinking', thinking }, ...(tool ? [{ type: 'tool_use', id: tool }] : [])],
+    },
+  });
+
+  const captured = captureStdout(() => {
+    processMessageContent(assistant('first', 'First segment'), state);
+    processMessageContent(assistant('second', 'Second segment', 'tool-1'), state, true);
+    processMessageContent(assistant('third', 'Third segment'), state);
+  });
+
+  assert.deepEqual(captured.filter((line) => /^\[(THINKING_DELTA|BLOCK_RESET)\]/.test(line)).map((line) => line.trim()), [
+    '[THINKING_DELTA] "First segment"',
+    '[THINKING_DELTA] "Second segment"',
+    '[BLOCK_RESET]',
+    '[THINKING_DELTA] "Third segment"',
+  ]);
+});
+
 function runThinkingThenTextTurn({ streamText }) {
   const state = makeTurnState(true);
   const ev = (event) => processStreamEvent({ type: 'stream_event', event }, state);

@@ -76,35 +76,19 @@ public class DiffBrowserBridge {
 
     /** Sends a reviewed diff result with the chat and operation identities captured when it opened. */
     public void sendDiffResult(String filePath, String action, String content, String error, JsonObject reviewOrigin) {
-        ApplicationManager.getApplication().invokeLater(() -> {
-            try {
-                if (this.context.getBrowser() == null || this.context.isDisposed()) {
-                    LOG.warn("Cannot send diff_result: browser is null or disposed");
-                    return;
-                }
-
-                JsonObject payload = reviewOrigin == null ? new JsonObject() : reviewOrigin.deepCopy();
-                payload.addProperty("filePath", filePath);
-                payload.addProperty("action", action);
-                if (content != null) {
-                    payload.addProperty("content", content);
-                }
-                if (error != null) {
-                    payload.addProperty("error", error);
-                }
-
-                // Explicitly unbound reviews must not acquire the newly selected chat's identity.
-                String payloadJson = payload.toString();
-                String js = "(function() {" +
-                        "  if (typeof window.handleDiffResult === 'function') {" +
-                        "    window.handleDiffResult('" + JsUtils.escapeJs(payloadJson) + "');" +
-                        "  }" +
-                        "})();";
-                this.context.getBrowser().getCefBrowser().executeJavaScript(js, this.context.getBrowser().getCefBrowser().getURL(), 0);
-                LOG.info("Diff result sent to frontend: " + action + " for " + filePath);
-            } catch (Exception e) {
-                LOG.error("Failed to send diff_result message: " + e.getMessage(), e);
-            }
-        });
+        if (this.context.isDisposed()) {
+            return;
+        }
+        JsonObject payload = reviewOrigin == null ? new JsonObject() : reviewOrigin.deepCopy();
+        payload.addProperty("filePath", filePath);
+        payload.addProperty("action", action);
+        if (content != null) {
+            payload.addProperty("content", content);
+        }
+        if (error != null) {
+            payload.addProperty("error", error);
+        }
+        // Keep explicit null origins and wait for the page's bridge listeners to be ready.
+        this.context.callJavaScript("handleDiffResult", JsUtils.escapeJs(payload.toString()));
     }
 }

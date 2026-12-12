@@ -1,6 +1,6 @@
 import { AsyncStream } from '../../utils/async-stream.js';
 import { loadClaudeSdk } from '../../utils/sdk-loader.js';
-import { extractResultError, isNoConversationFoundError } from './message-utils.js';
+import { extractResultError, isNoConversationFoundError, normalizeSdkCompactSummary } from './message-utils.js';
 import { createPreToolUseHook, normalizePermissionMode } from './permission-mode.js';
 import { assertUltracodeSupported, applyNativeFlagSettings, supportsIndependentUltracode } from './ultracode.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
@@ -19,6 +19,7 @@ import {
 } from './runtime-registry.js';
 
 let cachedQueryFn = null;
+const FOLLOW_UP_ACTIVITY_EVENT = 'claude_follow_up_activity';
 
 import { withExecutionScope } from '../../utils/execution-scope.js';
 import { claudeCliSdkOptions } from '../../utils/claude-cli-path.js';
@@ -82,8 +83,8 @@ export function notifyExpiredResume(requestContext, error, runtime = null) {
   return true;
 }
 
-export function emitInterTurnEvent(sessionId) {
-  emitDaemonEvent('session_updated', sessionId);
+export function emitInterTurnEvent(runtime) {
+  emitInterTurnOutput(runtime, 'session_updated');
 }
 
 /**
@@ -100,16 +101,38 @@ export function emitTaskEvent(sessionId, taskMsg, runtimeSessionEpoch = null) {
   emitDaemonEvent('task_event', sessionId, { taskEvent: taskMsg, runtimeSessionEpoch });
 }
 
-/**
- * Forward an inter-turn message body to Java as a daemon event.
- * The perpetual reader emits this for rows produced by a background follow-up
- * turn (a completed run_in_background task whose notification triggered a CLI
- * turn outside any active user turn). The message is already persisted to
- * JSONL; this is the live display fast-path so the frontend does not depend on
- * the best-effort session_updated reload.
- */
-function emitInterTurnMessage(sessionId, msg) {
-  emitDaemonEvent('inter_turn_message', sessionId, { message: msg });
+/** Deliver follow-up events in transcript order, independently of the daemon request ID. */
+function emitInterTurnOutput(runtime, event, payload = {}) {
+  const details = { ...payload, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
+  const pending = runtime.pendingInterTurnEvents;
+  // The composer needs the start before the foreground stream releases it.
+  // Bodies and terminals wait for the foreground output to finish so Java can
+  // append them after the reply. Keep the same order if the session is still anonymous.
+  const startsActivity = event === FOLLOW_UP_ACTIVITY_EVENT && payload.active;
+  if (pending?.length || (runtime.turnSink?.resultQueued && !(startsActivity && runtime.sessionId))) {
+    (runtime.pendingInterTurnEvents ||= []).push({ event, details });
+  } else if (runtime.sessionId) {
+    emitDaemonEvent(event, runtime.sessionId, details);
+  }
+}
+
+/** Release buffered follow-up output after the foreground send's terminal markers. */
+export function finishForegroundTurn(runtime) {
+  runtime.turnSink = null;
+  const pending = runtime.pendingInterTurnEvents;
+  runtime.pendingInterTurnEvents = null;
+  if (!runtime.sessionId || !pending) return;
+  for (const { event, details } of pending) {
+    emitDaemonEvent(event, runtime.sessionId, details);
+  }
+}
+
+// An assistant stop_reason describes one reply. Only the runtime's result
+// (or disposal) establishes that a follow-up has released the CLI.
+function setFollowUpActivity(runtime, active) {
+  if (Boolean(runtime.followUpActive) === active) return;
+  runtime.followUpActive = active;
+  emitInterTurnOutput(runtime, FOLLOW_UP_ACTIVITY_EVENT, { active });
 }
 
 /**
@@ -142,6 +165,8 @@ export function createTurnSink() {
   let failureError = null;
 
   return {
+    resultQueued: false,
+
     /**
      * Push a message into the sink (called by perpetual reader during active turn).
      * Hands the message to the oldest pending take() if any, otherwise queues it.
@@ -304,11 +329,23 @@ export function resetCachedQueryFn() {
 }
 
 export function registerRuntimeSession(runtime, sessionId, callbacks) {
-  promoteRuntimeToSession(runtime, sessionId, callbacks);
-  for (const event of runtime.pendingTaskEvents || []) {
-    emitTaskEvent(sessionId, event, runtime.runtimeSessionEpoch);
+  if (runtime.closed) {
+    // A short-lived CLI can exit before executeTurn consumes init and result.
+    // Publish the ID for buffered output without reviving the retired query.
+    runtime.sessionId = sessionId;
+  } else {
+    promoteRuntimeToSession(runtime, sessionId, callbacks);
+    for (const event of runtime.pendingTaskEvents || []) {
+      emitTaskEvent(sessionId, event, runtime.runtimeSessionEpoch);
+    }
   }
   runtime.pendingTaskEvents = [];
+  const pending = runtime.pendingInterTurnEvents;
+  const first = pending?.[0];
+  if (first?.event === FOLLOW_UP_ACTIVITY_EVENT && first.details.active) {
+    emitDaemonEvent(first.event, sessionId, first.details);
+    pending.shift();
+  }
 }
 
 export async function disposeRuntime(runtime, callbacks) {
@@ -346,6 +383,9 @@ export async function disposeRuntime(runtime, callbacks) {
       runtime.disposeSettled = true;
       removeRuntime(runtime, callbacks?.removeSession);
       clearActiveTurnRuntimeIf(runtime);
+      // The composer releases queued input on this event. Keep it waiting
+      // until acquisition can safely create a replacement for this runtime.
+      setFollowUpActivity(runtime, false);
     }
   })();
   return runtime.disposePromise;
@@ -528,7 +568,7 @@ export async function waitForReaderQuiescent(runtime) {
  * Claude versions expose this either through task_* system events or through
  * a task-notification XML message, so support both representations.
  */
-export function updateBackgroundTaskState(runtime, msg) {
+export function updateBackgroundTaskState(runtime, msg, taskNotificationXml = extractTaskNotificationXml(msg)) {
   if (!runtime || !msg) return;
   if (!(runtime.backgroundTaskIds instanceof Set)) {
     runtime.backgroundTaskIds = new Set();
@@ -593,7 +633,6 @@ export function updateBackgroundTaskState(runtime, msg) {
     }
   }
 
-  const taskNotificationXml = extractTaskNotificationXml(msg);
   if (taskNotificationXml !== null) {
     const parsed = parseTaskNotificationXml(taskNotificationXml);
     remove(parsed?.toolUseId);
@@ -628,6 +667,13 @@ export function startPerpetualReader(runtime, callbacks) {
     requestedSessionId: runtime.sessionId,
     runtimeSessionEpoch: runtime.runtimeSessionEpoch,
   };
+  const failOpenSink = (error) => {
+    // Once queued, the native result owns the foreground outcome even if the
+    // SDK iterator immediately fails while the consumer is still catching up.
+    const sink = runtime.turnSink;
+    if (sink && !sink.resultQueued) sink.fail(error);
+    else if (!sink && !runtime.abortRequested) notifyExpiredResume(resumeContext, error, runtime);
+  };
 
   // Start the perpetual reader loop; return the promise so callers (and tests)
   // can await its completion.
@@ -645,12 +691,7 @@ export function startPerpetualReader(runtime, callbacks) {
           const terminalError = runtime.terminalError || (error instanceof Error ? error : new Error(String(error)));
           terminalError.runtimeTerminated = true;
           runtime.terminalError = terminalError;
-          // Forward error to turnSink if active turn exists
-          if (runtime.turnSink) {
-            runtime.turnSink.fail(terminalError);
-          } else if (!runtime.abortRequested) {
-            notifyExpiredResume(resumeContext, terminalError, runtime);
-          }
+          failOpenSink(terminalError);
           break; // Exit loop on error
         }
 
@@ -659,7 +700,7 @@ export function startPerpetualReader(runtime, callbacks) {
         // A turn still waiting on this reader (e.g. after a stuck-runtime reap)
         // must end here, or executeTurn blocks the daemon command queue forever.
         if (runtime.closed) {
-          runtime.turnSink?.fail(runtime.terminalError
+          failOpenSink(runtime.terminalError
             || Object.assign(new Error('Claude runtime was closed'), { runtimeTerminated: true }));
           break;
         }
@@ -669,15 +710,12 @@ export function startPerpetualReader(runtime, callbacks) {
           console.log('[PERPETUAL_READER] Iterator completed (done: true)');
           const terminalError = runtime.terminalError || Object.assign(new Error('stream ended'), { runtimeTerminated: true });
           runtime.terminalError = terminalError;
-          if (runtime.turnSink) {
-            runtime.turnSink.fail(terminalError);
-          } else if (!runtime.abortRequested) {
-            notifyExpiredResume(resumeContext, terminalError, runtime);
-          }
+          failOpenSink(terminalError);
           break; // Exit loop
         }
 
-        const msg = next.value;
+        const msg = normalizeSdkCompactSummary(next.value);
+        const taskNotificationXml = extractTaskNotificationXml(msg);
 
         // The CLI can exit before executeTurn consumes its queued error result.
         // Save the resume failure before routing so EOF cannot replace its cause.
@@ -693,11 +731,19 @@ export function startPerpetualReader(runtime, callbacks) {
         // also checks active turns, CLI activity, and tracked background tasks, so a
         // long-running sidechain is not terminated between progress notifications.
         touchRuntime(runtime);
-        const legacySnapshot = updateBackgroundTaskState(runtime, msg);
+        const legacySnapshot = updateBackgroundTaskState(runtime, msg, taskNotificationXml);
         if (legacySnapshot) {
           if (runtime.sessionId) emitTaskEvent(runtime.sessionId, legacySnapshot, runtime.runtimeSessionEpoch);
           else (runtime.pendingTaskEvents ||= []).push(legacySnapshot);
         }
+
+        const turnSink = runtime.turnSink?.resultQueued ? null : runtime.turnSink;
+        const mainSession = !msg?.parent_tool_use_id;
+        const mainResult = mainSession && msg?.type === 'result';
+        const closesForeground = mainResult && msg.origin?.kind !== 'task-notification';
+        const assistantOutput = msg?.type === 'assistant'
+          || (msg?.type === 'stream_event' && msg.event && msg.event.type !== 'message_stop');
+        const liveUserOutput = msg?.type === 'user' && !msg.isReplay && taskNotificationXml === null;
 
         // CLI turn accounting for executeTurn's quiescence gate. Substantive
         // output (assistant / user / stream_event) means a CLI run is in flight;
@@ -707,10 +753,13 @@ export function startPerpetualReader(runtime, callbacks) {
         // a still-in-flight run (e.g. a run_in_background completion, #1305)
         // instead of absorbing its output — and worse, its result — which is the
         // sticky "answered my previous message" / one-behind shift (#1410).
-        if (!msg?.parent_tool_use_id && msg?.type === 'result') {
+        if (mainResult && (!turnSink || closesForeground)) {
           runtime.cliTurnInFlight = false;
-        } else if (!msg?.parent_tool_use_id && (msg?.type === 'assistant' || msg?.type === 'user' || msg?.type === 'stream_event')) {
+        } else if (mainSession && (assistantOutput || liveUserOutput)) {
           runtime.cliTurnInFlight = true;
+          if (!turnSink && !runtime.abortRequested && assistantOutput) {
+            setFollowUpActivity(runtime, true);
+          }
         }
         // readerProgress ticks once per processed message so waitForReaderQuiescent
         // can tell a parked reader (no progress across a macrotask) from one still
@@ -734,27 +783,23 @@ export function startPerpetualReader(runtime, callbacks) {
         }
 
         // Dual-mode routing: check if we're in an active turn or inter-turn period
-        if (runtime.turnSink) {
-          // IN-TURN MODE: Forward message to executeTurn via turnSink
-          runtime.turnSink.push(msg);
+        if (turnSink) {
+          // The reader can drain the next follow-up before executeTurn resumes
+          // from take(). Stop routing to this sink as soon as its result is queued.
+          turnSink.resultQueued = closesForeground;
+          turnSink.push(msg);
         } else {
-          // INTER-TURN MODE: Handle message outside of active turn
-          // For phase 1: only emit event when we see a 'result' message
-          // This indicates a complete turn has been generated by CLI
-          if (msg?.type === 'result') {
+          if (mainResult) {
             // Resume validation can finish before executeTurn opens its sink.
             // Preserve that failure instead of disguising it as a history update.
             if (runtime.terminalError && notifyExpiredResume(resumeContext, runtime.terminalError, runtime)) {
               break;
             }
-            // Validate sessionId: only emit events for registered runtimes
             if (runtime.sessionId) {
               console.log('[PERPETUAL_READER] Inter-turn result detected, emitting session_updated for sessionId=' + runtime.sessionId);
-              emitInterTurnEvent(runtime.sessionId);
-            } else {
-              // Anonymous runtime - silently consume
-              console.log('[PERPETUAL_READER] Inter-turn result for anonymous runtime, consuming silently');
             }
+            emitInterTurnEvent(runtime);
+            if (!runtime.abortRequested) setFollowUpActivity(runtime, false);
           }
           // Recent Claude Code terminates a background Agent by injecting a
           // <task-notification> XML into the main session, not as an SDK
@@ -767,13 +812,9 @@ export function startPerpetualReader(runtime, callbacks) {
           // window.onTaskEvent can surface the report without waiting for a
           // reload. (The frontend also recovers these from history on its own —
           // see collectTaskEventsFromMessages — so this is the live fast-path.)
-          const taskNotificationXml = extractTaskNotificationXml(msg);
           if (taskNotificationXml !== null) {
-            // A <task-notification> XML carries a background agent's terminal
-            // result report (recent CLI emits no separate `result` for it), so it
-            // IS the run's completion — clear the in-flight flag so the next user
-            // turn's quiescence gate does not wait on a run that already ended.
-            runtime.cliTurnInFlight = false;
+            // This report settles one worker. The main-session reply it can
+            // trigger has its own stream and result.
             if (runtime.sessionId) {
               const parsed = parseTaskNotificationXml(taskNotificationXml);
               const event = buildTaskNotificationEvent(parsed);
@@ -802,19 +843,10 @@ export function startPerpetualReader(runtime, callbacks) {
           // transcript loads separately via onSubagentHistoryLoaded. The
           // task-notification XML carrier handled above is a user message with
           // no tool_result, so it can never reach this branch twice.
-          const interTurnMainTurn = !msg?.parent_tool_use_id;
-          const interTurnAssistant = msg?.type === 'assistant' && interTurnMainTurn;
-          const interTurnToolResult = msg?.type === 'user' && interTurnMainTurn
-            && taskNotificationXml === null && hasToolResultContent(msg);
+          const interTurnAssistant = msg?.type === 'assistant' && mainSession;
+          const interTurnToolResult = liveUserOutput && mainSession && hasToolResultContent(msg);
           if (interTurnAssistant || interTurnToolResult) {
-            if (runtime.sessionId) {
-              console.log('[PERPETUAL_READER] Inter-turn ' + (interTurnAssistant ? 'assistant' : 'tool_result')
-                + ' message for sessionId=' + runtime.sessionId + ', forwarding as inter_turn_message');
-              emitInterTurnMessage(runtime.sessionId, msg);
-            } else {
-              console.log('[PERPETUAL_READER] Inter-turn ' + (interTurnAssistant ? 'assistant' : 'tool_result')
-                + ' message for anonymous runtime, consuming silently');
-            }
+            emitInterTurnOutput(runtime, 'inter_turn_message', { message: msg });
           }
           // For other message types during inter-turn, we silently consume
           // (they've already been persisted to JSONL by the CLI)
@@ -822,9 +854,7 @@ export function startPerpetualReader(runtime, callbacks) {
       }
     } catch (error) {
       console.error('[PERPETUAL_READER] Unexpected error in reader loop:', error);
-      if (runtime.turnSink) {
-        runtime.turnSink.fail(error);
-      }
+      failOpenSink(error);
     } finally {
       console.log('[PERPETUAL_READER] Exiting for sessionId=' + (runtime.sessionId || '(new)'));
       // The reader only exits on a terminal condition (query error, stream end,

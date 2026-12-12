@@ -1,5 +1,6 @@
 package com.github.claudecodegui.settings;
 
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.util.ClaudeConfigDir;
 import com.github.claudecodegui.util.SafeJsonFileOps;
 import com.google.gson.Gson;
@@ -359,24 +360,43 @@ public class ClaudeSettingsManager {
     }
 
     /**
-     * Apply CLI login mode.
+     * Apply CLI login mode without knowing which provider wrote settings.json.
      *
-     * Historical behavior (REMOVED): this method used to write CCGUI_CLI_LOGIN_AUTHORIZED=1
-     * AND DELETE the user's ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN from
-     * ~/.claude/settings.json so that the Claude SDK would fall through to its native
-     * OAuth flow. That destructively wiped user-configured keys with no recovery path.
-     *
-     * Current behavior: this is a no-op. The single source of truth for CLI login mode
-     * is the plugin-owned ~/.codemoss/config.json (claude.current === "__cli_login__").
-     * The Node.js bridge reads that file via getClaudeRuntimeState() in api-config.js
-     * and clears process.env.ANTHROPIC_API_KEY at runtime — without ever touching
-     * the user's ~/.claude/settings.json.
-     *
-     * Kept as a no-op (rather than deleted) to preserve the call site in
-     * ClaudeProviderOperations.handleSwitchProvider for future hooks if needed.
+     * CLI login itself is tracked in ~/.codemoss/config.json (claude.current === "__cli_login__");
+     * the Node.js bridge reads it via getClaudeRuntimeState() in api-config.js. The plugin never
+     * writes a CLI login flag or deletes the user's own keys here (earlier versions did, with no
+     * recovery path). Without a provider lookup no value can be attributed to a provider, so this
+     * overload leaves settings.json unchanged and refuses a marked provider route.
      */
     public void applyCliLoginToClaudeSettings() throws IOException {
-        LOG.info("[ClaudeSettingsManager] Switched to CLI login mode (settings.json untouched, API keys preserved)");
+        applyCliLoginToClaudeSettings(id -> null);
+    }
+
+    /**
+     * Switch to CLI login and remove the route the outgoing managed provider left in
+     * settings.json (only values it wrote and that are unchanged; user-set keys stay).
+     * Without this the CLI keeps honoring the old provider's ANTHROPIC_BASE_URL / token /
+     * model tiers and "CLI login" requests are silently served by that provider.
+     *
+     * @param providerLookup finds a saved provider by id (null when unknown)
+     */
+    public void applyCliLoginToClaudeSettings(Function<String, JsonObject> providerLookup) throws IOException {
+        mutateClaudeSettings(current -> {
+            JsonObject previousProvider = lookupWriter(current, providerLookup);
+            ClaudeSettingsSyncPlan.Decision decision = ClaudeSettingsSyncPlan.planCliLogin(current, previousProvider);
+            if (decision.action == ClaudeSettingsSyncPlan.Action.BLOCK) {
+                throw new IOException(ClaudeCodeGuiBundle.message("toast.cliLoginUnknownRoute"));
+            }
+            if (decision.action == ClaudeSettingsSyncPlan.Action.SKIP) {
+                LOG.info("[ClaudeSettingsManager] Switched to CLI login mode (no provider route to remove: "
+                        + decision.reason + ")");
+                return null;
+            }
+            LOG.info("[ClaudeSettingsManager] Switched to CLI login mode; removed route written by provider "
+                    + current.get("codemossProviderId").getAsString()
+                    + " (keys now: " + decision.nextSettings.keySet() + ")");
+            return decision.nextSettings;
+        });
     }
 
     /**

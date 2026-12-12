@@ -464,4 +464,12 @@ describe('ChatInputBox event wiring', () => {
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith('你好', undefined);
   });
+
+  it('lets the editable area follow the typed text direction', () => {
+    // Issue #2122: an RTL draft needs an RTL caret and alignment, so the input
+    // must not pin a base direction.
+    render(<ChatInputBox onSubmit={vi.fn()} />);
+    const editable = screen.getByRole('textbox');
+    expect(editable.getAttribute('dir')).toBe('auto');
+  });
 });

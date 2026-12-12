@@ -1,4 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import type { ClaudeMessage, ClaudeContentBlock, ToolResultBlock } from '../types';
 import type { SubagentHistoryResponse } from '../types/subagent';
 import {
@@ -180,6 +181,18 @@ describe('file ledger work budget', () => {
     expect(result.current.map((entry) => entry.filePath)).toEqual(['/budget.ts']);
   });
 
+  it('exposes the current session ledger before passive badge effects run', () => {
+    const committedPaths: string[][] = [];
+    const { rerender } = renderHook((props) => {
+      const files = useFileChanges(props);
+      useLayoutEffect(() => { committedPaths.push(files.map(file => file.filePath)); });
+    }, { initialProps: snapshot([edit(), userWithResults([{ toolUseId: 'edit' }])]) });
+
+    committedPaths.length = 0;
+    rerender(snapshot([edit('next', '/next.ts'), userWithResults([{ toolUseId: 'next' }])], 'session-b'));
+    expect(committedPaths[0]).toEqual(['/next.ts']);
+  });
+
   it('keeps outside-session Write status when recording evicts the outside actor', () => {
     vi.useFakeTimers();
     store.set('ccgui-file-touch-registry-v1', JSON.stringify({
@@ -187,9 +200,12 @@ describe('file ledger work budget', () => {
     }));
     const tools = Array.from({ length: 12 }, (_, index) => [
       { id: `agent-${index}`, name: 'Task', input: {} },
-      { id: `write-${index}`, name: 'Write', input: { file_path: '/shared.ts', content: `version ${index}` } },
+      index === 0 ? { id: 'write-0', name: 'Write', input: { file_path: '/shared.ts', content: 'version 0' } }
+        : { id: `edit-${index}`, name: 'Edit', input: { file_path: '/shared.ts', old_string: `version ${index - 1}`, new_string: `version ${index}` } },
     ]).flat();
-    const messages = [assistantWithTools(tools), userWithResults(tools.map((tool) => ({ toolUseId: tool.id })))];
+    const messages = [assistantWithTools(tools), userWithResults(tools.map((tool) => ({
+      toolUseId: tool.id, content: tool.id === 'write-0' ? 'File created successfully at: /shared.ts' : undefined,
+    })))];
     const { result, rerender } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
     expect(result.current[0].status).toBe('M');
     expect(result.current[0].multiAgent).toBe(true);
@@ -282,7 +298,7 @@ describe('file ledger work budget', () => {
     recordFileTouches(['/budget.ts'], 'outside', new Map());
     const messages = [assistantWithTools([
       { id: 'write', name: 'Write', input: { file_path: '/budget.ts', content: 'new' } },
-    ]), userWithResults([{ toolUseId: 'write' }])];
+    ]), userWithResults([{ toolUseId: 'write', content: 'File created successfully at: /budget.ts' }])];
     const { result, unmount } = renderHook(useFileChanges, { initialProps: snapshot(messages) });
     expect(result.current[0]).toMatchObject({ status: 'M', multiAgent: true });
     expect(vi.getTimerCount()).toBe(1);
@@ -394,7 +410,7 @@ function assistantWithTools(
 }
 
 function userWithResults(
-  results: Array<{ toolUseId: string; isError?: boolean }>,
+  results: Array<{ toolUseId: string; isError?: boolean; content?: string }>,
 ): ClaudeMessage {
   return {
     type: 'user',
@@ -405,7 +421,7 @@ function userWithResults(
         type: 'tool_result',
         tool_use_id: r.toolUseId,
         is_error: r.isError === true,
-        content: r.isError ? 'error' : 'ok',
+        content: r.content ?? (r.isError ? 'error' : 'ok'),
       })),
     },
   } as ClaudeMessage;
@@ -493,6 +509,30 @@ describe('useFileChanges', () => {
       localStorage.clear();
     } catch {
       // ignore
+    }
+  });
+
+  it('requires a Claude creation receipt before the Edits panel can undo by deleting a file', () => {
+    const messages = [assistantWithTools([
+      { id: 'new', name: 'Write', input: { file_path: '/new.ts', content: '' } },
+      { id: 'overwrite', name: 'Write', input: { file_path: '/existing.ts', content: 'new contents' } },
+      { id: 'legacy', name: 'Write', input: { file_path: '/legacy.ts', content: 'written contents' } },
+      { id: 'empty', name: 'Edit', input: { file_path: '/empty.ts', old_string: '', new_string: 'new contents' } },
+    ]), userWithResults([
+      { toolUseId: 'new', content: 'File created successfully at: /new.ts' },
+      { toolUseId: 'overwrite', content: 'The file /existing.ts has been updated successfully.' },
+      { toolUseId: 'legacy' },
+      { toolUseId: 'empty', content: 'The file /empty.ts has been updated successfully.' },
+    ])];
+    const { result } = renderHook(useFileChanges, {
+      initialProps: { messages, getContentBlocks, findToolResult: makeFindToolResult(messages), currentProvider: 'claude' },
+    });
+
+    expect(result.current.find(file => file.filePath === '/new.ts')).toMatchObject({ status: 'A', operations: [{ newString: '' }] });
+    for (const filePath of ['/existing.ts', '/legacy.ts', '/empty.ts']) {
+      expect(result.current.find(file => file.filePath === filePath)).toMatchObject({
+        status: 'M', operations: [{ fileChangeKind: 'update', oldStringKnown: false }],
+      });
     }
   });
 

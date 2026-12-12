@@ -85,6 +85,8 @@
   "common": {
     "ready": "Ready",
     "loading": "Loading",
+    "expand": "Expand",
+    "collapse": "Collapse",
     "save": "Save",
     "cancel": "Cancel",
     "confirm": "Confirm",
@@ -168,13 +170,20 @@
       "tooltipWindow": "{{period}} · {{percent}} used",
       "tooltipReset": "Resets: {{value}} (local time)",
       "clickToSwitch": "Click period label to switch window",
-      "worstHint": "Dot shows worst window ({{color}})",
-      "paceColors": {
-        "green": "green",
-        "yellow": "yellow",
-        "red": "red",
-        "neutral": "unknown"
+      "remaining": "Left",
+      "status": {
+        "fast": "Fast usage",
+        "steady": "On track",
+        "slow": "Slow usage",
+        "low": "Low quota",
+        "empty": "Exhausted",
+        "unused": "Unused",
+        "unknown": "Pace unknown",
+        "stale": "Last reading"
       },
+      "resetIn": "Resets in {{time}}",
+      "forecast": "At this rate, quota runs out in about {{time}}, {{early}} before reset.",
+      "updated": "Updated {{time}}",
       "stale": "Data may be outdated (refresh failed)"
     },
     "noMatchingFiles": "No matching files",
@@ -183,6 +192,7 @@
     "noAvailableAgents": "No available agents",
     "collapse": "Collapse",
     "expand": "Expand",
+    "bridgeUnavailable": "Bridge is not available right now",
     "backToTop": "Back to top",
     "backToBottom": "Back to bottom",
     "refresh": "Refresh",
@@ -2328,6 +2338,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "The recorded edits changed. Review them again before undoing.",
     "todoTab": "Plan",
     "tasksTab": "Tasks",
     "subagentTab": "Subagent",
@@ -2638,6 +2649,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Native Claude workflow with automatic task delegation. Keeps your selected effort."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Run Gemini CLI commands inside the terminal sandbox (--sandbox). Applies on the next turn."
     }
   },
   "modes": {

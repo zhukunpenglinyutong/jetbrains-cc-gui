@@ -406,6 +406,30 @@ describe('useCliModels', () => {
     expect(result.current.cliModelsError).toBeNull();
   });
 
+  it('quietly refetches a loaded codex catalog so CLI model updates reach an open IDE', () => {
+    const { result } = renderHook(() => useCliModels('codex'));
+    const reply = (model: string) => act(() => {
+      window.dispatchEvent(new CustomEvent('codex-native-data', {
+        detail: {
+          requestType: 'codex_native_list_models',
+          requestId: JSON.parse(sendBridgeEventMock.mock.calls.at(-1)![1]).requestId,
+          data: [{ model, displayName: model }],
+        },
+      }));
+    });
+    reply('gpt-old');
+    sendBridgeEventMock.mockClear();
+
+    act(() => result.current.refreshCliModels('codex', { quiet: true }));
+    expect(sendBridgeEventMock).toHaveBeenCalledWith('codex_native_list_models', expect.stringContaining('"requestId"'));
+    // The open picker keeps its rows; no loading row pushes them down.
+    expect(result.current.cliModelsLoading).toBe(false);
+    expect(result.current.cliModels.map((m) => m.id)).toEqual(['gpt-old']);
+
+    reply('gpt-new');
+    expect(result.current.cliModels.map((m) => m.id)).toEqual(['gpt-new']);
+  });
+
   it('falls back to CODEX_MODELS when the codex payload has no models (official provider)', () => {
     const { result } = renderHook(() => useCliModels('codex'));
     emitCliModels({

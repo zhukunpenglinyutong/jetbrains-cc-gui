@@ -101,6 +101,25 @@ export function isNoConversationFoundError(error) {
 }
 
 /**
+ * Restore the transcript flag omitted from synthetic summary rows by the SDK.
+ * Do this before routing user messages because summaries can quote protocol tags.
+ */
+export function normalizeSdkCompactSummary(msg) {
+  if (msg?.type !== 'user' || msg.isCompactSummary === true
+    || (msg.isSynthetic !== true && msg.isVisibleInTranscriptOnly !== true)) {
+    return msg;
+  }
+  const content = msg.message?.content ?? msg.content;
+  const text = Array.isArray(content)
+    ? content.find(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim())?.text
+    : content;
+  if (typeof text === 'string' && text.trimStart().startsWith('This session is being continued from a previous conversation')) {
+    return { ...msg, isCompactSummary: true };
+  }
+  return msg;
+}
+
+/**
  * Sleep utility for retry delays
  * @param {number} ms - Milliseconds to sleep
  * @returns {Promise<void>}

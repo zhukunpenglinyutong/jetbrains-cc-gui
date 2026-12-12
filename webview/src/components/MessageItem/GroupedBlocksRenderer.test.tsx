@@ -52,6 +52,34 @@ function renderGroups(provider: string, blocks: ClaudeContentBlock[], overrides:
   return render(<GroupedBlocksRenderer {...props} />);
 }
 
+it('looks up each single and grouped search result once at the original message index', () => {
+  const findToolResult = vi.fn(() => undefined);
+  const { container } = renderGroups('claude', [
+    { type: 'tool_use', name: 'Grep', id: 'one', input: { pattern: 'first' } },
+    { type: 'tool_use', name: 'Read', id: 'read', input: { file_path: 'notes.md' } },
+    { type: 'tool_use', name: 'Grep', id: 'two', input: { pattern: 'second' } },
+    { type: 'tool_use', name: 'Glob', id: 'three', input: { pattern: '*.ts' } },
+  ], { messageIndex: 17, findToolResult });
+  expect(container.querySelectorAll('.content-block')).toHaveLength(3);
+  expect(container.textContent).toContain('tools.searchBatchTitle');
+  expect(findToolResult.mock.calls).toEqual([['one', 17], ['read', 17], ['two', 17], ['three', 17]]);
+});
+
+it('preserves a denied command when a batch also has pending commands', () => {
+  const previous = window.__deniedToolIds;
+  window.__deniedToolIds = new Set(['denied']);
+  try {
+    const { container } = renderGroups('codex', [
+      { type: 'tool_use', name: 'Bash', id: 'denied', input: { command: 'echo one' } },
+      { type: 'tool_use', name: 'Bash', id: 'pending', input: { command: 'echo two' } },
+    ]);
+    expect(container.querySelector('.bash-group-progress.error')).toBeTruthy();
+    expect(container.querySelector('.bash-group-progress .pending')).toBeTruthy();
+  } finally {
+    window.__deniedToolIds = previous;
+  }
+});
+
 describe('GroupedBlocksRenderer recovery diagnostics', () => {
   it.each([
     'thread saved already has an active writer',

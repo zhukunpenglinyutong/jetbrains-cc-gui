@@ -35,8 +35,60 @@ public class FontConfigServiceUiFontResolutionTest {
             public Integer getFontSizeLevel() {
                 return 6;
             }
+
+            /** No conversation zoom was ever chosen. */
+            @Override
+            public Double getChatZoom() {
+                return null;
+            }
         };
         assertEquals(6, FontConfigService.getResolvedUiFontConfig(settings).get("fontSizeLevel").getAsInt());
+    }
+
+    /** Verifies that the same startup font payload carries the conversation zoom chosen with Ctrl+wheel. */
+    @Test
+    public void shouldIncludeChatZoomInStartupUiFontConfig() {
+        CodemossSettingsService settings = new CodemossSettingsService() {
+            /** Supplies the persisted UI typography without touching user configuration. */
+            @Override
+            public JsonObject getUiFontConfig() {
+                return new JsonObject();
+            }
+
+            /** Supplies the persisted zoom without touching user configuration. */
+            @Override
+            public Double getChatZoom() {
+                return 1.3;
+            }
+        };
+        assertEquals(1.3, FontConfigService.getResolvedUiFontConfig(settings).get("chatZoom").getAsDouble(), 0.0);
+    }
+
+    /** Keeps the global scale when the unrelated conversation zoom cannot be read. */
+    @Test
+    public void shouldKeepFontSizeWhenChatZoomReadFails() {
+        CodemossSettingsService settings = new CodemossSettingsService() {
+            /** Supplies the persisted UI typography without touching user configuration. */
+            @Override
+            public JsonObject getUiFontConfig() {
+                return new JsonObject();
+            }
+
+            /** Supplies a scale that remains independently readable. */
+            @Override
+            public Integer getFontSizeLevel() {
+                return 4;
+            }
+
+            /** Simulates a failed zoom read. */
+            @Override
+            public Double getChatZoom() throws IOException {
+                throw new IOException("Zoom is unavailable");
+            }
+        };
+        JsonObject resolved = FontConfigService.getResolvedUiFontConfig(settings);
+        assertEquals(4, resolved.get("fontSizeLevel").getAsInt());
+        assertFalse(resolved.has("chatZoom"));
     }
 
     /** Preserves a valid scale when the separate font-family setting cannot be read. */
@@ -53,6 +105,12 @@ public class FontConfigServiceUiFontResolutionTest {
             @Override
             public Integer getFontSizeLevel() {
                 return 5;
+            }
+
+            /** No conversation zoom was ever chosen. */
+            @Override
+            public Double getChatZoom() {
+                return null;
             }
         };
         assertEquals(5, FontConfigService.getResolvedUiFontConfig(settings).get("fontSizeLevel").getAsInt());
@@ -75,6 +133,12 @@ public class FontConfigServiceUiFontResolutionTest {
             @Override
             public Integer getFontSizeLevel() throws IOException {
                 throw new IOException("Scale is unavailable");
+            }
+
+            /** No conversation zoom was ever chosen. */
+            @Override
+            public Double getChatZoom() {
+                return null;
             }
         };
         JsonObject resolved = FontConfigService.getResolvedUiFontConfig(settings);

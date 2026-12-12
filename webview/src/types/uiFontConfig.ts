@@ -23,6 +23,9 @@ export interface UiFontConfig extends ResolvedFontConfig {
   fontSizeLevel?: number | null;
   // Echoed only for explicit scale saves so older acknowledgements cannot retire newer choices.
   fontSizeRequestId?: string;
+  // Conversation-area zoom (0.5-2) driven by Ctrl+wheel; null means no backend preference yet.
+  chatZoom?: number | null;
+  chatZoomRequestId?: string;
 }
 
 export interface CodeFontConfig extends ResolvedFontConfig {}

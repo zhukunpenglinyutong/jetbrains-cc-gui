@@ -4,8 +4,8 @@ import { ChatInputBox } from './ChatInputBox';
 import { useSessionSuppliers } from '../hooks/useSessionSuppliers';
 import { SessionSupplierContext } from '../contexts/SessionSupplierContext';
 import type {
-  Attachment,
   ChatInputBoxHandle,
+  ChatInputBoxProps,
 } from './ChatInputBox/types';
 import { MessageAnchorRail } from './MessageAnchorRail';
 import { MessageList } from './MessageList';
@@ -35,6 +35,7 @@ import { StartupHistoryLoadBanner } from './StartupHistoryLoadBanner';
 import type { StartupHistoryLoadState } from '../types/startupHistory';
 import { CodexPlanActions } from './CodexPlanActions';
 import type { CodexPlanItem } from '../hooks/useCodexPlanState';
+import type { StatusPanelProps } from './StatusPanel/types';
 
 type SubagentHistoryMap = ReturnType<typeof useMessages>['subagentHistories'];
 type ProviderState = ReturnType<typeof useModelProviderState>;
@@ -80,12 +81,11 @@ export interface ChatScreenProps {
   // Status panel
   statusPanelExpanded: boolean;
   forceStatusUpdate: React.Dispatch<React.SetStateAction<number>>;
-  onUndoFile: FileChangeMgmt['handleUndoFile'];
-  onDiscardAll: () => void;
+  fileUndo: StatusPanelProps['fileUndo'];
   onKeepAll: FileChangeMgmt['handleKeepAll'];
 
   // Submit / interrupt / nav
-  onSubmit: (content: string, attachments?: Attachment[]) => void;
+  onSubmit: NonNullable<ChatInputBoxProps['onSubmit']>;
   onInterrupt: () => void;
   onRewind: () => void;
   onNavigateToProviderSettings: () => void;
@@ -144,6 +144,8 @@ export interface ChatScreenProps {
   codexCompactionPending?: boolean;
   codexCompactionStartedAt?: number | null;
   codexTurnActive?: boolean;
+  /** A background follow-up turn is producing output outside any user turn. */
+  claudeFollowUpActive?: boolean;
   onExecuteCodexPlan?: () => void;
   onContinueCodexPlan?: () => void;
 }
@@ -164,7 +166,7 @@ export const ChatScreen = ({
   messageNodeMapRef, userCollapsedRef, messageListRef, isAutoScrollingRef,
   anchorCollapsedCount, setAnchorCollapsedCount, onMessageNodeRef,
   statusPanelExpanded, forceStatusUpdate,
-  onUndoFile, onDiscardAll, onKeepAll,
+  fileUndo, onKeepAll,
   onSubmit, onInterrupt, onRewind,
   onNavigateToProviderSettings, onProviderSelect,
   currentProvider, selectedModel, permissionMode, selectedAgent,
@@ -181,6 +183,7 @@ export const ChatScreen = ({
   codexCompactionPending = false,
   codexCompactionStartedAt = null,
   codexTurnActive = false,
+  claudeFollowUpActive = false,
   onExecuteCodexPlan, onContinueCodexPlan,
 }: ChatScreenProps) => {
   const { t } = useTranslation();
@@ -189,11 +192,12 @@ export const ChatScreen = ({
   // codexTurnActive mirrors the native FIFO (operationQueued → operationDone), so
   // a turn that is really running — including plan execution, which never
   // claims `loading` — keeps its stop button even when `loading` missed the
-  // stream lifecycle.
-  const waiting = loading || codexCompactionPending || codexTurnActive;
+  // stream lifecycle. claudeFollowUpActive does the same for a background
+  // follow-up turn, which streams via inter-turn fragments without `loading`.
+  const waiting = loading || codexCompactionPending || codexTurnActive || claudeFollowUpActive;
   const { currentSessionId } = useSession();
   const sessionSuppliers = useSessionSuppliers(currentProvider,
-    loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending);
+    loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
   const sessionThinking = sessionSuppliers.thinkingSettings;
   const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
   const messageKeySnapshot = useMemo(
@@ -221,7 +225,7 @@ export const ChatScreen = ({
     () => messages.reduce((count, message) => count + (message.type === 'error' ? 1 : 0), 0),
     [messages],
   );
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[]) => {
+  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, target) => {
     if (shouldToggleCodexPet(currentProvider, content, attachments?.length ?? 0)) {
       togglePet();
       setDraftInput('');
@@ -231,7 +235,7 @@ export const ChatScreen = ({
       );
       return;
     }
-    onSubmit(content, attachments);
+    onSubmit(content, attachments, target);
   }, [addToast, currentProvider, onSubmit, petEnabled, setDraftInput, t, togglePet]);
 
   // Signal that the search hook can listen to for re-scanning. Combines
@@ -372,8 +376,7 @@ export const ChatScreen = ({
           currentProvider={currentProvider}
           expanded={statusPanelExpanded}
           isStreaming={streamingActive}
-          onUndoFile={onUndoFile}
-          onDiscardAll={onDiscardAll}
+          fileUndo={fileUndo}
           onKeepAll={onKeepAll}
         />
       </StatusPanelErrorBoundary>

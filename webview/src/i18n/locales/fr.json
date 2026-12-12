@@ -63,6 +63,8 @@
   "common": {
     "ready": "Prêt",
     "loading": "Chargement",
+    "expand": "Développer",
+    "collapse": "Réduire",
     "save": "Enregistrer",
     "cancel": "Annuler",
     "confirm": "Confirmer",
@@ -134,6 +136,7 @@
     "noAvailableAgents": "Aucun agent disponible",
     "collapse": "Réduire",
     "expand": "Développer",
+    "bridgeUnavailable": "La passerelle n’est pas disponible pour le moment",
     "backToTop": "Retour en haut",
     "backToBottom": "Retour en bas",
     "refresh": "Actualiser",
@@ -268,13 +271,20 @@
       "tooltipWindow": "{{period}} · {{percent}} utilisé",
       "tooltipReset": "Réinitialisation : {{value}} (heure locale)",
       "clickToSwitch": "Cliquez pour changer de période",
-      "worstHint": "Le point montre la pire fenêtre ({{color}})",
-      "paceColors": {
-        "green": "vert",
-        "yellow": "jaune",
-        "red": "rouge",
-        "neutral": "inconnu"
+      "remaining": "Reste",
+      "status": {
+        "fast": "Rythme rapide",
+        "steady": "Rythme normal",
+        "slow": "Rythme lent",
+        "low": "Quota faible",
+        "empty": "Épuisé",
+        "unused": "Inutilisé",
+        "unknown": "Rythme inconnu",
+        "stale": "Dernier relevé"
       },
+      "resetIn": "Réinitialisation dans {{time}}",
+      "forecast": "À ce rythme, le quota sera épuisé dans environ {{time}}, soit {{early}} avant la réinitialisation.",
+      "updated": "Mis à jour le {{time}}",
       "stale": "Les données peuvent être obsolètes (échec de l'actualisation)"
     }
   },
@@ -1390,6 +1400,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Workflow natif Claude avec délégation automatique des tâches. Conserve le niveau de raisonnement choisi."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Exécute les commandes Gemini CLI dans le sandbox du terminal (--sandbox). S'applique au tour suivant."
     }
   },
   "askUserQuestion": {
@@ -1876,6 +1890,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "Les modifications enregistrées ont changé. Vérifiez-les de nouveau avant de les annuler.",
     "todoTab": "Plan",
     "tasksTab": "Tâches",
     "subagentTab": "Sous-agent",

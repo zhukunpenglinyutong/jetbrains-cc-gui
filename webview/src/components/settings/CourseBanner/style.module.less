@@ -1,0 +1,152 @@
+.banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-course-banner-border);
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--color-course-banner-bg-strong), var(--color-course-banner-bg) 60%, transparent);
+  transition: border-color 0.15s;
+
+  &:hover {
+    border-color: var(--color-course-banner-accent);
+  }
+}
+
+// Keeps the button clear of the corner close icon.
+.dismissible {
+  padding-right: 30px;
+}
+
+.icon {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--color-course-banner-bg-strong);
+  color: var(--color-course-banner-accent);
+
+  :global(.codicon) {
+    font-size: 18px;
+  }
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.titleText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0 5px;
+  border: 1px solid var(--color-course-banner-border);
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  color: var(--color-course-banner-accent);
+}
+
+.subtitle {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-tertiary);
+}
+
+.cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 4px;
+  background: var(--color-course-banner-cta);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+
+  :global(.codicon) {
+    font-size: 12px;
+  }
+
+  &:hover {
+    background: var(--color-course-banner-cta-hover);
+  }
+}
+
+.close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+
+  :global(.codicon) {
+    font-size: 12px;
+  }
+
+  &:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+}
+
+.cta,
+.close {
+  &:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+}
+
+.confirmHint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-primary);
+
+  :global(.codicon) {
+    margin-top: 1px;
+    font-size: 16px;
+    color: var(--color-course-banner-accent);
+  }
+}

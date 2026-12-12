@@ -58,7 +58,18 @@ public class SaveAsTemplateAction extends ChatToolWindowAction {
             }
         }
 
-        // Create template from current session state
+        templateService.saveTemplate(createTemplate(templateName, session));
+
+        showInfoMessage(
+                project,
+                ClaudeCodeGuiBundle.message("template.save.success", templateName),
+                ClaudeCodeGuiBundle.message("template.save.success.title")
+        );
+
+        LOG.info("Saved session template: " + templateName);
+    }
+
+    static SessionTemplate createTemplate(String templateName, ClaudeSession session) {
         SessionTemplate template = new SessionTemplate(
             templateName,
             session.getProvider(),
@@ -70,17 +81,8 @@ public class SaveAsTemplateAction extends ChatToolWindowAction {
         );
 
         template.setClaudeUltracode(session.isClaudeUltracode());
-
-        // Save template
-        templateService.saveTemplate(template);
-
-        showInfoMessage(
-                project,
-                ClaudeCodeGuiBundle.message("template.save.success", templateName),
-                ClaudeCodeGuiBundle.message("template.save.success.title")
-        );
-
-        LOG.info("Saved session template: " + templateName);
+        template.setGeminiSandbox(session.getGeminiSandbox());
+        return template;
     }
 
     void handleNoActiveSession(Project project) {

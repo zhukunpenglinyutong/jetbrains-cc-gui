@@ -16,6 +16,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
+import { prepareZcodeEnv } from './zcode-config.js';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
@@ -26,16 +27,19 @@ export class ZcodeAppServerClient extends EventEmitter {
    * @param {string} opts.cliPath   path to zcode.cjs
    * @param {string} [opts.cwd]     child working directory
    * @param {object} [opts.env]     full environment for the child
+   * @param {object|null} [opts.activeProvider] provider snapshot for the launch
    * @param {(method: string, params: object) => Promise<object>} [opts.onReverseRequest]
    *        async handler for server-initiated requests; throw {code,message}
    *        to reply with a JSON-RPC error.
    */
-  constructor({ nodePath, cliPath, cwd, env, onReverseRequest } = {}) {
+  constructor({ nodePath, cliPath, cwd, env, activeProvider, onReverseRequest } = {}) {
     super();
     this.nodePath = nodePath || 'node';
     this.cliPath = cliPath;
     this.cwd = cwd;
     this.env = env;
+    this.activeProvider = activeProvider;
+    this.disposeEnv = null;
     this.onReverseRequest = onReverseRequest || null;
 
     this.child = null;
@@ -57,22 +61,36 @@ export class ZcodeAppServerClient extends EventEmitter {
 
     this.exited = false;
     this.exitError = null;
-    this.child = spawn(this.nodePath, [this.cliPath, 'app-server'], {
-      cwd: this.cwd,
-      env: this.env || process.env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      // Own process group on POSIX so close() can reap the whole tree
-      // (the server forks helper children that otherwise linger).
-      detached: process.platform !== 'win32',
-    });
+    const launch = this.env ? { env: this.env } : prepareZcodeEnv(this.activeProvider);
+    this.disposeEnv = launch.dispose;
+    try {
+      this.child = spawn(this.nodePath, [this.cliPath, 'app-server'], {
+        cwd: this.cwd,
+        env: launch.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // Own process group on POSIX so close() can reap the whole tree
+        // (the server forks helper children that otherwise linger).
+        detached: process.platform !== 'win32',
+      });
+    } catch (err) {
+      this.#handleExit(err);
+      throw err;
+    }
 
-    this.child.on('error', (err) => this.#handleExit(err));
-    this.child.on('exit', (code, signal) => {
-      this.#handleExit(new Error(`zcode app-server exited (code=${code}, signal=${signal})`));
+    const child = this.child;
+    const handleExit = (err) => {
+      // An earlier close() may still be reaping a child after restart.
+      if (this.child === child) this.#handleExit(err);
+    };
+    child.on('error', handleExit);
+    child.on('exit', (code, signal) => {
+      handleExit(new Error(`zcode app-server exited (code=${code}, signal=${signal})`));
     });
 
     const outRl = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
-    outRl.on('line', (line) => this.#handleLine(line));
+    outRl.on('line', (line) => {
+      if (this.child === child && !this.exited) this.#handleLine(line);
+    });
 
     // stderr: drain unconditionally; surface lines for diagnostics and API
     // error detection (429/quota surface here before any RPC error does).
@@ -179,6 +197,8 @@ export class ZcodeAppServerClient extends EventEmitter {
   #handleExit(err) {
     if (this.exited) return;
     this.exited = true;
+    this.disposeEnv?.();
+    this.disposeEnv = null;
     this.exitError = err;
     for (const [id, entry] of this.pending) {
       clearTimeout(entry.timer);
@@ -190,6 +210,7 @@ export class ZcodeAppServerClient extends EventEmitter {
 
   /** Kill the app-server and its helpers; reject all pending requests. */
   close() {
+    if (this.exited) return;
     if (!this.child) {
       this.#handleExit(new Error('zcode app-server closed'));
       return;

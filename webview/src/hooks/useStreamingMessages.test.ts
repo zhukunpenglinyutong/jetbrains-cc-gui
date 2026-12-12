@@ -14,6 +14,19 @@ const getRenderedBlocks = (message: ClaudeMessage) =>
     localizeMessage,
   );
 
+// Enumerate every way the bridge can coalesce adjacent deltas, in order.
+function* deltaBatches(tokens: string[]): Generator<string[]> {
+  if (tokens.length === 0) {
+    yield [];
+    return;
+  }
+  for (let size = 1; size <= tokens.length; size++) {
+    for (const rest of deltaBatches(tokens.slice(size))) {
+      yield [tokens.slice(0, size).join(''), ...rest];
+    }
+  }
+}
+
 describe('useStreamingMessages', () => {
   it('sets .content from streamingContentRef and syncs a single raw text block', () => {
     const { result } = renderHook(() => useStreamingMessages());
@@ -26,7 +39,7 @@ describe('useStreamingMessages', () => {
       isStreaming: false,
       raw: {
         message: {
-          content: [{ type: 'text', text: 'Backend text' }],
+          content: [{ type: 'text', text: 'Hello' }],
         },
       },
     };
@@ -255,6 +268,45 @@ describe('useStreamingMessages', () => {
     expect(rawContent[2]).toMatchObject({ type: 'thinking', thinking: 'Now I need...' });
   });
 
+  it('places new thinking before the first tool and new prose after it', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const tool = { type: 'tool_use', name: 'Read', id: 'tool', input: {} } as const;
+    stream.streamingThinkingRef.current = 'Plan';
+    stream.streamingContentRef.current = 'Answer';
+    const patched = stream.patchAssistantForStreaming({ type: 'assistant', raw: { content: [tool] } });
+    expect(stream.extractRawBlocks(patched.raw)).toEqual([
+      { type: 'thinking', thinking: 'Plan', text: 'Plan' }, tool, { type: 'text', text: 'Answer' },
+    ]);
+  });
+
+  it('keeps closed prose intact when only a thinking block follows it', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const blocks = [{ type: 'text', text: 'Intro' } as const, { type: 'thinking', thinking: 'Plan' } as const];
+    stream.streamingContentRef.current = 'IntroNext';
+    const patched = stream.patchAssistantForStreaming({ type: 'assistant', raw: { content: blocks } });
+    expect(patched.content).toBe('IntroNext');
+    expect(stream.extractRawBlocks(patched.raw)).toBe(blocks);
+    expect(blocks[0]).toEqual({ type: 'text', text: 'Intro' });
+  });
+
+  it('reads text-only thinking segments and extends just the matching tail in both fields', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const first = { type: 'thinking', text: 'First' } as const;
+    const last = { type: 'thinking', text: 'Sec', native: true } as const;
+    const blocks = [first, last];
+    const assistant: ClaudeMessage = { type: 'assistant', raw: { content: blocks } };
+    stream.streamingThinkingRef.current = 'FirstDifferent';
+    expect(stream.extractRawBlocks(stream.patchAssistantForStreaming(assistant).raw)).toBe(blocks);
+    stream.streamingThinkingRef.current = 'FirstSecond';
+    const patched = stream.extractRawBlocks(stream.patchAssistantForStreaming(assistant).raw);
+    expect(patched[0]).toBe(first);
+    expect(patched[1]).toEqual({ ...last, text: 'Second', thinking: 'Second' });
+    expect(last.text).toBe('Sec');
+  });
+
   it('appends streamed text after trailing tool_use blocks instead of moving the tool card to the bottom', () => {
     const { result } = renderHook(() => useStreamingMessages());
 
@@ -383,6 +435,140 @@ describe('useStreamingMessages', () => {
 
     expect(rawContent.map((block) => block.thinking)).toEqual(['First', 'Second']);
   });
+
+  it('keeps thinking segments in order across consecutive tool calls and a lagging snapshot', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const firstThinking = { type: 'thinking', thinking: 'Plan the first call' } as const;
+    const firstText = { type: 'text', text: 'Checking the first result.' } as const;
+    const firstTool = { type: 'tool_use', id: 'first-tool', name: 'Read', input: {} } as const;
+    const secondThinking = { type: 'thinking', thinking: 'Plan the second call' } as const;
+    const secondTool = { type: 'tool_use', id: 'second-tool', name: 'Read', input: {} } as const;
+    const finalThinking = { type: 'thinking', thinking: 'Combine both results' } as const;
+    const firstSnapshot: ClaudeMessage = {
+      type: 'assistant',
+      content: firstText.text,
+      raw: { message: { content: [firstThinking, firstText, firstTool] } },
+    };
+    const renderedBlocks = (snapshot: ClaudeMessage) => stream.extractRawBlocks(stream.patchAssistantForStreaming(snapshot).raw)
+      .map(block => block.thinking ?? block.text ?? block.id);
+
+    stream.streamingThinkingRef.current = firstThinking.thinking;
+    stream.recordStreamingBlockReset();
+    stream.streamingContentRef.current = firstText.text;
+    stream.recordStreamingBlockReset();
+    expect(renderedBlocks(firstSnapshot)).toEqual([firstThinking.thinking, firstText.text, firstTool.id]);
+
+    stream.streamingThinkingRef.current += secondThinking.thinking;
+    expect(renderedBlocks(firstSnapshot)).toEqual([firstThinking.thinking, firstText.text, firstTool.id, secondThinking.thinking]);
+
+    stream.recordStreamingBlockReset();
+    const secondSnapshot: ClaudeMessage = {
+      ...firstSnapshot,
+      raw: { message: { content: [firstThinking, firstText, firstTool, secondThinking, secondTool] } },
+    };
+    stream.streamingThinkingRef.current += finalThinking.thinking;
+    expect(renderedBlocks(secondSnapshot)).toEqual([
+      firstThinking.thinking, firstText.text, firstTool.id, secondThinking.thinking, secondTool.id, finalThinking.thinking,
+    ]);
+  });
+
+  it.each(['text', 'thinking'] as const)(
+    'grows a trailing %s block after the backend revises a closed block',
+    (kind) => {
+      const { result } = renderHook(() => useStreamingMessages());
+      const stream = result.current;
+      const buffer = kind === 'text' ? stream.streamingContentRef : stream.streamingThinkingRef;
+      const block = (value: string) => kind === 'text' ? { type: kind, text: value } : { type: kind, thinking: value };
+      const first = 'Before';
+      const revised = 'Before (revised by the backend)';
+      const partialTail = 'The ans';
+      const completeTail = 'The answer starts here';
+      const tool = { type: 'tool_use', name: 'Read', id: 'tool', input: {} } as const;
+      buffer.current = first;
+      stream.recordStreamingBlockReset();
+      buffer.current += completeTail;
+      const message: ClaudeMessage = {
+        type: 'assistant',
+        content: kind === 'text' ? revised + partialTail : '',
+        raw: { message: { content: [block(revised), tool, block(partialTail)] } },
+      };
+
+      const patched = stream.patchAssistantForStreaming(message);
+
+      expect(stream.extractRawBlocks(patched.raw)).toMatchObject([block(revised), tool, block(completeTail)]);
+      expect(patched.content).toBe(kind === 'text' ? revised + completeTail : '');
+      expect(buffer.current).toBe(first + completeTail);
+
+      if (kind === 'text') {
+        // The bridge's snapshot merge can supply the buffered text in .content.
+        expect(stream.patchAssistantForStreaming({ ...message, content: buffer.current })).toMatchObject({
+          content: revised + completeTail,
+          raw: patched.raw,
+        });
+      }
+      buffer.current = first + 'An unrelated tail';
+      expect(stream.extractRawBlocks(stream.patchAssistantForStreaming(message).raw)).toEqual(
+        stream.extractRawBlocks(message.raw),
+      );
+    },
+  );
+
+  it.each(['text', 'thinking'] as const)(
+    'preserves tool order and the longest matching %s suffix across delta batches and snapshot replays',
+    (kind) => {
+      const { result } = renderHook(() => useStreamingMessages());
+      const stream = result.current;
+      const active = kind === 'text' ? stream.streamingContentRef : stream.streamingThinkingRef;
+      const block = (value: string) => kind === 'text' ? { type: kind, text: value } : { type: kind, thinking: value };
+      const tokens = ['答', '🚀', 'a', '!'];
+      const tools = ['first', 'second'].map(id => ({ type: 'tool_use', id, name: 'Read', input: { path: id } } as const));
+
+      for (const revised of [false, true]) {
+        const thinking = revised ? 'Updated plan' : 'Plan🤔';
+        const text = revised ? 'Updated intro' : 'Intro📚';
+        const closed = [{ type: 'thinking', thinking } as const, { type: 'text', text } as const, ...tools];
+        const summary = (tail: string) => kind === 'text' ? text + tail : text;
+        // A revised snapshot needs a nonempty prefix to identify the active
+        // block. Without a rewrite the snapshot can lag behind both channels.
+        for (let length = revised ? 1 : 0; length <= tokens.length; length++) {
+          const prefix = tokens.slice(0, length).join('');
+          const snapshot: ClaudeMessage = prefix ? {
+            type: 'assistant',
+            content: summary(prefix),
+            raw: { message: { content: [...closed, block(prefix)] } },
+          } : {
+            type: 'assistant',
+            content: 'Intro',
+            raw: { message: { content: [{ type: 'thinking', thinking: 'Plan' }, { type: 'text', text: 'Intro' }, ...tools] } },
+          };
+          for (const batches of deltaBatches(tokens)) {
+            const scenario = JSON.stringify({ revised, prefix, batches });
+            stream.clearStreamingBlockResets();
+            stream.streamingContentRef.current = '';
+            stream.streamingThinkingRef.current = 'Plan🤔';
+            stream.recordStreamingBlockReset();
+            stream.streamingContentRef.current = 'Intro📚';
+            stream.recordStreamingBlockReset();
+
+            let message = snapshot;
+            let received = '';
+            for (const batch of batches) {
+              received += batch;
+              active.current += batch;
+              message = stream.patchAssistantForStreaming(message);
+              const tail = received.length > prefix.length ? received : prefix;
+              expect(message, scenario).toMatchObject({
+                content: summary(tail),
+                raw: { message: { content: [...closed, block(tail)] } },
+              });
+            }
+            expect(stream.patchAssistantForStreaming(snapshot), scenario).toEqual(message);
+          }
+        }
+      }
+    },
+  );
 
   it('extends a short backend thinking block before adding the next block', () => {
     const { result } = renderHook(() => useStreamingMessages());
@@ -568,6 +754,114 @@ describe('useStreamingMessages', () => {
 
     expect(rawContent[0]).toMatchObject({ thinking: 'Original first' });
     expect(rawContent[2]).toMatchObject({ thinking: 'Original second' });
+  });
+
+  it('preserves the latest thinking block until the buffer can extend its snapshot', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+
+    const assistant: ClaudeMessage = {
+      type: 'assistant',
+      content: '',
+      isStreaming: true,
+      raw: {
+        message: {
+          content: [
+            { type: 'thinking', thinking: 'ABC', text: 'ABC' },
+            { type: 'tool_use', id: 't1', name: 'noop', input: {} },
+            { type: 'thinking', thinking: 'A full thought', text: 'A full thought' },
+          ],
+        },
+      },
+    };
+
+    // A delayed prefix and a divergent buffer both leave the snapshot intact,
+    // even when the divergent buffer is longer than the whole snapshot.
+    for (const buffered of ['ABCA full', 'ABC full thought with live output']) {
+      result.current.streamingThinkingRef.current = buffered;
+      expect(getRenderedBlocks(result.current.patchAssistantForStreaming(assistant))[2])
+        .toMatchObject({ type: 'thinking', thinking: 'A full thought' });
+    }
+
+    result.current.streamingThinkingRef.current = 'ABCA full thought with live output';
+    expect(getRenderedBlocks(result.current.patchAssistantForStreaming(assistant))[2])
+      .toMatchObject({ type: 'thinking', thinking: 'A full thought with live output' });
+  });
+
+  it('does not shrink a fuller snapshot text block when the delta buffer fell behind', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+
+    result.current.streamingContentRef.current = 'Continued text';
+
+    const assistant: ClaudeMessage = {
+      type: 'assistant',
+      content: 'Continued text',
+      isStreaming: true,
+      raw: {
+        message: {
+          content: [
+            { type: 'text', text: 'Continued text and more' },
+          ],
+        },
+      },
+    };
+
+    const patched = result.current.patchAssistantForStreaming(assistant);
+    const rawContent = (patched.raw as any).message.content as ContentBlockTest[];
+
+    expect(rawContent[0]).toMatchObject({ type: 'text', text: 'Continued text and more' });
+  });
+
+  it('keeps previously missing prose before the tool when its snapshot catches up', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const snapshot = (text: string): ClaudeMessage => ({
+      type: 'assistant',
+      content: text,
+      raw: { message: { content: [{ type: 'text', text }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] } },
+    });
+
+    result.current.streamingContentRef.current = 'Before';
+    result.current.patchAssistantForStreaming(snapshot('Before'));
+    result.current.recordStreamingBlockReset();
+
+    const complete = snapshot('Before tool.');
+    expect(getRenderedBlocks(result.current.patchAssistantForStreaming(complete))).toMatchObject([
+      { type: 'text', text: 'Before tool.' },
+      { type: 'tool_use', id: 't1' },
+    ]);
+
+    result.current.streamingContentRef.current = 'Before tool.After tool.';
+    const blocks = getRenderedBlocks(result.current.patchAssistantForStreaming(complete));
+    expect(blocks).toMatchObject([
+      { type: 'text', text: 'Before tool.' },
+      { type: 'tool_use', id: 't1' },
+      { type: 'text', text: 'After tool.' },
+    ]);
+  });
+
+  it('keeps a trailing snapshot text block when buffered text diverges', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    result.current.streamingContentRef.current = 'Partial. A longer divergent buffer.';
+    const assistant: ClaudeMessage = {
+      type: 'assistant', content: 'Corrected.',
+      raw: { message: { content: [{ type: 'text', text: 'Corrected.' }] } },
+    };
+
+    const patched = result.current.patchAssistantForStreaming(assistant);
+    expect(patched.content).toBe('Corrected.');
+    expect(getRenderedBlocks(patched)).toMatchObject([{ type: 'text', text: 'Corrected.' }]);
+  });
+
+  it('uses raw snapshot text when the summary and a divergent delta share a shorter prefix', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    result.current.streamingContentRef.current = 'Read a different message.';
+    const assistant: ClaudeMessage = {
+      type: 'assistant', content: 'Read',
+      raw: { message: { content: [{ type: 'text', text: 'Read the full snapshot.' }] } },
+    };
+
+    const patched = result.current.patchAssistantForStreaming(assistant);
+    expect(patched.content).toBe('Read the full snapshot.');
+    expect(getRenderedBlocks(patched)).toMatchObject([{ type: 'text', text: 'Read the full snapshot.' }]);
   });
 
   it('does not overwrite a finalized thinking block when the new turn block has not arrived yet', () => {

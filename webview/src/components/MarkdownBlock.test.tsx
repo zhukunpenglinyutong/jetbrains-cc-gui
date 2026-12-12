@@ -1402,4 +1402,32 @@ describe('MarkdownBlock linkify integration', () => {
     const single = render(<MarkdownBlock content={'- a\n# Heading\n\n  intro\n\n    <Widget>'} />);
     expect(single.container.querySelector('pre code')?.textContent).toContain('<Widget>');
   });
+
+  it('lets each block follow the text direction and keeps code LTR', () => {
+    // Issue #2122: the chat had no base direction, so RTL paragraphs (Persian,
+    // Arabic, Hebrew) aligned and punctuated like LTR text. Each top-level
+    // block decides its own direction; code must stay LTR inside RTL messages.
+    const view = render(
+      <MarkdownBlock content={'سلام دنیا\n\n```ts\nconst x = 1;\n```'} />,
+    );
+
+    const blocks = Array.from(view.container.querySelectorAll('.md-block'));
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const block of blocks) {
+      expect(block.getAttribute('dir')).toBe('auto');
+    }
+    expect(view.container.querySelector('pre')?.getAttribute('dir')).toBe('ltr');
+  });
+
+  it('marks inline code and math LTR so they do not decide the block direction', () => {
+    // dir="auto" skips only descendants that carry their own dir attribute; CSS
+    // direction does not count. Without it this Persian sentence is laid out LTR
+    // because its first strong character is the "n" of `npm`.
+    const view = render(
+      <MarkdownBlock content={'`npm install` را اجرا کنید و $a - b$ را ببینید.'} />,
+    );
+
+    expect(view.container.querySelector('code')?.getAttribute('dir')).toBe('ltr');
+    expect(view.container.querySelector('.katex')?.getAttribute('dir')).toBe('ltr');
+  });
 });

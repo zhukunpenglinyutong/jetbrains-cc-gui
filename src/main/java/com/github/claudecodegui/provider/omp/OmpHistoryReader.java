@@ -1,12 +1,12 @@
 package com.github.claudecodegui.provider.omp;
 
 import com.github.claudecodegui.bridge.NodeDetector;
-import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.github.claudecodegui.provider.common.HistoryCancellation;
+import com.github.claudecodegui.provider.common.HistoryMessages;
+import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.github.claudecodegui.util.PlatformUtils;
 import com.github.claudecodegui.util.WslPathUtil;
 import com.google.gson.Gson;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -450,7 +450,7 @@ public class OmpHistoryReader {
                     }
                     usage.finishTurn();
                     counter++;
-                    messages.add(buildUserTextMessage(text, entryId != null ? entryId : "omp-user-" + counter));
+                    messages.add(HistoryMessages.userText(text, entryId != null ? entryId : "omp-user-" + counter));
                 } else if ("assistant".equals(role)) {
                     List<JsonObject> fromAssistant = convertAssistantMessage(message, entryId, counter, ctx);
                     counter += fromAssistant.size();
@@ -464,14 +464,14 @@ public class OmpHistoryReader {
                     OmpToolMapper.Mapped mapped = ctx.pending.remove(callId);
                     if (mapped != null && !mapped.toolResults.isEmpty()) {
                         for (JsonObject result : mapped.toolResults) {
-                            messages.add(buildToolResultMessage(
+                            messages.add(HistoryMessages.toolResult(
                                     result.get("tool_use_id").getAsString(),
                                     result.get("content").getAsString(),
                                     result.get("is_error").getAsBoolean()));
                         }
                     } else {
                         OmpToolMapper.ToolResult result = toToolResult(message);
-                        messages.add(buildToolResultMessage(callId, result.text, result.isError));
+                        messages.add(HistoryMessages.toolResult(callId, result.text, result.isError));
                     }
                 }
             }
@@ -606,13 +606,13 @@ public class OmpHistoryReader {
                 // Flush pending text/thinking before tool use so order is preserved.
                 if (thinkBuf.length() > 0) {
                     n++;
-                    out.add(buildAssistantThinkingMessage(thinkBuf.toString(),
+                    out.add(HistoryMessages.assistantThinking(thinkBuf.toString(),
                             entryId != null ? entryId + "-think-" + n : "omp-think-" + n));
                     thinkBuf.setLength(0);
                 }
                 if (textBuf.length() > 0) {
                     n++;
-                    out.add(buildAssistantTextMessage(textBuf.toString(),
+                    out.add(HistoryMessages.assistantText(textBuf.toString(),
                             entryId != null ? entryId + "-text-" + n : "omp-text-" + n));
                     textBuf.setLength(0);
                 }
@@ -647,7 +647,7 @@ public class OmpHistoryReader {
                         toolId, name, input, callResult, ctx.cwd, ctx.home);
                 ctx.pending.put(toolId, mapped);
                 for (JsonObject use : mapped.toolUses) {
-                    out.add(buildToolUseMessage(
+                    out.add(HistoryMessages.toolUse(
                             use.get("id").getAsString(),
                             use.get("name").getAsString(),
                             use.getAsJsonObject("input")));
@@ -656,97 +656,15 @@ public class OmpHistoryReader {
         }
         if (thinkBuf.length() > 0) {
             n++;
-            out.add(buildAssistantThinkingMessage(thinkBuf.toString(),
+            out.add(HistoryMessages.assistantThinking(thinkBuf.toString(),
                     entryId != null ? entryId + "-think-" + n : "omp-think-" + n));
         }
         if (textBuf.length() > 0) {
             n++;
-            out.add(buildAssistantTextMessage(textBuf.toString(),
+            out.add(HistoryMessages.assistantText(textBuf.toString(),
                     entryId != null ? entryId + "-text-" + n : "omp-text-" + n));
         }
         return out;
-    }
-
-    private static JsonObject buildUserTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildAssistantTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildAssistantThinkingMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "thinking");
-        block.addProperty("thinking", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildToolUseMessage(String id, String name, JsonObject input) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_use");
-        block.addProperty("id", id);
-        block.addProperty("name", name);
-        block.add("input", input != null ? input : new JsonObject());
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildToolResultMessage(String toolUseId, String contentText, boolean isError) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_result");
-        block.addProperty("tool_use_id", toolUseId);
-        block.addProperty("is_error", isError);
-        block.addProperty("content", contentText != null ? contentText : "");
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
     }
 
     private static String extractTextBlocks(JsonElement content) {

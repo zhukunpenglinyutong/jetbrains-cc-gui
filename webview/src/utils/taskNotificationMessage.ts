@@ -71,6 +71,8 @@ export function collectTaskEventsFromMessages(messages: ClaudeMessage[]): TaskEv
   const derived: TaskEventMap = {};
   for (const message of messages) {
     if (message.type !== 'user') continue;
+    // Summary text can quote a task's old state as part of the transcript.
+    if (typeof message.raw === 'object' && message.raw?.isCompactSummary) continue;
     const content = typeof message.content === 'string' ? message.content : '';
     if (!content.includes(TASK_NOTIFICATION_MARKER)) continue;
     const event = parseTaskNotificationXml(content);

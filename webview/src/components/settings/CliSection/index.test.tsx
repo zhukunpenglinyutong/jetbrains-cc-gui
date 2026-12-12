@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CliSection from './index';
 import {
@@ -42,7 +42,6 @@ const translations: Record<string, string> = {
   'settings.cli.tools.gemini.name': 'Antigravity CLI',
   'settings.cli.tools.gemini.description': 'Antigravity desc',
   'settings.cli.dsh.groupTitle': 'DeepSeek Harness',
-  'settings.cli.dsh.cliRowTitle': 'CLI install',
   'settings.cli.installDialog.title': 'Install {{name}}',
   'settings.cli.installDialog.lead': 'Lead {{name}} {{binary}}',
   'settings.cli.installDialog.stepOpenTerminal': 'Open terminal',
@@ -53,6 +52,10 @@ const translations: Record<string, string> = {
   'settings.cli.installDialog.windowsCommand': 'Windows',
   'settings.cli.installDialog.altCommand': 'Alt',
   'settings.cli.installDialog.openDocs': 'Docs',
+  'settings.cli.tools.minimax.name': 'MiniMax Code',
+  'settings.cli.tools.minimax.description': 'MiniMax desc',
+  'settings.cli.tools.zcode.name': 'ZCode',
+  'settings.cli.tools.zcode.description': 'ZCode desc',
   'common.close': 'Close',
   'common.gotIt': 'Got it',
 };
@@ -166,30 +169,62 @@ describe('CliSection', () => {
     expect(screen.getByText('DeepSeek Harness')).toBeTruthy();
     expect(screen.getByText('Antigravity CLI')).toBeTruthy();
     expect(screen.getByText('/Users/test/.local/bin/agy')).toBeTruthy();
-    expect(screen.getByText('CLI install')).toBeTruthy();
-    expect(screen.queryByText('One product, two steps')).toBeNull();
     expect(screen.getByText('v1.2.3')).toBeTruthy();
     expect(screen.getByText('/Users/test/.grok/bin/grok')).toBeTruthy();
     expect(screen.getByText('More coming soon')).toBeTruthy();
 
-    const group = screen.getByTestId('dsh-group');
-    const harness = screen.getByText('DeepSeek Harness');
-    const cliRow = screen.getByText('CLI install');
+    // Installed and missing tools are split into two groups; tools without a
+    // status entry (codex, minimax, zcode) count as missing.
+    const installedGroup = screen.getByTestId('cli-installed-group');
+    const missingGroup = screen.getByTestId('cli-missing-group');
+    expect(within(installedGroup).getByText('Installed · 5')).toBeTruthy();
+    expect(within(missingGroup).getByText('Not installed · 5')).toBeTruthy();
+    for (const name of ['Grok CLI', 'OpenCode', 'OMP CLI', 'DeepSeek Harness', 'Antigravity CLI']) {
+      expect(installedGroup.contains(screen.getByText(name))).toBe(true);
+    }
+    for (const name of ['Kimi CLI', 'PI CLI', 'Codex CLI']) {
+      expect(missingGroup.contains(screen.getByText(name))).toBe(true);
+    }
+
+    // The DSH host connection is a sub-row of the DeepSeek Harness row.
+    const harnessToggle = screen.getByRole('button', { name: /DeepSeek Harness/ });
+    const harnessItem = harnessToggle.parentElement!.parentElement!;
     const connection = screen.getByTestId('dsh-connection-card');
-    expect(group.contains(harness)).toBe(true);
-    expect(group.contains(cliRow)).toBe(true);
-    expect(group.contains(connection)).toBe(true);
-    expect(cliRow.compareDocumentPosition(connection) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(harnessItem.contains(connection)).toBe(true);
+    expect(harnessToggle.compareDocumentPosition(connection) & Node.DOCUMENT_POSITION_FOLLOWING)
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
-    // Review fix L1: the Gemini idle-reap card is mounted (and only mounted)
-    // under an installed Gemini CLI row — the webview half of story 1.10's
-    // settings chain. Its own behavior lives in GeminiIdleReapCard.test.tsx;
-    // here only the mount/placement wiring is pinned.
-    const reapCard = screen.getByTestId('gemini-idle-reap-card');
-    const geminiRow = screen.getByText('Antigravity CLI');
-    expect(geminiRow.compareDocumentPosition(reapCard) & Node.DOCUMENT_POSITION_FOLLOWING)
-      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // Review fix L1: the Gemini idle-reap field is mounted (and only mounted)
+    // in the details of an installed Gemini CLI row — the webview half of
+    // story 1.10's settings chain. Its own behavior lives in
+    // GeminiIdleReapCard.test.tsx; here only the mount/placement wiring is pinned.
+    expect(screen.queryByTestId('gemini-idle-reap-card')).toBeNull();
+    const geminiToggle = screen.getByRole('button', { name: /Antigravity CLI/ });
+    fireEvent.click(geminiToggle);
+    const geminiDetails = document.getElementById(geminiToggle.getAttribute('aria-controls')!)!;
+    expect(geminiDetails.contains(screen.getByTestId('gemini-idle-reap-card'))).toBe(true);
+  });
+
+  it('collapses and re-expands the not-installed group', async () => {
+    render(<CliSection />);
+
+    await act(async () => {
+      window.updateCliStatus?.(JSON.stringify({
+        grok: { id: 'grok', name: 'Grok CLI', binaryName: 'grok', installed: false },
+      }));
+    });
+
+    const toggle = screen.getByRole('button', { name: /Not installed · 10/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Grok CLI')).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Grok CLI')).toBeNull();
+    expect(screen.queryByTestId('cli-installed-group')).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(screen.getByText('Grok CLI')).toBeTruthy();
   });
   it('persists switcher visibility when the eye toggle is clicked', async () => {
     render(<CliSection />);
@@ -239,10 +274,11 @@ describe('CliSection', () => {
     });
 
     expect(screen.getByText('DeepSeek Harness')).toBeTruthy();
-    expect(screen.getByText('CLI install')).toBeTruthy();
     expect(screen.queryByText('Install the CLI first')).toBeNull();
     expect(screen.queryByTestId('dsh-connection-card')).toBeNull();
-    // Review fix L1 (negative half): no installed Gemini CLI → no reap card.
+    // Review fix L1 (negative half): no installed Gemini CLI → no reap field,
+    // even with its row expanded.
+    fireEvent.click(screen.getByRole('button', { name: /Antigravity CLI/ }));
     expect(screen.queryByTestId('gemini-idle-reap-card')).toBeNull();
   });
 

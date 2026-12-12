@@ -63,6 +63,8 @@
   "common": {
     "ready": "Pronto",
     "loading": "Carregando",
+    "expand": "Expandir",
+    "collapse": "Recolher",
     "save": "Salvar",
     "cancel": "Cancelar",
     "confirm": "Confirmar",
@@ -134,6 +136,7 @@
     "noAvailableAgents": "Nenhum agente disponível",
     "collapse": "Recolher",
     "expand": "Expandir",
+    "bridgeUnavailable": "A ponte não está disponível agora",
     "backToTop": "Voltar ao topo",
     "backToBottom": "Ir para o final",
     "refresh": "Atualizar",
@@ -268,13 +271,20 @@
       "tooltipWindow": "{{period}} · {{percent}} usado",
       "tooltipReset": "Reinicia em {{value}} (horário local)",
       "clickToSwitch": "Clique para alternar entre janelas",
-      "worstHint": "O ponto mostra a pior janela ({{color}})",
-      "paceColors": {
-        "green": "verde",
-        "yellow": "amarelo",
-        "red": "vermelho",
-        "neutral": "desconhecido"
+      "remaining": "Saldo",
+      "status": {
+        "fast": "Consumo rápido",
+        "steady": "Ritmo normal",
+        "slow": "Consumo lento",
+        "low": "Cota baixa",
+        "empty": "Esgotada",
+        "unused": "Sem uso",
+        "unknown": "Ritmo desconhecido",
+        "stale": "Última leitura"
       },
+      "resetIn": "Redefinição em {{time}}",
+      "forecast": "Nesse ritmo, a cota se esgotará em cerca de {{time}}, {{early}} antes da redefinição.",
+      "updated": "Atualizado em {{time}}",
       "stale": "Os dados podem estar desatualizados (falha na atualização)"
     }
   },
@@ -1528,6 +1538,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Fluxo nativo do Claude com delegação automática de tarefas. Mantém o nível de raciocínio selecionado."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Executa os comandos do Gemini CLI dentro do sandbox do terminal (--sandbox). Aplicado no próximo turno."
     }
   },
   "askUserQuestion": {
@@ -2017,6 +2031,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "As alterações registradas foram atualizadas. Revise-as novamente antes de desfazer.",
     "todoTab": "Plano",
     "tasksTab": "Tarefas",
     "subagentTab": "Subagente",

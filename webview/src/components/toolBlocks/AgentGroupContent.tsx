@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ClaudeContentBlock, ToolResultBlock } from '../../types';
-import { extractAgentResultText, isSubagentHistoryCurrent, parseSpawnAgentMeta } from '../../utils/subagentResult';
+import { extractAgentResultText, isSubagentHistoryCurrent, parseInvokeSubagentChildren, parseSpawnAgentMeta } from '../../utils/subagentResult';
 import { useSubagentHistories } from '../../contexts/SubagentContext';
 import SubagentProcessDetails from '../StatusPanel/SubagentProcessDetails';
 import { ContentBlockRenderer } from '../MessageItem/ContentBlockRenderer';
@@ -30,13 +30,7 @@ function singleChildPrompt(
   if (typeof statePrompt === 'string' && statePrompt) {
     return statePrompt;
   }
-  const subagents = Array.isArray(input?.Subagents)
-    ? (input.Subagents as Array<Record<string, unknown>>)
-    : Array.isArray(input?.subagents)
-      ? (input.subagents as Array<Record<string, unknown>>)
-      : [];
-  const first = subagents[0];
-  if (typeof first?.Prompt === 'string') return first.Prompt;
+  const first = parseInvokeSubagentChildren(input)[0];
   if (typeof first?.prompt === 'string') return first.prompt;
   return typeof input?.prompt === 'string' ? input.prompt : undefined;
 }

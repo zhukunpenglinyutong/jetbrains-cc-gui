@@ -42,6 +42,7 @@ vi.mock('../utils/bridge', () => ({
 }));
 
 beforeEach(() => {
+  vi.clearAllMocks();
   sessionState = {
     currentSessionId: 'session-one',
     historyData: {
@@ -103,3 +104,4 @@ describe('AppHeader regenerate-title button visibility', () => {
     expect(screen.queryByRole('button', { name: 'Regenerate title from conversation' })).toBeNull();
   });
 });
+

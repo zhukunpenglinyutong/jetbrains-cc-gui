@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import { createLocalizeMessage } from '../utils/localizationUtils';
 import { projectCodexQuestionTranscript } from '../utils/codexQuestionTranscript';
+import { hasSameMessagePrefix } from '../utils/messageTail';
+import { clearStaleStreamEndedMarker } from '../utils/streamMarkers';
 import {
   normalizeBlocks as normalizeBlocksUtil,
   getMessageText as getMessageTextUtil,
@@ -9,9 +11,9 @@ import {
   getContentBlocks as getContentBlocksUtil,
   mergeConsecutiveAssistantMessages,
   attachCompactBoundaryMetadata,
+  isCompactBoundaryMessage,
   isTaskNotificationOnlyMessage,
   hasNonHumanOrigin,
-  isCompactRelatedMessage,
   isCompactCommandMessage,
   MESSAGE_TYPES,
 } from '../utils/messageUtils';
@@ -31,62 +33,42 @@ export interface UseMessageProcessingOptions {
 export function useMessageProcessing({ messages, currentSessionId, t }: UseMessageProcessingOptions) {
   const localizeMessage = useMemo(() => createLocalizeMessage(t), [t]);
 
-  // Cache for normalizeBlocks to avoid re-parsing unchanged messages
-  const normalizeBlocksCache = useRef(new WeakMap<object, ClaudeContentBlock[]>());
-  const shouldShowMessageCache = useRef(new WeakMap<object, boolean>());
-  const mergedAssistantMessageCache = useRef(new Map<string, { source: ClaudeMessage[]; merged: ClaudeMessage }>());
+  // Rotate caches before rendering a new session or locale. A post-render
+  // reset would both reuse stale visibility and discard the first fresh pass.
+  const cache = useMemo(() => ({
+    blocks: new WeakMap<object, ClaudeContentBlock[]>(),
+    compact: new WeakMap<ClaudeMessage, ClaudeMessage>(),
+    visible: new WeakMap<ClaudeMessage, ClaudeMessage | null>(),
+    merged: new Map<string, { source: ClaudeMessage[]; merged: ClaudeMessage }>(),
+  }), [currentSessionId, t]);
   // Persistent storage: non-image attachment metadata from sent messages
   const sentAttachmentsRef = useRef(new Map<string, Array<{ fileName: string; mediaType: string }>>());
   const questionProjectionCache = useRef<Parameters<typeof projectCodexQuestionTranscript>[1]>(new WeakMap());
 
-  // Clear cache when dependencies change
   useEffect(() => {
-    normalizeBlocksCache.current = new WeakMap();
-    shouldShowMessageCache.current = new WeakMap();
-    mergedAssistantMessageCache.current = new Map();
     sentAttachmentsRef.current.clear();
-  }, [localizeMessage, t, currentSessionId]);
+  }, [t, currentSessionId]);
 
   const normalizeBlocks = useCallback(
     (raw?: ClaudeRawMessage | string) => {
       if (!raw) return null;
       if (typeof raw === 'object') {
-        const cache = normalizeBlocksCache.current;
-        if (cache.has(raw)) {
-          return cache.get(raw)!;
-        }
+        const cached = cache.blocks.get(raw);
+        if (cached) return cached;
         const result = normalizeBlocksUtil(raw, localizeMessage, t);
         if (result) {
-          cache.set(raw, result);
+          cache.blocks.set(raw, result);
         }
         return result;
       }
       return normalizeBlocksUtil(raw, localizeMessage, t);
     },
-    [localizeMessage, t]
+    [cache, localizeMessage, t]
   );
 
   const getMessageText = useCallback(
     (message: ClaudeMessage) => getMessageTextUtil(message, localizeMessage, t),
     [localizeMessage, t]
-  );
-
-  const shouldShowMessage = useCallback(
-    (message: ClaudeMessage) => shouldShowMessageUtil(message, getMessageText, normalizeBlocks, t),
-    [getMessageText, normalizeBlocks, t]
-  );
-
-  const shouldShowMessageCached = useCallback(
-    (message: ClaudeMessage) => {
-      const cache = shouldShowMessageCache.current;
-      if (cache.has(message)) {
-        return cache.get(message)!;
-      }
-      const result = shouldShowMessage(message);
-      cache.set(message, result);
-      return result;
-    },
-    [shouldShowMessage]
   );
 
   const getContentBlocks = useCallback(
@@ -109,58 +91,73 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     [normalizeBlocks, localizeMessage]
   );
 
-  // Merge assistant fragments before visibility filtering so hidden boundary
-  // messages still separate distinct turns in the rendered timeline.
-  // Also transform non-human origin messages to have 'notification' type
-  // instead of 'user' type so they render correctly (left-aligned, no bubble).
-  // This includes task_notification, hook, agent, queue, channel, etc.
-  const mergedMessages = useMemo(() => {
+  const lastProjection = useRef<{
+    cache: typeof cache;
+    messages: ClaudeMessage[];
+    visible: ClaudeMessage[];
+    prefixLength: number | null;
+    endedTurnId: number | undefined;
+  } | null>(null);
+
+  const projection = useMemo(() => {
+    const visibleRow = (message: ClaudeMessage) => {
+      if (typeof message.raw === 'object' && message.raw?.isCompactSummary) return message;
+      // Null means this immutable message was checked and hidden, undefined means unseen.
+      let row = cache.visible.get(message);
+      if (row === undefined) {
+        if (!shouldShowMessageUtil(message, getMessageText, normalizeBlocks, t)) {
+          row = null;
+        } else if (isTaskNotificationOnlyMessage(message)) {
+          row = { ...message, type: MESSAGE_TYPES.TASK_NOTIFICATION };
+        } else if (hasNonHumanOrigin(message)) {
+          row = { ...message, type: MESSAGE_TYPES.NOTIFICATION };
+        } else {
+          row = message;
+        }
+        cache.visible.set(message, row);
+      }
+      return row;
+    };
+
+    const previous = lastProjection.current;
+    const tail = messages.at(-1);
+    if (previous?.prefixLength != null && previous.cache === cache && tail?.type === 'assistant'
+      && !(typeof tail.raw === 'object' && tail.raw?.isCompactSummary) && !isCompactBoundaryMessage(tail)
+      && hasSameMessagePrefix(previous.messages, messages)) {
+      // Expiry can regroup earlier assistant fragments despite identical inputs.
+      clearStaleStreamEndedMarker();
+      if (previous.endedTurnId === window.__lastStreamEndedTurnId) {
+        const visible = previous.visible.slice();
+        const row = visibleRow(tail);
+        if (row) visible[previous.prefixLength] = row;
+        else visible.length = previous.prefixLength;
+        return { ...previous, messages, visible };
+      }
+    }
+
     // Pair compact_boundary system lines with their compact-summary user line
     // (attaches compactMetadata, drops the metadata-only boundary line).
     const withQuestions = projectCodexQuestionTranscript(messages, questionProjectionCache.current);
-    const withBoundaries = attachCompactBoundaryMetadata(withQuestions).map((message) =>
-      typeof message.raw === 'object' && message.raw?.isCompactSummary
-        ? { ...message, type: MESSAGE_TYPES.NOTIFICATION } : message);
+    const withBoundaries = attachCompactBoundaryMetadata(withQuestions, cache.compact).map((message) => {
+      if (typeof message.raw !== 'object' || !message.raw?.isCompactSummary) return message;
+      const cached = cache.visible.get(message);
+      if (cached) return cached;
+      const summary = { ...message, type: MESSAGE_TYPES.NOTIFICATION };
+      cache.visible.set(message, summary);
+      return summary;
+    });
+    // Merge before filtering so hidden boundaries still separate turns.
     const merged = mergeConsecutiveAssistantMessages(
       withBoundaries,
       normalizeBlocks,
-      mergedAssistantMessageCache.current
+      cache.merged
     );
 
     const visible: ClaudeMessage[] = [];
 
     for (const message of merged) {
-      if (typeof message.raw === 'object' && message.raw?.isCompactSummary) {
-        visible.push(message);
-        continue;
-      }
-      // ── Compact summary → notification ─────────────────────────────────
-      // Must happen before shouldShowMessage because isCompactSummary
-      // messages are filtered out there. Show as left-aligned collapsible
-      // notification block with title, metadata, and expandable summary.
-      // /compact command messages pass through to shouldShowMessage where
-      // hasCommandMessageTag returns true → rendered as normal user message.
-      // stdout messages are hidden by HIDDEN_OUTPUT_TAGS filter.
-      if (message.type === MESSAGE_TYPES.USER && isCompactRelatedMessage(message) && !isTaskNotificationOnlyMessage(message)) {
-        const raw = message.raw;
-        const isCompactSummary = raw && typeof raw === 'object' && 'isCompactSummary' in raw && raw.isCompactSummary;
-        if (isCompactSummary) {
-          visible.push({ ...message, type: MESSAGE_TYPES.NOTIFICATION });
-          continue;
-        }
-      }
-
-      // ── Standard visibility + type transforms ──────────────────────────
-      if (shouldShowMessageCached(message)) {
-        if (message.type === MESSAGE_TYPES.USER && isTaskNotificationOnlyMessage(message)) {
-          visible.push({ ...message, type: MESSAGE_TYPES.TASK_NOTIFICATION });
-        }
-        else if (message.type === MESSAGE_TYPES.USER && hasNonHumanOrigin(message)) {
-          visible.push({ ...message, type: MESSAGE_TYPES.NOTIFICATION });
-        } else {
-          visible.push(message);
-        }
-      }
+      const row = visibleRow(message);
+      if (row) visible.push(row);
     }
 
     // Post-process: ensure /compact command appears before its compact
@@ -187,17 +184,22 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
       }
     }
 
-    return visible;
-    // Note: isTaskNotificationOnlyMessage, hasNonHumanOrigin, isCompactRelatedMessage
-    // are stable module-level pure functions imported from messageUtils — their references
-    // never change, so they don't need to be in the dependency array.
-  }, [messages, shouldShowMessageCached, normalizeBlocks]);
+    // A changed assistant can join a preceding assistant across tool results.
+    // Reuse the prefix only when the merged transcript proves a hard boundary.
+    const independent = tail?.type === 'assistant' && merged.at(-1) === tail && merged.at(-2)?.type !== 'assistant';
+    const prefixLength = independent ? visible.length - Number(visible.at(-1) === tail) : null;
+    return { cache, messages, visible, prefixLength, endedTurnId: window.__lastStreamEndedTurnId };
+  }, [messages, cache, getMessageText, normalizeBlocks, t]);
+
+  useLayoutEffect(() => {
+    lastProjection.current = projection;
+  }, [projection]);
 
   return {
     normalizeBlocks,
     getMessageText,
     getContentBlocks,
-    mergedMessages,
+    mergedMessages: projection.visible,
     sentAttachmentsRef,
   };
 }

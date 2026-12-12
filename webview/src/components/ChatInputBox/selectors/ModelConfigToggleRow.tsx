@@ -1,29 +1,36 @@
-import { useTranslation } from 'react-i18next';
 import Switch from 'antd/es/switch';
 
-interface ModelConfigUltracodeRowProps {
+interface ModelConfigToggleRowProps {
   visible: boolean;
   enabled: boolean;
+  testId: string;
+  label: string;
+  description: string;
   onChange?: (enabled: boolean) => void;
   onHover: () => void;
 }
 
-/** Native Claude workflow setting; it does not change the selected effort. */
-export function ModelConfigUltracodeRow({ visible, enabled, onChange, onHover }: ModelConfigUltracodeRowProps) {
-  const { t } = useTranslation();
+/** Shared boolean switch row inside ModelConfigDropdown with keyboard accessibility. */
+export function ModelConfigToggleRow({
+  visible,
+  enabled,
+  testId,
+  label,
+  description,
+  onChange,
+  onHover,
+}: ModelConfigToggleRowProps) {
   if (!visible) return null;
-  // Native settings readback decides availability; effort levels are independent.
-  const label = t('modelConfig.ultracode.label', { defaultValue: 'Ultracode' });
   return (
     <div
       className="selector-option"
-      data-testid="model-config-option-ultracode"
+      data-testid={testId}
       role="switch"
       aria-label={label}
       aria-checked={enabled}
       tabIndex={0}
       style={{ justifyContent: 'space-between', cursor: 'pointer' }}
-      title={t('modelConfig.ultracode.description', { defaultValue: 'Native Claude workflow with automatic task delegation. Keeps your selected effort.' })}
+      title={description}
       onMouseEnter={onHover}
       onClick={(event) => { event.stopPropagation(); onChange?.(!enabled); }}
       onKeyDown={(event) => {

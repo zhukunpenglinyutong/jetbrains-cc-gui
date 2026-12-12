@@ -2,6 +2,7 @@ package com.github.claudecodegui.provider.pi;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -67,22 +68,20 @@ public class PiHistoryReaderTest {
         assertTrue(listed.get(0).messageCount >= 2);
 
         List<JsonObject> messages = reader.getSessionMessages(sessionId, "C:\\Users\\83429\\project");
-        assertFalse(messages.isEmpty());
-        assertEquals("user", messages.get(0).get("type").getAsString());
-        // assistant text + thinking + tool_use + tool_result
-        assertTrue(messages.size() >= 3);
-
-        boolean hasToolUse = messages.stream().anyMatch(m -> {
-            if (!m.has("message") || !m.get("message").isJsonObject()) {
-                return false;
-            }
-            JsonObject msg = m.getAsJsonObject("message");
-            if (!msg.has("content") || !msg.get("content").isJsonArray()) {
-                return false;
-            }
-            return msg.getAsJsonArray("content").toString().contains("tool_use");
-        });
-        assertTrue(hasToolUse);
+        assertEquals(JsonParser.parseString("""
+                [
+                  {"type":"user","uuid":"m1","message":{"role":"user","content":[
+                    {"type":"text","text":"hello from windows"}]}},
+                  {"type":"assistant","uuid":"m2-think-2","message":{"role":"assistant","content":[
+                    {"type":"thinking","thinking":"hi"}]}},
+                  {"type":"assistant","uuid":"m2-text-3","message":{"role":"assistant","content":[
+                    {"type":"text","text":"你好"}]}},
+                  {"type":"assistant","message":{"role":"assistant","content":[
+                    {"type":"tool_use","id":"tool_1","name":"bash","input":{"command":"dir"}}]}},
+                  {"type":"user","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"tool_1","is_error":false,"content":"file1.txt"}]}}
+                ]
+                """), new Gson().toJsonTree(messages));
 
         assertTrue(reader.deleteSession(sessionId, "C:/Users/83429/project"));
         assertTrue(reader.listSessionsForProject("C:/Users/83429/project").isEmpty());

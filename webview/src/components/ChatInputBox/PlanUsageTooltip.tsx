@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type KeyboardEvent, type ReactNode } from 'react';
 import Tooltip from 'antd/es/tooltip';
 
+const TOOLTIP_WIDTH = 'min(340px, calc(100vw - 16px))';
+
 interface PlanUsageTooltipProps {
   tooltip: string;
+  details?: ReactNode;
+  summary?: ReactNode;
   className: string;
   children: ReactNode;
 }
 
 /** Keep full usage details outside the input's clipping and zoom containers. */
-export function PlanUsageTooltip({ tooltip, className, children }: PlanUsageTooltipProps) {
-  const [open, setOpen] = useState(false);
+export function PlanUsageTooltip({ tooltip, details, summary, className, children }: PlanUsageTooltipProps) {
+  const [mode, setMode] = useState<'closed' | 'preview' | 'pinned'>('closed');
+  const open = mode !== 'closed';
+  const pinned = mode === 'pinned';
   const summaryRef = useRef<HTMLDivElement>(null);
   const detailsRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<ComponentRef<typeof Tooltip>>(null);
@@ -33,17 +39,17 @@ export function PlanUsageTooltip({ tooltip, className, children }: PlanUsageTool
   // Apply alignment again after a new placement or height limit reaches the DOM.
   useLayoutEffect(() => {
     if (open) tooltipRef.current?.forceAlign();
-  }, [open, layout]);
+  }, [open, layout, tooltip]);
 
   useEffect(() => {
     if (!open) return;
     window.addEventListener('resize', updateLayout);
     const observer = new ResizeObserver(updateLayout);
-    const summary = summaryRef.current;
-    if (summary) {
-      observer.observe(summary);
+    const anchor = summaryRef.current;
+    if (anchor) {
+      observer.observe(anchor);
       // Resizing the composer moves the anchor without resizing the summary itself.
-      const composer = summary.closest('.chat-input-box');
+      const composer = anchor.closest('.chat-input-box');
       if (composer) observer.observe(composer);
     }
     return () => {
@@ -52,10 +58,26 @@ export function PlanUsageTooltip({ tooltip, className, children }: PlanUsageTool
     };
   }, [open, updateLayout]);
 
+  useEffect(() => {
+    if (!pinned) return;
+    const dismissOutside = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Node) || summaryRef.current?.contains(target)
+        || detailsRef.current?.closest('.plan-usage-tooltip')?.contains(target)) return;
+      setMode('closed');
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('focusin', dismissOutside, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('focusin', dismissOutside, true);
+    };
+  }, [pinned]);
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!open) return;
     if (event.key === 'Escape') {
-      setOpen(false);
+      setMode('closed');
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -92,31 +114,58 @@ export function PlanUsageTooltip({ tooltip, className, children }: PlanUsageTool
   return (
     <Tooltip
       ref={tooltipRef}
-      title={<div ref={detailsRef} className="plan-usage-details" style={{ maxHeight: layout.maxHeight }}>{tooltip}</div>}
-      trigger={['hover', 'focus']}
+      title={
+        <div
+          ref={detailsRef}
+          className="plan-usage-details"
+          tabIndex={pinned ? -1 : undefined}
+          style={{ maxHeight: layout.maxHeight }}
+          onClick={event => event.stopPropagation()}
+          onKeyDown={handleKeyDown}
+        >
+          {details ?? tooltip}
+        </div>
+      }
+      trigger={pinned ? [] : ['hover', 'focus']}
       placement={layout.placement}
       color="var(--dropdown-bg)"
       classNames={{ root: 'plan-usage-tooltip' }}
-      styles={{ root: { maxWidth: 'min(340px, calc(100vw - 16px))' } }}
+      styles={{ root: { width: details ? TOOLTIP_WIDTH : undefined, maxWidth: TOOLTIP_WIDTH } }}
       mouseEnterDelay={0.15}
-      mouseLeaveDelay={0.1}
+      mouseLeaveDelay={0.2}
       destroyOnHidden
       open={open}
       onOpenChange={(visible) => {
+        if (pinned) return;
         if (visible) updateLayout();
-        setOpen(visible);
+        setMode(visible ? 'preview' : 'closed');
       }}
     >
       <div
         ref={summaryRef}
         className={className}
         role="group"
-        tabIndex={0}
+        tabIndex={summary ? undefined : 0}
         aria-label={tooltip}
         aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown Home End Escape"
         data-tooltip={tooltip}
         onKeyDown={handleKeyDown}
       >
+        {summary && (
+          <button
+            type="button"
+            className="plan-usage-toggle"
+            aria-pressed={pinned}
+            onClick={(event) => {
+              // The composer otherwise takes focus back and dismisses the preview.
+              event.stopPropagation();
+              if (!open) updateLayout();
+              setMode(pinned ? 'closed' : 'pinned');
+            }}
+          >
+            {summary}
+          </button>
+        )}
         {children}
       </div>
     </Tooltip>

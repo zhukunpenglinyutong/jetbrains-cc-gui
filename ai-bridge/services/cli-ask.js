@@ -550,7 +550,6 @@ async function askZcode(prompt, { model, cwd } = {}) {
   const { ZcodeAppServerClient } = await import('./zcode/zcode-appserver-client.js');
   const {
     resolveZcodeCliPath,
-    buildZcodeEnv,
     resolveActiveProvider,
   } = await import('./zcode/zcode-config.js');
 
@@ -572,7 +571,7 @@ async function askZcode(prompt, { model, cwd } = {}) {
     nodePath: process.execPath,
     cliPath,
     cwd: workCwd,
-    env: buildZcodeEnv(),
+    activeProvider: active,
     onReverseRequest: async (method) => {
       if (method === 'session/requestRuntimePreferences') {
         return {

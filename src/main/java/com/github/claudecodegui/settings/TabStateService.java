@@ -210,6 +210,7 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
         public String ompApprovalMode;
         public boolean unread;
         public boolean claudeUltracode;
+        public Boolean geminiSandbox;
         public String reviewTargetId;
 
         public TabSessionState copy() {
@@ -226,6 +227,7 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
             copy.ompApprovalMode = this.ompApprovalMode;
             copy.unread = this.unread;
             copy.claudeUltracode = this.claudeUltracode;
+            copy.geminiSandbox = this.geminiSandbox;
             copy.reviewTargetId = this.reviewTargetId;
             return copy;
         }

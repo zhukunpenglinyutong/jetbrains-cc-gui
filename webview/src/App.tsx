@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOmpRoles } from './hooks/providers/useCliModels';
 import {
@@ -18,6 +18,8 @@ import { createApplyHistoryModel } from './applyHistoryModel';
 import { useAppGlobalEffects } from './useAppGlobalEffects';
 import { useAppChatController } from './useAppChatController';
 import { SubagentStateContext } from './contexts/SubagentContext';
+import { ModelConfigTogglesContext } from './contexts/ModelConfigTogglesContext';
+import { installChatZoomGestures } from './utils/chatZoomGesture';
 
 const App = () => {
   const { t } = useTranslation();
@@ -26,6 +28,10 @@ const App = () => {
   // everything else from UIStateContext is consumed inside the extracted
   // components/hooks (same convention as ChatScreen / AppDialogs).
   const { toasts, dismissToast, currentView, setCurrentView, addToast } = useUIState();
+  useLayoutEffect(() => {
+    if (currentView === 'chat') return installChatZoomGestures();
+  }, [currentView]);
+
   useLayoutEffect(() => {
     // Remount the chat input before the backend replays pending reviews.
     // Settings replaces the chat subtree, so its input callbacks are absent.
@@ -79,7 +85,7 @@ const App = () => {
     subagentHistoryCtxValue, sessionIdCtxValue,
     startupHistoryLoadState,
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
-    handleUndoFile, onDiscardAll, handleKeepAll,
+    fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     createNewSession, loadHistorySession, deleteHistorySession, deleteHistorySessions,
@@ -92,13 +98,19 @@ const App = () => {
     codexCompactionPending,
     codexCompactionStartedAt,
     codexTurnActive,
+    claudeFollowUpActive,
   } = useAppChatController({ model, applyHistoryModel, setPermissionDialogTimeoutSeconds });
 
   const statusPanelExpanded = !userCollapsedRef.current;
+  const modelConfigTogglesCtxValue = useMemo(() => ({
+    geminiSandbox: model.geminiSandbox,
+    onGeminiSandboxChange: model.handleGeminiSandboxChange,
+  }), [model.geminiSandbox, model.handleGeminiSandboxChange]);
 
   // ── Render ──
   return (
     <SubagentStateContext.Provider value={allSubagents}>
+      <ModelConfigTogglesContext.Provider value={modelConfigTogglesCtxValue}>
       <ToastContainer messages={toasts} onDismiss={dismissToast} />
       <AppHeader
         sessionTitle={sessionTitle}
@@ -152,8 +164,7 @@ const App = () => {
           onMessageNodeRef={handleMessageNodeRef}
           statusPanelExpanded={statusPanelExpanded}
           forceStatusUpdate={forceStatusUpdate}
-          onUndoFile={handleUndoFile}
-          onDiscardAll={onDiscardAll}
+          fileUndo={fileUndo}
           onKeepAll={handleKeepAll}
           onSubmit={handleSubmit}
           onInterrupt={interruptSession}
@@ -204,6 +215,7 @@ const App = () => {
           codexCompactionPending={codexCompactionPending}
           codexCompactionStartedAt={codexCompactionStartedAt}
           codexTurnActive={codexTurnActive}
+          claudeFollowUpActive={claudeFollowUpActive}
           onExecuteCodexPlan={onExecuteCodexPlan}
           onContinueCodexPlan={onContinueCodexPlan}
           onLoadSession={loadHistorySession}
@@ -234,6 +246,7 @@ const App = () => {
         permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
         onModeSelect={model.handleModeSelect}
       />
+      </ModelConfigTogglesContext.Provider>
     </SubagentStateContext.Provider>
   );
 };
