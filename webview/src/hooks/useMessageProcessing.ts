@@ -11,7 +11,6 @@ import {
   attachCompactBoundaryMetadata,
   isTaskNotificationOnlyMessage,
   hasNonHumanOrigin,
-  isCompactRelatedMessage,
   isCompactCommandMessage,
   MESSAGE_TYPES,
 } from '../utils/messageUtils';
@@ -31,62 +30,42 @@ export interface UseMessageProcessingOptions {
 export function useMessageProcessing({ messages, currentSessionId, t }: UseMessageProcessingOptions) {
   const localizeMessage = useMemo(() => createLocalizeMessage(t), [t]);
 
-  // Cache for normalizeBlocks to avoid re-parsing unchanged messages
-  const normalizeBlocksCache = useRef(new WeakMap<object, ClaudeContentBlock[]>());
-  const shouldShowMessageCache = useRef(new WeakMap<object, boolean>());
-  const mergedAssistantMessageCache = useRef(new Map<string, { source: ClaudeMessage[]; merged: ClaudeMessage }>());
+  // Rotate caches before rendering a new session or locale. A post-render
+  // reset would both reuse stale visibility and discard the first fresh pass.
+  const cache = useMemo(() => ({
+    blocks: new WeakMap<object, ClaudeContentBlock[]>(),
+    compact: new WeakMap<ClaudeMessage, ClaudeMessage>(),
+    visible: new WeakMap<ClaudeMessage, ClaudeMessage | null>(),
+    merged: new Map<string, { source: ClaudeMessage[]; merged: ClaudeMessage }>(),
+  }), [currentSessionId, t]);
   // Persistent storage: non-image attachment metadata from sent messages
   const sentAttachmentsRef = useRef(new Map<string, Array<{ fileName: string; mediaType: string }>>());
   const questionProjectionCache = useRef<Parameters<typeof projectCodexQuestionTranscript>[1]>(new WeakMap());
 
-  // Clear cache when dependencies change
   useEffect(() => {
-    normalizeBlocksCache.current = new WeakMap();
-    shouldShowMessageCache.current = new WeakMap();
-    mergedAssistantMessageCache.current = new Map();
     sentAttachmentsRef.current.clear();
-  }, [localizeMessage, t, currentSessionId]);
+  }, [t, currentSessionId]);
 
   const normalizeBlocks = useCallback(
     (raw?: ClaudeRawMessage | string) => {
       if (!raw) return null;
       if (typeof raw === 'object') {
-        const cache = normalizeBlocksCache.current;
-        if (cache.has(raw)) {
-          return cache.get(raw)!;
-        }
+        const cached = cache.blocks.get(raw);
+        if (cached) return cached;
         const result = normalizeBlocksUtil(raw, localizeMessage, t);
         if (result) {
-          cache.set(raw, result);
+          cache.blocks.set(raw, result);
         }
         return result;
       }
       return normalizeBlocksUtil(raw, localizeMessage, t);
     },
-    [localizeMessage, t]
+    [cache, localizeMessage, t]
   );
 
   const getMessageText = useCallback(
     (message: ClaudeMessage) => getMessageTextUtil(message, localizeMessage, t),
     [localizeMessage, t]
-  );
-
-  const shouldShowMessage = useCallback(
-    (message: ClaudeMessage) => shouldShowMessageUtil(message, getMessageText, normalizeBlocks, t),
-    [getMessageText, normalizeBlocks, t]
-  );
-
-  const shouldShowMessageCached = useCallback(
-    (message: ClaudeMessage) => {
-      const cache = shouldShowMessageCache.current;
-      if (cache.has(message)) {
-        return cache.get(message)!;
-      }
-      const result = shouldShowMessage(message);
-      cache.set(message, result);
-      return result;
-    },
-    [shouldShowMessage]
   );
 
   const getContentBlocks = useCallback(
@@ -118,13 +97,18 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     // Pair compact_boundary system lines with their compact-summary user line
     // (attaches compactMetadata, drops the metadata-only boundary line).
     const withQuestions = projectCodexQuestionTranscript(messages, questionProjectionCache.current);
-    const withBoundaries = attachCompactBoundaryMetadata(withQuestions).map((message) =>
-      typeof message.raw === 'object' && message.raw?.isCompactSummary
-        ? { ...message, type: MESSAGE_TYPES.NOTIFICATION } : message);
+    const withBoundaries = attachCompactBoundaryMetadata(withQuestions, cache.compact).map((message) => {
+      if (typeof message.raw !== 'object' || !message.raw?.isCompactSummary) return message;
+      const cached = cache.visible.get(message);
+      if (cached) return cached;
+      const summary = { ...message, type: MESSAGE_TYPES.NOTIFICATION };
+      cache.visible.set(message, summary);
+      return summary;
+    });
     const merged = mergeConsecutiveAssistantMessages(
       withBoundaries,
       normalizeBlocks,
-      mergedAssistantMessageCache.current
+      cache.merged
     );
 
     const visible: ClaudeMessage[] = [];
@@ -134,33 +118,22 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
         visible.push(message);
         continue;
       }
-      // ── Compact summary → notification ─────────────────────────────────
-      // Must happen before shouldShowMessage because isCompactSummary
-      // messages are filtered out there. Show as left-aligned collapsible
-      // notification block with title, metadata, and expandable summary.
-      // /compact command messages pass through to shouldShowMessage where
-      // hasCommandMessageTag returns true → rendered as normal user message.
-      // stdout messages are hidden by HIDDEN_OUTPUT_TAGS filter.
-      if (message.type === MESSAGE_TYPES.USER && isCompactRelatedMessage(message) && !isTaskNotificationOnlyMessage(message)) {
-        const raw = message.raw;
-        const isCompactSummary = raw && typeof raw === 'object' && 'isCompactSummary' in raw && raw.isCompactSummary;
-        if (isCompactSummary) {
-          visible.push({ ...message, type: MESSAGE_TYPES.NOTIFICATION });
-          continue;
-        }
-      }
-
-      // ── Standard visibility + type transforms ──────────────────────────
-      if (shouldShowMessageCached(message)) {
-        if (message.type === MESSAGE_TYPES.USER && isTaskNotificationOnlyMessage(message)) {
-          visible.push({ ...message, type: MESSAGE_TYPES.TASK_NOTIFICATION });
-        }
-        else if (message.type === MESSAGE_TYPES.USER && hasNonHumanOrigin(message)) {
-          visible.push({ ...message, type: MESSAGE_TYPES.NOTIFICATION });
+      // Preserve projected notification identities too. Null means this
+      // immutable message was checked and hidden, undefined means unseen.
+      let row = cache.visible.get(message);
+      if (row === undefined) {
+        if (!shouldShowMessageUtil(message, getMessageText, normalizeBlocks, t)) {
+          row = null;
+        } else if (isTaskNotificationOnlyMessage(message)) {
+          row = { ...message, type: MESSAGE_TYPES.TASK_NOTIFICATION };
+        } else if (hasNonHumanOrigin(message)) {
+          row = { ...message, type: MESSAGE_TYPES.NOTIFICATION };
         } else {
-          visible.push(message);
+          row = message;
         }
+        cache.visible.set(message, row);
       }
+      if (row) visible.push(row);
     }
 
     // Post-process: ensure /compact command appears before its compact
@@ -188,10 +161,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     }
 
     return visible;
-    // Note: isTaskNotificationOnlyMessage, hasNonHumanOrigin, isCompactRelatedMessage
-    // are stable module-level pure functions imported from messageUtils — their references
-    // never change, so they don't need to be in the dependency array.
-  }, [messages, shouldShowMessageCached, normalizeBlocks]);
+  }, [messages, cache, getMessageText, normalizeBlocks, t]);
 
   return {
     normalizeBlocks,

@@ -5,6 +5,8 @@ They require no provider credentials. The Vitest suites run in the existing WebV
 CI job. Playwright exercises the input and rendered transcript separately.
 See [session isolation](session-isolation.md) for switching conversations, stopping
 streams, reloading history and handling callbacks across windows.
+See [chat performance](chat-performance.md) for the long-history benchmark and
+regression checks on work repeated during streaming.
 
 ## What the tests protect
 

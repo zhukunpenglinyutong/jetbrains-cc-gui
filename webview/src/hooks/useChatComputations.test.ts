@@ -37,6 +37,31 @@ describe('session tool result snapshots', () => {
   };
   const histories = {};
   const sessionRef = { current: 'session-a' };
+  it.each([
+    ['claude', true], ['claude', false], ['codex', true],
+  ] as const)('avoids a second full subagent scan for %s (streaming=%s)', (provider, streamingActive) => {
+    const old = user('earlier request');
+    const history = [old, assistant([]), user('current')];
+    let reads = 0;
+    const read = (message: ClaudeMessage) => {
+      if (message === old) reads++;
+      return getContentBlocks(message);
+    };
+    const makeMessages = (step: number) => {
+      const tail = provider === 'codex' ? assistant([toolUse('tool', 'Read', {})]) : assistant([]);
+      return [...history, { ...tail, content: String(step) }];
+    };
+    const { rerender } = renderHook(({ messages }) => useChatComputations({
+      t: translate, messages, mergedMessages: messages, subagentHistories: histories,
+      customSessionTitle: null, restoredSessionTitle: null, streamingActive,
+      currentProvider: provider, currentSessionId: 'session-a', currentSessionIdRef: sessionRef,
+      getMessageText: text, getContentBlocks: read,
+    }), { initialProps: { messages: makeMessages(0) } });
+    reads = 0;
+    for (let step = 1; step <= 30; step++) rerender({ messages: makeMessages(step) });
+    expect(reads).toBeLessThanOrEqual(30);
+  });
+
   const mount = (messages: ClaudeMessage[], currentProvider = 'claude') => renderHook(
     ({ messages: current, sessionId }) => useChatComputations({
       t: translate, messages: current, mergedMessages: current,
@@ -58,6 +83,19 @@ describe('session tool result snapshots', () => {
       expect(result.current.getToolResultRaw).toBe(rawLookup);
       expect(lookup('pending', 0)).toBeNull();
     }
+  });
+
+  it('keeps background agents in scope while newer tools run, but narrows synchronous work', () => {
+    const agent = (background: boolean): ClaudeMessage => ({
+      type: 'assistant', raw: { content: [toolUse('agent', 'Agent', {
+        subagent_type: 'research', description: 'Check a file', prompt: 'Read', run_in_background: background,
+      })] },
+    });
+    const latest: ClaudeMessage[] = [user('next'), { type: 'assistant', raw: { content: [toolUse('read', 'Read', {})] } }];
+    const { result, rerender } = mount([user('first'), agent(true), ...latest]);
+    expect(result.current.allSubagents).toMatchObject([{ isAsync: true }]);
+    rerender({ messages: [user('first'), agent(false), ...latest], sessionId: 'session-a' });
+    expect(result.current.allSubagents).toEqual([]);
   });
 
   it('replaces revised results without mutating previously captured snapshots', () => {

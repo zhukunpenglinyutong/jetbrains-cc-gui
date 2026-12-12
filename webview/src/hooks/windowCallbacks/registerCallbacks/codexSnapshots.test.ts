@@ -54,6 +54,61 @@ describe('Codex native snapshots at stream end', () => {
     if (window.__stallWatchdogInterval != null) clearInterval(window.__stallWatchdogInterval);
     vi.useRealTimers();
   });
+  it('reuses 1,000 settled turns across 30 revisions of the last native item', () => {
+    const state = harness();
+    const history = Array.from({ length: 1000 }, (_, i) => [
+      { ...user, content: `question ${i}` },
+      { ...snapshot(`reply ${i}`, `item-${i}`), durationMs: i },
+    ]).flat();
+    window.updateMessages!(JSON.stringify([...history, user, { ...snapshot('draft'), durationMs: 123 }]), 1);
+    vi.advanceTimersByTime(16);
+    const last = history.length + 1;
+    let rebuilt = 0;
+    for (let i = 0; i < 30; i++) {
+      const previous = state.getMessages();
+      window.updateMessageTail!(JSON.stringify([snapshot(`revision ${i}`)]), last, i + 2);
+      const next = state.getMessages();
+      for (let j = 0; j < last; j++) if (previous[j] !== next[j]) rebuilt++;
+      expect(next).toHaveLength(last + 1);
+      expect(next[last]).toMatchObject({ content: `revision ${i}`, durationMs: 123, isStreaming: true });
+      expect(previous[last].content).toBe(i ? `revision ${i - 1}` : 'draft');
+    }
+    expect(rebuilt).toBe(0);
+  });
+
+  it('settles only the former live item when appending another item after a prepended page', () => {
+    const state = harness();
+    window.updateMessages!(JSON.stringify([user, snapshot('archived', 'earlier'), user, snapshot('working')]));
+    vi.advanceTimersByTime(16);
+    window.__prependedHistoryMessageCount = 2;
+    const previous = state.getMessages();
+    window.updateMessageTail!(JSON.stringify([snapshot('done', 'result')]), 2);
+    const next = state.getMessages();
+    expect(previous[3].isStreaming).toBe(true);
+    expect(next[3]).toMatchObject({ content: 'working', isStreaming: false });
+    expect(next[4]).toMatchObject({ content: 'done', isStreaming: true });
+    expect(next[1]).toBe(previous[1]);
+  });
+
+  it('preserves durations by last matching UUID across corrections, replacements and reordering', () => {
+    const state = harness();
+    const timed = (id: string, durationMs: number) => ({ ...snapshot(id, id), durationMs });
+    window.updateMessages!(JSON.stringify([user, timed('one', 1), timed('two', 2), timed('one', 3)]));
+    vi.advanceTimersByTime(16);
+    window.updateMessageTail!(JSON.stringify([snapshot('new', 'three')]), 3);
+    expect(state.getMessages().at(-1)?.durationMs).toBeUndefined();
+    window.updateMessageTail!(JSON.stringify([snapshot('second', 'two'), snapshot('first', 'one')]), 1);
+    expect(state.getMessages().map(item => item.durationMs)).toEqual([undefined, 2, 3]);
+  });
+
+  it('does not inherit a stale duration when a later row with the same UUID has none', () => {
+    const state = harness();
+    window.updateMessages!(JSON.stringify([user, { ...snapshot('older'), durationMs: 12 }, snapshot('latest')]));
+    vi.advanceTimersByTime(16);
+    window.updateMessageTail!(JSON.stringify([snapshot('corrected')]), 2);
+    expect(state.getMessages().at(-1)?.durationMs).toBeUndefined();
+  });
+
   it.each(['full', 'tail'])('ignores a replay of the previous turn’s final %s during a new turn', kind => {
     const state = harness();
     const old = snapshot('old');

@@ -282,16 +282,31 @@ export function registerMessageCallbacks(
     prev: ClaudeMessage[], parsed: ClaudeMessage[], streaming: boolean, turnId: number,
   ): ClaudeMessage[] => {
     const lastAssistant = findLastAssistantIndex(parsed);
-    const previousById = new Map(prev.map(message => [getRawUuid(message), message]));
+    // Only durations survive a native replacement. The last row for a UUID
+    // wins, even when it has no duration and shadows an earlier timed row.
+    const timedById = new Map<string, ClaudeMessage>();
+    for (const message of prev) {
+      if (message.durationMs == null && timedById.size === 0) continue;
+      const id = getRawUuid(message);
+      if (!id) continue;
+      if (message.durationMs != null) timedById.set(id, message);
+      else timedById.delete(id);
+    }
     const next = parsed.map((message, index) => {
       if (message.type !== 'assistant') return message;
-      const id = getRawUuid(message);
-      const previous = id ? previousById.get(id) : undefined;
+      const id = timedById.size ? getRawUuid(message) : undefined;
+      const duration = id ? timedById.get(id)?.durationMs : undefined;
+      const active = streaming && index === lastAssistant;
+      // A tail shares the settled prefix with prev. Retain its object
+      // identities so downstream caches survive each revision of the last item.
+      if (message === prev[index] && message.isStreaming === active
+          && (!active || message.__turnId === turnId)
+          && (duration == null || message.durationMs === duration)) return message;
       return {
         ...message,
-        ...(previous?.durationMs != null ? { durationMs: previous.durationMs } : {}),
-        ...(streaming && index === lastAssistant ? { __turnId: turnId } : {}),
-        isStreaming: streaming && index === lastAssistant,
+        ...(duration != null ? { durationMs: duration } : {}),
+        ...(active ? { __turnId: turnId } : {}),
+        isStreaming: active,
       };
     });
     // These refs describe this item only; commentary and final items can share a turn.
@@ -752,9 +767,6 @@ export function registerMessageCallbacks(
 
       setMessages((prev) => {
         const prependedCount = getPrependedHistoryMessageCount(prev.length);
-        const prependedHistory = prependedCount > 0
-          ? prev.slice(0, prependedCount)
-          : [];
         const storedBaseIndex = window.__messageBaseIndex;
         const currentBaseIndex = typeof storedBaseIndex === 'number' && Number.isSafeInteger(storedBaseIndex)
           ? Math.max(0, storedBaseIndex)
@@ -768,9 +780,8 @@ export function registerMessageCallbacks(
         if (!hasFullPrefix && !startsTailWindow && baseIndex > 0) {
           return prev;
         }
-        let merged = hasFullPrefix
-          ? [...prev.slice(0, prependedCount + baseIndex), ...tail]
-          : [...prependedHistory, ...tail];
+        const prefixLength = prependedCount + (hasFullPrefix ? baseIndex : 0);
+        let merged = prev.slice(0, prefixLength).concat(tail);
         window.__messageBaseIndex = hasFullPrefix ? 0 : baseIndex;
 
         if (options.currentProviderRef.current === 'codex'

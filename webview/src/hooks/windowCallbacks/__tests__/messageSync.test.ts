@@ -990,6 +990,20 @@ describe('preserveLastAssistantIdentity — turn ID guards', () => {
 // ---------------------------------------------------------------------------
 
 describe('stripDuplicateTrailingToolMessages', () => {
+  it('does not inspect historical raw blocks for a text-only tail', () => {
+    let reads = 0;
+    const earlier = {
+      ...makeAssistantMsg('earlier'),
+      get raw() {
+        reads++;
+        return { message: { content: [] } };
+      },
+    };
+    const list = [earlier, makeAssistantMsg('plain text')];
+    expect(stripDuplicateTrailingToolMessages(list, 'codex')).toBe(list);
+    expect(reads).toBe(0);
+  });
+
   it('removes duplicated trailing tool-only messages in Codex snapshots', () => {
     const list = [
       makeAssistantMsg('', {

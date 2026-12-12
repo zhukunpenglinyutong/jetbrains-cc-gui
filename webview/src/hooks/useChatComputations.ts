@@ -287,39 +287,18 @@ export function useChatComputations({
 
   const latestTurnMessages = useMemo(() => sliceLatestConversationTurn(messages), [messages]);
 
-  // A run_in_background agent outlives the turn that launched it: the main turn
-  // settles while the sidechain keeps running, and its terminal report arrives
-  // as a later turn's task-notification user message. The turn-scoped narrowing
-  // below exists to focus sync tool progress on the current turn; if the
-  // session contains any async agent, narrowing would drop the agent's card
-  // from StatusPanel while the user waits for it to return — the reported
-  // "subagent list disappears after the session ends" symptom. Keep the full
-  // conversation in scope in that case. The check reuses the same extraction
-  // as the list itself (isAsyncAgentInput on the raw tool input) so the two
-  // can never disagree.
-  const asyncAgentPresence = useMemo(
-    () => extractSubagentsFromMessages(messages, getContentBlocks, findToolResult, getToolResultRaw, {})
-      .some((subagent) => subagent.isAsync === true),
-    [messages, getContentBlocks, findToolResult, getToolResultRaw],
-  );
-
-  // While streaming, focus on the current turn's task progress; once settled
-  // (history replay or idle), widen the scope to the whole conversation -
-  // otherwise a multi-turn history session whose last turn has no task tool
-  // would lose its task and subagent lists entirely.
-  //
-  // Exception: if the latest-turn slice carries no tool_use at all (e.g. a
-  // same-session reload snapshot whose latest turn predates the active work, or
-  // a text-only turn), widen to the full conversation. Without this, the
-  // StatusPanel subagent list can briefly disappear when a deferred
-  // reload's message refresh lands at the frontend a moment before the
-  // stream-end signal flips streamingActive back to false. Widening only adds
-  // content (earlier turns' settled items) - it never drops the current turn's.
-  // A session with any async agent likewise never narrows (see asyncAgentPresence).
   const statusScopeMessages = useMemo(() => {
-    const latestTurnHasToolUse = latestTurnMessages.length > 0 && sliceHasToolUse(latestTurnMessages, getContentBlocks);
-    return computeStatusScopeMessages(streamingActive, asyncAgentPresence, latestTurnMessages, messages, latestTurnHasToolUse);
-  }, [streamingActive, asyncAgentPresence, latestTurnMessages, messages, getContentBlocks]);
+    // Codex needs all turns to track agent updates. Settled conversations
+    // and text-only turns also show the full list, regardless of async work.
+    if (currentProvider === 'codex' || !streamingActive) return messages;
+    const latestTurnHasToolUse = sliceHasToolUse(latestTurnMessages, getContentBlocks);
+    // An async agent launched in an earlier turn can finish during this one.
+    // Check for it only when the panel would otherwise narrow to this turn.
+    const hasAsyncAgents = latestTurnHasToolUse
+      && extractSubagentsFromMessages(messages, getContentBlocks, findToolResult, getToolResultRaw, {})
+        .some(subagent => subagent.isAsync === true);
+    return computeStatusScopeMessages(streamingActive, hasAsyncAgents, latestTurnMessages, messages, latestTurnHasToolUse);
+  }, [currentProvider, streamingActive, latestTurnMessages, messages, getContentBlocks, findToolResult, getToolResultRaw]);
 
   // agy replaces a session-wide checklist when an update succeeds. Other
   // providers focus on the current turn while streaming, and Codex keeps that
@@ -327,7 +306,7 @@ export function useChatComputations({
   const todoScopeMessages = streamingActive && currentProvider !== 'gemini' ? latestTurnMessages : messages;
 
   const extractedSubagents = useSubagents({
-    messages: currentProvider === 'codex' ? messages : statusScopeMessages,
+    messages: statusScopeMessages,
     getContentBlocks,
     findToolResult,
     getToolResultRaw,

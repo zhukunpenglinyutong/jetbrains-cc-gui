@@ -85,6 +85,26 @@ function getMessageKeyAliases(message: ClaudeMessage): string[] {
   return aliases;
 }
 
+// On a streaming edit each unchanged prefix row already owns its exact
+// identity match. Only the final record is still available for alias matching.
+function reconcileTailEdit(
+  messages: ClaudeMessage[],
+  previous: MessageKeySnapshot,
+): MessageKeySnapshot | undefined {
+  if (messages.length !== previous.records.length) return;
+  const last = messages.length - 1;
+  for (let i = 0; i < last; i++) {
+    if (messages[i] !== previous.records[i].message) return;
+  }
+  if (last < 0 || messages[last] === previous.records[last].message) return previous;
+  const old = previous.records[last];
+  const aliases = getMessageKeyAliases(messages[last]);
+  if (!aliases.some(alias => old.aliases.includes(alias))) return;
+  const records = previous.records.slice();
+  records[last] = { message: messages[last], key: old.key, aliases };
+  return { ...previous, records };
+}
+
 /**
  * Reconcile one unique message key per array item while retaining keys across
  * streaming identity enrichment and history prepends. The returned snapshot is
@@ -97,6 +117,10 @@ export function reconcileMessageKeys(
   scope: string,
 ): MessageKeySnapshot {
   const reusablePrevious = previous?.scope === scope ? previous : undefined;
+  if (reusablePrevious) {
+    const updated = reconcileTailEdit(messages, reusablePrevious);
+    if (updated) return updated;
+  }
   const records: MessageKeyRecord[] = messages.map((message) => ({
     message,
     key: '',
@@ -294,7 +318,10 @@ export function isCompactBoundaryMessage(message: ClaudeMessage): boolean {
  * itself (it is a metadata carrier, not user-visible content).
  * Returns the input array unchanged when no boundary lines are present.
  */
-export function attachCompactBoundaryMetadata(messages: ClaudeMessage[]): ClaudeMessage[] {
+export function attachCompactBoundaryMetadata(
+  messages: ClaudeMessage[],
+  cache?: WeakMap<ClaudeMessage, ClaudeMessage>,
+): ClaudeMessage[] {
   if (!messages.some(isCompactBoundaryMessage)) return messages;
 
   const result: ClaudeMessage[] = [];
@@ -310,12 +337,17 @@ export function attachCompactBoundaryMetadata(messages: ClaudeMessage[]): Claude
     }
 
     if (pendingMetadata && message.raw && typeof message.raw === 'object' && message.raw.isCompactSummary) {
-      const rawObj = message.raw as Record<string, unknown>;
-      result.push(
-        rawObj.compactMetadata
-          ? message
-          : { ...message, raw: { ...(message.raw as ClaudeRawMessage), compactMetadata: pendingMetadata } },
-      );
+      // Prepending history can pair a different boundary with the same summary.
+      const cached = cache?.get(message);
+      if (message.raw.compactMetadata) {
+        result.push(message);
+      } else if (typeof cached?.raw === 'object' && cached.raw?.compactMetadata === pendingMetadata) {
+        result.push(cached);
+      } else {
+        const paired = { ...message, raw: { ...message.raw, compactMetadata: pendingMetadata } };
+        cache?.set(message, paired);
+        result.push(paired);
+      }
       pendingMetadata = null;
       continue;
     }
@@ -537,10 +569,6 @@ export function shouldShowMessage(
     return true;
   }
 
-  const text = getMessageTextFn(message);
-  if (message.type === 'user' && text === '[tool_result]') {
-    return false;
-  }
   if (message.type === 'assistant') {
     const rawBlocks = normalizeBlocksFn(message.raw);
     if (Array.isArray(rawBlocks) && rawBlocks.length > 0 && !rawBlocks.some(shouldRevealThinking)) {
@@ -550,8 +578,13 @@ export function shouldShowMessage(
     return true;
   }
   if (message.type === 'user' || message.type === 'error') {
-    // Check if there's valid text content
-    if (text && text.trim() && text !== `(${t('chat.emptyMessage')})` && text !== `(${t('chat.parseError')})`) {
+    const text = getMessageTextFn(message);
+    if (message.type === 'user' && text === '[tool_result]') return false;
+    // Both localized placeholders are parenthesized. Ordinary history rows
+    // need neither translation lookup during the visibility check.
+    const placeholder = text?.startsWith('(') && text.endsWith(')')
+      && (text === `(${t('chat.emptyMessage')})` || text === `(${t('chat.parseError')})`);
+    if (text?.trim() && !placeholder) {
       return true;
     }
     // Check if there are valid content blocks (like images)

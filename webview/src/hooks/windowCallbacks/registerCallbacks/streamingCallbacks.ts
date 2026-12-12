@@ -265,6 +265,15 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     window.__minAcceptedUpdateSequence = Math.max(window.__minAcceptedUpdateSequence ?? 0, sequence);
   };
 
+  const resetStreamingRenderTimers = () => {
+    if (contentUpdateTimeoutRef.current != null) clearTimeout(contentUpdateTimeoutRef.current);
+    if (thinkingUpdateTimeoutRef.current != null) clearTimeout(thinkingUpdateTimeoutRef.current);
+    contentUpdateTimeoutRef.current = null;
+    thinkingUpdateTimeoutRef.current = null;
+    lastContentUpdateRef.current = 0;
+    lastThinkingUpdateRef.current = 0;
+  };
+
   window.onStreamStart = (mode?: string | boolean) => {
     if (window.__sessionTransitioning) return;
     // The dispatched turn now owns the loading state — late cleanup echoes
@@ -294,6 +303,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     if (!(isReplayStart && isStreamingRef.current && window.__turnStartedAt)) {
       window.__turnStartedAt = Date.now();
     }
+    // A replay or a missing end can leave a timer bound to the previous buffers.
+    resetStreamingRenderTimers();
     window.__streamingDeltaRenderDeferred = false;
     streamingContentRef.current = '';
     streamingThinkingRef.current = '';
@@ -384,9 +395,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     });
   };
 
-  // Timer-scheduled streaming update: a 16ms tick gated by THROTTLE_INTERVAL
-  // throttling, mirroring the timer-based scheduling of the updateMessages
-  // batching path. setTimeout is used instead of requestAnimationFrame because
+  // Batch for at least 16 ms and target the next allowed render directly.
+  // Polling every 16 ms can turn a 33 ms interval into a 48 ms wait.
+  // setTimeout is used instead of requestAnimationFrame because
   // rAF is paint-cycle gated: in a deprioritized JCEF paint state Chromium
   // defers rAF callbacks indefinitely, so deltas would pile up unrendered
   // until a structural snapshot forces a paint (same root cause the
@@ -401,12 +412,14 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
   ) => {
     const scheduleRender = (): void => {
       if (timeoutRef.current != null) return;
+      const elapsed = Math.max(0, Date.now() - lastUpdateRef.current);
+      const delay = Math.max(16, THROTTLE_INTERVAL - elapsed);
       timeoutRef.current = setTimeout(() => {
         timeoutRef.current = null;
         const now = Date.now();
-        const elapsed = now - lastUpdateRef.current;
-        if (elapsed < THROTTLE_INTERVAL) {
-          scheduleRender(); // too soon — retry after another tick
+        // Recheck early timers, but let a backwards clock jump reset the baseline.
+        if (now >= lastUpdateRef.current && now - lastUpdateRef.current < THROTTLE_INTERVAL) {
+          scheduleRender();
           return;
         }
         lastUpdateRef.current = now;
@@ -432,7 +445,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
             return newMessages;
           });
         });
-      }, 16) as unknown as number;
+      }, delay) as unknown as number;
     };
     return scheduleRender;
   };
@@ -645,14 +658,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     }
 
     // Clear pending timer callbacks — their content is already in streamingContentRef
-    if (contentUpdateTimeoutRef.current != null) {
-      clearTimeout(contentUpdateTimeoutRef.current);
-      contentUpdateTimeoutRef.current = null;
-    }
-    if (thinkingUpdateTimeoutRef.current != null) {
-      clearTimeout(thinkingUpdateTimeoutRef.current);
-      thinkingUpdateTimeoutRef.current = null;
-    }
+    resetStreamingRenderTimers();
 
     // Snapshot keys that need collapsing BEFORE they are cleared inside the updater.
     const keysToCollapse = new Set(autoExpandedThinkingKeysRef.current);
@@ -999,18 +1005,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     // cumulative buffer remains available for prefix reconciliation.
     // Intentionally NOT resetting streamingMessageIndexRef either: the assistant
     // message is shared across turns, so the index already points at it.
-    // Reset throttle timeouts to ensure clean state for new deltas
-    if (contentUpdateTimeoutRef.current != null) {
-      clearTimeout(contentUpdateTimeoutRef.current);
-      contentUpdateTimeoutRef.current = null;
-    }
-    if (thinkingUpdateTimeoutRef.current != null) {
-      clearTimeout(thinkingUpdateTimeoutRef.current);
-      thinkingUpdateTimeoutRef.current = null;
-    }
-    // Reset last update timestamps to prevent throttle delays
-    lastContentUpdateRef.current = 0;
-    lastThinkingUpdateRef.current = 0;
+    resetStreamingRenderTimers();
     // Clear auto-expanded thinking keys for the new turn
     autoExpandedThinkingKeysRef.current.clear();
   };

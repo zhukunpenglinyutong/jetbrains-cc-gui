@@ -76,6 +76,43 @@ describe('getMessageKey', () => {
 });
 
 describe('reconcileMessageKeys', () => {
+  it('reuses the historical records and key list across 30 updates to a thousand-turn chat', () => {
+    const history = Array.from({ length: 1000 }, (_, i): ClaudeMessage[] => [
+      { type: 'user', content: 'request', raw: { uuid: 'user-' + i } },
+      { type: 'assistant', content: 'answer', raw: { uuid: 'assistant-' + i } },
+    ]).flat();
+    const tail: ClaudeMessage = { type: 'assistant', content: '', __turnId: 42 };
+    const initial = reconcileMessageKeys([...history, tail], undefined, 'chat');
+    let snapshot = initial;
+    let rebuilt = 0;
+    for (let i = 0; i < 30; i++) {
+      const next = { ...tail, content: 'text ' + i, raw: { uuid: 'live' } };
+      const updated = reconcileMessageKeys([...history, next], snapshot, 'chat');
+      rebuilt += history.filter((_, index) => snapshot.records[index] !== updated.records[index]).length;
+      expect(updated.records.at(-1)?.message).toBe(next);
+      snapshot = updated;
+    }
+    expect(rebuilt).toBe(0);
+    expect(snapshot.keys).toBe(initial.keys);
+    expect(initial.records.at(-1)?.message).toBe(tail);
+    // A prepend must still find the enriched UUID when the stream-only turn id disappears.
+    const older: ClaudeMessage = { type: 'user', content: 'older' };
+    const replay = reconcileMessageKeys([older, ...history, { type: 'assistant', raw: { uuid: 'live' } }], snapshot, 'chat');
+    expect(replay.keys.at(-1)).toBe(initial.keys.at(-1));
+  });
+
+  it('reconciles replacements, reordering and duplicated aliases against the whole list', () => {
+    const first: ClaudeMessage = { type: 'user', raw: { uuid: 'shared' } };
+    const other: ClaudeMessage = { type: 'user', raw: { uuid: 'other' } };
+    const last: ClaudeMessage = { type: 'assistant', raw: { uuid: 'shared' } };
+    const old = reconcileMessageKeys([first, other, last], undefined, 'chat');
+    const changed = reconcileMessageKeys([other, first, { ...last }], old, 'chat');
+    expect(changed.keys).toEqual([old.keys[1], old.keys[0], old.keys[2]]);
+    const replacement = reconcileMessageKeys([first, other, { ...last, raw: { uuid: 'new' } }], old, 'chat');
+    expect(replacement.keys).toEqual([old.keys[0], old.keys[1], 'chat:new']);
+    expect(reconcileMessageKeys([], old, 'chat').records).toEqual([]);
+  });
+
   it('deduplicates repeated UUIDs, turn IDs, timestamps, and fallback keys', () => {
     const messages = [
       { type: 'user', content: 'a', raw: { uuid: 'same' } },
@@ -924,6 +961,32 @@ describe('shouldShowMessage', () => {
   const mockGetMessageText = (msg: ClaudeMessage) => msg.content || '';
   const mockNormalizeBlocks = () => null;
   const mockT = ((key: string) => key) as any;
+
+  it('skips unused assistant display strings and placeholder translations on ordinary history', () => {
+    let displayReads = 0;
+    let translations = 0;
+    const getText = (message: ClaudeMessage) => {
+      displayReads++;
+      return message.content ?? '';
+    };
+    const translate = ((key: string) => { translations++; return key; }) as typeof mockT;
+    let visible = 0;
+    for (let i = 0; i < 1000; i++) {
+      for (const type of ['assistant', 'user'] as const) {
+        if (shouldShowMessage({ type, content: type + i }, getText, mockNormalizeBlocks, translate)) visible++;
+      }
+    }
+    expect(visible).toBe(2000);
+    expect({ displayReads, translations }).toEqual({ displayReads: 1000, translations: 0 });
+  });
+
+  it.each(['user', 'error'] as const)('checks localized placeholders and real blocks for %s', type => {
+    for (const content of ['(chat.emptyMessage)', '(chat.parseError)']) {
+      expect(shouldShowMessage({ type, content }, mockGetMessageText, mockNormalizeBlocks, mockT)).toBe(false);
+      expect(shouldShowMessage({ type, content }, mockGetMessageText, () => [{ type: 'text', text: 'visible' }], mockT)).toBe(true);
+    }
+    expect(shouldShowMessage({ type, content: '(actual prompt)' }, mockGetMessageText, mockNormalizeBlocks, mockT)).toBe(true);
+  });
 
   it('filters toolUseResult messages', () => {
     const msg: ClaudeMessage = {

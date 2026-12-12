@@ -189,6 +189,59 @@ describe('stream callback ordering across stops', () => {
     expect(refs.streamingMessageIndexRef.current).toBe(-1);
   });
 
+  it.each(['onContentDelta', 'onThinkingDelta'] as const)(
+    'coalesces a burst on %s at the 33 ms deadline without an extra timer tick',
+    (channel) => {
+      const { refs, patchAssistantForStreaming } = createHarness([], 0);
+      window.onStreamStart!();
+      refs.useBackendStreamingRenderRef.current = true;
+      const emit = window[channel]!;
+      emit('first');
+      vi.advanceTimersByTime(16);
+      expect(patchAssistantForStreaming).toHaveBeenCalledTimes(1);
+      emit('second');
+      vi.advanceTimersByTime(15);
+      emit('third');
+      vi.advanceTimersByTime(17);
+      expect(patchAssistantForStreaming).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      expect(patchAssistantForStreaming).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(50);
+      expect(patchAssistantForStreaming).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('recovers from a backwards clock jump instead of retrying until wall time catches up', () => {
+    const { refs, patchAssistantForStreaming } = createHarness([], 0);
+    window.onStreamStart!();
+    refs.useBackendStreamingRenderRef.current = true;
+    window.onContentDelta!('first');
+    vi.advanceTimersByTime(16);
+    window.onContentDelta!('second');
+    vi.setSystemTime(Date.now() - 60_000);
+    vi.advanceTimersByTime(33);
+    expect(patchAssistantForStreaming).toHaveBeenCalledTimes(2);
+    expect(refs.lastContentUpdateRef.current).toBe(Date.now());
+    expect(refs.contentUpdateTimeoutRef.current).toBeNull();
+  });
+
+  it.each([undefined, 'replay'])('does not inherit pending timers after a missing end (start=%s)', (mode) => {
+    const { refs, patchAssistantForStreaming } = createHarness([], 0);
+    window.onStreamStart!();
+    window.onContentDelta!('old');
+    window.onThinkingDelta!('old thought');
+    vi.advanceTimersByTime(15);
+    window.onStreamStart!(mode);
+    refs.useBackendStreamingRenderRef.current = true;
+    window.onContentDelta!('fresh');
+    vi.advanceTimersByTime(1);
+    expect(patchAssistantForStreaming).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(15);
+    expect(patchAssistantForStreaming).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ __turnId: 2 }));
+    expect(refs.streamingContentRef.current).toBe('fresh');
+    expect(refs.streamingThinkingRef.current).toBe('');
+  });
+
   it('drops queued text and thinking renders when React resumes during a new turn', () => {
     const { refs, deferDuring, patchAssistantForStreaming } = createHarness([], 0);
     window.onStreamStart!();

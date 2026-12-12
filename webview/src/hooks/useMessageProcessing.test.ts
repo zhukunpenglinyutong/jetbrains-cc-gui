@@ -17,6 +17,46 @@ const makeMessage = (
 });
 
 describe('useMessageProcessing', () => {
+  it('refreshes visibility when the translation of a placeholder changes', () => {
+    const placeholder = makeMessage('user', '(empty)');
+    const firstT = ((key: string) => key === 'chat.emptyMessage' ? 'empty' : key) as typeof t;
+    const { result, rerender } = renderHook(({ translate }) => useMessageProcessing({
+      messages: [placeholder], currentSessionId: 'thread', t: translate,
+    }), { initialProps: { translate: firstT } });
+    expect(result.current.mergedMessages).toEqual([]);
+    rerender({ translate: firstT });
+    rerender({ translate: t });
+    expect(result.current.mergedMessages).toEqual([placeholder]);
+  });
+
+  it('keeps a projected task notification stable across deltas but refreshes on replacement', () => {
+    const notice = makeMessage('user', '<task-notification><summary>Task done</summary></task-notification>');
+    const { result, rerender } = renderHook(({ first, text }) => useMessageProcessing({
+      messages: [first, makeMessage('assistant', text)], currentSessionId: 'thread', t,
+    }), { initialProps: { first: notice, text: 'started' } });
+    const projected = result.current.mergedMessages[0];
+    expect(projected.type).toBe('task_notification');
+    rerender({ first: notice, text: 'continued' });
+    expect(result.current.mergedMessages[0]).toBe(projected);
+    rerender({ first: { ...notice, content: 'normal question' }, text: 'done' });
+    expect(result.current.mergedMessages[0]).toMatchObject({ type: 'user', content: 'normal question' });
+    expect(notice.type).toBe('user');
+  });
+
+  it('only reuses a hook notification within its original session', () => {
+    const hook = makeMessage('user', 'Hook completed', { raw: { origin: { kind: 'hook' } } });
+    const { result, rerender } = renderHook((currentSessionId: string) => useMessageProcessing({
+      messages: [hook], currentSessionId, t,
+    }), { initialProps: 'first' });
+    const projected = result.current.mergedMessages[0];
+    expect(projected.type).toBe('notification');
+    rerender('first');
+    expect(result.current.mergedMessages[0]).toBe(projected);
+    rerender('second');
+    expect(result.current.mergedMessages[0]).toEqual(projected);
+    expect(result.current.mergedMessages[0]).not.toBe(projected);
+  });
+
   it('keeps native reasoning lifecycle metadata beside the same-turn answer', () => {
     const nativeRaw = { codexThreadId: 'native-thread', codexTurnId: 'native-turn', codexSnapshot: true };
     const messages: ClaudeMessage[] = [
@@ -164,6 +204,33 @@ describe('useMessageProcessing', () => {
     expect(result.current.mergedMessages).toHaveLength(2);
     expect(result.current.mergedMessages[0].type).toBe('notification');
     expect(result.current.mergedMessages[1].type).toBe('assistant');
+  });
+
+  it('reuses compact cards across deltas until their paired metadata changes', () => {
+    const summary = makeMessage('user', 'Summary', {
+      raw: { isCompactSummary: true, message: { content: 'Summary' } },
+    });
+    const boundary = (preTokens: number) => makeMessage('system', '', {
+      raw: { subtype: 'compact_boundary', compactMetadata: { preTokens } },
+    });
+    const render = (prefix: ClaudeMessage[]) => useMessageProcessing({
+      messages: [...prefix, summary, makeMessage('assistant', 'reply')], currentSessionId: 'thread', t,
+    });
+    const { result, rerender } = renderHook(render, { initialProps: [] as ClaudeMessage[] });
+    const standalone = result.current.mergedMessages[0];
+    rerender([]);
+    expect(result.current.mergedMessages[0]).toBe(standalone);
+    const first = boundary(4000);
+    rerender([first]);
+    const paired = result.current.mergedMessages[0];
+    expect(paired.raw).toMatchObject({ compactMetadata: { preTokens: 4000 } });
+    rerender([first]);
+    expect(result.current.mergedMessages[0]).toBe(paired);
+    rerender([boundary(5000)]);
+    expect(result.current.mergedMessages[0].raw).toMatchObject({ compactMetadata: { preTokens: 5000 } });
+    rerender([]);
+    expect(result.current.mergedMessages[0].raw).not.toHaveProperty('compactMetadata');
+    expect(summary.type).toBe('user');
   });
 
   it('renders the compaction card from the live two-row shape (boundary + summary)', () => {

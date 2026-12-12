@@ -744,7 +744,7 @@ export const stripDuplicateTrailingToolMessages = (
   provider: string,
 ): ClaudeMessage[] => {
   if (provider !== 'codex') return nextList;
-  if (nextList.length === 0) return nextList;
+  if (nextList.length === 0 || !isToolOnlyMessage(nextList[nextList.length - 1])) return nextList;
 
   // Pre-compute keys per message once, then use a reference-count map so we
   // can walk backwards from the tail in O(n) total instead of rebuilding a
@@ -760,7 +760,7 @@ export const stripDuplicateTrailingToolMessages = (
   let endIndex = nextList.length;
   while (endIndex > 0) {
     const lastMessage = nextList[endIndex - 1];
-    if (!isToolOnlyMessage(lastMessage)) break;
+    if (endIndex < nextList.length && !isToolOnlyMessage(lastMessage)) break;
 
     const candidateKeys = allKeys[endIndex - 1];
     if (candidateKeys.length === 0) break;
