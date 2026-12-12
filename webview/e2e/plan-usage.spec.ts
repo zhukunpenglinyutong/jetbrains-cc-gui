@@ -99,9 +99,41 @@ for (const variant of [
   });
 }
 
+test('clicking the remaining quota keeps the details open until dismissed', async ({ page }) => {
+  await openUsage(page);
+  const summary = page.locator('.plan-usage-toggle');
+  const percentage = summary.locator('.plan-usage-pct');
+  const tooltip = page.getByRole('tooltip');
+
+  await percentage.hover();
+  await waitForTooltipAnimation(tooltip);
+  await percentage.click();
+  await expect(summary).toBeFocused();
+  await expect(summary).toHaveAttribute('aria-pressed', 'true');
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(400); // Beyond the hover leave delay and exit animation.
+  await expect(tooltip).toBeVisible();
+  await page.locator('.plan-usage-window').click();
+  await expect(tooltip.locator('.quota-body')).toContainText('7d · 72% used');
+  await expect(summary).toHaveAttribute('aria-pressed', 'true');
+  await tooltip.locator('.quota-heading').click();
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toBeHidden();
+
+  await percentage.click();
+  await waitForTooltipAnimation(tooltip);
+  await percentage.click();
+  await expect(tooltip).toBeHidden();
+
+  await summary.press('Enter');
+  await waitForTooltipAnimation(tooltip);
+  await page.mouse.click(8, 8);
+  await expect(tooltip).toBeHidden();
+});
+
 test('keyboard dismissal and period switching work with the detail tooltip', async ({ page }) => {
   await openUsage(page);
-  const summary = page.locator('.plan-usage');
+  const summary = page.locator('.plan-usage-toggle');
   const tooltip = page.getByRole('tooltip');
 
   await summary.focus();
@@ -109,7 +141,7 @@ test('keyboard dismissal and period switching work with the detail tooltip', asy
   await summary.press('Escape');
   await expect(tooltip).toBeHidden();
 
-  await summary.getByRole('button', { name: 'Click period label to switch window' }).click();
+  await page.getByRole('button', { name: 'Click period label to switch window' }).click();
   await expect(page.locator('.plan-usage-window')).toHaveText('7d');
   await expect(page.locator('.plan-usage-pct')).toHaveText('28%');
   expect(await page.evaluate(() => localStorage.getItem('ccgui.planUsage.windowId'))).toBe('7d');
@@ -140,7 +172,7 @@ for (const height of [550, 600]) {
   test(`open usage tooltip follows input dragging at ${height}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1018, height });
     await openUsage(page, 'zh', 6);
-    const summary = page.locator('.plan-usage');
+    const summary = page.locator('.plan-usage-toggle');
     const tooltip = page.getByRole('tooltip');
     await page.mouse.move(0, 0);
     await summary.focus();
@@ -178,7 +210,7 @@ for (const height of [550, 600]) {
 test('keyboard scrolls all usage details without losing summary focus', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1018, height: 365 });
   await openUsage(page, 'zh', 6, 'dark', true);
-  const summary = page.locator('.plan-usage');
+  const summary = page.locator('.plan-usage-toggle');
   const tooltip = page.getByRole('tooltip');
   const details = tooltip.locator('.plan-usage-details');
   await summary.focus();
@@ -213,14 +245,14 @@ test('keyboard scrolls all usage details without losing summary focus', async ({
   await summary.press('PageUp');
   await expect.poll(() => details.evaluate((element) => element.scrollTop)).toBeLessThan(bottom);
   await summary.press('Tab');
-  await expect(summary.getByRole('button')).toBeFocused();
+  await expect(page.locator('.plan-usage-window')).toBeFocused();
   await page.keyboard.press('End');
   await expect.poll(() => details.evaluate((element) =>
     element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(1);
   await page.keyboard.press('Enter');
   await expect(page.locator('.plan-usage-window')).toHaveText('7d');
   await expect(page.locator('.plan-usage-pct')).toHaveText('28%');
-  await expect(summary.getByRole('button')).toBeFocused();
+  await expect(page.locator('.plan-usage-window')).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(summary).toBeFocused();
   await summary.press('Escape');

@@ -74,7 +74,7 @@ describe('PlanUsageIndicator', () => {
         <PlanUsageIndicator status="ready" snapshot={SNAPSHOT} />
       </ConfigProvider>,
     );
-    const summary = screen.getByRole('group');
+    const summary = screen.getByRole('button', { name: /Left/ });
 
     fireEvent.focus(summary);
     await screen.findByRole('tooltip');
@@ -231,7 +231,7 @@ describe('PlanUsageIndicator', () => {
     expect(tooltip.textContent).not.toContain('%%');
   });
 
-  it('marks a slow pace independently of the remaining ring', () => {
+  it('keeps the slow pace badge in the details only', async () => {
     const far = new Date();
     far.setDate(far.getDate() + 3);
     const start = new Date();
@@ -247,7 +247,10 @@ describe('PlanUsageIndicator', () => {
         }}
       />,
     );
-    expect(container.querySelector('.quota-trend[data-status="slow"]')).toBeTruthy();
+    expect(container.querySelector('.quota-trend')).toBeNull();
+    fireEvent.mouseEnter(screen.getByRole('group'));
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip.querySelector('[data-status="slow"] .quota-badge')).toBeTruthy();
   });
 
   it('shows the remaining share and separates a fast pace from a low quota', async () => {
@@ -275,7 +278,7 @@ describe('PlanUsageIndicator', () => {
     }} />);
     expect(container.querySelector('.plan-usage-pct')?.textContent).toBe('49%');
     expect(container.querySelector('.quota-warning')?.textContent).toBe('7d');
-    fireEvent.click(screen.getByRole('button'));
+    fireEvent.click(screen.getByRole('button', { name: /switch window/ }));
     expect(container.querySelector('.quota-summary[data-status="empty"]')?.textContent).toBe('Left0%');
   });
 

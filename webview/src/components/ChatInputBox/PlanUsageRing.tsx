@@ -64,24 +64,29 @@ interface PlanUsageRingProps {
 }
 
 export function PlanUsageRing({ view, onCycleWindow }: PlanUsageRingProps) {
-  const Icon = statusIcons[view.status];
   return (
-    <PlanUsageTooltip className="plan-usage" tooltip={view.tooltip} details={<QuotaDetails view={view} />}>
-      <span className="quota-summary" data-status={view.status}>
-        <Ring view={view} />
-        <span>{view.remainingLabel}</span>
-        <span className="plan-usage-pct">{view.remainingText}</span>
-      </span>
+    <PlanUsageTooltip
+      className="plan-usage"
+      tooltip={view.tooltip}
+      details={<QuotaDetails view={view} />}
+      summary={
+        <span className="quota-summary" data-status={view.status}>
+          <Ring view={view} />
+          <span>{view.remainingLabel}</span>
+          <span className="plan-usage-pct">{view.remainingText}</span>
+        </span>
+      }
+    >
       {view.switchHint ? (
         <button type="button" className="plan-usage-window switchable" onClick={onCycleWindow} aria-label={view.switchHint}>
           {view.winLabel}
         </button>
       ) : view.winLabel !== '·' && <span className="plan-usage-window">{view.winLabel}</span>}
-      {view.warning ? (
+      {view.warning && (
         <span className="quota-warning" data-status={view.warning.used >= 100 ? 'empty' : 'low'}>
           {view.warning.label}<TriangleAlert size={12} />
         </span>
-      ) : <Icon className="quota-trend" data-status={view.status} size={13} aria-hidden />}
+      )}
     </PlanUsageTooltip>
   );
 }

@@ -327,15 +327,16 @@ async function expectCodexQuotaToLeaveRowsClickable(page: Page) {
   const indicator = page.locator('.plan-usage');
   await expect(indicator.locator('.plan-usage-pct')).toHaveText('20%');
   await expectInsideViewport(page, indicator, 'Codex usage indicator');
-  await indicator.getByRole('button').click();
+  await indicator.getByRole('button', { name: /switch window/ }).click();
   await expect(indicator.locator('.plan-usage-window')).toHaveText('7d');
   await expect(indicator.locator('.plan-usage-pct')).toHaveText('76%');
-  await expect(indicator.locator('.quota-trend')).toHaveAttribute('data-status', 'fast');
+  await expect(indicator.locator('.quota-trend')).toHaveCount(0);
   const ring = indicator.locator('.quota-ring');
   const ringColor = await ring.evaluate(el => getComputedStyle(el).color);
-  await expect(indicator.locator('.quota-trend')).not.toHaveCSS('color', ringColor);
   await indicator.hover();
   const details = page.locator('.quota-details');
+  await expect(details).toHaveAttribute('data-status', 'fast');
+  await expect(details.locator('.quota-badge')).not.toHaveCSS('color', ringColor);
   await expect(details).toContainText('7d · 24% used');
   await expect(details).toContainText('before reset');
   await expect(async () => {

@@ -399,13 +399,34 @@ button.context-file-placeholder:focus-visible {
   white-space: nowrap;
 }
 
-.plan-usage:hover {
+.plan-usage-toggle {
+  display: flex;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+
+.plan-usage:hover,
+.plan-usage:has(.plan-usage-toggle[aria-pressed="true"]) {
   background: var(--button-hover);
 }
 
-.plan-usage:focus-visible {
+.plan-usage:has(.plan-usage-toggle[aria-pressed="true"]) {
+  box-shadow: inset 0 0 0 1px var(--input-border);
+}
+
+.plan-usage:focus-visible,
+.plan-usage-toggle:focus-visible {
   outline: 2px solid var(--input-focus-border);
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plan-usage { transition: background-color 120ms ease-out; }
+  .quota-ring circle[stroke-dasharray] { transition: stroke-dasharray 180ms ease-out; }
 }
 
 /* The body portal uses viewport coordinates; only its text follows app scaling. */
@@ -469,7 +490,6 @@ button.context-file-placeholder:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-.quota-trend,
 .quota-warning,
 .quota-badge {
   color: var(--trend, var(--text-secondary));
