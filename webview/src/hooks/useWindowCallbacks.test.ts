@@ -1036,6 +1036,36 @@ describe('useWindowCallbacks integration', () => {
       expect(opts.addToast).toHaveBeenCalledTimes(1);
     });
 
+  it('retires partial pages on clear and commits a retry exactly once even for a reused session ID', () => {
+    vi.useFakeTimers();
+    const { opts, buffer } = createOptsWithMessages([]);
+    opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
+    renderHook(() => useWindowCallbacks(opts));
+    const page = { pageId: 'old', sessionId: 'session-1', mode: 'replace', loadedMessageCount: 2 };
+    const retry = { ...page, pageId: 'retry', cursor: { before: 2 }, hasMore: true };
+    const rows = ['first', 'next'].map(uuid => ({ type: 'user', raw: { uuid }, content: 'same' }));
+    act(() => {
+      window.beginCodexHistoryPage!(JSON.stringify(page));
+      window.appendCodexHistoryPageChunk!('old', '[', 't', false);
+      window.clearMessages!();
+      window.appendCodexHistoryPageChunk!('old', ']', 't', true);
+      window.completeCodexHistoryPage!(JSON.stringify(page));
+      window.beginCodexHistoryPage!(JSON.stringify(retry));
+      window.appendCodexHistoryPageBatch!('retry', JSON.stringify(rows));
+      window.completeCodexHistoryPage!(JSON.stringify(retry));
+    });
+    const committed = buffer.current;
+    expect(committed).toEqual(rows);
+    expect(window.__codexHistoryPageInfo?.cursor).toEqual(retry.cursor);
+    act(() => {
+      window.completeCodexHistoryPage!(JSON.stringify(retry));
+      vi.advanceTimersByTime(30_001);
+    });
+    expect(buffer.current).toBe(committed);
+    expect(opts.addToast).not.toHaveBeenCalled();
+  });
+
   it('keeps received chunks across a repeated Codex page start and cancels its timeout on success', () => {
     vi.useFakeTimers();
     const { opts, buffer } = createOptsWithMessages([]);
