@@ -296,10 +296,11 @@ describe('appendOptimisticMessageIfMissing', () => {
   });
 
   it('never treats a local steer bubble as the backend copy of a send with the same text', () => {
-    const bubble = makeUserMsg('continue', { steerId: 'steer-1', steered: true });
-    const sent = makeUserMsg('continue', { isOptimistic: true, timestamp: new Date().toISOString() });
-    const snapshot = [makeUserMsg('question')];
-    const merged = appendOptimisticMessageIfMissing([makeUserMsg('question'), bubble, sent], snapshot);
+    const question = makeUserMsg('question', { timestamp: '2026-01-01T00:00:00Z' });
+    const bubble = makeUserMsg('continue', { steerId: 'steer-1', steered: true, timestamp: '2026-01-01T00:00:01Z' });
+    const sent = makeUserMsg('continue', { isOptimistic: true, timestamp: '2026-01-01T00:00:02Z' });
+    const snapshot = [{ ...question }];
+    const merged = appendOptimisticMessageIfMissing([question, bubble, sent], snapshot);
     expect(merged).toEqual([snapshot[0], bubble, sent]);
   });
 
@@ -1706,6 +1707,24 @@ const typesOf = (raw: unknown): string[] =>
   blocksOf(raw).map((block) => (block as { type?: string })?.type ?? '?');
 
 describe('mergeRawBlocksForFinalization', () => {
+  it('preserves nested block order and flat metadata on repeated serialized snapshots', () => {
+    const result = { type: 'tool_result', tool_use_id: 'a', content: 'done' };
+    const previous = rawWithBlocks([toolUse('a'), result, textBlock('答🧩')]);
+    const updatedTool = { ...toolUse('a'), input: { command: 'pwd' } };
+    const snapshot = {
+      uuid: 'backend',
+      content: [textBlock('flat')],
+      message: { stop_reason: 'end_turn', content: [updatedTool, textBlock('答')] },
+    };
+    const encoded = JSON.stringify(snapshot);
+    const merged = mergeRawBlocksForFinalization(JSON.stringify(previous), encoded);
+    expect(merged).toEqual({
+      ...snapshot,
+      message: { stop_reason: 'end_turn', content: [updatedTool, result, textBlock('答🧩')] },
+    });
+    expect(mergeRawBlocksForFinalization(merged, encoded)).toEqual(merged);
+  });
+
   it('keeps distinct images with the same length and data URL prefix', () => {
     const prefix = `data:image/png;base64,${'A'.repeat(100)}`;
     const first = { type: 'image', src: `${prefix}B` };

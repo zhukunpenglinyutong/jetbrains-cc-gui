@@ -10,7 +10,7 @@ import java.util.Set;
 
 /**
  * Content-block traversal and identities shared by snapshot and history consumers.
- * The webview mirrors block identities in messageSync.ts.
+ * The webview mirrors block identities in rawMessageBlocks.ts.
  */
 final class MessageStructure {
 
@@ -25,7 +25,7 @@ final class MessageStructure {
      * Return the content block array of a raw message, whichever shape it uses.
      *
      * <p>The nested {@code message.content} shape is checked first, mirroring
-     * messageSync.ts's {@code getRawBlocks}: a raw carrying both shapes must
+     * rawMessageBlocks.ts's {@code getRawBlocks}: a raw carrying both shapes must
      * resolve to the same blocks on both sides, or the history guards here and
      * the frontend merge there would disagree about what the message holds.</p>
      *
@@ -56,7 +56,7 @@ final class MessageStructure {
      * @return the identity key, or {@code null}
      */
     static String structuralBlockKey(JsonObject block) {
-        // The type guard mirrors messageSync.ts's string comparisons: a
+        // The type guard mirrors rawMessageBlocks.ts's string comparisons: a
         // non-string type (missing, null, number, object) yields no key, and
         // must never throw — structuralBlockKeys walks untrusted history rows.
         if (block == null || !block.has("type")

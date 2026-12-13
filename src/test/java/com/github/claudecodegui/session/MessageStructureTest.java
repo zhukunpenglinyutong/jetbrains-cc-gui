@@ -21,7 +21,7 @@ public class MessageStructureTest {
 
     @Test
     public void recognisesExactlyTheMirroredSetOfBlockTypes() {
-        // The frontend keeps its own copy of these rules in messageSync.ts and
+        // The frontend keeps its own copy of these rules in rawMessageBlocks.ts and
         // cannot share this code. This list is the contract between them: adding a
         // block type on one side alone fails here (or in the TS counterpart test),
         // which is the only warning available before the two silently disagree
@@ -59,7 +59,7 @@ public class MessageStructureTest {
 
     @Test
     public void rejectsNonStringAndEmptyIdentitiesLikeTheTsMirror() {
-        // Pinned against messageSync.ts's structuralBlockKey (`typeof === 'string'`
+        // Pinned against rawMessageBlocks.ts's structuralBlockKey (`typeof === 'string'`
         // plus truthiness): both sides must reject these the same way, or the
         // history guard here and the finalize merge there disagree about the block.
         assertNull("an empty image src yields no key",
