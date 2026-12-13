@@ -177,33 +177,102 @@ describe('native Markdown interaction state machine and debounce', () => {
     window.getSelection()!.removeAllRanges();
   });
 
-  it('filters completed and orphaned annotations from the transfer action', async () => {
+  const annotation = (id: string, status: string) => ({
+    id, revision: 1, start: 0, end: 10, selectedText: '段落', comment: id, status,
+  });
+  const items = [
+    annotation('z', 'attached'), { ...annotation('done', 'changed'), completed: true },
+    annotation('b', 'ambiguous'), annotation('lost', 'orphaned'),
+    { ...annotation('missing', 'attached'), sourceMissing: true }, annotation('a', 'changed'),
+  ];
+  const [attached, , ambiguous, orphaned, missing, changed] = items;
+  const publish = (documentVersion: number, annotations = items) => messageCallback!(JSON.stringify({
+    kind: 'state', panelId: 'panel-filter', documentVersion, enabled: true, language: 'en', annotations,
+  }));
+  const batch = () => document.querySelector<HTMLButtonElement>('.ccgui-md-controls .primary')!;
+  const transfers = () => sentMessages.map(m => JSON.parse(m.data)).filter(request => request.action === 'transfer');
+
+  it('keeps display, location, pending count and batch order distinct when showing completed comments', async () => {
+    mockRanges();
     await import('./index');
+    publish(7);
+    click('5 comments');
+    const rows = () => [...document.querySelectorAll('.ccgui-md-comment-list li')].map(row => [
+      row.querySelector('.ccgui-md-list-comment')?.textContent,
+      !row.classList.contains('stale'),
+      row.querySelector('.ccgui-md-badge')?.textContent,
+    ]);
+    expect(rows()).toEqual([
+      ['z', true, undefined], ['b', false, 'Cannot locate uniquely'], ['lost', false, 'Source lost'],
+      ['missing', false, 'Source lost'], ['a', true, 'Source location changed'],
+    ]);
+    document.querySelector<HTMLButtonElement>('.ccgui-md-controls [aria-pressed="false"]')!.click();
+    expect(rows().map(row => row[0])).toEqual(['z', 'done', 'b', 'lost', 'missing', 'a']);
+    expect(document.querySelector('.ccgui-md-controls')?.textContent).toContain('6 comments');
+    expect(document.querySelector('.ccgui-md-controls .danger')?.textContent).toBe('4 pending');
+    expect(batch().disabled).toBe(false);
+    batch().click();
+    expect(batch().disabled).toBe(true);
+    expect(transfers()).toMatchObject([{ documentVersion: 7, annotationIds: ['z', 'b', 'a'] }]);
+  });
 
-    messageCallback!(JSON.stringify({
-      kind: 'state',
-      panelId: 'panel-filter',
-      documentVersion: 1,
-      enabled: true,
-      annotations: [
-        { id: 'active-1', revision: 1, start: 0, end: 10, selectedText: '段落', comment: '活跃批注', status: 'attached' },
-        { id: 'completed-1', revision: 1, start: 10, end: 20, selectedText: '内容', comment: '已完成批注', status: 'attached', completed: true },
-        { id: 'lost-1', revision: 1, start: 20, end: 30, selectedText: '丢失', comment: '原文丢失', status: 'orphaned', sourceMissing: true },
-      ],
-    }));
+  it.each([
+    ['z', true, true], ['done', true, false], ['b', false, true],
+    ['lost', false, false], ['missing', false, false], ['a', true, true],
+  ] as const)('checks location and exact single transfer for %s', async (id, locatable, transferable) => {
+    mockRanges();
+    await import('./index');
+    publish(9);
+    document.querySelector<HTMLButtonElement>('.ccgui-md-controls [aria-pressed="false"]')!.click();
+    click('6 comments');
+    document.querySelector<HTMLButtonElement>(`.ccgui-md-comment-list [aria-label="${id}"]`)!.click();
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="Locate in preview"]')!.disabled).toBe(!locatable);
+    const single = document.querySelector<HTMLButtonElement>('.ccgui-md-popup .primary')!;
+    expect(single.disabled).toBe(!transferable);
+    single.click();
+    expect(transfers()).toMatchObject(transferable ? [{ documentVersion: 9, annotationIds: [id] }] : []);
+  });
 
-    const container = document.getElementById('ccgui-markdown-review');
-    const controls = container!.querySelector('.ccgui-md-controls');
-    const transferButton = controls!.querySelector('button.primary') as HTMLButtonElement;
-    expect(transferButton).not.toBeNull();
+  it('disables transfer for empty or ineligible lists and uses only the latest full frame', async () => {
+    mockRanges();
+    await import('./index');
+    publish(1, []);
+    expect(document.querySelector('.ccgui-md-controls')?.textContent).toContain('0 comments');
+    expect(document.querySelector('.ccgui-md-controls .danger')).toBeNull();
+    expect(batch().disabled).toBe(true);
+    publish(2, [orphaned, missing]);
+    expect(batch().disabled).toBe(true);
+    batch().click();
+    publish(3);
+    publish(4, [changed, attached]);
+    batch().click();
+    expect(transfers()).toMatchObject([{ documentVersion: 4, annotationIds: ['a', 'z'] }]);
+  });
 
-    sentMessages.length = 0;
-    transferButton.click();
-
-    // Must trigger transfer containing only transferable items ('active-1')
-    const transferMsg = sentMessages.find(m => m.data.includes('"action":"transfer"'));
-    expect(transferMsg).toBeDefined();
-    const payload = JSON.parse(transferMsg!.data);
-    expect(payload.annotationIds).toEqual(['active-1']);
+  it('retries a timed-out batch across sync but gives a changed intent a fresh id', async () => {
+    mockRanges();
+    await import('./index');
+    publish(5);
+    batch().click();
+    await vi.advanceTimersByTimeAsync(8001);
+    const native = window as unknown as { IncrementalDOM: { notifications: { afterPatchListeners: (() => void)[] } } };
+    native.IncrementalDOM.notifications.afterPatchListeners[0]();
+    await vi.advanceTimersByTimeAsync(130);
+    expect(lastRequest('sync')).toBeDefined();
+    publish(5);
+    batch().click();
+    await vi.advanceTimersByTimeAsync(8001);
+    publish(6);
+    batch().click();
+    await vi.advanceTimersByTimeAsync(8001);
+    publish(6, [ambiguous]);
+    batch().click();
+    const requests = transfers();
+    expect(requests).toHaveLength(4);
+    expect(requests[0]).toMatchObject({ documentVersion: 5, annotationIds: ['z', 'b', 'a'] });
+    expect(requests[1]).toEqual(requests[0]);
+    expect(requests[2].requestId).not.toBe(requests[1].requestId);
+    expect(requests[3].requestId).not.toBe(requests[2].requestId);
+    expect(requests[3]).toMatchObject({ documentVersion: 6, annotationIds: ['b'] });
   });
 });
