@@ -3,16 +3,6 @@ package com.github.claudecodegui.handler.history;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.handler.core.HandlerContext;
 
-import com.github.claudecodegui.provider.claude.ClaudeHistoryReader;
-import com.github.claudecodegui.provider.codex.CodexHistoryReader;
-import com.github.claudecodegui.provider.dsh.DshHistoryReader;
-import com.github.claudecodegui.provider.grok.GrokHistoryReader;
-import com.github.claudecodegui.provider.kimi.KimiHistoryReader;
-import com.github.claudecodegui.provider.minimax.MiniMaxHistoryReader;
-import com.github.claudecodegui.provider.opencode.OpenCodeHistoryReader;
-import com.github.claudecodegui.provider.pi.PiHistoryReader;
-import com.github.claudecodegui.provider.omp.OmpHistoryReader;
-import com.github.claudecodegui.provider.zcode.ZcodeHistoryReader;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -36,7 +26,14 @@ class HistoryExportService {
     private final HandlerContext context;
     private final Gson gson = new Gson();
 
+    private final HistoryReaders readers;
+
     HistoryExportService(HandlerContext context) {
+        this(context, new HistoryReaders());
+    }
+
+    HistoryExportService(HandlerContext context, HistoryReaders readers) {
+        this.readers = readers;
         this.context = context;
     }
 
@@ -127,64 +124,30 @@ class HistoryExportService {
         });
     }
 
-    DshHistoryReader dshReader() {
-        return new DshHistoryReader();
+    JsonElement loadMessagesForExport(String provider, String sessionId, String projectPath) throws Exception {
+        var cli = HistoryReaders.resolveCli(provider);
+        if (cli == null) {
+            var reader = readers.claude();
+            String projectRoot = context.getProject() == null ? projectPath : context.getProject().getBasePath();
+            String cwd = reader.resolveRepositoryHistoryCwd(sessionId, projectPath, projectRoot, context.getSettingsService());
+            return parseMessages(reader.getSessionMessagesAsJson(cwd, sessionId));
+        }
+        return switch (cli) {
+            case CODEX -> parseMessages(readers.codex().getSessionMessagesAsJson(sessionId));
+            case DSH -> toJsonArray(readers.dsh().getSessionMessages(sessionId, projectPath, () -> false));
+            case GEMINI -> toJsonArray(readers.gemini().getSessionMessages(sessionId, projectPath));
+            case GROK -> toJsonArray(readers.grok().getSessionMessages(sessionId, projectPath));
+            case KIMI -> toJsonArray(readers.kimi().getSessionMessages(sessionId, projectPath));
+            case MINIMAX -> toJsonArray(readers.minimax().getSessionMessages(sessionId, projectPath));
+            case OMP -> toJsonArray(readers.omp().getSessionMessages(sessionId, projectPath));
+            case OPENCODE -> toJsonArray(readers.opencode().getSessionMessages(sessionId, projectPath));
+            case PI -> toJsonArray(readers.pi().getSessionMessages(sessionId, projectPath));
+            case ZCODE -> toJsonArray(readers.zcode().getSessionMessages(sessionId, projectPath));
+        };
     }
 
-    JsonElement loadMessagesForExport(String provider, String sessionId, String projectPath)
-            throws Exception {
-        if ("codex".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 CodexHistoryReader 读取 Codex 会话消息");
-            CodexHistoryReader codexReader = new CodexHistoryReader();
-            String messagesJson = codexReader.getSessionMessagesAsJson(sessionId);
-            return JsonParser.parseString(messagesJson != null ? messagesJson : "[]");
-        }
-        if ("grok".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 GrokHistoryReader 导出 Grok 会话");
-            return toJsonArray(new GrokHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("opencode".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 OpenCodeHistoryReader 导出 OpenCode 会话");
-            return toJsonArray(new OpenCodeHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("kimi".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 KimiHistoryReader 导出 Kimi 会话");
-            return toJsonArray(new KimiHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("minimax".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 MiniMaxHistoryReader 导出 MiniMax 会话");
-            return toJsonArray(new MiniMaxHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("gemini".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 GeminiHistoryReader 导出 Gemini 会话");
-            return toJsonArray(
-                    new com.github.claudecodegui.provider.gemini.GeminiHistoryReader()
-                            .getSessionMessages(sessionId, projectPath));
-        }
-        if ("zcode".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 ZcodeHistoryReader 导出 ZCode 会话");
-            return toJsonArray(new ZcodeHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("pi".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 PiHistoryReader 导出 PI 会话");
-            return toJsonArray(new PiHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("omp".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 OmpHistoryReader 导出 OMP 会话");
-            return toJsonArray(new OmpHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("dsh".equals(provider)) {
-            return toJsonArray(dshReader().getSessionMessages(sessionId, projectPath, () -> false));
-        }
-        if (provider != null && !provider.isBlank() && !"claude".equals(provider)) {
-            throw new IllegalArgumentException("Unsupported history provider");
-        }
-        LOG.info("[HistoryHandler] 使用 ClaudeHistoryReader 读取 Claude 会话消息");
-        ClaudeHistoryReader historyReader = new ClaudeHistoryReader();
-        String projectRoot = context.getProject() == null ? projectPath : context.getProject().getBasePath();
-        String historyCwd = historyReader.resolveRepositoryHistoryCwd(sessionId, projectPath, projectRoot, context.getSettingsService());
-        String messagesJson = historyReader.getSessionMessagesAsJson(historyCwd, sessionId);
-        return JsonParser.parseString(messagesJson != null ? messagesJson : "[]");
+    private static JsonElement parseMessages(String json) {
+        return JsonParser.parseString(json != null ? json : "[]");
     }
 
     private JsonElement toJsonArray(List<JsonObject> messages) {

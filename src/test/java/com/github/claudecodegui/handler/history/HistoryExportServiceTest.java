@@ -36,8 +36,8 @@ public class HistoryExportServiceTest {
             field.set(null, home.toString());
             org.junit.Assume.assumeTrue(home.resolve(".claude").equals(
                     com.github.claudecodegui.util.ClaudeConfigDir.current()));
-            var service = new HistoryExportService(context) {
-                @Override DshHistoryReader dshReader() {
+            var service = new HistoryExportService(context, new HistoryReaders() {
+                @Override DshHistoryReader dsh() {
                     return new DshHistoryReader() {
                         @Override public List<JsonObject> getSessionMessages(String session, String cwd, BooleanSupplier cancel) {
                             assertEquals(id, session);
@@ -48,7 +48,7 @@ public class HistoryExportServiceTest {
                         }
                     };
                 }
-            };
+            });
             String claude = service.loadMessagesForExport("claude", id, project.toString()).toString();
             assertTrue(claude, claude.contains("History fixture"));
             assertEquals(claude, service.loadMessagesForExport(null, id, project.toString()).toString());
@@ -59,8 +59,8 @@ public class HistoryExportServiceTest {
     }
 
     @Test public void emptyTranscriptIsDistinctFromFailure() throws Exception {
-        var service = new HistoryExportService(null) {
-            @Override DshHistoryReader dshReader() {
+        var service = new HistoryExportService(null, new HistoryReaders() {
+            @Override DshHistoryReader dsh() {
                 return new DshHistoryReader() {
                     @Override public List<JsonObject> getSessionMessages(String session, String cwd, BooleanSupplier cancel) {
                         if ("empty".equals(session)) return List.of();
@@ -68,12 +68,14 @@ public class HistoryExportServiceTest {
                     }
                 };
             }
-        };
+        });
         assertEquals(0, service.loadMessagesForExport("dsh", "empty", "/fixture").getAsJsonArray().size());
         for (String failure : List.of("timeout", "malformed")) {
             assertEquals(failure, assertThrows(IllegalStateException.class,
                     () -> service.loadMessagesForExport("dsh", failure, "/fixture")).getMessage());
         }
+        var load = new HistoryLoadService(null, null);
+        assertThrows(IllegalArgumentException.class, () -> load.listSessions("unknown", "/fixture", null));
         assertThrows(IllegalArgumentException.class,
                 () -> service.loadMessagesForExport("unknown", "empty", "/fixture"));
     }

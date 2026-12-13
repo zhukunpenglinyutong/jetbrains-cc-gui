@@ -8,18 +8,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 
 import com.github.claudecodegui.cache.SessionIndexCache;
 import com.github.claudecodegui.cache.SessionIndexManager;
-import com.github.claudecodegui.provider.claude.ClaudeHistoryReader;
-import com.github.claudecodegui.provider.codex.CodexHistoryReader;
 import com.github.claudecodegui.provider.common.GitRepositorySessionMatcher;
-import com.github.claudecodegui.provider.dsh.DshHistoryReader;
-import com.github.claudecodegui.provider.gemini.GeminiHistoryReader;
-import com.github.claudecodegui.provider.grok.GrokHistoryReader;
-import com.github.claudecodegui.provider.kimi.KimiHistoryReader;
-import com.github.claudecodegui.provider.minimax.MiniMaxHistoryReader;
-import com.github.claudecodegui.provider.opencode.OpenCodeHistoryReader;
-import com.github.claudecodegui.provider.pi.PiHistoryReader;
-import com.github.claudecodegui.provider.omp.OmpHistoryReader;
-import com.github.claudecodegui.provider.zcode.ZcodeHistoryReader;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -42,7 +31,14 @@ class HistoryLoadService {
     private final HandlerContext context;
     private final NodeJsServiceCaller nodeJsServiceCaller;
 
+    private final HistoryReaders readers;
+
     HistoryLoadService(HandlerContext context, NodeJsServiceCaller nodeJsServiceCaller) {
+        this(context, nodeJsServiceCaller, new HistoryReaders());
+    }
+
+    HistoryLoadService(HandlerContext context, NodeJsServiceCaller nodeJsServiceCaller, HistoryReaders readers) {
+        this.readers = readers;
         this.context = context;
         this.nodeJsServiceCaller = nodeJsServiceCaller;
     }
@@ -57,8 +53,6 @@ class HistoryLoadService {
             LOG.info("[HistoryHandler] ========== 开始加载历史数据 ========== provider=" + provider);
 
             try {
-                String historyJson;
-
                 GitRepositorySessionMatcher repositoryMatcher = new GitRepositorySessionMatcher(
                         ("claude".equals(provider) || "codex".equals(provider))
                                 && GitRepositorySessionMatcher.isEnabled(context.getSettingsService())
@@ -73,64 +67,7 @@ class HistoryLoadService {
                     return;
                 }
 
-                // Choose a different reader based on the provider
-                if ("codex".equals(provider)) {
-                    // Use CodexHistoryReader to read Codex sessions (filtered by project)
-                    LOG.info("[HistoryHandler] 使用 CodexHistoryReader 读取 Codex 会话 (项目: " + projectPath + ")");
-                    CodexHistoryReader codexReader = new CodexHistoryReader();
-                    historyJson = codexReader.getSessionsForProjectAsJson(projectPath, additionalMatch);
-                    LOG.info("[HistoryHandler] CodexHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("grok".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 GrokHistoryReader 读取 Grok 会话 (项目: " + projectPath + ")");
-                    GrokHistoryReader grokReader = new GrokHistoryReader();
-                    historyJson = grokReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] GrokHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("pi".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 PiHistoryReader 读取 PI 会话 (项目: " + projectPath + ")");
-                    PiHistoryReader piReader = new PiHistoryReader();
-                    historyJson = piReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] PiHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("omp".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 OmpHistoryReader 读取 OMP 会话 (项目: " + projectPath + ")");
-                    OmpHistoryReader ompReader = new OmpHistoryReader();
-                    historyJson = ompReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] OmpHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("opencode".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 OpenCodeHistoryReader 读取 OpenCode 会话 (项目: " + projectPath + ")");
-                    OpenCodeHistoryReader openCodeReader = new OpenCodeHistoryReader();
-                    historyJson = openCodeReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] OpenCodeHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("dsh".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 DshHistoryReader 读取 DSH 会话 (项目: " + projectPath + ")");
-                    DshHistoryReader dshReader = new DshHistoryReader();
-                    historyJson = dshReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] DshHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("kimi".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 KimiHistoryReader 读取 Kimi 会话 (项目: " + projectPath + ")");
-                    KimiHistoryReader kimiReader = new KimiHistoryReader();
-                    historyJson = kimiReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] KimiHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("minimax".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 MiniMaxHistoryReader 读取 MiniMax 会话 (项目: " + projectPath + ")");
-                    MiniMaxHistoryReader miniMaxReader = new MiniMaxHistoryReader();
-                    historyJson = miniMaxReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] MiniMaxHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("zcode".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 ZcodeHistoryReader 读取 ZCode 会话 (项目: " + projectPath + ")");
-                    ZcodeHistoryReader zcodeReader = new ZcodeHistoryReader();
-                    historyJson = zcodeReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] ZcodeHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else if ("gemini".equals(provider)) {
-                    LOG.info("[HistoryHandler] 使用 GeminiHistoryReader 读取 Gemini 会话 (项目: " + projectPath + ")");
-                    GeminiHistoryReader geminiReader = new GeminiHistoryReader();
-                    historyJson = geminiReader.getSessionsForProjectAsJson(projectPath);
-                    LOG.info("[HistoryHandler] GeminiHistoryReader 返回的 JSON 长度: " + historyJson.length());
-                } else {
-                    // Default: use ClaudeHistoryReader to read Claude sessions
-                    LOG.info("[HistoryHandler] 使用 ClaudeHistoryReader 读取 Claude 会话");
-                    ClaudeHistoryReader historyReader = new ClaudeHistoryReader();
-                    historyJson = historyReader.getProjectDataAsJson(projectPath, additionalMatch);
-                }
+                String historyJson = listSessions(provider, projectPath, additionalMatch);
 
                 // Load favorite data and merge into history data
                 String activityJson = enhanceHistoryWithActivity(historyJson, provider, context.getSession(), context.getCodexSDKBridge());
@@ -187,6 +124,25 @@ class HistoryLoadService {
                 });
             }
         });
+    }
+
+    String listSessions(String provider, String projectPath, java.util.function.Predicate<String> additionalMatch) {
+        var cli = HistoryReaders.resolveCli(provider);
+        if (cli == null) {
+            return readers.claude().getProjectDataAsJson(projectPath, additionalMatch);
+        }
+        return switch (cli) {
+            case CODEX -> readers.codex().getSessionsForProjectAsJson(projectPath, additionalMatch);
+            case DSH -> readers.dsh().getSessionsForProjectAsJson(projectPath);
+            case GEMINI -> readers.gemini().getSessionsForProjectAsJson(projectPath);
+            case GROK -> readers.grok().getSessionsForProjectAsJson(projectPath);
+            case KIMI -> readers.kimi().getSessionsForProjectAsJson(projectPath);
+            case MINIMAX -> readers.minimax().getSessionsForProjectAsJson(projectPath);
+            case OMP -> readers.omp().getSessionsForProjectAsJson(projectPath);
+            case OPENCODE -> readers.opencode().getSessionsForProjectAsJson(projectPath);
+            case PI -> readers.pi().getSessionsForProjectAsJson(projectPath);
+            case ZCODE -> readers.zcode().getSessionsForProjectAsJson(projectPath);
+        };
     }
 
     /**
