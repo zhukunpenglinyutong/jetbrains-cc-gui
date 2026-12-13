@@ -184,6 +184,48 @@ function compareMessageIdentity(
   return candidateUuid === incomingUuid ? 'same' : 'conflict';
 }
 
+function belongsToEndedTurn(
+  message: ClaudeMessage | undefined,
+  turnId: number,
+  snapshot: ClaudeMessage | undefined,
+): boolean {
+  if (message?.type !== 'assistant') return false;
+  // A tool loop can rotate the backend UUID before the final flush reaches
+  // the live bubble. A turn stamp takes precedence over that UUID.
+  if (message.__turnId != null) return message.__turnId === turnId;
+  return !snapshot || compareMessageIdentity(message, snapshot) !== 'conflict';
+}
+
+/** A UUID match prevents a duplicate append even if its turn stamp forbids writing. */
+function findEndedAssistantIndex(
+  messages: ClaudeMessage[],
+  preferredIndex: number,
+  turnId: number,
+  snapshot: ClaudeMessage | undefined,
+  findLastAssistantIndex: UseWindowCallbacksOptions['findLastAssistantIndex'],
+): number {
+  if (belongsToEndedTurn(messages[preferredIndex], turnId, snapshot)) return preferredIndex;
+
+  // History may have shifted or shrunk since the index was captured.
+  if (turnId > 0) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message?.type === 'assistant' && message.__turnId === turnId) return i;
+    }
+  }
+  if (!snapshot) return -1;
+
+  const lastIndex = findLastAssistantIndex(messages);
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].type === 'assistant' && compareMessageIdentity(messages[i], snapshot) === 'same') return i;
+  }
+  // A local streaming placeholder may not yet have a comparable UUID.
+  const last = messages[lastIndex];
+  if (last?.isStreaming && compareMessageIdentity(last, snapshot) === 'unknown'
+      && belongsToEndedTurn(last, turnId, snapshot)) return lastIndex;
+  return -1;
+}
+
 export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, flushDeferredInterTurnOutput?: () => void): void {
   const {
     setMessages,
@@ -785,79 +827,16 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       const nativeAssistantIndex = nativeProvider ? findLastAssistantIndex(prev) : -1;
       const nativeTarget = nativeAssistantIndex >= 0 && isCodexMessageSnapshot(prev[nativeAssistantIndex])
         && prev[nativeAssistantIndex].__turnId === endedStreamingTurnId;
-      // FIX (Issue #1315 investigation, residual risk A): Prefer the snapshot
-      // index, but fall back to a __turnId scan when an interleaved
-      // updateMessages reordered/shrank the list so prev[idx] is no longer the
-      // streaming assistant. Without this, the final content flush is silently
-      // dropped. The re-scan only runs when the primary index is invalid, so the
-      // hot path (index still valid) pays no cost.
-      const belongsToEndedTurn = (message: ClaudeMessage | undefined): boolean => {
-        if (message?.type !== 'assistant') return false;
-        if (message.__turnId != null) {
-          if (message.__turnId !== endedStreamingTurnId) return false;
-          // A bubble stamped with the ended turn id IS this turn's bubble. The
-          // backend row's uuid rotates per tool-loop iteration (Java's
-          // MessageMerger copies every top-level field, uuid included, onto the
-          // single live row), and the bubble inherits it from its last APPLIED
-          // flush. When the final flush is still parked in __pendingUpdateJson,
-          // the bubble carries iteration N's uuid against the snapshot's N+1 —
-          // a conflict that proves nothing about turn identity. Rejecting here
-          // would append a second bubble for the same turn.
-          return true;
-        }
-        // No turn stamp: uuid is the only identity evidence available.
-        return !backendSnapshotAssistant
-          || compareMessageIdentity(message, backendSnapshotAssistant) !== 'conflict';
-      };
-      let idx = nativeTarget ? nativeAssistantIndex : endedStreamingMessageIndex;
-      if (!belongsToEndedTurn(prev[idx])
-          && endedStreamingTurnId > 0) {
-        for (let i = prev.length - 1; i >= 0; i--) {
-          const msg = prev[i];
-          if (belongsToEndedTurn(msg) && msg.__turnId === endedStreamingTurnId) {
-            idx = i;
-            break;
-          }
-        }
-      }
-      if (!belongsToEndedTurn(prev[idx]) && backendSnapshotAssistant) {
-        let fallbackAssistantIndex = findLastAssistantIndex(prev);
-        for (let i = prev.length - 1; i >= 0; i--) {
-          if (prev[i].type === 'assistant'
-              && compareMessageIdentity(prev[i], backendSnapshotAssistant) === 'same') {
-            fallbackAssistantIndex = i;
-            break;
-          }
-        }
-        const fallbackAssistant = fallbackAssistantIndex >= 0 ? prev[fallbackAssistantIndex] : undefined;
-        const identity = compareMessageIdentity(fallbackAssistant, backendSnapshotAssistant);
-        if (identity === 'same') {
-          // The same assistant already sits in the list, finalized by an earlier
-          // path. Patch it in place instead of appending, which would leave two
-          // bubbles for one turn.
-          idx = fallbackAssistantIndex;
-        } else if (identity === 'unknown' && fallbackAssistant?.isStreaming
-            && belongsToEndedTurn(fallbackAssistant)) {
-          // No uuid to compare on either side, but a still-streaming last assistant
-          // is this turn's target: its uuid arrives at finalize time, so its missing
-          // identity cannot be used to prove it belongs to a different turn.
-          idx = fallbackAssistantIndex;
-        } else {
-          // Either a proven different turn, or nothing streaming to patch. Appending
-          // is safe against duplicates: the identity check above already rejected the
-          // case where this assistant is present, and Java defers history reloads
-          // while a stream (or its final snapshot) is pending, so no history load can
-          // have inserted the same message in between. __turnId is stamped by the
-          // finalize block below, which every path through here reaches.
-          newMessages = [...prev, {
-            ...backendSnapshotAssistant,
-            isStreaming: false,
-          }];
-          idx = newMessages.length - 1;
-        }
+      let idx = findEndedAssistantIndex(
+        prev, nativeTarget ? nativeAssistantIndex : endedStreamingMessageIndex,
+        endedStreamingTurnId, backendSnapshotAssistant, findLastAssistantIndex,
+      );
+      if (idx < 0 && backendSnapshotAssistant) {
+        newMessages = [...prev, { ...backendSnapshotAssistant, isStreaming: false }];
+        idx = newMessages.length - 1;
       }
       if (idx >= 0 && idx < newMessages.length && newMessages[idx]?.type === 'assistant'
-          && (newMessages !== prev || belongsToEndedTurn(newMessages[idx]))) {
+          && (newMessages !== prev || belongsToEndedTurn(newMessages[idx], endedStreamingTurnId, backendSnapshotAssistant))) {
         if (newMessages === prev) {
           newMessages = [...prev];
         }
