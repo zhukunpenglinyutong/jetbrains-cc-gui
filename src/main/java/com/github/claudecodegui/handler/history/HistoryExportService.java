@@ -5,6 +5,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 
 import com.github.claudecodegui.provider.claude.ClaudeHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
+import com.github.claudecodegui.provider.dsh.DshHistoryReader;
 import com.github.claudecodegui.provider.grok.GrokHistoryReader;
 import com.github.claudecodegui.provider.kimi.KimiHistoryReader;
 import com.github.claudecodegui.provider.minimax.MiniMaxHistoryReader;
@@ -126,7 +127,11 @@ class HistoryExportService {
         });
     }
 
-    private JsonElement loadMessagesForExport(String provider, String sessionId, String projectPath)
+    DshHistoryReader dshReader() {
+        return new DshHistoryReader();
+    }
+
+    JsonElement loadMessagesForExport(String provider, String sessionId, String projectPath)
             throws Exception {
         if ("codex".equals(provider)) {
             LOG.info("[HistoryHandler] 使用 CodexHistoryReader 读取 Codex 会话消息");
@@ -167,6 +172,12 @@ class HistoryExportService {
         if ("omp".equals(provider)) {
             LOG.info("[HistoryHandler] 使用 OmpHistoryReader 导出 OMP 会话");
             return toJsonArray(new OmpHistoryReader().getSessionMessages(sessionId, projectPath));
+        }
+        if ("dsh".equals(provider)) {
+            return toJsonArray(dshReader().getSessionMessages(sessionId, projectPath, () -> false));
+        }
+        if (provider != null && !provider.isBlank() && !"claude".equals(provider)) {
+            throw new IllegalArgumentException("Unsupported history provider");
         }
         LOG.info("[HistoryHandler] 使用 ClaudeHistoryReader 读取 Claude 会话消息");
         ClaudeHistoryReader historyReader = new ClaudeHistoryReader();
