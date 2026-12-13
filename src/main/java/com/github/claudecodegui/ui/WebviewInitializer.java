@@ -13,7 +13,6 @@ import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.startup.BridgePreloader;
 import com.github.claudecodegui.util.FontConfigService;
 import com.github.claudecodegui.util.HtmlLoader;
-import com.github.claudecodegui.util.JsUtils;
 import com.github.claudecodegui.util.JBCefBrowserFactory;
 import com.github.claudecodegui.util.JcefStartupDiagnostics;
 import com.github.claudecodegui.util.LanguageConfigService;
@@ -1183,36 +1182,6 @@ public class WebviewInitializer {
                 + "}";
     }
 
-    static List<String> buildConfigurationInjections(
-            String editorFontConfig,
-            String uiFontConfig,
-            String codeFontConfig,
-            String languageConfig
-    ) {
-        String escapedUiFontConfig = JsUtils.escapeJs(uiFontConfig);
-        String escapedCodeFontConfig = JsUtils.escapeJs(codeFontConfig);
-        return List.of(
-                String.format(
-                        "if (window.applyIdeaFontConfig) { window.applyIdeaFontConfig(%s); } " +
-                                "else { window.__pendingFontConfig = %s; }",
-                        editorFontConfig, editorFontConfig),
-                String.format(
-                        "(function(){ var c = JSON.parse('%s'); " +
-                                "if (window.applyUiFontConfig) { window.applyUiFontConfig(c, true); } " +
-                                "else { window.__pendingUiFontConfig = c; } })()",
-                        escapedUiFontConfig),
-                String.format(
-                        "(function(){ var c = JSON.parse('%s'); " +
-                                "if (window.applyCodeFontConfig) { window.applyCodeFontConfig(c); } " +
-                                "else { window.__pendingCodeFontConfig = c; } })()",
-                        escapedCodeFontConfig),
-                String.format(
-                        "if (window.applyIdeaLanguageConfig) { window.applyIdeaLanguageConfig(%s); } " +
-                                "else { window.__pendingLanguageConfig = %s; }",
-                        languageConfig, languageConfig)
-        );
-    }
-
     private void injectFrontendConfiguration(
             CefBrowser cefBrowser,
             BrowserBridges currentBridges,
@@ -1240,17 +1209,8 @@ public class WebviewInitializer {
         String languageConfig = LanguageConfigService.getLanguageConfigJson(
                 host.getHandlerContext().getSettingsService());
 
-        String configurationScript = joinConfigurationInjections(buildConfigurationInjections(
-                editorFontConfig, uiFontConfig, codeFontConfig, languageConfig));
-        return
-                "if (window.__CCG_CONFIG_GENERATION__ !== " + pageGeneration + ") {"
-                + configurationScript
-                + "window.__CCG_CONFIG_GENERATION__ = " + pageGeneration + ";"
-                + "}";
-    }
-
-    static String joinConfigurationInjections(List<String> injections) {
-        return String.join(";", injections) + ";";
+        return WebviewConfigurationScript.build(
+                pageGeneration, editorFontConfig, uiFontConfig, codeFontConfig, languageConfig);
     }
 
     private JBCefJSQuery.Response handleClipboardPathRequest() {

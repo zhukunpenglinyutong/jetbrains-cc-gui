@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -27,7 +28,7 @@ public class WebviewInitializerTest {
     /** Verifies that the bootstrap includes every frontend configuration callback. */
     @Test
     public void bootstrapIncludesEveryFrontendConfiguration() {
-        List<String> scripts = WebviewInitializer.buildConfigurationInjections(
+        List<String> scripts = WebviewConfigurationScript.buildConfigurationInjections(
                 "{\"editor\":true}",
                 "{\"ui\":true}",
                 "{\"code\":true}",
@@ -226,10 +227,52 @@ public class WebviewInitializerTest {
     /** Verifies that independent frontend configuration snippets remain valid statements. */
     @Test
     public void configurationInjectionsAreSeparatedAsStatements() {
-        String script = WebviewInitializer.joinConfigurationInjections(
+        String script = WebviewConfigurationScript.joinConfigurationInjections(
                 List.of("first()", "second()"));
 
         assertEquals("first();second();", script);
+    }
+
+    @Test
+    public void executesConfigurationInOrderOnlyForTheActivePage() throws Exception {
+        String value = "font'\"\\\n\u2028</script>😃";
+        String json = new com.google.gson.Gson().toJson(value);
+        String config = WebviewConfigurationScript.build(1, "{}", json, json, "{}");
+        String reloadedConfig = WebviewConfigurationScript.build(2, "{}", json, json, "{}");
+        String initial = WebviewInitializer.buildPageContextInjection(1, WebviewInitializer.PageLoadKind.INITIAL_LOAD);
+        String recovery = WebviewInitializer.buildPageContextInjection(2, WebviewInitializer.PageLoadKind.RUNTIME_RECOVERY);
+        String script = """
+                const assert = require('node:assert/strict');
+                const calls = [];
+                const window = {};
+                """ + initial + WebviewInitializer.guardPageScript(1, config) + """
+                assert.deepEqual(window.__pendingFontConfig, {});
+                assert.deepEqual(window.__pendingLanguageConfig, {});
+                assert.equal(window.__CCGUI_RECOVERY_RELOAD__, false);
+                window.applyIdeaFontConfig = c => calls.push(['editor', c]);
+                window.applyUiFontConfig = (c, boot) => calls.push(['ui', c, boot]);
+                window.applyCodeFontConfig = c => calls.push(['code', c]);
+                window.applyIdeaLanguageConfig = c => calls.push(['language', c]);
+                """ + recovery + WebviewInitializer.guardPageScript(1, config) + """
+                assert.equal(window.__CCGUI_RECOVERY_RELOAD__, true);
+                assert.deepEqual(calls, []);
+                """ + WebviewInitializer.guardPageScript(2, reloadedConfig)
+                + WebviewInitializer.guardPageScript(2, reloadedConfig) + "const value = " + json + ";\n" + """
+                assert.equal(window.__pendingUiFontConfig, value);
+                assert.equal(window.__pendingCodeFontConfig, value);
+                assert.deepEqual(calls, [['editor', {}], ['ui', value, true], ['code', value], ['language', {}]]);
+                """;
+        Process process = new ProcessBuilder("node", "-").redirectErrorStream(true).start();
+        try {
+            try (var input = process.getOutputStream()) {
+                input.write(script.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Assert.assertTrue("Configuration script timed out", process.waitFor(10, TimeUnit.SECONDS));
+            String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(output, 0, process.exitValue());
+        } finally {
+            process.destroyForcibly();
+        }
     }
 
     /** Verifies that generation-guarded scripts only target their active runtime page. */
