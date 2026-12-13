@@ -21,6 +21,20 @@ public class CodexSubagentHistoryLoaderTest {
     @Rule
     public final TemporaryFolder temporaryFolder = new TemporaryFolder();
 
+    @Test public void invalidParentActivityDoesNotPoisonOtherChildren() throws Exception {
+        Path dir = temporaryFolder.newFolder().toPath();
+        writeRollout(dir.resolve("rollout-parent.jsonl"),
+                event("sub_agent_activity", "event_id", "bad", "agent_thread_id", "../bad"),
+                event("sub_agent_activity", "event_id", "ok", "agent_thread_id", "child"));
+        writeRollout(dir.resolve("rollout-child.jsonl"), sessionMeta("child", "parent", "/root/ok"),
+                event("task_started", "turn_id", "turn"), turnContext("turn"), event("task_complete", "turn_id", "turn"));
+        var rows = new CodexSubagentHistoryLoader(dir).loadStatuses("parent", List.of(
+                new CodexSubagentHistoryLoader.StatusRequest("bad", null, null),
+                new CodexSubagentHistoryLoader.StatusRequest("ok", null, null)));
+        assertEquals("error", rows.get(0).status());
+        assertEquals("completed", rows.get(1).status());
+    }
+
     @Test
     public void loadsChildByParentActivityAndSkipsForkedParentTurn() throws Exception {
         Path sessionsDir = temporaryFolder.newFolder("sessions").toPath();

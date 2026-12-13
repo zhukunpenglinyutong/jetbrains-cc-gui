@@ -215,7 +215,7 @@ final class CodexSubagentHistoryLoader {
         return results;
     }
 
-    private static void validateStatusRequest(StatusRequest request) {
+    static void validateStatusRequest(StatusRequest request) {
         if (request == null) {
             throw new IllegalArgumentException("Invalid agent request");
         }
@@ -331,7 +331,12 @@ final class CodexSubagentHistoryLoader {
                 if (threadId == null || threadId.isBlank()) {
                     continue;
                 }
-                validateId("agentThreadId", threadId);
+                if (!SAFE_ID.matcher(threadId).matches()) {
+                    // An invalid target must not fail unrelated activities in the same parent.
+                    ambiguousToolUseIds.add(toolUseId);
+                    locations.remove(toolUseId);
+                    continue;
+                }
                 Location previous = locations.get(toolUseId);
                 if (previous != null && !previous.agentThreadId().equals(threadId)) {
                     ambiguousToolUseIds.add(toolUseId);
@@ -841,7 +846,10 @@ final class CodexSubagentHistoryLoader {
     record TurnSlice(JsonArray messages, String status, String error) {
     }
 
-    record StatusRequest(String toolUseId, String agentPath, String agentId) {
+    record StatusRequest(String toolUseId, String agentPath, String agentId, String nativeTaskId, String previousTurnId) {
+        StatusRequest(String toolUseId, String agentPath, String agentId) {
+            this(toolUseId, agentPath, agentId, null, null);
+        }
     }
 
     record StatusResult(
