@@ -14,6 +14,19 @@ const getRenderedBlocks = (message: ClaudeMessage) =>
     localizeMessage,
   );
 
+// Enumerate every way the bridge can coalesce adjacent deltas, in order.
+function* deltaBatches(tokens: string[]): Generator<string[]> {
+  if (tokens.length === 0) {
+    yield [];
+    return;
+  }
+  for (let size = 1; size <= tokens.length; size++) {
+    for (const rest of deltaBatches(tokens.slice(size))) {
+      yield [tokens.slice(0, size).join(''), ...rest];
+    }
+  }
+}
+
 describe('useStreamingMessages', () => {
   it('sets .content from streamingContentRef and syncs a single raw text block', () => {
     const { result } = renderHook(() => useStreamingMessages());
@@ -255,6 +268,45 @@ describe('useStreamingMessages', () => {
     expect(rawContent[2]).toMatchObject({ type: 'thinking', thinking: 'Now I need...' });
   });
 
+  it('places new thinking before the first tool and new prose after it', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const tool = { type: 'tool_use', name: 'Read', id: 'tool', input: {} } as const;
+    stream.streamingThinkingRef.current = 'Plan';
+    stream.streamingContentRef.current = 'Answer';
+    const patched = stream.patchAssistantForStreaming({ type: 'assistant', raw: { content: [tool] } });
+    expect(stream.extractRawBlocks(patched.raw)).toEqual([
+      { type: 'thinking', thinking: 'Plan', text: 'Plan' }, tool, { type: 'text', text: 'Answer' },
+    ]);
+  });
+
+  it('keeps closed prose intact when only a thinking block follows it', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const blocks = [{ type: 'text', text: 'Intro' } as const, { type: 'thinking', thinking: 'Plan' } as const];
+    stream.streamingContentRef.current = 'IntroNext';
+    const patched = stream.patchAssistantForStreaming({ type: 'assistant', raw: { content: blocks } });
+    expect(patched.content).toBe('IntroNext');
+    expect(stream.extractRawBlocks(patched.raw)).toBe(blocks);
+    expect(blocks[0]).toEqual({ type: 'text', text: 'Intro' });
+  });
+
+  it('reads text-only thinking segments and extends just the matching tail in both fields', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const first = { type: 'thinking', text: 'First' } as const;
+    const last = { type: 'thinking', text: 'Sec', native: true } as const;
+    const blocks = [first, last];
+    const assistant: ClaudeMessage = { type: 'assistant', raw: { content: blocks } };
+    stream.streamingThinkingRef.current = 'FirstDifferent';
+    expect(stream.extractRawBlocks(stream.patchAssistantForStreaming(assistant).raw)).toBe(blocks);
+    stream.streamingThinkingRef.current = 'FirstSecond';
+    const patched = stream.extractRawBlocks(stream.patchAssistantForStreaming(assistant).raw);
+    expect(patched[0]).toBe(first);
+    expect(patched[1]).toEqual({ ...last, text: 'Second', thinking: 'Second' });
+    expect(last.text).toBe('Sec');
+  });
+
   it('appends streamed text after trailing tool_use blocks instead of moving the tool card to the bottom', () => {
     const { result } = renderHook(() => useStreamingMessages());
 
@@ -459,6 +511,62 @@ describe('useStreamingMessages', () => {
       expect(stream.extractRawBlocks(stream.patchAssistantForStreaming(message).raw)).toEqual(
         stream.extractRawBlocks(message.raw),
       );
+    },
+  );
+
+  it.each(['text', 'thinking'] as const)(
+    'preserves tool order and the longest matching %s suffix across delta batches and snapshot replays',
+    (kind) => {
+      const { result } = renderHook(() => useStreamingMessages());
+      const stream = result.current;
+      const active = kind === 'text' ? stream.streamingContentRef : stream.streamingThinkingRef;
+      const block = (value: string) => kind === 'text' ? { type: kind, text: value } : { type: kind, thinking: value };
+      const tokens = ['答', '🚀', 'a', '!'];
+      const tools = ['first', 'second'].map(id => ({ type: 'tool_use', id, name: 'Read', input: { path: id } } as const));
+
+      for (const revised of [false, true]) {
+        const thinking = revised ? 'Updated plan' : 'Plan🤔';
+        const text = revised ? 'Updated intro' : 'Intro📚';
+        const closed = [{ type: 'thinking', thinking } as const, { type: 'text', text } as const, ...tools];
+        const summary = (tail: string) => kind === 'text' ? text + tail : text;
+        // A revised snapshot needs a nonempty prefix to identify the active
+        // block. Without a rewrite the snapshot can lag behind both channels.
+        for (let length = revised ? 1 : 0; length <= tokens.length; length++) {
+          const prefix = tokens.slice(0, length).join('');
+          const snapshot: ClaudeMessage = prefix ? {
+            type: 'assistant',
+            content: summary(prefix),
+            raw: { message: { content: [...closed, block(prefix)] } },
+          } : {
+            type: 'assistant',
+            content: 'Intro',
+            raw: { message: { content: [{ type: 'thinking', thinking: 'Plan' }, { type: 'text', text: 'Intro' }, ...tools] } },
+          };
+          for (const batches of deltaBatches(tokens)) {
+            const scenario = JSON.stringify({ revised, prefix, batches });
+            stream.clearStreamingBlockResets();
+            stream.streamingContentRef.current = '';
+            stream.streamingThinkingRef.current = 'Plan🤔';
+            stream.recordStreamingBlockReset();
+            stream.streamingContentRef.current = 'Intro📚';
+            stream.recordStreamingBlockReset();
+
+            let message = snapshot;
+            let received = '';
+            for (const batch of batches) {
+              received += batch;
+              active.current += batch;
+              message = stream.patchAssistantForStreaming(message);
+              const tail = received.length > prefix.length ? received : prefix;
+              expect(message, scenario).toMatchObject({
+                content: summary(tail),
+                raw: { message: { content: [...closed, block(tail)] } },
+              });
+            }
+            expect(stream.patchAssistantForStreaming(snapshot), scenario).toEqual(message);
+          }
+        }
+      }
     },
   );
 

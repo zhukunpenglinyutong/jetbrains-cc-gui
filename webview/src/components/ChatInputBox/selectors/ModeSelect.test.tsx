@@ -137,8 +137,8 @@ describe('ModeSelect', () => {
     }
   });
 
-  it('shows all five gemini postures including plan and sandbox', () => {
-    expect(openAndGetOptionIds('gemini')).toEqual(['default', 'plan', 'acceptEdits', 'bypassPermissions', 'sandbox']);
+  it('shows all five gemini modes matching Claude/Codex (sandbox is an independent ModelConfigSelect toggle)', () => {
+    expect(openAndGetOptionIds('gemini')).toEqual(['default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions']);
     cleanup();
   });
 
@@ -243,14 +243,14 @@ describe('ModeSelect rendering and selection', () => {
     expect(screen.getByText('Default Mode')).toBeTruthy();
   });
 
-  it('translates the gemini sandbox posture labels', () => {
-    render(<ModeSelect value="sandbox" onChange={vi.fn()} provider="gemini" />);
+  it('renders native auto label for gemini', () => {
+    render(<ModeSelect value="auto" onChange={vi.fn()} provider="gemini" />);
 
-    expect(screen.getByRole('button').textContent).toContain('Sandbox');
-    expect(screen.getByRole('button').textContent).not.toContain('Sandbox Mode');
+    expect(screen.getByRole('button').textContent).toContain('Auto');
+    expect(screen.getByRole('button').textContent).not.toContain('Auto Mode');
 
     fireEvent.click(screen.getByRole('button'));
-    expect(screen.getByText('Sandbox Mode')).toBeTruthy();
+    expect(screen.getByText('Auto Mode')).toBeTruthy();
   });
 });
 

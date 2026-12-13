@@ -373,6 +373,14 @@ public abstract class MarkerCliBridge extends BaseSDKBridge {
         if (ompApprovalMode != null) {
             stdinPayload.addProperty("approvalMode", ompApprovalMode);
         }
+        return sendCliPayload(channelId, cwd, stdinPayload, attachments, callback);
+    }
+
+    /** Executes a single turn using a payload prepared with buildCliStdinPayload. */
+    protected CompletableFuture<SDKResult> sendCliPayload(
+            String channelId, String cwd, JsonObject stdinPayload,
+            List<ClaudeSession.Attachment> attachments, MessageCallback callback
+    ) {
         String stdinJson = gson.toJson(stdinPayload);
         List<String> command = buildBaseCommand("send");
         if (command.isEmpty()) {
@@ -384,14 +392,14 @@ public abstract class MarkerCliBridge extends BaseSDKBridge {
         }
 
         int attachmentCount = attachments != null ? attachments.size() : 0;
-        // Read the mode back from the payload so the log line can never drift
-        // from what was actually piped to the channel.
+        String sessionId = stdinPayload.get("sessionId").getAsString();
+        String model = stdinPayload.get("model").getAsString();
         String mode = stdinPayload.get("permissionMode").getAsString();
         LOG.info("[" + getProviderName() + "] send sessionId="
-                + (sessionId != null && !sessionId.isEmpty() ? sessionId : "(new)")
-                + " model=" + (model != null && !model.isEmpty() ? model : "(default)")
+                + (sessionId.isEmpty() ? "(new)" : sessionId)
+                + " model=" + (model.isEmpty() ? "(default)" : model)
                 + " permissionMode=" + mode
-                + " thinking=" + (thinking == null || thinking)
+                + " thinking=" + stdinPayload.get("thinking").getAsBoolean()
                 + " attachments=" + attachmentCount);
 
         return executeStreamingCommand(channelId, command, stdinJson, cwd, callback);

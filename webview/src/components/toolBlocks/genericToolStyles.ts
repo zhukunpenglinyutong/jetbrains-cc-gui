@@ -28,13 +28,6 @@ export const LINE_INFO_STYLE: React.CSSProperties = {
   fontSize: '12px',
 };
 
-export const RESULT_IMAGE_STYLE: React.CSSProperties = {
-  maxWidth: '100%',
-  maxHeight: '300px',
-  borderRadius: '4px',
-  objectFit: 'contain',
-};
-
 export const IMAGE_HINT_STYLE: React.CSSProperties = {
   marginLeft: '8px',
   fontSize: '12px',

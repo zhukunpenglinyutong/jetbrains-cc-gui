@@ -44,6 +44,7 @@ import { isGuardianReviewThread } from './codex-thread-visibility.js';
 import { settleCodexSessionTitle, readCodexCustomTitles, applyCodexCustomTitles } from './codex-session-title.js';
 import { generateCodexText } from './codex-text-service.js';
 import { prepareCodexRuntimeEnvironment } from './codex-native-runtime-env.js';
+import { mergeCachedOfficialModels, readCodexModelsCache } from './models-service.js';
 
 // =============================================================================
 // State
@@ -634,8 +635,7 @@ export async function codexPreconnectPersistent(stdinData, { nativeEnvironmentDe
 }
 
 /** Execute a native read-only catalog/history request on the active session. */
-async function codexReadOnlyPersistent(method, stdinData = {}) {
-  const { service } = ensureSessionService(stdinData);
+async function codexReadOnlyPersistent(method, stdinData = {}, { service } = ensureSessionService(stdinData)) {
   const params = { ...(stdinData.params ?? {}) };
   if (stdinData.cwd && method === 'thread/list' && params.cwd === undefined) params.cwd = stdinData.cwd;
   if (stdinData.cwd && method === 'skills/list' && params.cwds === undefined) params.cwds = [stdinData.cwd];
@@ -795,8 +795,28 @@ export function projectThreadFileChanges(thread) {
     .filter(message => message.type === 'assistant'));
 }
 
-export async function codexListModelsPersistent(stdinData) {
-  return await codexReadOnlyPersistent('model/list', stdinData);
+function hasCustomModelEndpoint({ authMode, modelProvider, nativeConfig }) {
+  if (authMode !== 'managed' || !modelProvider || nativeConfig?.model_catalog_json) return false;
+  const endpoint = nativeConfig?.model_providers?.[modelProvider]?.base_url;
+  if (!endpoint) return false;
+  try {
+    const { hostname, protocol } = new URL(endpoint);
+    return ['https:', 'http:'].includes(protocol) && !/(^|\.)(openai\.com|openai\.azure\.com)\.?$/i.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
+export async function codexListModelsPersistent(stdinData = {}, { readModelsCache = readCodexModelsCache } = {}) {
+  const session = ensureSessionService(stdinData);
+  const { launchOptions } = sessionServices.get(session.sessionKey);
+  const response = await codexReadOnlyPersistent('model/list', stdinData, session);
+  // A final page cannot tell us which rows an earlier page hid. Also avoid
+  // mixing a result from the previous binding with a newly switched account.
+  if (stdinData.cursor != null || stdinData.params?.cursor != null || response?.nextCursor != null
+      || sessionServices.get(session.sessionKey)?.launchOptions !== launchOptions
+      || !hasCustomModelEndpoint(launchOptions)) return response;
+  return mergeCachedOfficialModels(response, readModelsCache(launchOptions.codexHome ?? pristineBaseEnv?.CODEX_HOME));
 }
 
 export async function codexListSkillsPersistent(stdinData) {

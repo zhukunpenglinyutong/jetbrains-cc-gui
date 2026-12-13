@@ -5,6 +5,7 @@ import { isGuardianReviewThread } from '../utils/codexThreadVisibility';
 import { isKnownHistoryMessageCount, sumKnownHistoryMessages } from '../utils/historyMessageCount';
 
 const MAX_NATIVE_COUNT_REQUESTS = 4;
+const NATIVE_PAGE_TIMEOUT_MS = 35_000;
 const NATIVE_COUNT_TIMEOUT_MS = 125_000;
 const NATIVE_COUNT_CACHE_TTL_MS = 60_000;
 const BRIDGE_SEND_RETRY_MS = 1_000;
@@ -37,12 +38,25 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
     let nativeStopped = false;
     let nativeRowSequence = 0;
     const requestId = `history-${crypto.randomUUID()}`;
+    let pendingPage: { requestId: string; timer: ReturnType<typeof setTimeout> } | null = null;
+    const visitedCursors = new Set<string>();
     const countQueue: NativeCountJob[] = [];
     const pendingCounts = new Map<string, { job: NativeCountJob; timer: ReturnType<typeof setTimeout> }>();
     let countRequestSequence = 0;
     let listRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let countRetryTimer: ReturnType<typeof setTimeout> | null = null;
     const countExpirations = new Map<string, number>();
+
+    const clearPage = () => {
+      if (pendingPage) clearTimeout(pendingPage.timer);
+      pendingPage = null;
+    };
+
+    const setPageStatus = (pageStatus: HistoryData['pageStatus']) => {
+      window.setHistoryData?.((history: HistoryData | null) =>
+        history?.source === 'native' && history.nativeRequestId === requestId
+          ? { ...history, pageStatus } : history);
+    };
 
     const publishNativeHistory = (previousById: Map<string, HistorySessionSummary>) => {
       const wasPublished = nativePublished;
@@ -66,7 +80,7 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
             favoritedAt: current.favoritedAt,
           }];
         });
-        return { success: true, source: 'native', nativeRequestId: requestId, sessions,
+        return { success: true, provider: 'codex', source: 'native', nativeRequestId: requestId, sessions,
           total: sumKnownHistoryMessages(sessions), cursor, partial };
       });
     };
@@ -145,9 +159,21 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
       }
       if (!payload || (payload.requestType !== 'codex_native_list_threads'
         && payload.requestType !== 'codex_native_list_threads_page')) return;
-      if (payload.requestId && payload.requestId !== requestId) return;
+      const isPage = payload.requestType === 'codex_native_list_threads_page';
+      if (payload.requestId && payload.requestId !== (isPage ? pendingPage?.requestId : requestId)) return;
       if (nativeStopped) return;
       const nativeError = typeof payload.error === 'string' ? payload.error : null;
+      clearPage();
+      if (isPage) {
+        // A failed prefetch should leave the current rows and cursor available for retry.
+        if (nativeError || !Array.isArray(payload.data)) {
+          setPageStatus('error');
+          return;
+        }
+        if (nativeCursor != null) visitedCursors.add(JSON.stringify(nativeCursor));
+      } else {
+        visitedCursors.clear();
+      }
       // Local history remains usable when native config access is inactive;
       // authentication and writer errors stay visible instead of falling back
       // to a second execution source.
@@ -157,7 +183,7 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
         if (/inactive|not connected|unavailable/i.test(nativeError)) {
           sendBridgeEvent('load_history_data', currentProvider);
         } else {
-          window.setHistoryData?.({ success: false, error: nativeError, source: 'native' });
+          window.setHistoryData?.({ success: false, provider: 'codex', error: nativeError, source: 'native' });
         }
         return;
       }
@@ -207,7 +233,7 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
         }
         return [session];
       });
-      if (payload.requestType === 'codex_native_list_threads_page') {
+      if (isPage) {
         const byId = new Map(nativeSessions.map((session) => [session.sessionId, session]));
         for (const session of sessions) {
           byId.set(session.sessionId, session);
@@ -217,6 +243,8 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
         nativeSessions = Array.from(new Map(sessions.map((session) => [session.sessionId, session])).values());
       }
       nativeCursor = payload.nextCursor ?? payload.next_cursor ?? payload.cursor ?? null;
+      // A repeated opaque cursor would otherwise keep a short list fetching forever.
+      if (visitedCursors.has(JSON.stringify(nativeCursor))) nativeCursor = null;
       nativePartial = payload.hasMore === true || payload.has_more === true
         || (nativeCursor !== null && nativeCursor !== undefined);
       publishNativeHistory(previousById);
@@ -232,8 +260,18 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
 
     window.addEventListener('codex-native-data', handleNativeHistory);
     window.loadCodexHistoryPage = (cursor: unknown) => {
-      if (currentProvider !== 'codex' || cursor === null || cursor === undefined) return;
-      sendBridgeEvent('codex_native_list_threads_page', JSON.stringify({ cursor, limit: 50, requestId }));
+      if (currentProvider !== 'codex' || nativeStopped || pendingPage || cursor == null || cursor !== nativeCursor) return;
+      const pageId = `${requestId}-page-${crypto.randomUUID()}`;
+      const failPage = () => {
+        if (pendingPage?.requestId !== pageId) return;
+        clearPage();
+        setPageStatus('error');
+      };
+      pendingPage = { requestId: pageId, timer: setTimeout(failPage, NATIVE_PAGE_TIMEOUT_MS) };
+      setPageStatus('loading');
+      if (!sendBridgeEvent('codex_native_list_threads_page', JSON.stringify({ cursor, limit: 50, requestId: pageId }))) {
+        failPage();
+      }
     };
 
     const requestHistoryData = () => {
@@ -270,6 +308,7 @@ export function useHistoryLoader(options: UseHistoryLoaderOptions): void {
         listRetryTimer = null;
       }
       window.removeEventListener('codex-native-data', handleNativeHistory);
+      clearPage();
       clearCounts();
       window.loadCodexHistoryPage = undefined;
     };

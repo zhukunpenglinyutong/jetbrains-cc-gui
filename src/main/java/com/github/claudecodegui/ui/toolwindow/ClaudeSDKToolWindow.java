@@ -8,9 +8,12 @@ import com.github.claudecodegui.ui.detached.DetachedWindowManager;
 import com.github.claudecodegui.util.JcefClassAvailability;
 import com.github.claudecodegui.util.JcefMissingGuidance;
 import com.github.claudecodegui.util.PlatformUtils;
+import com.intellij.openapi.actionSystem.ActionUpdateThread;
+import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.DumbAware;
+import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowFactory;
@@ -366,6 +369,32 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         if (detachTabAction != null) {
             gearActions.add(detachTabAction);
         }
+        // Keep recovery in the IDE menu so it still works when the page cannot handle input.
+        gearActions.add(new DumbAwareAction(ClaudeCodeGuiBundle.message("action.reloadChatPage.text")) {
+            @Override
+            public @NotNull ActionUpdateThread getActionUpdateThread() {
+                return ActionUpdateThread.EDT;
+            }
+
+            @Override
+            public void update(@NotNull AnActionEvent event) {
+                ClaudeChatWindow window = selectedWindow();
+                event.getPresentation().setEnabled(window != null && window.canReloadChatPage());
+            }
+
+            @Override
+            public void actionPerformed(@NotNull AnActionEvent event) {
+                ClaudeChatWindow window = selectedWindow();
+                if (window != null) {
+                    window.reloadChatPage();
+                }
+            }
+
+            private ClaudeChatWindow selectedWindow() {
+                Content selected = contentManager.getSelectedContent();
+                return selected == null ? null : contentToWindowMap.get(selected);
+            }
+        });
         if (saveAsTemplateAction != null) {
             gearActions.addSeparator();
             gearActions.add(saveAsTemplateAction);

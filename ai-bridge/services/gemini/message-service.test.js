@@ -67,6 +67,7 @@ import {
   isSubagentChildLive,
   missingStoredSuffix,
   readTurnCompactionCheckpoint,
+  readTurnStoredSnapshot,
   thinkingEnabled,
   thinkingSummaryDelta,
   GEMINI_PRINT_MODE_CLOSE_ERROR,
@@ -702,6 +703,7 @@ test('buildGeminiArgs appends the permission flags for each unified mode', async
   const table = [
     ['plan', ['--mode', 'plan']],
     ['acceptEdits', ['--mode', 'accept-edits']],
+    ['auto', ['--mode', 'auto']],
     ['bypassPermissions', ['--dangerously-skip-permissions']],
     ['sandbox', ['--sandbox']],
   ];
@@ -722,7 +724,7 @@ test('sendMessage forwards the permission mode into the spawned CLI args (AC1)',
   // Expected flags come from the mapper itself — this test pins the FORWARDING
   // (mode -> mapper -> spawn argv); the literal mode->flags table is pinned by
   // permission-mapper.test.js, the single place it is spelled out.
-  const modes = ['plan', 'acceptEdits', 'bypassPermissions', 'sandbox', 'default'];
+  const modes = ['plan', 'acceptEdits', 'auto', 'bypassPermissions', 'sandbox', 'default'];
   for (const mode of modes) {
     const flags = GeminiPermissionMapper.toProvider(mode).args;
     const run = await runService({
@@ -760,6 +762,7 @@ test('AC6 conformance: mode -> spawn flags -> CLI-acknowledged posture', async (
     ['default', 'success-text-turn.jsonl', 'request-review'],
     ['plan', 'success-text-turn.jsonl', 'request-review'],
     ['acceptEdits', 'success-text-turn.jsonl', 'request-review'],
+    ['auto', 'success-text-turn.jsonl', 'request-review'],
     ['bypassPermissions', 'bypass-always-proceed.jsonl', 'always-proceed'],
     ['sandbox', 'success-text-turn.jsonl', 'request-review'],
   ];
@@ -4673,6 +4676,36 @@ function buildToolStepPayload(callBlob) {
 function buildAgentToolStepPayload(callBlobs) {
   return encodeLengthDelimited(20, Buffer.concat(callBlobs.map((blob) => encodeLengthDelimited(7, blob))));
 }
+
+test('only ACP startup reads historical tool IDs, incrementally and separately from the current turn', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'gemini-tool-history-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const id = 'e1180000-0000-4000-8000-000000000003';
+  const call = (callId) => buildCallBlob({ callId, name: 'ask_question', args: {} });
+  createConversationDbRows(home, id, [
+    { idx: 0, stepType: 132, payload: buildToolStepPayload(call('first')) },
+    { idx: 1, stepType: 15, payload: buildAgentToolStepPayload([call('second'), call('third')]) },
+    { idx: 2, stepType: 14, payload: null },
+    { idx: 3, stepType: 132, payload: buildToolStepPayload(call('latest')) },
+  ]);
+  const hot = readTurnStoredSnapshot(id, home);
+  assert.deepEqual([...hot.storedToolCallIds], ['latest']);
+  assert.equal(hot.allStoredToolCallIds, undefined);
+  assert.equal(hot.historicalToolCallIds, undefined);
+  const cold = readTurnStoredSnapshot(id, home, { historyAfter: -1 });
+  assert.deepEqual([...cold.historicalToolCallIds].sort(), ['first', 'second', 'third']);
+  const next = readTurnStoredSnapshot(id, home, { historyAfter: 0 });
+  assert.deepEqual([...next.historicalToolCallIds].sort(), ['second', 'third']);
+  assert.equal(readTurnStoredSnapshot(id, home, { historyAfter: 2 }).historicalToolCallIds, undefined);
+
+  // Sparse step indexes across multiple pages must not lose or repeat calls.
+  const older = Array.from({ length: 139 }, (_, i) => ({
+    idx: 10 + i * 3, stepType: 132, payload: buildToolStepPayload(call('page-' + i)),
+  }));
+  createConversationDbRows(home, id, [...older, { idx: 500, stepType: 14, payload: null }]);
+  const paged = readTurnStoredSnapshot(id, home, { historyAfter: 3 });
+  assert.deepEqual(paged.historicalToolCallIds, new Set(older.map((_, i) => 'page-' + i)));
+});
 
 test('extractToolCallFromBlob and extractStepToolCalls decode step_type=132 and step_type=15 parameters', () => {
   const blob1 = buildCallBlob({

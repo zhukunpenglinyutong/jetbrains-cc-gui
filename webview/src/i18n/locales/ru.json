@@ -112,6 +112,8 @@
     "currentModel": "Текущая модель: {{model}}",
     "removeAttachment": "Удалить вложение",
     "queue": {
+      "sendNow": "Отправить сейчас (прервёт текущий ответ)",
+      "sendNowLabel": "Отправить сообщение {{position}} из очереди сейчас",
       "edit": "Редактировать сообщение в очереди",
       "remove": "Удалить из очереди",
       "editLabel": "Редактировать сообщение {{position}} в очереди",
@@ -207,6 +209,10 @@
     "attachmentsUploaded": "[Вложения загружены]",
     "streamingConnected": "{{provider}} обрабатывает запрос",
     "showEarlierMessages": "Показать предыдущие сообщения ({{count}})",
+    "directory": {
+      "title": "Список вопросов",
+      "search": "Поиск вопросов"
+    },
     "showEarlierTurns": "Показать предыдущие ходы: {{count}} (загружено, осталось: {{remaining}})",
     "loadEarlierTurns": "Загрузить с диска предыдущие ходы: {{count}} (осталось {{remaining}} из {{total}})",
     "loadingEarlierTurns": "Загрузка предыдущих ходов...",
@@ -303,19 +309,32 @@
       "tooltipWindow": "{{period}} · использовано {{percent}}",
       "tooltipReset": "Сброс: {{value}} (местное время)",
       "clickToSwitch": "Нажмите, чтобы переключить окно",
-      "worstHint": "Точка показывает худшее окно ({{color}})",
-      "paceColors": {
-        "green": "зелёный",
-        "yellow": "жёлтый",
-        "red": "красный",
-        "neutral": "неизвестно"
+      "remaining": "Осталось",
+      "status": {
+        "fast": "Быстрый расход",
+        "steady": "В норме",
+        "slow": "Медленный расход",
+        "low": "Мало квоты",
+        "empty": "Исчерпано",
+        "unused": "Не использовано",
+        "unknown": "Темп неизвестен",
+        "stale": "Прошлые данные"
       },
+      "resetIn": "До сброса {{time}}",
+      "forecast": "При таком темпе квота закончится примерно через {{time}}, на {{early}} раньше сброса.",
+      "updated": "Обновлено {{time}}",
       "stale": "Данные могут быть устаревшими (не удалось обновить)"
     }
   },
   "settings": {
     "title": "Настройки",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "Сворачивать сводки инструментов",
+        "hint": "Для всех CLI. Если выключено, последняя группа открыта до начала следующей. Ручной выбор сохраняется.",
+        "enabled": "Вкл.",
+        "disabled": "Выкл."
+      },
       "title": "Основные настройки",
       "description": "Тема, язык и окружение Node.js",
       "tabs": {
@@ -1309,6 +1328,21 @@
     }
   },
   "history": {
+    "today": "Сегодня",
+    "yesterday": "Вчера",
+    "lastWeek": "За 7 дней",
+    "lastMonth": "За 30 дней",
+    "older": "Ранее",
+    "all": "Все",
+    "favorites": "Избранное",
+    "recent": "Недавние",
+    "messages": "По сообщениям",
+    "size": "По размеру",
+    "filterType": "Фильтр по типу сеанса",
+    "sortGroup": "Порядок внутри групп",
+    "current": "Текущий",
+    "moreActions": "Ещё",
+    "copyId": "Копировать ID",
     "title": "История",
     "sessionDeleted": "Чат удалён",
     "confirmDelete": "Подтвердить удаление",
@@ -1339,7 +1373,7 @@
     "totalSessionsOnly": "{{count}} чатов",
     "messageCount": "{{count}} сообщений",
     "messageCountUnknown": "Количество сообщений неизвестно",
-    "searchPlaceholder": "Поиск по чатам...",
+    "searchPlaceholder": "Поиск по названию или ID",
     "noSearchResults": "Чаты не найдены",
     "tryOtherKeywords": "Попробуйте другие ключевые слова",
     "deepSearchTooltip": "Глубокий поиск (сбросить кэш)",
@@ -1403,6 +1437,14 @@
     "executionDirectory": "Каталог запуска"
   },
   "permission": {
+    "waiting": {
+      "question": "Ожидается ваш ответ",
+      "permission": "Ожидается разрешение",
+      "plan": "Ожидается одобрение плана",
+      "queued": "В очереди: {{count}}"
+    },
+    "timedOut": "Время истекло",
+    "allowSession": "Разрешить для этого сеанса",
     "dialogTitle": "Запрос разрешения",
     "allow": "Разрешить однократно",
     "allowAlways": "Разрешить всегда",
@@ -1437,6 +1479,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Встроенный процесс Claude с автоматическим делегированием задач. Сохраняет выбранный уровень рассуждения."
+    },
+    "geminiSandbox": {
+      "label": "Песочница",
+      "description": "Запускать команды Gemini CLI в песочнице терминала (--sandbox). Применяется со следующего хода."
     }
   },
   "askUserQuestion": {
@@ -1461,6 +1507,8 @@
     "answerNotSent": "Ваш ответ на вопрос Codex не отправлен, потому что сейчас открыт другой чат. Вернитесь в тот чат и отправьте ответ снова."
   },
   "planApproval": {
+    "sendFeedback": "Отправить отзыв",
+    "revise": "Предложить правки",
     "title": "План готов к утверждению",
     "subtitle": "Claude составил план и ждёт одобрения.",
     "requestedPermissions": "Запрашиваемые разрешения",
@@ -1801,6 +1849,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "Перезаписать файл",
     "browserAccessHint": {
       "title": "Эта ошибка браузера возникла вне CC GUI",
       "description": "Внешний браузерный инструмент не смог получить доступ к странице. Это не ошибка CC GUI.",
@@ -1858,6 +1907,28 @@
     "lineSingle": "Строка {{line}}",
     "filePath": "Путь к файлу:",
     "unknownTool": "Неизвестный инструмент",
+    "activity": {
+      "imageUnavailable": "Предпросмотр недоступен. Проверьте, доступно ли исходное изображение.",
+      "command": "{{count}} команд",
+      "search": "{{count}} поисков",
+      "read": "{{count}} чтений",
+      "write": "{{count}} записей",
+      "image": "{{count}} снимков",
+      "command_one": "{{count}} команда",
+      "search_one": "{{count}} поиск",
+      "read_one": "{{count}} чтение",
+      "write_one": "{{count}} запись",
+      "image_one": "{{count}} снимок",
+      "command_few": "{{count}} команды",
+      "search_few": "{{count}} поиска",
+      "read_few": "{{count}} чтения",
+      "write_few": "{{count}} записи",
+      "image_few": "{{count}} снимка",
+      "collapse": "Свернуть группу",
+      "expand": "Раскрыть и оставить открытой",
+      "pinned": "Закреплено",
+      "unknown": "Нет результата"
+    },
     "bashGroupBatchRun": "Выполняю команды",
     "bashGroupBatchExecution": "Выполняю",
     "bashGroupCompleted": "завершено",

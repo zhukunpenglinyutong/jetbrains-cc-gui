@@ -16,6 +16,7 @@ import {
   emitSendError,
   emitSessionId,
   emitToolResultMessage,
+  createToolIds,
   emitToolUseMessage,
   emitUsage,
   endStream,
@@ -186,6 +187,7 @@ function buildTurnContent(message, attachments) {
 function createTurnState() {
   return {
     settlement: new DshGoalSettlement(),
+    toolIds: createToolIds(),
     settled: false,
     settleError: null,
     sawTurnStart: false,
@@ -201,7 +203,7 @@ function createTurnState() {
 }
 
 /** Marker emissions for stream events; returns false for non-stream kinds. */
-function emitStreamEvent(event) {
+function emitStreamEvent(event, ids) {
   switch (event.kind) {
     case 'text-delta':
       emitJsonStringMarker('[CONTENT_DELTA]', event.text);
@@ -210,11 +212,11 @@ function emitStreamEvent(event) {
       emitJsonStringMarker('[THINKING_DELTA]', event.text);
       return true;
     case 'tool-call':
-      emitToolUseMessage({ id: event.toolId, name: event.toolName, input: event.input });
+      emitToolUseMessage({ id: ids.start(event.toolId, event.toolName), name: event.toolName, input: event.input });
       return true;
     case 'tool-result':
       emitToolResultMessage({
-        toolUseId: event.toolId,
+        toolUseId: ids.finish(event.toolId, event.toolName),
         content: typeof event.output === 'string' ? event.output : JSON.stringify(event.output ?? ''),
         isError: event.isError,
       });
@@ -240,7 +242,7 @@ function trackBridge(turn, bridge, label) {
 }
 
 function handleTurnEvent(client, sessionId, turn, event) {
-  if (emitStreamEvent(event)) {
+  if (emitStreamEvent(event, turn.toolIds)) {
     return;
   }
   switch (event.kind) {

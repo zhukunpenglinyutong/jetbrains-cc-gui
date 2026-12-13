@@ -2,7 +2,7 @@ import { createElement, useState } from 'react';
 import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { useWindowCallbacks } from './useWindowCallbacks.js';
 import type { UseWindowCallbacksOptions } from './useWindowCallbacks.js';
-import type { ClaudeMessage } from '../types/index.js';
+import type { ClaudeMessage, CodexHistoryPageInfo } from '../types/index.js';
 import { forceWebviewRepaint } from '../utils/forceWebviewRepaint.js';
 import { CODEX_SUBAGENT_STATUS_SETTLED_EVENT, trackCodexStatusRequest, trackCodexSubagentTasks } from '../utils/codexStatusRequestTracker';
 import type { SubagentHistoryResponse } from '../types/subagent';
@@ -81,7 +81,6 @@ describe('useWindowCallbacks integration', () => {
     streamingContentRef: { current: '' },
     streamingThinkingRef: { current: '' },
     isStreamingRef: { current: false },
-    useBackendStreamingRenderRef: { current: false },
     autoExpandedThinkingKeysRef: { current: new Set<string>() },
     streamingMessageIndexRef: { current: -1 },
     streamingTurnIdRef: { current: -1 },
@@ -405,6 +404,38 @@ describe('useWindowCallbacks integration', () => {
     const opts = createOptions({ setMessages: setMessages as never });
     return { opts, buffer };
   };
+
+  describe('shorter snapshots after a local follow-up', () => {
+    const scenarios = [1, 2, 3].flatMap(parts =>
+      [false, true].flatMap(includesReply =>
+        ['继续', 'different'].map(prompt => ({ parts, includesReply, prompt }))));
+
+    it.each(scenarios)('preserves the send and its position ($parts parts, reply=$includesReply, "$prompt")',
+      ({ parts, includesReply, prompt }) => {
+        const { opts, buffer } = createOptsWithMessages([]);
+        renderHook(() => useWindowCallbacks(opts));
+        const start = { type: 'user', content: 'start' };
+        const first = { type: 'user', content: '继续', raw: { uuid: 'first' } };
+        const reply = { type: 'assistant', content: 'B' };
+        const chunks = Array.from({ length: parts }, (_, i) => ({ type: 'assistant', content: `A${i}` }));
+        act(() => {
+          window.updateMessages!(JSON.stringify([start, ...chunks, first, reply]), 1);
+          window.addUserMessage!(prompt);
+        });
+        const local = buffer.current.at(-1);
+        const merged = { type: 'assistant', content: chunks.map(c => c.content).join('') };
+        const history = [start, merged, first];
+        const snapshot = includesReply ? [...history, reply] : history;
+        for (const sequence of [2, 3]) {
+          act(() => window.updateMessages!(JSON.stringify(snapshot), sequence));
+          expect(buffer.current.map(m => m.content)).toEqual(['start', merged.content, '继续', 'B', prompt]);
+          expect(buffer.current.at(-1)).toBe(local);
+        }
+        const confirmed = { type: 'user', content: prompt, raw: { uuid: 'second' } };
+        act(() => window.updateMessages!(JSON.stringify([...history, reply, confirmed]), 4));
+        expect(buffer.current.filter(m => m.type === 'user')).toEqual([start, first, confirmed]);
+      });
+  });
 
   // ===== historyLoadComplete releases transition guard =====
 
@@ -865,9 +896,62 @@ describe('useWindowCallbacks integration', () => {
     vi.useRealTimers();
   });
 
-  it('buffers a Codex history page and prepends it in one ordered state update', () => {
+  it.each(['claude', 'codex'] as const)('only reports %s paging errors for the active provider and session', provider => {
+    const opts = createOptions();
+    opts.currentSessionIdRef.current = 'shared';
+    opts.currentProviderRef.current = provider;
+    renderHook(() => useWindowCallbacks(opts));
+    const report = provider === 'codex' ? window.codexHistoryPageError! : window.claudeHistoryPageError!;
+    const failed = vi.fn();
+    const event = `${provider}-history-page-error`;
+    window.addEventListener(event, failed);
+    const parseError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      report('{invalid');
+      expect(parseError).toHaveBeenCalledOnce();
+      report(JSON.stringify({ sessionId: 'other', message: 'wrong session' }));
+      opts.currentProviderRef.current = provider === 'codex' ? 'claude' : 'codex';
+      report(JSON.stringify({ sessionId: 'shared', message: 'wrong provider' }));
+      opts.currentProviderRef.current = provider;
+      report(JSON.stringify({ sessionId: 'shared', message: 'retry' }));
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(opts.addToast).toHaveBeenCalledExactlyOnceWith('retry', 'error');
+    } finally {
+      parseError.mockRestore();
+      window.removeEventListener(event, failed);
+    }
+  });
+
+  it.each(['complete', 'timeout'])('discards an in-flight Codex page after switching provider with the same id (%s)', outcome => {
+    vi.useFakeTimers();
+    try {
+      const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'current' }]);
+      opts.currentSessionIdRef.current = 'shared';
+      opts.currentProviderRef.current = 'codex';
+      renderHook(() => useWindowCallbacks(opts));
+      const previous = window.__codexHistoryPageInfo;
+      const page = JSON.stringify({ pageId: 'stale', sessionId: 'shared', mode: 'replace', loadedMessageCount: 1 });
+      window.beginCodexHistoryPage!(page);
+      window.appendCodexHistoryPageBatch!('stale', JSON.stringify([{ type: 'user', content: 'old' }]));
+      opts.currentProviderRef.current = 'claude';
+      if (outcome === 'complete') window.completeCodexHistoryPage!(page);
+      vi.advanceTimersByTime(30_000);
+      expect(buffer.current.map(message => message.content)).toEqual(['current']);
+      expect(window.__codexHistoryPageInfo).toBe(previous);
+      expect(opts.addToast).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['codex', 'claude'])('prepends Codex batches in order and guards the scroll adjustment when viewing %s', provider => {
+    vi.useFakeTimers();
     const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'newer' }]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
+    const container = document.createElement('div');
+    container.scrollTop = 12;
+    opts.messagesContainerRef.current = container;
     renderHook(() => useWindowCallbacks(opts));
     window.__codexHistoryPageInfo = {
       pageId: 'page-current', sessionId: 'session-1', mode: 'replace',
@@ -892,6 +976,11 @@ describe('useWindowCallbacks integration', () => {
 
     expect(buffer.current.map(message => message.content)).toEqual(['older-1', 'older-2', 'newer']);
     expect(window.__codexHistoryPageInfo?.fromTurn).toBe(10);
+    // A provider switch can reuse the same container before the next paint.
+    Object.defineProperty(container, 'scrollHeight', { value: 100 });
+    opts.currentProviderRef.current = provider;
+    act(() => vi.advanceTimersToNextFrame());
+    expect(container.scrollTop).toBe(provider === 'codex' ? 112 : 12);
   });
 
   it('resets the prepended history offset when a page replaces the transcript', () => {
@@ -900,6 +989,7 @@ describe('useWindowCallbacks integration', () => {
       { type: 'assistant', content: 'current-answer' },
     ]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     window.__prependedHistoryMessageCount = 1;
     renderHook(() => useWindowCallbacks(opts));
 
@@ -920,12 +1010,89 @@ describe('useWindowCallbacks integration', () => {
     expect(window.__prependedHistoryMessageCount).toBe(0);
   });
 
+  it.each(['missing batch', 'duplicate batch', 'unfinished transfer'])(
+    'keeps the visible conversation and cursor on an incomplete Codex page (%s)', problem => {
+      const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'current' }]);
+      opts.currentSessionIdRef.current = 'session-1';
+      opts.currentProviderRef.current = 'codex';
+      renderHook(() => useWindowCallbacks(opts));
+      const current: CodexHistoryPageInfo = {
+        pageId: 'current', sessionId: 'session-1', mode: 'replace', source: 'native',
+        fromTurn: 0, toTurn: 0, totalTurns: 0, hasMore: true, cursor: 'older', loadedMessageCount: 1,
+      };
+      window.__codexHistoryPageInfo = current;
+      const page = { ...current, pageId: 'incomplete', hasMore: false, cursor: null };
+      const batch = JSON.stringify([{ type: 'user', content: 'partial' }]);
+      act(() => {
+        window.beginCodexHistoryPage!(JSON.stringify(page));
+        if (problem !== 'missing batch') window.appendCodexHistoryPageBatch!(page.pageId, batch);
+        if (problem === 'duplicate batch') window.appendCodexHistoryPageBatch!(page.pageId, batch);
+        if (problem === 'unfinished transfer') window.appendCodexHistoryPageChunk!(page.pageId, '[', 'part', false);
+        window.completeCodexHistoryPage!(JSON.stringify(page));
+        window.completeCodexHistoryPage!(JSON.stringify(page));
+      });
+      expect(buffer.current.map(message => message.content)).toEqual(['current']);
+      expect(window.__codexHistoryPageInfo).toBe(current);
+      expect(opts.addToast).toHaveBeenCalledTimes(1);
+    });
+
+  it('keeps received chunks across a repeated Codex page start and cancels its timeout on success', () => {
+    vi.useFakeTimers();
+    const { opts, buffer } = createOptsWithMessages([]);
+    opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
+    renderHook(() => useWindowCallbacks(opts));
+    window.__messageBaseIndex = 15;
+    const page = JSON.stringify({ pageId: 'p', sessionId: 'session-1', mode: 'replace', loadedMessageCount: 1 });
+    act(() => {
+      window.beginCodexHistoryPage!(page);
+      window.appendCodexHistoryPageChunk!('p', '[{"type":"user",', 'transfer', false);
+      window.beginCodexHistoryPage!(page);
+      window.appendCodexHistoryPageChunk!('p', '"content":"restored"}]', 'transfer', true);
+      window.completeCodexHistoryPage!(page);
+      vi.advanceTimersByTime(30_001);
+    });
+    expect(buffer.current.map(message => message.content)).toEqual(['restored']);
+    expect(window.__messageBaseIndex).toBe(0);
+    expect(opts.addToast).not.toHaveBeenCalled();
+  });
+
+  it.each(['stream', 'snapshot', 'submission'])('does not replace a newer %s with a late Codex page', newer => {
+    const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'live' }]);
+    opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
+    renderHook(() => useWindowCallbacks(opts));
+    const page = JSON.stringify({ pageId: 'p', sessionId: 'session-1', mode: 'replace', cursorReset: true, loadedMessageCount: 1 });
+    const settleLoader = vi.fn();
+    window.addEventListener('codex-history-page-error', settleLoader);
+    act(() => {
+      window.beginCodexHistoryPage!(page);
+      window.appendCodexHistoryPageBatch!('p', JSON.stringify([{ type: 'user', content: 'earlier' }]));
+      if (newer === 'snapshot') window.updateMessages!(JSON.stringify([{ type: 'user', content: 'sent' }]), 20);
+      else if (newer === 'submission') {
+        buffer.current = [...buffer.current, { type: 'user', content: 'sent', isOptimistic: true }];
+        window.__pendingStreamClientMessageId = 'outgoing';
+      } else window.onStreamStart!();
+    });
+    const live = buffer.current;
+    try {
+      act(() => window.completeCodexHistoryPage!(page));
+      expect(buffer.current).toBe(live);
+      expect(settleLoader).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('codex-history-page-error', settleLoader);
+      delete window.__pendingStreamClientMessageId;
+      if (newer === 'stream') act(() => window.onStreamEnd!());
+    }
+  });
+
   it('keeps the streaming assistant index aligned when history is prepended', () => {
     const { opts, buffer } = createOptsWithMessages([
       { type: 'user', content: 'current-user' },
       { type: 'assistant', content: 'streaming-answer', isStreaming: true },
     ]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     opts.isStreamingRef.current = true;
     opts.streamingMessageIndexRef.current = 1;
     renderHook(() => useWindowCallbacks(opts));
@@ -957,6 +1124,7 @@ describe('useWindowCallbacks integration', () => {
   it('drops a late Codex history page from a previously selected session', () => {
     const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'current' }]);
     opts.currentSessionIdRef.current = 'session-current';
+    opts.currentProviderRef.current = 'codex';
     renderHook(() => useWindowCallbacks(opts));
 
     act(() => {
@@ -978,6 +1146,7 @@ describe('useWindowCallbacks integration', () => {
   it('rejects a non-contiguous Codex history page and allows the UI to retry', () => {
     const { opts, buffer } = createOptsWithMessages([{ type: 'user', content: 'current' }]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     renderHook(() => useWindowCallbacks(opts));
     window.__codexHistoryPageInfo = {
       pageId: 'page-current', sessionId: 'session-1', mode: 'replace',
@@ -1033,6 +1202,7 @@ describe('useWindowCallbacks integration', () => {
     }));
     const { opts, buffer } = createOptsWithMessages(initial);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     renderHook(() => useWindowCallbacks(opts));
     window.__codexHistoryPageInfo = {
       pageId: 'page-current', sessionId: 'session-1', mode: 'replace',
@@ -1070,6 +1240,7 @@ describe('useWindowCallbacks integration', () => {
       { type: 'assistant', content: 'current-answer' },
     ]);
     opts.currentSessionIdRef.current = 'session-1';
+    opts.currentProviderRef.current = 'codex';
     renderHook(() => useWindowCallbacks(opts));
     window.__codexHistoryPageInfo = {
       pageId: 'page-current', sessionId: 'session-1', mode: 'replace',

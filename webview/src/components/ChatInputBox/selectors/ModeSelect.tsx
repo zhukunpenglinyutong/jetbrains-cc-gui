@@ -93,10 +93,10 @@ export const ModeSelect = ({
       );
     }
     if (provider === 'gemini') {
-      // The Gemini CLI natively supports the plan and sandbox postures
-      // (live-verified `--mode plan` / `--sandbox` flags); smol/slow stay
-      // OMP-only and native auto review is a Claude/Codex feature.
-      return AVAILABLE_MODES.filter((mode) => mode.id !== 'auto' && mode.id !== 'smol' && mode.id !== 'slow');
+      // The Gemini CLI natively supports plan and auto alongside default,
+      // acceptEdits, and bypassPermissions; `--sandbox` is an orthogonal toggle
+      // in ModelConfigSelect, and smol/slow stay OMP-only.
+      return AVAILABLE_MODES.filter((mode) => mode.id !== 'smol' && mode.id !== 'slow' && mode.id !== 'sandbox');
     }
     if (provider === 'grok' || provider === 'kimi' || provider === 'minimax' || provider === 'zcode' || provider === 'opencode' || provider === 'pi' || provider === 'omp' || provider === 'dsh') {
       // Headless CLI providers do not expose Claude/Codex native automatic reviewers.

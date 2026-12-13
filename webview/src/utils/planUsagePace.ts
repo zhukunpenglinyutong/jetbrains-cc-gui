@@ -1,10 +1,4 @@
-/**
- * Plan-usage pace coloring for the ContextBar usage bar.
- * TP = actual usage %, TT = linear time budget through the reset window.
- */
-
-export type PaceColor = 'green' | 'yellow' | 'red' | 'neutral';
-
+/** Shared quota windows, time budgets and display selection. */
 /** One rate/billing window from a capacity payload windows[]. */
 export interface CapacityWindow {
   id: string;
@@ -55,6 +49,7 @@ export interface PlanUsageSnapshot {
   message?: string;
   /** Plan tier, e.g. z.ai {@code level} ("max"). */
   level?: string;
+  fetchedAt?: number;
   /** True when the payload is a cached copy served after a failed refresh probe. */
   stale?: boolean;
   /** True when nothing could be asked (Grok daemon not running); not a failure. */
@@ -63,7 +58,7 @@ export interface PlanUsageSnapshot {
 
 export const PLAN_USAGE_WINDOW_STORAGE_KEY = 'ccgui.planUsage.windowId';
 
-const YELLOW_BAND = 5;
+export const LOW_REMAINING_PCT = 10;
 
 /** Clamp number to [0, 100]. */
 export function clampPercent(n: number): number {
@@ -140,57 +135,31 @@ export function resolveTimeBudget(
   return computeTimeBudgetPercent(now, start, end);
 }
 
-/**
- * Pace color: TP < TT green; TT ≤ TP ≤ TT+5 yellow; TP > TT+5 red; no TT → neutral.
- */
-export function paceColor(tp: number, tt: number | null): PaceColor {
-  if (tt === null || !Number.isFinite(tt)) return 'neutral';
-  const usage = clampPercent(tp);
-  const budget = clampPercent(tt);
-  if (usage < budget) return 'green';
-  if (usage <= budget + YELLOW_BAND) return 'yellow';
-  return 'red';
-}
+export type UsageStatus = 'fast' | 'steady' | 'slow' | 'low' | 'empty' | 'unused' | 'unknown' | 'stale';
 
-const PACE_RANK: Record<PaceColor, number> = {
-  neutral: 0,
-  green: 1,
-  yellow: 2,
-  red: 3,
-};
-
-/** Worse of two pace colors (red > yellow > green > neutral). */
-export function worsePace(a: PaceColor, b: PaceColor): PaceColor {
-  return PACE_RANK[a] >= PACE_RANK[b] ? a : b;
-}
-
-/**
- * Worst pace across all windows (or single top-level snapshot when no windows[]).
- * Used for the leading status dot so a green selected window cannot hide a red other.
- */
-export function worstPaceColor(
-  snapshot: PlanUsageSnapshot,
-  now: Date = new Date(),
-): PaceColor {
-  if (!snapshot.present) return 'neutral';
-  const windows = snapshot.windows ?? [];
-  if (windows.length === 0) {
-    const tt = resolveTimeBudget(snapshot, now);
-    return paceColor(snapshot.capacityPct ?? 0, tt);
-  }
-  let worst: PaceColor = 'neutral';
-  for (const w of windows) {
-    const tt = resolveTimeBudget(
-      {
-        resetAt: w.resetAt,
-        periodStart: snapshot.periodStart,
-        periodType: w.periodType ?? w.id,
-      },
-      now,
-    );
-    worst = worsePace(worst, paceColor(w.usedPct, tt));
-  }
-  return worst;
+/** Capacity controls the ring. Pace is independent, and can only be estimated within a live window. */
+export function usageProjection(
+  usedPct: number,
+  window: Pick<PlanUsageSnapshot, 'resetAt' | 'periodStart' | 'periodType' | 'stale'>,
+  now = new Date(),
+) {
+  const used = clampPercent(usedPct);
+  const remaining = 100 - used;
+  const resetMs = (parseDate(window.resetAt)?.getTime() ?? 0) - now.getTime();
+  const elapsed = resolveTimeBudget(window, now);
+  const live = !window.stale && elapsed !== null && elapsed > 0 && elapsed < 100;
+  const pace = !live || !used ? null
+    : used > elapsed + 5 ? 'fast' : used < elapsed - 5 ? 'slow' : 'steady';
+  const status: UsageStatus = window.stale ? 'stale'
+    : remaining === 0 ? 'empty'
+    : remaining <= LOW_REMAINING_PCT ? 'low'
+    : used === 0 ? 'unused'
+    : pace ?? 'unknown';
+  // Extrapolate average consumption from the start of this window only.
+  const untilEmpty = live && used > elapsed && remaining > 0
+    ? resetMs * elapsed / (100 - elapsed) * remaining / used
+    : null;
+  return { remaining, status, pace, untilEmpty, resetMs: resetMs > 0 ? resetMs : null };
 }
 
 /**

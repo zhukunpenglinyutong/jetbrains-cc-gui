@@ -1,10 +1,10 @@
 package com.github.claudecodegui.provider.pi;
 
 import com.github.claudecodegui.bridge.NodeDetector;
-import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.github.claudecodegui.provider.common.HistoryCancellation;
+import com.github.claudecodegui.provider.common.HistoryMessages;
+import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.google.gson.Gson;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -408,7 +408,7 @@ public class PiHistoryReader {
                         continue;
                     }
                     counter++;
-                    messages.add(buildUserTextMessage(text, entryId != null ? entryId : "pi-user-" + counter));
+                    messages.add(HistoryMessages.userText(text, entryId != null ? entryId : "pi-user-" + counter));
                 } else if ("assistant".equals(role)) {
                     List<JsonObject> fromAssistant = convertAssistantMessage(message, entryId, counter);
                     counter += fromAssistant.size();
@@ -420,7 +420,7 @@ public class PiHistoryReader {
                     }
                     String content = truncate(extractTextBlocks(message.get("content")), MAX_TOOL_RESULT_CHARS);
                     boolean isError = message.has("isError") && message.get("isError").getAsBoolean();
-                    messages.add(buildToolResultMessage(callId, content, isError));
+                    messages.add(HistoryMessages.toolResult(callId, content, isError));
                 }
             }
         }
@@ -462,13 +462,13 @@ public class PiHistoryReader {
                 // Flush pending text/thinking before tool use so order is preserved.
                 if (thinkBuf.length() > 0) {
                     n++;
-                    out.add(buildAssistantThinkingMessage(thinkBuf.toString(),
+                    out.add(HistoryMessages.assistantThinking(thinkBuf.toString(),
                             entryId != null ? entryId + "-think-" + n : "pi-think-" + n));
                     thinkBuf.setLength(0);
                 }
                 if (textBuf.length() > 0) {
                     n++;
-                    out.add(buildAssistantTextMessage(textBuf.toString(),
+                    out.add(HistoryMessages.assistantText(textBuf.toString(),
                             entryId != null ? entryId + "-text-" + n : "pi-text-" + n));
                     textBuf.setLength(0);
                 }
@@ -484,102 +484,20 @@ public class PiHistoryReader {
                 if (block.has("arguments") && block.get("arguments").isJsonObject()) {
                     input = block.getAsJsonObject("arguments");
                 }
-                out.add(buildToolUseMessage(toolId, name, input));
+                out.add(HistoryMessages.toolUse(toolId, name, input));
             }
         }
         if (thinkBuf.length() > 0) {
             n++;
-            out.add(buildAssistantThinkingMessage(thinkBuf.toString(),
+            out.add(HistoryMessages.assistantThinking(thinkBuf.toString(),
                     entryId != null ? entryId + "-think-" + n : "pi-think-" + n));
         }
         if (textBuf.length() > 0) {
             n++;
-            out.add(buildAssistantTextMessage(textBuf.toString(),
+            out.add(HistoryMessages.assistantText(textBuf.toString(),
                     entryId != null ? entryId + "-text-" + n : "pi-text-" + n));
         }
         return out;
-    }
-
-    private static JsonObject buildUserTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildAssistantTextMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "text");
-        block.addProperty("text", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildAssistantThinkingMessage(String text, String uuid) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        root.addProperty("uuid", uuid);
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "thinking");
-        block.addProperty("thinking", text);
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildToolUseMessage(String id, String name, JsonObject input) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "assistant");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "assistant");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_use");
-        block.addProperty("id", id);
-        block.addProperty("name", name);
-        block.add("input", input != null ? input : new JsonObject());
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
-    }
-
-    private static JsonObject buildToolResultMessage(String toolUseId, String contentText, boolean isError) {
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "user");
-        JsonObject message = new JsonObject();
-        message.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_result");
-        block.addProperty("tool_use_id", toolUseId);
-        block.addProperty("is_error", isError);
-        block.addProperty("content", contentText != null ? contentText : "");
-        content.add(block);
-        message.add("content", content);
-        root.add("message", message);
-        return root;
     }
 
     private static String extractTextBlocks(JsonElement content) {

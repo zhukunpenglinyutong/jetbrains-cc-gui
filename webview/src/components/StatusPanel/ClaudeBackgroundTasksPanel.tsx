@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getClaudeBackgroundTasks, subscribeClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
+import { getVisibleClaudeBackgroundTasks, subscribeClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
 import { ClaudeBackgroundTaskRow, backgroundTaskKey, orderBackgroundTasks } from './ClaudeBackgroundTaskRow';
 import './ClaudeBackgroundTasksPanel.css';
 
@@ -56,11 +56,11 @@ function useFitToWindow(rootRef: RefObject<HTMLDivElement | null>, active: boole
  */
 export function ClaudeBackgroundTasksPanel({ provider, sessionId, foregroundActive, onStop }: Props) {
   const { t } = useTranslation();
-  const snapshot = useSyncExternalStore(subscribeClaudeBackgroundTasks, getClaudeBackgroundTasks);
+  const tasks = useSyncExternalStore(subscribeClaudeBackgroundTasks, () => getVisibleClaudeBackgroundTasks(provider, sessionId));
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const rootRef = useRef<HTMLDivElement>(null);
-  const visible = provider === 'claude' && !(sessionId && snapshot.sessionId !== sessionId) && snapshot.tasks.length > 0;
+  const visible = tasks.length > 0;
   const isOpen = open && visible;
   const now = useNow(isOpen);
   useFitToWindow(rootRef, isOpen);
@@ -87,7 +87,7 @@ export function ClaudeBackgroundTasksPanel({ provider, sessionId, foregroundActi
 
   if (!visible) return null;
 
-  const count = snapshot.tasks.length;
+  const count = tasks.length;
   const toggle = (key: string) => setExpanded(previous => {
     const next = new Set(previous);
     if (!next.delete(key)) next.add(key);
@@ -126,9 +126,9 @@ export function ClaudeBackgroundTasksPanel({ provider, sessionId, foregroundActi
             </button>
           </div>
           <ul className="claude-bg-list">
-            {orderBackgroundTasks(snapshot.tasks).map(({ task, depth }) => {
+            {orderBackgroundTasks(tasks).map(({ task, depth }) => {
               const key = backgroundTaskKey(task);
-              const parent = snapshot.tasks.find(candidate => candidate.taskId === task.parentTaskId);
+              const parent = tasks.find(candidate => candidate.taskId === task.parentTaskId);
               return (
                 <ClaudeBackgroundTaskRow key={key} task={task} depth={depth} parent={parent} now={now}
                   expanded={expanded.has(key)} onToggle={() => toggle(key)}

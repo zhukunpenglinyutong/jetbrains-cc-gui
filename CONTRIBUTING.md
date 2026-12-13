@@ -44,6 +44,14 @@ v0.1.5-beta1，v0.1.5-beta2，v0.1.5-beta3，..... 直到 v0.1.5
 
 ---
 
+### UI prototypes（交互设计稿）
+
+Check the [prototype index](docs/prototypes/README.md) before creating a design. Use one `docs/prototypes/YYYY-MM-DD-<feature>/` directory per request. Keep the current interactive design at `index.html` and update the index in the same change. Link the entry from the relevant issue or PR.
+
+新增设计稿前先查[交互设计稿索引与规范](docs/prototypes/README.md)。每个需求使用一个 `docs/prototypes/YYYY-MM-DD-<feature>/` 目录，当前交互稿固定为 `index.html`。新增或调整设计时同步更新索引，并在相关 Issue 或 PR 中附上入口。
+
+---
+
 ### Version Iteration Planning Specification（版本迭代规划规范）
 
 A feature planning issue will be created for each minor version (at the level of v0.1.4, v0.1.5, etc.). Once all modifications are completed, a release will be published, followed by development work for the next minor version iteration. Community developers can also submit PRs based on the current minor version iteration todolist for merging.

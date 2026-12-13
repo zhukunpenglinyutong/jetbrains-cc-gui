@@ -14,6 +14,16 @@ import static org.junit.Assert.assertTrue;
 
 public class SessionExecutionStateTest {
     @Test
+    public void executionChangesNotifyObserver() {
+        java.util.concurrent.atomic.AtomicInteger changes = new java.util.concurrent.atomic.AtomicInteger();
+        SessionExecutionState state = new SessionExecutionState(changes::incrementAndGet);
+        SessionExecutionState.Turn turn = state.beginTurn();
+        SessionExecutionState.Interaction request = state.beginInteraction(turn, SessionExecutionState.WaitReason.QUESTION);
+        assertEquals(SessionExecutionState.Phase.WAITING_USER, state.snapshot().phase());
+        state.endInteraction(request);
+        assertEquals(3, changes.get());
+    }
+    @Test
     public void observationsDoNotStartWorkAndUiFlagsAreNotExecutionFacts() {
         SessionState state = new SessionState();
         SessionExecutionState.Snapshot initial = state.getExecutionSnapshot();

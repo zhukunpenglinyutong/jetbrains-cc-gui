@@ -57,7 +57,7 @@ export function isCompactSummaryMetadata(obj: unknown): obj is CompactSummaryMet
 export type ClaudeContentBlock =
   | { type: 'text'; text?: string }
   | { type: 'thinking'; thinking?: string; text?: string; native?: boolean; status?: string }
-  | { type: 'tool_use'; id?: string; name?: string; input?: ToolInput }
+  | { type: 'tool_use'; id?: string; name?: string; input?: ToolInput; timestamp?: string | number }
   | { type: 'image'; src?: string; mediaType?: string; alt?: string }
   | { type: 'attachment'; fileName?: string; mediaType?: string }
   | { type: 'task_notification'; icon: string; summary: string; status: string; detail?: string }
@@ -199,6 +199,7 @@ export interface HistoryData {
   nativeRequestId?: string;
   cursor?: unknown;
   partial?: boolean;
+  pageStatus?: 'loading' | 'error';
 }
 
 // File changes types

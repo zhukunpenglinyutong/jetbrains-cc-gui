@@ -130,11 +130,14 @@ test('getClaudeProjectKey resolves symlinked project paths like the CLI (issue #
       linkCreated = false;
     }
     if (!linkCreated) return; // platform refused to create a symlink
-    assert.equal(getClaudeProjectKey(linkDir), realDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    // The temporary directory itself can be an alias (e.g. /var on macOS).
+    const canonicalKey = fs.realpathSync(realDir).replace(/[^a-zA-Z0-9]/g, '-');
+    assert.equal(getClaudeProjectKey(linkDir), canonicalKey);
     const sessionFile = getClaudeProjectSessionFilePath('session-1', linkDir);
-    assert.ok(sessionFile.includes(realDir.replace(/[^a-zA-Z0-9]/g, '-')));
+    assert.ok(sessionFile.includes(canonicalKey));
     const candidates = getClaudeProjectSessionFileCandidates('session-1', linkDir);
     assert.equal(candidates.length, 2);
+    assert.equal(candidates[0], sessionFile);
     assert.ok(candidates[1].includes(linkDir.replace(/[^a-zA-Z0-9]/g, '-')));
   } finally {
     try {

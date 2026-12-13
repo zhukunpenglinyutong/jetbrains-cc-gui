@@ -8,6 +8,7 @@ export const CODEX_QUESTION_DISMISSED = 'No answer: the user dismissed this ques
 
 export interface TranscriptQuestion {
   id: string;
+  isSecret?: boolean;
   question: string;
   options: { label: string; description?: string }[];
 }
@@ -18,7 +19,8 @@ export function transcriptQuestions(input: ToolInput | undefined): TranscriptQue
     if (!value || typeof value !== 'object') return [];
     const question = value as Record<string, unknown>;
     if (typeof question.id !== 'string' || typeof question.question !== 'string') return [];
-    return [{ id: question.id, question: question.question,
+    const secret = question.isSecret === true || question.secret === true || question.is_secret === true;
+    return [{ id: question.id, question: question.question, ...(secret ? { isSecret: true } : {}),
       options: Array.isArray(question.options) ? question.options.flatMap((option: unknown) => {
         if (!option || typeof option !== 'object' || !('label' in option) || typeof option.label !== 'string') return [];
         const description = 'description' in option && typeof option.description === 'string' ? option.description : undefined;

@@ -92,11 +92,14 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   // ('auto' = let the CLI pick its own default).
   const [selectedGeminiModel, setSelectedGeminiModel] = useState(GEMINI_DEFAULT_MODEL_ID);
 
-  // Gemini mode slot: the CLI natively supports every shared posture including
-  // plan and sandbox, so the choice is persisted un-coerced. Without a slot the
-  // mode rides the shared claude one and a provider switch away and back
-  // silently swaps the user's posture for claude's.
+  // Gemini mode slot: the CLI natively supports default/plan/acceptEdits/auto/bypassPermissions.
+  // `--sandbox` is orthogonal to the permission mode and lives in its own toggle below.
   const [geminiPermissionMode, setGeminiPermissionMode] = useState<PermissionMode>('default');
+  const [geminiSandbox, setGeminiSandbox] = useState(false);
+  const handleGeminiSandboxChange = useCallback((enabled: boolean) => {
+    setGeminiSandbox(enabled);
+    sendBridgeEvent('set_gemini_sandbox', String(enabled));
+  }, []);
 
   // External-facing ref so window callbacks can read the latest provider
   // without re-binding. Mirrored in an effect (bridge callbacks fire async,
@@ -303,6 +306,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     setLongContextEnabled,
     setReasoningEffort,
     setClaudeUltracode,
+    setGeminiSandbox,
     setCodexFastMode,
     setDshPreset,
     setCodexCollaborationMode,
@@ -335,6 +339,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     longContextEnabled,
     reasoningEffort,
     claudeUltracode,
+    geminiSandbox,
     codexFastMode,
     dshPreset,
     codexCollaborationMode,
@@ -545,6 +550,9 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
       gemini: selectedGeminiModel,
     }, longContextEnabled);
     sendBridgeEvent('set_model', newModel);
+    if (providerId === 'gemini') {
+      sendBridgeEvent('set_gemini_sandbox', String(geminiSandbox));
+    }
   }, [
     claudePermissionMode,
     codexPermissionMode,
@@ -557,6 +565,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     ompPermissionMode,
     dshPermissionMode,
     geminiPermissionMode,
+    geminiSandbox,
     selectedCodexModel,
     selectedClaudeModel,
     selectedGrokModel,
@@ -622,6 +631,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     sdkStatusError: currentSdkStatusError,
     currentProvider, setCurrentProvider,
     selectedGeminiModel, setSelectedGeminiModel, setGeminiPermissionMode,
+    geminiSandbox, setGeminiSandbox, handleGeminiSandboxChange,
     permissionMode, setPermissionMode,
     codexCollaborationMode, setCodexCollaborationMode,
     codexApprovalPreset, setCodexApprovalPreset,

@@ -1487,3 +1487,34 @@ test('buildMiniMaxArgs stdin mode uses --input - and drops the prompt positional
   assert.equal(argvMode[argvMode.length - 1], 'short one');
   assert.equal(argvMode.includes('--input'), false);
 });
+
+test('successive anonymous MiniMax tools keep separate IDs and explicit errors', () => {
+  const emitter = createFakeEmitter();
+  const { handleEvent } = createMiniMaxEventHandler(emitter);
+  for (const isError of [true, false]) {
+    for (const status of [1, 2]) {
+      handleEvent(parseMiniMaxStreamLine(JSON.stringify({
+        type: 'delta', toolCalls: [{ name: 'bash', status, input: { command: 'pwd' }, output: { isError } }],
+      })));
+    }
+  }
+  const { toolUse, toolResult } = emitter.emitted;
+  assert.equal(toolUse.length, 2);
+  assert.notEqual(toolUse[0].id, toolUse[1].id);
+  assert.deepEqual(toolResult.map(row => row.toolUseId), toolUse.map(row => row.id));
+  assert.deepEqual(toolResult.map(row => row.isError), [true, false]);
+});
+
+test('a replayed anonymous MiniMax completion does not add a second tool card', () => {
+  const emitter = createFakeEmitter();
+  const { handleEvent } = createMiniMaxEventHandler(emitter);
+  const frame = status => parseMiniMaxStreamLine(JSON.stringify({
+    type: 'delta', toolCalls: [{ name: 'bash', status, input: { command: 'pwd' }, output: { content: [] } }],
+  }));
+  for (const status of [1, 2, 2]) handleEvent(frame(status));
+  handleEvent(frame(2));
+  const { toolUse, toolResult } = emitter.emitted;
+  assert.equal(toolUse.length, 1);
+  assert.equal(toolResult.length, 1);
+  assert.equal(toolResult[0].toolUseId, toolUse[0].id);
+});

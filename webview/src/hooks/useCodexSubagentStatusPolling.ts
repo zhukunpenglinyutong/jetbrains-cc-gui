@@ -25,7 +25,7 @@ export function useCodexSubagentStatusPolling({
   const pendingRequestRef = useRef<{ requestId: string; startedAt: number } | null>(null);
   const agentsJson = useMemo(() => JSON.stringify(
     subagents
-      .filter((subagent) => subagent.isAsync && subagent.status === 'running' && (currentProvider !== 'gemini' || !!subagent.agentId))
+      .filter((subagent) => subagent.isAsync && subagent.status === 'running' && (currentProvider !== 'gemini' || !!subagent.id))
       .map((subagent) => ({
         toolUseId: subagent.id,
         agentId: subagent.agentId,

@@ -10,6 +10,7 @@ import { useCliModels, useOmpRoles } from '../../hooks/providers/useCliModels';
 import { useToolbarSelectorCompact } from './hooks/useToolbarSelectorCompact';
 import { resolveProviderModels } from './resolveProviderModels';
 import { resolveVanishedGeminiSelection } from './geminiCatalog';
+import { useModelConfigToggles } from '../../contexts/ModelConfigTogglesContext';
 
 /**
  * Get custom Codex model list from localStorage
@@ -45,6 +46,7 @@ export const ButtonArea = ({
   disabled = false,
   hasInputContent = false,
   isLoading = false,
+  backgroundStopLabel,
   isEnhancing = false,
   selectedModel = DEFAULT_CLAUDE_MODEL_ID,
   permissionMode = 'default',
@@ -283,6 +285,7 @@ export const ButtonArea = ({
   }, [onEnhancePrompt]);
 
   // Collapse selector labels for every CLI when left cluster is about to hit the send cluster (10px).
+  const { geminiSandbox = false } = useModelConfigToggles();
   const buttonAreaRef = useRef<HTMLDivElement>(null);
   const buttonAreaLeftRef = useRef<HTMLDivElement>(null);
   const buttonAreaRightRef = useRef<HTMLDivElement>(null);
@@ -292,6 +295,7 @@ export const ButtonArea = ({
     permissionMode,
     reasoningEffort,
     claudeUltracode,
+    geminiSandbox,
     codexFastMode,
     dshPreset,
     ompApprovalMode,
@@ -304,6 +308,8 @@ export const ButtonArea = ({
     buttonAreaRightRef,
     selectorContentKey,
   );
+
+  const stopLabel = isLoading ? t('chat.stopGeneration') : backgroundStopLabel;
 
   return (
     <div
@@ -344,6 +350,8 @@ export const ButtonArea = ({
           reasoningCapabilitiesUnconfirmed={cliReasoningCapabilitiesUnconfirmed}
           error={cliModelsError}
           onRetry={() => refreshCliModels(currentProvider)}
+          // Codex's catalog changes server-side without a CLI update; re-ask on every open.
+          onOpen={currentProvider === 'codex' ? () => refreshCliModels('codex', { quiet: true }) : undefined}
           onAddModel={onAddModel}
           longContextEnabled={longContextEnabled}
           onLongContextChange={onLongContextChange}
@@ -376,13 +384,15 @@ export const ButtonArea = ({
         </button>
 
         {/* Send/Stop button */}
-        {isLoading ? (
+        {isLoading || backgroundStopLabel ? (
           <button
-            className="submit-button stop-button"
+            key="stop"
+            className={`submit-button stop-button${backgroundStopLabel ? ' background-stop' : ''}`}
             onClick={handleStopClick}
-            title={t('chat.stopGeneration')}
+            title={stopLabel}
+            aria-label={stopLabel}
           >
-            <span className="codicon codicon-debug-stop" />
+            {!backgroundStopLabel && <span className="codicon codicon-debug-stop" aria-hidden="true" />}
           </button>
         ) : (
           <button
@@ -391,7 +401,7 @@ export const ButtonArea = ({
             disabled={disabled || !hasInputContent}
             title={t('chat.sendMessageEnter')}
           >
-            <span className="codicon codicon-send" />
+            <span className="codicon codicon-send" aria-hidden="true" />
           </button>
         )}
       </div>

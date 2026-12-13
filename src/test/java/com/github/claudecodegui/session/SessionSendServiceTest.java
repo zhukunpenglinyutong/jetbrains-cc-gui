@@ -4,6 +4,7 @@ import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
+import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import com.github.claudecodegui.provider.zcode.ZcodeSDKBridge;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -227,6 +228,14 @@ public class SessionSendServiceTest {
                 "auto",
                 SessionSendService.resolveEffectivePermissionMode("claude", null, "auto")
         );
+        assertEquals(
+                "auto",
+                SessionSendService.resolveEffectivePermissionMode("gemini", "auto", "default")
+        );
+        assertEquals(
+                "auto",
+                SessionSendService.resolveEffectivePermissionMode("gemini", null, "auto")
+        );
     }
 
     @Test
@@ -267,12 +276,12 @@ public class SessionSendServiceTest {
     }
 
     @Test
-    public void resolveEffectivePermissionModeNeverCoercesSandboxForAnyProvider() {
-        // The sandbox posture is only supported by gemini; non-gemini providers normalize it to default.
+    public void resolveEffectivePermissionModeNormalizesLegacySandboxModeToDefault() {
+        // Gemini sandbox is now an independent boolean toggle; legacy "sandbox" permissionMode normalizes to default.
         for (String provider : new String[] {"gemini", "kimi", "opencode", "pi", "dsh", "omp", "codex", "grok", "claude"}) {
             assertEquals(
                     "sandbox for " + provider,
-                    "gemini".equals(provider) ? "sandbox" : "default",
+                    "default",
                     SessionSendService.resolveEffectivePermissionMode(provider, "sandbox", "default")
             );
         }
@@ -307,8 +316,8 @@ public class SessionSendServiceTest {
     }
 
     @Test
-    public void resolveEffectivePermissionModeNormalizesSandboxToDefaultForNonGemini() {
-        assertEquals("sandbox", SessionSendService.resolveEffectivePermissionMode("gemini", "sandbox", null));
+    public void resolveEffectivePermissionModeNormalizesSandboxToDefault() {
+        assertEquals("default", SessionSendService.resolveEffectivePermissionMode("gemini", "sandbox", null));
         assertEquals("default", SessionSendService.resolveEffectivePermissionMode("claude", "sandbox", null));
         assertEquals("default", SessionSendService.resolveEffectivePermissionMode("codex", "sandbox", null));
         assertEquals("default", SessionSendService.resolveEffectivePermissionMode("grok", "sandbox", null));
@@ -605,6 +614,41 @@ public class SessionSendServiceTest {
                     return null;
                 }
         );
+    }
+
+    @Test
+    public void geminiSendPreservesLegacySandboxAndLetsTheTurnExplicitlyDisableIt() {
+        List<Boolean> sandboxSelections = new ArrayList<>();
+        List<String> permissionModes = new ArrayList<>();
+        List<String> epochs = new ArrayList<>();
+        GeminiCliBridge bridge = new GeminiCliBridge() {
+            @Override
+            public CompletableFuture<SDKResult> sendMessage(TurnRequest request, MessageCallback callback) {
+                sandboxSelections.add(request.geminiSandbox());
+                permissionModes.add(request.permissionMode());
+                epochs.add(request.runtimeSessionEpoch());
+                return CompletableFuture.completedFuture(SDKResult.success("Reply"));
+            }
+        };
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        SessionSendService service = new SessionSendService(null, state, new SessionCallbackFacade(null),
+                new MessageParser(), new MessageMerger(), new Gson(), null, null,
+                Map.of("gemini", bridge), new SessionContextService(null));
+
+        service.sendMessageToProvider("channel", "legacy", null, null, "", null,
+                "sandbox", null, null, null, null, "first", null, null, state.beginTurn()).join();
+
+        state.setGeminiSandbox(true);
+        List<ClaudeSession.Attachment> attachments = List.of(new ClaudeSession.Attachment("image.png", "image/png", ""));
+        TurnSendPreferences explicitDisable = new TurnSendPreferences(
+                "sandbox", null, null, null, null, "second", null, null, false);
+        service.sendMessageToProvider("channel", "explicit", attachments, null, "", null,
+                explicitDisable, state.beginTurn()).join();
+
+        assertEquals(List.of(true, false), sandboxSelections);
+        assertEquals(List.of("default", "default"), permissionModes);
+        assertEquals(List.of(state.getRuntimeSessionEpoch(), state.getRuntimeSessionEpoch()), epochs);
     }
 
     @Test

@@ -131,7 +131,7 @@ The project is under active development with continuous updates. For version his
 
 ### Collaborative Contributing
 
-For contributing guidelines, please read [CONTRIBUTING.md](CONTRIBUTING.md)
+See the [contributing guidelines](CONTRIBUTING.md) and the [UI prototype index](docs/prototypes/README.md).
 
 ---
 

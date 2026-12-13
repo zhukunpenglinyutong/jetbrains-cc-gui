@@ -9,13 +9,16 @@ import { MessageDurationFooter } from './MessageDurationFooter';
 import { GroupedBlocksRenderer } from './GroupedBlocksRenderer';
 import { copyToClipboard } from '../../utils/copyUtils';
 import { quoteToChatInput } from '../../utils/quoteUtils';
-import { isNonRenderedToolUse } from '../../utils/toolConstants';
-import { shouldRevealThinking } from '../../utils/thinkingVisibility';
-import { groupBlocks } from './groupBlocks';
+import type { AssistantLayout } from './activityTimeline';
+import { groupBlocks, visibleBlocks } from './groupBlocks';
 import { ImageBlock } from './blocks/ImageBlock';
 import { parseLegacyReviewDisplay, parseReviewMessage } from '../../utils/markdownReviewMessage';
 
 export interface MessageItemProps {
+  layout?: AssistantLayout;
+  activityScope?: string;
+  followActivity?: boolean;
+  liveActivity?: boolean;
   message: ClaudeMessage;
   messageIndex: number;
   messageKey: string;
@@ -38,6 +41,7 @@ export interface MessageItemProps {
 }
 
 export const MessageItem = memo(function MessageItem({
+  layout, activityScope, followActivity, liveActivity,
   message,
   messageIndex,
   messageKey,
@@ -149,7 +153,7 @@ export const MessageItem = memo(function MessageItem({
   }, []);
 
   // Memoize blocks and grouped blocks to avoid recalculation on every render
-  const blocks = useMemo(() => getContentBlocks(message), [message, getContentBlocks]);
+  const blocks = useMemo(() => layout?.blocks ?? getContentBlocks(message), [layout, message, getContentBlocks]);
   // Tool calls that render nothing (TodoWrite, TaskCreate, ...) still live in
   // `blocks`, so their arrival re-rendered the message and - worse - flipped
   // the streaming thinking block's last-block status, which switched its
@@ -161,8 +165,8 @@ export const MessageItem = memo(function MessageItem({
   // non-rendered tool is not an empty streaming placeholder.
   // Empty native reasoning cannot create a row or interrupt a visible tool batch.
   const renderedBlocks = useMemo(
-    () => blocks.filter((block) => shouldRevealThinking(block) && !isNonRenderedToolUse(block, isMessageStreaming)),
-    [blocks, isMessageStreaming],
+    () => layout?.visible ?? visibleBlocks(blocks, isMessageStreaming),
+    [layout, blocks, isMessageStreaming],
   );
   const isUserImageOnly =
     message.type === 'user' &&
@@ -226,7 +230,7 @@ export const MessageItem = memo(function MessageItem({
     });
   }
 
-  const groupedBlocks = useMemo(() => groupBlocks(bubbleBlocks), [bubbleBlocks]);
+  const groupedBlocks = useMemo(() => layout?.groups ?? groupBlocks(bubbleBlocks), [layout, bubbleBlocks]);
 
   // Register user message DOM node for anchor navigation
   // Must be called before any early returns to satisfy React hooks rules
@@ -247,7 +251,7 @@ export const MessageItem = memo(function MessageItem({
   if (isEmptyStreamingPlaceholder && !showStreamingConnectHint) {
     return <></>;
   }
-  if (message.type === 'assistant' && blocks.length > 0 && renderedBlocks.length === 0) {
+  if (message.type === 'assistant' && blocks.length > 0 && groupedBlocks.length === 0 && typeof message.durationMs !== 'number') {
     return <></>;
   }
 
@@ -302,6 +306,9 @@ export const MessageItem = memo(function MessageItem({
           isEmptyStreamingPlaceholder={isEmptyStreamingPlaceholder}
           currentProvider={currentProvider}
           groupedBlocks={groupedBlocks}
+          activityScope={activityScope}
+          followActivity={followActivity}
+          liveActivity={liveActivity}
           renderedBlockCount={bubbleBlocks.length}
           isMessageStreaming={isMessageStreaming}
           isThinking={isThinking}

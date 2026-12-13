@@ -1,74 +1,32 @@
-import { memo } from 'react';
-import type { TFunction } from 'i18next';
-import { HistoryActions } from './HistoryActions';
-import { HistoryFilters } from './HistoryFilters';
+import { HistoryActions, type HistoryActionsProps } from './HistoryActions';
+import { HistoryFilters, type HistoryFiltersProps } from './HistoryFilters';
 
-export interface HistoryHeaderProps {
-  isSelectionMode: boolean;
-  selectedCount: number;
-  infoBar: string;
-  allVisibleSelected: boolean;
-  visibleCount: number;
-  isDeepSearching: boolean;
-  inputValue: string;
-  t: TFunction;
-  onEnterSelectionMode: () => void;
-  onExitSelectionMode: () => void;
-  onToggleSelectAllVisible: () => void;
-  onStartDeleteSelected: () => void;
-  onDeepSearch: () => void;
-  onInputChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-}
+type HistoryHeaderProps = HistoryActionsProps & HistoryFiltersProps & {
+  onBack?: () => void;
+  ready: boolean;
+};
 
-export const HistoryHeader = memo(({
-  isSelectionMode,
-  selectedCount,
-  infoBar,
-  allVisibleSelected,
-  visibleCount,
-  isDeepSearching,
-  inputValue,
-  t,
-  onEnterSelectionMode,
-  onExitSelectionMode,
-  onToggleSelectAllVisible,
-  onStartDeleteSelected,
-  onDeepSearch,
-  onInputChange,
-}: HistoryHeaderProps) => {
+export function HistoryHeader({ onBack, ready, ...props }: HistoryHeaderProps) {
+  const { t, isSelectionMode, selectedCount, visibleCount } = props;
   return (
     <div className="history-header">
       <div className="history-header-main">
-        {isSelectionMode ? (
-          <div className="history-selection-summary">
-            {t('history.selectedSessions', { count: selectedCount })}
-          </div>
-        ) : (
-          <div className="history-info">{infoBar}</div>
+        {onBack && (
+          <button type="button" className="back-button" onClick={onBack} aria-label={t('common.back')} title={t('common.back')}>
+            <span className="codicon codicon-arrow-left" />
+          </button>
         )}
-        <HistoryActions
-          isSelectionMode={isSelectionMode}
-          selectedCount={selectedCount}
-          visibleCount={visibleCount}
-          allVisibleSelected={allVisibleSelected}
-          isDeepSearching={isDeepSearching}
-          t={t}
-          onEnterSelectionMode={onEnterSelectionMode}
-          onExitSelectionMode={onExitSelectionMode}
-          onToggleSelectAllVisible={onToggleSelectAllVisible}
-          onStartDeleteSelected={onStartDeleteSelected}
-          onDeepSearch={onDeepSearch}
-        />
+        {isSelectionMode ? (
+          <span className="history-selection-summary">{t('history.selectedSessions', { count: selectedCount })}</span>
+        ) : (
+          <>
+            <h2>{t('history.title')}</h2>
+            {ready && <span className="history-count">{visibleCount}</span>}
+          </>
+        )}
+        {ready && <HistoryActions {...props} />}
       </div>
-      {!isSelectionMode && (
-        <HistoryFilters
-          inputValue={inputValue}
-          onInputChange={onInputChange}
-          t={t}
-        />
-      )}
+      {ready && !isSelectionMode && <HistoryFilters {...props} />}
     </div>
   );
-});
-
-HistoryHeader.displayName = 'HistoryHeader';
+}

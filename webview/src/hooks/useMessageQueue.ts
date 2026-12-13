@@ -29,8 +29,9 @@ export interface QueuedMessage {
   status?: QueuedMessageStatus;
 }
 
-/** A refusal leaves ownership with the queue; only accepted work can be removed. */
-export type MessageDispatchResult = 'started' | 'handled' | 'blocked';
+/** Readiness can unblock a send. A bridge refusal needs an explicit retry. */
+export type MessageDispatchResult = 'started' | 'handled' | 'blocked' | 'refused';
+type DirectRefusal = { retryKey: unknown } | 'refused';
 
 export interface UseMessageQueueOptions {
   /** Whether AI is currently processing */
@@ -44,8 +45,8 @@ export interface UseMessageQueueOptions {
 export interface UseMessageQueueReturn {
   /** Current queue */
   queue: QueuedMessage[];
-  /** Add message to queue; returns the new item's id */
-  enqueue: (content: string, attachments?: Attachment[]) => string;
+  /** Keep the readiness key of a direct attempt that was already refused. */
+  enqueue: (content: string, attachments?: Attachment[], refusal?: DirectRefusal) => string;
   /** Remove message from queue by id */
   dequeue: (id: string) => void;
   /**
@@ -78,6 +79,10 @@ export interface UseMessageQueueReturn {
   restore: (item: QueuedMessage) => void;
   /** Whether the row is still mid-steer (injected, no terminal receipt yet) */
   isSteering: (id: string) => boolean;
+  /** Request an explicit send on the next idle cycle. False if the row is gone. */
+  prioritizeForSend: (id: string) => boolean;
+  /** A direct send started; earlier refused direct sends now wait for an edit instead of overtaking it later. */
+  noteDirectSend: () => void;
   /** Whether queue has items */
   hasQueuedMessages: boolean;
 }
@@ -152,7 +157,18 @@ export function useMessageQueue({
   // drained the whole queue in one idle period, overlapping multiple sends on
   // the same Codex thread (writer-lock conflict).
   const dispatchedAtRef = useRef<number | null>(null);
-  const refusedRef = useRef<{ id: string; retryKey: unknown } | null>(null);
+  // A drag can expose several refused heads within one idle period. Each
+  // must wait for a readiness change or a new turn before retrying.
+  const queuedRefusals = useRef(new WeakMap<QueuedMessage, unknown>());
+  // A catalog refresh may change even the selected model. No readiness
+  // transition confirms delivery of a request the bridge already refused.
+  const bridgeRefusals = useRef(new WeakSet<QueuedMessage>());
+  // Several direct submissions can be refused before the queue drains.
+  // Moving or removing one must not trigger another attempt for its neighbor.
+  const directRefusals = useRef(new WeakMap<QueuedMessage, { retryKey: unknown; epoch: number }>());
+  // Bumped by each accepted direct send. A refusal from an older epoch was overtaken
+  // by newer input, so auto-sending it later would reorder or duplicate the user's turns.
+  const directSendEpoch = useRef(0);
   // The live queue. Every mutation moves it first and then publishes it to
   // state, so a removal can report what it took out and the idle dispatch
   // never sends a message an edit already took, even when either lands
@@ -170,7 +186,7 @@ export function useMessageQueue({
   }, []);
 
   // Add message to queue
-  const enqueue = useCallback((content: string, attachments?: Attachment[]) => {
+  const enqueue = useCallback((content: string, attachments?: Attachment[], refusal?: DirectRefusal) => {
     const quotes = snapshotQuotes(content);
     const newItem: QueuedMessage = {
       id: generateId(),
@@ -179,6 +195,12 @@ export function useMessageQueue({
       ...(quotes ? { quotes } : {}),
       queuedAt: Date.now(),
     };
+    if (refusal) {
+      if (refusal === 'refused') bridgeRefusals.current.add(newItem);
+      directRefusals.current.set(newItem, {
+        retryKey: refusal === 'refused' ? undefined : refusal.retryKey, epoch: directSendEpoch.current,
+      });
+    }
     commitQueue([...queueRef.current, newItem]);
     return newItem.id;
   }, [generateId, commitQueue]);
@@ -292,39 +314,67 @@ export function useMessageQueue({
     [],
   );
 
+  const prioritizeForSend = useCallback((id: string) => {
+    const item = peekQueuedMessage(id);
+    // A steering or settled row is no longer a pending send.
+    if (!item || (item.status !== undefined && item.status !== 'queued')) return false;
+    // A click explicitly retries this row, even if readiness hasn't changed.
+    // Leave dispatch and removal to the same single-flight drain as usual.
+    bridgeRefusals.current.delete(item);
+    directRefusals.current.delete(item);
+    queuedRefusals.current.delete(item);
+    reorder([id]);
+    return true;
+  }, [peekQueuedMessage, reorder]);
+
   // Read the live queue so an edit between render and effects cannot be sent.
   // Ownership transfers only after synchronous acceptance. Refused items keep
-  // their ID, attachments, quotes and position, and retry when readiness changes.
+  // their ID, attachments, quotes and position until a permitted retry.
   // Accepted model turns retain the single-flight gate until loading cycles;
   // locally handled commands can drain without waiting for a nonexistent turn.
   useEffect(() => {
     if (isLoading) {
       dispatchedAtRef.current = null;
-      refusedRef.current = null;
+      queuedRefusals.current = new WeakMap();
       return;
     }
-    // Only rows that are still waiting to send. `steering` is in the live turn,
-    // and `steered` / `steered-failed` are settled: none of them may auto-send.
-    const nextMessage = queueRef.current.find(
-      m => m.status === undefined || m.status === 'queued',
-    );
-    if (!nextMessage || dispatchedAtRef.current !== null) {
+    if (dispatchedAtRef.current !== null) return;
+    const pending = queueRef.current;
+    for (const item of pending) {
+      // `steering` is in the live turn; `steered` / `steered-failed` are settled.
+      if (item.status !== undefined && item.status !== 'queued') continue;
+      // A refused direct send stays editable without blocking later work.
+      // A normal queued send holds its place at the head of the queue.
+      const refusal = directRefusals.current.get(item);
+      const direct = refusal !== undefined;
+      if (bridgeRefusals.current.has(item)) {
+        if (direct) continue;
+        return;
+      }
+      if (refusal && (refusal.epoch !== directSendEpoch.current || Object.is(refusal.retryKey, retryKey))) continue;
+      if (queuedRefusals.current.has(item) && Object.is(queuedRefusals.current.get(item), retryKey)) return;
+
+      restoreQuotes(item.quotes);
+      const result = onExecute(item.content, item.attachments);
+      if (result !== 'started' && result !== 'handled') {
+        if (result === 'refused') bridgeRefusals.current.add(item);
+        if (!direct) {
+          queuedRefusals.current.set(item, retryKey);
+          return;
+        }
+        directRefusals.current.set(item, { retryKey, epoch: refusal.epoch });
+        // A retry can edit or clear the queue. Its commit schedules a fresh scan.
+        if (pending !== queueRef.current) return;
+        continue;
+      }
+      if (result === 'started') dispatchedAtRef.current = Date.now();
+      // Remove only the accepted item, preserving changes made by the callback.
+      commitQueue(queueRef.current.filter(queued => queued !== item));
       return;
     }
-    if (refusedRef.current?.id === nextMessage.id && Object.is(refusedRef.current.retryKey, retryKey)) return;
-    // The input may have pruned these while the message waited.
-    restoreQuotes(nextMessage.quotes);
-    const result = onExecute(nextMessage.content, nextMessage.attachments);
-    if (result !== 'started' && result !== 'handled') {
-      refusedRef.current = { id: nextMessage.id, retryKey };
-      return;
-    }
-    refusedRef.current = null;
-    if (result === 'started') dispatchedAtRef.current = Date.now();
-    // The callback can itself change session/queue state. Never restore the
-    // captured remainder over those mutations or remove a different item.
-    commitQueue(queueRef.current.filter(item => item.id !== nextMessage.id));
   }, [isLoading, queue, onExecute, commitQueue, retryKey]);
+
+  const noteDirectSend = useCallback(() => { directSendEpoch.current += 1; }, []);
 
   return {
     queue,
@@ -340,6 +390,8 @@ export function useMessageQueue({
     requeue,
     restore,
     isSteering,
+    prioritizeForSend,
+    noteDirectSend,
     hasQueuedMessages: queue.length > 0,
   };
 }

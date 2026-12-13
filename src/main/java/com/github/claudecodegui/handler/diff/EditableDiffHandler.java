@@ -317,17 +317,7 @@ public class EditableDiffHandler implements DiffActionHandler {
     }
 
     private JsonArray freezeOperationPaths(JsonArray operations, String workingDirectory) {
-        // The diff can outlive its chat's directory selection, including relative rename sources.
-        JsonArray frozen = operations.deepCopy();
-        for (var element : frozen) {
-            if (element.isJsonObject()) {
-                JsonObject operation = element.getAsJsonObject();
-                if (operation.has("moveFrom") && !operation.get("moveFrom").isJsonNull()) {
-                    operation.addProperty("moveFrom", this.resolveFilePath(operation.get("moveFrom").getAsString(), workingDirectory));
-                }
-            }
-        }
-        return frozen;
+        return FileChangeUndoPlan.resolveOperationPaths(operations, path -> this.resolveFilePath(path, workingDirectory));
     }
 
     private JsonObject captureReviewOrigin(JsonArray operations, JsonObject request) {

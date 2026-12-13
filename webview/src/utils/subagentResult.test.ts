@@ -7,6 +7,7 @@ import {
   isAsyncAgentInput,
   isSpawnAgentArgumentFailureNoise,
   parseAgentToolMeta,
+  parseInvokeSubagentChildren,
   parseSpawnAgentMeta,
   readToolUseStatus,
 } from './subagentResult';
@@ -32,9 +33,33 @@ describe('extractAgentResultText', () => {
     }, 'invoke_subagent')).toBeUndefined();
     expect(extractAgentResultText({
       type: 'tool_result',
+      tool_use_id: 'call-2',
+      content: 'Created the following subagent:\n{\n  "conversationId": "e991ad7d-c577-44cc-887a-ba4748005903"\n}',
+    }, 'invoke_subagent')).toBeUndefined();
+    expect(extractAgentResultText({
+      type: 'tool_result',
+      tool_use_id: 'call-empty',
+      content: '',
+    }, 'invoke_subagent')).toBeUndefined();
+    expect(extractAgentResultText({
+      type: 'tool_result',
       tool_use_id: 'call-1',
       content: 'TOOL_ERROR: launch failed',
     }, 'invoke_subagent')).toBe('TOOL_ERROR: launch failed');
+  });
+});
+
+describe('parseInvokeSubagentChildren', () => {
+  it('normalizes array and flat forms and falls back to flat fields when Subagents is an empty array', () => {
+    expect(parseInvokeSubagentChildren({
+      Subagents: [{ Role: 'Reviewer', Prompt: 'Check diff' }],
+    })).toEqual([{ label: 'Reviewer', prompt: 'Check diff' }]);
+    expect(parseInvokeSubagentChildren({
+      Subagents: [],
+      Role: 'Spec Reviewer',
+      TypeName: 'research',
+      Prompt: 'Audit spec',
+    })).toEqual([{ label: 'Spec Reviewer', prompt: 'Audit spec' }]);
   });
 });
 

@@ -8,6 +8,7 @@ import com.google.gson.JsonParser;
 import org.junit.After;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -15,6 +16,7 @@ import java.nio.file.Path;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -118,6 +120,32 @@ public class ClaudeSettingsManagerCliLoginTest {
         assertFalse("Legacy flag must be cleaned up", env.has("CCGUI_CLI_LOGIN_AUTHORIZED"));
         assertTrue("User's API key must be preserved during cleanup", env.has("ANTHROPIC_API_KEY"));
         assertEquals("sk-ant-user-key", env.get("ANTHROPIC_API_KEY").getAsString());
+    }
+
+    @Test
+    public void missingWriterBlocksCliLoginOnlyWhileARouteRemains() throws Exception {
+        Path home = Files.createTempDirectory("claude-cli-login-deleted-provider");
+        useTemporaryHomeDirectory(home);
+        Path path = Files.createDirectories(home.resolve(".claude")).resolve("settings.json");
+        ClaudeSettingsManager manager = newManager();
+        String original = """
+                {"codemossProviderId":"deleted","env":{"ANTHROPIC_BASE_URL":"https://old.example",
+                "ANTHROPIC_AUTH_TOKEN":"private-token","HTTPS_PROXY":"http://proxy.example"}}
+                """;
+        Files.writeString(path, original);
+
+        IOException error = assertThrows(IOException.class, () -> manager.applyCliLoginToClaudeSettings(id -> null));
+        assertTrue(error.getMessage().contains("settings.json"));
+        assertFalse(error.getMessage().contains("private-token"));
+        assertEquals(original, Files.readString(path));
+
+        String cleaned = """
+                {"codemossProviderId":"deleted","env":{"HTTPS_PROXY":"http://proxy.example",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1","ANTHROPIC_BASE_URL":""}}
+                """;
+        Files.writeString(path, cleaned);
+        manager.applyCliLoginToClaudeSettings(id -> null);
+        assertEquals(cleaned, Files.readString(path));
     }
 
     @Test

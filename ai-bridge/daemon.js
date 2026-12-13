@@ -73,6 +73,7 @@ import {
 } from './services/zcode/persistent-zcode-service.js';
 import {
   sendMessagePersistent as geminiSendPersistent,
+  setPermissionModePersistent as geminiSetPermissionModePersistent,
   shutdownPersistentRuntimes as geminiShutdownPersistentRuntimes,
   getRuntimeSnapshot as getGeminiRuntimeSnapshot
 } from './services/gemini/persistent-agy-service.js';
@@ -1104,6 +1105,17 @@ async function runDaemonMain() {
         .then(() => writeRawLine({ id: switchId, done: true, success: true }))
         .catch((e) => {
           _originalStderrWrite(`[daemon] zcode.setPermissionMode error: ${e.message}\n`, 'utf8');
+          writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });
+        });
+      return;
+    }
+
+    if (request.method === 'gemini.setPermissionMode') {
+      const switchId = request.id || '0';
+      geminiSetPermissionModePersistent(request.params || {})
+        .then((status) => writeRawLine({ id: switchId, done: true, success: true, result: { status } }))
+        .catch((e) => {
+          _originalStderrWrite(`[daemon] gemini.setPermissionMode error: ${e.message}\n`, 'utf8');
           writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });
         });
       return;

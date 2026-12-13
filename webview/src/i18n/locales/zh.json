@@ -129,6 +129,8 @@
     "currentModel": "当前模型: {{model}}",
     "removeAttachment": "移除附件",
     "queue": {
+      "sendNow": "立即发送（会停止当前回复）",
+      "sendNowLabel": "立即发送排队消息 {{position}}",
       "edit": "编辑排队消息",
       "remove": "从队列移除",
       "editLabel": "编辑排队消息 {{position}}",
@@ -196,13 +198,20 @@
       "tooltipWindow": "{{period}} · 已使用 {{percent}}",
       "tooltipReset": "重置时间：{{value}}（本地时间）",
       "clickToSwitch": "点击周期标签切换额度窗口",
-      "worstHint": "圆点表示消耗节奏最紧张的窗口（{{color}}）",
-      "paceColors": {
-        "green": "绿色",
-        "yellow": "黄色",
-        "red": "红色",
-        "neutral": "未知"
+      "remaining": "剩余",
+      "status": {
+        "fast": "消耗偏快",
+        "steady": "接近匀速",
+        "slow": "消耗较慢",
+        "low": "额度不足",
+        "empty": "已用完",
+        "unused": "尚未使用",
+        "unknown": "节奏未知",
+        "stale": "上次读数"
       },
+      "resetIn": "距重置 {{time}}",
+      "forecast": "按当前速度，约 {{time}}后用完，比重置早 {{early}}。",
+      "updated": "更新于 {{time}}",
       "stale": "刷新失败，当前展示的额度可能已过期"
     },
     "noMatchingFiles": "无匹配文件",
@@ -252,6 +261,10 @@
     "attachmentsUploaded": "[已上传附件]",
     "streamingConnected": "AI 已成功连接，正在理解问题",
     "showEarlierMessages": "显示之前的 {{count}} 条消息",
+    "directory": {
+      "title": "提问目录",
+      "search": "查找提问"
+    },
     "showEarlierTurns": "显示更早的 {{count}} 轮对话（当前已加载还剩 {{remaining}} 轮）",
     "loadEarlierTurns": "从磁盘加载更早的 {{count}} 轮（共 {{total}} 轮，尚有 {{remaining}} 轮）",
     "loadingEarlierTurns": "正在加载更早的对话...",
@@ -695,10 +708,10 @@
         "autoUnavailable": "当前没有可用的 CLI，请切换到手动并选择。"
       },
       "bashGroupCollapsed": {
-        "label": "默认收起批量运行命令",
+        "label": "默认收起工具摘要",
+        "hint": "适用于所有 CLI。关闭时自动展开最新一组命令、搜索、文件操作或截图，下一组开始时收起上一组。手动展开或收起的选择会保留。",
         "enabled": "已开启",
-        "disabled": "已关闭",
-        "hint": "适用于所有 CLI 的批量运行命令分组。开启后默认仅显示标题和执行状态，点击标题可展开命令列表；关闭后默认展开。设置立即生效，已手动展开或收起的分组保持原状态。"
+        "disabled": "已关闭"
       },
       "editGroupCollapsed": {
         "label": "默认收起批量编辑文件",
@@ -1733,6 +1746,21 @@
     }
   },
   "history": {
+    "today": "今天",
+    "yesterday": "昨天",
+    "lastWeek": "近 7 天",
+    "lastMonth": "近 30 天",
+    "older": "更早",
+    "all": "全部",
+    "favorites": "收藏",
+    "recent": "最近更新",
+    "messages": "消息最多",
+    "size": "文件最大",
+    "filterType": "按会话类型筛选",
+    "sortGroup": "组内排序",
+    "current": "当前",
+    "moreActions": "更多操作",
+    "copyId": "复制会话 ID",
     "confirmDirectoryTitle": "在另一个目录中打开会话？",
     "confirmDirectoryMessage": "命令和文件修改将在下方目录中执行。",
     "executionDirectory": "运行目录",
@@ -1766,7 +1794,7 @@
     "totalSessionsOnly": "共 {{count}} 个会话",
     "messageCount": "{{count}} 条消息",
     "messageCountUnknown": "消息数未统计",
-    "searchPlaceholder": "搜索会话标题...",
+    "searchPlaceholder": "搜索会话标题或 ID",
     "noSearchResults": "未找到匹配的会话",
     "tryOtherKeywords": "尝试其他搜索关键词",
     "deepSearchTooltip": "深度搜索（清空缓存后重新加载）",
@@ -1827,6 +1855,14 @@
     "deleteFailed": "删除会话失败，请重试。"
   },
   "permission": {
+    "waiting": {
+      "question": "等待你的回答",
+      "permission": "等待权限确认",
+      "plan": "等待计划审批",
+      "queued": "排队中：{{count}}"
+    },
+    "timedOut": "已超时",
+    "allowSession": "本次会话允许",
     "dialogTitle": "权限请求",
     "allow": "允许一次",
     "allowAlways": "总是允许",
@@ -1878,6 +1914,8 @@
     "answerNotSent": "你对 Codex 提问的回答没有发出，因为当前打开的是另一个对话。请回到原来的对话，把回答重新发送一次。"
   },
   "planApproval": {
+    "sendFeedback": "提交修改意见",
+    "revise": "提出修改",
     "title": "计划已准备就绪",
     "subtitle": "Claude 已完成规划，准备执行。",
     "requestedPermissions": "请求的权限",
@@ -2237,6 +2275,7 @@
     "nativeStatus": "原生 Codex MCP 状态"
   },
   "tools": {
+    "overwriteFile": "覆盖文件",
     "browserAccessHint": {
       "title": "此浏览器错误发生在 CC GUI 之外",
       "description": "外部浏览器工具无法访问该页面。这不是 CC GUI 的错误。",
@@ -2286,11 +2325,11 @@
     "refreshFileInIdeaSuccess": "已手动刷新本文件在IDEA中的内容",
     "showDiffInIdea": "在 IDEA 中显示变更",
     "diffButton": "Diff",
-    "editBatchTitle": "批量编辑文件",
+    "editBatchTitle": "编辑文件",
     "editGroupProgress": "已结束 {{completed}}/{{total}}",
     "editGroupAllCompleted": "全部完成",
     "editGroupFailed": "{{count}} 项失败",
-    "editGroupEditCount": "{{count}} 次编辑",
+    "editGroupEditCount": "{{count}} 处",
     "searchBatchTitle": "批量搜索",
     "editPrefix": "编辑: {{fileName}}",
     "lineRange": "第 {{start}}-{{end}} 行",
@@ -2298,6 +2337,18 @@
     "editLocationsSuffix": "处",
     "filePath": "文件路径：",
     "unknownTool": "未知工具",
+    "activity": {
+      "imageUnavailable": "无法预览，请检查原图是否仍可访问。",
+      "command": "{{count}} 条命令",
+      "search": "{{count}} 次搜索",
+      "read": "{{count}} 次读取",
+      "write": "{{count}} 次写入",
+      "image": "{{count}} 张截图",
+      "collapse": "收起本组",
+      "expand": "展开并保留此组",
+      "pinned": "保持展开",
+      "unknown": "未记录结果"
+    },
     "bashGroupBatchRun": "批量运行命令",
     "bashGroupBatchExecution": "批量执行",
     "bashGroupCompleted": "完成",
@@ -2674,6 +2725,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Claude 原生工作流，自动委派子任务，保留当前推理强度。"
+    },
+    "geminiSandbox": {
+      "label": "沙盒",
+      "description": "在终端沙盒中运行 Gemini CLI 命令（--sandbox），下一轮对话生效。"
     }
   },
   "modes": {

@@ -7,9 +7,22 @@
  * ZCODE_PATH as overrides.
  */
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+/** Provider id used in session/setModel for the plugin-owned personal provider rules. */
+export const PLUGIN_PERSONAL_PROVIDER_ID = 'ccgui-personal';
 
 /** Read + parse a JSON file; null on any failure. */
 function readJsonFile(path) {
@@ -166,6 +179,182 @@ export function providerModels(entry) {
 }
 
 /**
+ * Client platform segment of the desktop client's builtin-config cache layout
+ * (~/.zcode/v2/runtime/provider/<platform>/<appVersion>/endpoint-<hash>/...).
+ * Mirrors resolveZCodeBuiltinClientPlatform in @zcode/provider-node.
+ */
+export function resolveZcodeBuiltinClientPlatform(platform = process.platform, arch = process.arch) {
+  const os = platform === 'win32' ? 'windows' : platform;
+  const cpu = arch === 'arm64' ? 'aarch64' : arch === 'x64' ? 'x86_64' : arch;
+  return `${os}-${cpu}`;
+}
+
+function newestFile(paths, pathExists) {
+  let best = null;
+  let bestMtime = -1;
+  for (const path of paths) {
+    if (!pathExists(path)) continue;
+    try {
+      const mtime = statSync(path).mtimeMs;
+      if (mtime > bestMtime) {
+        bestMtime = mtime;
+        best = path;
+      }
+    } catch {
+      /* vanished between scan and stat — skip */
+    }
+  }
+  return best;
+}
+
+/**
+ * Locate a usable zcode-builtin.json for CLI 0.18.x, which requires the env pair
+ * ZCODE_BUILTIN_PROVIDER_CONFIG_FILE + ZCODE_PERSONAL_PROVIDER_CONFIG_FILE at
+ * startup (missing it makes the app-server die with "无法定位 CLI ZCode Built-in
+ * Provider Config" and exit code=1). The desktop client materializes its copy under
+ * ~/.zcode/v2/runtime/provider/<platform>/<appVersion>/endpoint-<hash>/; scan that
+ * tree (newest mtime wins) and fall back to the desktop install's bundled copy.
+ */
+export function resolveZcodeBuiltinProviderConfigFile(
+  platform = process.platform,
+  env = process.env,
+  home = homedir(),
+  pathExists = existsSync,
+) {
+  const runtimeRoot = join(
+    resolveZcodeHome(home),
+    'v2',
+    'runtime',
+    'provider',
+    resolveZcodeBuiltinClientPlatform(platform),
+  );
+  const cached = [];
+  try {
+    for (const appVersion of readdirSync(runtimeRoot)) {
+      const versionDir = join(runtimeRoot, appVersion);
+      let endpoints;
+      try {
+        endpoints = readdirSync(versionDir);
+      } catch {
+        // stray non-directory entries (e.g. macOS .DS_Store) — skip, don't lose the scan
+        continue;
+      }
+      for (const endpoint of endpoints) {
+        if (!endpoint.startsWith('endpoint-')) continue;
+        const candidate = join(versionDir, endpoint, 'zcode-builtin.json');
+        try {
+          if (!statSync(candidate).isFile()) continue;
+        } catch {
+          continue;
+        }
+        cached.push(candidate);
+      }
+    }
+  } catch {
+    /* no desktop runtime cache on disk */
+  }
+  const fromCache = newestFile(cached, pathExists);
+  if (fromCache) return resolve(fromCache);
+
+  const bundled = [];
+  const local = env.LOCALAPPDATA;
+  const pf = env['ProgramFiles'];
+  const pf86 = env['ProgramFiles(x86)'];
+  if (nonBlank(local)) bundled.push(join(local, 'Programs', 'ZCode', 'resources', 'glm', 'provider', 'zcode-builtin.json'));
+  if (nonBlank(pf)) bundled.push(join(pf, 'ZCode', 'resources', 'glm', 'provider', 'zcode-builtin.json'));
+  if (nonBlank(pf86)) bundled.push(join(pf86, 'ZCode', 'resources', 'glm', 'provider', 'zcode-builtin.json'));
+  if (platform === 'darwin') bundled.push('/Applications/ZCode.app/Contents/Resources/glm/provider/zcode-builtin.json');
+  else if (platform !== 'win32') bundled.push('/opt/ZCode/resources/glm/provider/zcode-builtin.json');
+  const found = bundled.find(pathExists);
+  return found ? resolve(found) : null;
+}
+
+/** Map the desktop client's provider kind to the CLI's wire api type. */
+function personalApiType(kind) {
+  switch (kind) {
+    case 'anthropic':
+      return 'anthropic-messages';
+    case 'openai':
+      return 'openai-responses';
+    default:
+      return 'openai-chat-completions';
+  }
+}
+
+/**
+ * Zhipu-family endpoint check by hostname (exact or subdomain), so lookalike
+ * URLs like https://api.quiz.ai are not classified as coding-plan keys.
+ */
+export function isZhipuHostname(baseURL) {
+  try {
+    const host = new URL(baseURL).hostname.toLowerCase();
+    return host === 'bigmodel.cn' || host.endsWith('.bigmodel.cn')
+      || host === 'z.ai' || host.endsWith('.z.ai');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Write the plugin-owned personal provider rules consumed by the CLI's personal
+ * config layer (same shape as the desktop client's provider_config.json). The rule
+ * carries the inline API key so the app-server needs no OAuth credential decryption.
+ * Returns the written file path, or null when no usable provider is configured.
+ * For Zhipu-family providers, models from the builtin catalog are merged into
+ * personalModelIds/modelOrder so catalog-only models (e.g. GLM-5.4) are servable.
+ * The file contains a plaintext key: written 0600 into a 0700 directory.
+ */
+export function writeZcodePersonalProviderConfigFile(
+  active,
+  filePath,
+  writeFile = writeFileSync,
+  mkdir = mkdirSync,
+  catalogModelIds = null,
+) {
+  if (!active || !nonBlank(active.baseURL) || !nonBlank(active.apiKey)) return null;
+  const modelIds = Object.keys(active.models || {});
+  if (modelIds.length === 0) return null;
+  const isZhipu = isZhipuHostname(active.baseURL);
+  const merged = [...modelIds];
+  if (isZhipu) {
+    for (const id of Array.isArray(catalogModelIds) ? catalogModelIds : readBuiltinCatalogModelIds()) {
+      if (!merged.includes(id)) merged.push(id);
+    }
+  }
+  const rules = {
+    schemaVersion: 1,
+    config: {
+      providerOrder: [PLUGIN_PERSONAL_PROVIDER_ID],
+      providerConfigRules: {
+        providerRules: [
+          {
+            providerId: PLUGIN_PERSONAL_PROVIDER_ID,
+            providerName: nonBlank(active.name) ? active.name : 'ZCode Personal (CC GUI)',
+            config: {
+              group: 'standard-personal',
+              access: {
+                type: isZhipu ? 'zhipu-coding-plan-api-key' : 'api-key',
+                apiKey: active.apiKey,
+              },
+              api: { type: personalApiType(active.kind), baseUrl: active.baseURL },
+              personalModelIds: merged,
+              modelOrder: merged,
+            },
+          },
+        ],
+      },
+      modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
+    },
+  };
+  // The caller owns a fresh private directory. Publish only the complete file.
+  mkdir(join(filePath, '..'), { recursive: true, mode: 0o700 });
+  const staged = filePath + '.tmp';
+  writeFile(staged, JSON.stringify(rules, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  renameSync(staged, filePath);
+  return resolve(filePath);
+}
+
+/**
  * Credential env for the app-server child process. When the active provider
  * authenticates via oauth (no inline apiKey), nothing is injected and the
  * app-server falls back to its own credential chain under ~/.zcode.
@@ -182,11 +371,122 @@ export function buildZcodeCredentialEnv(active = resolveActiveProvider()) {
   };
 }
 
+// Only directories created by this bridge may be deleted. Never derive a
+// cleanup target from an inherited or caller-supplied environment variable.
+const privateConfigDirs = new Set();
+const interruptSignals = process.platform === 'win32' ? [] : ['SIGTERM', 'SIGINT'];
+
+function removeAllPrivateConfigs() {
+  for (const dir of privateConfigDirs) removePrivateConfig(dir);
+}
+
+function onBridgeInterrupt(signal) {
+  // Leave other providers' interrupt policies intact. With no other handler,
+  // preserve the default POSIX termination signal after synchronous cleanup.
+  if (!interruptSignals.includes(signal) || process.listenerCount(signal) > 1) return;
+  process.off(signal, onBridgeInterrupt);
+  removeAllPrivateConfigs();
+  process.kill(process.pid, signal);
+}
+
+function removePrivateConfig(dir) {
+  if (!privateConfigDirs.has(dir)) return;
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
+    privateConfigDirs.delete(dir);
+    if (privateConfigDirs.size === 0) {
+      process.off('exit', removeAllPrivateConfigs);
+      for (const signal of interruptSignals) process.off(signal, onBridgeInterrupt);
+    }
+  } catch (err) {
+    console.error(`[zcode] failed to remove private provider config: ${err.code}`);
+  }
+}
+
+/** Prepare one app-server launch. The caller owns dispose() until the child exits. */
+export function prepareZcodeEnv(active = resolveActiveProvider()) {
+  // Older releases shared one plaintext key file. Clean it even after key removal.
+  try {
+    rmSync(join(homedir(), '.codemoss', 'zcode', 'personal-provider-config.json'), { force: true });
+  } catch (err) {
+    console.error(`[zcode] failed to remove legacy provider config: ${err.code}`);
+  }
+
+  const builtinFile = resolveZcodeBuiltinProviderConfigFile();
+  let dir;
+  let personalFile;
+  if (builtinFile && nonBlank(active?.apiKey) && nonBlank(active?.baseURL) && Object.keys(active.models || {}).length) {
+    try {
+      dir = mkdtempSync(join(tmpdir(), 'ccgui-zcode-'));
+      privateConfigDirs.add(dir);
+      if (privateConfigDirs.size === 1) {
+        process.once('exit', removeAllPrivateConfigs);
+        // Run before once() listeners remove themselves, to detect competing handlers.
+        for (const signal of interruptSignals) process.prependListener(signal, onBridgeInterrupt);
+      }
+      personalFile = writeZcodePersonalProviderConfigFile(active, join(dir, 'personal-provider-config.json'));
+    } catch (err) {
+      removePrivateConfig(dir);
+      console.error(`[zcode] failed to write personal provider config: ${err.code}`);
+    }
+  }
+  return {
+    env: buildZcodeEnv(process.env, active, { builtinFile, personalFile }),
+    dispose: () => removePrivateConfig(dir),
+  };
+}
+
 /**
  * Full environment for `node zcode.cjs app-server`.
+ *
+ * CLI 0.18.x additionally requires the Built-in/Personal provider config file pair
+ * (both at once, per resolveNodeProviderRuntimePaths — one alone throws); 0.16.x
+ * ignores the variables, so they are only set when both files resolve.
  */
-export function buildZcodeEnv(baseEnv = process.env) {
-  return { ...baseEnv, ...buildZcodeCredentialEnv() };
+export function buildZcodeEnv(baseEnv = process.env, active = resolveActiveProvider(), paths = {}) {
+  const { builtinFile, personalFile } = paths;
+  return {
+    ...baseEnv,
+    ...buildZcodeCredentialEnv(active),
+    ...(builtinFile && personalFile
+      ? {
+          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinFile,
+          ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personalFile,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Read the CLI 0.18.x builtin catalog's enabled models for the individual
+ * coding plan (the authoritative model directory newer desktop clients ship).
+ * Returns ids like ['GLM-5.4', ...]; empty when the catalog is unavailable.
+ */
+export function readBuiltinCatalogModelIds(
+  platform = process.platform,
+  env = process.env,
+  home = homedir(),
+  pathExists = existsSync,
+) {
+  const filePath = resolveZcodeBuiltinProviderConfigFile(platform, env, home, pathExists);
+  if (!filePath) return [];
+  const catalog = readJsonFile(filePath);
+  if (!catalog?.config) return [];
+  const rules = catalog.config.providerConfigRules?.providerRules;
+  if (!Array.isArray(rules)) return [];
+  // The per-provider plan the desktop client bills against (bigmodel or zai).
+  const providerRule = rules.find((rule) => rule?.config?.access?.type === 'zhipu-account'
+    && rule?.config?.access?.mode === 'individual-coding-plan');
+  const providerId = providerRule?.providerId;
+  const ids = providerRule?.config?.builtinModelIds;
+  if (!providerId || !Array.isArray(ids)) return [];
+  // Drop models the catalog explicitly disables for this provider.
+  const disabled = new Set(
+    (catalog.config.modelConfigRules?.builtinProviderModelRules || [])
+      .filter((entry) => entry?.providerId === providerId && entry?.config?.enabled === false)
+      .map((entry) => entry?.modelId),
+  );
+  return ids.filter((id) => nonBlank(id) && !disabled.has(id));
 }
 
 /**

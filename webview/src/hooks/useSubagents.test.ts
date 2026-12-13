@@ -694,14 +694,22 @@ describe('extractSubagentsFromMessages', () => {
               content: [
                 {
                   type: 'tool_use',
-                  id: 'call_same_role',
+                  id: 'call_first_researcher',
                   name: 'invoke_subagent',
                   input: {
-                    Subagents: [
-                      { Model: 'inherit', Prompt: 'First task', Role: 'Researcher', TypeName: 'research' },
-                      { Model: 'inherit', Prompt: 'Second task', Role: 'Researcher', TypeName: 'research' },
-                    ],
-                    toolSummary: 'Launch 2 researchers',
+                    Role: 'Researcher',
+                    TypeName: 'research',
+                    Prompt: 'First task',
+                  },
+                },
+                {
+                  type: 'tool_use',
+                  id: 'call_second_researcher',
+                  name: 'invoke_subagent',
+                  input: {
+                    Role: 'Researcher',
+                    TypeName: 'research',
+                    Prompt: 'Second task',
                   },
                 },
               ],
@@ -715,8 +723,13 @@ describe('extractSubagentsFromMessages', () => {
             content: [
               {
                 type: 'tool_result',
-                tool_use_id: 'call_same_role',
-                content: 'Launched 2 subagents successfully.',
+                tool_use_id: 'call_first_researcher',
+                content: 'Created the following subagent:\n{"conversationId": "11111111-1111-1111-1111-111111111111"}',
+              },
+              {
+                type: 'tool_result',
+                tool_use_id: 'call_second_researcher',
+                content: '',
               },
             ],
           },
@@ -746,8 +759,8 @@ describe('extractSubagentsFromMessages', () => {
                 type: 'tool_result',
                 tool_use_id: 'call_manage',
                 content: 'You have 2 active subagent(s):\n'
-                  + '[{"role":"Researcher","type":"research","conversationId":"11111111-1111-1111-1111-111111111111","state":"running"},'
-                  + '{"role":"Researcher","type":"research","conversationId":"22222222-2222-2222-2222-222222222222","state":"idle"}]',
+                  + '[{"role":"Researcher","type":"research","conversationId":"22222222-2222-2222-2222-222222222222","state":"idle"},'
+                  + '{"role":"Researcher","type":"research","conversationId":"11111111-1111-1111-1111-111111111111","state":"running"}]',
               },
             ],
           },
@@ -766,6 +779,204 @@ describe('extractSubagentsFromMessages', () => {
       expect(subagents[0].status).toBe('running');
       expect(subagents[1].agentId).toBe('22222222-2222-2222-2222-222222222222');
       expect(subagents[1].status).toBe('completed');
+    });
+
+    it('skips ambiguous role fallback when two same-role subagents both lack an ID and B finishes first', () => {
+      const idB = '22222222-2222-4222-8222-222222222222';
+      const messages: ClaudeMessage[] = [
+        {
+          type: 'assistant',
+          content: '',
+          raw: {
+            message: {
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'call_reviewer_a',
+                  name: 'invoke_subagent',
+                  input: { Role: 'Reviewer', TypeName: 'research', Prompt: 'Review standards' },
+                },
+                {
+                  type: 'tool_use',
+                  id: 'call_reviewer_b',
+                  name: 'invoke_subagent',
+                  input: { Role: 'Reviewer', TypeName: 'research', Prompt: 'Review spec' },
+                },
+              ],
+            },
+          },
+        },
+        {
+          type: 'user',
+          content: '',
+          raw: {
+            content: [
+              { type: 'tool_result', tool_use_id: 'call_reviewer_a', content: '' },
+              { type: 'tool_result', tool_use_id: 'call_reviewer_b', content: '' },
+            ],
+          },
+        },
+        {
+          type: 'assistant',
+          content: '',
+          raw: {
+            message: {
+              content: [
+                { type: 'tool_use', id: 'call_manage', name: 'manage_subagents', input: { Action: 'list' } },
+              ],
+            },
+          },
+        },
+        {
+          type: 'user',
+          content: '',
+          raw: {
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'call_manage',
+                content: `[{"role":"Reviewer","type":"research","conversationId":"${idB}","state":"idle"}]`,
+              },
+            ],
+          },
+        },
+      ];
+
+      const extracted = extractSubagentsFromMessages(
+        messages,
+        getContentBlocks,
+        findToolResult(messages),
+        getToolResultRaw(messages),
+      );
+
+      expect(extracted).toHaveLength(2);
+      expect(extracted[0].id).toBe('call_reviewer_a');
+      expect(extracted[0].agentId).toBeUndefined();
+      expect(extracted[0].status).toBe('running');
+      expect(extracted[1].id).toBe('call_reviewer_b');
+      expect(extracted[1].agentId).toBeUndefined();
+      expect(extracted[1].status).toBe('running');
+
+      const settled = applySubagentHistoryCompletion(extracted, {
+        call_reviewer_b: {
+          success: true,
+          provider: 'gemini',
+          toolUseId: 'call_reviewer_b',
+          agentId: idB,
+          status: 'completed',
+          completed: true,
+          resultText: 'Spec matches',
+        },
+      });
+      expect(settled[0].id).toBe('call_reviewer_a');
+      expect(settled[0].agentId).toBeUndefined();
+      expect(settled[0].status).toBe('running');
+      expect(settled[1]).toMatchObject({
+        id: 'call_reviewer_b',
+        agentId: idB,
+        status: 'completed',
+        resultText: 'Spec matches',
+      });
+
+      // Once background polling resolves call_reviewer_a -> idA (still running),
+      // extractSubagentsFromMessages pre-seeds idA from subagentHistories so manage_subagents
+      // matches idB unambiguously as the sole remaining unnamed-ID Reviewer candidate!
+      const idA = '11111111-1111-4111-8111-111111111111';
+      const withPolledIdA = extractSubagentsFromMessages(
+        messages,
+        getContentBlocks,
+        findToolResult(messages),
+        getToolResultRaw(messages),
+        {},
+        {
+          call_reviewer_a: {
+            success: true,
+            provider: 'gemini',
+            toolUseId: 'call_reviewer_a',
+            agentId: idA,
+            status: 'running',
+            completed: false,
+          },
+        },
+      );
+      expect(withPolledIdA[0]).toMatchObject({ id: 'call_reviewer_a', agentId: idA, status: 'running' });
+      expect(withPolledIdA[1]).toMatchObject({ id: 'call_reviewer_b', agentId: idB, status: 'completed' });
+    });
+
+    it('preserves Turn 1 single-candidate role match when Turn 2 spawns another unnamed-ID subagent with the same role', () => {
+      const idTurn1 = '11111111-1111-4111-8111-111111111111';
+      const messages: ClaudeMessage[] = [
+        {
+          type: 'assistant',
+          content: '',
+          raw: {
+            message: {
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'call_turn1_reviewer',
+                  name: 'invoke_subagent',
+                  input: { Role: 'Reviewer', TypeName: 'research', Prompt: 'Turn 1 review' },
+                },
+              ],
+            },
+          },
+        },
+        {
+          type: 'user',
+          content: '',
+          raw: { content: [{ type: 'tool_result', tool_use_id: 'call_turn1_reviewer', content: '' }] },
+        },
+        {
+          type: 'assistant',
+          content: '',
+          raw: {
+            message: {
+              content: [{ type: 'tool_use', id: 'call_turn1_manage', name: 'manage_subagents', input: { Action: 'list' } }],
+            },
+          },
+        },
+        {
+          type: 'user',
+          content: '',
+          raw: {
+            content: [{
+              type: 'tool_result',
+              tool_use_id: 'call_turn1_manage',
+              content: `[{"role":"Reviewer","type":"research","conversationId":"${idTurn1}","state":"idle"}]`,
+            }],
+          },
+        },
+        // Turn 2 spawns a fresh Reviewer whose receipt has not arrived yet
+        {
+          type: 'assistant',
+          content: '',
+          raw: {
+            message: {
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'call_turn2_reviewer',
+                  name: 'invoke_subagent',
+                  input: { Role: 'Reviewer', TypeName: 'research', Prompt: 'Turn 2 review' },
+                },
+              ],
+            },
+          },
+        },
+      ];
+
+      const extracted = extractSubagentsFromMessages(
+        messages,
+        getContentBlocks,
+        findToolResult(messages),
+        getToolResultRaw(messages),
+      );
+      expect(extracted).toHaveLength(2);
+      expect(extracted[0]).toMatchObject({ id: 'call_turn1_reviewer', agentId: idTurn1, status: 'completed' });
+      expect(extracted[1].id).toBe('call_turn2_reviewer');
+      expect(extracted[1].agentId).toBeUndefined();
+      expect(extracted[1].status).toBe('running');
     });
 
     it('AC2: zips multiple subagents and conversationId UUIDs by index', () => {
@@ -1019,6 +1230,109 @@ describe('extractSubagentsFromMessages', () => {
         );
         expect(subagents).toHaveLength(0);
       }
+    });
+
+    it('parses flat single-child invoke_subagent args, matches manage_subagents by Role, and propagates resolved history agentId', () => {
+      const childId = 'e991ad7d-c577-44cc-887a-ba4748005903';
+      const messages: ClaudeMessage[] = [
+        {
+          type: 'assistant',
+          content: '',
+          raw: {
+            message: {
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'call_flat_1',
+                  name: 'invoke_subagent',
+                  input: {
+                    Role: 'Standards Code Reviewer',
+                    TypeName: 'self',
+                    Prompt: 'Audit the diff for standards compliance.',
+                  },
+                },
+              ],
+            },
+          },
+        },
+        {
+          type: 'user',
+          content: '',
+          raw: {
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'call_flat_1',
+                content: '',
+              },
+            ],
+          },
+        },
+      ];
+
+      const extracted = extractSubagentsFromMessages(
+        messages,
+        getContentBlocks,
+        findToolResult(messages),
+        getToolResultRaw(messages),
+      );
+      expect(extracted).toHaveLength(1);
+      expect(extracted[0]).toMatchObject({
+        id: 'call_flat_1',
+        type: 'Standards Code Reviewer',
+        prompt: 'Audit the diff for standards compliance.',
+        status: 'running',
+        isAsync: true,
+      });
+      expect(extracted[0].agentId).toBeUndefined();
+
+      // Backend history lookup returning a resolved agentId populates subagent.agentId
+      const withHistory = applySubagentHistoryCompletion(extracted, {
+        call_flat_1: {
+          success: true,
+          provider: 'gemini',
+          toolUseId: 'call_flat_1',
+          agentId: childId,
+          status: 'running',
+          completed: false,
+        },
+      });
+      expect(withHistory[0].agentId).toBe(childId);
+
+      // manage_subagents role fallback also matches when Role was extracted from flat input
+      const manageMessages: ClaudeMessage[] = [
+        ...messages,
+        {
+          type: 'assistant',
+          content: '',
+          raw: {
+            message: {
+              content: [{ type: 'tool_use', id: 'call_manage', name: 'manage_subagents', input: { Action: 'list' } }],
+            },
+          },
+        },
+        {
+          type: 'user',
+          content: '',
+          raw: {
+            content: [{
+              type: 'tool_result',
+              tool_use_id: 'call_manage',
+              content: `{"conversationId": "${childId}", "role": "Standards Code Reviewer", "state": "idle"}`,
+            }],
+          },
+        },
+      ];
+      const withManage = extractSubagentsFromMessages(
+        manageMessages,
+        getContentBlocks,
+        findToolResult(manageMessages),
+        getToolResultRaw(manageMessages),
+      );
+      expect(withManage[0]).toMatchObject({
+        agentId: childId,
+        status: 'completed',
+      });
     });
   });
 });

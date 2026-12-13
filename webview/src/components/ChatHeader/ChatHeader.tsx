@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 
-import { BackIcon } from '../Icons';
-
 export interface ChatHeaderProps {
   currentView: 'chat' | 'history' | 'settings';
   sessionTitle: string;
   t: TFunction;
-  onBack: () => void;
   onNewSession: () => void;
   onNewTab: () => void;
   onHistory: () => void;
@@ -27,7 +24,6 @@ export function ChatHeader({
   currentView,
   sessionTitle,
   t,
-  onBack,
   onNewSession,
   onNewTab,
   onHistory,
@@ -91,18 +87,14 @@ export function ChatHeader({
     commitEdit();
   }, [commitEdit]);
 
-  if (currentView === 'settings') {
+  if (currentView !== 'chat') {
     return null;
   }
 
   return (
     <div className="header">
       <div className="header-left">
-        {currentView === 'history' ? (
-          <button className="back-button" onClick={onBack} data-tooltip={t('common.back')}>
-            <BackIcon /> {t('common.back')}
-          </button>
-        ) : editing ? (
+        {editing ? (
           <div className="session-title-edit-mode" onClick={(e) => e.stopPropagation()}>
             <input
               ref={inputRef}

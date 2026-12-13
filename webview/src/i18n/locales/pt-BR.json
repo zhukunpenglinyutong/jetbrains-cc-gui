@@ -108,6 +108,8 @@
     "currentModel": "Modelo atual: {{model}}",
     "removeAttachment": "Remover anexo",
     "queue": {
+      "sendNow": "Enviar agora (interrompe a resposta atual)",
+      "sendNowLabel": "Enviar agora a mensagem {{position}} da fila",
       "edit": "Editar mensagem na fila",
       "remove": "Remover da fila",
       "editLabel": "Editar mensagem {{position}} na fila",
@@ -203,6 +205,10 @@
     "attachmentsUploaded": "[Anexos Enviados]",
     "streamingConnected": "{{provider}} conectado, entendendo sua pergunta",
     "showEarlierMessages": "Mostrar {{count}} mensagens anteriores",
+    "directory": {
+      "title": "Lista de perguntas",
+      "search": "Buscar perguntas"
+    },
     "showEarlierTurns": "Mostrar {{count}} turnos anteriores (restam {{remaining}} carregados)",
     "loadEarlierTurns": "Carregar {{count}} turnos anteriores do disco (restam {{remaining}} de {{total}})",
     "loadingEarlierTurns": "Carregando turnos anteriores...",
@@ -299,19 +305,32 @@
       "tooltipWindow": "{{period}} · {{percent}} usado",
       "tooltipReset": "Reinicia em {{value}} (horário local)",
       "clickToSwitch": "Clique para alternar entre janelas",
-      "worstHint": "O ponto mostra a pior janela ({{color}})",
-      "paceColors": {
-        "green": "verde",
-        "yellow": "amarelo",
-        "red": "vermelho",
-        "neutral": "desconhecido"
+      "remaining": "Saldo",
+      "status": {
+        "fast": "Consumo rápido",
+        "steady": "Ritmo normal",
+        "slow": "Consumo lento",
+        "low": "Cota baixa",
+        "empty": "Esgotada",
+        "unused": "Sem uso",
+        "unknown": "Ritmo desconhecido",
+        "stale": "Última leitura"
       },
+      "resetIn": "Redefinição em {{time}}",
+      "forecast": "Nesse ritmo, a cota se esgotará em cerca de {{time}}, {{early}} antes da redefinição.",
+      "updated": "Atualizado em {{time}}",
       "stale": "Os dados podem estar desatualizados (falha na atualização)"
     }
   },
   "settings": {
     "title": "Configurações",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "Recolher resumos de ferramentas",
+        "hint": "Em todas as CLIs, quando desativado, o grupo mais recente fica aberto até o início do próximo. As escolhas manuais têm prioridade.",
+        "enabled": "Ativado",
+        "disabled": "Desativado"
+      },
       "title": "Configuração Básica",
       "description": "Configurar tema da página, idioma e ambiente Node.js",
       "tabs": {
@@ -1431,6 +1450,21 @@
     }
   },
   "history": {
+    "today": "Hoje",
+    "yesterday": "Ontem",
+    "lastWeek": "Últimos 7 dias",
+    "lastMonth": "Últimos 30 dias",
+    "older": "Anteriores",
+    "all": "Todas",
+    "favorites": "Favoritas",
+    "recent": "Recentes",
+    "messages": "Mais mensagens",
+    "size": "Maior arquivo",
+    "filterType": "Filtrar por tipo de sessão",
+    "sortGroup": "Ordenar em cada grupo",
+    "current": "Atual",
+    "moreActions": "Mais ações",
+    "copyId": "Copiar ID",
     "title": "Histórico",
     "sessionDeleted": "Sessão excluída",
     "confirmDelete": "Confirmar Exclusão",
@@ -1461,7 +1495,7 @@
     "totalSessionsOnly": "{{count}} sessões",
     "messageCount": "{{count}} mensagens",
     "messageCountUnknown": "Contagem de mensagens indisponível",
-    "searchPlaceholder": "Pesquisar títulos de sessão...",
+    "searchPlaceholder": "Pesquisar por título ou ID",
     "noSearchResults": "Nenhuma sessão encontrada",
     "tryOtherKeywords": "Tente outras palavras-chave de pesquisa",
     "deepSearchTooltip": "Pesquisa Profunda (limpar cache e recarregar)",
@@ -1525,6 +1559,14 @@
     "executionDirectory": "Executar em"
   },
   "permission": {
+    "waiting": {
+      "question": "Aguardando sua resposta",
+      "permission": "Aguardando permissão",
+      "plan": "Aguardando aprovação do plano",
+      "queued": "Na fila: {{count}}"
+    },
+    "timedOut": "Tempo esgotado",
+    "allowSession": "Permitir nesta sessão",
     "dialogTitle": "Solicitação de Permissão",
     "allow": "Permitir Uma Vez",
     "allowAlways": "Sempre Permitir",
@@ -1559,6 +1601,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "Fluxo nativo do Claude com delegação automática de tarefas. Mantém o nível de raciocínio selecionado."
+    },
+    "geminiSandbox": {
+      "label": "Sandbox",
+      "description": "Executa os comandos do Gemini CLI dentro do sandbox do terminal (--sandbox). Aplicado no próximo turno."
     }
   },
   "askUserQuestion": {
@@ -1583,6 +1629,8 @@
     "answerNotSent": "Sua resposta à pergunta do Codex não foi enviada porque outro chat está aberto agora. Volte para aquele chat e envie a resposta novamente."
   },
   "planApproval": {
+    "sendFeedback": "Enviar comentários",
+    "revise": "Solicitar alterações",
     "title": "Plano Pronto para Aprovação",
     "subtitle": "Claude terminou o planejamento e está pronto para executar.",
     "requestedPermissions": "Permissões Solicitadas",
@@ -1924,6 +1972,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "Sobrescrever arquivo",
     "browserAccessHint": {
       "title": "Este erro de navegador ocorreu fora do CC GUI",
       "description": "Uma ferramenta de navegador externa não conseguiu acessar a página. Este não é um erro do CC GUI.",
@@ -1983,6 +2032,23 @@
     "editLocationsSuffix": " mais",
     "filePath": "Caminho do arquivo:",
     "unknownTool": "Ferramenta desconhecida",
+    "activity": {
+      "imageUnavailable": "Prévia indisponível. Verifique se a imagem original ainda está acessível.",
+      "command": "{{count}} comandos",
+      "search": "{{count}} buscas",
+      "read": "{{count}} leituras",
+      "write": "{{count}} gravações",
+      "image": "{{count}} capturas",
+      "command_one": "{{count}} comando",
+      "search_one": "{{count}} busca",
+      "read_one": "{{count}} leitura",
+      "write_one": "{{count}} gravação",
+      "image_one": "{{count}} captura",
+      "collapse": "Recolher grupo",
+      "expand": "Expandir e manter aberto",
+      "pinned": "Aberto",
+      "unknown": "Sem resultado registrado"
+    },
     "bashGroupBatchRun": "Executar Comandos em Lote",
     "bashGroupBatchExecution": "Execução em Lote",
     "bashGroupCompleted": "concluído",

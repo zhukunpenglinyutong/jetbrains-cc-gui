@@ -68,7 +68,12 @@ export const HistoryListItem = memo(({
 
   return (
     <div
-      className={`history-item ${isSelectionMode ? 'selection-mode' : ''} ${isSelected ? 'selected' : ''}`}
+      className={`history-item ${isSelectionMode ? 'selection-mode' : ''} ${isSelected ? 'selected' : ''} ${isActiveSession ? 'active' : ''}`}
+      tabIndex={isSelectionMode || isEditing ? undefined : 0}
+      aria-current={isActiveSession || undefined}
+      onKeyDown={e => {
+        if (e.target === e.currentTarget && e.key === 'Enter') handleRowClick();
+      }}
       onClick={handleRowClick}
     >
       <div className="history-item-header">
@@ -92,11 +97,20 @@ export const HistoryListItem = memo(({
           onEditCancel={onEditCancel}
           onEditTitleChange={onEditTitleChange}
         />
-        <div className="history-item-time">{formatTimeAgo(session.lastTimestamp, t)}</div>
+        {session.isFavorited && <span className="codicon codicon-star-full history-star" title={t('history.favorites')} />}
+        {!isEditing && <div className="history-item-time">{formatTimeAgo(session.lastTimestamp, t)}</div>}
+      </div>
+      <div className="history-item-bottom">
+        <HistoryItemMeta session={session} isActiveSession={isActiveSession} t={t} />
         {!isEditing && !isSelectionMode && (
           <HistoryItemActions
             session={session}
             isRegeneratingTitle={isRegeneratingTitle}
+            isCopied={isCopied}
+            isCopyFailed={isCopyFailed}
+            isActiveSession={isActiveSession}
+            onCopySessionId={onCopySessionId}
+            onConvertToCliSession={onConvertToCliSession}
             t={t}
             onEditStart={onEditStart}
             onExport={onExport}
@@ -106,15 +120,6 @@ export const HistoryListItem = memo(({
           />
         )}
       </div>
-      <HistoryItemMeta
-        session={session}
-        isCopied={isCopied}
-        isCopyFailed={isCopyFailed}
-        isActiveSession={isActiveSession}
-        t={t}
-        onCopySessionId={onCopySessionId}
-        onConvertToCliSession={onConvertToCliSession}
-      />
     </div>
   );
 });

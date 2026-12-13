@@ -14,8 +14,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,9 +37,16 @@ public class GeminiSubagentHistoryLoader {
     private static final String STATUS_COMPLETED = "completed";
     private static final String STATUS_RUNNING = "running";
     private static final String STATUS_ERROR = "error";
+    private static final String ERROR_INVALID_AGENT_ID = "Invalid agent id";
+    private static final String ERROR_LOG_NOT_FOUND = "Subagent log not found yet";
     private static final Pattern MESSAGE_PATTERN = Pattern.compile(
             "\\[Message\\]\\s+timestamp=\\S+\\s+sender=([^\\s]+)\\s+priority=\\S+\\s+content=(.*)",
             Pattern.DOTALL
+    );
+    private static final Pattern CONVERSATION_ID_PATTERN = Pattern.compile(
+            "(?:conversationId|conversation_id)[\"']?\\s*[:=]\\s*[\"']?"
+                    + "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
+            Pattern.CASE_INSENSITIVE
     );
 
     private static final int MAX_CACHED_PARENTS = 32;
@@ -46,9 +55,14 @@ public class GeminiSubagentHistoryLoader {
     private final Path cliHome;
     private final GeminiHistoryReader historyReader;
     private final long staleRunningGraceMs;
-    private final Map<Path, CachedCompletions> completionCache = new ConcurrentHashMap<>();
+    private final Map<Path, CachedParentData> parentDataCache = new ConcurrentHashMap<>();
 
-    private record CachedCompletions(String stamp, Map<String, String> completions) {
+    private record CachedParentData(
+            String stamp,
+            Map<String, String> completions,
+            Map<String, List<String>> toolCallChildren
+    ) {
+        private static final CachedParentData EMPTY = new CachedParentData("", Map.of(), Map.of());
     }
 
     /**
@@ -235,43 +249,71 @@ public class GeminiSubagentHistoryLoader {
      * @return map of lowercase subagent sender IDs to their latest completion text
      */
     public Map<String, String> loadParentStep101Completions(String parentSessionId) {
-        Map<String, String> completions = new HashMap<>();
+        return loadParentData(parentSessionId).completions();
+    }
+
+    private CachedParentData loadParentData(String parentSessionId) {
         Path db = conversationDbPath(parentSessionId);
         if (db == null || !Files.isRegularFile(db)) {
-            return completions;
+            return CachedParentData.EMPTY;
         }
         // Status polls run every 2 s; copy the parent again only after it changed.
         String stamp = fileStamp(db) + "|" + fileStamp(db.resolveSibling(db.getFileName() + "-wal"));
-        CachedCompletions cached = completionCache.get(db);
+        CachedParentData cached = parentDataCache.get(db);
         if (cached != null && cached.stamp().equals(stamp)) {
-            return cached.completions();
+            return cached;
         }
+        Map<String, String> completions = new HashMap<>();
+        Map<String, List<String>> toolCallChildren = new HashMap<>();
         Connection conn = null;
         Path tempCopy = null;
         try {
             // Copy first: a read-only open of a live WAL database rewrites sidecars.
             tempCopy = historyReader.copyWithSidecarsToTemp(db);
             conn = historyReader.openReadOnlyConnection(tempCopy != null ? tempCopy : db);
-            String sql = "SELECT idx, step_payload FROM steps WHERE step_type = 101 OR step_type = '101' ORDER BY idx DESC";
+            String sql = "SELECT idx, step_type, step_payload FROM steps "
+                    + "WHERE step_type IN (101, 132, '101', '132', 'tool') ORDER BY idx DESC";
             try (Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery(sql)) {
                 while (rs.next()) {
+                    Object rawType = rs.getObject("step_type");
                     byte[] payload = rs.getBytes("step_payload");
-                    CompletionMessage msg = parseCompletionEnvelope(payload);
-                    if (msg != null && !msg.sender().isEmpty() && !msg.content().isEmpty()) {
-                        completions.putIfAbsent(msg.sender().toLowerCase(), msg.content());
+                    if (payload == null || payload.length == 0) {
+                        continue;
+                    }
+                    if (isStep101Type(rawType)) {
+                        CompletionMessage msg = parseCompletionEnvelope(payload);
+                        if (msg != null && !msg.sender().isEmpty() && !msg.content().isEmpty()) {
+                            completions.putIfAbsent(msg.sender().toLowerCase(), msg.content());
+                        }
+                    } else {
+                        GeminiHistoryReader.SubagentToolResult subagentStep =
+                                GeminiHistoryReader.extractSubagentToolResult(payload);
+                        if (subagentStep != null && !toolCallChildren.containsKey(subagentStep.callId())) {
+                            List<String> childIds = extractConversationIds(subagentStep.resultText());
+                            if (!childIds.isEmpty()) {
+                                toolCallChildren.put(subagentStep.callId(), childIds);
+                            }
+                        }
                     }
                 }
             }
+            CachedParentData loaded = new CachedParentData(
+                    stamp,
+                    Map.copyOf(completions),
+                    Map.copyOf(toolCallChildren)
+            );
             // On 1-2 s timestamp file systems a write in the same second keeps the stamp.
             if (System.currentTimeMillis() - GeminiHistoryReader.latestDbMtime(db) > MTIME_GRANULARITY_MS) {
-                if (completionCache.size() >= MAX_CACHED_PARENTS) {
-                    completionCache.clear();
+                if (parentDataCache.size() >= MAX_CACHED_PARENTS) {
+                    parentDataCache.clear();
                 }
-                completionCache.put(db, new CachedCompletions(stamp, Map.copyOf(completions)));
+                parentDataCache.put(db, loaded);
             }
+            return loaded;
         } catch (Exception e) {
-            LOG.debug("[GeminiSubagentHistoryLoader] Failed to read step 101 from parent " + parentSessionId + ": " + e.getMessage());
+            LOG.debug("[GeminiSubagentHistoryLoader] Failed to read parent steps from " + parentSessionId + ": " + e.getMessage());
+            return new CachedParentData(stamp, Map.copyOf(completions), Map.copyOf(toolCallChildren));
         } finally {
             if (conn != null) {
                 try {
@@ -283,7 +325,60 @@ public class GeminiSubagentHistoryLoader {
                 GeminiHistoryReader.deleteTempCopy(tempCopy);
             }
         }
-        return completions;
+    }
+
+    private static boolean isStep101Type(Object rawType) {
+        if (rawType instanceof Number num) {
+            return num.intValue() == 101;
+        }
+        return rawType != null && "101".equals(rawType.toString().trim());
+    }
+
+    private static List<String> extractConversationIds(String text) {
+        if (text == null || text.isEmpty()) {
+            return List.of();
+        }
+        Matcher matcher = CONVERSATION_ID_PATTERN.matcher(text);
+        Set<String> unique = new LinkedHashSet<>();
+        while (matcher.find()) {
+            String candidate = matcher.group(1);
+            if (GeminiHistoryReader.isSafeSessionId(candidate)) {
+                unique.add(candidate);
+            }
+        }
+        return unique.isEmpty() ? List.of() : List.copyOf(unique);
+    }
+
+    private static String resolveAgentId(
+            String requestedAgentId,
+            String toolUseId,
+            Map<String, List<String>> toolCallChildren
+    ) {
+        if (requestedAgentId != null && !requestedAgentId.isBlank()) {
+            return requestedAgentId.trim();
+        }
+        if (toolUseId == null || toolUseId.isBlank() || toolCallChildren.isEmpty()) {
+            return null;
+        }
+        String baseCallId = toolUseId.trim();
+        int childIndex = 0;
+        int sep = baseCallId.lastIndexOf("--");
+        if (sep > 0 && sep + 2 < baseCallId.length()) {
+            String suffix = baseCallId.substring(sep + 2);
+            if (suffix.chars().allMatch(Character::isDigit)) {
+                try {
+                    childIndex = Integer.parseInt(suffix);
+                    baseCallId = baseCallId.substring(0, sep);
+                } catch (NumberFormatException ignored) {
+                    childIndex = 0;
+                }
+            }
+        }
+        List<String> children = toolCallChildren.get(baseCallId);
+        if (children != null && childIndex >= 0 && childIndex < children.size()) {
+            return children.get(childIndex);
+        }
+        return null;
     }
 
     /**
@@ -294,25 +389,43 @@ public class GeminiSubagentHistoryLoader {
      * @return list of lightweight status results in request order
      */
     public List<StatusResult> loadStatuses(String parentSessionId, List<StatusRequest> requests) {
-        Map<String, String> completions = parentSessionId != null ? loadParentStep101Completions(parentSessionId) : Map.of();
+        CachedParentData parentData = parentSessionId != null ? loadParentData(parentSessionId) : CachedParentData.EMPTY;
+        Map<String, String> completions = parentData.completions();
+        List<String> resolvedIds = new ArrayList<>(requests.size());
+        for (StatusRequest req : requests) {
+            resolvedIds.add(resolveAgentId(req.agentId(), req.toolUseId(), parentData.toolCallChildren()));
+        }
         // A child may wait without a log behind a sibling that still works, so "never started"
         // needs the parent and every requested sibling to be quiet.
         boolean familyQuiet = isStaleDb(conversationDbPath(parentSessionId));
-        for (StatusRequest req : requests) {
-            Path siblingDb = conversationDbPath(req.agentId());
+        for (String resolvedId : resolvedIds) {
+            Path siblingDb = conversationDbPath(resolvedId);
             if (familyQuiet && siblingDb != null && Files.isRegularFile(siblingDb) && !isStaleDb(siblingDb)) {
                 familyQuiet = false;
             }
         }
         List<StatusResult> results = new ArrayList<>(requests.size());
-        for (StatusRequest req : requests) {
+        for (int i = 0; i < requests.size(); i++) {
+            StatusRequest req = requests.get(i);
             String toolUseId = req.toolUseId();
-            String agentId = req.agentId();
-            if (agentId == null || !GeminiHistoryReader.isSafeSessionId(agentId)) {
-                results.add(new StatusResult(toolUseId, agentId, false, "error", false, null, "Invalid agent id", List.of()));
+            String agentId = resolvedIds.get(i);
+            if (agentId == null || agentId.isBlank()) {
+                if (toolUseId != null && !toolUseId.isBlank()) {
+                    if (familyQuiet) {
+                        results.add(new StatusResult(toolUseId, null, true, STATUS_ERROR, true, null, STALE_CHILD_ERROR, List.of()));
+                    } else {
+                        results.add(new StatusResult(toolUseId, null, false, STATUS_RUNNING, false, null, ERROR_LOG_NOT_FOUND, List.of()));
+                    }
+                } else {
+                    results.add(new StatusResult(toolUseId, req.agentId(), false, STATUS_ERROR, false, null, ERROR_INVALID_AGENT_ID, List.of()));
+                }
                 continue;
             }
-            Path childDb = cliHome.resolve("conversations").resolve(agentId + ".db");
+            Path childDb = conversationDbPath(agentId);
+            if (childDb == null) {
+                results.add(new StatusResult(toolUseId, agentId, false, STATUS_ERROR, false, null, ERROR_INVALID_AGENT_ID, List.of()));
+                continue;
+            }
             boolean hasChildDb = Files.isRegularFile(childDb);
             String completion = completions.get(agentId.toLowerCase());
             if (completion != null) {
@@ -321,7 +434,7 @@ public class GeminiSubagentHistoryLoader {
                 // No child log and nobody in the family writes: the child never started.
                 results.add(new StatusResult(toolUseId, agentId, true, STATUS_ERROR, true, null, STALE_CHILD_ERROR, List.of()));
             } else if (!hasChildDb) {
-                results.add(new StatusResult(toolUseId, agentId, false, STATUS_RUNNING, false, null, "Subagent log not found yet", List.of()));
+                results.add(new StatusResult(toolUseId, agentId, false, STATUS_RUNNING, false, null, ERROR_LOG_NOT_FOUND, List.of()));
             } else if (isStaleDb(childDb)) {
                 results.add(new StatusResult(toolUseId, agentId, true, STATUS_ERROR, true, null, STALE_CHILD_ERROR, List.of()));
             } else {
@@ -340,32 +453,40 @@ public class GeminiSubagentHistoryLoader {
      * @return full child session result including transcript messages
      */
     public SessionResult loadChildSession(String parentSessionId, String toolUseId, String agentId) {
-        if (agentId == null || !GeminiHistoryReader.isSafeSessionId(agentId)) {
-            return new SessionResult(toolUseId, agentId, false, "error", false, null, "Invalid agent id", List.of());
+        CachedParentData parentData = parentSessionId != null ? loadParentData(parentSessionId) : CachedParentData.EMPTY;
+        String resolvedAgentId = resolveAgentId(agentId, toolUseId, parentData.toolCallChildren());
+        if (resolvedAgentId == null || resolvedAgentId.isBlank()) {
+            if (toolUseId != null && !toolUseId.isBlank()) {
+                return new SessionResult(toolUseId, null, false, STATUS_RUNNING, false, null, ERROR_LOG_NOT_FOUND, List.of());
+            }
+            return new SessionResult(toolUseId, agentId, false, STATUS_ERROR, false, null, ERROR_INVALID_AGENT_ID, List.of());
         }
-        Map<String, String> completions = parentSessionId != null ? loadParentStep101Completions(parentSessionId) : Map.of();
-        String completion = completions.get(agentId.toLowerCase());
-        Path childDb = cliHome.resolve("conversations").resolve(agentId + ".db");
+        Path childDb = conversationDbPath(resolvedAgentId);
+        if (childDb == null) {
+            return new SessionResult(toolUseId, resolvedAgentId, false, STATUS_ERROR, false, null, ERROR_INVALID_AGENT_ID, List.of());
+        }
+        Map<String, String> completions = parentData.completions();
+        String completion = completions.get(resolvedAgentId.toLowerCase());
         if (!Files.isRegularFile(childDb)) {
             if (completion != null) {
-                return new SessionResult(toolUseId, agentId, true, STATUS_COMPLETED, true, completion, null, List.of());
+                return new SessionResult(toolUseId, resolvedAgentId, true, STATUS_COMPLETED, true, completion, null, List.of());
             }
-            return new SessionResult(toolUseId, agentId, false, STATUS_RUNNING, false, null, "Subagent log not found yet", List.of());
+            return new SessionResult(toolUseId, resolvedAgentId, false, STATUS_RUNNING, false, null, ERROR_LOG_NOT_FOUND, List.of());
         }
         List<JsonObject> messages;
         try {
-            messages = historyReader.getSessionMessages(agentId, null);
+            messages = historyReader.getSessionMessages(resolvedAgentId, null);
         } catch (IOException e) {
-            LOG.warn("[GeminiSubagentHistoryLoader] Failed to read session messages for " + agentId + ": " + e.getMessage());
-            return new SessionResult(toolUseId, agentId, false, "error", false, null, e.getMessage(), List.of());
+            LOG.warn("[GeminiSubagentHistoryLoader] Failed to read session messages for " + resolvedAgentId + ": " + e.getMessage());
+            return new SessionResult(toolUseId, resolvedAgentId, false, STATUS_ERROR, false, null, e.getMessage(), List.of());
         }
         if (completion != null) {
-            return new SessionResult(toolUseId, agentId, true, STATUS_COMPLETED, true, completion, null, messages);
+            return new SessionResult(toolUseId, resolvedAgentId, true, STATUS_COMPLETED, true, completion, null, messages);
         }
         if (isStaleDb(childDb)) {
-            return new SessionResult(toolUseId, agentId, true, STATUS_ERROR, true, null, STALE_CHILD_ERROR, messages);
+            return new SessionResult(toolUseId, resolvedAgentId, true, STATUS_ERROR, true, null, STALE_CHILD_ERROR, messages);
         }
-        return new SessionResult(toolUseId, agentId, true, STATUS_RUNNING, false, null, null, messages);
+        return new SessionResult(toolUseId, resolvedAgentId, true, STATUS_RUNNING, false, null, null, messages);
     }
 
     private boolean isStaleDb(Path db) {

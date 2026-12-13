@@ -1,103 +1,74 @@
-import type { ReactNode, UIEvent } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-const ABSOLUTE_LAYER_BASE_STYLE: React.CSSProperties = {
-  position: 'absolute',
-  top: 0,
-  left: 0,
-  right: 0,
-};
+const PREFETCH_DISTANCE = 260; // Four session rows.
 
 interface VirtualListProps<T> {
   items: T[];
-  itemHeight: number;
-  height: number;
-  overscanCount?: number;
+  itemHeight: (item: T) => number;
   renderItem: (item: T, index: number) => ReactNode;
-  getItemKey?: (item: T, index: number) => React.Key;
-  className?: string;
+  getItemKey: (item: T) => React.Key;
+  onNearEnd?: () => void;
+  autoFill: boolean;
 }
 
-const VirtualList = <T,>({
-  items,
-  itemHeight,
-  height,
-  overscanCount = 3,
-  renderItem,
-  getItemKey,
-  className,
-}: VirtualListProps<T>) => {
+function rowAt(offsets: number[], position: number) {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (offsets[mid] <= position) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+// Group headers and session rows have different, fixed heights.
+export default function VirtualList<T>({
+  items, itemHeight, renderItem, getItemKey, onNearEnd, autoFill,
+}: VirtualListProps<T>) {
+  const container = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
-  const rafRef = useRef<number | null>(null);
-
-  const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
-    const target = event.currentTarget;
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-    }
-
-    rafRef.current = requestAnimationFrame(() => {
-      setScrollTop(target.scrollTop);
-    });
+  const offsets = useMemo(() => {
+    const result = [0];
+    for (const item of items) result.push(result[result.length - 1] + itemHeight(item));
+    return result;
+  }, [items, itemHeight]);
+  useLayoutEffect(() => {
+    const node = container.current!;
+    const resize = () => setHeight(node.clientHeight);
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(node);
+    return () => observer.disconnect();
   }, []);
 
+  const total = offsets[items.length];
+  const top = Math.min(scrollTop, Math.max(0, total - height));
+  const nearEnd = height > 0 && total - top - height <= PREFETCH_DISTANCE;
+  // A new page can still leave the viewport underfilled, even without a scroll event.
   useEffect(() => {
-    return () => {
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-      }
-    };
-  }, []);
+    if (autoFill && nearEnd) onNearEnd?.();
+  }, [autoFill, nearEnd, onNearEnd]);
 
-  const { startIndex, visibleItems, offsetY } = useMemo(() => {
-    const visibleStartIndex = Math.floor(scrollTop / itemHeight);
-    const visibleEndIndex = Math.ceil((scrollTop + height) / itemHeight);
-
-    const start = Math.max(0, visibleStartIndex - overscanCount);
-    const end = Math.min(items.length - 1, visibleEndIndex + overscanCount);
-
-    return {
-      startIndex: start,
-      visibleItems: items.slice(start, end + 1),
-      offsetY: start * itemHeight,
-    };
-  }, [height, itemHeight, items, overscanCount, scrollTop]);
-
-  const totalHeight = items.length * itemHeight;
-
-  const containerStyle: React.CSSProperties = { overflowY: 'auto', height };
-  const innerStyle: React.CSSProperties = { height: totalHeight, position: 'relative' };
-  const layerStyle: React.CSSProperties = {
-    ...ABSOLUTE_LAYER_BASE_STYLE,
-    transform: `translateY(${offsetY}px)`,
-    willChange: scrollTop > 0 ? 'transform' : undefined,
-  };
-  const itemStyle: React.CSSProperties = { height: itemHeight };
-
+  const start = Math.max(0, rowAt(offsets, top) - 4);
+  const end = rowAt(offsets, top + height) + 5;
   return (
-    <div
-      className={className}
-      onScroll={handleScroll}
-      style={containerStyle}
-    >
-      <div style={innerStyle}>
-        <div style={layerStyle}>
-          {visibleItems.map((item, index) => {
-            const actualIndex = startIndex + index;
-            const key =
-              getItemKey?.(item, actualIndex) ?? (item as { sessionId?: string })?.sessionId ?? actualIndex;
-
-            return (
-              <div key={key} style={itemStyle}>
-                {renderItem(item, actualIndex)}
-              </div>
-            );
-          })}
+    <div className="history-list" ref={container} onScroll={e => {
+      const next = e.currentTarget.scrollTop;
+      setScrollTop(next);
+      if (!autoFill && next > scrollTop && total - next - height <= PREFETCH_DISTANCE) onNearEnd?.();
+    }}>
+      <div style={{ height: total, position: 'relative' }}>
+        <div style={{ position: 'absolute', insetInline: 0, top: offsets[start] }}>
+          {items.slice(start, end).map((item, i) => (
+            <div key={getItemKey(item)} style={{ height: itemHeight(item) }}>
+              {renderItem(item, start + i)}
+            </div>
+          ))}
         </div>
       </div>
     </div>
   );
-};
-
-export default VirtualList;
-
+}

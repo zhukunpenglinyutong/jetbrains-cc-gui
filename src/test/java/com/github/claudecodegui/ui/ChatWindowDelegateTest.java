@@ -89,7 +89,7 @@ public class ChatWindowDelegateTest {
 
         delegate.handleRemoteTransportResumed();
 
-        assertTrue(calls.contains("onStreamStart"));
+        assertTrue(calls.contains("onStreamStart:replay:3"));
         assertFalse(calls.contains("onStreamEnd"));
     }
 
@@ -134,9 +134,18 @@ public class ChatWindowDelegateTest {
     public void recoverySnapshotPreservesNativeWorkflowEnableAndDisable() {
         for (boolean enabled : new boolean[]{true, false}) {
             JsonObject state = JsonParser.parseString(ChatWindowDelegate.buildBackendTabStateJson(
-                    "claude", "claude-sonnet-5", "default", "high", null, enabled)).getAsJsonObject();
+                    "claude", "claude-sonnet-5", "default", "high", null, enabled, null)).getAsJsonObject();
             assertEquals(enabled, state.get("claudeUltracode").getAsBoolean());
             assertEquals("high", state.get("reasoningEffort").getAsString());
+        }
+    }
+
+    @Test
+    public void recoverySnapshotPreservesGeminiSandboxEnableAndDisable() {
+        for (boolean enabled : new boolean[]{true, false}) {
+            JsonObject state = JsonParser.parseString(ChatWindowDelegate.buildBackendTabStateJson(
+                    "gemini", "auto", "plan", null, null, false, enabled)).getAsJsonObject();
+            assertEquals(enabled, state.get("geminiSandbox").getAsBoolean());
         }
     }
 
@@ -156,6 +165,7 @@ public class ChatWindowDelegateTest {
         assertEquals("bypassPermissions", state.get("permissionMode").getAsString());
         assertEquals("high", state.get("reasoningEffort").getAsString());
         assertEquals("fast", state.get("codexFastMode").getAsString());
+        assertFalse(state.has("geminiSandbox"));
     }
 
     /** Recovery uses the same provider resolvers as a live turn, e.g. the window OMP declared. */
@@ -357,6 +367,9 @@ public class ChatWindowDelegateTest {
             session.getState().setSessionId("running-follow-up");
         }
         session.getState().setLoading(loading);
+        if (streaming) {
+            session.getState().addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "A🧩"));
+        }
 
         WebviewWatchdog watchdog = new WebviewWatchdog(
                 new JPanel(),
@@ -435,6 +448,10 @@ public class ChatWindowDelegateTest {
                                     return null;
                                 case "callJavaScript":
                                     String function = (String) args[0];
+                                    if ("onStreamStart".equals(function)) {
+                                        javaScriptCalls.add(function + ":" + String.join(":", (String[]) args[1]));
+                                        return null;
+                                    }
                                     javaScriptCalls.add("onClaudeFollowUpActivity".equals(function)
                                             ? function + ":" + ((String[]) args[1])[1] : function);
                                     return null;

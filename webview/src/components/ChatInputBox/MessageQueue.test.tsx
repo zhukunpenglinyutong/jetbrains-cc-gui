@@ -17,6 +17,22 @@ const createQueue = (): QueuedMessage[] => [
 ];
 
 describe('MessageQueue', () => {
+  it('sends the selected row with the up arrow before Edit', () => {
+    const onSendNow = vi.fn();
+    const onEdit = vi.fn();
+    const onRemove = vi.fn();
+    render(<MessageQueue queue={createQueue()} onRemove={onRemove} onEdit={onEdit} onSendNow={onSendNow} t={t} />);
+
+    const send = screen.getByRole('button', { name: 'chat.queue.sendNowLabel:2' });
+    expect(send.getAttribute('type')).toBe('button');
+    expect(send.querySelector('.codicon-arrow-up')?.getAttribute('aria-hidden')).toBe('true');
+    expect(send.nextElementSibling).toBe(screen.getAllByTitle('chat.queue.edit')[0]);
+    fireEvent.click(send);
+    expect(onSendNow).toHaveBeenCalledExactlyOnceWith('q-2');
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(onRemove).not.toHaveBeenCalled();
+  });
+
   it('renders an edit button for every queued message and reports the edited id', () => {
     const onEdit = vi.fn();
     const onRemove = vi.fn();

@@ -1,6 +1,8 @@
 package com.github.claudecodegui.ui;
 
 import com.intellij.openapi.util.Key;
+import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.SessionExecutionState;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.ui.content.Content;
 import com.intellij.util.SVGLoader;
@@ -21,11 +23,19 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 public class ChatWindowDelegateUnreadTest {
+    @Test
+    public void waitingIndicatorOverridesOtherStatuses() {
+        assertEquals(ChatWindowDelegate.TabIndicator.WAITING,
+                ChatWindowDelegate.resolveTabIndicator(ChatWindowDelegate.TabAnswerStatus.ERROR, true, true, true));
+        assertEquals(ChatWindowDelegate.TabIndicator.ANSWERING,
+                ChatWindowDelegate.resolveTabIndicator(ChatWindowDelegate.TabAnswerStatus.ANSWERING, false, false, false));
+    }
     private static final class Tab {
         final AtomicReference<Icon> icon = new AtomicReference<>();
         /** Like the platform tab label, setIcon repaints and reads SHOW_CONTENT_ICON only then. */
         final AtomicReference<Icon> painted = new AtomicReference<>();
         final AtomicReference<String> name = new AtomicReference<>("AI test");
+        final AtomicReference<String> description = new AtomicReference<>("original");
         final Map<Key<?>, Object> data = new HashMap<>();
         final Content content = (Content) Proxy.newProxyInstance(Content.class.getClassLoader(),
                 new Class<?>[]{Content.class}, (proxy, method, args) -> {
@@ -40,6 +50,8 @@ public class ChatWindowDelegateUnreadTest {
                         case "putUserData": data.put((Key<?>) args[0], args[1]); return null;
                         case "getDisplayName": return name.get();
                         case "setDisplayName": name.set((String) args[0]); return null;
+                        case "getDescription": return description.get();
+                        case "setDescription": description.set((String) args[0]); return null;
                         default: return method.getReturnType() == boolean.class ? false : null;
                     }
                 });
@@ -52,6 +64,7 @@ public class ChatWindowDelegateUnreadTest {
         final AtomicBoolean ready = new AtomicBoolean(true);
         final AtomicBoolean disposed = new AtomicBoolean();
         final AtomicInteger saves = new AtomicInteger();
+        final AtomicReference<ClaudeSession> session = new AtomicReference<>(new ClaudeSession(null, null, null, null));
         final AtomicReference<Tab> tab = new AtomicReference<>(new Tab());
         final ArrayDeque<Runnable> queue = new ArrayDeque<>();
         final JPanel panel = new JPanel() {
@@ -62,6 +75,7 @@ public class ChatWindowDelegateUnreadTest {
                 new Class<?>[]{ChatWindowDelegate.DelegateHost.class}, (proxy, method, args) -> {
                     switch (method.getName()) {
                         case "getParentContent": return tab.get().content;
+                        case "getSession": return session.get();
                         case "getMainPanel": return panel;
                         case "getOriginalTabName": return "AI test";
                         case "isActiveContent": return selected.get();
@@ -73,6 +87,167 @@ public class ChatWindowDelegateUnreadTest {
                 });
         final ChatWindowDelegate delegate = new ChatWindowDelegate(host, queue::add);
         void drain() { while (!queue.isEmpty()) queue.removeFirst().run(); }
+
+        ClaudeSession open(String id) {
+            ClaudeSession next = new ClaudeSession(null, null, null, null);
+            next.getState().setSessionId(id);
+            session.set(next);
+            delegate.bindExecutionState();
+            return next;
+        }
+    }
+
+    @Test
+    public void queuedNotificationsCannotFollowAReusedSessionIdOrProviderSwitch() {
+        for (boolean failure : new boolean[]{false, true}) {
+            for (String change : new String[]{"replacement", "provider", "runtime", "history"}) {
+                Fixture f = new Fixture();
+                ClaudeSession original = f.open("shared");
+                f.drain();
+                if (failure) f.delegate.onTurnFailed();
+                else f.delegate.onAssistantActivity();
+                switch (change) {
+                    case "replacement" -> f.open("shared");
+                    case "provider" -> original.setProvider("codex");
+                    case "runtime" -> original.getState().rotateRuntimeSessionEpoch();
+                    case "history" -> original.getState().setRestoredSessionId("other");
+                }
+                f.drain();
+                String context = change + (failure ? " failure" : " activity");
+                assertFalse(context, f.delegate.hasUnread());
+                assertNull(context, f.tab.get().icon.get());
+                assertEquals(context, 0, f.saves.get());
+                f.delegate.dispose();
+            }
+        }
+    }
+
+    @Test
+    public void pendingActivityDoesNotSuppressTheNextBindingOrAnotherTab() {
+        Fixture f = new Fixture();
+        Fixture peer = new Fixture();
+        f.open("shared");
+        peer.open("shared");
+        f.drain();
+        peer.drain();
+        f.delegate.onAssistantActivity();
+        peer.delegate.onAssistantActivity();
+        f.open("shared");
+        for (int i = 0; i < 100; i++) f.delegate.onAssistantActivity();
+        f.queue.removeFirst().run();
+        assertFalse(f.delegate.hasUnread());
+        f.drain();
+        peer.drain();
+        assertTrue(f.delegate.hasUnread());
+        assertTrue(peer.delegate.hasUnread());
+        assertEquals(1, f.saves.get());
+        assertEquals(1, peer.saves.get());
+        f.delegate.dispose();
+        peer.delegate.dispose();
+    }
+
+    @Test
+    public void queuedActivitySurvivesProviderIdDiscoveryDuringALiveTurn() {
+        Fixture f = new Fixture();
+        ClaudeSession session = f.open(null);
+        session.getState().beginTurn();
+        f.delegate.onAssistantActivity();
+        session.getState().setSessionId("assigned");
+        f.drain();
+        assertTrue(f.delegate.hasUnread());
+        assertEquals(1, f.saves.get());
+        f.delegate.dispose();
+    }
+
+    @Test
+    public void queuedReadDoesNotClearTheReplacementTabsRestoredUnreadBadge() {
+        Fixture f = new Fixture();
+        f.open("first");
+        f.delegate.restoreUnread(true);
+        f.drain();
+        f.selected.set(true);
+        f.delegate.markTabReadIfVisible();
+        f.open("second");
+        f.delegate.restoreUnread(true);
+        f.drain();
+        assertTrue(f.delegate.hasUnread());
+        assertEquals(0, f.saves.get());
+        f.delegate.dispose();
+    }
+
+    @Test
+    public void delayedFailureCannotReplaceTheNextTurnsIndicator() {
+        Fixture f = new Fixture();
+        ClaudeSession session = f.open("same");
+        session.getState().beginTurn();
+        SessionExecutionState execution = session.getState().getExecutionState();
+        assertTrue(execution.finish(execution.currentTurn(), SessionExecutionState.Outcome.FAILED));
+        f.drain();
+        f.delegate.onTurnFailed(session);
+        session.getState().beginTurn();
+        f.delegate.updateTabStatus(ChatWindowDelegate.TabAnswerStatus.ANSWERING);
+        f.drain();
+        assertEquals(0, f.saves.get());
+        assertNotNull(f.tab.get().icon.get());
+        f.delegate.updateTabStatus(ChatWindowDelegate.TabAnswerStatus.IDLE);
+        f.drain();
+        assertNull(f.tab.get().icon.get());
+        f.delegate.dispose();
+    }
+
+    @Test
+    public void waitingTracksCurrentSessionAcrossReplacementAndRestoresTooltip() {
+        Fixture f = new Fixture();
+        ClaudeSession first = new ClaudeSession(null, null, null, null);
+        f.session.set(first);
+        f.delegate.bindExecutionState();
+        f.drain();
+        first.getState().beginTurn();
+        SessionExecutionState execution = first.getState().getExecutionState();
+        SessionExecutionState.Interaction question = execution.beginInteraction(execution.currentTurn(),
+                SessionExecutionState.WaitReason.QUESTION);
+        SessionExecutionState.Interaction permission = execution.beginInteraction(execution.currentTurn(),
+                SessionExecutionState.WaitReason.PERMISSION);
+        f.drain();
+        assertNotEquals("original", f.tab.get().description.get());
+        String waitingTooltip = f.tab.get().description.get();
+        Icon waitingIcon = f.tab.get().icon.get();
+        f.delegate.updateTabStatus(ChatWindowDelegate.TabAnswerStatus.COMPLETED);
+        f.drain();
+        assertEquals(waitingTooltip, f.tab.get().description.get());
+        assertSame(waitingIcon, f.tab.get().icon.get());
+        execution.endInteraction(permission);
+        f.drain();
+        assertNotEquals("original", f.tab.get().description.get());
+        f.selected.set(true);
+        f.delegate.markTabReadIfVisible();
+        f.drain();
+        assertNotEquals("original", f.tab.get().description.get());
+        ClaudeSession second = new ClaudeSession(null, null, null, null);
+        f.session.set(second);
+        f.delegate.bindExecutionState();
+        execution.endInteraction(question);
+        f.drain();
+        assertEquals("original", f.tab.get().description.get());
+        second.getState().beginTurn();
+        SessionExecutionState next = second.getState().getExecutionState();
+        next.beginInteraction(next.currentTurn(), SessionExecutionState.WaitReason.PERMISSION);
+        f.drain();
+        assertNotEquals("original", f.tab.get().description.get());
+        f.delegate.dispose();
+    }
+
+    @Test
+    public void bindingAfterDisposalDoesNotSubscribe() {
+        Fixture f = new Fixture();
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        f.session.set(session);
+        f.disposed.set(true);
+        f.delegate.dispose();
+        f.delegate.bindExecutionState();
+        f.disposed.set(false);
+        session.getState().beginTurn();
+        assertTrue(f.queue.isEmpty());
     }
 
     @Test

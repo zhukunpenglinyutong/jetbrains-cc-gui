@@ -39,15 +39,17 @@ describe('useModelProviderState gemini permission-mode slot (Story 1.5)', () => 
     const { result } = setup();
 
     act(() => result.current.setCurrentProvider('gemini'));
-    act(() => result.current.handleModeSelect('sandbox'));
-    expect(modeEvents()).toContain('set_mode:sandbox');
+    act(() => result.current.handleModeSelect('auto'));
+    act(() => result.current.handleGeminiSandboxChange(true));
+    expect(modeEvents()).toContain('set_mode:auto');
 
-    // Switch away and back: the gemini posture must survive (AC1) — the
-    // claude slot's mode must neither leak in nor overwrite it.
+    // Switch away and back: the gemini posture and independent sandbox toggle must survive (AC1) —
+    // the claude slot's mode must neither leak in nor overwrite it.
     act(() => result.current.handleProviderSelect('claude'));
     act(() => result.current.handleProviderSelect('gemini'));
 
-    expect(modeEvents()).toEqual(['set_mode:sandbox', 'set_mode:default', 'set_mode:sandbox']);
+    expect(modeEvents()).toEqual(['set_mode:auto', 'set_mode:default', 'set_mode:auto']);
+    expect(window.sendToJava).toHaveBeenLastCalledWith('set_gemini_sandbox:true');
   });
 
   it("does not leak claude's posture into the gemini slot on provider switch", () => {

@@ -1,6 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react';
 import type { AskUserQuestionRequest, Question } from '../AskUserQuestionDialog';
-import { isEditableEventTarget } from '../../utils/isEditableEventTarget';
+import { useRequestKeyGuard } from '../../hooks/useRequestKeyGuard';
 import { OTHER_OPTION_MARKER } from './constants';
 import {
   buildInitialAnswerState,
@@ -41,6 +41,7 @@ export const useAskUserQuestionState = ({
   onSubmit,
   onCancel,
 }: UseAskUserQuestionStateParams) => {
+  const { armKeys, ignoresKey } = useRequestKeyGuard(isOpen);
   const [answers, setAnswers] = useState<Record<string, Set<string>>>({});
   const [customInputs, setCustomInputs] = useState<Record<string, string>>({});
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
@@ -131,7 +132,7 @@ export const useAskUserQuestionState = ({
     if (!isOpen || !request) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isEditableEventTarget(e.target)) {
+      if (isCollapsed || e.isComposing || e.repeat || e.defaultPrevented || ignoresKey(e)) {
         return;
       }
 
@@ -141,7 +142,7 @@ export const useAskUserQuestionState = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, request, onCancel]);
+  }, [isOpen, request, onCancel, isCollapsed, ignoresKey]);
 
   // FIX: Ensure currentQuestionIndex does not go out of bounds
   // When request changes cause normalizedQuestions length to decrease,
@@ -222,6 +223,7 @@ export const useAskUserQuestionState = ({
   const canProceed = currentQuestion?.required !== true || hasRegularSelection || hasCustomText;
 
   return {
+    armKeys,
     isCollapsed,
     setIsCollapsed,
     safeQuestionIndex,

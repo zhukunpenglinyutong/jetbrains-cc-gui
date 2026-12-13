@@ -123,7 +123,7 @@ export const FILE_MODIFY_TOOL_NAMES = new Set([
  */
 export function normalizeToolName(toolName: string): string {
   const lower = toolName.toLowerCase().trim().replace(/^(?:tools|functions|collaboration)\./, '');
-  const mcpMatch = /^mcp__[^_]+__(.+)$/.exec(lower);
+  const mcpMatch = /^mcp__.+?__(.+)$/.exec(lower);
   const base = mcpMatch ? mcpMatch[1] : lower;
   return base.replace(/[\s-]+/g, '_');
 }

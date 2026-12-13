@@ -106,6 +106,8 @@
     "currentModel": "現在のモデル: {{model}}",
     "removeAttachment": "添付ファイルを削除",
     "queue": {
+      "sendNow": "今すぐ送信（現在の応答を停止します）",
+      "sendNowLabel": "キューのメッセージ {{position}} を今すぐ送信",
       "edit": "キューのメッセージを編集",
       "remove": "キューから削除",
       "editLabel": "キューのメッセージ {{position}} を編集",
@@ -201,6 +203,10 @@
     "attachmentsUploaded": "[添付ファイルがアップロードされました]",
     "streamingConnected": "{{provider}}に接続しました、質問を理解しています",
     "showEarlierMessages": "以前の{{count}}件のメッセージを表示",
+    "directory": {
+      "title": "質問一覧",
+      "search": "質問を検索"
+    },
     "showEarlierTurns": "前の{{count}}ターンを表示（読み込み済み残り{{remaining}}ターン）",
     "loadEarlierTurns": "ディスクから前の{{count}}ターンを読み込む（全{{total}}ターン中、残り{{remaining}}ターン）",
     "loadingEarlierTurns": "以前の会話を読み込み中...",
@@ -297,19 +303,32 @@
       "tooltipWindow": "{{period}} · {{percent}} 使用済み",
       "tooltipReset": "リセット: {{value}}（現地時刻）",
       "clickToSwitch": "クリックで期間を切り替え",
-      "worstHint": "ドットは最も悪いウィンドウを示します（{{color}}）",
-      "paceColors": {
-        "green": "緑",
-        "yellow": "黄",
-        "red": "赤",
-        "neutral": "不明"
+      "remaining": "残り",
+      "status": {
+        "fast": "消費が速い",
+        "steady": "標準ペース",
+        "slow": "消費が遅い",
+        "low": "残りわずか",
+        "empty": "上限到達",
+        "unused": "未使用",
+        "unknown": "ペース不明",
+        "stale": "前回の値"
       },
+      "resetIn": "リセットまで {{time}}",
+      "forecast": "このペースでは約 {{time}}後、リセットの {{early}}前に上限に達します。",
+      "updated": "更新日時 {{time}}",
       "stale": "データが古い可能性があります（更新失敗）"
     }
   },
   "settings": {
     "title": "設定",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "ツール概要を既定で折りたたむ",
+        "hint": "すべての CLI に適用します。オフの場合、次のグループが始まるまで最新のグループを展開します。手動操作が優先されます。",
+        "enabled": "オン",
+        "disabled": "オフ"
+      },
       "title": "基本設定",
       "description": "ページテーマ、言語、Node.js環境を設定",
       "tabs": {
@@ -1286,6 +1305,21 @@
     }
   },
   "history": {
+    "today": "今日",
+    "yesterday": "昨日",
+    "lastWeek": "過去7日間",
+    "lastMonth": "過去30日間",
+    "older": "それ以前",
+    "all": "すべて",
+    "favorites": "お気に入り",
+    "recent": "更新順",
+    "messages": "メッセージ数順",
+    "size": "サイズ順",
+    "filterType": "セッションの種類で絞り込む",
+    "sortGroup": "グループ内で並べ替え",
+    "current": "現在",
+    "moreActions": "その他の操作",
+    "copyId": "セッション ID をコピー",
     "title": "履歴",
     "sessionDeleted": "セッションが削除されました",
     "confirmDelete": "削除を確認",
@@ -1316,7 +1350,7 @@
     "totalSessionsOnly": "{{count}}セッション",
     "messageCount": "{{count}}メッセージ",
     "messageCountUnknown": "メッセージ数未集計",
-    "searchPlaceholder": "セッションタイトルを検索...",
+    "searchPlaceholder": "タイトルまたは ID で検索",
     "noSearchResults": "一致するセッションが見つかりません",
     "tryOtherKeywords": "他の検索キーワードを試してください",
     "deepSearchTooltip": "Deep Search (clear cache and reload)",
@@ -1380,6 +1414,14 @@
     "executionDirectory": "実行ディレクトリ"
   },
   "permission": {
+    "waiting": {
+      "question": "回答待ち",
+      "permission": "権限の確認待ち",
+      "plan": "計画の承認待ち",
+      "queued": "待機中: {{count}}"
+    },
+    "timedOut": "タイムアウト",
+    "allowSession": "このセッションで許可",
     "dialogTitle": "権限リクエスト",
     "allow": "1回のみ許可",
     "allowAlways": "常に許可",
@@ -1414,6 +1456,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "タスクを自動委任する Claude のネイティブワークフロー。選択した推論強度を保持します。"
+    },
+    "geminiSandbox": {
+      "label": "サンドボックス",
+      "description": "Gemini CLI コマンドをターミナルサンドボックス（--sandbox）内で実行します。次のターンから適用されます。"
     }
   },
   "askUserQuestion": {
@@ -1438,6 +1484,8 @@
     "answerNotSent": "別のチャットが開かれているため、Codex の質問への回答は送信されませんでした。元のチャットに戻って、もう一度回答を送信してください。"
   },
   "planApproval": {
+    "sendFeedback": "修正内容を送信",
+    "revise": "修正を依頼",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -1778,6 +1826,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "ファイルを上書き",
     "browserAccessHint": {
       "title": "このブラウザエラーは CC GUI の外部で発生しました",
       "description": "外部のブラウザツールがページにアクセスできませんでした。これは CC GUI のエラーではありません。",
@@ -1836,6 +1885,18 @@
     "lineSingle": "{{line}}行目",
     "filePath": "ファイルパス：",
     "unknownTool": "不明なツール",
+    "activity": {
+      "imageUnavailable": "プレビューできません。元の画像にアクセスできるか確認してください。",
+      "command": "{{count}} 件のコマンド",
+      "search": "{{count}} 件の検索",
+      "read": "{{count}} 件の読み取り",
+      "write": "{{count}} 件の書き込み",
+      "image": "{{count}} 枚の画像",
+      "collapse": "グループを閉じる",
+      "expand": "展開したままにする",
+      "pinned": "展開を維持",
+      "unknown": "結果の記録なし"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",

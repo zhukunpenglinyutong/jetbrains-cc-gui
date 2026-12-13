@@ -14,6 +14,8 @@ export interface EditOperation {
   /** False when the recorded edit lacks enough context to reverse safely. */
   oldStringKnown?: boolean;
   fileChangeKind?: 'add' | 'update' | 'delete';
+  /** The path recorded by the creation operation, checked again before deletion. */
+  creationPath?: string;
   moveFrom?: string;
   patch?: string;
   toolName: string;

@@ -76,6 +76,7 @@ export function planUsageSnapshotFromCodexQuota(quota: CodexSubscriptionQuotaSna
     provider: 'codex',
     source: quota.source,
     stale: quota.stale,
+    fetchedAt: quota.fetchedAt,
     // The shared tooltip uses the level field for the account tier.
     level: quota.planType,
   };

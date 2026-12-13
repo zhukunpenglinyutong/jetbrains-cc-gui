@@ -164,8 +164,8 @@ interface UseDialogManagementReturn {
   planApprovalDialogOpen: boolean;
   currentPlanApprovalRequest: PlanApprovalRequest | null;
   openPlanApprovalDialog: (request: PlanApprovalRequest) => void;
-  handlePlanApprovalApprove: (requestId: string, targetMode: string) => void;
-  handlePlanApprovalReject: (requestId: string) => void;
+  handlePlanApprovalApprove: (requestId: string, targetMode: string) => void | boolean;
+  handlePlanApprovalReject: (requestId: string, message?: string) => void | boolean;
   forceClosePlanApprovalDialog: (requestId?: string | null, dialogToken?: string) => void;
 
   // Rewind dialog
@@ -416,8 +416,8 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
       remember: false,
       rejectMessage: null,
     });
+    if (sendBridgeEvent('permission_decision', payload) === false) return false;
     rememberClosedDialog(closedPermissionTokensRef.current, currentPermissionRequestRef.current?.dialogToken);
-    sendBridgeEvent('permission_decision', payload);
     currentPermissionRequestRef.current = null;
     setPermissionDialogOpen(false);
     setCurrentPermissionRequest(null);
@@ -438,8 +438,8 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
       remember: true,
       rejectMessage: null,
     });
+    if (sendBridgeEvent('permission_decision', payload) === false) return false;
     rememberClosedDialog(closedPermissionTokensRef.current, currentPermissionRequestRef.current?.dialogToken);
-    sendBridgeEvent('permission_decision', payload);
     currentPermissionRequestRef.current = null;
     setPermissionDialogOpen(false);
     setCurrentPermissionRequest(null);
@@ -460,8 +460,8 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
       remember: false,
       rejectMessage: t('permission.userDenied'),
     });
+    if (sendBridgeEvent('permission_decision', payload) === false) return false;
     rememberClosedDialog(closedPermissionTokensRef.current, currentPermissionRequestRef.current?.dialogToken);
-    sendBridgeEvent('permission_decision', payload);
     currentPermissionRequestRef.current = null;
     setPermissionDialogOpen(false);
     setCurrentPermissionRequest(null);
@@ -482,8 +482,8 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
       remember: false,
       rejectMessage: t('permission.userCancelled', 'Permission request cancelled'),
     });
+    if (sendBridgeEvent('permission_decision', payload) === false) return false;
     rememberClosedDialog(closedPermissionTokensRef.current, current?.dialogToken);
-    sendBridgeEvent('permission_decision', payload);
     currentPermissionRequestRef.current = null;
     setPermissionDialogOpen(false);
     setCurrentPermissionRequest(null);
@@ -540,8 +540,8 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
       dialogToken: currentAskUserQuestionRequestRef.current?.dialogToken,
       answers: withBlankOptionalAnswers(normalizeQuestions(current?.questions), answers),
     });
+    if (sendBridgeEvent('ask_user_question_response', payload) === false) return false;
     rememberClosedDialog(closedAskUserQuestionTokensRef.current, currentAskUserQuestionRequestRef.current?.dialogToken);
-    sendBridgeEvent('ask_user_question_response', payload);
     currentAskUserQuestionRequestRef.current = null;
     setAskUserQuestionDialogOpen(false);
     setCurrentAskUserQuestionRequest(null);
@@ -565,8 +565,8 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
       dialogToken: currentAskUserQuestionRequestRef.current?.dialogToken,
       answers: {},
     });
+    if (sendBridgeEvent('ask_user_question_response', payload) === false) return false;
     rememberClosedDialog(closedAskUserQuestionTokensRef.current, currentAskUserQuestionRequestRef.current?.dialogToken);
-    sendBridgeEvent('ask_user_question_response', payload);
     currentAskUserQuestionRequestRef.current = null;
     setAskUserQuestionDialogOpen(false);
     setCurrentAskUserQuestionRequest(null);
@@ -580,22 +580,23 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
       approved: true,
       targetMode,
     });
+    if (sendBridgeEvent('plan_approval_response', payload) === false) return false;
     rememberClosedDialog(closedPlanApprovalTokensRef.current, currentPlanApprovalRequestRef.current?.dialogToken);
-    sendBridgeEvent('plan_approval_response', payload);
     currentPlanApprovalRequestRef.current = null;
     setPlanApprovalDialogOpen(false);
     setCurrentPlanApprovalRequest(null);
   }, []);
 
-  const handlePlanApprovalReject = useCallback((requestId: string) => {
+  const handlePlanApprovalReject = useCallback((requestId: string, message?: string) => {
     const payload = JSON.stringify({
       requestId,
       dialogToken: currentPlanApprovalRequestRef.current?.dialogToken,
       approved: false,
       targetMode: 'default',
+      message: message?.trim() || undefined,
     });
+    if (sendBridgeEvent('plan_approval_response', payload) === false) return false;
     rememberClosedDialog(closedPlanApprovalTokensRef.current, currentPlanApprovalRequestRef.current?.dialogToken);
-    sendBridgeEvent('plan_approval_response', payload);
     currentPlanApprovalRequestRef.current = null;
     setPlanApprovalDialogOpen(false);
     setCurrentPlanApprovalRequest(null);

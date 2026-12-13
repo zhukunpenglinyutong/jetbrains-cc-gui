@@ -3,7 +3,7 @@ import type { CodexFastMode, ModelInfo, OmpApprovalMode, ReasoningEffort } from 
 import type { OmpReasoningCatalog } from '../reasoningUtils';
 import { CodexFastModeSelect } from './CodexFastModeSelect';
 import { DshPresetSelect } from './DshPresetSelect';
-import { ModelConfigUltracodeRow } from './ModelConfigUltracodeRow';
+import { ModelConfigToggleRow } from './ModelConfigToggleRow';
 import { ModelConfigContextRow } from './ModelConfigContextRow';
 import { ModelConfigSubmenuRow } from './ModelConfigSubmenuRow';
 import { ModelSelect } from './ModelSelect';
@@ -42,6 +42,9 @@ interface ModelConfigDropdownProps {
   showUltracode: boolean;
   claudeUltracode: boolean;
   onClaudeUltracodeChange?: (enabled: boolean) => void;
+  showGeminiSandbox: boolean;
+  geminiSandbox: boolean;
+  onGeminiSandboxChange?: (enabled: boolean) => void;
   supportedReasoningEfforts?: readonly string[];
   reasoningCapabilitiesUnconfirmed: boolean;
   showDivider: boolean;
@@ -98,6 +101,9 @@ export const ModelConfigDropdown = ({
   showUltracode,
   claudeUltracode,
   onClaudeUltracodeChange,
+  showGeminiSandbox,
+  geminiSandbox,
+  onGeminiSandboxChange,
   supportedReasoningEfforts,
   reasoningCapabilitiesUnconfirmed,
   showDivider,
@@ -169,10 +175,27 @@ export const ModelConfigDropdown = ({
         onHover={() => scheduleSubmenu('none')}
       />
 
-      <ModelConfigUltracodeRow
+      <ModelConfigToggleRow
         visible={showUltracode}
         enabled={claudeUltracode}
+        testId="model-config-option-ultracode"
+        label={t('modelConfig.ultracode.label', { defaultValue: 'Ultracode' })}
+        description={t('modelConfig.ultracode.description', {
+          defaultValue: 'Native Claude workflow with automatic task delegation. Keeps your selected effort.',
+        })}
         onChange={onClaudeUltracodeChange}
+        onHover={() => scheduleSubmenu('none')}
+      />
+
+      <ModelConfigToggleRow
+        visible={showGeminiSandbox}
+        enabled={geminiSandbox}
+        testId="model-config-option-gemini-sandbox"
+        label={t('modelConfig.geminiSandbox.label', { defaultValue: 'Sandbox' })}
+        description={t('modelConfig.geminiSandbox.description', {
+          defaultValue: 'Run Gemini CLI commands inside the terminal sandbox (--sandbox). Applies on the next turn.',
+        })}
+        onChange={onGeminiSandboxChange}
         onHover={() => scheduleSubmenu('none')}
       />
 

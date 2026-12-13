@@ -18,6 +18,7 @@ import {
 
 /** Paragraph break between reply segments in the plain-text success result. */
 const REPLY_SEGMENT_SEPARATOR = '\n\n';
+const ACTIVITY_NAMES = new Map([['execute', 'Bash'], ['read', 'Read'], ['search', 'Search']]);
 
 export class GrokEventNormalizer {
   constructor({ log = console.log, error = console.error } = {}) {
@@ -335,17 +336,21 @@ export class GrokEventNormalizer {
       update.tool_call_id ||
       update.id ||
       update.toolUseId ||
-      `tool-${Date.now()}`;
+      `tool-${Date.now()}-${++this.editSeq}`;
     this.#closeSegmentsForTool(toolCallId);
     const title = update.title || '';
     const kind = String(update.kind || update.toolKind || '').toLowerCase();
     const status = String(update.status || '').toLowerCase();
-    const rawName = update.name || update.toolName || title || 'tool';
+    // ACP completion frames often omit both name and arguments.
+    const previous = this.toolCalls.get(toolCallId);
+    const rawName = update.name || update.toolName || previous?.name || title || 'tool';
     const rawInput = update.rawInput || update.input || update.arguments || {};
-    const rawOutput = update.rawOutput || update.output || update.result;
+    const rawOutput = update.rawOutput ?? update.output ?? update.result;
     const locations = update.locations || update.location || [];
 
-    const name = normalizeEditToolName(rawName, kind, title);
+    const ordinaryKind = ACTIVITY_NAMES.get(kind);
+    const name = ordinaryKind && !update.name && !update.toolName && !previous?.name
+      ? ordinaryKind : normalizeEditToolName(rawName, kind, title);
     const input = normalizeEditToolInput(rawInput, locations);
     this.#bookFileEdit(toolCallId, {
       name,
@@ -355,10 +360,12 @@ export class GrokEventNormalizer {
       allowed: status === 'failed' || status === 'error' ? false : undefined,
     });
 
-    const done = isTerminalToolStatus(status) || rawOutput != null;
+    // An empty output on a running update is not a result; a terminal status still keeps it.
+    const done = isTerminalToolStatus(status) || (rawOutput != null && rawOutput !== '');
     // Emit mid-stream when we already have usable edit payload (nice-to-have).
     // Turn-end flush still guarantees correctness if this is skipped.
-    if (done || hasUsableEditPayload(input)) {
+    const ready = !isFileEditTool(name) && name !== 'tool' && Object.keys(rawInput).length > 0;
+    if (done || ready || hasUsableEditPayload(input)) {
       this.#emitBookedEdit(toolCallId, { forceResult: done });
     }
   }
@@ -596,7 +603,7 @@ export class GrokEventNormalizer {
           type: 'tool_result',
           tool_use_id: toolCallId,
           content: tc.rawOutput != null ? String(typeof tc.rawOutput === 'string' ? tc.rawOutput : JSON.stringify(tc.rawOutput)) : 'ok',
-          is_error: tc.status === 'failed',
+          is_error: ['failed', 'error', 'cancelled', 'canceled'].includes(tc.status),
         })}`,
       );
       this.toolCalls.set(toolCallId, { ...this.toolCalls.get(toolCallId), emittedResult: true });

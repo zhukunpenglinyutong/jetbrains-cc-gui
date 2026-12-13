@@ -13,7 +13,6 @@ describe('buildResetTransientUiState', () => {
     setIsThinking: vi.fn(),
     setStreamingActive: vi.fn(),
     isStreamingRef: { current: true },
-    useBackendStreamingRenderRef: { current: true },
     streamingMessageIndexRef: { current: 3 },
     streamingContentRef: { current: 'partial' },
     streamingThinkingRef: { current: 'thinking' },
