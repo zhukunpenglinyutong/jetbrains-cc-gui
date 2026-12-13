@@ -2141,109 +2141,6 @@ public class ClaudeChatWindow {
     }
 
     /**
-     * Retains one native-surface refresh request until its browser and ready epoch can
-     * complete a valid resize. Newer page requests replace obsolete pending work.
-     */
-    static final class SurfaceRefreshCoordinator {
-        private PendingSurfaceRefresh pending;
-        private boolean refreshInProgress;
-
-        synchronized void request(Object browserIdentity, long readyEpoch, String reason) {
-            if (browserIdentity == null) {
-                return;
-            }
-            if (pending != null
-                    && pending.browserIdentity == browserIdentity
-                    && pending.readyEpoch == readyEpoch) {
-                pending = new PendingSurfaceRefresh(
-                        browserIdentity, readyEpoch, reason);
-                return;
-            }
-            pending = new PendingSurfaceRefresh(browserIdentity, readyEpoch, reason);
-        }
-
-        boolean tryConsume(
-                Object currentBrowserIdentity,
-                long currentReadyEpoch,
-                BooleanSupplier eligible,
-                BooleanSupplier refreshAction
-        ) {
-            PendingSurfaceRefresh candidate;
-            synchronized (this) {
-                if (refreshInProgress) {
-                    return false;
-                }
-                candidate = pending;
-                if (candidate == null) {
-                    return false;
-                }
-                if (candidate.browserIdentity != currentBrowserIdentity
-                        || candidate.readyEpoch != currentReadyEpoch) {
-                    pending = null;
-                    return false;
-                }
-            }
-            if (!eligible.getAsBoolean()) {
-                return false;
-            }
-            synchronized (this) {
-                if (refreshInProgress || pending != candidate) {
-                    return false;
-                }
-                refreshInProgress = true;
-            }
-
-            boolean refreshed;
-            try {
-                refreshed = refreshAction.getAsBoolean();
-            } finally {
-                synchronized (this) {
-                    refreshInProgress = false;
-                }
-            }
-            synchronized (this) {
-                if (!refreshed || pending != candidate) {
-                    return false;
-                }
-                pending = null;
-                return true;
-            }
-        }
-
-        synchronized boolean hasPending() {
-            return pending != null;
-        }
-
-        synchronized boolean hasPendingFor(Object browserIdentity, long readyEpoch) {
-            if (pending == null) {
-                return false;
-            }
-            if (pending.browserIdentity != browserIdentity
-                    || pending.readyEpoch != readyEpoch) {
-                pending = null;
-                return false;
-            }
-            return true;
-        }
-
-        synchronized boolean completeCurrent(Object browserIdentity, long readyEpoch) {
-            if (!hasPendingFor(browserIdentity, readyEpoch)) {
-                return false;
-            }
-            pending = null;
-            return true;
-        }
-
-        synchronized String pendingReason() {
-            return pending == null ? null : pending.reason;
-        }
-
-        synchronized void invalidate() {
-            pending = null;
-        }
-    }
-
-    /**
      * Retains a lightweight request to present an already-published OSR backing image.
      * This state is intentionally independent from content publication serials: showing a
      * cached frame must never manufacture Chromium damage or advance SurfaceFrameFence.
@@ -2411,18 +2308,6 @@ public class ClaudeChatWindow {
             if (surfaceAttemptTimeoutOwner.claim(attempt, this)) {
                 releaseTimedOutOsrAttempt(attempt);
             }
-        }
-    }
-
-    /** Identifies the browser page that owns a deferred surface refresh. */
-    private static final class PendingSurfaceRefresh {
-        private final Object browserIdentity;
-        private final long readyEpoch;
-        private final String reason;
-        private PendingSurfaceRefresh(Object browserIdentity, long readyEpoch, String reason) {
-            this.browserIdentity = browserIdentity;
-            this.readyEpoch = readyEpoch;
-            this.reason = reason;
         }
     }
 
