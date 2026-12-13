@@ -30,7 +30,7 @@
 | Q08 | 核实并清理两个 Codex 旧模块 | P2 · 小 | 无 | 已验证 | command-utils 10 个导出及 agents-loader 1 个均无消费者或公共入口，文件名只见历史记录和计划。同名 Java/TS 实现独立。净删 186+56 行。CODEX 197，隔离 HOME 修正后 NODE 2384 通过/29 跳过，入口校验及打包无残留。 |
 | Q09 | 清理三个 Java 私有方法候选 | P2 · 小 | 无 | 已验证 | textContentBlocks、extractEnvConfig、resolveAuthMethod 各只见私有声明，无反射或注解，删 9+16+4 行，公开 API 不变。定向 82，JVM 3606 通过/35 跳过。 |
 | Q10 | 正式桥接包排除项目测试文件 | P2 · 中 | 无 | 待验证 | macOS 重打包 123 JS + 41 MJS 测试→0，原始减少 2197141 字节，ZIP 6036918→5484775，其他 558 条内容和权限相同。解压启动、buildPlugin 内嵌包与哈希、NODE 2384 通过/29 跳过。Windows 未实跑。 |
-| Q11 | 分离 Gemini 数据库快照的资源管理 | P2 · 中 | 无 | 待做 | — |
+| Q11 | 分离 Gemini 数据库快照的资源管理 | P2 · 中 | 无 | 已验证 | SQLite 资源管理单模块，旧重置/复制导出保留，无调用的 readTurnStoredAgentUsages 已移除。普通/WAL 均 1→1 次，原文件不变且失败清理。前后快照 5、GEMINI 236，NODE 2389 通过/29 跳过。 |
 | Q12 | 分离 Gemini 单步事件的用量处理 | P2 · 中 | 无，建议 Q11 后 | 待做 | — |
 | Q13 | 分离前端历史分页回调 | P2 · 中 | 无 | 待做 | — |
 | Q14 | 分离 Claude 后台跟进消息 | P2 · 中 | 无，建议 Q13 后 | 待做 | — |
