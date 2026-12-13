@@ -123,8 +123,8 @@ export function registerWindowCallbacks(
   // the capability state died with the old page.
   const streamStartHandler = window.onStreamStart;
   if (streamStartHandler) {
-    window.onStreamStart = (mode?: string | boolean) => {
-      streamStartHandler(mode);
+    window.onStreamStart = (...args) => {
+      streamStartHandler(...args);
       if (window.__sessionTransitioning) return;
       if (options.currentProviderRef.current !== 'claude') return;
       // A Claude turn with a live CLI supports steer (the daemon's own gate is

@@ -3083,6 +3083,29 @@ describe('useWindowCallbacks integration', () => {
       expect(probeCalls()).toHaveLength(2);
     });
 
+    it.each([
+      ['5', 'HelloHello'],
+      [5, 'HelloHello'],
+      [undefined, 'Hello'],
+    ] as const)('preserves the replay boundary through the steer probe (prefix=%s)', (prefix, expected) => {
+      const { opts, buffer } = createOptsWithMessages([
+        { type: 'user', content: 'Repeat the greeting' },
+        { type: 'assistant', content: 'Hello', raw: { uuid: 'answer' } },
+      ]);
+      renderHook(() => useWindowCallbacks(opts));
+
+      act(() => {
+        window.onStreamStart!('replay', prefix);
+        window.onContentDelta!('Hello');
+        window.onStreamEnd!();
+      });
+
+      expect(buffer.current).toMatchObject([
+        { type: 'user', content: 'Repeat the greeting' },
+        { type: 'assistant', content: expected, raw: { uuid: 'answer' }, isStreaming: false },
+      ]);
+    });
+
     it('does not probe steer capabilities for non-Claude providers', () => {
       renderHook(() => useWindowCallbacks(steerOptions({ currentProviderRef: { current: 'codex' } })));
 
