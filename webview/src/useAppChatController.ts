@@ -336,6 +336,7 @@ export const useAppChatController = ({
     openContextUsageDialog,
     closeContextUsageDialog,
     startCodexCompaction,
+    codexTurnActive,
     codexCompactionPending,
   });
 
@@ -355,10 +356,22 @@ export const useAppChatController = ({
   } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
     onExecute: hookHandleSubmit, retryKey: queueRetryKey });
 
+  const interruptPending = useRef(false);
+  useEffect(() => {
+    if (!turnBlocksSend) interruptPending.current = false;
+  }, [turnBlocksSend]);
+  useEffect(() => {
+    interruptPending.current = false;
+  }, [currentProvider, currentSessionId]);
+
   const handleSendQueuedMessage = useCallback((id: string) => {
-    if (getSessionTransitionPending() || !prioritizeForSend(id)) return;
-    if (turnBlocksSend) interruptSession();
-  }, [prioritizeForSend, turnBlocksSend, interruptSession]);
+    if (getSessionTransitionPending() || !peekQueuedMessage(id)) return;
+    if (turnBlocksSend && !interruptPending.current) {
+      if (!interruptSession()) return;
+      interruptPending.current = true;
+    }
+    prioritizeForSend(id);
+  }, [peekQueuedMessage, prioritizeForSend, turnBlocksSend, interruptSession]);
 
   // The edit flow has to look at a queued message before it removes it.
   const queuedEditSource = useMemo(
@@ -471,8 +484,8 @@ export const useAppChatController = ({
       return;
     }
     const dispatch = hookHandleSubmit(content, attachments);
-    if (dispatch === 'blocked') {
-      enqueueMessage(content, attachments, { retryKey: queueRetryKey });
+    if (dispatch === 'blocked' || dispatch === 'refused') {
+      enqueueMessage(content, attachments, dispatch === 'refused' ? 'refused' : { retryKey: queueRetryKey });
     } else if (dispatch === 'started') {
       noteDirectSend();
     }

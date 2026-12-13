@@ -130,6 +130,13 @@ public class UndoFileHandlerTest {
         assertEquals(first.resolve("original.ts").toString(), plan.filePath());
         assertEquals("original\n", plan.content());
         assertEquals("original.ts", operations.get(0).getAsJsonObject().get("moveFrom").getAsString());
+
+        JsonArray creation = JsonParser.parseString("""
+                [{"ledgerKey":"write-1","fileChangeKind":"add","creationPath":"new.ts","oldString":"","newString":"text"}]
+                """).getAsJsonArray();
+        JsonArray frozen = (JsonArray) resolve.invoke(handler, creation, first.toString());
+        assertEquals(first.resolve("new.ts").toString(), frozen.get(0).getAsJsonObject().get("creationPath").getAsString());
+        assertEquals("new.ts", creation.get(0).getAsJsonObject().get("creationPath").getAsString());
     }
 
     private void assertQueuedUndoDirectory(String type) throws Exception {

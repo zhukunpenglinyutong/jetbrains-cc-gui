@@ -103,6 +103,63 @@ describe('session tool result snapshots', () => {
     { initialProps: { messages, sessionId: 'session-a' } },
   );
 
+  const write = (filePath: string): ClaudeMessage => ({
+    type: 'assistant',
+    raw: { content: [toolUse('tool-1', 'Write', { file_path: filePath, content: 'same content' })] },
+  });
+
+  it.each([true, false])('isolates pending, failed and successful writes with reused ids (new turn=%s)', newTurn => {
+    const messages = [
+      user('first'), write('/proj/a.txt'), resultMessage('tool-1', 'File created successfully at: /proj/a.txt'),
+      ...(newTurn ? [user('second')] : []), write('/proj/b.txt'),
+    ];
+    const { result, rerender } = mount(messages);
+    const files = () => result.current.filteredFileChanges.map(row => [row.filePath, row.status]);
+    expect(files()).toEqual([['/proj/a.txt', 'A']]);
+    expect(result.current.filteredFileChanges[0].operations[0].creationPath).toBe('/proj/a.txt');
+    rerender({ messages: [...messages, resultMessage('tool-1', 'failed', true)], sessionId: 'session-a' });
+    expect(files()).toEqual([['/proj/a.txt', 'A']]);
+    rerender({ messages: [...messages, resultMessage('tool-1', 'updated')], sessionId: 'session-a' });
+    expect(files()).toEqual([['/proj/a.txt', 'A'], ['/proj/b.txt', 'M']]);
+    expect(result.current.filteredFileChanges[1].operations[0].oldStringKnown).toBe(false);
+  });
+
+  it('does not treat a creation receipt for another path as permission to delete', () => {
+    const { result } = mount([write('/proj/b.txt'), resultMessage('tool-1', 'File created successfully at: /proj/a.txt')]);
+    expect(result.current.filteredFileChanges).toMatchObject([{
+      filePath: '/proj/b.txt', status: 'M', operations: [{ oldStringKnown: false }],
+    }]);
+  });
+
+  it('declines overlapping writes to different paths with one ID and resumes at the next invocation', () => {
+    const { result } = mount([
+      write('/a'), write('/b'), resultMessage('tool-1', 'File created successfully at: /b'),
+      write('/c'), resultMessage('tool-1', 'File created successfully at: /c'),
+    ]);
+    expect(result.current.filteredFileChanges.map(row => row.filePath)).toEqual(['/c']);
+  });
+
+  it('does not borrow a creation receipt that predates the only visible call', () => {
+    const { result } = mount([resultMessage('tool-1', 'File created successfully at: /a'), user('next'), write('/a')]);
+    expect(result.current.filteredFileChanges).toEqual([]);
+  });
+
+  it('refuses destructive undo when the recorded creation path is relative', () => {
+    const { result } = mount([write('relative.txt'), resultMessage('tool-1', 'File created successfully at: relative.txt')]);
+    expect(result.current.filteredFileChanges).toMatchObject([{
+      status: 'M', operations: [{ oldStringKnown: false }],
+    }]);
+  });
+
+  it('keeps separate ledger keys when a tool id edits the same path twice', () => {
+    const { result } = mount([write('/a'), resultMessage('tool-1', 'File created successfully at: /a'),
+      user('second'), write('/a'), resultMessage('tool-1', 'updated')]);
+    const ops = result.current.filteredFileChanges[0].operations;
+    expect(ops).toHaveLength(2);
+    expect(ops[1].ledgerKey).not.toBe(ops[0].ledgerKey);
+    expect(ops[1].oldStringKnown).toBe(false);
+  });
+
   it('refreshes the tool index for middle corrections and results hidden by normalized text', () => {
     const first = user('first');
     const last = user('last');

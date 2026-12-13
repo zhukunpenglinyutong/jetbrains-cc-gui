@@ -325,6 +325,7 @@ export function buildSessionFileLedger(ops: LedgerOp[]): SessionFileLedgerEntry[
         lineEnd: o.lineEnd,
         ledgerKey: JSON.stringify([o.sourceId, o.toolUseId, o.filePath]),
         ...(o.fileChangeKind ? { fileChangeKind: o.fileChangeKind, toolUseId: o.toolUseId } : {}),
+        ...(o.fileChangeKind === 'add' ? { creationPath: o.filePath } : {}),
         ...(o.moveFrom ? { moveFrom: o.moveFrom } : {}),
         ...(o.patch ? { patch: o.patch } : {}),
         ...(o.oldStringKnown !== undefined ? { oldStringKnown: o.oldStringKnown } : {}),

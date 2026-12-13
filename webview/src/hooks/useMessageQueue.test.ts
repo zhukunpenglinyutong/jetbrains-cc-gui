@@ -11,6 +11,24 @@ import {
 } from '../components/ChatInputBox/utils/quoteRegistry';
 
 describe('useMessageQueue', () => {
+  it.each(['direct', 'queued'])('requires explicit retry after a %s bridge refusal even if the model changes', origin => {
+    const onExecute = vi.fn(() => 'refused' as 'refused' | 'started');
+    const { result, rerender } = renderHook(({ isLoading, retryKey }) => useMessageQueue({
+      isLoading, retryKey, onExecute,
+    }), { initialProps: { isLoading: false, retryKey: 'model-a' } });
+    act(() => { result.current.enqueue('keep me', undefined, origin === 'direct' ? 'refused' : undefined); });
+    expect(onExecute).toHaveBeenCalledTimes(origin === 'direct' ? 0 : 1);
+    const [queued] = result.current.queue;
+    onExecute.mockClear().mockReturnValue('started');
+    rerender({ isLoading: true, retryKey: 'model-a' });
+    rerender({ isLoading: false, retryKey: 'model-b' });
+    expect(onExecute).not.toHaveBeenCalled();
+    expect(result.current.queue).toEqual([queued]);
+    act(() => { result.current.prioritizeForSend(queued.id); });
+    expect(onExecute).toHaveBeenCalledOnce();
+    expect(result.current.queue).toEqual([]);
+  });
+
   it('drains later queued sends after another turn without replaying a refused direct send', () => {
     const onExecute = vi.fn(() => 'started' as const);
     const { result, rerender } = renderHook(({ busy, retryKey }) => useMessageQueue({

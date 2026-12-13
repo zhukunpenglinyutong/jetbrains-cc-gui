@@ -1,7 +1,57 @@
 import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../types';
 
 export type Lookup = (id?: string, messageIndex?: number, block?: ClaudeContentBlock) => ToolResultBlock | null;
-type Slot = { result: ToolResultBlock | null; turn: number; name?: string; ambiguous?: boolean };
+interface Slot {
+  ordinal: number;
+  turn: number;
+  name?: string;
+  path?: string;
+  ambiguous?: boolean;
+  finished?: boolean;
+  result: ToolResultBlock | null;
+}
+
+// The ledger and the transcript must agree about which invocation owns a
+// receipt. Revisions before the receipt share the first frame's ordinal.
+export function indexToolCalls(rawMessages: ClaudeMessage[], repeated?: Set<string>) {
+  const calls = new Map<string, Slot[]>();
+  let turn = 0;
+  for (const message of rawMessages) {
+    const raw = typeof message.raw === 'object' ? message.raw : undefined;
+    const content = raw?.content ?? raw?.message?.content;
+    if (message.type === 'user' && (Array.isArray(content)
+      ? content.some(block => block?.type === 'text' || block?.type === 'image')
+      : message.content !== '[tool_result]')) turn++;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (block?.type === 'tool_use' && block.id && (!repeated || repeated.has(block.id))) {
+        const slots = calls.get(block.id) ?? [];
+        const previous = slots.at(-1);
+        const path = typeof block.input?.file_path === 'string' ? block.input.file_path : undefined;
+        if (previous && !previous.finished && previous.turn === turn) {
+          // Some streams enrich a call before its receipt. Conflicting targets
+          // cannot safely share the same result, even with the same tool name.
+          if (previous.name !== block.name || (previous.path && path && previous.path !== path)) {
+            previous.ambiguous = true;
+          }
+          previous.path ||= path;
+          slots.push(previous);
+        } else {
+          slots.push({ ordinal: slots.length, result: null, turn, name: block.name, path });
+        }
+        calls.set(block.id, slots);
+      } else if (block?.type === 'tool_result' && block.tool_use_id) {
+        const slot = calls.get(block.tool_use_id)?.at(-1);
+        if (slot) {
+          slot.finished = true;
+          if (!slot.ambiguous) slot.result = block;
+        }
+      }
+    }
+  }
+
+  return calls;
+}
 
 // Most providers assign globally unique IDs. Only scan the two timelines on
 // collision. A receipt belongs to the preceding call, not every use of that ID
@@ -14,35 +64,7 @@ export function displayToolResults(
   fallback: Lookup,
 ): Lookup {
   if (!repeated.size) return fallback;
-  const calls = new Map<string, Slot[]>();
-  let turn = 0;
-  for (const message of rawMessages) {
-    const raw = typeof message.raw === 'object' ? message.raw : undefined;
-    const content = raw?.content ?? raw?.message?.content;
-    if (message.type === 'user' && (Array.isArray(content)
-      ? content.some(block => block?.type === 'text' || block?.type === 'image')
-      : message.content !== '[tool_result]')) turn++;
-    if (!Array.isArray(content)) continue;
-    for (const block of content) {
-      if (block?.type === 'tool_use' && block.id && repeated.has(block.id)) {
-        const slots = calls.get(block.id) ?? [];
-        const previous = slots.at(-1);
-        const current = { result: null, turn, name: block.name };
-        if (previous && !previous.result && previous.turn === turn) {
-          // Some streams enrich a call in place before its receipt.
-          if (previous.name !== block.name) previous.ambiguous = true;
-          slots.push(previous);
-        } else {
-          slots.push(current);
-        }
-        calls.set(block.id, slots);
-      } else if (block?.type === 'tool_result' && block.tool_use_id) {
-        const slot = calls.get(block.tool_use_id)?.at(-1);
-        if (slot && !slot.ambiguous) slot.result = block;
-      }
-    }
-  }
-
+  const calls = indexToolCalls(rawMessages, repeated);
   const byBlock = new WeakMap<ClaudeContentBlock, Slot>();
   const byRow = new Map<string, Map<number, Slot | null>>();
   const counts = new Map<string, number>();

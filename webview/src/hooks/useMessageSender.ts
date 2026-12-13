@@ -98,6 +98,7 @@ export interface UseMessageSenderOptions {
   openContextUsageDialog: (requestId?: string | null, loading?: boolean) => void;
   closeContextUsageDialog: (requestId?: string | null) => boolean;
   startCodexCompaction: () => boolean;
+  codexTurnActive?: boolean;
   codexCompactionPending?: boolean;
 }
 
@@ -141,13 +142,16 @@ export function useMessageSender({
   openContextUsageDialog,
   closeContextUsageDialog,
   startCodexCompaction,
+  codexTurnActive = false,
   codexCompactionPending = false,
 }: UseMessageSenderOptions) {
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
   const reasoningCapabilitiesUnconfirmed = currentProvider === 'codex' && reasoningEffort === 'ultra'
     && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra');
-  const queueRetryKey = useMemo(() => ({}), [codexCapabilities, currentProvider, selectedModel,
+  // Unconfirmed Ultra is already a queue gate. Refreshing its catalog does
+  // not restore a refused bridge handoff, even if the snapshot is new.
+  const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
     reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
   /**
    * Check if the input is a new session command
@@ -214,7 +218,7 @@ export function useMessageSender({
         return 'started';
       } else {
         addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
-        return 'blocked';
+        return 'refused';
       }
     }
     if (parsed.kind === 'diff') {
@@ -224,7 +228,7 @@ export function useMessageSender({
       }
       if (!sendBridgeEvent('codex_read_workspace_diff', JSON.stringify({}))) {
         addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
-        return 'blocked';
+        return 'refused';
       }
       return 'handled';
     }
@@ -563,7 +567,7 @@ export function useMessageSender({
       // bubble so retrying it cannot produce a duplicate user message.
       setMessages(prev => prev.filter(message => message !== userMessage));
       addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
-      return 'blocked';
+      return 'refused';
     }
     return 'started';
   }, [
@@ -634,15 +638,20 @@ export function useMessageSender({
    * Interrupt the current session
    */
   const interruptSession = useCallback(() => {
-    if (!codexCompactionPending) {
+    if (!sendBridgeEvent('interrupt_session')) {
+      addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
+      return false;
+    }
+    // Keep the queue gated until onStreamEnd/showLoading(false). An active
+    // native Codex turn has its own gate released by operationDone.
+    if (codexTurnActive && !codexCompactionPending) {
       setLoading(false);
       setLoadingStartTime(null);
       setStreamingActive(false);
       isStreamingRef.current = false;
     }
-
-    sendBridgeEvent('interrupt_session');
-  }, [codexCompactionPending, setLoading, setLoadingStartTime, setStreamingActive, isStreamingRef]);
+    return true;
+  }, [addToast, t, codexTurnActive, codexCompactionPending, setLoading, setLoadingStartTime, setStreamingActive, isStreamingRef]);
 
   return {
     handleSubmit,

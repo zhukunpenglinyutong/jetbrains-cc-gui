@@ -230,6 +230,15 @@ describe('file ledger work budget', () => {
     expect(actors.map((actor: { agentId: string }) => actor.agentId)).toEqual(['main']);
   });
 
+  it('matches receipts within one subagent history even when its tool ids repeat', () => {
+    const messages = [edit('edit', '/a.ts'), userWithResults([{ toolUseId: 'edit' }]), edit('edit', '/b.ts')];
+    const history = { success: true, messages: messages.map(message => message.raw) };
+    const { result } = renderHook(useFileChanges, { initialProps: {
+      ...snapshot([]), subagentHistories: { agent: history },
+    } });
+    expect(result.current.map(entry => entry.filePath)).toEqual(['/a.ts']);
+  });
+
   it('keeps colliding tool ids from distinct subagent sources separate', () => {
     const history = (path: string): SubagentHistoryResponse => ({
       success: true, agentId: 'same-owner',

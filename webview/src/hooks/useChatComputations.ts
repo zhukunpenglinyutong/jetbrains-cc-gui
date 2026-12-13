@@ -300,7 +300,7 @@ export function useChatComputations({
     [toolResults],
   );
 
-  // File changes (depend on findToolResult which is now stable above).
+  // Resolve edits from their own ordered transcript, which may include native history outside the visible page.
   const editMessages = useCodexSessionEdits(currentProvider, currentSessionId, toolMessages, streamingActive);
   const fileChangesRef = useRef<FileChangeSummary[]>([]);
   const fileChangeMgmt = useFileChangesManagement({
@@ -308,7 +308,7 @@ export function useChatComputations({
     getContentBlocks, findToolResult,
   });
   const fileChanges = useFileChanges({
-    messages: editMessages, getContentBlocks, findToolResult,
+    messages: editMessages, getContentBlocks,
     ignoredLedgerKeys: fileChangeMgmt.ignoredLedgerKeys,
     confirmedEditKeys: fileChangeMgmt.confirmedEditKeys,
     // Sidechain Edit/Write from Agent/Task tools must appear in the Edits tab too

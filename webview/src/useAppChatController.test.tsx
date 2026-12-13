@@ -101,6 +101,37 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     expect(vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line === 'interrupt_session:')).toHaveLength(1);
   });
 
+  it('preserves loading and queue order when the interrupt is refused', () => {
+    const { result } = renderSessionController();
+    act(() => window.showLoading?.('true'));
+    act(() => {
+      result.current.controller.handleSubmit('first');
+      result.current.controller.handleSubmit('second', [attachment]);
+    });
+    const queued = result.current.controller.messageQueue;
+    window.sendToJava = vi.fn(line => { if (line.startsWith('interrupt_session:')) throw new Error('refused'); });
+    act(() => result.current.controller.handleSendQueuedMessage!(queued[1].id));
+    expect(result.current.messages.loading).toBe(true);
+    expect(result.current.controller.messageQueue).toEqual(queued);
+    expect(sentTurns()).toHaveLength(0);
+    expect(result.current.ui.toasts.at(-1)?.type).toBe('error');
+  });
+
+  it('waits for Claude to finish before dispatching once, even after a double click', () => {
+    const { result } = renderSessionController();
+    act(() => window.showLoading?.('true'));
+    act(() => result.current.controller.handleSubmit('second turn'));
+    const [queued] = result.current.controller.messageQueue;
+    act(() => result.current.controller.handleSendQueuedMessage!(queued.id));
+    act(() => result.current.controller.handleSendQueuedMessage!(queued.id));
+    expect(vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line === 'interrupt_session:')).toHaveLength(1);
+    expect(result.current.messages.loading).toBe(true);
+    expect(sentTurns()).toHaveLength(0);
+    act(() => window.showLoading?.('false'));
+    expect(sentTurns()).toHaveLength(1);
+    expect(result.current.controller.messageQueue).toEqual([]);
+  });
+
   it('allows an explicit retry of a refused message without interrupting an idle chat', () => {
     const { result } = renderSessionController();
     window.sendToJava = vi.fn(line => { if (line.startsWith('send_message:')) throw new Error('refused'); });
@@ -177,6 +208,8 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     const { result } = renderSessionController();
     act(() => { window.showLoading?.('true'); window.onStreamStart?.(); });
     act(() => result.current.controller.handleSubmit('typed for the old session'));
+    act(() => result.current.controller.handleSendQueuedMessage!(result.current.controller.messageQueue[0].id));
+    expect(sentTurns()).toHaveLength(0);
     act(() => result.current.controller.handleSubmit('/new'));
     const token = lastRequest('create_new_session').transitionToken;
     act(() => { window.onStreamEnd?.(); window.showLoading?.('false'); });
@@ -656,6 +689,11 @@ it.each(['catalog invalidation', 'bridge refusal'])('queues a cleared submission
   window.sendToJava = vi.fn();
 
   act(() => updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]));
+  if (failure === 'bridge refusal') {
+    expect(sentTurns()).toHaveLength(0);
+    const [queued] = result.current.controller.messageQueue;
+    act(() => result.current.controller.handleSendQueuedMessage!(queued.id));
+  }
   expect(result.current.controller.messageQueue).toHaveLength(0);
   expect(sentTurns()).toHaveLength(1);
   const sent = vi.mocked(window.sendToJava!).mock.calls.find(([line]) => line.startsWith('send_message_with_attachments:'));

@@ -36,6 +36,7 @@ const {
   projectThreadFileChanges,
   codexReadThreadPersistent,
   codexListThreadsPersistent,
+  codexListModelsPersistent,
   codexCountThreadMessagesPersistent,
   setCodexPristineBaseEnv,
   buildTurnSettings,
@@ -966,5 +967,38 @@ test('supplemental favorite page failures preserve a successfully loaded native 
     assert.deepEqual(cursors, [undefined, 'failed-page']);
   } finally {
     CodexAppServerService.prototype.readOnly = original;
+  }
+});
+
+test('model/list only supplements a confirmed custom endpoint and never a partial page or another login', async () => {
+  const req = {
+    channelId: 'catalog-switch', authMode: 'cli_login', cwd: testCwd, codexHome: testCwd,
+    codexCommandPrefix: peerCommandPrefix('reverse-approval'),
+  };
+  let reads = 0;
+  const readModelsCache = home => {
+    assert.equal(home, testCwd);
+    reads++;
+    return JSON.stringify({
+      fetched_at: new Date().toISOString(),
+      models: [{ slug: 'cache-only', visibility: 'list', supported_reasoning_levels: [{ effort: 'ultra' }] }],
+    });
+  };
+  const list = async data => (await codexListModelsPersistent(data, { readModelsCache })).data;
+  try {
+    const original = await list(req);
+    assert.deepEqual(original.map(row => row.id), ['test-model']);
+    assert.deepEqual(await list({ ...req, baseUrl: 'https://api.openai.com/v1' }), original);
+    const custom = { ...req, baseUrl: 'https://relay.invalid/v1' };
+    assert.deepEqual(await list({ ...custom, params: { cursor: 'final-page' } }), original);
+    assert.deepEqual(await list({ ...custom, cursor: 'final-page' }), original);
+    assert.equal(reads, 0);
+    const merged = await list({ channelId: req.channelId });
+    assert.deepEqual(merged.map(row => row.id), ['cache-only', 'test-model']);
+    assert.equal(merged[0].supportedReasoningEfforts, undefined);
+    assert.deepEqual(await list({ ...req, baseUrl: null, providerRevision: 'new-account' }), original);
+    assert.equal(reads, 1);
+  } finally {
+    await codexResetRuntimePersistent({ ...req, dispose: true });
   }
 });
