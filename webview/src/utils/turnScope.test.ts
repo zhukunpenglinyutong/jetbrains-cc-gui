@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   computeStatusScopeMessages,
   finalizeTodosForSettledTurn,
+  findLatestConversationTurnStart,
+  isSteeredUserMessage,
   selectLatestSubagentTurn,
+  sliceLatestConversationTurn,
 } from './turnScope';
 import type { ClaudeMessage, SubagentInfo, TodoItem } from '../types';
 
@@ -102,5 +105,47 @@ describe('selectLatestSubagentTurn', () => {
     const second = subagent({ id: 'second', messageIndex: 2 });
 
     expect(selectLatestSubagentTurn(messages, [first, second])).toEqual([first, second]);
+  });
+});
+
+describe('steered rows are not turn starts', () => {
+  const steeredUser = (content: string, steerId = 'steer-1'): ClaudeMessage => ({
+    type: 'user',
+    content,
+    raw: { steered: true, steerId },
+  });
+
+  it('skips a steered row when finding the latest turn start', () => {
+    const messages = [userMsg('original question'), assistantMsg(), steeredUser('use the other file')];
+
+    expect(findLatestConversationTurnStart(messages)).toBe(0);
+    expect(sliceLatestConversationTurn(messages)).toEqual(messages);
+  });
+
+  it('matches the baseline exactly when no row is steered', () => {
+    const messages = [userMsg('first'), assistantMsg(), userMsg('second'), assistantMsg()];
+
+    // Same result as the pre-change scan: the last non-tool-result user row.
+    expect(findLatestConversationTurnStart(messages)).toBe(2);
+    expect(sliceLatestConversationTurn(messages)).toEqual(messages.slice(2));
+  });
+
+  it('does not treat a steered row as a turn start for subagent scoping', () => {
+    // turn start 0, assistant, steered insert, assistant
+    const messages = [userMsg('first'), assistantMsg(), steeredUser('insert'), assistantMsg()];
+    const beforeInsert = subagent({ id: 'before', messageIndex: 1 });
+    const afterInsert = subagent({ id: 'after', messageIndex: 3 });
+
+    // Both subagents resolve to the original question's turn: the steered row
+    // is not a turn start, so neither agent is filtered out as an older turn.
+    expect(selectLatestSubagentTurn(messages, [beforeInsert, afterInsert]))
+      .toEqual([beforeInsert, afterInsert]);
+  });
+
+  it('recognises a steered user row and ignores other message types', () => {
+    expect(isSteeredUserMessage(steeredUser('insert'))).toBe(true);
+    expect(isSteeredUserMessage(userMsg('plain'))).toBe(false);
+    expect(isSteeredUserMessage({ type: 'assistant', raw: { steered: true } })).toBe(false);
+    expect(isSteeredUserMessage({ type: 'user', raw: 'not-an-object' })).toBe(false);
   });
 });

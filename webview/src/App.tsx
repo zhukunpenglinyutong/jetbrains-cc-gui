@@ -87,6 +87,8 @@ const App = () => {
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef, isUserAtBottomRef,
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    requeueMessageQueue,
+    canSteer, handleSteerFromQueue,
     handleSendQueuedMessage,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     createNewSession, loadHistorySession, deleteHistorySession, deleteHistorySessions,
@@ -212,6 +214,9 @@ const App = () => {
           onSendFromQueue={handleSendQueuedMessage}
           onEditFromQueue={handleEditQueuedMessage}
           onReorderQueue={reorderMessageQueue}
+          onRequeue={requeueMessageQueue}
+          onSteer={handleSteerFromQueue}
+          canSteer={canSteer}
           codexPlan={codexPlan}
           codexPlanExecutionPending={codexPlanExecutionPending}
           codexCompactionPending={codexCompactionPending}

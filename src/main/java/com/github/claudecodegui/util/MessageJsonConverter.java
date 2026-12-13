@@ -193,6 +193,10 @@ public class MessageJsonConverter {
     private static JsonObject buildTransportRaw(JsonObject raw) {
         JsonObject transport = new JsonObject();
         copyFieldIfPresent(raw, transport, "uuid");
+        // The daemon's steered-row rewrite preserves uuid/parentUuid/timestamp
+        // together (session-service.js); dropping parentUuid here would break the
+        // chain the rewind anchors are read from.
+        copyFieldIfPresent(raw, transport, "parentUuid");
         copyFieldIfPresent(raw, transport, "type");
         copyFieldIfPresent(raw, transport, PluginIdeContext.REMOVED_FIELD);
         copyFieldIfPresent(raw, transport, "clientMessageId");
@@ -219,6 +223,12 @@ public class MessageJsonConverter {
         copyFieldIfPresent(raw, transport, "compactMetadata");
         // Origin field for distinguishing human input from synthetic messages
         copyFieldIfPresent(raw, transport, "origin");
+        // Steer provenance stamped by the history rewrite: a steered queued
+        // command becomes a user row, and the webview needs the flag plus the
+        // attempt id and folded row uuid to render and reconcile it.
+        copyFieldIfPresent(raw, transport, "steered");
+        copyFieldIfPresent(raw, transport, "steerId");
+        copyFieldIfPresent(raw, transport, "rowUuid");
         // Whole-turn aggregated usage stamped by ClaudeMessageHandler.handleResult /
         // CodexMessageHandler.handleResultMessage, for the per-turn token display.
         // Whole-turn estimated cost is calculated by the backend from the same pricing

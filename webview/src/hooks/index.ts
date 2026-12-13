@@ -23,6 +23,7 @@ export { useThemeInit } from './useThemeInit';
 export { useContextActions } from './useContextActions';
 export { useMessageProcessing } from './useMessageProcessing';
 export { useMessageSender } from './useMessageSender';
+export { useProviderCapabilities } from './useProviderCapabilities';
 export { useFileChangesManagement } from './useFileChangesManagement';
 export { useModelProviderState } from './useModelProviderState';
 export { useChatComputations } from './useChatComputations';
@@ -34,4 +35,8 @@ export type { QueuedDraftRestore, QueuedDraftTarget, QueuedDraftWrite } from './
 export type { ViewMode, UseModelProviderStateOptions } from './useModelProviderState';
 export type { UseMessageProcessingOptions } from './useMessageProcessing';
 export type { UseMessageSenderOptions } from './useMessageSender';
+export type {
+  ProviderCapabilities,
+  UseProviderCapabilitiesReturn,
+} from './useProviderCapabilities';
 export type { UseFileChangesManagementOptions, FileChange } from './useFileChangesManagement';

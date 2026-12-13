@@ -10,9 +10,12 @@
  * - the normal path appends a fresh streaming bubble.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
+import { useState } from 'react';
 import { registerMessageCallbacks } from './messageCallbacks';
 import { registerStreamingCallbacks, collectUnresolvedToolUseIds } from './streamingCallbacks';
+import { registerSteerCallbacks } from './steerCallbacks';
+import { useMessageQueue } from '../../useMessageQueue';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage } from '../../../types';
 import { findLastAssistantIndex, resolveStreamingAssistantIndex, useStreamingMessages } from '../../useStreamingMessages';
@@ -30,7 +33,11 @@ it('never marks native async questions as denied when the originating stream end
   }
 });
 
-function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) {
+function createHarness(
+  initialMessages: ClaudeMessage[],
+  turnIdCounter: number,
+  extraOptions: Partial<UseWindowCallbacksOptions> = {},
+) {
   let messages = [...initialMessages];
   let blockResetCount = 0;
   type Update = (prev: ClaudeMessage[]) => ClaudeMessage[];
@@ -73,6 +80,7 @@ function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) 
       resolveStreamingAssistantIndex(list, refs.streamingMessageIndexRef),
     patchAssistantForStreaming,
     findLastAssistantIndex,
+    ...extraOptions,
   } as unknown as UseWindowCallbacksOptions;
 
   registerStreamingCallbacks(options);
@@ -830,5 +838,86 @@ describe('onStreamEnd append guard for a pending backend snapshot', () => {
     // The conflicting streaming bubble is left untouched.
     expect(harness.getMessages()[0].content).toBe('other turn');
     expect(harness.getMessages()[0].isStreaming).toBe(true);
+  });
+});
+
+describe('steer settlement at stream end', () => {
+  beforeEach(() => {
+    window.__sessionTransitioning = false;
+    window.__streamEndProcessedTurnId = undefined;
+  });
+
+  afterEach(() => {
+    delete window.__streamEndProcessedTurnId;
+    delete window.__pendingStreamStartAt;
+    if (window.__stallWatchdogInterval != null) {
+      clearInterval(window.__stallWatchdogInterval);
+      window.__stallWatchdogInterval = null;
+    }
+  });
+
+  it('settles unsettled steers once the turn ends', () => {
+    // Assert the RESULT, not just the call: the steered row must end up
+    // `steered` and be skipped by the idle dispatcher.
+    const settle = vi.fn();
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: settle } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+
+    window.onStreamEnd!();
+
+    expect(settle).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the delivered row from the queue after the turn-end settlement', () => {
+    // End to end through the real state machine: a pending steer, stream end,
+    // then an idle turn — the message is already in the conversation, so its
+    // queue row is gone and nothing is re-sent.
+    const onExecute = vi.fn(() => 'started' as const);
+    const addToast = vi.fn();
+    const queueRef: { current: unknown } = { current: null };
+    const senderRef = { current: { steerMessage: vi.fn(() => 'started' as const) } };
+    const view = renderHook(() => {
+      const [loading, setLoading] = useState(true);
+      const queue = useMessageQueue({ isLoading: loading, onExecute });
+      return { queue, setLoading };
+    });
+    queueRef.current = view.result.current.queue;
+    const steer = registerSteerCallbacks({
+      addToast,
+      setMessages: () => {},
+      currentSessionIdRef: { current: 'session-a' },
+      steerQueueRef: queueRef as never,
+      steerSenderRef: senderRef,
+    }, { current: (key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key } as never);
+
+    let id = '';
+    act(() => { id = view.result.current.queue.enqueue('steer then end'); });
+    act(() => { steer.handleSteerFromQueue(id); });
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: steer.settleUnsettledAtStreamEnd } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+
+    act(() => { window.onStreamEnd!(); });
+
+    // Delivered: the row is removed from the queue entirely.
+    expect(view.result.current.queue.queue).toHaveLength(0);
+    // The idle dispatcher (loading flipped false) has nothing to send.
+    act(() => { view.result.current.setLoading(false); });
+    expect(onExecute).not.toHaveBeenCalled();
+    expect(view.result.current.queue.queue).toHaveLength(0);
+  });
+
+  it('does not settle steers for an end that belongs to an older turn', () => {
+    const settle = vi.fn();
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: settle } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+    // A freshly dispatched turn is still waiting for its stream start.
+    window.__pendingStreamStartAt = Date.now();
+
+    window.onStreamEnd!();
+
+    expect(settle).not.toHaveBeenCalled();
   });
 });

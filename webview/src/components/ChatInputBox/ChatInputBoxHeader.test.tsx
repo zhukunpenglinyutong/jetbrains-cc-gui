@@ -41,3 +41,34 @@ describe('ChatInputBoxHeader SDK status', () => {
     expect(onRetrySdkStatus).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('ChatInputBoxHeader steer wiring', () => {
+  it('renders the steer action when the handler and capability are passed through', () => {
+    const onSteer = vi.fn();
+    render(
+      <ChatInputBoxHeader
+        {...createProps()}
+        messageQueue={[{ id: 'q-1', content: 'queued', queuedAt: 1 }]}
+        onSteer={onSteer}
+        canSteer
+      />,
+    );
+
+    const steerButtons = document.querySelectorAll('.message-queue-steer');
+    expect(steerButtons).toHaveLength(1);
+    fireEvent.click(steerButtons[0]);
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('q-1');
+  });
+
+  it('does not render the steer action without the capability flag', () => {
+    render(
+      <ChatInputBoxHeader
+        {...createProps()}
+        messageQueue={[{ id: 'q-1', content: 'queued', queuedAt: 1 }]}
+        onSteer={vi.fn()}
+      />,
+    );
+
+    expect(document.querySelectorAll('.message-queue-steer')).toHaveLength(0);
+  });
+});

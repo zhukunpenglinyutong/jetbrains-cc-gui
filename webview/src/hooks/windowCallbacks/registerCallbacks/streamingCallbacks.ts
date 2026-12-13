@@ -210,6 +210,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     patchAssistantForStreaming,
   } = options;
 
+  // Steers share Java's single assistant row and delta buffers. The display
+  // projection in useMessageProcessing splits it without changing turn IDs.
+
   // ── Stream stall watchdog ──
   // Tracks the last time we received any streaming activity (delta or
   // updateMessages during streaming).  A periodic check auto-recovers
@@ -575,6 +578,13 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       // arrives, and without this the last tool card spins forever. Idempotent
       // (a no-op when everything is already resolved or already denied).
       finalizeUnresolvedToolUses();
+      // A turn that never streamed still ended: steers it never confirmed must
+      // stop waiting for a receipt (R1-1). Settlement is delivered, not requeue.
+      // While a freshly dispatched turn is still booting this end belongs to an
+      // older turn, so its attempts stay pending.
+      if (!(isPendingStreamStartActive() && !isSessionTransitionPreparing())) {
+        options.steerCallbacksRef?.current?.settleUnsettledAtStreamEnd();
+      }
       flushDeferredInterTurnOutput?.();
       return;
     }
@@ -987,6 +997,14 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       setLoading(false);
       setLoadingStartTime(null);
       setIsThinking(false);
+    }
+
+    // A steer this turn never confirmed will never get a receipt now: settle it
+    // as delivered (never requeue — the CLI may already have read it). The
+    // attempt map is session-scoped, so this settles only the turn that ended.
+    // A suppressed end belongs to an older turn, whose steers stay pending.
+    if (!suppressLoadingReset) {
+      options.steerCallbacksRef?.current?.settleUnsettledAtStreamEnd();
     }
 
     // Mark this turn as processed — idempotency guard for dual-path delivery
