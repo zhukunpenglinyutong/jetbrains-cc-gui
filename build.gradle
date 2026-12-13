@@ -495,6 +495,10 @@ tasks.register('installAiBridgeDependencies', Exec) {
     }
 }
 
+def isBridgeTest = { String path ->
+    !path.tokenize('/').contains('node_modules') && (path.endsWith('.test.js') || path.endsWith('.test.mjs'))
+}
+
 // Use system zip command to package ai-bridge, preserving file permissions
 tasks.register('packageAiBridge', Exec) {
     dependsOn('installAiBridgeDependencies')
@@ -531,7 +535,10 @@ tasks.register('packageAiBridge', Exec) {
             try {
                 Get-ChildItem -Path . -Recurse -Force | Where-Object {
                     $itemPath = $_.FullName
-                    $shouldExclude = $false
+                    $relative = $_.FullName.Substring((Get-Location).Path.Length + 1).Replace('\\', '/')
+                    $shouldExclude = -not $_.PSIsContainer -and
+                        ($relative.Split('/') -cnotcontains 'node_modules') -and
+                        ($relative.EndsWith('.test.js') -or $relative.EndsWith('.test.mjs'))
                     foreach ($pattern in $excludePatterns) {
                         if ($itemPath -like $pattern) {
                             $shouldExclude = $true
@@ -571,12 +578,36 @@ tasks.register('packageAiBridge', Exec) {
             '-x', '*/node_modules/.pnpm/*',
             '-x', '*/node_modules/@anthropic-ai/*',
             '-x', '*/node_modules/@openai/*'
+        doFirst {
+            // A global *.test.js glob would remove third-party files as well.
+            def tests = project.fileTree(aiBridgeDir) {
+                include '**/*.test.js', '**/*.test.mjs'
+                exclude '**/node_modules/**'
+            }.files.collect { aiBridgeDir.toPath().relativize(it.toPath()).toString() }
+            if (tests) {
+                args '-x'
+                args tests
+            }
+        }
     }
 
     doLast {
         if (aiBridgeArchive.exists()) {
             println "✓ ai-bridge.zip created: ${aiBridgeArchive.absolutePath}"
             println "  Size: ${aiBridgeArchive.length() / 1024 / 1024} MB"
+
+            new java.util.zip.ZipFile(aiBridgeArchive).withCloseable { archive ->
+                def entries = archive.entries().collect { it.name.replace('\\', '/') }.toSet()
+                def tests = entries.findAll(isBridgeTest)
+                def required = ['channel-manager.js', 'daemon.js', 'package.json', 'permission-handler.js',
+                                'channels/codex-channel.js', 'config/api-config.js', 'utils/stdin-utils.js',
+                                'services/codex/codex-appserver-service.js', 'node_modules/sql.js/package.json',
+                                'node_modules/smol-toml/package.json', 'node_modules/yaml/package.json']
+                def missing = required - entries
+                if (tests || missing) {
+                    throw new GradleException("Invalid bridge archive: bundled tests ${tests}, missing files ${missing}")
+                }
+            }
 
             // Generate ai-bridge.hash file (SHA-256)
             def digest = java.security.MessageDigest.getInstance('SHA-256')
