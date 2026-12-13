@@ -1,10 +1,12 @@
 package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.util.PluginIdeContext;
+import com.github.claudecodegui.util.TagExtractor;
 import com.github.claudecodegui.util.UserMessageSanitizer;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import com.intellij.openapi.diagnostic.Logger;
 
 /**
@@ -20,10 +22,11 @@ public class MessageParser {
      */
     public ClaudeSession.Message parseServerMessage(JsonObject msg) {
         String type = msg.has("type") ? msg.get("type").getAsString() : null;
-        JsonObject rawMessage = resolveRawMessage(msg);
+        JsonObject rawMessage = this.resolveRawMessage(msg);
+        boolean compactSummary = ("user".equals(type) || "assistant".equals(type)) && isCompactSummaryRaw(rawMessage);
 
         // Filter out isMeta messages
-        if (msg.has("isMeta") && msg.get("isMeta").getAsBoolean()) {
+        if (!compactSummary && msg.has("isMeta") && msg.get("isMeta").getAsBoolean()) {
             return null;
         }
 
@@ -40,11 +43,15 @@ public class MessageParser {
             return null;
         }
 
-        // Filter out command messages - only for user messages
-        // Assistant messages may contain these tags in code examples.
-        // Use rawMessage (not msg) so a normalized history envelope, whose "message"
-        // lives under "raw", is inspected the same way as a live SDK message; for live
-        // messages resolveRawMessage returns msg unchanged, so this is a no-op there.
+        if ("system".equals(type) && isCompactBoundaryRaw(rawMessage)) {
+            return new ClaudeSession.Message(ClaudeSession.Message.Type.SYSTEM, "", rawMessage);
+        }
+        // Summaries can quote command tags and context headings as transcript text.
+        if (compactSummary) {
+            ClaudeSession.Message.Type summaryType = "user".equals(type)
+                    ? ClaudeSession.Message.Type.USER : ClaudeSession.Message.Type.ASSISTANT;
+            return new ClaudeSession.Message(summaryType, this.extractMessageContent(msg), rawMessage);
+        }
         if (shouldFilterCommandMessage(rawMessage, type)) {
             return null;
         }
@@ -56,7 +63,11 @@ public class MessageParser {
         }
 
         if ("user".equals(type)) {
-            String content = UserMessageSanitizer.sanitizeClaudeUserFacingText(extractMessageContent(msg));
+            String extracted = this.extractMessageContent(msg);
+            // A flattened message can start with an attachment label even
+            // though its final text block is a complete slash command record.
+            boolean commandRecord = TagExtractor.extractTypedSlashCommand(extractLastUserText(rawMessage)) != null;
+            String content = commandRecord ? extracted : UserMessageSanitizer.sanitizeClaudeUserFacingText(extracted);
             JsonObject sanitizedRaw = sanitizeUserRawMessage(PluginIdeContext.visibleMessage(rawMessage));
             // Check if it contains a tool_result
             if (content == null || content.trim().isEmpty()) {
@@ -88,6 +99,18 @@ public class MessageParser {
             return msg.getAsJsonObject("raw");
         }
         return msg;
+    }
+
+    /** Whether this raw row carries the stats for a following summary. */
+    static boolean isCompactBoundaryRaw(JsonObject raw) {
+        return raw != null && raw.get("subtype") instanceof JsonPrimitive subtype
+                && subtype.isString() && "compact_boundary".equals(subtype.getAsString());
+    }
+
+    /** Whether this raw row is a persisted compaction summary. */
+    static boolean isCompactSummaryRaw(JsonObject raw) {
+        return raw != null && raw.get("isCompactSummary") instanceof JsonPrimitive summary
+                && summary.isBoolean() && summary.getAsBoolean();
     }
 
     /**
@@ -173,53 +196,42 @@ public class MessageParser {
             return false;
         }
 
-        // Editor selections may quote command tags. Only the final user input
-        // after removing plugin context can identify native bookkeeping rows.
+        String text = extractLastUserText(msg);
+        if (text == null || text.contains("<command-message>") && text.contains("</command-message>")) {
+            return false;
+        }
+        return text.contains("<command-name>")
+                || text.contains("<local-command-stdout>")
+                || text.contains("<local-command-stderr>")
+                || text.contains("<command-args>");
+    }
+
+    /** Read the final input text, since attachments and IDE context can precede a CLI command record. */
+    static String extractLastUserText(JsonObject msg) {
+        if (msg == null) {
+            return null;
+        }
+        // Editor selections may quote these tags, including in legacy trailing context.
         msg = PluginIdeContext.visibleMessage(msg);
         if (!msg.has("message") || !msg.get("message").isJsonObject()) {
-            return false;
+            return null;
         }
 
-        JsonObject message = msg.getAsJsonObject("message");
-        if (!message.has("content")) {
-            return false;
+        JsonElement contentElement = msg.getAsJsonObject("message").get("content");
+        if (contentElement instanceof JsonPrimitive text && text.isString()) {
+            return text.getAsString();
         }
-
-        JsonElement contentElement = message.get("content");
-        String contentStr = null;
-
-        if (contentElement.isJsonPrimitive()) {
-            contentStr = contentElement.getAsString();
-        } else if (contentElement.isJsonArray()) {
-            JsonArray contentArray = contentElement.getAsJsonArray();
+        if (contentElement instanceof JsonArray contentArray) {
             for (int i = contentArray.size() - 1; i >= 0; i--) {
-                JsonElement element = contentArray.get(i);
-                if (element.isJsonObject()) {
-                    JsonObject block = element.getAsJsonObject();
-                    if (block.has("type") && "text".equals(block.get("type").getAsString()) &&
-                        block.has("text")) {
-                        contentStr = block.get("text").getAsString();
-                        break;
-                    }
+                if (contentArray.get(i) instanceof JsonObject block
+                        && block.get("type") instanceof JsonPrimitive type && type.isString()
+                        && "text".equals(type.getAsString())
+                        && block.get("text") instanceof JsonPrimitive text && text.isString()) {
+                    return text.getAsString();
                 }
             }
         }
-
-        // Filter content with command tags (allow user input containing <command-message>)
-        if (contentStr != null) {
-            boolean hasCommandMessage = contentStr.contains("<command-message>") &&
-                contentStr.contains("</command-message>");
-            if (!hasCommandMessage && (
-                contentStr.contains("<command-name>") ||
-                contentStr.contains("<local-command-stdout>") ||
-                contentStr.contains("<local-command-stderr>") ||
-                contentStr.contains("<command-args>")
-            )) {
-                return true;
-            }
-        }
-
-        return false;
+        return null;
     }
 
     /**
@@ -237,14 +249,22 @@ public class MessageParser {
      * @return true when a history read could produce this row
      */
     static boolean isHistoryReproducible(ClaudeSession.Message message) {
+        if (message.type == ClaudeSession.Message.Type.SYSTEM) {
+            return isCompactBoundaryRaw(message.raw);
+        }
         if (message.type == ClaudeSession.Message.Type.ASSISTANT) {
             return message.content == null
                     || !NO_RESPONSE_REQUESTED.equals(message.content.trim());
         }
         if (message.type == ClaudeSession.Message.Type.USER) {
+            if (isCompactSummaryRaw(message.raw)) {
+                // The summary is a persisted user row; the command-tag filter
+                // exists for CLI bookkeeping, not for quoted transcript text.
+                return true;
+            }
             return message.raw == null || !shouldFilterCommandMessage(message.raw, "user");
         }
-        // ERROR bubbles, SYSTEM notices and other synthesized rows are never persisted.
+        // ERROR bubbles and other synthesized rows are never persisted.
         return false;
     }
 

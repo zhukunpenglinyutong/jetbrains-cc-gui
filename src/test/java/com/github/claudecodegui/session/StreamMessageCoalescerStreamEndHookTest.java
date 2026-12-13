@@ -5,6 +5,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import org.junit.Test;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -55,16 +56,20 @@ public class StreamMessageCoalescerStreamEndHookTest {
         }
     }
 
+    private static StreamMessageCoalescer coalescerFor(HandlerContext context) {
+        return new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
+            @Override public boolean callJavaScript(String name, String... args) { return true; }
+            @Override public boolean isDisposed() { return false; }
+            @Override public HandlerContext getHandlerContext() { return context; }
+        });
+    }
+
     /** Codex snapshots keep growing before the native turn reaches its terminal. */
     @Test
     public void codexTextAndThinkingSnapshotsAreCapturedDuringTheTurn() throws Exception {
         HandlerContext context = new HandlerContext(null, null, null, null, null);
         context.setCurrentProvider("codex");
-        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
-            @Override public boolean callJavaScript(String name, String... args) { return true; }
-            @Override public boolean isDisposed() { return false; }
-            @Override public HandlerContext getHandlerContext() { return context; }
-        });
+        StreamMessageCoalescer coalescer = coalescerFor(context);
         try {
             coalescer.onStreamStart();
             for (String type : List.of("text", "thinking")) {
@@ -87,6 +92,87 @@ public class StreamMessageCoalescerStreamEndHookTest {
                                 .getAsJsonObject().get(type).getAsString());
                 assertTrue(coalescer.isStreamActive());
             }
+        } finally {
+            coalescer.dispose();
+        }
+    }
+
+    /** Count source reads under the message lock, independent of asynchronous queue delivery. */
+    @Test
+    public void historyAndSnapshotStreamsNeedOnlyOneSourceWalkPerEnqueue() throws Exception {
+        List<Integer> reads = new ArrayList<>();
+        for (boolean streaming : new boolean[] {false, true}) {
+            HandlerContext context = new HandlerContext(null, null, null, null, null);
+            context.setCurrentProvider(streaming ? "codex" : "claude");
+            StreamMessageCoalescer coalescer = coalescerFor(context);
+            try {
+                if (streaming) {
+                    coalescer.onStreamStart();
+                }
+                for (int size : List.of(100, 1_000)) {
+                    List<ClaudeSession.Message> live = messages(size);
+                    ClaudeSession.Message last = live.get(size - 1);
+                    last.type = ClaudeSession.Message.Type.ASSISTANT;
+                    last.raw = new JsonObject();
+                    JsonArray blocks = new JsonArray();
+                    JsonObject block = new JsonObject();
+                    block.addProperty("type", "text");
+                    blocks.add(block);
+                    last.raw.add("content", blocks);
+                    var source = new AbstractList<ClaudeSession.Message>() {
+                        int reads;
+                        @Override public int size() { return live.size(); }
+                        @Override public ClaudeSession.Message get(int index) {
+                            reads++;
+                            return live.get(index);
+                        }
+                    };
+                    for (int step = 0; step <= 30; step++) {
+                        block.addProperty("text", "progress " + step);
+                        coalescer.enqueue(source);
+                        assertEquals(last.raw, capturedMessages(coalescer).get(size - 1).raw);
+                    }
+                    reads.add(source.reads);
+                }
+            } finally {
+                coalescer.dispose();
+            }
+        }
+        assertEquals("initial + 30 updates at 100 and 1000 rows, idle Claude then streaming Codex",
+                List.of(3_100, 31_000, 3_100, 31_000), reads);
+    }
+
+    @Test
+    public void deltaSuppressionRestartsAfterSwitchingChannelsAndResetting() throws Exception {
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("claude");
+        StreamMessageCoalescer coalescer = coalescerFor(context);
+        try {
+            List<ClaudeSession.Message> live = messages(1);
+            coalescer.onStreamStart();
+            coalescer.enqueue(live);
+            List<ClaudeSession.Message> first = capturedMessages(coalescer);
+            live.get(0).content = "delta";
+            coalescer.enqueue(live);
+            assertSame(first, capturedMessages(coalescer));
+
+            context.setCurrentProvider("codex");
+            coalescer.enqueue(live);
+            assertEquals("delta", capturedMessages(coalescer).get(0).content);
+            context.setCurrentProvider("claude");
+            live.get(0).content = "new baseline";
+            coalescer.enqueue(live);
+            assertEquals("new baseline", capturedMessages(coalescer).get(0).content);
+            live.get(0).content = "final";
+            coalescer.enqueue(live);
+            assertEquals("new baseline", capturedMessages(coalescer).get(0).content);
+            coalescer.flush(live, null);
+            assertEquals("final", capturedMessages(coalescer).get(0).content);
+            coalescer.resetStreamState();
+            coalescer.onStreamStart();
+            live.get(0).content = "next session";
+            coalescer.enqueue(live);
+            assertEquals("next session", capturedMessages(coalescer).get(0).content);
         } finally {
             coalescer.dispose();
         }
@@ -151,6 +237,11 @@ public class StreamMessageCoalescerStreamEndHookTest {
                     .getAsJsonObject().getAsJsonObject("input").get("command").getAsString());
             assertEquals("after", second.get(1).raw.getAsJsonArray("content").get(0)
                     .getAsJsonObject().getAsJsonObject("input").get("command").getAsString());
+            // Replaying to a new page must reuse the stable copy even if the live raw changed again.
+            input.addProperty("command", "not enqueued");
+            coalescer.resetDeliveryBaseline();
+            coalescer.flush(null);
+            assertSame(second, capturedMessages(coalescer));
             coalescer.resetStreamState();
             coalescer.enqueue(live);
             assertNotSame(second.get(0), capturedMessages(coalescer).get(0));
@@ -168,8 +259,11 @@ public class StreamMessageCoalescerStreamEndHookTest {
 
     @Test
     public void inPlaceToolMutationInvalidatesStructuralSignature() throws Exception {
-        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new CountingTarget());
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("claude");
+        StreamMessageCoalescer coalescer = coalescerFor(context);
         try {
+            coalescer.onStreamStart();
             List<ClaudeSession.Message> live = messages(1);
             JsonObject block = new JsonObject();
             block.addProperty("type", "tool_use");

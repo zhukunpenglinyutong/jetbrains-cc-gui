@@ -598,11 +598,12 @@ describe('useMessageSender - /context command', () => {
     expect(payload.permissionMode).toBe('plan');
   });
 
-  it('carries the gemini sandbox mode onto the send payload unchanged', () => {
+  it('carries gemini auto mode and independent geminiSandbox toggle onto the send payload', () => {
     const opts = createOptions({
       currentProvider: 'gemini',
       selectedModel: 'gemini-3.7-flash-high',
-      permissionMode: 'sandbox',
+      permissionMode: 'auto',
+      geminiSandbox: true,
     });
 
     const { result } = renderHook(() => useMessageSender(opts));
@@ -612,7 +613,24 @@ describe('useMessageSender - /context command', () => {
     });
 
     const payload = getBridgePayload('send_message');
-    expect(payload.permissionMode).toBe('sandbox');
+    expect(payload.permissionMode).toBe('auto');
+    expect(payload.geminiSandbox).toBe(true);
+  });
+
+  it('uses the Java tab sandbox while the reloaded Webview still has provisional settings', () => {
+    vi.stubGlobal('__CCGUI_RECOVERY_RELOAD__', true);
+    vi.stubGlobal('__CCGUI_RECOVERY_STATE_APPLIED__', false);
+    try {
+      const { result } = renderHook(() => useMessageSender(createOptions({
+        currentProvider: 'gemini',
+        geminiSandbox: false,
+      })));
+      act(() => result.current.handleSubmit('hello'));
+
+      expect(getBridgePayload('send_message')).not.toHaveProperty('geminiSandbox');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('includes explicit non-default Claude reasoning effort in plain message payload', () => {

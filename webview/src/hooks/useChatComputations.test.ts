@@ -37,6 +37,62 @@ describe('session tool result snapshots', () => {
   };
   const histories = {};
   const sessionRef = { current: 'session-a' };
+  const reply = (content: string): ClaudeMessage => ({
+    type: 'assistant', content, raw: { message: { content: [{ type: 'text', text: content }] } },
+  });
+
+  it.each(['claude', 'codex'])('skips historical block reads for 30 streaming %s text revisions', (provider) => {
+    const history = [user('earlier'), reply('done'), user('current')];
+    let reads = 0;
+    const read = (message: ClaudeMessage) => {
+      if (history.includes(message)) reads++;
+      return blocks(message);
+    };
+    const { result, rerender } = renderHook(({ messages, sessionId, streamingActive }) => useChatComputations({
+      t: translate, messages, mergedMessages: messages, subagentHistories: histories,
+      customSessionTitle: null, restoredSessionTitle: null, streamingActive,
+      currentProvider: provider, currentSessionId: sessionId, currentSessionIdRef: sessionRef,
+      getMessageText: text, getContentBlocks: read,
+    }), { initialProps: { messages: [...history, reply('')], sessionId: 'session-a', streamingActive: true } });
+    const agents = result.current.allSubagents;
+    reads = 0;
+    for (let i = 1; i <= 30; i++) {
+      rerender({ messages: [...history, reply('x'.repeat(i))], sessionId: 'session-a', streamingActive: true });
+    }
+    expect(reads).toBe(0);
+    expect(result.current.allSubagents).toBe(agents);
+    rerender({ messages: [...history, reply('new session')], sessionId: 'session-b', streamingActive: true });
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    rerender({ messages: [...history, reply('done')], sessionId: 'session-b', streamingActive: false });
+    expect(reads).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['claude', true], ['claude', false], ['codex', true],
+  ] as const)('avoids a second full subagent scan for %s (streaming=%s)', (provider, streamingActive) => {
+    const old = user('earlier request');
+    const history = [old, assistant([]), user('current')];
+    let reads = 0;
+    const read = (message: ClaudeMessage) => {
+      if (message === old) reads++;
+      return getContentBlocks(message);
+    };
+    const makeMessages = (step: number) => {
+      const tail = provider === 'codex' ? assistant([toolUse('tool', 'Read', {})]) : assistant([]);
+      return [...history, { ...tail, content: String(step) }];
+    };
+    const { rerender } = renderHook(({ messages }) => useChatComputations({
+      t: translate, messages, mergedMessages: messages, subagentHistories: histories,
+      customSessionTitle: null, restoredSessionTitle: null, streamingActive,
+      currentProvider: provider, currentSessionId: 'session-a', currentSessionIdRef: sessionRef,
+      getMessageText: text, getContentBlocks: read,
+    }), { initialProps: { messages: makeMessages(0) } });
+    reads = 0;
+    for (let step = 1; step <= 30; step++) rerender({ messages: makeMessages(step) });
+    expect(reads).toBeLessThanOrEqual(30);
+  });
+
   const mount = (messages: ClaudeMessage[], currentProvider = 'claude') => renderHook(
     ({ messages: current, sessionId }) => useChatComputations({
       t: translate, messages: current, mergedMessages: current,
@@ -46,6 +102,138 @@ describe('session tool result snapshots', () => {
     }),
     { initialProps: { messages, sessionId: 'session-a' } },
   );
+
+  const write = (filePath: string): ClaudeMessage => ({
+    type: 'assistant',
+    raw: { content: [toolUse('tool-1', 'Write', { file_path: filePath, content: 'same content' })] },
+  });
+
+  it.each([true, false])('isolates pending, failed and successful writes with reused ids (new turn=%s)', newTurn => {
+    const messages = [
+      user('first'), write('/proj/a.txt'), resultMessage('tool-1', 'File created successfully at: /proj/a.txt'),
+      ...(newTurn ? [user('second')] : []), write('/proj/b.txt'),
+    ];
+    const { result, rerender } = mount(messages);
+    const files = () => result.current.filteredFileChanges.map(row => [row.filePath, row.status]);
+    expect(files()).toEqual([['/proj/a.txt', 'A']]);
+    expect(result.current.filteredFileChanges[0].operations[0].creationPath).toBe('/proj/a.txt');
+    rerender({ messages: [...messages, resultMessage('tool-1', 'failed', true)], sessionId: 'session-a' });
+    expect(files()).toEqual([['/proj/a.txt', 'A']]);
+    rerender({ messages: [...messages, resultMessage('tool-1', 'updated')], sessionId: 'session-a' });
+    expect(files()).toEqual([['/proj/a.txt', 'A'], ['/proj/b.txt', 'M']]);
+    expect(result.current.filteredFileChanges[1].operations[0].oldStringKnown).toBe(false);
+  });
+
+  it('does not treat a creation receipt for another path as permission to delete', () => {
+    const { result } = mount([write('/proj/b.txt'), resultMessage('tool-1', 'File created successfully at: /proj/a.txt')]);
+    expect(result.current.filteredFileChanges).toMatchObject([{
+      filePath: '/proj/b.txt', status: 'M', operations: [{ oldStringKnown: false }],
+    }]);
+  });
+
+  it('declines overlapping writes to different paths with one ID and resumes at the next invocation', () => {
+    const { result } = mount([
+      write('/a'), write('/b'), resultMessage('tool-1', 'File created successfully at: /b'),
+      write('/c'), resultMessage('tool-1', 'File created successfully at: /c'),
+    ]);
+    expect(result.current.filteredFileChanges.map(row => row.filePath)).toEqual(['/c']);
+  });
+
+  it('does not borrow a creation receipt that predates the only visible call', () => {
+    const { result } = mount([resultMessage('tool-1', 'File created successfully at: /a'), user('next'), write('/a')]);
+    expect(result.current.filteredFileChanges).toEqual([]);
+  });
+
+  it('refuses destructive undo when the recorded creation path is relative', () => {
+    const { result } = mount([write('relative.txt'), resultMessage('tool-1', 'File created successfully at: relative.txt')]);
+    expect(result.current.filteredFileChanges).toMatchObject([{
+      status: 'M', operations: [{ oldStringKnown: false }],
+    }]);
+  });
+
+  it('keeps separate ledger keys when a tool id edits the same path twice', () => {
+    const { result } = mount([write('/a'), resultMessage('tool-1', 'File created successfully at: /a'),
+      user('second'), write('/a'), resultMessage('tool-1', 'updated')]);
+    const ops = result.current.filteredFileChanges[0].operations;
+    expect(ops).toHaveLength(2);
+    expect(ops[1].ledgerKey).not.toBe(ops[0].ledgerKey);
+    expect(ops[1].oldStringKnown).toBe(false);
+  });
+
+  it('refreshes the tool index for middle corrections and results hidden by normalized text', () => {
+    const first = user('first');
+    const last = user('last');
+    const original = resultMessage('tool', 'old');
+    const revised = resultMessage('tool', 'revised');
+    const { result, rerender } = mount([first, original, last, reply('a')]);
+    const update = (tail: ClaudeMessage) => rerender({
+      messages: [first, revised, last, tail], sessionId: 'session-a',
+    });
+    update(reply('b'));
+    expect(result.current.findToolResult('tool', 1)?.content).toBe('revised');
+    update({ type: 'assistant', raw: {
+      content: [{ type: 'tool_result', tool_use_id: 'hidden', content: 'success' }],
+      message: { content: [{ type: 'text', text: 'c' }] },
+    } });
+    expect(result.current.findToolResult('hidden', 3)?.content).toBe('success');
+    update(reply('d'));
+    expect(result.current.findToolResult('hidden', 3)).toBeNull();
+  });
+
+  it('refreshes rewind candidates when a streaming text tail gains or loses an edit', () => {
+    const prompt = user('edit');
+    const { result, rerender } = mount([prompt, reply('starting')]);
+    const edit: ClaudeMessage = { type: 'assistant', raw: {
+      message: { content: [toolUse('edit', 'Edit', { file_path: '/project/file.txt' })] },
+    } };
+    rerender({ messages: [prompt, edit], sessionId: 'session-a' });
+    expect(result.current.rewindableMessages).toMatchObject([{ message: prompt, messagesAfterCount: 1 }]);
+    rerender({ messages: [prompt, reply('done')], sessionId: 'session-a' });
+    expect(result.current.rewindableMessages).toEqual([]);
+  });
+
+  it('keeps results from hidden rows while counting rewind positions in visible rows', () => {
+    const hidden = resultMessage('earlier', 'receipt');
+    const prompt = user('edit');
+    const edit: ClaudeMessage = { type: 'assistant', raw: {
+      content: [toolUse('edit', 'Edit', { file_path: '/project/file.txt' })],
+    } };
+    const { result, rerender } = renderHook((tail: ClaudeMessage) => useChatComputations({
+      t: translate, messages: [hidden, prompt, edit, tail], mergedMessages: [prompt, edit, tail],
+      subagentHistories: histories, customSessionTitle: null, restoredSessionTitle: null, streamingActive: true,
+      currentProvider: 'claude', currentSessionId: 'session-a', currentSessionIdRef: sessionRef,
+      getMessageText: text, getContentBlocks: blocks,
+    }), { initialProps: reply('partial') });
+    const rewind = result.current.rewindableMessages;
+    rerender(reply('longer'));
+    expect(result.current.findToolResult('earlier', 0)?.content).toBe('receipt');
+    expect(result.current.rewindableMessages).toBe(rewind);
+    expect(rewind).toMatchObject([{ messageIndex: 0, message: prompt, messagesAfterCount: 2 }]);
+  });
+
+  it('applies background completions while the streamed text reuses the tool history', () => {
+    const history = [user('start'), assistant([toolUse('agent', 'Agent', {
+      subagent_type: 'research', description: 'Check a file', prompt: 'Read', run_in_background: true,
+    })]), user('continue')];
+    const { result, rerender } = renderHook(({ tail, subagentHistories }) => {
+      const messages = [...history, tail];
+      return useChatComputations({
+        t: translate, messages, mergedMessages: messages, subagentHistories,
+        customSessionTitle: null, restoredSessionTitle: null, streamingActive: true,
+        currentProvider: 'claude', currentSessionId: 'session-a', currentSessionIdRef: sessionRef,
+        getMessageText: text, getContentBlocks,
+      });
+    }, { initialProps: { tail: reply('partial'), subagentHistories: histories } });
+    expect(result.current.subagents).toMatchObject([{ id: 'agent', status: 'running' }]);
+    rerender({ tail: reply('longer'), subagentHistories: {
+      agent: { success: true, completed: true, resultText: 'found it' },
+    } });
+    expect(result.current.subagents).toMatchObject([{ status: 'completed', resultText: 'found it' }]);
+    rerender({ tail: assistant([toolUse('plan', 'TodoWrite', {
+      todos: [{ content: 'verify', status: 'pending' }],
+    })]), subagentHistories: histories });
+    expect(result.current.globalTodos).toMatchObject([{ content: 'verify' }]);
+  });
 
   it('keeps lookups stable across 30 text deltas while pending lookups stay empty', () => {
     const completed = resultMessage('done', 'ok');
@@ -58,6 +246,19 @@ describe('session tool result snapshots', () => {
       expect(result.current.getToolResultRaw).toBe(rawLookup);
       expect(lookup('pending', 0)).toBeNull();
     }
+  });
+
+  it('keeps background agents in scope while newer tools run, but narrows synchronous work', () => {
+    const agent = (background: boolean): ClaudeMessage => ({
+      type: 'assistant', raw: { content: [toolUse('agent', 'Agent', {
+        subagent_type: 'research', description: 'Check a file', prompt: 'Read', run_in_background: background,
+      })] },
+    });
+    const latest: ClaudeMessage[] = [user('next'), { type: 'assistant', raw: { content: [toolUse('read', 'Read', {})] } }];
+    const { result, rerender } = mount([user('first'), agent(true), ...latest]);
+    expect(result.current.allSubagents).toMatchObject([{ isAsync: true }]);
+    rerender({ messages: [user('first'), agent(false), ...latest], sessionId: 'session-a' });
+    expect(result.current.allSubagents).toEqual([]);
   });
 
   it('replaces revised results without mutating previously captured snapshots', () => {

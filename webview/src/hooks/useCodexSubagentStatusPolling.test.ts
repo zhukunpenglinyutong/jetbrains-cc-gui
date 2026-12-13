@@ -163,7 +163,7 @@ describe('useCodexSubagentStatusPolling', () => {
   });
 
   describe('Story 1.11: Gemini polling', () => {
-    it('AC4: polls running Gemini subagents with agentId every 2 seconds', () => {
+    it('AC4: polls running Gemini subagents with agentId or toolUseId every 2 seconds', () => {
       const geminiSubagent = (id: string, agentId?: string): SubagentInfo => ({
         id,
         type: 'Full-Stack Developer',
@@ -178,7 +178,8 @@ describe('useCodexSubagentStatusPolling', () => {
         useCodexSubagentStatusPolling({
           subagents: [
             geminiSubagent('call-1', 'ac5686b0-9ad8-4a25-b988-14b42f175f7f'),
-            geminiSubagent('call-2-no-id'), // No agentId — should not be polled
+            geminiSubagent('call-2-no-id'), // No agentId yet — polled by toolUseId for parent DB resolution
+            geminiSubagent(''), // Missing toolUseId — skipped
           ],
           currentSessionId: 'gemini-parent-session',
           currentProvider: 'gemini',
@@ -195,6 +196,7 @@ describe('useCodexSubagentStatusPolling', () => {
       });
       expect(parsed.agents).toEqual([
         { toolUseId: 'call-1', agentId: 'ac5686b0-9ad8-4a25-b988-14b42f175f7f' },
+        { toolUseId: 'call-2-no-id' },
       ]);
 
       // The Gemini response settles the pending request like a Codex one does.

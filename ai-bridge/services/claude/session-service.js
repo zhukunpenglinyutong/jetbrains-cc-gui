@@ -435,8 +435,21 @@ function isTurnStart(message) {
     message &&
     message.type === 'user' &&
     typeof message.uuid === 'string' &&
-    !isInterruptionMarker(message)
+    message.isCompactSummary !== true &&
+    message.isMeta !== true &&
+    !isInterruptionMarker(message) &&
+    !/^\s*<local-command-(?:caveat|std(?:out|err))>/.test(extractTextContent(message))
   );
+}
+
+function isCompactCommandRecord(message) {
+  const content = message.message?.content;
+  // Structured input can carry editor context before the command record.
+  const text = Array.isArray(content)
+    ? content.findLast(block => block?.type === 'text' && typeof block.text === 'string')?.text
+    : content;
+  return typeof text === 'string'
+    && /^<command-name>\/compact<\/command-name>\s*<command-message>compact<\/command-message>/.test(text.trimStart());
 }
 
 /** The trimmed value when it is a non-blank string, null otherwise. */
@@ -535,23 +548,27 @@ export function buildSessionMessagesPagePayload(sessionFile, beforeTurn = null, 
       return [msg];
     });
 
-  // Group messages into turns. A turn starts at a user message and includes
-  // all following assistant/tool messages until the next user message.
+  // Manual compact writes the boundary and summary ahead of the command.
+  // Keep that group on one page so the card still has its stats and command.
+  // An automatic compact stays with the turn that triggered it.
   const turns = [];
   let currentTurn = null;
+  let awaitingCompactCommand = false;
   for (const msg of messages) {
-    if (isTurnStart(msg)) {
+    const manualBoundary = msg.type === 'system' && msg.subtype === 'compact_boundary'
+      && msg.compactMetadata?.trigger === 'manual';
+    const userTurn = isTurnStart(msg);
+    const continuingCompact = awaitingCompactCommand && userTurn && isCompactCommandRecord(msg);
+    if (manualBoundary || (userTurn && !continuingCompact)) {
       if (currentTurn !== null) {
         turns.push(currentTurn);
       }
-      currentTurn = [msg];
-    } else if (currentTurn !== null) {
-      currentTurn.push(msg);
-    } else {
-      // Messages before the first user message (e.g. system records) form
-      // their own implicit turn so they are not lost.
-      currentTurn = [msg];
+      currentTurn = [];
     }
+    if (manualBoundary || userTurn) {
+      awaitingCompactCommand = manualBoundary;
+    }
+    (currentTurn ??= []).push(msg);
   }
   if (currentTurn !== null) {
     turns.push(currentTurn);

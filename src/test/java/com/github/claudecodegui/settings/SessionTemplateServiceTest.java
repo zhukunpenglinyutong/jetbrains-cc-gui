@@ -11,6 +11,23 @@ import java.util.List;
 public class SessionTemplateServiceTest {
 
     @Test
+    public void geminiSandboxSurvivesXmlAndDefensiveCopiesIndependentlyOfMode() {
+        for (Boolean enabled : new Boolean[]{true, false, null}) {
+            SessionTemplate template = new SessionTemplate("gemini", "gemini", "auto",
+                    "plan", null, "/workspace", false);
+            template.setGeminiSandbox(enabled);
+            SessionTemplateService original = new SessionTemplateService();
+            original.saveTemplate(template);
+            SessionTemplateService restored = new SessionTemplateService();
+            restored.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(original.getState()),
+                    SessionTemplateService.State.class));
+            SessionTemplate loaded = restored.getAllTemplates().get(0);
+            Assert.assertEquals(enabled, loaded.getGeminiSandbox());
+            Assert.assertEquals("plan", loaded.getPermissionMode());
+        }
+    }
+
+    @Test
     public void ultracodeRoundTripRemainsIndependentOfReasoningEffort() {
         SessionTemplate template = new SessionTemplate("ultra", "claude", "claude-sonnet-5",
                 "default", "high", "/workspace", false);

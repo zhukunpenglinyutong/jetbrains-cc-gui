@@ -77,16 +77,21 @@ public class InteractiveDiffManager {
         CompletableFuture<DiffResult> resultFuture = new CompletableFuture<>();
 
         if (project.isDisposed()) {
-            resultFuture.complete(DiffResult.reject());
+            resultFuture.complete(DiffResult.dismiss());
             return resultFuture;
         }
 
         ApplicationManager.getApplication().invokeLater(() -> {
+            // The project can close between scheduling and the EDT opening the editor.
+            if (project.isDisposed()) {
+                resultFuture.complete(DiffResult.dismiss());
+                return;
+            }
             try {
                 showInteractiveDiffInternal(project, request, resultFuture);
             } catch (Exception e) {
                 LOG.error("Failed to show interactive diff", e);
-                resultFuture.complete(DiffResult.reject());
+                failToOpenDiff(request, resultFuture, e);
             }
         });
 
@@ -149,7 +154,7 @@ public class InteractiveDiffManager {
                 proposedDiffContent = (DocumentContent) fallbackContent;
             } else {
                 LOG.error("Failed to create DocumentContent for diff");
-                resultFuture.complete(DiffResult.reject());
+                failToOpenDiff(request, resultFuture, new IllegalStateException(ClaudeCodeGuiBundle.message("diff.openFailed")));
                 return;
             }
         }
@@ -307,9 +312,25 @@ public class InteractiveDiffManager {
         });
 
         // Show the diff
-        DiffManagerEx.getInstance().showDiffBuiltin(project, diffRequestChain, DiffDialogHints.DEFAULT);
+        try {
+            DiffManagerEx.getInstance().showDiffBuiltin(project, diffRequestChain, DiffDialogHints.DEFAULT);
+        } catch (RuntimeException failure) {
+            actionApplied.set(true);
+            cancelPendingRejectTask(rejectFutureRef);
+            connection.disconnect();
+            throw failure;
+        }
 
         LOG.info("Interactive diff opened for: " + request.getFilePath());
+    }
+
+    private static void failToOpenDiff(InteractiveDiffRequest request, CompletableFuture<DiffResult> resultFuture, Exception failure) {
+        // Permission reviews fail closed. An edit review may undo files only after a user rejection.
+        if (request.isReadOnly()) {
+            resultFuture.complete(DiffResult.reject());
+        } else {
+            resultFuture.completeExceptionally(failure);
+        }
     }
 
     /**

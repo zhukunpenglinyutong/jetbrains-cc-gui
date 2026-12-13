@@ -8,8 +8,8 @@ import {
 } from '../../../utils/geminiIdleReap';
 
 /**
- * Gemini idle-reap window card (Settings → CLI, shown under the Gemini CLI row
- * when the CLI is installed).
+ * Gemini idle-reap window field (Settings → CLI, shown in the expanded details
+ * of an installed Gemini CLI row).
  *
  * Talks to the Java settings chain (SettingsHandler → ProjectConfigHandler →
  * CodemossSettingsService):
@@ -63,6 +63,7 @@ const GeminiIdleReapCard = () => {
   // What the input displays; only commit() turns it into a persisted value.
   const [draft, setDraft] = useState('');
   const label = t('settings.gemini.idleReapLabel');
+  const helpText = t('settings.gemini.idleReapHelp');
 
   useEffect(() => {
     const previous = window.updateGeminiIdleReapMinutes;
@@ -104,25 +105,14 @@ const GeminiIdleReapCard = () => {
   }, [minutes]);
 
   return (
-    <div className={styles.cliCard} data-testid="gemini-idle-reap-card">
-      <div className={styles.cliMain}>
-        <div className={styles.cliIcon}>
-          <span className="codicon codicon-watch" aria-hidden="true" />
-        </div>
-        <span className={styles.cliName} title={label}>
-          {label}
-        </span>
-        <span className={styles.cliMeta} title={t('settings.gemini.idleReapHelp')}>
-          {t('settings.gemini.idleReapHelp')}
-        </span>
-      </div>
-
-      <div className={styles.cliActions}>
-        {minutes === 0 && (
+    <div className={styles.idleReapField} data-testid="gemini-idle-reap-card">
+      <div className={styles.idleReapRow}>
+        <span className={styles.idleReapLabel}>{label}</span>
+        {minutes === 0 ? (
           <span className={`${styles.statusBadge} ${styles.missing}`}>
             {t('settings.gemini.idleReapDisabled')}
           </span>
-        )}
+        ) : null}
         <input
           type="number"
           className={styles.idleReapInput}
@@ -132,7 +122,7 @@ const GeminiIdleReapCard = () => {
           value={draft}
           disabled={minutes === null}
           aria-label={label}
-          title={t('settings.gemini.idleReapHelp')}
+          title={helpText}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => {
@@ -146,6 +136,7 @@ const GeminiIdleReapCard = () => {
           }}
         />
       </div>
+      <p className={styles.idleReapHelp}>{helpText}</p>
     </div>
   );
 };

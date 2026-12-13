@@ -561,6 +561,29 @@ test('buildSessionMessagesPagePayload never splits a turn across pages', () => {
   }
 });
 
+test('history pagination keeps the compact boundary, summary and slash command together', (t) => {
+  const { tempDir, file } = writeTurnFixture(2);
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const entries = [
+    { type: 'system', subtype: 'compact_boundary', uuid: 'boundary', compactMetadata: { trigger: 'manual', preTokens: 95 } },
+    { type: 'user', uuid: 'summary', isCompactSummary: true, message: { content: 'Compact summary' } },
+    { type: 'user', uuid: 'caveat', isMeta: true, message: { content: '<local-command-caveat>Local</local-command-caveat>' } },
+    { type: 'user', uuid: 'command', message: { content: [
+      { type: 'text', text: 'Injected IDE context' },
+      { type: 'text', text: '<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>' },
+    ] } },
+    { type: 'user', uuid: 'stdout', message: { content: '<local-command-stdout>Compacted</local-command-stdout>' } },
+    { type: 'user', uuid: 'later', message: { content: 'A new request' } },
+  ];
+  fs.appendFileSync(file, entries.map(row => JSON.stringify(row)).join('\n') + '\n');
+
+  const latest = buildSessionMessagesPagePayload(file, null, 1);
+  assert.deepEqual(latest.messages.map(row => row.uuid), ['later']);
+  const compact = buildSessionMessagesPagePayload(file, latest.fromTurn, 1);
+  assert.deepEqual(compact.messages.map(row => row.uuid), ['boundary', 'summary', 'caveat', 'command', 'stdout']);
+  assert.equal(compact.fromTurn, 2);
+});
+
 test('extractSessionTitle follows the CLI resume-picker priority', () => {
   const userPrompt = (uuid, text) => ({
     type: 'user', uuid, message: { role: 'user', content: text },

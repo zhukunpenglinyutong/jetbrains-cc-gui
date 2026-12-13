@@ -44,6 +44,8 @@ export interface ConversationSearchHandle {
  * the message list to unfold all earlier collapsed messages.
  */
 export interface MessageListRevealHandle {
+  /** Reveal the given zero-based human turn without loading any history from disk. */
+  revealTurn: (turn: number) => void;
   /** Reveal every message currently hidden behind the "show earlier" indicator. */
   revealAll: () => number;
 }

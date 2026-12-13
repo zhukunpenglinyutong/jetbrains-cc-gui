@@ -18,6 +18,13 @@ test('Claude dispatches compact and custom commands with per-turn IDE context', 
   const { query } = await import(pathToFileURL(sdkPath).href);
   const requests = [];
   const events = [];
+  const outputEvents = [];
+  const log = console.log;
+  t.mock.method(console, 'log', (...args) => {
+    if (args[0] === '[MESSAGE]') outputEvents.push(JSON.parse(args[1]));
+    log(...args);
+  });
+  const summaryText = 'Fixture conversation summary quoting <task-notification> as text.';
   let launches = 0;
   const server = createServer(async (req, res) => {
     let raw = '';
@@ -31,7 +38,7 @@ test('Claude dispatches compact and custom commands with per-turn IDE context', 
     requests.push(payload);
     const message = {
       id: `msg_command_${requests.length}`, type: 'message', role: 'assistant', model: payload.model,
-      content: [{ type: 'text', text: 'Fixture conversation summary.' }],
+      content: [{ type: 'text', text: summaryText }],
       stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 },
     };
     if (!payload.stream) {
@@ -107,6 +114,9 @@ test('Claude dispatches compact and custom commands with per-turn IDE context', 
   assert.ok(events.some(event => event.type === 'system' && event.subtype === 'compact_boundary'),
     'the native CLI must compact instead of answering the literal slash command');
   assert.ok(requests.some(request => JSON.stringify(request.messages).includes(customInstructions)));
+  assert.ok(outputEvents.some(event => event.type === 'user' && event.isCompactSummary === true
+    && JSON.stringify(event.message?.content).includes(summaryText)),
+    'a summary quoting task protocol must reach Java as a compact card');
 
   const beforeCustom = requests.length;
   await send('/fixture-command command-argument');

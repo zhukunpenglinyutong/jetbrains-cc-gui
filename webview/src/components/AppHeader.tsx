@@ -53,7 +53,6 @@ export const AppHeader = ({ sessionTitle, onNewSession, onUpdateHistoryTitle, on
       currentView={currentView}
       sessionTitle={sessionTitle}
       t={t}
-      onBack={() => setCurrentView('chat')}
       onNewSession={onNewSession}
       onNewTab={() => sendBridgeEvent('create_new_tab')}
       onHistory={() => setCurrentView('history')}

@@ -4,6 +4,7 @@ import com.github.claudecodegui.handler.provider.ModelProviderHandler;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.provider.common.SessionHistoryIncompleteException;
 import com.github.claudecodegui.provider.common.SessionHistoryNotFoundException;
+import com.github.claudecodegui.util.TagExtractor;
 import com.github.claudecodegui.util.TokenUsageUtils;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -13,6 +14,7 @@ import com.intellij.openapi.project.Project;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -342,19 +344,34 @@ public class SessionMessageOrchestrator {
         if (!retry) {
             liveNarrativeRetryAttempt.set(0);
         }
-        String requestedSessionId = state.getSessionId();
-        if (requestedSessionId == null) {
-            return CompletableFuture.completedFuture(null);
-        }
-        String requestedCwd = state.getCwd();
-        String requestedProvider = state.getProvider();
+        String requestedSessionId;
+        String requestedCwd;
+        String requestedProvider;
         Object loadingToken = new Object();
+        BooleanSupplier ownsLoad;
         List<ClaudeSession.Message> messagesBeforeLoad;
+        HistoryContent contentBeforeLoad;
         synchronized (state.getMessageStateLock()) {
+            requestedSessionId = state.getSessionId();
+            if (requestedSessionId == null) {
+                return CompletableFuture.completedFuture(null);
+            }
             if (!updateSharedLoadingState && state.isLoading()) {
                 return CompletableFuture.failedFuture(new HistoryLoadNotCommittedException());
             }
+            requestedCwd = state.getCwd();
+            requestedProvider = state.getProvider();
+            // The same ID can be rebound, and a newer load may have committed an empty list.
+            Object turnOwner = state.getTurnOwner();
+            long committedLoads = committedHistoryLoads.get();
+            ownsLoad = () -> (updateSharedLoadingState ? state.ownsLoading(loadingToken) : !state.isLoading())
+                    && state.isCurrentTurn(turnOwner)
+                    && committedLoads == committedHistoryLoads.get()
+                    && Objects.equals(requestedSessionId, state.getSessionId())
+                    && Objects.equals(requestedCwd, state.getCwd())
+                    && Objects.equals(requestedProvider, state.getProvider());
             messagesBeforeLoad = state.getMessages();
+            contentBeforeLoad = historyContent(messagesBeforeLoad);
             if (updateSharedLoadingState) {
                 state.claimLoading(loadingToken);
                 callbackFacade.notifyStateChange(state.isBusy(), state.isLoading(), state.getError());
@@ -403,8 +420,7 @@ public class SessionMessageOrchestrator {
                 boolean keptOlderLivePrefix = false;
                 checkHistoryLoadCancellation(cancellation);
                 synchronized (state.getMessageStateLock()) {
-                    if (!ownsHistoryLoad(loadingToken, requestedSessionId, requestedCwd, requestedProvider,
-                            updateSharedLoadingState)) {
+                    if (!ownsLoad.getAsBoolean()) {
                         LOG.info("Ignoring history result for a session that changed while loading");
                         requireRestoreCommit(updateSharedLoadingState);
                         return;
@@ -423,8 +439,8 @@ public class SessionMessageOrchestrator {
                     // A full fallback can lag the writer just like a page; neither may erase live narrative.
                     if ("claude".equals(requestedProvider)
                             && !historyKeepsLiveNarrative(loadedMessages, currentMessages, alignedAnchorIndex)) {
-                        LOG.warn("Ignoring history result that has not persisted the live narrative");
-                        scheduleLiveNarrativeRetry(requestedSessionId);
+                        LOG.warn("Ignoring history result that has not persisted the live narrative or compaction");
+                        this.scheduleLiveNarrativeRetry(requestedSessionId);
                         requireRestoreCommit(updateSharedLoadingState);
                         return;
                     }
@@ -498,11 +514,10 @@ public class SessionMessageOrchestrator {
                 }
             } catch (SessionHistoryNotFoundException e) {
                 checkHistoryLoadCancellation(cancellation);
-                // A missing history file is an explicit stale-session signal, so unlike
-                // the stale-result guards above it clears the live transcript.
+                // A missing file only retires the transcript that initiated this read.
                 synchronized (state.getMessageStateLock()) {
-                    if (!ownsHistoryLoad(loadingToken, requestedSessionId, requestedCwd, requestedProvider,
-                            updateSharedLoadingState)) {
+                    if (!ownsLoad.getAsBoolean() || !messagesBeforeLoad.equals(state.getMessages())
+                            || !contentBeforeLoad.equals(historyContent(messagesBeforeLoad))) {
                         requireRestoreCommit(updateSharedLoadingState);
                         return;
                     }
@@ -518,8 +533,7 @@ public class SessionMessageOrchestrator {
                     throw new CompletionException(e);
                 }
                 synchronized (state.getMessageStateLock()) {
-                    if (!ownsHistoryLoad(loadingToken, requestedSessionId, requestedCwd, requestedProvider,
-                            updateSharedLoadingState)) {
+                    if (!ownsLoad.getAsBoolean()) {
                         requireRestoreCommit(updateSharedLoadingState);
                         return;
                     }
@@ -537,8 +551,7 @@ public class SessionMessageOrchestrator {
                 throw new CompletionException(e);
             } catch (Exception e) {
                 synchronized (state.getMessageStateLock()) {
-                    if (!ownsHistoryLoad(loadingToken, requestedSessionId, requestedCwd, requestedProvider,
-                            updateSharedLoadingState)) {
+                    if (!ownsLoad.getAsBoolean()) {
                         requireRestoreCommit(updateSharedLoadingState);
                         return;
                     }
@@ -670,7 +683,8 @@ public class SessionMessageOrchestrator {
      * <p>Missing history retires the session identity and cached transcript.</p>
      */
     public CompletableFuture<Void> loadEarlierClaudeHistoryPage(String sessionId, String cwd, int beforeTurn) {
-        long requestedVersion;
+        BooleanSupplier awaitsPage;
+        BooleanSupplier ownsPage;
         List<ClaudeSession.Message> messageOwnersBeforeRead;
         List<ClaudeSession.Message> messagesBeforeRead;
         synchronized (this.state.getMessageStateLock()) {
@@ -689,7 +703,13 @@ public class SessionMessageOrchestrator {
                 this.callbackFacade.notifyClaudeHistoryPageError(sessionId, "History cursor is obsolete; retry the earlier page");
                 return CompletableFuture.completedFuture(null);
             }
-            requestedVersion = this.claudeHistoryVersion;
+            long requestedVersion = this.claudeHistoryVersion;
+            // Normal prepends can coexist with a new turn, but never with a new session binding.
+            SessionExecutionState binding = state.getExecutionState();
+            // A new turn can rebind the same session; no newer page settled the webview's spinner then.
+            awaitsPage = () -> requestedVersion == this.claudeHistoryVersion
+                    && this.recognizesClaudeHistorySession(sessionId, cwd);
+            ownsPage = () -> binding == state.getExecutionState() && awaitsPage.getAsBoolean();
             messageOwnersBeforeRead = this.state.getMessages();
             // Streams grow existing rows in place, so identities alone cannot protect a reset.
             messagesBeforeRead = this.state.getMessagesSnapshot();
@@ -703,8 +723,7 @@ public class SessionMessageOrchestrator {
                             : "History page query failed";
                     LOG.warn("Failed to load earlier Claude history page: " + error);
                     synchronized (this.state.getMessageStateLock()) {
-                        if (this.recognizesClaudeHistorySession(sessionId, cwd)
-                                && requestedVersion == this.claudeHistoryVersion) {
+                        if (awaitsPage.getAsBoolean()) {
                             this.callbackFacade.notifyClaudeHistoryPageError(sessionId, error);
                         }
                     }
@@ -721,10 +740,11 @@ public class SessionMessageOrchestrator {
                 ClaudeHistoryLoad historyLoad = new ClaudeHistoryLoad(List.of(), page);
                 Set<String> loadedStructure = MessageStructure.structuralBlockKeys(newMessages);
                 synchronized (this.state.getMessageStateLock()) {
-                    if (!this.recognizesClaudeHistorySession(sessionId, cwd)
-                            || requestedVersion != this.claudeHistoryVersion) {
-                        // The winning commit already settled the old page's spinner. Its late
-                        // reply must not settle a newer request or report an obsolete failure.
+                    if (!ownsPage.getAsBoolean()) {
+                        // A winning commit already settled the spinner; a rebind did not.
+                        if (awaitsPage.getAsBoolean()) {
+                            this.callbackFacade.notifyClaudeHistoryPageError(sessionId, "History changed while loading; retry the earlier page");
+                        }
                         return;
                     }
                     // The cursor is meaningful only for the transcript that requested it.
@@ -759,8 +779,16 @@ public class SessionMessageOrchestrator {
                 }
             } catch (SessionHistoryNotFoundException e) {
                 synchronized (this.state.getMessageStateLock()) {
-                    if (!this.recognizesClaudeHistorySession(sessionId, cwd)
-                            || requestedVersion != this.claudeHistoryVersion) {
+                    if (!ownsPage.getAsBoolean()) {
+                        if (awaitsPage.getAsBoolean()) {
+                            this.callbackFacade.notifyClaudeHistoryPageError(sessionId, "History changed while loading; retry the earlier page");
+                        }
+                        return;
+                    }
+                    List<ClaudeSession.Message> currentMessages = state.getMessages();
+                    if (!messageOwnersBeforeRead.equals(currentMessages)
+                            || !historyHasNotChangedSinceRead(messagesBeforeRead, currentMessages)) {
+                        this.callbackFacade.notifyClaudeHistoryPageError(sessionId, "History changed while loading; retry the earlier page");
                         return;
                     }
                     // Settle the old page before its identity disappears from the frontend.
@@ -771,8 +799,7 @@ public class SessionMessageOrchestrator {
             } catch (Exception e) {
                 LOG.warn("Failed to load earlier Claude history page: " + e.getMessage(), e);
                 synchronized (this.state.getMessageStateLock()) {
-                    if (this.recognizesClaudeHistorySession(sessionId, cwd)
-                            && requestedVersion == this.claudeHistoryVersion) {
+                    if (awaitsPage.getAsBoolean()) {
                         this.callbackFacade.notifyClaudeHistoryPageError(sessionId, e.getMessage());
                     }
                 }
@@ -880,6 +907,11 @@ public class SessionMessageOrchestrator {
             List<ClaudeSession.Message> currentMessages,
             int anchorIndex
     ) {
+        // Stable UUIDs establish that both compaction rows reached disk, even
+        // when the persisted summary is normalized after the SDK delivered it.
+        if (!historyKeepsCompactionRows(loadedMessages, currentMessages.subList(anchorIndex + 1, currentMessages.size()))) {
+            return false;
+        }
         int loadedAnchorIndex = anchorIndex < 0 ? -1
                 : indexOfHistoryUuid(loadedMessages, historyMessageUuid(currentMessages.get(anchorIndex)));
         // An image-only send or an unpatched first request can have no UUID at all.
@@ -887,20 +919,19 @@ public class SessionMessageOrchestrator {
         int nextLoadedIndex = loadedAnchorIndex + 1;
         for (int i = anchorIndex + 1; i < currentMessages.size(); i++) {
             ClaudeSession.Message live = currentMessages.get(i);
-            if (!MessageParser.isHistoryReproducible(live)) {
+            if (!MessageParser.isHistoryReproducible(live) || skipsNarrativeComparison(live)) {
                 continue;
             }
-            boolean syntheticResult = isHistoryToolResult(live);
-            String text = historyTextContent(live);
-            boolean carriesText = !text.isBlank() && !syntheticResult;
+            String text = historyComparableText(live);
+            boolean carriesText = !text.isBlank();
             String thinking = historyThinkingContent(live);
-            if (syntheticResult || !carriesText && thinking.isEmpty() && live.type != ClaudeSession.Message.Type.USER) {
+            if (!carriesText && thinking.isEmpty() && live.type != ClaudeSession.Message.Type.USER) {
                 continue;
             }
             boolean matched = false;
             while (nextLoadedIndex < loadedMessages.size()) {
                 ClaudeSession.Message loaded = loadedMessages.get(nextLoadedIndex++);
-                if (isHistoryToolResult(loaded)) {
+                if (skipsNarrativeComparison(loaded)) {
                     continue;
                 }
                 if (loaded.type != live.type) {
@@ -911,13 +942,13 @@ public class SessionMessageOrchestrator {
                     }
                     continue;
                 }
-                StringBuilder loadedText = new StringBuilder(historyTextContent(loaded));
+                StringBuilder loadedText = new StringBuilder(historyComparableText(loaded));
                 StringBuilder loadedThinking = new StringBuilder(historyThinkingContent(loaded));
                 // Automatic continuation changes API reply IDs within one live streaming row.
                 // Stop once this row is covered so later live rows retain their own history.
                 while (loaded.type == ClaudeSession.Message.Type.ASSISTANT && nextLoadedIndex < loadedMessages.size()
                         && (loadedMessages.get(nextLoadedIndex).type == ClaudeSession.Message.Type.ASSISTANT
-                        || isHistoryToolResult(loadedMessages.get(nextLoadedIndex)))
+                        || skipsNarrativeComparison(loadedMessages.get(nextLoadedIndex)))
                         && (carriesText && !loadedText.toString().startsWith(text)
                         || !loadedThinking.toString().startsWith(thinking))) {
                     // An unrelated row must not consume the rows that could cover the live reply.
@@ -928,13 +959,15 @@ public class SessionMessageOrchestrator {
                         break;
                     }
                     ClaudeSession.Message sibling = loadedMessages.get(nextLoadedIndex++);
-                    if (!isHistoryToolResult(sibling)) {
+                    if (!skipsNarrativeComparison(sibling)) {
                         loadedText.append(historyTextContent(sibling));
                         loadedThinking.append(historyThinkingContent(sibling));
                     }
                 }
-                if ((!carriesText || loadedText.toString().startsWith(text))
-                        && loadedThinking.toString().startsWith(thinking)) {
+                String persistedText = loadedText.toString();
+                boolean coversText = !carriesText || (isCompactCommand(live, text)
+                        ? persistedText.equals(text) : persistedText.startsWith(text));
+                if (coversText && loadedThinking.toString().startsWith(thinking)) {
                     matched = true;
                     break;
                 }
@@ -973,32 +1006,103 @@ public class SessionMessageOrchestrator {
         return message.content != null ? message.content : "";
     }
 
+    /**
+     * Compare the typed command against the CLI's persisted record without
+     * changing its arguments or normalizing text in ordinary messages.
+     */
+    private static String historyComparableText(ClaudeSession.Message message) {
+        if (message.type == ClaudeSession.Message.Type.USER) {
+            String lastText = MessageParser.extractLastUserText(message.raw);
+            String command = TagExtractor.extractTypedSlashCommand(lastText != null ? lastText : message.content);
+            if (command != null) {
+                return command;
+            }
+        }
+        return historyTextContent(message);
+    }
+
+    private static boolean isCompactCommand(ClaudeSession.Message message, String text) {
+        return message.type == ClaudeSession.Message.Type.USER && (text.equals("/compact") || text.startsWith("/compact "));
+    }
+
+    private record HistoryContent(List<String> narrative, Set<String> structure) { }
+
+    /** Rows and raw blocks can grow in place. Keep text and block identities without copying tool payloads. */
+    private static HistoryContent historyContent(List<ClaudeSession.Message> messages) {
+        List<String> narrative = new ArrayList<>(messages.size() * 2);
+        for (ClaudeSession.Message message : messages) {
+            narrative.add(message.content);
+            narrative.add(historyThinkingContent(message));
+        }
+        return new HistoryContent(narrative, MessageStructure.structuralBlockKeys(messages));
+    }
+
     /** Preserve streamed thinking too, since the display content contains only ordinary text. */
     private static String historyThinkingContent(ClaudeSession.Message message) {
         JsonArray blocks = MessageStructure.findContentArray(message.raw);
-        StringBuilder thinking = new StringBuilder();
-        if (blocks != null) {
-            for (JsonElement element : blocks) {
-                if (!element.isJsonObject()) {
-                    continue;
-                }
-                JsonObject block = element.getAsJsonObject();
-                if (block.has("type") && block.get("type").isJsonPrimitive()
-                        && "thinking".equals(block.get("type").getAsString())) {
-                    JsonElement body = block.has("thinking") ? block.get("thinking") : block.get("text");
-                    if (body != null && body.isJsonPrimitive() && body.getAsJsonPrimitive().isString()) {
-                        thinking.append(body.getAsString());
-                    }
-                }
-            }
+        if (blocks == null) {
+            return "";
         }
-        return thinking.toString();
+        // Retain the original immutable string for the common single-block case.
+        String first = "";
+        StringBuilder combined = null;
+        for (JsonElement element : blocks) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject block = element.getAsJsonObject();
+            if (!block.has("type") || !block.get("type").isJsonPrimitive()
+                    || !"thinking".equals(block.get("type").getAsString())) {
+                continue;
+            }
+            JsonElement body = block.has("thinking") ? block.get("thinking") : block.get("text");
+            if (body == null || !body.isJsonPrimitive() || !body.getAsJsonPrimitive().isString()) {
+                continue;
+            }
+            if (first.isEmpty()) {
+                first = body.getAsString();
+                continue;
+            }
+            if (combined == null) {
+                combined = new StringBuilder(first);
+            }
+            combined.append(body.getAsString());
+        }
+        return combined == null ? first : combined.toString();
     }
 
     /** Tool receipts share the USER transport role without starting another human request. */
     private static boolean isHistoryToolResult(ClaudeSession.Message message) {
         return message.type == ClaudeSession.Message.Type.USER && "[tool_result]".equals(message.content)
                 && MessageStructure.structuralBlockKeys(List.of(message)).stream().anyMatch(key -> key.startsWith("tool_result:"));
+    }
+
+    private static boolean skipsNarrativeComparison(ClaudeSession.Message message) {
+        return isHistoryToolResult(message) || isCompactionRow(message);
+    }
+
+    private static boolean isCompactionRow(ClaudeSession.Message message) {
+        return message.type == ClaudeSession.Message.Type.SYSTEM && MessageParser.isCompactBoundaryRaw(message.raw)
+                || MessageParser.isCompactSummaryRaw(message.raw);
+    }
+
+    private static boolean historyKeepsCompactionRows(List<ClaudeSession.Message> loaded, List<ClaudeSession.Message> live) {
+        Set<String> missing = new HashSet<>();
+        for (ClaudeSession.Message message : live) {
+            String uuid = isCompactionRow(message) ? historyMessageUuid(message) : null;
+            if (uuid != null) {
+                missing.add(uuid);
+            }
+        }
+        for (ClaudeSession.Message message : loaded) {
+            if (missing.isEmpty()) {
+                return true;
+            }
+            if (isCompactionRow(message)) {
+                missing.remove(historyMessageUuid(message));
+            }
+        }
+        return missing.isEmpty();
     }
 
     /**
@@ -1028,12 +1132,19 @@ public class SessionMessageOrchestrator {
                         || humanRequest && live.type != ClaudeSession.Message.Type.USER) {
                     continue;
                 }
+                if (isCompactionRow(live)) {
+                    continue;
+                }
                 String uuid = historyMessageUuid(live);
                 ClaudeSession.Message loaded = uuid == null ? null : loadedByUuid.get(uuid);
                 if (loaded == null) {
                     continue;
                 }
-                if (loaded.type == live.type && historyTextContent(loaded).startsWith(historyTextContent(live))
+                // The command is before its card live and after it on disk.
+                // Cutting at either representation can split or duplicate the group.
+                String text = historyComparableText(live);
+                if (loaded.type == live.type && !isCompactCommand(live, text)
+                        && historyComparableText(loaded).startsWith(text)
                         && historyThinkingContent(loaded).startsWith(historyThinkingContent(live))
                         && MessageStructure.structuralBlockKeys(List.of(loaded))
                         .containsAll(MessageStructure.structuralBlockKeys(List.of(live)))) {
@@ -1114,14 +1225,6 @@ public class SessionMessageOrchestrator {
         return page.has("sessionTitle") && !page.get("sessionTitle").isJsonNull()
                 ? page.get("sessionTitle").getAsString()
                 : null;
-    }
-
-    private boolean ownsHistoryLoad(Object token, String sessionId, String cwd, String provider,
-                                    boolean updateSharedLoadingState) {
-        return (updateSharedLoadingState ? state.ownsLoading(token) : !state.isLoading())
-                && Objects.equals(sessionId, state.getSessionId())
-                && Objects.equals(cwd, state.getCwd())
-                && Objects.equals(provider, state.getProvider());
     }
 
     /**
@@ -1261,15 +1364,16 @@ public class SessionMessageOrchestrator {
 
     private void restoreTokenUsage(List<JsonObject> serverMessages) {
         try {
-            JsonObject lastUsage = TokenUsageUtils.findLastUsageFromRawMessages(serverMessages, state.getProvider());
+            String provider = state.getProvider();
+            JsonObject lastUsage = TokenUsageUtils.findLastUsageFromRawMessages(serverMessages, provider);
             if (lastUsage == null) {
                 return;
             }
 
-            int usedTokens = TokenUsageUtils.extractContextTokens(lastUsage, state.getProvider());
-            int fallbackMaxTokens = ModelProviderHandler.resolveContextLimit(
-                    state.getProvider(), state.getModel(), state.getCwd(), state.getRuntimeSupplierId(state.getProvider()));
-            int maxTokens = TokenUsageUtils.extractMaxTokens(lastUsage, fallbackMaxTokens);
+            int usedTokens = TokenUsageUtils.extractContextTokens(lastUsage, provider);
+            String model = state.getModel();
+            int maxTokens = TokenUsageUtils.resolveContextWindow(lastUsage, provider, model, () ->
+                    ModelProviderHandler.resolveContextLimit(provider, model, state.getCwd(), state.getRuntimeSupplierId(provider)));
             usageDisplay.show(usedTokens, maxTokens);
             LOG.debug("Restored token usage from history: " + usedTokens + " / " + maxTokens);
         } catch (Exception e) {

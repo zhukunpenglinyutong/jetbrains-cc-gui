@@ -600,9 +600,10 @@ public class ProviderManager {
      * cannot wipe credentials.
      */
     /**
-     * Provider modes that must never write to the global ~/.claude/settings.json:
+     * Provider modes that never sync a provider into the global ~/.claude/settings.json:
      * local settings (the user hand-manages the file), CLI login (the SDK owns
-     * auth via native OAuth), and the disabled pseudo-provider.
+     * auth via native OAuth; switching to it only removes the previous provider's
+     * route, see ClaudeSettingsSyncPlan.planCliLogin), and the disabled pseudo-provider.
      */
     private static boolean isGlobalSettingsSyncExempt(String currentId) {
         return LOCAL_SETTINGS_PROVIDER_ID.equals(currentId)

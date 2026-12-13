@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { CliCardDetails } from './CliCardMeta';
 import DshCardHeader from './DshCardHeader';
 import DshMoreMenu from './DshMoreMenu';
 import DshStatusBadge from './DshStatusBadge';
 import type { DshStateKey, DshStatusPayload } from './dshTypes';
+import { useCliMetaOverflow } from './useCliMetaOverflow';
 import styles from './style.module.less';
 
 /**
@@ -118,41 +120,55 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
   const canStart = (stateKey === 'notRunning' || stateKey === 'notInstalled') && installed !== false;
   const canOpenWebUi = stateKey === 'connected' && Boolean(origin);
   const canStop = stateKey === 'connected' && ownership === 'spawned';
+  const hint = t('settings.cli.dsh.hint');
+  const rowHint = nested ? t('settings.cli.dsh.rowHint') : hint;
+  const connectedModel = [status?.describe?.provider, status?.describe?.model].filter(Boolean).join('/');
+  const connectedDetails = stateKey === 'connected' && origin ? [origin, connectedModel].filter(Boolean).join(' · ') : '';
+  const meta = connectedDetails || status?.error || rowHint;
+  const detailText = connectedDetails || status?.error || hint;
+  const disclosure = useCliMetaOverflow(meta, detailText !== meta);
 
   return (
     <div
-      className={`${styles.cliCard} ${styles.dshCard} ${nested ? styles.nestedCard : ''}`}
+      className={styles.hostRow}
       data-testid="dsh-host-card"
     >
-      <DshCardHeader nested={nested} status={status} origin={origin} stateKey={stateKey} />
-
-      <div className={styles.cliActions}>
-        <DshStatusBadge busy={busy} stateKey={stateKey} ownership={ownership} />
-
-        {canStart && (
-          <button
-            type="button"
-            className={styles.primaryBtn}
-            disabled={busy}
-            onClick={() => request('start_dsh_host')}
-          >
-            <span className="codicon codicon-play" aria-hidden="true" />
-            {t('settings.cli.dsh.startHost')}
-          </button>
-        )}
-
-        {!canStart && <span className={styles.divider} aria-hidden="true" />}
-
-        <DshMoreMenu
-          busy={busy}
+      <div className={styles.cliRow}>
+        <DshCardHeader
+          nested={nested}
           status={status}
-          origin={origin}
-          canOpenWebUi={canOpenWebUi}
-          canStop={canStop}
-          onStopHost={() => request('stop_dsh_host')}
-          onToggleAutoStart={toggleAutoStart}
+          meta={meta}
+          fullTooltip={detailText}
+          disclosure={disclosure}
         />
+
+        <div className={styles.cliActions}>
+          <DshStatusBadge busy={busy} stateKey={stateKey} ownership={ownership} />
+
+          {canStart ? (
+            <button
+              type="button"
+              className={styles.primaryBtn}
+              disabled={busy}
+              onClick={() => request('start_dsh_host')}
+            >
+              <span className="codicon codicon-play" aria-hidden="true" />
+              {t('settings.cli.dsh.startHost')}
+            </button>
+          ) : null}
+
+          <DshMoreMenu
+            busy={busy}
+            status={status}
+            origin={origin}
+            canOpenWebUi={canOpenWebUi}
+            canStop={canStop}
+            onStopHost={() => request('stop_dsh_host')}
+            onToggleAutoStart={toggleAutoStart}
+          />
+        </div>
       </div>
+      <CliCardDetails id={disclosure.detailsId} expanded={disclosure.expanded} description={detailText} />
     </div>
   );
 };

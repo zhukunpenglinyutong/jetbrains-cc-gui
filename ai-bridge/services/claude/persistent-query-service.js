@@ -44,6 +44,7 @@ import {
   emitInterTurnEvent,
   emitTaskEvent,
   waitForReaderQuiescent,
+  finishForegroundTurn,
 } from './runtime-lifecycle.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
 import {
@@ -431,9 +432,7 @@ _runtimeCleanupTimer.unref();
         // active turn). Emit session_updated so Java schedules a JSONL reload
         // that makes the follow-up content reachable and correctly attributed —
         // without letting this result end the turn (the #1410 one-behind lesson).
-        if (runtime.sessionId) {
-          emitInterTurnEvent(runtime.sessionId);
-        }
+        emitInterTurnEvent(runtime);
         continue;
       }
 
@@ -466,12 +465,12 @@ _runtimeCleanupTimer.unref();
         continue;
       }
 
-      // Preserve all existing message processing logic
-      if (shouldOutputMessage(msg, turnState)) {
+      const outputMessage = shouldOutputMessage(msg, turnState);
+      if (outputMessage) {
         console.log('[MESSAGE]', JSON.stringify(msg));
       }
 
-      processMessageContent(msg, turnState);
+      processMessageContent(msg, turnState, outputMessage);
       // Emit usage tag for assistant messages.
       // IMPORTANT: This is the authoritative source for token usage, NOT the accumulatedUsage.
       // The assistant message's usage field contains the correct cumulative total.
@@ -547,8 +546,8 @@ _runtimeCleanupTimer.unref();
     if (runtime.permissionModeState) {
       runtime.permissionModeState.executionScope = '';
     }
-    // Clear turnSink after endRuntimeTurn (reverse of creation order)
-    runtime.turnSink = null;
+    // Release the result's successor only after the terminal output above.
+    finishForegroundTurn(runtime);
     // Only clear if this runtime still owns the pointer (not cleared by abort)
     clearActiveTurnRuntimeIf(runtime);
   }

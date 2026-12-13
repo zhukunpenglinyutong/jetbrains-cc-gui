@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ClaudeMessage, ClaudeContentBlock, ToolResultBlock } from '../types';
+import type { ClaudeMessage, ClaudeContentBlock, ClaudeContentOrResultBlock, ToolResultBlock } from '../types';
 import type { FileChangeSummary } from '../types/fileChanges';
 import type { SubagentHistoryResponse } from '../types/subagent';
 import {
@@ -8,6 +8,7 @@ import {
   isToolName,
   normalizeToolName,
 } from '../utils/toolConstants';
+import { indexToolCalls } from '../utils/displayToolResults';
 import { normalizeToolInput } from '../utils/toolInputNormalization';
 import { readPatchFiles, readPatchOutcome } from '../utils/codexPatch';
 import {
@@ -19,6 +20,7 @@ import {
 import { collectPatchLedger } from '../utils/patchLedger';
 import { PATCH_TOOL_NAMES } from '../utils/toolConstants';
 import { getToolLineInfo, isAbsolutePath } from '../utils/toolPresentation';
+import { extractResultText } from '../utils/subagentResult';
 import {
   buildSessionFileLedger,
   diffLineStats,
@@ -28,7 +30,6 @@ import {
   type LedgerOp,
 } from '../utils/sessionFileLedger';
 import {
-  isMultiActorPath,
   FILE_TOUCH_TTL_MS,
   getDistinctActorsForPath,
   loadFileTouchMap,
@@ -201,58 +202,14 @@ function isSuccessfulResult(result?: ToolResultBlock | null): boolean {
   return result !== undefined && result !== null && result.is_error !== true;
 }
 
-/**
- * Content equality for summaries. The enrich effect stores derived state; callers
- * may pass unstable function props (new identity per render), which would otherwise
- * retrigger the effect forever — bailing out on equal content breaks that cycle.
- */
-function sameFileChangeSummaries(a: FileChangeSummary[], b: FileChangeSummary[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const x = a[i];
-    const y = b[i];
-    if (
-      x.filePath !== y.filePath
-      || x.fileName !== y.fileName
-      || x.status !== y.status
-      || x.additions !== y.additions
-      || x.deletions !== y.deletions
-      || x.multiAgent !== y.multiAgent
-      || x.lineStart !== y.lineStart
-      || x.lineEnd !== y.lineEnd
-    ) {
-      return false;
-    }
-    const xAgents = x.agentIds ?? [];
-    const yAgents = y.agentIds ?? [];
-    if (xAgents.length !== yAgents.length || xAgents.some((id, j) => id !== yAgents[j])) {
-      return false;
-    }
-    const xOps = x.operations;
-    const yOps = y.operations;
-    if (xOps.length !== yOps.length) return false;
-    for (let k = 0; k < xOps.length; k += 1) {
-      const p = xOps[k];
-      const q = yOps[k];
-      if (
-        p.toolName !== q.toolName
-        || p.oldString !== q.oldString
-        || p.newString !== q.newString
-        || p.additions !== q.additions
-        || p.deletions !== q.deletions
-        || p.replaceAll !== q.replaceAll
-        || p.lineStart !== q.lineStart
-        || p.lineEnd !== q.lineEnd
-        || p.toolUseId !== q.toolUseId || p.fileChangeKind !== q.fileChangeKind || p.moveFrom !== q.moveFrom
-        || p.patch !== q.patch || p.ledgerKey !== q.ledgerKey || p.oldStringKnown !== q.oldStringKnown
-        || p.editKey !== q.editKey
-      ) {
-        return false;
-      }
-    }
-  }
-  return true;
+interface FileTouchBadges {
+  sessionId: string;
+  multiAgentPaths: Set<string>;
+  outsidePaths: Set<string>;
+}
+
+function samePaths(left: Set<string>, right: Set<string>): boolean {
+  return left.size === right.size && Array.from(left).every(path => right.has(path));
 }
 
 interface FileToolInput {
@@ -301,6 +258,7 @@ function collectEditOps(
   input: Record<string, unknown>,
   keepEmptyWrite: boolean,
   out: LedgerOp[],
+  isClaude = false,
 ): void {
   const { sourceId, toolUseId, toolName, rawName, agentId, result } = params;
   const normalized = normalizeToolInput(rawName ?? toolName, input) as Record<string, unknown>;
@@ -308,6 +266,9 @@ function collectEditOps(
   const pairs = extractEditPairs(normalized);
   const lineInfo = getToolLineInfo(normalized, undefined, result);
   const isWrite = isWriteTool(toolName);
+  const claudeWrite = isClaude && toolName === 'write';
+  const writeReceipt = claudeWrite ? extractResultText(result)?.replace(/\r?\n$/, '') : undefined;
+  const claudeEdit = isClaude && (toolName === 'edit' || toolName === 'multiedit' || toolName === 'multi_edit');
   const agyWritePath = toolName === 'write_file' ? input.Path
     : toolName === 'write_to_file' ? input.TargetFile : undefined;
   const agyWriteContent = toolName === 'write_file' ? input.Content : input.CodeContent;
@@ -335,14 +296,23 @@ function collectEditOps(
       && typeof agyWriteContent === 'string' && pair.newString === agyWriteContent;
     // `toolName === 'write_file'` covers calls whose path arrived through a
     // canonical alias instead of `Path`, so isAgyWrite alone is not enough.
-    const existingContentUnknown = mayOverwrite
+    // Claude Write can overwrite an existing file, and Edit with empty old
+    // text also succeeds on existing whitespace-only files. Only the explicit
+    // Write creation receipt establishes that Undo may remove the file.
+    const claudeCreate = claudeWrite && !mayOverwrite && isAbsolutePath(filePath)
+      && !!toolUseId && result?.tool_use_id === toolUseId && pair.oldString === '' && typeof input.content === 'string'
+      && input.content === pair.newString && filePath === defaultPath
+      && writeReceipt === `File created successfully at: ${filePath}`;
+    const claudeWriteMayOverwrite = claudeWrite && !claudeCreate;
+    const existingContentUnknown = mayOverwrite || ((claudeWriteMayOverwrite || claudeEdit) && pair.oldString === '')
       || (!agyCreate && (isAgyWrite || toolName === 'write_file'));
-    if (!pair.oldString && !pair.newString && !keepEmptyWrite && !agyCreate
-      && !(existingContentUnknown && normalized.new_string === '')) continue;
+    if (!pair.oldString && !pair.newString && !keepEmptyWrite && !agyCreate && !claudeCreate
+      && !(existingContentUnknown && (normalized.new_string === '' || input.content === ''))) continue;
     // AllowMultiple describes the forward edit only. Matching replacement text
     // might already have existed at other positions in the file.
     const cannotLocateOriginal = agyEdit && (pair.replaceAll === true || pair.oldString === '' || incompleteChunks);
-    const fileChangeKind = agyCreate ? 'add' : existingContentUnknown || agyEdit ? 'update' : undefined;
+    const fileChangeKind = agyCreate || claudeCreate ? 'add'
+      : existingContentUnknown || agyEdit || claudeWriteMayOverwrite ? 'update' : undefined;
 
     out.push({
       sourceId,
@@ -403,7 +373,7 @@ function collectMcpOps(params: FileToolInput, out: LedgerOp[]): void {
   out.push(...ops.map(refuseRelativeMcpUndo));
 }
 
-function collectLedgerOpsFromToolUse(params: FileToolInput, out: LedgerOp[]): void {
+function collectLedgerOpsFromToolUse(params: FileToolInput, out: LedgerOp[], isClaude: boolean): void {
   const { toolName, rawName, input, result } = params;
   if (!isToolName(toolName, FILE_MODIFY_TOOL_NAMES)) return;
   if (isMcpToolCall(rawName ?? toolName, input)) {
@@ -411,7 +381,7 @@ function collectLedgerOpsFromToolUse(params: FileToolInput, out: LedgerOp[]): vo
   } else if (isToolName(toolName, PATCH_TOOL_NAMES)) {
     collectPatchOps(params, input, out);
   } else if (isSuccessfulResult(result)) {
-    collectEditOps(params, input, false, out);
+    collectEditOps(params, input, false, out, isClaude);
   }
 }
 
@@ -439,20 +409,51 @@ function isAssistantLike(message: unknown): boolean {
   return false;
 }
 
-function findToolResultInRawMessages(
-  messages: unknown[],
-  toolUseId: string,
-): ToolResultBlock | null {
-  for (const message of messages) {
-    for (const block of getRawContentBlocks(message)) {
-      if (!block || typeof block !== 'object') continue;
-      const item = block as Record<string, unknown>;
-      if (item.type === 'tool_result' && item.tool_use_id === toolUseId) {
-        return item as unknown as ToolResultBlock;
+/** Consume every tool frame, including non-edits that can reuse the same ID. */
+function collectFileTools(
+  out: FileToolInput[],
+  messages: ClaudeMessage[],
+  sourceId: string,
+  getBlocks: UseFileChangesParams['getContentBlocks'],
+  fallback?: UseFileChangesParams['findToolResult'],
+  subagentId?: string,
+): void {
+  const calls = indexToolCalls(messages);
+  const counts = new Map<string, number>();
+  const last = new Map<string, FileToolInput>();
+  messages.forEach((message, index) => {
+    if (message.type !== 'assistant') return;
+    const blocks = getBlocks(message);
+    const owners = subagentId ? null : resolveAgentIdForMainStreamBlocks(blocks);
+    for (const block of blocks) {
+      if (block?.type !== 'tool_use') continue;
+      const id = typeof block.id === 'string' ? block.id : undefined;
+      const slots = id ? calls.get(id) : undefined;
+      const frame = id ? counts.get(id) ?? 0 : 0;
+      if (id && slots && slots.length > 1) counts.set(id, frame + 1);
+      const rawName = typeof block.name === 'string' ? block.name : '';
+      const toolName = normalizeToolName(rawName);
+      if (!isToolName(toolName, FILE_MODIFY_TOOL_NAMES) || !block.input || typeof block.input !== 'object') continue;
+      const slot = slots?.[frame];
+      const agentId = subagentId ?? (id && owners?.get(id)) ?? 'main';
+      const input = block.input as Record<string, unknown>;
+      const previous = id ? last.get(id) : undefined;
+      // A replayed frame may correct attribution without a second receipt.
+      // Only update the owner, never copy a receipt to a pending operation.
+      if (previous && previous.agentId !== agentId && slot && !slot.result && slot.turn === slots?.[frame - 1]?.turn
+        && previous.rawName === rawName && JSON.stringify(previous.input) === JSON.stringify(input)) {
+        previous.agentId = agentId;
       }
+      const entry: FileToolInput = {
+        // Preserve the first key across appends and the original ID for undo.
+        sourceId: slot?.ordinal ? JSON.stringify([sourceId, slot.ordinal]) : sourceId,
+        toolUseId: id, toolName, rawName, input, agentId,
+        result: slot?.result ?? (slots && slots.length > 1 ? null : fallback?.(id, index)),
+      };
+      if (id && slots && slots.length > 1) last.set(id, entry);
+      out.push(entry);
     }
-  }
-  return null;
+  });
 }
 
 function collectFromSubagentHistories(
@@ -470,43 +471,20 @@ function collectFromSubagentHistories(
       || (typeof history.toolUseId === 'string' && history.toolUseId)
       || key;
 
-    const rawMessages = history.messages;
-    for (const message of rawMessages) {
-      if (!isAssistantLike(message)) continue;
-      for (const block of getRawContentBlocks(message)) {
-        if (!block || typeof block !== 'object') continue;
-        const item = block as Record<string, unknown>;
-        if (item.type !== 'tool_use') continue;
-
-        const name = typeof item.name === 'string' ? item.name : '';
-        const toolName = normalizeToolName(name);
-        if (!isToolName(toolName, FILE_MODIFY_TOOL_NAMES)) continue;
-
-        const toolUseId = typeof item.id === 'string' ? item.id : undefined;
-        if (!toolUseId) continue;
-
-        const result = findToolResultInRawMessages(rawMessages, toolUseId);
-        const rawInput = item.input;
-        if (!rawInput || typeof rawInput !== 'object') continue;
-
-        out.push({
-          sourceId: `subagent:${key}`,
-          toolUseId,
-          toolName,
-          rawName: name,
-          input: rawInput as Record<string, unknown>,
-          result,
-          agentId,
-        });
-      }
-    }
+    const messages: ClaudeMessage[] = history.messages.map(message => ({
+      type: isAssistantLike(message) ? 'assistant' : 'user',
+      raw: { content: getRawContentBlocks(message) as ClaudeContentOrResultBlock[] },
+    }));
+    collectFileTools(out, messages, `subagent:${key}`,
+      message => getRawContentBlocks(message.raw) as ClaudeContentBlock[], undefined, agentId);
   }
 }
 
 interface UseFileChangesParams {
   messages: ClaudeMessage[];
   getContentBlocks: (message: ClaudeMessage) => ClaudeContentBlock[];
-  findToolResult: (toolUseId?: string, messageIndex?: number) => ToolResultBlock | null;
+  /** Optional lookup for receipts delivered separately from the transcript. */
+  findToolResult?: (toolUseId?: string, messageIndex?: number) => ToolResultBlock | null;
   /** Ledger keys the user already reviewed (codex) — dropped from the ledger */
   ignoredLedgerKeys?: string[];
   /** Fingerprints of operations already acknowledged via Keep All — excluded from the ledger */
@@ -570,7 +548,7 @@ export function useFileChanges({
   confirmedEditKeys,
   subagentHistories,
   currentSessionId = null,
-  currentProvider,
+  currentProvider = 'claude',
 }: UseFileChangesParams): FileChangeSummary[] {
   // Two-stage memo (inputs → ops → summaries) with structural caching so that
   // streaming text updates do not rebuild the ledger.
@@ -578,39 +556,7 @@ export function useFileChanges({
     [currentSessionId]);
   const inputs = useMemo(() => {
     const collected: FileToolInput[] = [];
-
-    messages.forEach((message, messageIndex) => {
-      if (message.type !== 'assistant') return;
-
-      const blocks = getContentBlocks(message);
-      const ownerByToolId = resolveAgentIdForMainStreamBlocks(blocks);
-
-      blocks.forEach((block) => {
-        if (block.type !== 'tool_use') return;
-
-        const rawName = block.name ?? '';
-        const toolName = normalizeToolName(rawName);
-
-        if (!isToolName(toolName, FILE_MODIFY_TOOL_NAMES)) return;
-
-        const rawInput = block.input as Record<string, unknown> | undefined;
-        if (!rawInput) return;
-
-        const toolId = typeof block.id === 'string' ? block.id : undefined;
-        const agentId = (toolId && ownerByToolId.get(toolId)) || 'main';
-
-        const result = findToolResult(block.id, messageIndex);
-        collected.push({
-          sourceId: 'main',
-          toolUseId: toolId,
-          toolName,
-          rawName,
-          input: rawInput,
-          result,
-          agentId,
-        });
-      });
-    });
+    collectFileTools(collected, messages, 'main', getContentBlocks, findToolResult);
 
     if (subagentHistories && Object.keys(subagentHistories).length > 0) {
       collectFromSubagentHistories(collected, subagentHistories, confirmedEditKeys);
@@ -636,12 +582,12 @@ export function useFileChanges({
 
   const ops = useMemo(() => {
     const collected: LedgerOp[] = [];
-    for (const input of inputs) collectLedgerOpsFromToolUse(input, collected);
+    for (const input of inputs) collectLedgerOpsFromToolUse(input, collected, currentProvider === 'claude');
     const ignored = new Set(ignoredLedgerKeys);
     const next = ignored.size ? collected.filter(op => !ignored.has(JSON.stringify([op.sourceId, op.toolUseId, op.filePath]))) : collected;
     if (!sameLedgerOps(cache.ops, next)) cache.ops = next;
     return cache.ops;
-  }, [inputs, cache, ignoredLedgerKeys]);
+  }, [inputs, cache, ignoredLedgerKeys, currentProvider]);
 
   const base = useMemo(() => {
     // Operations the user already acknowledged via Keep All are dropped before
@@ -672,7 +618,9 @@ export function useFileChanges({
     return { summaries };
   }, [ops, confirmedEditKeys, currentProvider]);
 
-  const [enriched, setEnriched] = useState<FileChangeSummary[]>(base.summaries);
+  // Only the cross-tab metadata is asynchronous. A new render must expose its
+  // own ledger immediately, including when a bridge callback reads it at commit.
+  const [badges, setBadges] = useState<FileTouchBadges | null>(null);
   const recorded = useRef({
     sessionId: currentSessionId,
     assignments: new Map<string, { filePath: string; agentId: string }>(),
@@ -686,10 +634,7 @@ export function useFileChanges({
       recorded.current = { sessionId: currentSessionId, assignments: new Map(), map: {}, outsideUntil: new Map() };
     }
     const { summaries } = base;
-    if (!currentSessionId) {
-      setEnriched((prev) => (sameFileChangeSummaries(prev, summaries) ? prev : summaries));
-      return;
-    }
+    if (!currentSessionId) return;
 
     const rememberOutside = (map: FileTouchMap) => {
       for (const summary of summaries) {
@@ -744,19 +689,26 @@ export function useFileChanges({
         if (expiry <= now) recorded.current.outsideUntil.delete(path);
       }
       let nextExpiry = Infinity;
-      const next = summaries.map((summary) => {
-        const outsideExpiry = recorded.current.outsideUntil.get(summary.filePath) ?? 0;
-        if (outsideExpiry > now) nextExpiry = Math.min(nextExpiry, outsideExpiry);
-        for (const actor of getDistinctActorsForPath(summary.filePath, map)) {
+      const multiAgentPaths = new Set<string>();
+      const outsidePaths = new Set<string>();
+      for (const { filePath } of summaries) {
+        const outsideExpiry = recorded.current.outsideUntil.get(filePath) ?? 0;
+        if (outsideExpiry > now) {
+          outsidePaths.add(filePath);
+          nextExpiry = Math.min(nextExpiry, outsideExpiry);
+        }
+        const actors = getDistinctActorsForPath(filePath, map);
+        if (actors.length > 1) multiAgentPaths.add(filePath);
+        for (const actor of actors) {
           nextExpiry = Math.min(nextExpiry, actor.updatedAt + FILE_TOUCH_TTL_MS + 1);
         }
-        return {
-          ...summary,
-          multiAgent: summary.multiAgent === true || isMultiActorPath(summary.filePath, map),
-          status: outsideExpiry > now && summary.status === 'A' ? 'M' as const : summary.status,
-        };
+      }
+      setBadges(prev => {
+        if (!outsidePaths.size && !multiAgentPaths.size) return null;
+        if (prev?.sessionId === currentSessionId
+          && samePaths(prev.multiAgentPaths, multiAgentPaths) && samePaths(prev.outsidePaths, outsidePaths)) return prev;
+        return { sessionId: currentSessionId, multiAgentPaths, outsidePaths };
       });
-      setEnriched((prev) => (sameFileChangeSummaries(prev, next) ? prev : next));
       if (Number.isFinite(nextExpiry)) {
         expiryTimer = setTimeout(() => refresh(recorded.current.map), Math.max(1, nextExpiry - now));
       }
@@ -769,5 +721,12 @@ export function useFileChanges({
     };
   }, [base, ops, currentSessionId, isEmpty]);
 
-  return enriched;
+  return useMemo(() => {
+    if (!badges || badges.sessionId !== currentSessionId) return base.summaries;
+    return base.summaries.map(summary => {
+      const status = summary.status === 'A' && badges.outsidePaths.has(summary.filePath) ? 'M' : summary.status;
+      const multiAgent = summary.multiAgent || badges.multiAgentPaths.has(summary.filePath);
+      return status === summary.status && multiAgent === summary.multiAgent ? summary : { ...summary, status, multiAgent };
+    });
+  }, [base, badges, currentSessionId]);
 }

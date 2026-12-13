@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelConfigSelect, SUBMENU_HOVER_DELAY_MS, SUBMENU_TRIGGER_DELAY_MS } from './ModelConfigSelect';
+import { ModelConfigTogglesContext } from '../../../contexts/ModelConfigTogglesContext';
 import { STORAGE_KEYS } from '../../../types/provider';
 
 vi.mock('antd/es/switch', () => ({
@@ -548,5 +549,78 @@ describe('ModelConfigSelect — OMP approvals and effort', () => {
     const dropdown = screen.getByTestId('reasoning-selector-dropdown');
     expect(dropdown.querySelectorAll('.selector-option')).toHaveLength(4);
     expect(dropdown.textContent).not.toContain('Max');
+  });
+});
+
+describe('ModelConfigSelect Gemini sandbox toggle', () => {
+  const geminiModels = [{ id: 'auto', label: 'Default (CLI)' }];
+
+  it('renders and toggles Gemini sandbox via click and keyboard, and updates trigger summary', () => {
+    const onGeminiSandboxChange = vi.fn();
+    const { rerender } = render(
+      <ModelConfigSelect
+        selectedModel="auto"
+        onModelSelect={vi.fn()}
+        models={geminiModels}
+        currentProvider="gemini"
+        geminiSandbox={false}
+        onGeminiSandboxChange={onGeminiSandboxChange}
+      />
+    );
+    expect(screen.getByTestId('model-config-trigger').textContent).not.toContain('Sandbox');
+
+    fireEvent.click(screen.getByTestId('model-config-trigger'));
+    const row = screen.getByTestId('model-config-option-gemini-sandbox');
+    expect(row.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(row);
+    expect(onGeminiSandboxChange).toHaveBeenCalledWith(true);
+
+    rerender(
+      <ModelConfigSelect
+        selectedModel="auto"
+        onModelSelect={vi.fn()}
+        models={geminiModels}
+        currentProvider="gemini"
+        geminiSandbox={true}
+        onGeminiSandboxChange={onGeminiSandboxChange}
+      />
+    );
+    expect(screen.getByTestId('model-config-trigger').textContent).toContain('Sandbox');
+    fireEvent.keyDown(screen.getByTestId('model-config-option-gemini-sandbox'), { key: ' ' });
+    expect(onGeminiSandboxChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('reads Gemini sandbox state and handler from ModelConfigTogglesContext when props are omitted', () => {
+    const onGeminiSandboxChange = vi.fn();
+    render(
+      <ModelConfigTogglesContext.Provider value={{ geminiSandbox: true, onGeminiSandboxChange }}>
+        <ModelConfigSelect
+          selectedModel="auto"
+          onModelSelect={vi.fn()}
+          models={geminiModels}
+          currentProvider="gemini"
+        />
+      </ModelConfigTogglesContext.Provider>
+    );
+    expect(screen.getByTestId('model-config-trigger').textContent).toContain('Sandbox');
+    fireEvent.click(screen.getByTestId('model-config-trigger'));
+    fireEvent.click(screen.getByTestId('model-config-option-gemini-sandbox'));
+    expect(onGeminiSandboxChange).toHaveBeenCalledWith(false);
+  });
+
+  it.each(['claude', 'codex', 'omp'])('hides the Gemini sandbox row for %s', (provider) => {
+    render(
+      <ModelConfigSelect
+        selectedModel="auto"
+        onModelSelect={vi.fn()}
+        models={geminiModels}
+        currentProvider={provider}
+        geminiSandbox={true}
+        onGeminiSandboxChange={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('model-config-trigger').textContent).not.toContain('Sandbox');
+    fireEvent.click(screen.getByTestId('model-config-trigger'));
+    expect(screen.queryByTestId('model-config-option-gemini-sandbox')).toBeNull();
   });
 });

@@ -406,6 +406,43 @@ public class SubagentHistoryServiceStatusTest {
         assertTrue(callback.payload.contains("\\\"success\\\":false"));
     }
 
+    @Test
+    public void unresolvedGeminiSubagentOmitsNullAgentIdInStatusAndSessionPayloads() throws Exception {
+        Path geminiHome = temporaryFolder.newFolder("gemini-home-no-null").toPath();
+        String parentId = "019fa70f-0653-73e2-a613-1fb0a9e83a2b";
+        createGeminiDb(geminiHome.resolve("conversations").resolve(parentId + ".db"), 14, "hello");
+
+        CapturingJsCallback statusCb = new CapturingJsCallback();
+        SubagentHistoryService statusService = new SubagentHistoryService(
+                createContext(statusCb),
+                new CodexSubagentHistoryLoader(temporaryFolder.newFolder("codex-empty-1").toPath()),
+                new GeminiSubagentHistoryLoader(geminiHome)
+        );
+        JsonObject statusReq = object("sessionId", parentId, "provider", "gemini", "requestId", parentId + ":1");
+        JsonArray agents = new JsonArray();
+        agents.add(object("toolUseId", "call_pending"));
+        statusReq.add("agents", agents);
+        statusService.handleLoadSubagentStatuses(statusReq.toString());
+        assertTrue(statusCb.await());
+        assertEquals("onSubagentStatusesLoaded", statusCb.functionName);
+        assertFalse("Unresolved Gemini status must not emit explicit agentId:null",
+                statusCb.payload.contains("\\\"agentId\\\":null"));
+
+        CapturingJsCallback sessionCb = new CapturingJsCallback();
+        SubagentHistoryService sessionService = new SubagentHistoryService(
+                createContext(sessionCb),
+                new CodexSubagentHistoryLoader(temporaryFolder.newFolder("codex-empty-2").toPath()),
+                new GeminiSubagentHistoryLoader(geminiHome)
+        );
+        sessionService.handleLoadSubagentSession(
+                object("sessionId", parentId, "provider", "gemini", "toolUseId", "call_pending").toString()
+        );
+        assertTrue(sessionCb.await());
+        assertEquals("onSubagentHistoryLoaded", sessionCb.functionName);
+        assertFalse("Unresolved Gemini session load must not emit explicit agentId:null",
+                sessionCb.payload.contains("\\\"agentId\\\":null"));
+    }
+
     private static void createGeminiDb(Path db, int stepType, String text) throws Exception {
         Files.createDirectories(db.getParent());
         try (java.sql.Connection conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());

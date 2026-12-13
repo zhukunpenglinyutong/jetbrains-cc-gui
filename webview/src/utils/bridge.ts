@@ -278,17 +278,19 @@ export const showMultiEditDiff = (
  * @param filePath - Absolute path to the file
  * @param operations - Array of edit operations
  * @param status - File status: 'A' (added) or 'M' (modified)
+ * @param transcriptIdentity - Identifies a reviewed transcript before Java assigns its session ID
  */
 export const showEditableDiff = (
   filePath: string,
   operations: Array<{ oldString: string; newString: string; replaceAll?: boolean }>,
-  status: import('../types/fileChanges').FileChangeStatus
+  status: import('../types/fileChanges').FileChangeStatus,
+  transcriptIdentity?: string,
 ) => {
   // Security: Validate file path (defense-in-depth, backend also validates)
   if (!isValidMutatingPath(filePath)) {
     return;
   }
-  sendToJava('show_editable_diff', { filePath, operations, status });
+  sendToJava('show_editable_diff', { filePath, operations, status, transcriptIdentity });
 };
 
 /**
@@ -367,15 +369,17 @@ export const rewindFiles = (sessionId: string, userMessageId: string) => {
  * @param filePath - Absolute path to the file
  * @param status - File status: 'A' (added) or 'M' (modified)
  * @param operations - Array of edit operations to reverse
+ * @param requestId - Correlates the reply with this submission even after a retry
  */
 export const undoFileChanges = (
   filePath: string,
   status: import('../types/fileChanges').FileChangeStatus,
-  operations: Array<{ oldString: string; newString: string; replaceAll?: boolean }>
+  operations: Array<{ oldString: string; newString: string; replaceAll?: boolean }>,
+  requestId?: string,
 ) => {
   // Security: Validate file path (defense-in-depth, backend also validates)
   if (!isValidMutatingPath(filePath)) {
     return false;
   }
-  return sendBridgeEvent('undo_file_changes', JSON.stringify({ filePath, status, operations }));
+  return sendBridgeEvent('undo_file_changes', JSON.stringify({ filePath, status, operations, requestId }));
 };

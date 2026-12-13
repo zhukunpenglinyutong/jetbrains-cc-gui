@@ -111,6 +111,11 @@ final class ReplayDeduplicator {
 
     // --- Static extraction helpers ---
 
+    /**
+     * Concatenate thinking blocks at their offsets in the live delta stream.
+     * An inserted separator shifts the replay cursor and prevents a delta
+     * spanning the replayed prefix and its novel suffix from being trimmed.
+     */
     static String extractThinkingContent(JsonObject raw) {
         if (raw == null) {
             return "";
@@ -140,9 +145,6 @@ final class ReplayDeduplicator {
                 thinking = block.get("text").getAsString();
             }
             if (!thinking.isEmpty()) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
                 sb.append(thinking);
             }
         }

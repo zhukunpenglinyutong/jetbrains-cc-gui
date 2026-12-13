@@ -59,7 +59,9 @@ public final class UserMessageSanitizer {
 
     /** Keeps literal user XML while normalizing known legacy Claude attachment/context envelopes. */
     public static String sanitizeClaudeUserFacingText(String text) {
-        if (text == null || text.isEmpty()) {
+        // The command record already has explicit argument delimiters. A
+        // context heading inside them can be part of the typed arguments.
+        if (text == null || text.isEmpty() || TagExtractor.extractTypedSlashCommand(text) != null) {
             return text;
         }
         String normalized = text.replace("\r\n", "\n").replace("\r", "\n");

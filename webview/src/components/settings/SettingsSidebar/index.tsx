@@ -3,7 +3,7 @@ import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import Tooltip from 'antd/es/tooltip';
 
-export type SettingsTab = 'basic' | 'providers' | 'dependencies' | 'usage' | 'permissions' | 'promptEnhancer' | 'commit' | 'mcp' | 'agents' | 'prompts' | 'skills' | 'hooks' | 'pet' | 'other' | 'community';
+export type SettingsTab = 'basic' | 'providers' | 'dependencies' | 'usage' | 'permissions' | 'promptEnhancer' | 'commit' | 'mcp' | 'agents' | 'prompts' | 'skills' | 'hooks' | 'other' | 'community';
 
 interface SidebarItem {
   key: SettingsTab;
@@ -16,7 +16,7 @@ const sidebarGroups: { key: string; items: SidebarItem[] }[] = [
     { key: 'basic', icon: 'codicon-settings-gear', labelKey: 'settings.basic.title' },
     { key: 'providers', icon: 'codicon-vm-connect', labelKey: 'settings.providers' },
     { key: 'dependencies', icon: 'codicon-extensions', labelKey: 'settings.dependencies' },
-    { key: 'permissions', icon: 'codicon-shield', labelKey: 'settings.permissions' },
+    { key: 'usage', icon: 'codicon-graph', labelKey: 'settings.usage' },
   ] },
   { key: 'prompts', items: [
     { key: 'prompts', icon: 'codicon-notebook', labelKey: 'settings.prompts' },
@@ -28,17 +28,13 @@ const sidebarGroups: { key: string; items: SidebarItem[] }[] = [
     { key: 'skills', icon: 'codicon-book', labelKey: 'settings.skills' },
     { key: 'mcp', icon: 'codicon-server', labelKey: 'settings.mcp' },
     { key: 'hooks', icon: 'codicon-symbol-event', labelKey: 'settings.hooks.title' },
-    { key: 'pet', icon: 'codicon-hubot', labelKey: 'settings.pet.title' },
+    { key: 'permissions', icon: 'codicon-shield', labelKey: 'settings.permissions' },
   ] },
   { key: 'maintenance', items: [
-    { key: 'usage', icon: 'codicon-graph', labelKey: 'settings.usage' },
     { key: 'other', icon: 'codicon-ellipsis', labelKey: 'settings.other.title' },
+    { key: 'community', icon: 'codicon-comment-discussion', labelKey: 'settings.community' },
   ] },
 ];
-
-const communityItem: SidebarItem = {
-  key: 'community', icon: 'codicon-comment-discussion', labelKey: 'settings.community',
-};
 
 interface SettingsSidebarProps {
   currentTab: SettingsTab;
@@ -114,9 +110,6 @@ const SettingsSidebar = ({
             {group.items.map(renderItem)}
           </div>
         ))}
-      </div>
-      <div className={styles.sidebarFooter}>
-        {renderItem(communityItem)}
       </div>
 
       {/* Collapse toggle button */}

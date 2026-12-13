@@ -36,6 +36,7 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
     setLongContextEnabled,
     setReasoningEffort,
     setClaudeUltracode,
+    setGeminiSandbox,
     setCodexFastMode,
     setProviderConfigVersion,
     setActiveProviderConfig,
@@ -139,8 +140,18 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
     try {
       const state = JSON.parse(json) as Record<string, unknown>;
       const provider = state.provider;
-      if (provider !== 'claude' && provider !== 'codex') {
+      if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') {
         throw new Error('invalid provider');
+      }
+
+      if (typeof state.geminiSandbox === 'boolean') {
+        // Recovery may arrive before the restore effect runs. Replace the stale HTML value too.
+        window.__INITIAL_TAB_GEMINI_SANDBOX__ = state.geminiSandbox;
+        setGeminiSandbox?.(state.geminiSandbox);
+      } else if (provider === 'gemini') {
+        // When Java omits geminiSandbox (null in SessionState), clear any stale provisional value.
+        window.__INITIAL_TAB_GEMINI_SANDBOX__ = false;
+        setGeminiSandbox?.(false);
       }
 
       // This is Java -> UI recovery state, not a user selection. Update the
@@ -152,12 +163,19 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
         if (provider === 'claude') {
           setSelectedClaudeModel(normalizeClaudeModelId(strip1MContextSuffix(state.model), readCustomClaudeModelIds()));
           setLongContextEnabled(has1MContextSuffix(state.model));
-        } else {
+        } else if (provider === 'codex') {
           setSelectedCodexModel(state.model);
+        } else {
+          setSelectedGeminiModel?.(state.model);
         }
       }
 
       updateMode(state.permissionMode as PermissionMode | undefined, provider);
+      if (provider === 'gemini') {
+        // Gemini's snapshot only owns its provider, model, mode, and sandbox.
+        window.__CCGUI_RECOVERY_STATE_APPLIED__ = true;
+        return;
+      }
 
       const reasoningValues: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
       if (reasoningValues.includes(state.reasoningEffort as ReasoningEffort)) {

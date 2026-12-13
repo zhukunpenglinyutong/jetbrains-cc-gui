@@ -83,21 +83,21 @@ describe('ContextBar Codex quota', () => {
     const { rerender } = render(contextBar(session));
 
     act(() => replyToPoll(send.mock.calls[0][0]));
-    expect(screen.getByText('30%')).toBeTruthy();
+    expect(screen.getByText('70%')).toBeTruthy();
     const tooltip = screen.getByRole('group').getAttribute('data-tooltip');
     expect(tooltip).toContain('Codex plan usage');
     expect(tooltip).toContain('PRO');
     expect(tooltip).toContain('Data may be outdated');
 
     rerender(contextBar({ ...session, busy: true, supplierId: MANAGED }));
-    expect(screen.getByText('30%')).toBeTruthy();
+    expect(screen.getByText('70%')).toBeTruthy();
 
     rerender(contextBar({ ...session, supplierId: MANAGED, activeSupplierId: MANAGED }));
-    expect(screen.queryByText('30%')).toBeNull();
+    expect(screen.queryByText('70%')).toBeNull();
 
     rerender(contextBar(session));
     expect(send).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText('30%')).toBeNull();
+    expect(screen.queryByText('70%')).toBeNull();
   });
 
   it('never polls codex usage for other providers', () => {
@@ -116,12 +116,12 @@ describe('ContextBar Codex quota', () => {
     act(() => replyToPoll(send.mock.calls[0][0]));
 
     fireEvent.click(screen.getByRole('button', { name: /switch window/ }));
-    expect(screen.getByText('10%')).toBeTruthy();
+    expect(screen.getByText('90%')).toBeTruthy();
     expect(localStorage.getItem(PLAN_USAGE_WINDOW_STORAGE_KEY)).toBe('5h');
 
     rerender(contextBar({ ...session, bindingToken: 'binding-b' }));
-    expect(screen.queryByText('10%')).toBeNull();
+    expect(screen.queryByText('90%')).toBeNull();
     act(() => replyToPoll(send.mock.calls[1][0]));
-    expect(screen.getByText('10%')).toBeTruthy();
+    expect(screen.getByText('90%')).toBeTruthy();
   });
 });

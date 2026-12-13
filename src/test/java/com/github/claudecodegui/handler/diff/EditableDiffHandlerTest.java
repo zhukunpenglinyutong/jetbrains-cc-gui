@@ -14,8 +14,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
-import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /** Keeps a native diff's filesystem identities steady while its UI decision is pending. */
@@ -58,19 +60,85 @@ public class EditableDiffHandlerTest {
     /** An accepted diff retains the reviewed chat after the window selects another chat. */
     @Test
     public void keepsTheReviewedChatWithItsApplyReceipt() throws Exception {
-        this.assertNativeApplyKeepsItsOrigin("reviewed-chat", false);
+        this.assertNativeApplyKeepsItsOrigin("reviewed-chat", false, null, "");
     }
 
     /** An unbound accepted diff remains explicitly unbound in its browser receipt. */
     @Test
     public void keepsAnExplicitUnboundChatWithItsApplyReceipt() throws Exception {
-        this.assertNativeApplyKeepsItsOrigin(null, false);
+        this.assertNativeApplyKeepsItsOrigin(null, false, null, "");
     }
 
     /** A failed apply retains its origin without claiming that the file was reviewed. */
     @Test
     public void keepsTheReviewedChatWithItsFailedApplyReceipt() throws Exception {
-        this.assertNativeApplyKeepsItsOrigin("reviewed-chat", true);
+        this.assertNativeApplyKeepsItsOrigin("reviewed-chat", true, null, "");
+    }
+
+    /** Accepting an unchanged proposal keeps later edits in the real file. */
+    @Test
+    public void acceptsAnUnchangedProposalWithoutOverwritingLaterEdits() throws Exception {
+        this.assertNativeApplyKeepsItsOrigin("reviewed-chat", false, "reviewed\n", "reviewed\n");
+    }
+
+    /** Applying an edited deletion diff cannot overwrite a file created after review opened. */
+    @Test
+    public void refusesToOverwriteAFileRecreatedAfterReviewOpened() throws Exception {
+        this.assertNativeApplyKeepsItsOrigin("reviewed-chat", false, null, "recreate in diff\n");
+    }
+
+    /** Writing an edited proposal refuses a disk change even if the editor text could be stale. */
+    @Test
+    public void refusesAnEditedProposalAfterTheDiskVersionChanges() throws Exception {
+        this.assertNativeApplyKeepsItsOrigin("reviewed-chat", false, "reviewed\n", "typed in diff\n");
+    }
+
+    /** Text review accepts the shown snapshot without writing over later edits. */
+    @Test
+    public void acceptsATextReviewWithoutOverwritingLaterEdits() throws Exception {
+        this.assertDecisionKeepsItsOrigin("reviewed-chat", false, "reviewed\n", "reviewed\n", false, false);
+    }
+
+    /** Rejecting a text review cannot replace a later edit with the old baseline. */
+    @Test
+    public void refusesToRejectATextReviewAfterTheDiskChanges() throws Exception {
+        this.assertDecisionKeepsItsOrigin(null, false, "reviewed\n", null, false, true);
+    }
+
+    /** A writable text diff needs a baseline that can reverse every captured operation. */
+    @Test
+    public void refusesAPartiallyReversibleTextReview() {
+        JsonArray operations = JsonParser.parseString("""
+                [{"oldString":"first old","newString":"first new"},{"oldString":"second old","newString":"second new"}]
+                """).getAsJsonArray();
+        assertEquals("first old\nsecond old",
+                FileChangeUndoPlan.rebuildForReview("edited.ts", "first new\nsecond new", operations, "M", false).content());
+        assertThrows(IllegalArgumentException.class,
+                () -> FileChangeUndoPlan.rebuildForReview("edited.ts", "first new\nuser edit", operations, "M", false));
+    }
+
+    /** A separator-only difference between the reviewed snapshot and the loaded document is not an edit. */
+    @Test
+    public void treatsLineSeparatorOnlyDifferencesAsUnchanged() {
+        assertTrue(EditableDiffHandler.sameReviewedContent("one\ntwo\n", "one\r\ntwo\r\n"));
+        assertTrue(EditableDiffHandler.sameReviewedContent("one\r\ntwo\r\n", "one\ntwo\n"));
+        assertFalse(EditableDiffHandler.sameReviewedContent("one\ntwo\n", "one\nthree\n"));
+    }
+
+    /** The VFS adds a file's BOM on save, so text decoded from disk must not carry a second one. */
+    @Test
+    public void dropsTheDecodedBomBeforeSavingADocument() {
+        assertEquals("one\ntwo\n", EditableDiffHandler.documentText("\uFEFFone\r\ntwo\r\n"));
+        assertEquals("one\n", EditableDiffHandler.documentText("one\n"));
+    }
+
+    /** A diff that cannot open on a disposed project cannot initiate undo. */
+    @Test
+    public void dismissesAnEditableDiffWhenItsProjectDisposed() {
+        Project disposed = (Project) Proxy.newProxyInstance(Project.class.getClassLoader(), new Class<?>[]{Project.class},
+                (proxy, method, args) -> "isDisposed".equals(method.getName()));
+        InteractiveDiffRequest request = InteractiveDiffRequest.forModifiedFile("example.ts", "before", "after", "Edit");
+        assertTrue(InteractiveDiffManager.showInteractiveDiff(disposed, request).join().isDismissed());
     }
 
     /** A row undo refuses still shows what the tool recorded, one edit after another. */
@@ -153,12 +221,23 @@ public class EditableDiffHandlerTest {
         }
     }
 
-    private void assertNativeApplyKeepsItsOrigin(String originalSessionId, boolean failWrite) throws Exception {
+    private void assertNativeApplyKeepsItsOrigin(String originalSessionId, boolean failWrite, String reviewedContent,
+                                                 String proposal) throws Exception {
+        this.assertDecisionKeepsItsOrigin(originalSessionId, failWrite, reviewedContent, proposal, true, false);
+    }
+
+    private void assertDecisionKeepsItsOrigin(String originalSessionId, boolean failWrite, String reviewedContent,
+                                              String proposal, boolean useNativePatch, boolean reject) throws Exception {
         Path root = this.temporary.newFolder().toPath();
         Path first = Files.createDirectory(root.resolve("first"));
+        String requestedPath = useNativePatch ? "deleted.ts" : "edited.ts";
+        Path reviewedPath = first.resolve(requestedPath);
         Path second = Files.createDirectory(root.resolve("second"));
-        Path secondTarget = second.resolve("deleted.ts");
+        Path secondTarget = second.resolve(requestedPath);
         Files.writeString(secondTarget, "other chat\n");
+        if (reviewedContent != null) {
+            Files.writeString(reviewedPath, reviewedContent);
+        }
         List<Runnable> queued = new ArrayList<>();
         List<JsonObject> receipts = new ArrayList<>();
         Application previous = ApplicationManager.getApplication();
@@ -170,12 +249,17 @@ public class EditableDiffHandlerTest {
         ApplicationManager.setApplication(application);
         try {
             Project project = (Project) Proxy.newProxyInstance(Project.class.getClassLoader(), new Class<?>[]{Project.class},
-                    (proxy, method, args) -> "getBasePath".equals(method.getName()) ? root.toString() : null);
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getBasePath" -> root.toString();
+                        case "isDisposed" -> false;
+                        default -> null;
+                    });
             HandlerContext context = new HandlerContext(project, null, null, null, null);
             ClaudeSession session = new ClaudeSession(null, null, null, null);
             session.setCwd(first.toString());
             session.getState().setSessionId(originalSessionId);
-            session.getState().setProvider("codex");
+            String provider = useNativePatch ? "codex" : "claude";
+            session.getState().setProvider(provider);
             context.setSession(session);
             DiffBrowserBridge bridge = new DiffBrowserBridge(context, new Gson()) {
                 /** Records the legacy receipt so the origin regression exercises the old path too. */
@@ -208,39 +292,48 @@ public class EditableDiffHandlerTest {
                 @Override
                 void showEditableDiff(String filePath, String requestedPath, JsonArray operations, String status,
                                       boolean nativePatch, JsonObject origin) {
-                    assertEquals(first.resolve("deleted.ts").toString(), filePath);
-                    decision.thenAccept(result -> {
-                        try {
-                            Method route = EditableDiffHandler.class.getDeclaredMethod("handleNativeDiffResult",
-                                    DiffResult.class, String.class, String.class, JsonArray.class, String.class, JsonObject.class);
-                            route.setAccessible(true);
-                            route.invoke(this, result, filePath, requestedPath, operations, status, origin);
-                        } catch (ReflectiveOperationException error) {
-                            throw new IllegalStateException(error);
-                        }
-                    });
+                    assertEquals(reviewedPath.toString(), filePath);
+                    var snapshot = reviewedContent == null ? null
+                            : new EditableDiffHandler.ReviewedFile(reviewedContent, reviewedContent, StandardCharsets.UTF_8);
+                    assertEquals(useNativePatch, nativePatch);
+                    if (nativePatch) {
+                        decision.thenAccept(result -> this.handleNativeDiffResult(result, filePath, requestedPath,
+                                operations, status, origin, snapshot));
+                    } else {
+                        var textDiff = new EditableDiffHandler.ContentSnapshot("original\n", reviewedContent, false, snapshot);
+                        decision.thenAccept(result -> this.handleTextDiffResult(result, filePath, requestedPath, textDiff, origin));
+                    }
                 }
             };
-            handler.handle("show_editable_diff", """
+            String request = useNativePatch ? """
                     {"filePath":"deleted.ts","status":"D","operations":[
                      {"fileChangeKind":"delete","oldString":"old\\n","ledgerKey":"reviewed-deletion"}]}
-                    """);
+                    """ : """
+                    {"filePath":"edited.ts","status":"M","transcriptIdentity":"open-transcript","operations":[
+                     {"oldString":"original\\n","newString":"reviewed\\n","editKey":"reviewed-text"}]}
+                    """;
+            handler.handle("show_editable_diff", request);
             queued.remove(0).run();
             ClaudeSession current = new ClaudeSession(null, null, null, null);
             current.setCwd(second.toString());
             current.getState().setSessionId("other-chat");
             context.setSession(current);
-            decision.complete(DiffResult.apply(""));
+            Files.writeString(reviewedPath, "later edit\n");
+            decision.complete(reject ? DiffResult.reject() : DiffResult.apply(proposal));
             queued.remove(0).run();
             assertEquals(1, receipts.size());
             JsonObject receipt = receipts.get(0);
             assertTrue("Apply must retain an explicit source chat", receipt.has("sessionId"));
             assertEquals(originalSessionId, receipt.get("sessionId").isJsonNull() ? null : receipt.get("sessionId").getAsString());
-            assertEquals("codex", receipt.get("provider").getAsString());
-            assertEquals(JsonParser.parseString("[\"reviewed-deletion\"]"), receipt.get("ledgerKeys"));
-            assertEquals("deleted.ts", receipt.get("filePath").getAsString());
-            assertEquals("APPLY", receipt.get("action").getAsString());
-            assertEquals(failWrite, receipt.has("error"));
+            assertEquals(provider, receipt.get("provider").getAsString());
+            assertEquals(JsonParser.parseString(useNativePatch ? "[\"reviewed-deletion\"]" : "[\"reviewed-text\"]"), receipt.get("ledgerKeys"));
+            if (!useNativePatch) {
+                assertEquals("open-transcript", receipt.get("transcriptIdentity").getAsString());
+            }
+            assertEquals(requestedPath, receipt.get("filePath").getAsString());
+            assertEquals(reject ? "REJECT" : "APPLY", receipt.get("action").getAsString());
+            assertEquals(reject || failWrite || !EditableDiffHandler.sameReviewedContent(reviewedContent, proposal), receipt.has("error"));
+            assertEquals("later edit\n", Files.readString(reviewedPath));
             assertEquals("other chat\n", Files.readString(secondTarget));
         } finally {
             ApplicationManager.setApplication(previous);
@@ -268,7 +361,11 @@ public class EditableDiffHandlerTest {
         ApplicationManager.setApplication(application);
         try {
             Project project = (Project) Proxy.newProxyInstance(Project.class.getClassLoader(), new Class<?>[]{Project.class},
-                    (proxy, method, args) -> "getBasePath".equals(method.getName()) ? root.toString() : null);
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getBasePath" -> root.toString();
+                        case "isDisposed" -> false;
+                        default -> null;
+                    });
             HandlerContext context = new HandlerContext(project, null, null, null, null);
             ClaudeSession session = new ClaudeSession(null, null, null, null);
             session.setCwd(first.toString());
@@ -287,16 +384,8 @@ public class EditableDiffHandlerTest {
                     assertTrue(nativePatch);
                     assertEquals(first.resolve("renamed.ts").toString(), filePath);
                     shownOperations.add(operations);
-                    decision.thenAccept(result -> {
-                        try {
-                            Method route = EditableDiffHandler.class.getDeclaredMethod("handleNativeDiffResult",
-                                    DiffResult.class, String.class, String.class, JsonArray.class, String.class, JsonObject.class);
-                            route.setAccessible(true);
-                            route.invoke(this, result, filePath, requestedPath, operations, status, reviewOrigin);
-                        } catch (ReflectiveOperationException error) {
-                            throw new IllegalStateException(error);
-                        }
-                    });
+                    decision.thenAccept(result -> this.handleNativeDiffResult(result, filePath, requestedPath,
+                            operations, status, reviewOrigin, new EditableDiffHandler.ReviewedFile("edited\n", "edited\n", StandardCharsets.UTF_8)));
                 }
             };
             JsonObject request = JsonParser.parseString("""
@@ -324,6 +413,7 @@ public class EditableDiffHandlerTest {
             JsonObject undo = undos.get(0);
             assertEquals(first.resolve("renamed.ts").toString(), undo.get("filePath").getAsString());
             assertEquals("renamed.ts", undo.get("resultFilePath").getAsString());
+            assertEquals("edited\n", undo.get("expectedContent").getAsString());
             if (inspectSession) {
                 assertTrue("The review must preserve an explicit origin, including null", undo.has("sessionId"));
                 assertEquals(originalSessionId, undo.get("sessionId").isJsonNull() ? null : undo.get("sessionId").getAsString());

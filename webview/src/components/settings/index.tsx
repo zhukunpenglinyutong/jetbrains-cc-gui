@@ -176,12 +176,7 @@ const SettingsView = ({
           isCollapsed={pageState.isCollapsed}
           onToggleCollapse={pageState.toggleManualCollapse}
           disabledTabs={disabledTabs}
-          onDisabledTabClick={(tab) =>
-            pageState.addToast(
-              t(tab === 'pet' ? 'settings.pet.temporarilyUnavailable' : 'settings.codexFeatureUnavailable'),
-              'warning'
-            )
-          }
+          onDisabledTabClick={() => pageState.addToast(t('settings.codexFeatureUnavailable'), 'warning')}
         />
 
         <SettingsContent

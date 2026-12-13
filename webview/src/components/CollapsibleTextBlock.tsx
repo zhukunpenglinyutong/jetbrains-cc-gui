@@ -105,6 +105,8 @@ const CollapsibleTextBlock: React.FC<CollapsibleTextBlockProps> = ({ content }) 
       >
         <div
           className="plain-text-content"
+          // Same rule as the input box: a sent RTL message keeps its RTL layout.
+          dir="auto"
           dangerouslySetInnerHTML={{ __html: htmlContent }}
         />
 

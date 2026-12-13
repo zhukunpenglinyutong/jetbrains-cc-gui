@@ -498,3 +498,29 @@ describe('segment boundaries across tool calls', () => {
     assert.equal(envelope.result, 'Only answer.');
   });
 });
+
+it('announces an ACP command as soon as its input arrives and settles an unnamed update once', () => {
+  const { n, lines } = recorder();
+  const send = update => n.handleAcpEvent('notification', { method: 'session/update', params: { update } });
+  send({ sessionUpdate: 'tool_call', toolCallId: 'shell', kind: 'execute',
+    title: 'List files', status: 'in_progress', rawInput: { command: 'ls' } });
+  const calls = () => lines.filter(line => line.startsWith('[MESSAGE] '));
+  assert.equal(calls().length, 1);
+  assert.equal(JSON.parse(calls()[0].slice(10)).message.content[0].name, 'Bash');
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'shell', status: 'error', rawOutput: '' });
+  const receipt = lines.find(line => line.startsWith('[TOOL_RESULT] '));
+  assert.equal(JSON.parse(receipt.slice(14)).is_error, true);
+  assert.equal(calls().length, 1);
+});
+
+it('keeps a running ACP command open when an update carries an empty output', () => {
+  const { n, lines } = recorder();
+  const send = update => n.handleAcpEvent('notification', { method: 'session/update', params: { update } });
+  send({ sessionUpdate: 'tool_call', toolCallId: 'shell', kind: 'execute', status: 'in_progress', rawInput: { command: 'ls' } });
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'shell', status: 'in_progress', rawOutput: '' });
+  const receipts = () => lines.filter(line => line.startsWith('[TOOL_RESULT] '));
+  assert.equal(receipts().length, 0);
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'shell', status: 'completed', rawOutput: 'a.txt' });
+  assert.equal(receipts().length, 1);
+  assert.equal(JSON.parse(receipts()[0].slice(14)).content, 'a.txt');
+});

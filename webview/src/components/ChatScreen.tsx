@@ -1,17 +1,18 @@
-import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatInputBox } from './ChatInputBox';
 import { useSessionSuppliers } from '../hooks/useSessionSuppliers';
 import { SessionSupplierContext } from '../contexts/SessionSupplierContext';
 import type {
-  Attachment,
   ChatInputBoxHandle,
+  ChatInputBoxProps,
 } from './ChatInputBox/types';
-import { MessageAnchorRail } from './MessageAnchorRail';
-import { MessageList } from './MessageList';
+import { TurnDirectory } from './TurnDirectory';
+import { MessageList, type TurnWindow } from './MessageList';
 import { ScrollControl } from './ScrollControl';
 import { StatusPanel, StatusPanelErrorBoundary } from './StatusPanel';
 import { ClaudeBackgroundTasksPanel } from './StatusPanel/ClaudeBackgroundTasksPanel';
+import { getVisibleClaudeBackgroundTasks, subscribeClaudeBackgroundTasks } from '../utils/claudeBackgroundTasks';
 import { WelcomeScreen } from './WelcomeScreen';
 import { ConversationSearch } from './ConversationSearch';
 import type { MessageListRevealHandle } from './ConversationSearch/types';
@@ -35,6 +36,7 @@ import { StartupHistoryLoadBanner } from './StartupHistoryLoadBanner';
 import type { StartupHistoryLoadState } from '../types/startupHistory';
 import { CodexPlanActions } from './CodexPlanActions';
 import type { CodexPlanItem } from '../hooks/useCodexPlanState';
+import type { StatusPanelProps } from './StatusPanel/types';
 
 type SubagentHistoryMap = ReturnType<typeof useMessages>['subagentHistories'];
 type ProviderState = ReturnType<typeof useModelProviderState>;
@@ -72,20 +74,17 @@ export interface ChatScreenProps {
   /** Cooperate with useScrollBehavior to avoid pausing auto-follow during search scrolls. */
   isAutoScrollingRef?: React.RefObject<boolean>;
 
-  // Anchor rail
-  anchorCollapsedCount: number;
-  setAnchorCollapsedCount: React.Dispatch<React.SetStateAction<number>>;
+  isUserAtBottomRef: RefObject<boolean>;
   onMessageNodeRef: (id: string, node: HTMLDivElement | null) => void;
 
   // Status panel
   statusPanelExpanded: boolean;
   forceStatusUpdate: React.Dispatch<React.SetStateAction<number>>;
-  onUndoFile: FileChangeMgmt['handleUndoFile'];
-  onDiscardAll: () => void;
+  fileUndo: StatusPanelProps['fileUndo'];
   onKeepAll: FileChangeMgmt['handleKeepAll'];
 
   // Submit / interrupt / nav
-  onSubmit: (content: string, attachments?: Attachment[]) => void;
+  onSubmit: NonNullable<ChatInputBoxProps['onSubmit']>;
   onInterrupt: () => void;
   onRewind: () => void;
   onNavigateToProviderSettings: () => void;
@@ -133,6 +132,7 @@ export interface ChatScreenProps {
   // Message queue
   messageQueue: MessageQueueValue;
   onRemoveFromQueue: (id: string) => void;
+  onSendFromQueue?: (id: string) => void;
   /** Edit queued message: dequeue it and restore its draft into the input */
   onEditFromQueue: (id: string) => void;
   /** Drag-sort callback; orderedIds[0] is the next message to execute */
@@ -144,6 +144,8 @@ export interface ChatScreenProps {
   codexCompactionPending?: boolean;
   codexCompactionStartedAt?: number | null;
   codexTurnActive?: boolean;
+  /** A background follow-up turn is producing output outside any user turn. */
+  claudeFollowUpActive?: boolean;
   onExecuteCodexPlan?: () => void;
   onContinueCodexPlan?: () => void;
 }
@@ -162,9 +164,9 @@ export const ChatScreen = ({
   subagentHistoryCtxValue, sessionIdCtxValue, startupHistoryLoadState,
   chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef,
   messageNodeMapRef, userCollapsedRef, messageListRef, isAutoScrollingRef,
-  anchorCollapsedCount, setAnchorCollapsedCount, onMessageNodeRef,
+  isUserAtBottomRef, onMessageNodeRef,
   statusPanelExpanded, forceStatusUpdate,
-  onUndoFile, onDiscardAll, onKeepAll,
+  fileUndo, onKeepAll,
   onSubmit, onInterrupt, onRewind,
   onNavigateToProviderSettings, onProviderSelect,
   currentProvider, selectedModel, permissionMode, selectedAgent,
@@ -176,11 +178,12 @@ export const ChatScreen = ({
   onModeSelect, onModelSelect, onAgentSelect, onReasoningChange, onCodexFastModeChange, onDshPresetChange, onOmpApprovalModeChange, onToggleThinking,
   onStreamingEnabledChange,
   onAutoOpenFileEnabledChange, onLongContextChange,
-  messageQueue, onRemoveFromQueue, onEditFromQueue, onReorderQueue,
+  messageQueue, onRemoveFromQueue, onSendFromQueue, onEditFromQueue, onReorderQueue,
   codexPlan = null, codexPlanExecutionPending = false,
   codexCompactionPending = false,
   codexCompactionStartedAt = null,
   codexTurnActive = false,
+  claudeFollowUpActive = false,
   onExecuteCodexPlan, onContinueCodexPlan,
 }: ChatScreenProps) => {
   const { t } = useTranslation();
@@ -189,12 +192,17 @@ export const ChatScreen = ({
   // codexTurnActive mirrors the native FIFO (operationQueued → operationDone), so
   // a turn that is really running — including plan execution, which never
   // claims `loading` — keeps its stop button even when `loading` missed the
-  // stream lifecycle.
-  const waiting = loading || codexCompactionPending || codexTurnActive;
+  // stream lifecycle. claudeFollowUpActive does the same for a background
+  // follow-up turn, which streams via inter-turn fragments without `loading`.
+  const waiting = loading || codexCompactionPending || codexTurnActive || claudeFollowUpActive;
   const { currentSessionId } = useSession();
+  // Long-running tasks can outlive a reply. Keep the composer active without blocking new sends.
+  const backgroundTaskCount = useSyncExternalStore(subscribeClaudeBackgroundTasks,
+    () => getVisibleClaudeBackgroundTasks(currentProvider, currentSessionId).length);
   const sessionSuppliers = useSessionSuppliers(currentProvider,
-    loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending);
+    loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
   const sessionThinking = sessionSuppliers.thinkingSettings;
+  const [turns, setTurns] = useState<TurnWindow>({ startIndexes: [], hiddenTurns: 0 });
   const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
   const messageKeySnapshot = useMemo(
     () => reconcileMessageKeys(
@@ -221,7 +229,7 @@ export const ChatScreen = ({
     () => messages.reduce((count, message) => count + (message.type === 'error' ? 1 : 0), 0),
     [messages],
   );
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[]) => {
+  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, target) => {
     if (shouldToggleCodexPet(currentProvider, content, attachments?.length ?? 0)) {
       togglePet();
       setDraftInput('');
@@ -231,7 +239,7 @@ export const ChatScreen = ({
       );
       return;
     }
-    onSubmit(content, attachments);
+    onSubmit(content, attachments, target);
   }, [addToast, currentProvider, onSubmit, petEnabled, setDraftInput, t, togglePet]);
 
   // Signal that the search hook can listen to for re-scanning. Combines
@@ -287,13 +295,19 @@ export const ChatScreen = ({
   return (
     <>
       <div className="messages-shell">
-        <MessageAnchorRail
-          messages={mergedMessages}
-          messageKeys={messageKeySnapshot.keys}
-          collapsedCount={anchorCollapsedCount}
-          containerRef={messagesContainerRef}
-          messageNodeMap={messageNodeMapRef}
-        />
+        {!searchOpen && turns.startIndexes.length > 1 && (
+          <TurnDirectory
+            key={messageKeySnapshot.scope}
+            turns={turns}
+            messages={mergedMessages}
+            messageKeys={messageKeySnapshot.keys}
+            getMessageText={getMessageText}
+            containerRef={messagesContainerRef}
+            messageNodeMap={messageNodeMapRef}
+            messageListRef={messageListRef}
+            isUserAtBottomRef={isUserAtBottomRef}
+          />
+        )}
         <ConversationSearch
           open={searchOpen}
           onClose={handleSearchClose}
@@ -332,7 +346,7 @@ export const ChatScreen = ({
                   extractMarkdownContent={extractMarkdownContent}
                   messagesEndRef={messagesEndRef}
                   onMessageNodeRef={onMessageNodeRef}
-                  onCollapsedCountChange={setAnchorCollapsedCount}
+                  onTurnWindowChange={setTurns}
                   onNavigateToProviderSettings={onNavigateToProviderSettings}
                   onNavigateToDependencySettings={handleNavigateToDependencySettings}
                   currentProvider={currentProvider}
@@ -356,6 +370,7 @@ export const ChatScreen = ({
         />
       </div>
 
+      <div className="chat-controls">
       <ScrollControl containerRef={messagesContainerRef} inputAreaRef={inputAreaRef} />
 
       {/* Zero-height anchor: its pill rides the status tabs' top border. */}
@@ -372,8 +387,7 @@ export const ChatScreen = ({
           currentProvider={currentProvider}
           expanded={statusPanelExpanded}
           isStreaming={streamingActive}
-          onUndoFile={onUndoFile}
-          onDiscardAll={onDiscardAll}
+          fileUndo={fileUndo}
           onKeepAll={onKeepAll}
         />
       </StatusPanelErrorBoundary>
@@ -392,6 +406,7 @@ export const ChatScreen = ({
           <ChatInputBox
             ref={chatInputRef}
             isLoading={waiting}
+            backgroundTaskCount={backgroundTaskCount}
             selectedModel={selectedModel}
             permissionMode={permissionMode}
             codexNativeAutoReviewAvailable={codexNativeAutoReviewAvailable}
@@ -466,6 +481,7 @@ export const ChatScreen = ({
             addToast={addToast}
             messageQueue={messageQueue}
             onRemoveFromQueue={onRemoveFromQueue}
+            onSendFromQueue={onSendFromQueue}
             onEditFromQueue={onEditFromQueue}
             onReorderQueue={onReorderQueue}
             autoOpenFileEnabled={autoOpenFileEnabled}
@@ -474,6 +490,7 @@ export const ChatScreen = ({
             onLongContextChange={onLongContextChange}
           />
         </SessionSupplierContext.Provider>
+      </div>
       </div>
     </>
   );

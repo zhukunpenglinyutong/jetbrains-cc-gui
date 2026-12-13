@@ -125,6 +125,8 @@ describe('useGeminiPlanUsage', () => {
 
     act(() => reply(send.mock.calls[0][0], SNAPSHOT));
     expect(result.current).toEqual(SNAPSHOT);
+    act(() => window.dispatchEvent(new Event(BRIDGE_READY_EVENT)));
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('times out if Java never replies, without polling or accepting the late response', () => {

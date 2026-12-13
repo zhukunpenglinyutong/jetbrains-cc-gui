@@ -16,14 +16,14 @@ const wrapped = (name: string, args: Record<string, unknown>, server = 'jetbrain
 const blocksOf = (message: ClaudeMessage): ClaudeContentBlock[] =>
   (message.raw as { content?: ClaudeContentBlock[] }).content ?? [];
 
-function ledger(calls: Call[], result: 'ok' | 'error' | 'pending' = 'ok') {
+function ledger(calls: Call[], result: 'ok' | 'error' | 'pending' = 'ok', resultContent: string = result) {
   const messages = [{
     type: 'assistant',
     content: '',
     raw: { role: 'assistant', content: calls.map(call => ({ type: 'tool_use', ...call })) },
   } as ClaudeMessage];
   const findToolResult = (id?: string) => (result === 'pending' ? null : {
-    type: 'tool_result', tool_use_id: id, is_error: result === 'error', content: result,
+    type: 'tool_result', tool_use_id: id, is_error: result === 'error', content: resultContent,
   } as ToolResultBlock);
   return renderHook(() => useFileChanges({ messages, getContentBlocks: blocksOf, findToolResult })).result.current;
 }
@@ -203,11 +203,11 @@ describe('useFileChanges with MCP file tools', () => {
     expect(ledger([edit])[0].filePath).toBe('/a.ts');
   });
 
-  it('keeps a whole-file write outside MCP undoable as before', () => {
+  it('keeps a confirmed Claude file creation outside MCP undoable', () => {
     const write = { id: 'write', name: 'Write', input: { file_path: '/a.ts', content: 'x' } };
-    const [file] = ledger([write]);
+    const [file] = ledger([write], 'ok', 'File created successfully at: /a.ts');
     expect(file.status).toBe('A');
     expect(file.operations[0].oldStringKnown).toBeUndefined();
-    expect(file.operations[0].fileChangeKind).toBeUndefined();
+    expect(file.operations[0].fileChangeKind).toBe('add');
   });
 });

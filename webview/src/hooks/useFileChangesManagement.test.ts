@@ -4,6 +4,7 @@ import { useFileChangesManagement } from './useFileChangesManagement.js';
 import { useFileChanges } from './useFileChanges';
 import type { ClaudeContentBlock, ClaudeMessage, FileChangeSummary, ToolInput, ToolResultBlock } from '../types';
 import type { SubagentHistoryResponse } from '../types/subagent';
+import { advanceTranscriptIdentity, getTranscriptIdentity, noteTranscriptSessionId } from '../utils/sessionTransitionState';
 
 function makeMessages(count: number): ClaudeMessage[] {
   return Array.from({ length: count }, () => ({ raw: { role: 'assistant', content: [] } }) as unknown as ClaudeMessage);
@@ -127,6 +128,7 @@ describe('useFileChangesManagement > confirmEdits (Keep All)', () => {
   });
 
   it('flushes the acknowledgements once the session id arrives', () => {
+    act(advanceTranscriptIdentity);
     const messages = makeMessages(2);
     const { result, rerender } = renderHook((props) => useFileChangesManagement(props), {
       initialProps: makeOptions(messages, null),
@@ -144,10 +146,11 @@ describe('useFileChangesManagement > confirmEdits (Keep All)', () => {
     // left alone, and that is what marks the id as belonging to this session.
     const adopted = makeOptions(messages, 'session-late');
     adopted.currentSessionIdRef.current = 'session-late';
-    rerender(adopted);
+    act(() => { noteTranscriptSessionId('session-late'); rerender(adopted); });
 
     expect(readStored('session-late')).toEqual(['op-a']);
     expect([...result.current.confirmedEditKeys]).toEqual(['op-a']);
+    act(advanceTranscriptIdentity);
   });
 
   // Switching to another existing session also goes from "no id" to "an id", so
@@ -164,14 +167,110 @@ describe('useFileChangesManagement > confirmEdits (Keep All)', () => {
 
     // The other session already has its own acknowledgements.
     localStorage.setItem('confirmed-edits-session-B', '["op-b"]');
-    // Switching empties the transcript first, so the pending list has nothing
-    // to be recognised by and is dropped.
     const switched = makeOptions([], 'session-B');
     switched.currentSessionIdRef.current = 'session-B';
-    rerender(switched);
+    act(() => { advanceTranscriptIdentity(); rerender(switched); });
 
     expect(readStored('session-B')).toEqual(['op-b']);
     expect([...result.current.confirmedEditKeys]).toEqual(['op-b']);
+  });
+
+  it('keeps anonymous acknowledgements out of a restored transcript batched with its clear', () => {
+    const { result, rerender } = renderHook(useFileChangesManagement, { initialProps: makeOptions(makeMessages(2), null) });
+    act(() => result.current.confirmEdits(['old-anonymous-edit']));
+    act(() => {
+      advanceTranscriptIdentity();
+      rerender(makeOptions(makeMessages(2), 'restored'));
+    });
+    expect(readStored('restored')).toBeNull();
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+  });
+
+  it('persists a delayed anonymous undo under the ID assigned to the same transcript', () => {
+    act(advanceTranscriptIdentity);
+    const { result, rerender } = renderHook(useFileChangesManagement, { initialProps: makeOptions(makeMessages(2), null) });
+    const origin = { sessionId: null, provider: 'claude', transcriptIdentity: getTranscriptIdentity() };
+    act(() => { noteTranscriptSessionId('assigned'); rerender(makeOptions(makeMessages(2), 'assigned')); });
+    act(() => result.current.handleUndoFile('/one.ts', ['reviewed'], origin));
+    expect(readStored('assigned')).toEqual(['reviewed']);
+    act(advanceTranscriptIdentity);
+  });
+
+  it.each(['claude', 'codex'])('persists a %s receipt when first ID and clear share a React batch', (provider) => {
+    act(advanceTranscriptIdentity);
+    const options = { ...makeOptions(makeMessages(2), null), currentProvider: provider };
+    const { result, rerender } = renderHook(useFileChangesManagement, { initialProps: options });
+    const origin = { sessionId: null, provider, transcriptIdentity: getTranscriptIdentity() };
+    act(() => {
+      result.current.handleUndoFile('/one.ts', ['already-reviewed'], origin);
+      noteTranscriptSessionId('assigned-before-clear');
+      advanceTranscriptIdentity();
+      noteTranscriptSessionId('restored');
+      rerender({ ...makeOptions([], 'restored'), currentProvider: provider });
+    });
+
+    const prefix = provider === 'codex' ? 'codex-reviewed-edits-' : 'confirmed-edits-';
+    expect(localStorage.getItem(`${prefix}assigned-before-clear`)).toBe('["already-reviewed"]');
+    expect(localStorage.getItem(`${prefix}restored`)).toBeNull();
+    act(advanceTranscriptIdentity);
+  });
+
+  it('keeps anonymous reviews with the first assigned session when a rotation overtakes the React commit', () => {
+    advanceTranscriptIdentity();
+    try {
+      const { result, rerender } = renderHook(useFileChangesManagement, { initialProps: makeOptions(makeMessages(2), null) });
+      const origin = { sessionId: null, provider: 'claude', transcriptIdentity: getTranscriptIdentity() };
+      act(() => result.current.confirmEdits(['keep-before-id']));
+      act(() => {
+        noteTranscriptSessionId('first');
+        noteTranscriptSessionId('rotated');
+        rerender(makeOptions(makeMessages(3), 'rotated'));
+      });
+      act(() => result.current.handleUndoFile('/one.ts', ['delayed-undo'], origin));
+
+      expect(readStored('first')).toEqual(['keep-before-id', 'delayed-undo']);
+      expect(readStored('rotated')).toBeNull();
+      expect(result.current.confirmedEditKeys.size).toBe(0);
+    } finally {
+      act(advanceTranscriptIdentity);
+    }
+  });
+
+  it('persists a late anonymous undo under the session its cleared transcript became', () => {
+    act(advanceTranscriptIdentity);
+    const { result, rerender } = renderHook(useFileChangesManagement, { initialProps: makeOptions(makeMessages(2), null) });
+    const origin = { sessionId: null, provider: 'claude', transcriptIdentity: getTranscriptIdentity() };
+    act(() => { noteTranscriptSessionId('became'); rerender(makeOptions(makeMessages(2), 'became')); });
+    act(() => { advanceTranscriptIdentity(); rerender(makeOptions([], null)); });
+    act(() => result.current.handleUndoFile('/one.ts', ['late-undo'], origin));
+
+    expect(readStored('became')).toEqual(['late-undo']);
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+  });
+
+  it('ignores an anonymous undo from before a clear even when both sessions lack an ID', () => {
+    const { result } = renderHook(useFileChangesManagement, { initialProps: makeOptions(makeMessages(2), null) });
+    const origin = { sessionId: null, provider: 'claude', transcriptIdentity: getTranscriptIdentity() };
+    act(() => result.current.handleUndoFile('/one.ts', ['already-reviewed'], origin));
+    expect([...result.current.confirmedEditKeys]).toEqual(['already-reviewed']);
+    act(advanceTranscriptIdentity);
+    act(() => result.current.handleUndoFile('/one.ts', ['stale'], origin));
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+  });
+
+  it('keeps anonymous acknowledgements when normal snapshots advance before ID assignment', () => {
+    const previousSequence = window.__minAcceptedUpdateSequence;
+    try {
+      window.__minAcceptedUpdateSequence = 10;
+      const { result, rerender } = renderHook(useFileChangesManagement, { initialProps: makeOptions(makeMessages(2), null) });
+      act(() => result.current.confirmEdits(['old-anonymous-edit']));
+
+      window.__minAcceptedUpdateSequence = 11;
+      act(() => { noteTranscriptSessionId('assigned'); rerender(makeOptions(makeMessages(2), 'assigned')); });
+      expect(readStored('assigned')).toEqual(['old-anonymous-edit']);
+    } finally {
+      window.__minAcceptedUpdateSequence = previousSequence;
+    }
   });
 
   it('ignores a malformed persisted list', () => {
@@ -521,6 +620,67 @@ describe('Gemini (agy) operation-key checkpoints', () => {
     fileChangesRef.current = files;
     return { ...management, files };
   };
+
+  it('does not acknowledge current edits for an explicit empty diff receipt', () => {
+    const messages = [agyEdit('1', '/a.ts', 'v1', 'v2')];
+    const { result } = renderHook(useGeminiEdits, { initialProps: { messages } });
+    act(() => window.handleDiffResult?.(JSON.stringify({ filePath: '/a.ts', action: 'APPLY',
+      sessionId: 'agy-session', provider: 'gemini', ledgerKeys: [] })));
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+    expect(result.current.files).toHaveLength(1);
+  });
+
+  it('ignores malformed tagged receipts for the visible session without using its current keys', () => {
+    const messages = [agyEdit('1', '/a.ts', 'v1', 'v2')];
+    const { result } = renderHook(useGeminiEdits, { initialProps: { messages } });
+    act(() => {
+      for (const origin of [
+        { sessionId: 'agy-session', provider: 'gemini' },
+        { sessionId: 'agy-session', provider: 'gemini', ledgerKeys: null },
+        { sessionId: 'agy-session', provider: 'gemini', ledgerKeys: ['wrong-key', 42] },
+        { sessionId: 'agy-session', ledgerKeys: ['wrong-key'] },
+        { provider: 'gemini', ledgerKeys: [] },
+      ]) {
+        window.handleDiffResult?.(JSON.stringify({ filePath: '/a.ts', action: 'APPLY', ...origin }));
+      }
+    });
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+    expect(result.current.files).toHaveLength(1);
+    expect(localStorage.getItem('confirmed-edits-agy-session')).toBeNull();
+  });
+
+  it('ignores malformed diff receipts and keeps explicit anonymous origin out of switched sessions', () => {
+    const sessionRef: { current: string | null } = { current: 'session-B' };
+    const fileChangesRef = { current: [{ filePath: '/a.ts', operations: [{ editKey: 'edit-1' }] }] };
+    const { result } = renderHook(() => useFileChangesManagement({
+      currentSessionId: null,
+      currentSessionIdRef: sessionRef,
+      currentProvider: 'gemini',
+      messages: [agyEdit('1', '/a.ts', 'v1', 'v2')],
+      fileChangesRef,
+      getContentBlocks,
+      findToolResult,
+    }));
+
+    act(() => {
+      window.handleDiffResult?.(JSON.stringify({ action: 'APPLY' }));
+      window.handleDiffResult?.(JSON.stringify({
+        filePath: '/a.ts', action: 'APPLY', sessionId: null, provider: 'gemini', ledgerKeys: ['anon-key'],
+      }));
+      window.handleDiffResult?.(JSON.stringify({
+        filePath: '/a.ts', action: 'APPLY', sessionId: 'other-session', provider: 'gemini', ledgerKeys: null,
+      }));
+      result.current.handleUndoFile('/a.ts', [42 as unknown as string, '', 'valid-key'], {
+        sessionId: 'agy-session', provider: 'gemini',
+      });
+    });
+
+    expect(result.current.processedFiles).toEqual([]);
+    expect(result.current.confirmedEditKeys.size).toBe(0);
+    expect(localStorage.getItem('confirmed-edits-session-B')).toBeNull();
+    expect(localStorage.getItem('confirmed-edits-other-session')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('confirmed-edits-agy-session') ?? '[]')).toEqual(['valid-key']);
+  });
 
   it('keeps future edits to the same path visible after handleDiscardAll, handleUndoFile fallback, and handleRemoveFileFromEdits', () => {
     const first = [agyEdit('1', '/a.ts', 'v1', 'v2'), agyEdit('2', '/b.ts', 'x1', 'x2')];

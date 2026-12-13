@@ -7,6 +7,7 @@
 /* ── Header ─────────────────────────────────────────────── */
 
 .header {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -75,16 +76,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
-  min-height: 36px;
-  min-width: 128px;
-  padding: 8px 20px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 12px;
   border: 1px solid var(--border-primary, var(--border-secondary));
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.2;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s, color 0.15s;
@@ -99,17 +100,30 @@
     cursor: not-allowed;
   }
 
-  :global(.codicon) {
-    font-size: 15px;
+  :global(.codicon[class*='codicon-']) {
+    font-size: 14px;
+  }
+}
+
+/* Narrow header: icon-only refresh (label stays as aria-label/title). */
+@container (max-width: 479px) {
+  .header .refreshBtn {
+    padding: 0;
+  }
+
+  .refreshLabel {
+    display: none;
   }
 }
 
 /* ── List ───────────────────────────────────────────────── */
 
 .cliList {
+  /* Row layout follows the list width, not the viewport (the settings page has a sidebar). */
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 14px;
   /* Room for action-button tooltips that open downward */
   padding-bottom: 4px;
   overflow: visible;
@@ -140,30 +154,59 @@
   gap: 12px;
 }
 
-/* ── Row: left identity / right actions ─────────────────── */
+/* ── Groups: installed / not installed ──────────────────── */
 
-.cliCard {
+.groupLabel {
   display: flex;
+  margin: 0 0 6px;
+  padding: 0 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+
+.groupToggle {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 46px;
-  padding: 10px 14px;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--text-secondary);
+  }
+
+  :global(.codicon[class*='codicon-']) {
+    font-size: 12px;
+  }
+}
+
+.cliGroup {
   border-radius: 8px;
   border: 1px solid var(--border-primary, var(--border-secondary));
   background: var(--bg-secondary);
-  transition: border-color 0.15s ease, background 0.15s ease;
-  /* Keep visible so icon-button tooltips are not clipped */
+  /* Keep visible so icon-button tooltips and the DSH menu are not clipped */
   overflow: visible;
+}
 
-  &:hover {
-    border-color: var(--border-hover, var(--border-secondary));
-    background: var(--bg-hover, var(--bg-secondary));
-  }
+/* ── Row: identity toggle on the left, actions on the right ── */
 
-  &.installed {
-    border-color: color-mix(in srgb, #4caf50 22%, var(--border-primary, var(--border-secondary)));
-  }
+.cliItem + .cliItem {
+  border-top: 1px solid var(--border-primary, var(--border-secondary));
+}
+
+.cliRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 4px 0 10px;
 }
 
 /* Left cluster: icon + name + version + path/description */
@@ -174,6 +217,64 @@
   min-width: 0;
   flex: 1;
   overflow: hidden;
+}
+
+.cliToggle {
+  min-height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover .cliChevron {
+    color: var(--text-secondary);
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--interactive-primary, #4f8ef7);
+    outline-offset: 1px;
+  }
+}
+
+/* Attribute part matches codicon.css's `.codicon[class*='codicon-']` specificity. */
+.cliChevron[class*='codicon-'] {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  transition: transform 0.15s ease;
+
+  .cliToggle[aria-expanded='true'] & {
+    transform: rotate(180deg);
+  }
+}
+
+/*
+ * Wide panels only. A zero basis makes the path take only leftover width, so
+ * the name and version are never cut for it; rtl + <bdi> keeps the tail visible.
+ */
+.cliPath {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-family: var(
+    --idea-editor-font-family,
+    var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)
+  );
+}
+
+.missing .cliName {
+  font-weight: 500;
+  color: var(--text-primary);
 }
 
 .cliIcon {
@@ -187,13 +288,16 @@
   border: 1px solid var(--border-secondary);
   flex-shrink: 0;
 
-  .cliCard.missing & {
+  .cliItem.missing & {
     opacity: 0.72;
   }
 }
 
 .cliName {
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -201,16 +305,8 @@
 }
 
 .versionBadge {
-  flex-shrink: 0;
   font-size: 11px;
   font-weight: 500;
-  padding: 0 6px;
-  min-height: 18px;
-  display: inline-flex;
-  align-items: center;
-  background: var(--bg-tertiary, var(--bg-primary));
-  border: 1px solid var(--border-secondary);
-  border-radius: 4px;
   color: var(--text-tertiary);
   font-family: var(
     --idea-editor-font-family,
@@ -220,13 +316,10 @@
 }
 
 .binaryChip {
-  flex-shrink: 0;
   font-size: 11px;
   font-weight: 500;
   padding: 0 6px;
   min-height: 18px;
-  display: inline-flex;
-  align-items: center;
   border-radius: 4px;
   background: transparent;
   border: 1px dashed var(--border-secondary);
@@ -238,14 +331,64 @@
   white-space: nowrap;
 }
 
-/* Description or install path — fills remaining left space, ellipsis on overflow */
+/*
+ * The tool name wins over a long badge: the huge shrink factor makes the badge
+ * absorb nearly all overflow (full text stays in its title and the row details).
+ */
+.versionBadge,
+.binaryChip {
+  flex-shrink: 1000;
+  min-width: 0;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Only the disclosure reserves room for its chevron, so a short label is not cut early. */
 .cliMeta {
+  position: relative;
+  flex: 1;
+  min-width: 28px;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  color: var(--text-tertiary);
+}
+
+.cliMetaButton {
+  padding-right: 19px;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+
+  &:hover {
+    background: var(--bg-tertiary, var(--bg-primary));
+    color: var(--text-secondary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    border-color: var(--interactive-primary, #4f8ef7);
+    color: var(--text-secondary);
+  }
+
+  &[aria-expanded='true'] {
+    color: var(--text-secondary);
+  }
+}
+
+.cliMetaText {
   flex: 1;
   min-width: 0;
-  margin-left: 2px;
   font-size: 12px;
   line-height: 1.3;
-  color: var(--text-tertiary);
+  color: inherit;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -255,91 +398,123 @@
   );
 }
 
+.cliMetaChevron {
+  position: absolute;
+  right: 4px;
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.cliDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px 42px;
+  user-select: text;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.cliLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.linkBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-link, #4a90e2);
+  font-size: 12px;
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
+
+  :global(.codicon[class*='codicon-']) {
+    font-size: 13px;
+  }
+}
+
+.cliDetailsText {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cliDetailsPath {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+  font-family: var(
+    --idea-editor-font-family,
+    var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)
+  );
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
 /* ── Actions (right side of the row) ────────────────────── */
 
 .cliActions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
+  gap: 4px;
   flex-shrink: 0;
-  margin-left: auto;
-  padding-left: 8px;
 }
 
 .statusBadge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  min-width: 78px;
-  justify-content: center;
-  padding: 4px 14px;
-  border-radius: 7px;
-  background: var(--bg-tertiary, var(--bg-primary));
+  gap: 4px;
+  font-size: 12px;
   color: var(--text-tertiary);
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
+  white-space: nowrap;
   cursor: default;
   user-select: none;
-  white-space: nowrap;
 
   &.ok {
     color: #4caf50;
-    background: rgba(76, 175, 80, 0.12);
   }
 
-  &.missing {
-    border: 1px solid var(--border-secondary);
-    color: var(--text-tertiary);
-    background: transparent;
-  }
-
-  :global(.codicon) {
-    font-size: 13px;
+  :global(.codicon[class*='codicon-']) {
+    font-size: 12px;
   }
 }
 
-.divider {
-  width: 1px;
-  height: 18px;
-  background: var(--border-primary, var(--border-secondary));
-  flex-shrink: 0;
-  opacity: 0.85;
-}
-
-.actionButtons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
 /*
- * Hidden from the provider switcher: dim the whole row except the eye
- * toggle (direct .iconBtn child of .cliActions), which stays bright so the
- * row can be re-enabled.
+ * Hidden from the provider switcher: dim the row identity and install button,
+ * but keep the eye toggle bright so the row can be re-enabled. The DSH host
+ * sub-row is not dimmed: the host keeps running either way.
  */
-.switcherHidden {
-  .cliMain,
-  .statusBadge,
-  .divider,
-  .actionButtons,
-  .primaryBtn {
-    opacity: 0.4;
-    filter: grayscale(0.7);
-    transition: opacity 0.15s, filter 0.15s;
-  }
+.switcherHidden > .cliRow > .cliMain,
+.switcherHidden > .cliRow .primaryBtn {
+  opacity: 0.4;
+  filter: grayscale(0.7);
+  transition: opacity 0.15s, filter 0.15s;
 }
+
 
 .iconBtn {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -420,27 +595,34 @@
 .primaryBtn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 6px 14px;
-  border-radius: 16px;
-  border: none;
-  background: var(--button-primary-background, #0078d4);
-  color: #fff;
-  font-size: 13px;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary, #0078d4) 45%, transparent);
+  background: color-mix(in srgb, var(--accent-primary, #0078d4) 12%, transparent);
+  color: var(--color-link, #4a90e2);
+  font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
   white-space: nowrap;
+  cursor: pointer;
   transition: background 0.15s;
 
-  &:hover {
-    background: var(--button-primary-hover-background, #0063b1);
+  &:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent-primary, #0078d4) 22%, transparent);
   }
 
-  :global(.codicon) {
-    font-size: 14px;
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  :global(.codicon[class*='codicon-']) {
+    font-size: 13px;
   }
 }
+
 .moreComing {
   margin: 10px 0 0;
   padding: 0 4px;
@@ -627,64 +809,86 @@
   }
 }
 
-/* ── Responsive ─────────────────────────────────────────── */
+/* ── DSH host: sub-row under the DeepSeek Harness row ───── */
 
-@media (max-width: 560px) {
-  /* Hide meta on very narrow panels so name + actions stay one line */
-  .cliMeta {
+/* Row inset (10px) + icon (24px) + gap (8px): the label lines up with the tool name. */
+.hostRow {
+  padding: 0 0 6px 32px;
+
+  /* Actions drop to a second line only when the label would get less than 100px. */
+  .cliRow {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    min-height: 32px;
+  }
+
+  .cliMain {
+    flex-basis: 100px;
+  }
+
+  .cliActions {
+    margin-left: auto;
+  }
+
+  .cliName {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .cliDetails {
+    padding: 0 4px 4px 10px;
+  }
+}
+
+/* ── Width-dependent layout (measured on the list, not the viewport) ── */
+
+@container (max-width: 519px) {
+  .cliPath {
     display: none;
   }
 }
 
-.dshGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  border: 1px solid var(--border-primary, var(--border-secondary));
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  overflow: visible;
-  transition: border-color 0.15s ease;
-
-  &.installed {
-    border-color: color-mix(in srgb, #4caf50 22%, var(--border-primary, var(--border-secondary)));
+/* The binary name is repeated in the install dialog; drop it before the tool name gets cut. */
+@container (max-width: 420px) {
+  .missing .binaryChip {
+    display: none;
   }
 }
 
-.dshGroupHeader {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 10px 14px 6px;
-}
-
-.dshGroupTitle {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-.nestedCard {
-  margin: 0 8px 8px;
-  background: var(--bg-primary, var(--bg-tertiary));
-
-  &:last-child {
-    margin-bottom: 8px;
-  }
-
-  .cliName {
-    font-weight: 500;
+/* Attribute part matches codicon.css's `.codicon[class*='codicon-']` specificity. */
+@container (max-width: 479px) {
+  .primaryBtn :global(.codicon[class*='codicon-']) {
+    display: none;
   }
 }
 
-.dshGroup .nestedCard {
-  margin: 0 8px 8px;
+/* Very narrow list: the install button keeps only its icon (its name stays in aria-label). */
+@container (max-width: 300px) {
+  .cliItem > .cliRow > .cliActions > .primaryBtn {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+
+    :global(.codicon[class*='codicon-']) {
+      display: inline-block;
+    }
+  }
+
+  .primaryBtnLabel {
+    display: none;
+  }
 }
 
-.dshCard {
-  border-color: var(--border-primary, var(--border-secondary));
+/*
+ * Same breakpoint as COMPACT_MEDIA_QUERY in useCliMetaOverflow, which keeps the
+ * disclosure button available whenever the host-row preview text is hidden.
+ */
+@media (max-width: 560px) {
+  .cliMeta:not(.cliMetaButton),
+  .cliMetaText {
+    display: none;
+  }
 }
 
 .moreMenu {
@@ -696,10 +900,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -803,17 +1007,43 @@
   }
 }
 
-/* ── Gemini idle-reap window (minutes) input ────────────── */
+/* ── Gemini idle-reap window (inside the Antigravity row details) ── */
+
+.idleReapField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.idleReapRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.idleReapLabel {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.idleReapHelp {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
 
 .idleReapInput {
-  width: 76px;
-  min-height: 30px;
-  padding: 4px 8px;
+  width: 72px;
+  min-height: 26px;
+  padding: 2px 8px;
   border-radius: 6px;
   border: 1px solid var(--border-primary, var(--border-secondary));
   background: var(--bg-primary, var(--bg-secondary));
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 12px;
   font-family: var(
     --idea-editor-font-family,
     var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)

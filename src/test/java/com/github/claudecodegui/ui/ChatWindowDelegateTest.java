@@ -5,6 +5,7 @@ import com.github.claudecodegui.handler.PermissionHandler;
 import com.github.claudecodegui.handler.SettingsHandler;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.ClaudeContextWindowOverrideProvider;
+import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.common.BaseSDKBridge;
 import com.github.claudecodegui.provider.grok.GrokSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
@@ -27,6 +28,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -87,7 +89,7 @@ public class ChatWindowDelegateTest {
 
         delegate.handleRemoteTransportResumed();
 
-        assertTrue(calls.contains("onStreamStart"));
+        assertTrue(calls.contains("onStreamStart:replay:3"));
         assertFalse(calls.contains("onStreamEnd"));
     }
 
@@ -107,14 +109,43 @@ public class ChatWindowDelegateTest {
         assertTrue(calls.isEmpty());
     }
 
+    /** Recovery replays native activity after publishing the owning session's ID. */
+    @Test
+    public void recoveredPageReplaysFollowUpForTheBoundClaudeSession() {
+        List<String> calls = new ArrayList<>();
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge() {
+            /** Supplies the same active state a still-running daemon would return. */
+            @Override
+            public void replayFollowUpActivity(String sessionId, String runtimeSessionEpoch, Consumer<Boolean> enqueue) {
+                assertEquals("running-follow-up", sessionId);
+                assertFalse(runtimeSessionEpoch.isBlank());
+                enqueue.accept(true);
+            }
+        };
+
+        createFrontendReadyDelegate(true, false, calls, false, false, bridge).handleFrontendReady();
+
+        assertTrue(calls.contains("setSessionId"));
+        assertTrue(calls.indexOf("onClaudeFollowUpActivity:true") > calls.indexOf("setSessionId"));
+    }
+
     /** Verifies that recovery serializes the complete authoritative Session selection state. */
     @Test
     public void recoverySnapshotPreservesNativeWorkflowEnableAndDisable() {
         for (boolean enabled : new boolean[]{true, false}) {
             JsonObject state = JsonParser.parseString(ChatWindowDelegate.buildBackendTabStateJson(
-                    "claude", "claude-sonnet-5", "default", "high", null, enabled)).getAsJsonObject();
+                    "claude", "claude-sonnet-5", "default", "high", null, enabled, null)).getAsJsonObject();
             assertEquals(enabled, state.get("claudeUltracode").getAsBoolean());
             assertEquals("high", state.get("reasoningEffort").getAsString());
+        }
+    }
+
+    @Test
+    public void recoverySnapshotPreservesGeminiSandboxEnableAndDisable() {
+        for (boolean enabled : new boolean[]{true, false}) {
+            JsonObject state = JsonParser.parseString(ChatWindowDelegate.buildBackendTabStateJson(
+                    "gemini", "auto", "plan", null, null, false, enabled)).getAsJsonObject();
+            assertEquals(enabled, state.get("geminiSandbox").getAsBoolean());
         }
     }
 
@@ -134,6 +165,7 @@ public class ChatWindowDelegateTest {
         assertEquals("bypassPermissions", state.get("permissionMode").getAsString());
         assertEquals("high", state.get("reasoningEffort").getAsString());
         assertEquals("fast", state.get("codexFastMode").getAsString());
+        assertFalse(state.has("geminiSandbox"));
     }
 
     /** Recovery uses the same provider resolvers as a live turn, e.g. the window OMP declared. */
@@ -315,10 +347,29 @@ public class ChatWindowDelegateTest {
             boolean streaming,
             boolean loading
     ) {
+        return createFrontendReadyDelegate(runtimeRecovery, frontendAlreadyReady, javaScriptCalls, streaming, loading, null);
+    }
+
+    private static ChatWindowDelegate createFrontendReadyDelegate(
+            boolean runtimeRecovery,
+            boolean frontendAlreadyReady,
+            List<String> javaScriptCalls,
+            boolean streaming,
+            boolean loading,
+            ClaudeSDKBridge claudeBridge
+    ) {
         ClaudeSession session = new ClaudeSession(null, null, null, null);
-        session.setProvider("codex");
-        session.setModel("gpt-5.6-sol");
+        if (claudeBridge == null) {
+            session.setProvider("codex");
+            session.setModel("gpt-5.6-sol");
+        } else {
+            session.setProvider("claude");
+            session.getState().setSessionId("running-follow-up");
+        }
         session.getState().setLoading(loading);
+        if (streaming) {
+            session.getState().addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "A🧩"));
+        }
 
         WebviewWatchdog watchdog = new WebviewWatchdog(
                 new JPanel(),
@@ -378,6 +429,8 @@ public class ChatWindowDelegateTest {
                             switch (method.getName()) {
                                 case "getSession":
                                     return session;
+                                case "getClaudeSDKBridge":
+                                    return claudeBridge;
                                 case "getWebviewWatchdog":
                                     return watchdog;
                                 case "getSessionLifecycleManager":
@@ -394,7 +447,13 @@ public class ChatWindowDelegateTest {
                                     javaScriptCalls.add("setFrontendReady");
                                     return null;
                                 case "callJavaScript":
-                                    javaScriptCalls.add((String) args[0]);
+                                    String function = (String) args[0];
+                                    if ("onStreamStart".equals(function)) {
+                                        javaScriptCalls.add(function + ":" + String.join(":", (String[]) args[1]));
+                                        return null;
+                                    }
+                                    javaScriptCalls.add("onClaudeFollowUpActivity".equals(function)
+                                            ? function + ":" + ((String[]) args[1])[1] : function);
                                     return null;
                                 default:
                                     return defaultValue(method.getReturnType());

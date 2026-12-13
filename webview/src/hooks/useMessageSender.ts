@@ -69,6 +69,7 @@ export interface UseMessageSenderOptions {
   permissionMode: PermissionMode;
   reasoningEffort: ReasoningEffort;
   claudeUltracode?: boolean;
+  geminiSandbox?: boolean;
   codexFastMode: CodexFastMode;
   codexCollaborationMode?: 'default' | 'plan';
   codexApprovalPreset?: 'request' | 'auto' | 'sandboxed-auto' | 'full-access';
@@ -97,6 +98,7 @@ export interface UseMessageSenderOptions {
   openContextUsageDialog: (requestId?: string | null, loading?: boolean) => void;
   closeContextUsageDialog: (requestId?: string | null) => boolean;
   startCodexCompaction: () => boolean;
+  codexTurnActive?: boolean;
   codexCompactionPending?: boolean;
 }
 
@@ -111,6 +113,7 @@ export function useMessageSender({
   permissionMode,
   reasoningEffort,
   claudeUltracode = false,
+  geminiSandbox = false,
   codexFastMode,
   codexCollaborationMode = 'default',
   codexApprovalPreset = 'request',
@@ -139,13 +142,16 @@ export function useMessageSender({
   openContextUsageDialog,
   closeContextUsageDialog,
   startCodexCompaction,
+  codexTurnActive = false,
   codexCompactionPending = false,
 }: UseMessageSenderOptions) {
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
   const reasoningCapabilitiesUnconfirmed = currentProvider === 'codex' && reasoningEffort === 'ultra'
     && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra');
-  const queueRetryKey = useMemo(() => ({}), [codexCapabilities, currentProvider, selectedModel,
+  // Unconfirmed Ultra is already a queue gate. Refreshing its catalog does
+  // not restore a refused bridge handoff, even if the snapshot is new.
+  const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
     reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
   /**
    * Check if the input is a new session command
@@ -212,7 +218,7 @@ export function useMessageSender({
         return 'started';
       } else {
         addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
-        return 'blocked';
+        return 'refused';
       }
     }
     if (parsed.kind === 'diff') {
@@ -222,7 +228,7 @@ export function useMessageSender({
       }
       if (!sendBridgeEvent('codex_read_workspace_diff', JSON.stringify({}))) {
         addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
-        return 'blocked';
+        return 'refused';
       }
       return 'handled';
     }
@@ -377,6 +383,10 @@ export function useMessageSender({
     const reasoningEffortPayload = shouldSendReasoningEffort(currentProvider, selectedModel)
       ? { reasoningEffort: effectiveEffort }
       : {};
+    // A reloaded page can still display the initial HTML value before Java
+    // replays its settings. Omit the switch so that send uses the current tab value.
+    const awaitingTabRecovery = window.__CCGUI_RECOVERY_RELOAD__ === true
+      && window.__CCGUI_RECOVERY_STATE_APPLIED__ !== true;
 
     try {
       const payload = JSON.stringify({
@@ -390,6 +400,7 @@ export function useMessageSender({
         clientMessageId,
         ...reasoningEffortPayload,
         ...(currentProvider === 'claude' ? { claudeUltracode } : {}),
+        ...(currentProvider === 'gemini' && !awaitingTabRecovery ? { geminiSandbox } : {}),
         ...(currentProvider === 'dsh' ? { dshPreset: dshPreset || '' } : {}),
         ...(currentProvider === 'omp' ? { ompApprovalMode: ompApprovalMode || OMP_APPROVAL_DEFAULT } : {}),
         codexFastMode,
@@ -413,7 +424,7 @@ export function useMessageSender({
       return false;
     }
   }, [claudeUltracode, codexApprovalPreset, codexCollaborationMode, codexFastMode, codexNativeAutoReviewAvailable,
-    codexSandboxSelection, currentProvider, dshPreset, ompApprovalMode, selectedModel, reasoningEffort, longContextEnabled]);
+    codexSandboxSelection, currentProvider, dshPreset, geminiSandbox, ompApprovalMode, selectedModel, reasoningEffort, longContextEnabled]);
 
   /**
    * Execute message sending (from queue or directly)
@@ -556,7 +567,7 @@ export function useMessageSender({
       // bubble so retrying it cannot produce a duplicate user message.
       setMessages(prev => prev.filter(message => message !== userMessage));
       addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
-      return 'blocked';
+      return 'refused';
     }
     return 'started';
   }, [
@@ -627,15 +638,20 @@ export function useMessageSender({
    * Interrupt the current session
    */
   const interruptSession = useCallback(() => {
-    if (!codexCompactionPending) {
+    if (!sendBridgeEvent('interrupt_session')) {
+      addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
+      return false;
+    }
+    // Keep the queue gated until onStreamEnd/showLoading(false). An active
+    // native Codex turn has its own gate released by operationDone.
+    if (codexTurnActive && !codexCompactionPending) {
       setLoading(false);
       setLoadingStartTime(null);
       setStreamingActive(false);
       isStreamingRef.current = false;
     }
-
-    sendBridgeEvent('interrupt_session');
-  }, [codexCompactionPending, setLoading, setLoadingStartTime, setStreamingActive, isStreamingRef]);
+    return true;
+  }, [addToast, t, codexTurnActive, codexCompactionPending, setLoading, setLoadingStartTime, setStreamingActive, isStreamingRef]);
 
   return {
     handleSubmit,

@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClaudeContentBlock, ClaudeMessage, FileChangeSummary, ToolResultBlock } from '../../types';
 import { useFileChanges } from '../../hooks/useFileChanges';
 import { useFileChangesManagement } from '../../hooks/useFileChangesManagement';
-import { showEditableDiff } from '../../utils/bridge';
+import { useFileUndo } from '../../hooks/useFileUndo';
+import { showEditableDiff, undoFileChanges } from '../../utils/bridge';
 import StatusPanel from './StatusPanel';
 
 vi.mock('../../utils/bridge', () => ({
@@ -33,24 +34,30 @@ function ReviewablePanel({ sessionId, provider, messages }: {
   sessionId: string | null; provider: string; messages: ClaudeMessage[];
 }) {
   const sessionRef = useRef(sessionId);
-  sessionRef.current = sessionId;
+  const providerRef = useRef(provider);
   const fileChangesRef = useRef<FileChangeSummary[]>([]);
+  useLayoutEffect(() => {
+    sessionRef.current = sessionId;
+    providerRef.current = provider;
+  }, [sessionId, provider]);
   const management = useFileChangesManagement({
-    currentSessionId: sessionId, currentSessionIdRef: sessionRef, currentProvider: provider,
+    currentSessionId: sessionId, currentSessionIdRef: sessionRef, currentProvider: provider, currentProviderRef: providerRef,
     messages, fileChangesRef, getContentBlocks, findToolResult,
   });
-  const files = useFileChanges({ messages, currentSessionId: sessionId, getContentBlocks, findToolResult,
-    ignoredLedgerKeys: management.ignoredLedgerKeys });
-  fileChangesRef.current = files;
+  const files = useFileChanges({ messages, currentSessionId: sessionId, currentProvider: provider, getContentBlocks, findToolResult,
+    ignoredLedgerKeys: management.ignoredLedgerKeys, confirmedEditKeys: management.confirmedEditKeys });
+  useLayoutEffect(() => { fileChangesRef.current = files; }, [files]);
+  const fileUndo = useFileUndo({ sessionId, provider, sessionIdRef: sessionRef, providerRef,
+    onUndoFile: management.handleUndoFile, onUndoFiles: management.handleDiscardAll });
   return <StatusPanel todos={[]} subagents={[]} currentProvider={provider} currentSessionId={sessionId}
     fileChanges={files.filter(file => !management.processedFiles.includes(file.filePath))}
-    onUndoFile={management.handleUndoFile} />;
+    fileUndo={fileUndo} />;
 }
 
-function openDiff(): string[] {
+function openDiff(key: 'ledgerKey' | 'editKey' = 'ledgerKey'): string[] {
   fireEvent.click(screen.getByTitle('statusPanel.showDiff'));
-  const operations = vi.mocked(showEditableDiff).mock.calls.at(-1)![1] as Array<{ ledgerKey?: string }>;
-  const keys = operations.flatMap(operation => operation.ledgerKey ? [operation.ledgerKey] : []);
+  const operations = vi.mocked(showEditableDiff).mock.calls.at(-1)![1] as Array<{ ledgerKey?: string; editKey?: string }>;
+  const keys = operations.flatMap(operation => operation[key] ? [operation[key]] : []);
   expect(keys).not.toHaveLength(0);
   return keys;
 }
@@ -59,7 +66,7 @@ function receiveReceipt(sessionId: string | null, provider: string, ledgerKeys: 
 }
 
 describe('Diff rejection receipts retain their original session ledger', () => {
-  beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
+  beforeEach(() => { vi.clearAllMocks(); vi.mocked(undoFileChanges).mockReturnValue(true); localStorage.clear(); });
   afterEach(() => localStorage.clear());
 
   it('records A after switching to B and restores A without treating the undone operation as reviewable', () => {
@@ -109,7 +116,8 @@ describe('Diff rejection receipts retain their original session ledger', () => {
     expect((screen.getByTitle('statusPanel.undoChanges') as HTMLButtonElement).disabled).toBe(true);
     expect(JSON.parse(localStorage.getItem('codex-reviewed-edits-A') ?? '[]')).toEqual(aKeys);
     expect(localStorage.getItem('codex-reviewed-edits-B')).toBeNull();
-    act(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: path })));
+    const requestId = vi.mocked(undoFileChanges).mock.calls.at(-1)?.[3];
+    act(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: path, requestId })));
     expect(screen.queryByTitle('statusPanel.undoChanges')).toBeNull();
     expect(JSON.parse(localStorage.getItem('codex-reviewed-edits-B') ?? '[]')).toEqual(bKeys);
   });
@@ -133,16 +141,30 @@ describe('Diff rejection receipts retain their original session ledger', () => {
     const b = edits('B', bProvider);
     const { rerender } = render(<ReviewablePanel sessionId="A" provider={aProvider} messages={a} />);
     fireEvent.click(screen.getByText('statusPanel.editsTab'));
-    const keys = openDiff();
+    const keys = openDiff(aProvider === 'codex' ? 'ledgerKey' : 'editKey');
     rerender(<ReviewablePanel sessionId="B" provider={bProvider} messages={b} />);
     receiveReceipt('A', aProvider, keys);
     expect(screen.getByTitle('statusPanel.undoChanges')).toBeTruthy();
     expect(localStorage.getItem('codex-reviewed-edits-B')).toBeNull();
     expect(localStorage.getItem('processed-files-B')).toBeNull();
-    const stored = localStorage.getItem(aProvider === 'codex' ? 'codex-reviewed-edits-A' : 'processed-files-A');
-    expect(JSON.parse(stored ?? '[]')).toEqual(aProvider === 'codex' ? keys : [path]);
+    const stored = localStorage.getItem(aProvider === 'codex' ? 'codex-reviewed-edits-A' : 'confirmed-edits-A');
+    expect(JSON.parse(stored ?? '[]')).toEqual(keys);
     rerender(<ReviewablePanel sessionId="A" provider={aProvider} messages={a} />);
     expect(screen.queryByTitle('statusPanel.undoChanges')).toBeNull();
+  });
+
+  it('keeps a later Claude edit to the same file reviewable after its earlier edit is undone', () => {
+    const { rerender } = render(<ReviewablePanel sessionId="A" provider="claude" messages={edits('A', 'claude')} />);
+    fireEvent.click(screen.getByText('statusPanel.editsTab'));
+    const originalKey = openDiff('editKey')[0];
+    fireEvent.click(screen.getByTitle('statusPanel.undoChanges'));
+    fireEvent.click(screen.getByText('statusPanel.confirmUndo'));
+    rerender(<ReviewablePanel sessionId="A" provider="claude" messages={edits('A', 'claude', true)} />);
+    const requestId = vi.mocked(undoFileChanges).mock.calls.at(-1)?.[3];
+    act(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: path, requestId })));
+    const pendingKeys = openDiff('editKey');
+    expect(pendingKeys).toHaveLength(1);
+    expect(pendingKeys).not.toContain(originalKey);
   });
 
   it('keeps an explicit anonymous Diff origin from marking an established session', () => {

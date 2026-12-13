@@ -3,6 +3,7 @@ package com.github.claudecodegui.service;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.DaemonBridge;
+import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import com.github.claudecodegui.provider.grok.GrokSDKBridge;
 import com.github.claudecodegui.provider.zcode.ZcodeSDKBridge;
 import com.github.claudecodegui.ui.toolwindow.ClaudeChatWindow;
@@ -207,6 +208,29 @@ public final class NodeProcessRegistry implements Disposable {
                         now
                 );
             }
+
+            // Gemini persistent ACP daemon (`agy acp` under daemon.js).
+            GeminiCliBridge geminiBridge = safeGeminiBridge(window);
+            if (geminiBridge != null) {
+                collectDaemonEntry(
+                        result,
+                        knownPids,
+                        geminiBridge.getCurrentDaemonBridgeForInspection(),
+                        tabProvider,
+                        sessionId,
+                        tabName,
+                        now
+                );
+                collectChannelEntries(
+                        result,
+                        knownPids,
+                        geminiBridge.getProcessManager().getActiveChannelSnapshot(),
+                        tabProvider,
+                        sessionId,
+                        tabName,
+                        now
+                );
+            }
         }
 
         // -- ORPHAN scan --
@@ -380,6 +404,11 @@ public final class NodeProcessRegistry implements Disposable {
             CodexSDKBridge codexBridge = safeCodexBridge(window);
             if (tryRestartDaemon(codexBridge != null ? codexBridge.getCurrentDaemonBridgeForInspection() : null,
                     codexBridge != null ? codexBridge::shutdownDaemon : null, pid)) {
+                return true;
+            }
+            GeminiCliBridge geminiBridge = safeGeminiBridge(window);
+            if (tryRestartDaemon(geminiBridge != null ? geminiBridge.getCurrentDaemonBridgeForInspection() : null,
+                    geminiBridge != null ? geminiBridge::shutdownDaemon : null, pid)) {
                 return true;
             }
         }
@@ -630,6 +659,14 @@ public final class NodeProcessRegistry implements Disposable {
     private static @Nullable CodexSDKBridge safeCodexBridge(ClaudeChatWindow window) {
         try {
             return window != null ? window.getCodexSDKBridge() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static @Nullable GeminiCliBridge safeGeminiBridge(ClaudeChatWindow window) {
+        try {
+            return window != null ? window.getGeminiCliBridge() : null;
         } catch (Exception e) {
             return null;
         }

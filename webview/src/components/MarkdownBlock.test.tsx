@@ -16,6 +16,7 @@ Object.defineProperty(navigator, 'clipboard', {
 });
 
 const bridgeMocks = vi.hoisted(() => ({
+  sendBridgeEvent: vi.fn(),
   openBrowser: vi.fn(),
   openClass: vi.fn(),
   openFile: vi.fn(),
@@ -23,6 +24,7 @@ const bridgeMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../utils/bridge', () => ({
+  sendBridgeEvent: bridgeMocks.sendBridgeEvent,
   openBrowser: bridgeMocks.openBrowser,
   openClass: bridgeMocks.openClass,
   openFile: bridgeMocks.openFile,
@@ -747,6 +749,54 @@ describe('MarkdownBlock linkify integration', () => {
     expect(bridgeMocks.openBrowser).toHaveBeenCalledWith('https://example.com/docs');
   });
 
+  it('loads project images through the IDE once the streaming tail settles', () => {
+    const send = bridgeMocks.sendBridgeEvent.mockClear().mockReturnValue(true);
+    const content = '![实际预览](build/reports/chat-text/dark.png)';
+    const { container, rerender } = render(<MarkdownBlock content={content} isStreaming />);
+    rerender(<MarkdownBlock content={`${content} `} isStreaming />);
+    expect(send).not.toHaveBeenCalled();
+    rerender(<MarkdownBlock content={content} />);
+    const [event, payload] = send.mock.calls[0];
+    expect(event).toBe('preview_local_image');
+    const { requestId, path } = JSON.parse(payload);
+    expect(path).toBe('build/reports/chat-text/dark.png');
+    expect(container.querySelector('img[src]')).toBeNull();
+    const src = 'data:image/png;base64,AA==';
+    act(() => { window.dispatchEvent(new CustomEvent('java-local-image-preview', { detail: { requestId, src } })); });
+    expect(send).toHaveBeenCalledTimes(1);
+    const image = container.querySelector('img')!;
+    expect(image.getAttribute('src')).toBe(src);
+    expect(image.alt).toBe('实际预览');
+    fireEvent.click(image);
+    expect(screen.getByRole('dialog').querySelector('img')?.getAttribute('src')).toBe(src);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('discards stale replies, decodes paths once and leaves unavailable images as readable links', () => {
+    const send = bridgeMocks.sendBridgeEvent.mockClear().mockReturnValue(true);
+    const { container, rerender } = render(<MarkdownBlock content="![旧图](./a%20%2B%20%2520.png)" />);
+    rerender(<MarkdownBlock content="![新图](file:///tmp/new%20image.png)" />);
+    const replies = send.mock.calls.map(([, json]) => JSON.parse(json));
+    expect(replies.map(r => r.path)).toEqual(['./a + %20.png', 'file:///tmp/new%20image.png']);
+    act(() => {
+      window.dispatchEvent(new CustomEvent('java-local-image-preview', {
+        detail: { requestId: replies[0].requestId, src: 'data:image/png;base64,AA==' },
+      }));
+      window.dispatchEvent(new CustomEvent('java-local-image-preview', { detail: { requestId: replies[1].requestId } }));
+    });
+    expect(container.querySelector('img')).toBeNull();
+    fireEvent.click(screen.getByText('新图'));
+    expect(bridgeMocks.openFile).toHaveBeenCalledWith('file:///tmp/new%20image.png');
+  });
+
+  it('keeps remote and embedded Markdown images off the local file bridge', () => {
+    const send = bridgeMocks.sendBridgeEvent.mockClear().mockReturnValue(true);
+    const { container } = render(<MarkdownBlock content="![a](https://example.org/a.png) ![b](data:image/png;base64,AA==) ![c](//example.org/c.png)" />);
+    expect(send).not.toHaveBeenCalled();
+    expect(container.querySelectorAll('img[src]')).toHaveLength(3);
+  });
+
   it('previews a linked image without letting the link navigate the webview', () => {
     const { container } = render(
       <MarkdownBlock content="[![build](https://example.com/badge.png)](https://example.com/repo)" />
@@ -757,7 +807,14 @@ describe('MarkdownBlock linkify integration', () => {
     const defaultAllowed = fireEvent.click(image!);
 
     expect(defaultAllowed).toBe(false);
-    expect(container.querySelector('.image-preview-overlay')).not.toBeNull();
+    const preview = screen.getByRole('dialog', { name: 'chat.imagePreview' });
+    expect(container.contains(preview)).toBe(false);
+    const fullImage = preview.querySelector('img')!;
+    expect(fullImage.getAttribute('src')).toBe(image!.getAttribute('src'));
+    fireEvent.click(fullImage);
+    expect(screen.getByRole('dialog')).toBe(preview);
+    fireEvent.click(preview);
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(bridgeMocks.openBrowser).not.toHaveBeenCalled();
   });
 
@@ -1401,5 +1458,33 @@ describe('MarkdownBlock linkify integration', () => {
 
     const single = render(<MarkdownBlock content={'- a\n# Heading\n\n  intro\n\n    <Widget>'} />);
     expect(single.container.querySelector('pre code')?.textContent).toContain('<Widget>');
+  });
+
+  it('lets each block follow the text direction and keeps code LTR', () => {
+    // Issue #2122: the chat had no base direction, so RTL paragraphs (Persian,
+    // Arabic, Hebrew) aligned and punctuated like LTR text. Each top-level
+    // block decides its own direction; code must stay LTR inside RTL messages.
+    const view = render(
+      <MarkdownBlock content={'سلام دنیا\n\n```ts\nconst x = 1;\n```'} />,
+    );
+
+    const blocks = Array.from(view.container.querySelectorAll('.md-block'));
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const block of blocks) {
+      expect(block.getAttribute('dir')).toBe('auto');
+    }
+    expect(view.container.querySelector('pre')?.getAttribute('dir')).toBe('ltr');
+  });
+
+  it('marks inline code and math LTR so they do not decide the block direction', () => {
+    // dir="auto" skips only descendants that carry their own dir attribute; CSS
+    // direction does not count. Without it this Persian sentence is laid out LTR
+    // because its first strong character is the "n" of `npm`.
+    const view = render(
+      <MarkdownBlock content={'`npm install` را اجرا کنید و $a - b$ را ببینید.'} />,
+    );
+
+    expect(view.container.querySelector('code')?.getAttribute('dir')).toBe('ltr');
+    expect(view.container.querySelector('.katex')?.getAttribute('dir')).toBe('ltr');
   });
 });

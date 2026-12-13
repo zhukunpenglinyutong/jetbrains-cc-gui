@@ -674,6 +674,36 @@ describe('useSessionManagement', () => {
     expect(bridgePayloads.some((p) => p.includes(geminiConversationId))).toBe(false);
   });
 
+  it('bases confirmation on the rendered empty state without reading the old transcript again', () => {
+    const mocks = createMocks();
+    const { proxy, revoke } = Proxy.revocable([{ type: 'user' as const, content: 'original' }], {});
+    const { result, rerender } = renderHook(messages => useSessionManagement({
+      ...mocks, messages, loading: false, historyData: null, currentSessionId: 'session', t,
+    }), { initialProps: proxy });
+    const confirm = result.current.createNewSession;
+    const updated = [...proxy, { type: 'user' as const, content: 'later' }];
+    revoke();
+    rerender(updated);
+    expect(result.current.createNewSession).toBe(confirm);
+    act(() => confirm());
+    expect(result.current.showNewSessionConfirm).toBe(true);
+  });
+
+  it('keeps session actions stable across stream starts while the new-chat button checks loading', () => {
+    const mocks = createMocks();
+    const { result, rerender } = renderHook(loading => useSessionManagement({
+      ...mocks, messages: [], loading, historyData: null, currentSessionId: 'session', t,
+    }), { initialProps: false });
+    const idle = result.current;
+    rerender(true);
+    for (const key of ['forceCreateNewSession', 'forceCreateNewSessionWithProvider', 'handleConfirmNewSession',
+      'loadHistorySession', 'deleteHistorySessions'] as const) {
+      expect(result.current[key], key).toBe(idle[key]);
+    }
+    act(() => result.current.createNewSession());
+    expect(result.current.showInterruptConfirm).toBe(true);
+  });
+
   it('shows confirm dialog when creating new session with existing messages', () => {
     const mocks = createMocks();
 

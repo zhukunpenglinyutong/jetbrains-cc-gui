@@ -8,6 +8,7 @@ import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.model.NodeDetectionResult;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.session.SessionState;
+import com.github.claudecodegui.session.TurnSendPreferences;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -48,8 +49,15 @@ public class SessionHandler extends BaseMessageHandler {
      */
     private final AtomicInteger sendsBeforeTurnStart = new AtomicInteger();
 
+    private final Runnable clearPendingPermissions;
+
     public SessionHandler(HandlerContext context) {
+        this(context, () -> { });
+    }
+
+    public SessionHandler(HandlerContext context, Runnable clearPendingPermissions) {
         super(context);
+        this.clearPendingPermissions = clearPendingPermissions;
     }
 
     @Override
@@ -145,14 +153,7 @@ public class SessionHandler extends BaseMessageHandler {
         String prompt;
         String agentPrompt = null;
         java.util.List<String> fileTagPaths = null;
-        String requestedPermissionMode = null;
-        String requestedReasoningEffort = null;
-        Boolean requestedClaudeUltracode = null;
-        String requestedCodexFastMode = null;
-        String requestedDshPreset = null;
-        String requestedOmpApprovalMode = null;
-        String clientMessageId = null;
-        JsonObject nativeCodexSettings = null;
+        TurnSendPreferences preferences = TurnSendPreferences.EMPTY;
         try {
             Gson gson = new Gson();
             JsonObject payload = gson.fromJson(content, JsonObject.class);
@@ -185,29 +186,7 @@ public class SessionHandler extends BaseMessageHandler {
                 }
             }
 
-            // Extract requested permission mode from payload (optional, backward compatible)
-            if (payload != null && payload.has("permissionMode") && !payload.get("permissionMode").isJsonNull()) {
-                String mode = payload.get("permissionMode").getAsString();
-                if (SessionState.isValidPermissionMode(mode)) {
-                    requestedPermissionMode = mode;
-                } else {
-                    LOG.warn("[SessionHandler] Ignoring invalid permissionMode from payload: " + mode);
-                }
-            }
-
-            requestedReasoningEffort = extractReasoningEffort(payload);
-            requestedClaudeUltracode = extractClaudeUltracode(payload);
-
-            if (payload != null && payload.has("codexFastMode") && !payload.get("codexFastMode").isJsonNull()) {
-                requestedCodexFastMode = payload.get("codexFastMode").getAsString();
-            }
-            requestedDshPreset = extractDshPreset(payload);
-            requestedOmpApprovalMode = extractOmpApprovalMode(payload);
-            nativeCodexSettings = extractNativeCodexSettings(payload);
-            if (payload != null && payload.has("clientMessageId")
-                    && !payload.get("clientMessageId").isJsonNull()) {
-                clientMessageId = payload.get("clientMessageId").getAsString();
-            }
+            preferences = extractTurnSendPreferences(payload, "payload");
         } catch (Exception e) {
             // If parsing fails, treat content as plain text (backward compatibility)
             LOG.debug("[SessionHandler] Message is plain text, not JSON: " + e.getMessage());
@@ -217,15 +196,8 @@ public class SessionHandler extends BaseMessageHandler {
         final String finalPrompt = prompt;
         final String finalAgentPrompt = agentPrompt;
         final java.util.List<String> finalFileTagPaths = fileTagPaths;
-        final String finalRequestedPermissionMode = requestedPermissionMode;
-        final String finalRequestedReasoningEffort = requestedReasoningEffort;
-        final Boolean finalClaudeUltracode = requestedClaudeUltracode != null
-                ? requestedClaudeUltracode : context.getSession().isClaudeUltracode();
-        final String finalRequestedCodexFastMode = requestedCodexFastMode;
-        final String finalRequestedDshPreset = requestedDshPreset;
-        final String finalRequestedOmpApprovalMode = requestedOmpApprovalMode;
-        final String finalClientMessageId = clientMessageId;
-        final JsonObject finalNativeCodexSettings = nativeCodexSettings;
+        final TurnSendPreferences finalPreferences =
+                preferences.withResolvedClaudeUltracode(context.getSession().isClaudeUltracode());
 
         runSendTask(() -> {
             if (!ensureNodeVersionReady()) {
@@ -246,11 +218,8 @@ public class SessionHandler extends BaseMessageHandler {
             }
 
             // [FIX] Pass agent prompt and file tags directly to session
-            context.getSession().send(finalPrompt, null, finalAgentPrompt, finalFileTagPaths,
-                            finalRequestedPermissionMode, finalRequestedReasoningEffort,
-                            finalRequestedCodexFastMode, finalRequestedDshPreset,
-                            finalRequestedOmpApprovalMode, finalClientMessageId,
-                            finalNativeCodexSettings, finalClaudeUltracode)
+            context.getSession().sendWithPreferences(
+                            finalPrompt, null, finalAgentPrompt, finalFileTagPaths, finalPreferences)
                 .thenRun(() -> {
                     // Claude now triggers success on actual stream_end callback.
                     // Codex has no stream_end event, keep success trigger at completion.
@@ -310,14 +279,6 @@ public class SessionHandler extends BaseMessageHandler {
 
             // [FIX] Extract agent prompt from the payload for per-tab agent selection
             String agentPrompt = null;
-            String requestedPermissionMode = null;
-            String requestedReasoningEffort = null;
-            Boolean requestedClaudeUltracode = null;
-            String requestedCodexFastMode = null;
-            String requestedDshPreset = null;
-            String requestedOmpApprovalMode = null;
-            String clientMessageId = null;
-            JsonObject nativeCodexSettings = null;
             if (payload != null && payload.has("agent") && !payload.get("agent").isJsonNull()) {
                 JsonObject agent = payload.getAsJsonObject("agent");
                 if (agent.has("prompt") && !agent.get("prompt").isJsonNull()) {
@@ -343,32 +304,8 @@ public class SessionHandler extends BaseMessageHandler {
                 }
             }
 
-            if (payload != null && payload.has("permissionMode") && !payload.get("permissionMode").isJsonNull()) {
-                String mode = payload.get("permissionMode").getAsString();
-                if (SessionState.isValidPermissionMode(mode)) {
-                    requestedPermissionMode = mode;
-                } else {
-                    LOG.warn("[SessionHandler] Ignoring invalid permissionMode from attachment payload: " + mode);
-                }
-            }
-
-            requestedReasoningEffort = extractReasoningEffort(payload);
-            requestedClaudeUltracode = extractClaudeUltracode(payload);
-
-            if (payload != null && payload.has("codexFastMode") && !payload.get("codexFastMode").isJsonNull()) {
-                requestedCodexFastMode = payload.get("codexFastMode").getAsString();
-            }
-            requestedDshPreset = extractDshPreset(payload);
-            requestedOmpApprovalMode = extractOmpApprovalMode(payload);
-            nativeCodexSettings = extractNativeCodexSettings(payload);
-            if (payload != null && payload.has("clientMessageId")
-                    && !payload.get("clientMessageId").isJsonNull()) {
-                clientMessageId = payload.get("clientMessageId").getAsString();
-            }
-
-            sendMessageWithAttachments(text, atts, agentPrompt, fileTagPaths, requestedPermissionMode,
-                    requestedReasoningEffort, requestedCodexFastMode, requestedDshPreset,
-                    requestedOmpApprovalMode, clientMessageId, nativeCodexSettings, requestedClaudeUltracode);
+            TurnSendPreferences preferences = extractTurnSendPreferences(payload, "attachment payload");
+            sendMessageWithAttachments(text, atts, agentPrompt, fileTagPaths, preferences);
         } catch (Exception e) {
             LOG.error("[SessionHandler] 解析附件负载失败: " + e.getMessage(), e);
             handleSendMessage(content);
@@ -384,28 +321,15 @@ public class SessionHandler extends BaseMessageHandler {
         List<ClaudeSession.Attachment> attachments,
         String agentPrompt,
         java.util.List<String> fileTagPaths,
-        String requestedPermissionMode,
-        String requestedReasoningEffort,
-        String requestedCodexFastMode,
-        String requestedDshPreset,
-        String requestedOmpApprovalMode,
-        String clientMessageId,
-        JsonObject nativeCodexSettings,
-        Boolean requestedClaudeUltracode
+        TurnSendPreferences preferences
     ) {
         // Version check (consistent with handleSendMessage) — runs inside the
         // async block below; see ensureNodeVersionReady for why it must not
         // block the JCEF UI thread.
         final String finalAgentPrompt = agentPrompt;
         final java.util.List<String> finalFileTagPaths = fileTagPaths;
-        final String finalRequestedPermissionMode = requestedPermissionMode;
-        final String finalRequestedReasoningEffort = requestedReasoningEffort;
-        final Boolean finalClaudeUltracode = requestedClaudeUltracode != null
-                ? requestedClaudeUltracode : context.getSession().isClaudeUltracode();
-        final String finalRequestedCodexFastMode = requestedCodexFastMode;
-        final String finalRequestedDshPreset = requestedDshPreset;
-        final String finalClientMessageId = clientMessageId;
-        final JsonObject finalNativeCodexSettings = nativeCodexSettings;
+        final TurnSendPreferences finalPreferences =
+                preferences.withResolvedClaudeUltracode(context.getSession().isClaudeUltracode());
 
         runSendTask(() -> {
             if (!ensureNodeVersionReady()) {
@@ -425,11 +349,8 @@ public class SessionHandler extends BaseMessageHandler {
             }
 
             // [FIX] Pass agent prompt and file tags directly to session
-            context.getSession().send(prompt, attachments, finalAgentPrompt, finalFileTagPaths,
-                            finalRequestedPermissionMode, finalRequestedReasoningEffort,
-                            finalRequestedCodexFastMode, finalRequestedDshPreset,
-                            requestedOmpApprovalMode, finalClientMessageId,
-                            finalNativeCodexSettings, finalClaudeUltracode)
+            context.getSession().sendWithPreferences(
+                            prompt, attachments, finalAgentPrompt, finalFileTagPaths, finalPreferences)
                 .thenRun(() -> {
                     // Claude now triggers success on actual stream_end callback.
                     // Codex has no stream_end event, keep success trigger at completion.
@@ -490,14 +411,29 @@ public class SessionHandler extends BaseMessageHandler {
      * Interrupt the current session.
      */
     private void handleInterruptSession() {
-        context.getSession().interrupt().thenRun(() -> {
-            ApplicationManager.getApplication().invokeLater(() -> {
-                // [FIX] Notify frontend that stream has ended and reset loading state
-                // This ensures streamActive flag is reset and loading=false takes effect
-                context.callJavaScript("onStreamEnd");
-                context.callJavaScript("showLoading", "false");
-            });
-        });
+        ClaudeSession session = this.context.getSession();
+        SessionState state = session.getState();
+        Object turnOwner;
+        CompletableFuture<Void> interrupted;
+        synchronized (state.getMessageStateLock()) {
+            turnOwner = state.getTurnOwner();
+            interrupted = session.interrupt();
+        }
+        interrupted.thenRun(() -> ApplicationManager.getApplication().invokeLater(() -> {
+            synchronized (state.getMessageStateLock()) {
+                // Native activity can release queued input before the Stop reply
+                // reaches the EDT. Only the interrupted turn may consume this cleanup.
+                if (this.context.getSession() != session || !state.isCurrentTurn(turnOwner) || this.sendsBeforeTurnStart.get() > 0) {
+                    return;
+                }
+                // The Gemini bridge has already answered agy's pending approval as cancelled.
+                if ("gemini".equals(session.getProvider())) {
+                    this.clearPendingPermissions.run();
+                }
+                this.context.callJavaScript("onStreamEnd");
+                this.context.callJavaScript("showLoading", "false");
+            }
+        }));
     }
 
     /**
@@ -554,11 +490,50 @@ public class SessionHandler extends BaseMessageHandler {
         return projectPath;
     }
 
+    private TurnSendPreferences extractTurnSendPreferences(JsonObject payload, String sourceLabel) {
+        String requestedPermissionMode = null;
+        if (payload != null && payload.has("permissionMode") && !payload.get("permissionMode").isJsonNull()) {
+            String mode = payload.get("permissionMode").getAsString();
+            if (SessionState.isValidPermissionMode(mode)) {
+                requestedPermissionMode = mode;
+            } else {
+                LOG.warn("[SessionHandler] Ignoring invalid permissionMode from " + sourceLabel + ": " + mode);
+            }
+        }
+        String requestedCodexFastMode = payload != null && payload.has("codexFastMode")
+                && !payload.get("codexFastMode").isJsonNull()
+                ? payload.get("codexFastMode").getAsString()
+                : null;
+        String clientMessageId = payload != null && payload.has("clientMessageId")
+                && !payload.get("clientMessageId").isJsonNull()
+                ? payload.get("clientMessageId").getAsString()
+                : null;
+        return new TurnSendPreferences(
+                requestedPermissionMode,
+                extractReasoningEffort(payload),
+                requestedCodexFastMode,
+                extractDshPreset(payload),
+                extractOmpApprovalMode(payload),
+                clientMessageId,
+                extractNativeCodexSettings(payload),
+                extractClaudeUltracode(payload),
+                extractGeminiSandbox(payload)
+        );
+    }
+
     static Boolean extractClaudeUltracode(JsonObject payload) {
-        if (payload == null || !payload.has("claudeUltracode")) {
+        return extractBooleanField(payload, "claudeUltracode");
+    }
+
+    static Boolean extractGeminiSandbox(JsonObject payload) {
+        return extractBooleanField(payload, "geminiSandbox");
+    }
+
+    private static Boolean extractBooleanField(JsonObject payload, String fieldName) {
+        if (payload == null || !payload.has(fieldName)) {
             return null;
         }
-        var value = payload.get("claudeUltracode");
+        var value = payload.get(fieldName);
         return value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()
                 ? value.getAsBoolean() : null;
     }

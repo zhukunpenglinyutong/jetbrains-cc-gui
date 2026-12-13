@@ -10,6 +10,24 @@ import org.junit.Test;
 public class SessionStateTest {
 
     @Test
+    public void observerSurvivesExecutionReplacement() {
+        SessionState state = new SessionState();
+        java.util.concurrent.atomic.AtomicInteger notifications = new java.util.concurrent.atomic.AtomicInteger();
+        state.setExecutionChangeListener(notifications::incrementAndGet);
+        state.beginTurn();
+        SessionExecutionState old = state.getExecutionState();
+        state.beginTurn();
+        Assert.assertNotSame(old, state.getExecutionState());
+        int before = notifications.get();
+        state.getExecutionState().beginInteraction(state.getExecutionState().currentTurn(),
+                SessionExecutionState.WaitReason.QUESTION);
+        Assert.assertEquals(before + 1, notifications.get());
+        state.setExecutionChangeListener(null);
+        state.getExecutionState().beginTurn();
+        Assert.assertEquals(before + 1, notifications.get());
+    }
+
+    @Test
     public void claudeWorkflowModeIsIndependentOfEffortAndCanBeDisabled() {
         SessionState state = new SessionState();
         Assert.assertFalse(state.isClaudeUltracode());
@@ -153,20 +171,23 @@ public class SessionStateTest {
     }
 
     @Test
-    public void normalizesSandboxModeToDefaultForNonGeminiProviders() {
+    public void migratesLegacySandboxModeToIndependentGeminiSandboxToggle() {
         SessionState geminiState = new SessionState();
         geminiState.setProvider("gemini");
         geminiState.setPermissionMode("sandbox");
-        Assert.assertEquals("sandbox", geminiState.getPermissionMode());
+        Assert.assertEquals("default", geminiState.getPermissionMode());
+        Assert.assertEquals(Boolean.TRUE, geminiState.getGeminiSandbox());
 
         SessionState claudeState = new SessionState();
         claudeState.setProvider("claude");
         claudeState.setPermissionMode("sandbox");
         Assert.assertEquals("default", claudeState.getPermissionMode());
+        Assert.assertNull(claudeState.getGeminiSandbox());
 
         SessionState codexState = new SessionState();
         codexState.setProvider("codex");
         codexState.setPermissionMode("sandbox");
         Assert.assertEquals("default", codexState.getPermissionMode());
+        Assert.assertNull(codexState.getGeminiSandbox());
     }
 }

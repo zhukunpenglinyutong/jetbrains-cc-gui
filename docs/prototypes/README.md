@@ -1,0 +1,50 @@
+# UI prototypes · 交互设计稿
+
+Search by feature or keyword. To interact with a design, open its local `index.html` in a browser. GitHub displays the HTML source.
+
+按需求名称或关键词查找。GitHub 里显示的是源码，在本地用浏览器打开对应目录的 `index.html` 即可交互。
+
+| Updated 更新日期 | Feature 需求 | Status 状态 | Links 入口与资料 |
+| --- | --- | --- | --- |
+| 2026-12-12 | Conversation navigation · 窄栏提问目录与轮次跳转 | Implemented 已实现 | [交互稿](2026-12-12-conversation-navigation/index.html) · 采用对话区左侧目录 |
+| 2026-12-12 | Conversation flow · 对话过程、行内摘要与底部任务 | Implemented 已实现 | [交互稿](2026-12-12-conversation-process/index.html) · [计划与后台任务](2026-12-12-conversation-process/index.html#scene-6) · [提问与审批](2026-12-12-conversation-process/index.html#scene-8) · [11 个 CLI 适配评估](2026-12-12-conversation-process/cli-inline-assessment.md) |
+
+## Filing rules · 归档规则
+
+1. **One folder per request.** Use `YYYY-MM-DD-<feature>` with the first draft date and a short lowercase English name separated by hyphens. Keep the path stable across revisions.
+
+   **一个需求一个目录。** 日期取首次建稿日，功能名用小写英文单词和短横线。修改同一需求时沿用原目录，文件夹日期保持不变。
+
+2. **One current entry.** Use `index.html` for the interactive design. Keep alternatives in the same page or link to them from it. For a static or external design, use a local `README.md` with a preview or a design link.
+
+   **一个需求一个主入口。** 交互稿用 `index.html`，多套方案在页内切换或由该页导航。只有静态图或外部设计链接时，用需求目录里的 `README.md` 收录预览或链接。
+
+3. **Update the table with the design.** Put the most recently updated entry first. Include a searchable title, status, relative links and any related issue or plan. Track revisions in Git. When a design is superseded, link its replacement.
+
+   **同步维护上方索引。** 最近更新的需求排在最前，写明名称、状态、相对链接和已有的 Issue 或计划。历史版本通过 Git 回看，避免 `final-v2` 等副本。旧方案被独立需求替代时，在原条目中链接新稿。
+
+4. **Verify before sharing.** Use demo data, relative asset paths and a local browser check. Keep real conversations, credentials, personal paths and test output out of the archive.
+
+   **交付前验证。** 使用演示数据和相对路径，从本地打开主入口，检查主要交互、窄栏和资源加载。真实会话、密钥、个人路径与自动化测试产物不入档。
+
+## Layout · 目录示例
+
+```text
+docs/prototypes/
+├── README.md
+└── 2026-12-12-conversation-process/
+    ├── index.html
+    └── cli-inline-assessment.md
+```
+
+Optional assets go in the feature’s `assets/` folder. Keep supporting notes beside the entry. Feature plans belong in [docs/plans](../plans/), and README illustrations in [docs/illustrations](../illustrations/).
+
+用到配图或字体时，在需求目录内建立 `assets/`。评估与设计说明放在主入口旁。需求与实施计划放在 [docs/plans](../plans/)，项目首页配图源文件放在 [docs/illustrations](../illustrations/)。
+
+## New entry · 新条目模板
+
+Use one status per entry. 可选状态为 Draft 草稿、Approved 已确认、Implemented 已实现、Superseded 已替代。
+
+```md
+| YYYY-MM-DD | Feature name · 需求名称与关键词 | Draft 草稿 | [交互稿](YYYY-MM-DD-feature-name/index.html) |
+```

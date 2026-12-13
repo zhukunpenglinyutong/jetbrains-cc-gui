@@ -61,6 +61,8 @@
   "common": {
     "ready": "준비 완료",
     "loading": "로딩 중",
+    "expand": "펼치기",
+    "collapse": "접기",
     "save": "저장",
     "cancel": "취소",
     "confirm": "확인",
@@ -104,6 +106,8 @@
     "currentModel": "현재 모델: {{model}}",
     "removeAttachment": "첨부파일 제거",
     "queue": {
+      "sendNow": "지금 보내기 (현재 응답 중지)",
+      "sendNowLabel": "대기열 메시지 {{position}} 지금 보내기",
       "edit": "대기열 메시지 편집",
       "remove": "대기열에서 제거",
       "editLabel": "대기열 메시지 {{position}} 편집",
@@ -132,6 +136,7 @@
     "noAvailableAgents": "사용 가능한 에이전트 없음",
     "collapse": "접기",
     "expand": "펼치기",
+    "bridgeUnavailable": "지금 브리지를 사용할 수 없습니다",
     "backToTop": "맨 위로",
     "backToBottom": "맨 아래로",
     "refresh": "새로고침",
@@ -170,6 +175,10 @@
     "attachmentsUploaded": "[첨부파일 업로드됨]",
     "streamingConnected": "{{provider}} 연결됨, 질문을 이해하는 중",
     "showEarlierMessages": "이전 메시지 {{count}}개 보기",
+    "directory": {
+      "title": "질문 목록",
+      "search": "질문 검색"
+    },
     "showEarlierTurns": "이전 {{count}}개 대화 턴 표시 (로드된 턴 {{remaining}}개 남음)",
     "loadEarlierTurns": "디스크에서 이전 {{count}}개 턴 불러오기 (전체 {{total}}개 중 {{remaining}}개 남음)",
     "loadingEarlierTurns": "이전 대화를 불러오는 중...",
@@ -266,19 +275,32 @@
       "tooltipWindow": "{{period}} · {{percent}} 사용됨",
       "tooltipReset": "재설정: {{value}}(현지 시간)",
       "clickToSwitch": "클릭하여 기간 전환",
-      "worstHint": "점은 최악의 창을 표시합니다({{color}})",
-      "paceColors": {
-        "green": "녹색",
-        "yellow": "노란색",
-        "red": "빨간색",
-        "neutral": "알 수 없음"
+      "remaining": "남음",
+      "status": {
+        "fast": "빠른 소진",
+        "steady": "적정 속도",
+        "slow": "느린 소진",
+        "low": "잔여량 부족",
+        "empty": "소진됨",
+        "unused": "미사용",
+        "unknown": "속도 불명",
+        "stale": "이전 수치"
       },
+      "resetIn": "초기화까지 {{time}}",
+      "forecast": "현재 속도라면 약 {{time}} 후에 소진됩니다. 초기화보다 {{early}} 빠릅니다.",
+      "updated": "업데이트 {{time}}",
       "stale": "데이터가 오래되었을 수 있습니다(새로고침 실패)"
     }
   },
   "settings": {
     "title": "설정",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "도구 요약 기본 접기",
+        "hint": "모든 CLI에 적용됩니다. 끄면 다음 그룹이 시작될 때까지 최신 그룹을 펼칩니다. 수동 선택이 우선합니다.",
+        "enabled": "켜짐",
+        "disabled": "꺼짐"
+      },
       "title": "기본 설정",
       "description": "페이지 테마, 언어 및 Node.js 환경 설정",
       "tabs": {
@@ -1345,6 +1367,21 @@
     }
   },
   "history": {
+    "today": "오늘",
+    "yesterday": "어제",
+    "lastWeek": "최근 7일",
+    "lastMonth": "최근 30일",
+    "older": "이전",
+    "all": "전체",
+    "favorites": "즐겨찾기",
+    "recent": "최근 업데이트",
+    "messages": "메시지 많은 순",
+    "size": "파일 크기순",
+    "filterType": "세션 유형별 필터",
+    "sortGroup": "그룹 내 정렬",
+    "current": "현재",
+    "moreActions": "더 보기",
+    "copyId": "세션 ID 복사",
     "title": "히스토리",
     "sessionDeleted": "세션 삭제됨",
     "confirmDelete": "삭제 확인",
@@ -1375,7 +1412,7 @@
     "totalSessionsOnly": "{{count}}개 세션",
     "messageCount": "{{count}}개 메시지",
     "messageCountUnknown": "메시지 수 미집계",
-    "searchPlaceholder": "세션 제목 검색...",
+    "searchPlaceholder": "제목 또는 ID로 검색",
     "noSearchResults": "일치하는 세션을 찾을 수 없습니다",
     "tryOtherKeywords": "다른 검색어를 시도해보세요",
     "deepSearchTooltip": "심층 검색 (캐시 비우고 다시 로드)",
@@ -1439,6 +1476,14 @@
     "executionDirectory": "실행 위치"
   },
   "permission": {
+    "waiting": {
+      "question": "답변 대기 중",
+      "permission": "권한 확인 대기 중",
+      "plan": "계획 승인 대기 중",
+      "queued": "대기열: {{count}}"
+    },
+    "timedOut": "시간 초과",
+    "allowSession": "이번 세션에서 허용",
     "dialogTitle": "권한 요청",
     "allow": "한 번 허용",
     "allowAlways": "항상 허용",
@@ -1473,6 +1518,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "작업을 자동으로 위임하는 Claude 기본 워크플로입니다. 선택한 추론 수준을 유지합니다."
+    },
+    "geminiSandbox": {
+      "label": "샌드박스",
+      "description": "터미널 샌드박스(--sandbox)에서 Gemini CLI 명령을 실행합니다. 다음 턴부터 적용됩니다."
     }
   },
   "askUserQuestion": {
@@ -1497,6 +1546,8 @@
     "answerNotSent": "다른 대화가 열려 있어 Codex 질문에 대한 답변을 보내지 못했습니다. 원래 대화로 돌아가 답변을 다시 보내 주세요."
   },
   "planApproval": {
+    "sendFeedback": "의견 제출",
+    "revise": "수정 요청",
     "title": "계획 승인 대기 중",
     "subtitle": "Claude가 계획을 완료했으며 실행할 준비가 되었습니다.",
     "requestedPermissions": "요청된 권한",
@@ -1837,6 +1888,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "파일 덮어쓰기",
     "browserAccessHint": {
       "title": "이 브라우저 오류는 CC GUI 외부에서 발생했습니다",
       "description": "외부 브라우저 도구가 페이지에 접근하지 못했습니다. CC GUI의 오류가 아닙니다.",
@@ -1895,6 +1947,18 @@
     "lineSingle": "{{line}}행",
     "filePath": "파일 경로:",
     "unknownTool": "알 수 없는 도구",
+    "activity": {
+      "imageUnavailable": "미리보기를 표시할 수 없습니다. 원본 이미지에 접근할 수 있는지 확인하세요.",
+      "command": "{{count}} 개 명령",
+      "search": "{{count}} 회 검색",
+      "read": "{{count}} 회 읽기",
+      "write": "{{count}} 회 쓰기",
+      "image": "{{count}} 개 스크린샷",
+      "collapse": "그룹 접기",
+      "expand": "열린 상태 유지",
+      "pinned": "펼침 유지",
+      "unknown": "기록된 결과 없음"
+    },
     "bashGroupBatchRun": "명령 일괄 실행",
     "bashGroupBatchExecution": "일괄 실행",
     "bashGroupCompleted": "완료됨",
@@ -1960,6 +2024,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "기록된 변경 내용이 업데이트되었습니다. 실행 취소하기 전에 다시 검토하세요.",
     "todoTab": "계획",
     "tasksTab": "작업",
     "subagentTab": "서브에이전트",

@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { GeminiPermissionMapper } from './permission-mapper.js';
 
-const GEMINI_MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions', 'sandbox'];
+const GEMINI_MODES = ['default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions', 'sandbox'];
 
 test('Story 006 AC-1: ai-bridge/utils/permission-mapper.js and .test.js are deleted and GeminiPermissionMapper is in services/gemini', async () => {
   const oldPath = fileURLToPath(new URL('../../utils/permission-mapper.js', import.meta.url));
@@ -27,6 +27,7 @@ test('Story 006 AC-1: GeminiPermissionMapper maps unified modes to agy flags and
   // toProvider
   assert.deepEqual(Mapper.toProvider('plan'), { args: ['--mode', 'plan'] });
   assert.deepEqual(Mapper.toProvider('acceptEdits'), { args: ['--mode', 'accept-edits'] });
+  assert.deepEqual(Mapper.toProvider('auto'), { args: ['--mode', 'auto'] });
   assert.deepEqual(Mapper.toProvider('bypassPermissions'), { args: ['--dangerously-skip-permissions'] });
   assert.deepEqual(Mapper.toProvider('sandbox'), { args: ['--sandbox'] });
   assert.deepEqual(Mapper.toProvider('default'), { args: [] });
@@ -38,11 +39,13 @@ test('Story 006 AC-1: GeminiPermissionMapper maps unified modes to agy flags and
   assert.equal(Mapper.fromProvider(['--sandbox']), 'sandbox');
   assert.equal(Mapper.fromProvider(['--mode', 'plan']), 'plan');
   assert.equal(Mapper.fromProvider(['--mode', 'accept-edits']), 'acceptEdits');
+  assert.equal(Mapper.fromProvider(['--mode', 'auto']), 'auto');
   assert.equal(Mapper.fromProvider([]), 'default');
   assert.equal(Mapper.fromProvider({ args: ['--dangerously-skip-permissions'] }), 'bypassPermissions');
   assert.equal(Mapper.fromProvider({ args: ['--sandbox'] }), 'sandbox');
   assert.equal(Mapper.fromProvider({ args: ['--mode', 'plan'] }), 'plan');
   assert.equal(Mapper.fromProvider({ args: ['--mode', 'accept-edits'] }), 'acceptEdits');
+  assert.equal(Mapper.fromProvider({ args: ['--mode', 'auto'] }), 'auto');
   assert.equal(Mapper.fromProvider({ args: [] }), 'default');
   assert.equal(Mapper.fromProvider(null), 'default');
 });
@@ -56,6 +59,9 @@ test('toProvider falls back to no flags (never throws) for unknown/blank/non-str
 test('toProvider tolerates case variants of the canonical ids', () => {
   assert.deepEqual(GeminiPermissionMapper.toProvider('PLAN').args, ['--mode', 'plan']);
   assert.deepEqual(GeminiPermissionMapper.toProvider('AcceptEdits').args, ['--mode', 'accept-edits']);
+  assert.deepEqual(GeminiPermissionMapper.toProvider('accept-edits').args, ['--mode', 'accept-edits']);
+  assert.deepEqual(GeminiPermissionMapper.toProvider('accept_edits').args, ['--mode', 'accept-edits']);
+  assert.deepEqual(GeminiPermissionMapper.toProvider('AUTO').args, ['--mode', 'auto']);
   assert.deepEqual(GeminiPermissionMapper.toProvider('BypassPermissions').args, ['--dangerously-skip-permissions']);
   assert.deepEqual(GeminiPermissionMapper.toProvider(' Sandbox ').args, ['--sandbox']);
 });
@@ -65,6 +71,24 @@ test('fromProvider inverts toProvider for every mode', () => {
     const { args } = GeminiPermissionMapper.toProvider(mode);
     assert.equal(GeminiPermissionMapper.fromProvider(args), mode, `round-trip via [${args.join(' ')}]`);
   }
+});
+
+test('toProvider combines independent sandbox flag with any permission mode', () => {
+  assert.deepEqual(GeminiPermissionMapper.toProvider('default', { sandbox: true }), { args: ['--sandbox'] });
+  assert.deepEqual(GeminiPermissionMapper.toProvider('plan', { sandbox: true }), { args: ['--mode', 'plan', '--sandbox'] });
+  assert.deepEqual(GeminiPermissionMapper.toProvider('acceptEdits', { sandbox: true }), { args: ['--mode', 'accept-edits', '--sandbox'] });
+  assert.deepEqual(GeminiPermissionMapper.toProvider('auto', { sandbox: true }), { args: ['--mode', 'auto', '--sandbox'] });
+  assert.deepEqual(GeminiPermissionMapper.toProvider('bypassPermissions', { sandbox: true }), { args: ['--dangerously-skip-permissions', '--sandbox'] });
+  // Legacy mode="sandbox" with sandbox: true must not duplicate --sandbox.
+  assert.deepEqual(GeminiPermissionMapper.toProvider('sandbox', { sandbox: true }), { args: ['--sandbox'] });
+});
+
+test('fromProvider preserves explicit --mode when combined with --sandbox', () => {
+  for (const mode of ['plan', 'acceptEdits', 'auto', 'bypassPermissions']) {
+    const { args } = GeminiPermissionMapper.toProvider(mode, { sandbox: true });
+    assert.equal(GeminiPermissionMapper.fromProvider(args), mode, `round-trip via [${args.join(' ')}]`);
+  }
+  assert.equal(GeminiPermissionMapper.fromProvider(['--sandbox']), 'sandbox');
 });
 
 test('fromProvider defaults malformed or unrecognized input', () => {

@@ -25,6 +25,9 @@ public class FontConfigService {
     public static final String UI_FONT_MODE_FOLLOW_EDITOR = "followEditor";
     public static final String UI_FONT_MODE_CUSTOM_FILE = "customFile";
     public static final String UI_FONT_WARNING_CUSTOM_UNAVAILABLE = "fontUnavailable";
+    // Conversation-only zoom driven by Ctrl+wheel; mirrors MIN_CHAT_ZOOM/MAX_CHAT_ZOOM in the webview.
+    public static final double MIN_CHAT_ZOOM = 0.5;
+    public static final double MAX_CHAT_ZOOM = 2.0;
 
     private static final String UI_FONT_CUSTOM_FAMILY = "CC GUI UI Custom";
     private static final String CODE_FONT_CUSTOM_FAMILY = "CC GUI Code Custom";
@@ -178,6 +181,12 @@ public class FontConfigService {
         } catch (Exception e) {
             // Omitting the level preserves the browser cache without migrating a failed read.
             LOG.warn("[FontConfig] Failed to read font size level, preserving the current scale", e);
+        }
+        try {
+            // The conversation zoom rides on the same startup payload as the global scale.
+            resolved.addProperty("chatZoom", settingsService.getChatZoom());
+        } catch (Exception e) {
+            LOG.warn("[FontConfig] Failed to read chat zoom, preserving the current zoom", e);
         }
         return resolved;
     }

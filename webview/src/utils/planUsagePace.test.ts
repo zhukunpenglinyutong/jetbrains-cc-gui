@@ -3,11 +3,10 @@ import {
   formatBalance,
   formatShortReset,
   nextWindowId,
-  paceColor,
+  usageProjection,
   parseCapacityPayload,
   resolveDisplayWindow,
   windowShortLabel,
-  worstPaceColor,
 } from './planUsagePace';
 
 const claudePayload = {
@@ -122,25 +121,35 @@ describe('Codex quota durations', () => {
     const now = new Date('2026-01-01T00:00:00Z');
     const resetAt = new Date(now.getTime() + hoursLeft * 3600000).toISOString();
     expect(windowShortLabel(periodType)).toBe(label);
-    expect(worstPaceColor({ present: true, capacityPct: 10, periodType, resetAt }, now)).toBe('green');
+    expect(usageProjection(10, { periodType, resetAt }, now).pace).toBe('slow');
   });
 });
 
-describe('paceColor', () => {
-  it('green below budget, yellow within +5, red past it, neutral without budget', () => {
-    expect(paceColor(30, 50)).toBe('green');
-    expect(paceColor(52, 50)).toBe('yellow');
-    expect(paceColor(56, 50)).toBe('red');
-    expect(paceColor(30, null)).toBe('neutral');
-  });
-});
+describe('usageProjection', () => {
+  const now = new Date('2026-12-12T00:00:00Z');
+  const hour = 3_600_000;
+  const window = { periodType: '7d', resetAt: new Date(+now + 161 * hour).toISOString() };
 
-describe('worstPaceColor', () => {
-  it('takes the worst window, not the selected one', () => {
-    // now chosen so 5h is far past its time budget (red) while 7d is far under (green)
-    const now = new Date('2026-08-22T22:30:00Z');
-    const snap = parseCapacityPayload(claudePayload);
-    expect(worstPaceColor(snap, now)).toBe('red');
+  it('keeps 76% available when 24% was used in the first seven hours', () => {
+    const result = usageProjection(24, window, now);
+    expect(result).toMatchObject({ remaining: 76, status: 'fast', resetMs: 161 * hour });
+    expect(result.untilEmpty! / hour).toBeCloseTo(7 * 76 / 24);
+  });
+
+  it('only flags low and exhausted capacity at their actual boundaries', () => {
+    expect(usageProjection(89.9, window, now).status).toBe('fast');
+    expect(usageProjection(90, window, now).status).toBe('low');
+    expect(usageProjection(99.8, window, now).status).toBe('low');
+    expect(usageProjection(100, window, now)).toMatchObject({ status: 'empty', untilEmpty: null });
+  });
+
+  it('omits projections without reliable elapsed time or consumption', () => {
+    for (const invalid of [{}, { ...window, stale: true }, { ...window, resetAt: now.toISOString() },
+      { ...window, periodStart: now.toISOString() }]) {
+      expect(usageProjection(24, invalid, now)).toMatchObject({ untilEmpty: null, pace: null });
+    }
+    expect(usageProjection(0, window, now)).toMatchObject({ status: 'unused', untilEmpty: null });
+    expect(usageProjection(2, window, now)).toMatchObject({ status: 'steady', untilEmpty: null });
   });
 });
 

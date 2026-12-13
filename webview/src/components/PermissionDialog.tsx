@@ -4,11 +4,14 @@ import { formatCountdown } from '../utils/helpers';
 import { useDialogCountdownTimeout } from '../hooks/useDialogCountdownTimeout';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../utils/permissionDialogTimeout';
 import MarkdownBlock from './MarkdownBlock';
+import { useSheetControl } from './RequestJournal';
 import { useDialogResize } from '../hooks/useDialogResize';
-import { isEditableEventTarget } from '../utils/isEditableEventTarget';
+import { useRequestKeyGuard } from '../hooks/useRequestKeyGuard';
 import { clearDialogDraft, readDialogDraft, writeDialogDraft } from '../utils/dialogStateStorage';
 import { readPatchFiles } from '../utils/codexPatch';
-import EditDiffView from './toolBlocks/EditDiffView';
+import { openFile } from '../utils/bridge';
+import { getFileIcon } from '../utils/fileIcons';
+import EditDiffView, { computeTextDiff } from './toolBlocks/EditDiffView';
 
 export interface PermissionRequest {
   channelId: string;
@@ -71,6 +74,7 @@ interface PermissionDialogProps {
   onApproveAlways: (channelId: string) => void | boolean;
   onCancel?: (channelId: string) => void | boolean;
   onDecision?: (channelId: string, decision: Record<string, unknown>) => void | boolean;
+  onExpired?: () => void;
   timeoutSeconds?: number;
 }
 
@@ -78,6 +82,7 @@ interface PermissionDialogDraft {
   deadlineMs?: number;
   dialogToken?: string;
   showCommand?: boolean;
+  collapsed?: boolean;
   selectedIndex?: number;
 }
 
@@ -182,13 +187,16 @@ const PermissionDialog = ({
   onApproveAlways,
   onCancel,
   onDecision,
+  onExpired,
   timeoutSeconds = DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS,
 }: PermissionDialogProps) => {
+  const [collapsed, setCollapsed] = useState(false);
   const [showCommand, setShowCommand] = useState(true);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [hydratedRequestKey, setHydratedRequestKey] = useState<string | null>(null);
   const { t } = useTranslation();
   const { dialogRef, dialogHeight, setDialogHeight, handleResizeStart } = useDialogResize({ minHeight: 150 });
+  const { armKeys, ignoresKey } = useRequestKeyGuard(isOpen);
   const nativeDecisions = useMemo(
     () => (request?.provider === 'codex' ? readNativeDecisions(request.suggestions) : null),
     [request],
@@ -241,7 +249,7 @@ const PermissionDialog = ({
     }> = [
       ...(allowsApprove ? [{ action: 'approve' as const, label: t('permission.allow') }] : []),
     ];
-    if (allowsSession) options.push({ action: 'always', label: t('permission.allowAlways') });
+    if (allowsSession) options.push({ action: 'always', label: t(request?.provider === 'codex' ? 'permission.allowSession' : 'permission.allowAlways') });
     const declineLabel = t('permission.deny');
     // Keep a safe way out even when a native advertisement omits decline. The
     // browser must not leave the user trapped in a request whose native list is
@@ -261,8 +269,9 @@ const PermissionDialog = ({
       });
     }
     return options;
-  }, [nativeDecisionPayloads, nativeDecisions, previewUnavailable, t]);
+  }, [nativeDecisionPayloads, nativeDecisions, previewUnavailable, request?.provider, t]);
 
+  useSheetControl(isOpen && !!request, collapsed, setCollapsed);
   const handleTimeout = useCallback(() => {
     if (!request) return;
     const sent = nativeDecisions?.includes('cancel')
@@ -272,7 +281,8 @@ const PermissionDialog = ({
     // the countdown hook so the next interaction retries this decision.
     if (sent === false) return false;
     clearDialogDraft('permission', request.channelId, request.dialogToken);
-  }, [nativeDecisions, onCancel, onSkip, request]);
+    onExpired?.();
+  }, [nativeDecisions, onCancel, onSkip, request, onExpired]);
 
   const { remainingSeconds, isTimeWarning, markSubmitted, restoreSubmission } = useDialogCountdownTimeout({
     isOpen,
@@ -323,6 +333,7 @@ const PermissionDialog = ({
       const draft = readDialogDraft<PermissionDialogDraft>('permission', request.channelId, request.deadlineMs, request.dialogToken);
       const restoredIndex = draft?.selectedIndex;
       setShowCommand(draft?.showCommand !== false);
+      setCollapsed(draft?.collapsed === true);
       setSelectedIndex(
         typeof restoredIndex === 'number' && Number.isInteger(restoredIndex)
           ? Math.max(0, Math.min(permissionOptions.length - 1, restoredIndex))
@@ -341,21 +352,31 @@ const PermissionDialog = ({
     writeDialogDraft('permission', channelId, {
       deadlineMs,
       dialogToken: request?.dialogToken,
-      showCommand,
+      showCommand, collapsed,
       selectedIndex,
     });
-  }, [isOpen, request?.channelId, request?.dialogToken, request?.deadlineMs, selectedIndex, showCommand]);
+  }, [isOpen, request?.channelId, request?.dialogToken, request?.deadlineMs, selectedIndex, showCommand, collapsed]);
 
   // Latest-handler ref: the keydown subscription stays stable across
   // selectedIndex/callback changes instead of re-subscribing every render.
   const keydownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     keydownHandlerRef.current = (e: KeyboardEvent) => {
-      if (isEditableEventTarget(e.target)) {
+      if (collapsed || e.isComposing || e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey
+          || ignoresKey(e)
+          || (e.key === 'Enter' && e.target instanceof Element && e.target.closest('button:not(.permission-dialog-v3-option), a'))) {
         return;
       }
 
+      if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target instanceof HTMLElement
+          && e.target.matches('.permission-dialog-v3-option')) {
+        e.preventDefault();
+        const next = e.key === 'ArrowUp' ? e.target.previousElementSibling : e.target.nextElementSibling;
+        if (next instanceof HTMLElement) next.focus();
+        return;
+      }
       if (/^[1-9]$/.test(e.key)) {
+        e.preventDefault();
         const option = permissionOptions[Number(e.key) - 1];
         if (option?.action === 'approve') handleApprove();
         else if (option?.action === 'always') handleApproveAlways();
@@ -401,6 +422,16 @@ const PermissionDialog = ({
     () => (request ? getCommandContent(request.inputs) : ''),
     [request],
   );
+  const editPreview = useMemo(() => {
+    if (request?.toolName !== 'Edit' || isFileApproval) return null;
+    const { file_path: path, old_string: before, new_string: after, ...extra } = request.inputs;
+    if (typeof path !== 'string' || !path || typeof before !== 'string' || typeof after !== 'string') return null;
+    const name = path.split(/[\\/]/).pop() ?? path;
+    return {
+      path, icon: getFileIcon(name.split('.').pop(), name),
+      diff: computeTextDiff(before, after), extra: getCommandContent(extra),
+    };
+  }, [request, isFileApproval]);
   const workingDirectory = useMemo(
     () => (request ? getWorkingDirectory(request.inputs) : '~'),
     [request],
@@ -421,20 +452,36 @@ const PermissionDialog = ({
     return translated;
   };
 
+  if (collapsed) return (
+    <div className="permission-dialog-overlay collapsed-mode" onPointerDown={armKeys} onFocus={armKeys}>
+      <button type="button" className="permission-restore" aria-expanded={false} onClick={() => setCollapsed(false)}>
+        <span className="codicon codicon-shield" />
+        <strong>{getToolTitle(request.toolName)}</strong>
+        <span className={isTimeWarning ? 'countdown-timer warning' : 'countdown-timer'}>
+          <span className="codicon codicon-clock" />{formatCountdown(remainingSeconds)}
+        </span>
+        <span className="codicon codicon-chevron-up" />
+      </button>
+    </div>
+  );
+
   return (
-    <div className="permission-dialog-overlay">
+    <div className="permission-dialog-overlay" onPointerDown={armKeys} onFocus={armKeys}>
       <div
         ref={dialogRef}
-        className="permission-dialog-v3"
-        style={dialogHeight ? { height: dialogHeight, maxHeight: '90vh', overflow: 'hidden', display: 'flex', flexDirection: 'column' as const } : undefined}
+        className="permission-dialog-v3" role="dialog" aria-label={t('permission.dialogTitle')}
+        style={dialogHeight ? { height: dialogHeight } : undefined}
       >
-        <div className="permission-dialog-v3-resize-handle" onPointerDown={handleResizeStart} />
+        <div className="permission-dialog-v3-resize-handle" onPointerDown={handleResizeStart} onDoubleClick={() => setDialogHeight(null)} />
         <div className="permission-dialog-v3-header-row">
+          <span className="codicon codicon-shield decision-symbol" aria-hidden />
           <h3 className="permission-dialog-v3-title">{getToolTitle(request.toolName)}</h3>
           <span className={`countdown-timer ${isTimeWarning ? 'warning' : ''}`}>
             <span className="codicon codicon-clock" />
             <span className="countdown-time">{formatCountdown(remainingSeconds)}</span>
           </span>
+          <button type="button" className="decision-collapse" aria-expanded aria-label={t('common.collapse', '收起')}
+            onClick={() => setCollapsed(true)}><span className="codicon codicon-chevron-down" /></button>
         </div>
         {isTimeWarning && (
           <div className="timeout-warning-banner">
@@ -442,13 +489,19 @@ const PermissionDialog = ({
             <span>{t('permission.timeoutWarning', 'Please answer soon, dialog will close in {{seconds}} seconds', { seconds: remainingSeconds })}</span>
           </div>
         )}
+        <div className="decision-scroll">
         <p className="permission-dialog-v3-subtitle">{t('permission.fromExternalProcess')}</p>
 
         <div className="permission-dialog-v3-command-box">
           <div className="permission-dialog-v3-command-header">
-            <span className="command-path">
-              <span className="command-arrow">→</span> ~ {workingDirectory}
-            </span>
+            {editPreview ? (
+              <button type="button" className="review-file" onClick={() => openFile(editPreview.path)}>
+                <span aria-hidden dangerouslySetInnerHTML={{ __html: editPreview.icon }} />
+                <span>{editPreview.path}</span>
+              </button>
+            ) : (
+              <span className="command-path"><span className="command-arrow">→</span> {workingDirectory}</span>
+            )}
             <button
               className="command-toggle"
               onClick={() => setShowCommand(!showCommand)}
@@ -489,6 +542,11 @@ const PermissionDialog = ({
                     </section>
                   ))}
                 </div>
+              ) : editPreview ? (
+                <>
+                  <EditDiffView diff={editPreview.diff} />
+                  {editPreview.extra && <pre>{editPreview.extra}</pre>}
+                </>
               ) : (
                 <MarkdownBlock content={commandContent} isStreaming={false} />
               )}
@@ -503,6 +561,7 @@ const PermissionDialog = ({
           </div>
         )}
 
+        </div>
         {/* Option buttons list */}
         <div className="permission-dialog-v3-options">
           {permissionOptions.map((option, index) => {
@@ -520,7 +579,7 @@ const PermissionDialog = ({
                 key={`${option.action}-${index}`}
                 className={`permission-dialog-v3-option ${selectedIndex === index ? 'selected' : ''}`}
                 onClick={onClick}
-                onMouseEnter={() => setSelectedIndex(index)}
+                onFocus={() => setSelectedIndex(index)}
               >
                 <span className="option-text">{option.label}</span>
                 {option.detail && (

@@ -234,9 +234,13 @@ MCP form elicitation 会把 `requestedSchema.properties` 映射成带稳定字�
 
 原生 plan item 与 `turn/plan/updated` TODO 分开保存。`item/plan/delta` 先显示 preview，`item/completed` 以同一 native item ID 权威替换；权威正文在当前 thread 上显示“Execute plan”和“Continue adjusting”。执行按钮通过 `execute_codex_plan` 单飞校验 thread/plan 身份，然后以 default collaboration mode 发起一次新的 native turn，不改变原 approval preset 或 sandbox selection。
 
-前端同步清除 runtimeReset、failed runtime 和同一计划回合失败/中断时的执行入口；成功完成的计划继续保留，其他 root 的状态不影响当前计划。文件批准预览读取原生 kind.type/movePath。单文件撤销保存各自的提交账本，不同文件可并行；回执只移除实际撤销的 keys。单文件或批量派发失败立即解除等待，保留记录，不自动重发。
+前端同步清除 runtimeReset、failed runtime 和同一计划回合失败/中断时的执行入口；成功完成的计划继续保留，其他 root 的状态不影响当前计划。文件批准预览读取原生 kind.type/movePath。单文件和批量撤销按请求 ID 接收回执，设置页打开期间仍能更新原会话的检查点。不同文件可并行撤销，部分成功的批量回执只确认已恢复文件中的已提交操作。派发失败解除等待并保留记录。在会话 ID 分配前提交的操作以当前 transcript 身份关联，切换会话清空消息时该身份失效。Diff 直接接受现有内容时只确认已审阅操作；修改右侧文本后应用时，先校验编辑器缓冲区与磁盘内容。
 
-执行计划按每次提交的 requestId 接受回执，成功/异常/提前失败均回传原 requestType/threadId/requestId；旧会话结果不结束当前等待，当前原生拒绝原因会显示。手动压缩保留 interrupted/cancelled 的原生 outcome，显示已中断。撤销的相对路径和 moveFrom 固定到提交时工作目录，EDT 等待期间切换目录不改变写入目标。
+会话暂未获得 ID 时，编辑回执归属该 transcript 首次获分配的会话。首次分配 ID 时立即保存已确认的检查点，同批界面更新中的会话清空也会保留它。后续运行时更换 ID 时，原会话的回执仍归原会话。
+
+执行计划按每次提交的 requestId 接受回执，成功/异常/提前失败均回传原 requestType/threadId/requestId；旧会话结果不结束当前等待，当前原生拒绝原因会显示。手动压缩保留 interrupted/cancelled 的原生 outcome，显示已中断。撤销的相对路径和 moveFrom 固定到提交时工作目录，EDT 等待期间切换目录不改变写入目标。切换会话后仍可撤销其他文件，共用的文件等原请求完成后再操作。撤销和应用手工修改前，磁盘与编辑器必须对原文一致。撤销写入前会再次校验快照，恢复已删除的文件时保留后来重建的文件。撤销新增或删除需要有已记录的文件正文，空文件也需明确记录为空字符串。
+
+共享编辑状态栏通过 Claude `Write` 的明确创建回执判断是否新增文件。覆盖写入以及原文为空的 Claude `Edit` 在缺少可靠基线时可以审阅记录，撤销会保留文件。其他会话触碰后标记为修改的新增文件也会保留。替换文本按统一换行符查找，命中多处时需要能定位实际改动的补丁。确认框打开后，待撤销的文件有新编辑或已记录操作发生变化时，需要重新确认。原生 Diff 拒绝以打开时审阅的正文或文件缺失状态为准。
 
 直接索引工具结果 `{i,result:actualResult}` 与原有 Promise 回执共用实际槽位关联，不将最终输出重新显示为 exec。原生生成图片显示开始、PNG/保存路径和失败终态；原生 error 通知显示完整原因，继续等待回合终态。子代理卡片与底部列表复用 Claude 表现并共享原生身份、状态和摘要，保留跨回合仍在运行的代理。
 

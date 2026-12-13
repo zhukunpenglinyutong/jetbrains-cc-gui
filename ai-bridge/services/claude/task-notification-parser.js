@@ -58,6 +58,8 @@ export function parseTaskNotificationXml(xml) {
 export function extractTaskNotificationXml(msg) {
   if (!msg) return null;
   if (msg.type === 'user') {
+    // A compact summary can quote an old notification without settling a task.
+    if (msg.isCompactSummary === true) return null;
     const rawContent = msg.message?.content ?? msg.content;
     const xml = typeof rawContent === 'string' ? rawContent
       : (Array.isArray(rawContent)

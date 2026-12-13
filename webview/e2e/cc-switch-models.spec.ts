@@ -66,7 +66,7 @@ for (const fixture of fixtures) {
     page.on('pageerror', error => errors.push(error.message));
     const catalog = readCatalog(fixture.settings);
     expect(catalog.success).toBe(true);
-    await page.addInitScript(({ appVersion, selectedModel, catalog }) => {
+    await page.addInitScript(({ appVersion, selectedModel, catalog, modelMappingEnv }) => {
       localStorage.setItem('language', 'en');
       localStorage.setItem('lastSeenChangelogVersion', appVersion);
       localStorage.setItem('model-selection-state', JSON.stringify({
@@ -78,7 +78,13 @@ for (const fixture of fixtures) {
       bridge.sendToJava = (message: string) => {
         const respond = (callback: string, payload: unknown) => setTimeout(() =>
           bridge[callback]?.(JSON.stringify(payload)), 0);
-        if (message.startsWith('get_cli_models:claude')) respond('setCliModels', catalog);
+        if (message.startsWith('get_session_suppliers:')) {
+          const request = JSON.parse(message.slice('get_session_suppliers:'.length));
+          respond('onSessionSuppliers', { ...request, sessionId: null, bindingToken: 'cc-switch',
+            supplierId: 'local', activeSupplierId: 'local', busy: false,
+            suppliers: [{ id: 'local', name: 'Local settings', available: true }], modelCatalog: catalog, modelMappingEnv,
+          });
+        }
         if (message.startsWith('set_model:')) bridge.__ccSwitchModel = message.slice('set_model:'.length);
         if (message.startsWith('get_dependency_status:')) respond('updateDependencyStatus', {
           'claude-sdk': { status: 'installed', meetsMinimumVersion: true },
@@ -88,7 +94,7 @@ for (const fixture of fixtures) {
           setTimeout(() => bridge.updateLoadingStatus?.(false), 0);
         }
       };
-    }, { appVersion: APP_VERSION, selectedModel: fixture.selectedModel, catalog });
+    }, { appVersion: APP_VERSION, selectedModel: fixture.selectedModel, catalog, modelMappingEnv: fixture.settings.env });
     await page.goto('/');
     await expect(page.locator('.input-editable')).toBeVisible();
     await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);

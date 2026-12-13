@@ -63,6 +63,8 @@
   "common": {
     "ready": "तैयार",
     "loading": "लोड हो रहा है",
+    "expand": "विस्तार करें",
+    "collapse": "संक्षिप्त करें",
     "save": "सहेजें",
     "cancel": "रद्द करें",
     "confirm": "पुष्टि करें",
@@ -106,6 +108,8 @@
     "currentModel": "वर्तमान मॉडल: {{model}}",
     "removeAttachment": "अटैचमेंट हटाएं",
     "queue": {
+      "sendNow": "अभी भेजें (मौजूदा जवाब रुक जाएगा)",
+      "sendNowLabel": "कतार में संदेश {{position}} अभी भेजें",
       "edit": "कतार में संदेश संपादित करें",
       "remove": "कतार से हटाएं",
       "editLabel": "कतार में संदेश {{position}} संपादित करें",
@@ -134,6 +138,7 @@
     "noAvailableAgents": "कोई उपलब्ध एजेंट नहीं",
     "collapse": "संक्षिप्त करें",
     "expand": "विस्तार करें",
+    "bridgeUnavailable": "ब्रिज अभी उपलब्ध नहीं है",
     "backToTop": "शीर्ष पर वापस",
     "backToBottom": "नीचे वापस",
     "refresh": "रिफ्रेश",
@@ -172,6 +177,10 @@
     "attachmentsUploaded": "[अटैचमेंट अपलोड हो गए]",
     "streamingConnected": "{{provider}} कनेक्ट हो गया, आपके प्रश्न को समझ रहा है",
     "showEarlierMessages": "{{count}} पुराने संदेश दिखाएं",
+    "directory": {
+      "title": "प्रश्न सूची",
+      "search": "प्रश्न खोजें"
+    },
     "showEarlierTurns": "पहले के {{count}} संवाद दौर दिखाएं ({{remaining}} लोड किए हुए शेष)",
     "loadEarlierTurns": "डिस्क से पहले के {{count}} दौर लोड करें ({{total}} में से {{remaining}} शेष)",
     "loadingEarlierTurns": "पहले के संवाद लोड हो रहे हैं...",
@@ -268,19 +277,32 @@
       "tooltipWindow": "{{period}} · {{percent}} उपयोग किया गया",
       "tooltipReset": "रीसेट: {{value}} (स्थानीय समय)",
       "clickToSwitch": "विंडो बदलने के लिए क्लिक करें",
-      "worstHint": "बिंदु सबसे खराब विंडो दिखाता है ({{color}})",
-      "paceColors": {
-        "green": "हरा",
-        "yellow": "पीला",
-        "red": "लाल",
-        "neutral": "अज्ञात"
+      "remaining": "शेष",
+      "status": {
+        "fast": "तेज़ खपत",
+        "steady": "सामान्य गति",
+        "slow": "धीमी खपत",
+        "low": "कोटा कम है",
+        "empty": "समाप्त",
+        "unused": "अप्रयुक्त",
+        "unknown": "गति अज्ञात",
+        "stale": "पिछला आँकड़ा"
       },
+      "resetIn": "रीसेट में {{time}}",
+      "forecast": "इस गति से कोटा लगभग {{time}} में खत्म होगा, रीसेट से {{early}} पहले।",
+      "updated": "अपडेट {{time}}",
       "stale": "डेटा पुराना हो सकता है (रीफ्रेश विफल)"
     }
   },
   "settings": {
     "title": "सेटिंग्स",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "टूल सारांश डिफ़ॉल्ट रूप से समेटें",
+        "hint": "सभी CLI पर लागू। बंद होने पर अगला समूह शुरू होने तक पिछला समूह खुला रहता है। मैन्युअल चयन को प्राथमिकता मिलती है।",
+        "enabled": "चालू",
+        "disabled": "बंद"
+      },
       "title": "बुनियादी कॉन्फ़िगरेशन",
       "description": "पेज थीम, भाषा और Node.js रनटाइम वातावरण कॉन्फ़िगर करें",
       "tabs": {
@@ -1262,6 +1284,21 @@
     }
   },
   "history": {
+    "today": "आज",
+    "yesterday": "कल",
+    "lastWeek": "पिछले 7 दिन",
+    "lastMonth": "पिछले 30 दिन",
+    "older": "पुराने",
+    "all": "सभी",
+    "favorites": "पसंदीदा",
+    "recent": "हाल के",
+    "messages": "सबसे अधिक संदेश",
+    "size": "सबसे बड़ी फ़ाइल",
+    "filterType": "सत्र प्रकार से फ़िल्टर करें",
+    "sortGroup": "हर समूह में क्रम बदलें",
+    "current": "वर्तमान",
+    "moreActions": "अन्य विकल्प",
+    "copyId": "सत्र ID कॉपी करें",
     "title": "इतिहास सत्र",
     "sessionDeleted": "सत्र हटा दिया गया",
     "confirmDelete": "हटाने की पुष्टि करें",
@@ -1292,7 +1329,7 @@
     "totalSessionsOnly": "कुल {{count}} सत्र",
     "messageCount": "{{count}} संदेश",
     "messageCountUnknown": "संदेश संख्या उपलब्ध नहीं",
-    "searchPlaceholder": "सत्र शीर्षक खोजें...",
+    "searchPlaceholder": "शीर्षक या ID से खोजें",
     "noSearchResults": "कोई मिलान सत्र नहीं मिला",
     "tryOtherKeywords": "अन्य खोज कीवर्ड आज़माएं",
     "deepSearchTooltip": "Deep Search (clear cache and reload)",
@@ -1356,6 +1393,14 @@
     "executionDirectory": "यहाँ चलाएँ"
   },
   "permission": {
+    "waiting": {
+      "question": "आपके उत्तर की प्रतीक्षा है",
+      "permission": "अनुमति की प्रतीक्षा है",
+      "plan": "योजना की स्वीकृति की प्रतीक्षा है",
+      "queued": "कतार में: {{count}}"
+    },
+    "timedOut": "समय समाप्त",
+    "allowSession": "इस सत्र के लिए अनुमति दें",
     "dialogTitle": "अनुमति अनुरोध",
     "allow": "एक बार अनुमति दें",
     "allowAlways": "हमेशा अनुमति दें",
@@ -1390,6 +1435,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "स्वचालित कार्य प्रत्यायोजन वाला Claude का मूल वर्कफ़्लो। चुने गए तर्क स्तर को बनाए रखता है।"
+    },
+    "geminiSandbox": {
+      "label": "सैंडबॉक्स",
+      "description": "टर्मिनल सैंडबॉक्स (--sandbox) के भीतर Gemini CLI कमांड चलाएँ। अगले टर्न से लागू होगा।"
     }
   },
   "askUserQuestion": {
@@ -1414,6 +1463,8 @@
     "answerNotSent": "Codex के प्रश्न का आपका उत्तर नहीं भेजा गया, क्योंकि अभी कोई दूसरी चैट खुली है। उस चैट पर लौटें और उत्तर फिर से भेजें।"
   },
   "planApproval": {
+    "sendFeedback": "सुझाव भेजें",
+    "revise": "बदलाव सुझाएँ",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -1754,6 +1805,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "फ़ाइल ओवरराइट करें",
     "browserAccessHint": {
       "title": "यह ब्राउज़र त्रुटि CC GUI के बाहर हुई",
       "description": "एक बाहरी ब्राउज़र टूल पेज तक नहीं पहुँच सका। यह CC GUI की त्रुटि नहीं है।",
@@ -1812,6 +1864,18 @@
     "lineSingle": "पंक्ति {{line}}",
     "filePath": "फ़ाइल पथ:",
     "unknownTool": "अज्ञात टूल",
+    "activity": {
+      "imageUnavailable": "पूर्वावलोकन उपलब्ध नहीं है। जाँचें कि मूल इमेज अभी भी उपलब्ध है।",
+      "command": "{{count}} कमांड",
+      "search": "{{count}} खोज",
+      "read": "{{count}} रीड",
+      "write": "{{count}} लेखन",
+      "image": "{{count}} स्क्रीनशॉट",
+      "collapse": "समूह समेटें",
+      "expand": "खोलकर रखें",
+      "pinned": "खुला रखा गया",
+      "unknown": "कोई परिणाम दर्ज नहीं"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",
@@ -1875,6 +1939,7 @@
     }
   },
   "statusPanel": {
+    "reviewChanged": "दर्ज किए गए बदलाव बदल गए हैं। उन्हें पूर्ववत करने से पहले दोबारा देखें।",
     "todoTab": "योजना",
     "tasksTab": "कार्य",
     "subagentTab": "उप-एजेंट",

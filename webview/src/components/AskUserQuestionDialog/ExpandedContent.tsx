@@ -27,7 +27,6 @@ const ExpandedContent = ({
   total,
   remainingSeconds,
   isTimeWarning,
-  showCountdown = true,
   question,
   selectedLabels,
   customInput,
@@ -41,16 +40,16 @@ const ExpandedContent = ({
 }: ExpandedContentProps) => {
   return (
     <>
-      <ProgressRow
+      {total > 1 && <ProgressRow
         current={current}
         total={total}
         remainingSeconds={remainingSeconds}
         isTimeWarning={isTimeWarning}
-        showCountdown={showCountdown}
-      />
+        showCountdown={false}
+      />}
 
       {/* Question area */}
-      <QuestionSection
+      <QuestionSection key={current}
         question={question}
         selectedLabels={selectedLabels}
         customInput={customInput}

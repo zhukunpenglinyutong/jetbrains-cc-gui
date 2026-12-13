@@ -98,6 +98,7 @@ export interface UseModelStatePersistenceOptions {
   setLongContextEnabled: (value: boolean) => void;
   setReasoningEffort: (value: ReasoningEffort) => void;
   setClaudeUltracode?: (value: boolean) => void;
+  setGeminiSandbox?: (value: boolean) => void;
   setCodexFastMode: (value: CodexFastMode) => void;
   setDshPreset: (value: string) => void;
   setCodexCollaborationMode?: (value: CodexCollaborationMode) => void;
@@ -131,6 +132,7 @@ export interface UseModelStatePersistenceOptions {
   longContextEnabled: boolean;
   reasoningEffort: ReasoningEffort;
   claudeUltracode?: boolean;
+  geminiSandbox?: boolean;
   codexFastMode: CodexFastMode;
   dshPreset: string;
   codexCollaborationMode?: CodexCollaborationMode;
@@ -178,6 +180,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     setLongContextEnabled,
     setReasoningEffort,
     setClaudeUltracode,
+    setGeminiSandbox,
     setCodexFastMode,
     setDshPreset,
     setCodexCollaborationMode,
@@ -210,6 +213,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     longContextEnabled,
     reasoningEffort,
     claudeUltracode = false,
+    geminiSandbox = false,
     codexFastMode,
     dshPreset,
     codexCollaborationMode = 'default',
@@ -268,6 +272,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       let restoredOmpPermissionMode: PermissionMode = 'default';
       let restoredDshPermissionMode: PermissionMode = 'default';
       let restoredGeminiPermissionMode: PermissionMode = 'default';
+      let restoredGeminiSandbox: boolean | undefined;
       let restoredLongContextEnabled = true;
       let restoredCodexFastMode: CodexFastMode = 'normal';
       let restoredDshPreset = DSH_PRESET_NONE;
@@ -408,7 +413,11 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
         if (restoredDshMode) {
           restoredDshPermissionMode = normalizeCliPermissionMode(restoredDshMode, 'dsh');
         }
-        if (isValidPermissionMode(state.geminiPermissionMode)) {
+        if (state.geminiPermissionMode === 'sandbox') {
+          // Migrate legacy Gemini "sandbox" permissionMode to the independent sandbox toggle.
+          restoredGeminiPermissionMode = 'default';
+          restoredGeminiSandbox = true;
+        } else if (isValidPermissionMode(state.geminiPermissionMode)) {
           restoredGeminiPermissionMode = normalizeCliPermissionMode(state.geminiPermissionMode, 'gemini');
         }
 
@@ -422,6 +431,9 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
         }
         if (typeof state.claudeUltracode === 'boolean') {
           setClaudeUltracode?.(state.claudeUltracode);
+        }
+        if (typeof state.geminiSandbox === 'boolean') {
+          restoredGeminiSandbox = state.geminiSandbox;
         }
         if (isCodexFastMode(state.codexFastMode)) {
           restoredCodexFastMode = state.codexFastMode;
@@ -517,6 +529,10 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       if (typeof window.__INITIAL_TAB_CLAUDE_ULTRACODE__ === 'boolean') {
         setClaudeUltracode?.(window.__INITIAL_TAB_CLAUDE_ULTRACODE__);
       }
+      const tabGeminiSandbox = window.__INITIAL_TAB_GEMINI_SANDBOX__ ?? restoredGeminiSandbox;
+      if (typeof tabGeminiSandbox === 'boolean') {
+        setGeminiSandbox?.(tabGeminiSandbox);
+      }
 
       // Reconcile omp mode⇔model pairs saved by builds before the two were
       // unified: a role id on either side wins and is mirrored onto the other,
@@ -605,6 +621,12 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
                           ? restoredGeminiModel
                           : apply1MContextSuffix(restoredClaudeModel, restoredLongContextEnabled);
           sendBridgeEvent('set_model', modelToSync);
+          // Import a saved Gemini choice when the active tab needs it.
+          if (restoredProvider === 'gemini'
+            && window.__INITIAL_TAB_GEMINI_SANDBOX__ === undefined
+            && restoredGeminiSandbox !== undefined) {
+            sendBridgeEvent('set_gemini_sandbox', String(restoredGeminiSandbox));
+          }
           // Do NOT push the permission mode to Java on boot. Java is the source
           // of truth for the mode (persisted app-level in PropertiesComponent,
           // which survives a plugin reinstall) and the webview seeds its own mode
@@ -694,6 +716,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           longContextEnabled,
           reasoningEffort,
           claudeUltracode,
+          geminiSandbox,
           codexFastMode,
           dshPreset,
           codexCollaborationMode,
@@ -738,6 +761,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     longContextEnabled,
     reasoningEffort,
     claudeUltracode,
+    geminiSandbox,
     codexFastMode,
     dshPreset,
     codexCollaborationMode,

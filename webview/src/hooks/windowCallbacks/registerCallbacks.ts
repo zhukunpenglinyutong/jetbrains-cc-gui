@@ -82,7 +82,6 @@ export function registerWindowCallbacks(
     setIsThinking: options.setIsThinking,
     setStreamingActive: options.setStreamingActive,
     isStreamingRef: options.isStreamingRef,
-    useBackendStreamingRenderRef: options.useBackendStreamingRenderRef,
     streamingMessageIndexRef: options.streamingMessageIndexRef,
     streamingContentRef: options.streamingContentRef,
     streamingThinkingRef: options.streamingThinkingRef,
@@ -104,8 +103,8 @@ export function registerWindowCallbacks(
   // Register callback groups
   // =========================================================================
 
-  registerMessageCallbacks(options, resetTransientUiState, requestHistoryRenderCommit);
-  registerStreamingCallbacks(options);
+  const flushDeferredInterTurnOutput = registerMessageCallbacks(options, resetTransientUiState, requestHistoryRenderCommit);
+  registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
   registerSessionAndSdkCallbacks(options, tRef);
   registerUsageModeCallbacks(options);
   registerPermissionCallbacks(options, () => tRef.current);

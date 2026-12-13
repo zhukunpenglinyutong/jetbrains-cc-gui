@@ -460,9 +460,7 @@ public class GrokHistoryReader {
                                     callId = KEY_GROK_TOOL_PREFIX + (++counter);
                                 }
                                 String content = truncate(stringifyContent(block.get(KEY_CONTENT)), MAX_TOOL_RESULT_CHARS);
-                                if (!content.isBlank()) {
-                                    messages.add(buildToolResultMessage(callId, content));
-                                }
+                                messages.add(buildToolResultMessage(callId, content, block));
                             }
                             continue;
                         }
@@ -514,10 +512,7 @@ public class GrokHistoryReader {
                             callId = KEY_GROK_TOOL_PREFIX + (++counter);
                         }
                         String content = truncate(stringifyContent(resolveMessageContent(value)), MAX_TOOL_RESULT_CHARS);
-                        if (content.isBlank()) {
-                            continue;
-                        }
-                        messages.add(buildToolResultMessage(callId, content));
+                        messages.add(buildToolResultMessage(callId, content, value));
                     }
                     default -> {
                         // skip system / unknown
@@ -640,7 +635,7 @@ public class GrokHistoryReader {
         return root;
     }
 
-    private static JsonObject buildToolResultMessage(String toolUseId, String contentText) {
+    private static JsonObject buildToolResultMessage(String toolUseId, String contentText, JsonObject source) {
         JsonObject root = new JsonObject();
         root.addProperty("type", "user");
         JsonObject message = new JsonObject();
@@ -649,7 +644,10 @@ public class GrokHistoryReader {
         JsonObject block = new JsonObject();
         block.addProperty("type", KEY_TOOL_RESULT);
         block.addProperty(KEY_TOOL_USE_ID, toolUseId);
-        block.addProperty("is_error", false);
+        boolean failed = Boolean.parseBoolean(primitiveString(source, "is_error", "false"))
+                || Boolean.parseBoolean(primitiveString(source, "isError", "false"))
+                || "failed".equals(primitiveString(source, "status", ""));
+        block.addProperty("is_error", failed);
         block.addProperty(KEY_CONTENT, contentText);
         content.add(block);
         message.add(KEY_CONTENT, content);

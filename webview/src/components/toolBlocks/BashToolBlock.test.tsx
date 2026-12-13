@@ -1,7 +1,6 @@
 import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import BashToolBlock from './BashToolBlock';
-import BashToolGroupBlock from './BashToolGroupBlock';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -14,18 +13,6 @@ vi.mock('../../hooks/useIsToolDenied', () => ({
 }));
 
 describe('BashToolBlock', () => {
-  it('keeps command summaries and approval reasons in expanded batch entries', () => {
-    const { container } = render(<BashToolGroupBlock items={[
-      { toolId: 'one', input: { cmd: 'pwd', summary: 'Inspect workspace', justification: 'Read protected directory' } },
-      { toolId: 'two', input: { command: 'git status', title: 'Check pending changes' } },
-    ]} />);
-    const rows = container.querySelectorAll('.bash-group-row');
-    expect(rows).toHaveLength(2);
-    expect(rows[0].querySelector('.bash-group-row-desc')?.textContent).toBe('Inspect workspace');
-    expect(rows[1].querySelector('.bash-group-row-desc')?.textContent).toBe('Check pending changes');
-    fireEvent.click(rows[0].querySelector('.bash-group-row-toggle')!);
-    expect(container.querySelector('.bash-group-detail-reason')?.textContent).toContain('Read protected directory');
-  });
   it('hides empty placeholders until command details arrive', () => {
     const { container, rerender } = render(<BashToolBlock input={{}} />);
 

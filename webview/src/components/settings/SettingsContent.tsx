@@ -15,7 +15,6 @@ import {
   PromptsPanel,
   SkillsPanel,
   HooksPanel,
-  PetPanel,
   OtherPanel,
   CommunityPanel,
   type SettingsTabPanelProps,
@@ -43,7 +42,6 @@ const TAB_PANELS: Record<SettingsTab, ComponentType<SettingsTabPanelProps>> = {
   prompts: PromptsPanel,
   skills: SkillsPanel,
   hooks: HooksPanel,
-  pet: PetPanel,
   other: OtherPanel,
   community: CommunityPanel,
 };

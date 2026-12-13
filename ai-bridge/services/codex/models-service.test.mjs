@@ -8,6 +8,7 @@ import {
   parseCodexConfigToml,
   parseModelCatalogJson,
   listModels,
+  mergeCachedOfficialModels,
 } from './models-service.js';
 
 // --- parseCodexConfigToml ------------------------------------------------
@@ -249,4 +250,46 @@ test('listModels without config.toml returns empty success payload', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- mergeCachedOfficialModels ---------------------------------------------
+
+const officialCache = JSON.stringify({ fetched_at: new Date().toISOString(), models: [
+  { slug: 'gpt-hidden', display_name: 'Hidden', visibility: 'hide', priority: 9 },
+  { slug: 'gpt-old', display_name: 'GPT-Old', description: 'Previous generation.', visibility: 'list', priority: 2 },
+  { slug: 'gpt-new', display_name: 'GPT-New', description: 'Most capable.', visibility: 'list', priority: 1,
+    supported_reasoning_levels: [{ effort: 'high', description: 'deep' }, { effort: 'ultra' }] },
+] });
+
+test('mergeCachedOfficialModels adds cached official models a custom provider does not list', () => {
+  const bundled = { data: [
+    { id: 'gpt-old', model: 'gpt-old', displayName: 'GPT-Old', description: 'Most capable.', hidden: false,
+      supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+    { id: 'relay-only', model: 'relay-only', displayName: 'Relay', hidden: false },
+  ], nextCursor: null };
+  const merged = mergeCachedOfficialModels(bundled, officialCache);
+  assert.deepEqual(merged.data.map((m) => m.model), ['gpt-new', 'gpt-old', 'relay-only']);
+  assert.equal(merged.data[0].supportedReasoningEfforts, undefined);
+  // The running CLI keeps its capabilities; the newer cached copy fixes the stale wording.
+  assert.equal(merged.data[1].description, 'Previous generation.');
+  assert.deepEqual(merged.data[1].supportedReasoningEfforts, [{ reasoningEffort: 'low' }]);
+  assert.equal(bundled.data[0].description, 'Most capable.');
+});
+
+test('mergeCachedOfficialModels leaves the response alone without a usable cache or mid-pagination', () => {
+  const response = { data: [{ id: 'a', model: 'a' }], nextCursor: null };
+  assert.equal(mergeCachedOfficialModels(response, null), response);
+  assert.equal(mergeCachedOfficialModels(response, '{not json'), response);
+  const paged = { data: [{ id: 'a', model: 'a' }], nextCursor: 'next' };
+  assert.equal(mergeCachedOfficialModels(paged, officialCache), paged);
+});
+
+test('mergeCachedOfficialModels rejects stale or unverified catalogs and respects live hidden models', () => {
+  const response = { data: [{ id: 'gpt-new', hidden: true }] };
+  for (const fetched_at of ['2020-01-01T00:00:00Z', 'invalid', undefined, '2999-01-01T00:00:00Z']) {
+    const cache = JSON.stringify({ ...JSON.parse(officialCache), fetched_at });
+    assert.equal(mergeCachedOfficialModels(response, cache), response);
+  }
+  const merged = mergeCachedOfficialModels(response, officialCache);
+  assert.deepEqual(merged.data.filter(row => row.id === 'gpt-new').map(row => row.hidden), [true]);
 });

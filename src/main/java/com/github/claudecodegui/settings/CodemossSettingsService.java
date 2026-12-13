@@ -943,7 +943,7 @@ public class CodemossSettingsService {
     }
 
     public void applyCliLoginToClaudeSettings() throws IOException {
-        claudeSettingsManager.applyCliLoginToClaudeSettings();
+        claudeSettingsManager.applyCliLoginToClaudeSettings(providerManager::getSavedClaudeProvider);
     }
 
     public void removeCliLoginFromClaudeSettings() throws IOException {
@@ -1116,6 +1116,49 @@ public class CodemossSettingsService {
             }
             JsonObject config = this.readConfig(false);
             config.addProperty("fontSizeLevel", level);
+            this.writeConfig(config);
+        });
+    }
+
+    /**
+     * Read the persisted conversation zoom, leaving an unset preference distinguishable from the default.
+     *
+     * @return zoom from 0.5 to 2, or null when no valid preference has been saved
+     * @throws IOException if configuration cannot be read
+     */
+    public Double getChatZoom() throws IOException {
+        JsonElement value = this.readConfig(false).get("chatZoom");
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            return null;
+        }
+        double zoom;
+        try {
+            zoom = value.getAsBigDecimal().doubleValue();
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return Double.isFinite(zoom)
+                && zoom >= FontConfigService.MIN_CHAT_ZOOM
+                && zoom <= FontConfigService.MAX_CHAT_ZOOM
+                ? zoom
+                : null;
+    }
+
+    /**
+     * Persist the conversation zoom outside the transient JCEF page storage.
+     *
+     * @param zoom conversation zoom from 0.5 to 2
+     * @throws IOException if configuration cannot be saved
+     */
+    public void setChatZoom(double zoom) throws IOException {
+        runConfigTransaction(() -> {
+            if (!Double.isFinite(zoom)
+                    || zoom < FontConfigService.MIN_CHAT_ZOOM
+                    || zoom > FontConfigService.MAX_CHAT_ZOOM) {
+                throw new IllegalArgumentException("Chat zoom must be between 0.5 and 2");
+            }
+            JsonObject config = this.readConfig(false);
+            config.addProperty("chatZoom", zoom);
             this.writeConfig(config);
         });
     }

@@ -101,6 +101,62 @@ export function parseModelCatalogJson(jsonText) {
   return models.map(({ priority, ...model }) => model);
 }
 
+// Cached names are a picker convenience. Limit their lifetime to one day
+// even when the user has not run the official CLI again.
+const MAX_CATALOG_AGE_MS = 24 * 60 * 60 * 1000;
+
+function readCachedCatalogEntries(cacheText) {
+  if (typeof cacheText !== 'string') return [];
+  try {
+    const { fetched_at, models } = JSON.parse(cacheText);
+    const age = Date.now() - Date.parse(fetched_at);
+    if (!Number.isFinite(age) || age < 0 || age > MAX_CATALOG_AGE_MS) return [];
+    return Array.isArray(models) ? models : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Codex only fetches the official catalog (cached in models_cache.json) for the
+ * built-in OpenAI provider; a custom provider gets the older list bundled in the
+ * CLI. Put the cached official models in front, in Codex's picker order, so the
+ * picker matches the terminal. Models the running CLI lists keep its capability
+ * rows and only take the newer wording; models it alone lists follow.
+ */
+export function mergeCachedOfficialModels(response, cacheText) {
+  if (!Array.isArray(response?.data) || response.nextCursor != null) return response;
+  const official = readCachedCatalogEntries(cacheText)
+    .filter((entry) => typeof entry?.slug === 'string' && entry.slug && entry.visibility === 'list')
+    // Codex ranks the cache ascending: priority 1 is the top of its picker.
+    .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity));
+  if (official.length === 0) return response;
+  const liveById = new Map(response.data.map((row) => [row?.model ?? row?.id, row]));
+  const merged = official.map((entry) => {
+    const wording = {
+      displayName: entry.display_name || entry.slug,
+      ...(typeof entry.description === 'string' ? { description: entry.description } : {}),
+    };
+    const live = liveById.get(entry.slug);
+    if (live) return { ...live, ...wording };
+    // A cache from another account cannot confirm reasoning capabilities.
+    return { id: entry.slug, model: entry.slug, ...wording, hidden: false };
+  });
+  const officialIds = new Set(official.map((entry) => entry.slug));
+  const liveOnly = response.data.filter((row) => !officialIds.has(row?.model ?? row?.id));
+  return { ...response, data: [...merged, ...liveOnly] };
+}
+
+/** Read the official catalog Codex cached under CODEX_HOME; null when absent. */
+export function readCodexModelsCache(codexHome) {
+  const home = codexHome || process.env.CODEX_HOME || join(homedir(), '.codex');
+  try {
+    return readFileSync(join(home, 'models_cache.json'), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 /** Official OpenAI provider ids for which the GUI's static list still applies. */
 const OFFICIAL_PROVIDER_IDS = new Set(['openai', 'azure', 'azure-openai']);
 

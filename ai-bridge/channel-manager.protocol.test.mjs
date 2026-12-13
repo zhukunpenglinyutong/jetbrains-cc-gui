@@ -10,12 +10,19 @@ import { getClaudeProjectKey } from './utils/path-utils.js';
 const bridgeDir = dirname(fileURLToPath(import.meta.url));
 const channelManager = join(bridgeDir, 'channel-manager.js');
 
+// These tests are the suite's first channel-manager spawns, so they pay the
+// cold-start cost of node.exe plus the whole channel import graph. On Windows CI
+// that first spawn routinely outran a 10s budget while every later spawn of the
+// same command answered in under a second, so the budget must cover startup
+// noise rather than assert how fast one machine launches a process.
+const SPAWN_TIMEOUT_MS = 30_000;
+
 test('system command keeps stdout reserved for its JSON response', () => {
   const result = spawnSync(process.execPath, [channelManager, 'system', 'checkCodexSdk'], {
     cwd: bridgeDir,
     input: '',
     encoding: 'utf8',
-    timeout: 10_000,
+    timeout: SPAWN_TIMEOUT_MS,
   });
 
   assert.equal(result.status, 0, result.stderr);
@@ -49,7 +56,7 @@ test('Claude session-page command treats empty cursors as the latest page', () =
         cwd: bridgeDir,
         env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
         encoding: 'utf8',
-        timeout: 10_000,
+        timeout: SPAWN_TIMEOUT_MS,
       },
     );
 
@@ -71,7 +78,7 @@ test('Claude session-page command treats empty cursors as the latest page', () =
           env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir, CLAUDE_USE_STDIN: 'true' },
           input: JSON.stringify({ sessionId, cwd, beforeTurn, limit: 30 }),
           encoding: 'utf8',
-          timeout: 10_000,
+          timeout: SPAWN_TIMEOUT_MS,
         },
       );
 
@@ -91,7 +98,7 @@ test('Claude session-page command treats empty cursors as the latest page', () =
         cwd: bridgeDir,
         env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
         encoding: 'utf8',
-        timeout: 10_000,
+        timeout: SPAWN_TIMEOUT_MS,
       },
     );
 

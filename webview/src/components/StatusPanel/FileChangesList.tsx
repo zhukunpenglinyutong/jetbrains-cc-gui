@@ -3,13 +3,14 @@ import type React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { FileChangeSummary } from '../../types';
-import { showEditableDiff, openFile } from '../../utils/bridge';
+import { openFile } from '../../utils/bridge';
 import FileIcon from './FileIcon';
 
 interface FileChangesListProps {
   fileChanges: FileChangeSummary[];
   undoingFiles: Set<string>;
   isDiscardingAll: boolean;
+  onShowDiff: (fileChange: FileChangeSummary) => void;
   onUndoClick: (fileChange: FileChangeSummary) => void;
   onDiscardAllClick: () => void;
   onKeepAllClick: () => void;
@@ -96,6 +97,7 @@ const FileChangeRow = memo(({ fileChange, isUndoing, onOpen, onShowDiff, onUndo,
         <button
           className="file-change-action-btn diff-btn"
           onClick={handleShowDiff}
+          disabled={isUndoing}
           title={t('statusPanel.showDiff')}
         >
           <span className="codicon codicon-diff" />
@@ -123,6 +125,7 @@ const FileChangesList = memo(({
   fileChanges,
   undoingFiles,
   isDiscardingAll,
+  onShowDiff,
   onUndoClick,
   onDiscardAllClick,
   onKeepAllClick,
@@ -133,14 +136,11 @@ const FileChangesList = memo(({
     openFile(fileChange.filePath, fileChange.lineStart, fileChange.lineEnd);
   }, []);
 
-  const handleShowDiff = useCallback((fileChange: FileChangeSummary) => {
-    // Use editable diff view for selective accept/reject of changes
-    showEditableDiff(fileChange.filePath, fileChange.operations, fileChange.status);
-  }, []);
-
   if (fileChanges.length === 0) {
     return <div className="status-panel-empty">{t('statusPanel.noFileChanges')}</div>;
   }
+
+  const hasPendingChanges = isDiscardingAll || fileChanges.some(file => undoingFiles.has(file.filePath));
 
   return (
     <div className="file-changes-container">
@@ -149,7 +149,7 @@ const FileChangesList = memo(({
         <button
           className="file-changes-action-btn discard-all-btn"
           onClick={onDiscardAllClick}
-          disabled={isDiscardingAll || undoingFiles.size > 0}
+          disabled={hasPendingChanges}
           title={t('statusPanel.discardAll')}
         >
           {isDiscardingAll ? (
@@ -162,6 +162,7 @@ const FileChangesList = memo(({
         <button
           className="file-changes-action-btn keep-all-btn"
           onClick={onKeepAllClick}
+          disabled={hasPendingChanges}
           title={t('statusPanel.keepAll')}
         >
           <span className="codicon codicon-check-all" />
@@ -177,7 +178,7 @@ const FileChangesList = memo(({
             fileChange={fileChange}
             isUndoing={isDiscardingAll || undoingFiles.has(fileChange.filePath)}
             onOpen={handleOpenFile}
-            onShowDiff={handleShowDiff}
+            onShowDiff={onShowDiff}
             onUndo={onUndoClick}
             t={t}
           />

@@ -725,6 +725,8 @@ public class WebviewEventQueueTest {
                 WebviewEventQueue.EVENT_CLASSES.get("onBlockReset"));
         assertEquals(EnumSet.of(WebviewEventQueue.EventClass.LIFECYCLE),
                 WebviewEventQueue.EVENT_CLASSES.get("onTaskEvent"));
+        assertEquals(EnumSet.of(WebviewEventQueue.EventClass.CRITICAL, WebviewEventQueue.EventClass.LIFECYCLE),
+                WebviewEventQueue.EVENT_CLASSES.get("onClaudeFollowUpActivity"));
 
         // Boundaries protect the page; consecutive slices share a pending entry.
         for (String codexPage : List.of("beginCodexHistoryPage", "completeCodexHistoryPage", "codexHistoryPageError")) {

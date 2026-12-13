@@ -88,6 +88,17 @@ public class KimiHistoryReaderTest {
         assertTrue(hasTool);
         assertTrue(hasToolResult);
 
+        Files.writeString(wire, wireJsonl + """
+                {"type":"context.append_loop_event","event":{"type":"tool.call","toolCallId":"tool_2","name":"Shell"}}
+                {"type":"context.append_loop_event","event":{"type":"tool.result","toolCallId":"tool_2","result":{"output":"","is_error":true}}}
+                """, StandardCharsets.UTF_8);
+        List<JsonObject> updated = reader.getSessionMessages(sessionId, "C:/Users/83429/project");
+        JsonObject failure = updated.get(updated.size() - 1).getAsJsonObject("message")
+                .getAsJsonArray("content").get(0).getAsJsonObject();
+        assertEquals("tool_2", failure.get("tool_use_id").getAsString());
+        assertTrue(failure.get("is_error").getAsBoolean());
+        assertEquals("", failure.get("content").getAsString());
+
         assertTrue(reader.deleteSession(sessionId, "C:/Users/83429/project"));
         assertTrue(reader.listSessionsForProject("C:/Users/83429/project").isEmpty());
     }

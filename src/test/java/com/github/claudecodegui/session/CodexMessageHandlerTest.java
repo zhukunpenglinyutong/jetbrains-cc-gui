@@ -1,10 +1,14 @@
 package com.github.claudecodegui.session;
 
+import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.session.ClaudeSession.Message;
 import com.github.claudecodegui.permission.PermissionRequest;
+import com.github.claudecodegui.util.MessageJsonConverter;
+import com.github.claudecodegui.util.TokenUsageUtils;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -1388,6 +1392,89 @@ public class CodexMessageHandlerTest {
         assertEquals(2, callback.usageUpdates.size());
         assertEquals(3486 + 228502, callback.usageUpdates.get(1)[0]);
         assertEquals(1_000_000, callback.usageUpdates.get(1)[1]);
+    }
+
+    @Test
+    public void geminiAcpContextSurvivesTheFinalSnapshotWithoutInflatingTheTurn() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("gemini");
+        CallbackHandler callbacks = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbacks.setCallback(callback);
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbacks);
+        handler.onMessage("stream_start", "");
+        handler.onMessage("usage", "{\"input_tokens\":300,\"model_context_window\":999}");
+        handler.onMessage("stream_end", "");
+
+        handler.onMessage("stream_start", "");
+        handler.onMessage("context_usage", "{\"used\":450,\"size\":4096}");
+        handler.onMessage("content_delta", "done");
+        handler.onMessage("context_usage", "{\"used\":500,\"size\":4096}");
+        handler.onMessage("usage", "{\"input_tokens\":42,\"output_tokens\":7,\"contextSnapshot\":false}");
+        handler.onMessage("stream_end", "");
+
+        assertEquals(500, callback.lastUsedTokens);
+        assertEquals(4096, callback.lastMaxTokens);
+        JsonObject recovered = JsonParser.parseString(
+                MessageJsonConverter.buildUsageUpdateJson(callback.lastMessages, context)).getAsJsonObject();
+        assertEquals(500, recovered.get("usedTokens").getAsInt());
+        assertEquals(4096, recovered.get("maxTokens").getAsInt());
+        assertEquals(2, state.getMessages().size());
+        Message assistant = lastAssistantMessage(handler, state);
+        assertEquals("done", assistant.content);
+        assertEquals(42, assistant.raw.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+        assertFalse("context occupancy is not a billable step",
+                assistant.raw.getAsJsonObject("message").has("usage"));
+    }
+
+    @Test
+    public void geminiOnlyValidNewSnapshotsReplaceTheCurrentContext() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("usage", "{\"input_tokens\":300}");
+        handler.onMessage("context_usage", "{\"used\":500,\"size\":4096}");
+        handler.onMessage("context_usage", "{\"used\":-1,\"size\":4096}");
+        handler.onMessage("context_usage", "{\"used\":12,\"size\":0}");
+        handler.onMessage("context_usage", "{\"size\":4096}");
+        handler.onMessage("context_usage", "{\"used\":4294967296,\"size\":4096}");
+        JsonObject raw = lastAssistantMessage(handler, state).raw;
+        assertEquals(500, TokenUsageUtils.findLastUsageFromRawMessages(List.of(raw), "gemini")
+                .get("input_tokens").getAsInt());
+        assertEquals(500, TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini")
+                .get("input_tokens").getAsInt());
+        handler.onMessage("usage", "{\"input_tokens\":620}");
+        assertEquals(620, TokenUsageUtils.findLastUsageFromSessionMessages(state.getMessages(), "gemini")
+                .get("input_tokens").getAsInt());
+        assertEquals(920, raw.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+    }
+
+    /** Keeps delayed Gemini steps in the turn total without rewinding the context ring. */
+    @Test
+    public void delayedGeminiUsageOnlyContributesToTurnTotals() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        state.setModel("gemini-3.1-pro-preview");
+        CallbackHandler callbackHandler = new CallbackHandler();
+        RecordingCallback callback = new RecordingCallback();
+        callbackHandler.setCallback(callback);
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+        handler.onMessage("stream_start", "");
+        handler.onMessage("usage", "{\"input_tokens\":500,\"output_tokens\":9}");
+        handler.onMessage("usage", "{\"input_tokens\":300,\"output_tokens\":7,\"contextSnapshot\":false}");
+        handler.onMessage("stream_end", "");
+
+        Message assistant = lastAssistantMessage(handler, state);
+        assertEquals(800, assistant.raw.getAsJsonObject("turnUsage").get("input_tokens").getAsInt());
+        assertFalse(assistant.raw.getAsJsonObject("turnUsage").has("contextSnapshot"));
+        JsonObject usage = assistant.raw.getAsJsonObject("message").getAsJsonObject("usage");
+        assertEquals(500, usage.get("input_tokens").getAsInt());
+        assertFalse(usage.has("contextSnapshot"));
+        assertEquals(1, callback.usageUpdates.size());
+        assertEquals(500, callback.usageUpdates.get(0)[0]);
     }
 
     @Test

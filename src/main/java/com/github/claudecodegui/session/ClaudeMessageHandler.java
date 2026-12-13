@@ -11,7 +11,9 @@ import com.github.claudecodegui.util.TokenUsageUtils;
 import com.github.claudecodegui.util.UsageCostCalculator;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.util.concurrency.AppExecutorUtil;
@@ -135,9 +137,8 @@ public class ClaudeMessageHandler implements MessageCallback {
         if (!ownsCurrentTurn()) {
             return;
         }
-        // These branches never read or mutate the message list, so they run
-        // without the message lock: taking it would queue the transport snapshot
-        // and every EDT reader sharing it behind work that cannot race them.
+        // Keep non-transcript work off the message lock. Handlers that need
+        // the list (results and compaction boundaries) own their lock window.
         switch (type) {
             case "node_log":
                 callbackHandler.notifyNodeLog(content);
@@ -412,17 +413,25 @@ public class ClaudeMessageHandler implements MessageCallback {
                 assistantContent.setLength(0);
                 assistantContent.append(streamingText);
                 currentAssistantMessage.content = assistantContent.toString();
-                replayDedup.beginContentReplay(streamingText, ReplayDeduplicator.replayOffset(previousAssistantContent.length(), replayDedup.contentOffset()));
+                this.replayDedup.beginContentReplay(streamingText, ReplayDeduplicator.replayOffset(previousAssistantContent.length(), this.replayDedup.contentOffset()));
+                // The webview's delta buffer and block offsets need the accepted
+                // suffix too, since the replayed SDK deltas will be suppressed.
+                if (streamingText.startsWith(previousAssistantContent)) {
+                    this.callbackHandler.notifyContentDelta(streamingText.substring(previousAssistantContent.length()));
+                }
             }
             currentAssistantMessage.raw = mergedRaw;
 
             if (isStreaming) {
                 String mergedThinkingContent = ReplayDeduplicator.extractThinkingContent(mergedRaw);
                 if (mergedThinkingContent.length() > previousThinkingContent.length()) {
-                    replayDedup.beginThinkingReplay(
+                    this.replayDedup.beginThinkingReplay(
                             mergedThinkingContent,
-                            ReplayDeduplicator.replayOffset(previousThinkingContent.length(), replayDedup.thinkingOffset())
+                            ReplayDeduplicator.replayOffset(previousThinkingContent.length(), this.replayDedup.thinkingOffset())
                     );
+                    if (mergedThinkingContent.startsWith(previousThinkingContent)) {
+                        this.callbackHandler.notifyThinkingDelta(mergedThinkingContent.substring(previousThinkingContent.length()));
+                    }
                 }
                 ReplayDeduplicator.SegmentActivity seg = ReplayDeduplicator.syncSegmentActivity(mergedRaw);
                 textSegmentActive = seg.textActive;
@@ -543,6 +552,13 @@ public class ClaudeMessageHandler implements MessageCallback {
         if (content == null || content.isEmpty()) {
             return;
         }
+        String novelContent = this.replayDedup.consumeContentDelta(content);
+        if (novelContent.isEmpty()) {
+            // Replaying text from before a tool must leave the snapshot's active
+            // thinking segment open for the next genuine thinking delta.
+            LOG.debug("Skipping replayed content delta (len=" + content.length() + ")");
+            return;
+        }
         // If previously thinking, content output means thinking is complete
         if (isThinking) {
             isThinking = false;
@@ -554,12 +570,6 @@ public class ClaudeMessageHandler implements MessageCallback {
 
         // Content output means the current thinking segment has ended
         thinkingSegmentActive = false;
-
-        String novelContent = replayDedup.consumeContentDelta(content);
-        if (novelContent.isEmpty()) {
-            LOG.debug("Skipping replayed content delta (len=" + content.length() + ")");
-            return;
-        }
 
         // Accumulate content for the final message
         assistantContent.append(novelContent);
@@ -614,6 +624,14 @@ public class ClaudeMessageHandler implements MessageCallback {
                 return;
             }
 
+            // A compaction summary arrives as a synthetic user row with no uuid
+            // match against the optimistic bubble. Add it as its own message;
+            // the webview renders it as the compact-summary card.
+            if (MessageParser.isCompactSummaryRaw(userMsg)) {
+                this.appendCompactionRow(new Message(Message.Type.USER, this.messageParser.extractMessageContent(userMsg), userMsg));
+                return;
+            }
+
             // Extract uuid (used for rewind functionality)
             String uuid = userMsg.has("uuid") ? userMsg.get("uuid").getAsString() : null;
             if (uuid == null) {
@@ -650,6 +668,64 @@ public class ClaudeMessageHandler implements MessageCallback {
             }
         } catch (Exception e) {
             LOG.warn("Failed to parse user message from SDK: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Publish a compaction row while holding the message lock. History may
+     * already contain this UUID if a reload raced with the SDK callbacks.
+     */
+    private void appendCompactionRow(Message row) {
+        JsonElement uuid = row.raw.get("uuid");
+        if (uuid != null && !uuid.isJsonNull()
+                && this.state.getMessagesReference().stream()
+                .anyMatch(message -> message.raw != null && uuid.equals(message.raw.get("uuid")))) {
+            return;
+        }
+        this.state.addMessage(row);
+        // Local commands can finish without assistant content or a stream-end flush.
+        this.callbackHandler.notifyMessageUpdate(this.state.getMessages());
+    }
+
+    /**
+     * Add a live {@code system/compact_boundary} frame to the transcript.
+     *
+     * <p>History reloads restore this row from the JSONL, so adding it live too
+     * keeps the live and restored transcripts identical. The webview pairs it
+     * with the summary row that follows and renders the stats from
+     * {@code compactMetadata}; the SDK's snake_case keys are normalized to the
+     * camelCase shape the transcript uses.</p>
+     */
+    private void handleCompactBoundary(JsonObject boundary) {
+        if (boundary.remove("compact_metadata") instanceof JsonObject source) {
+            JsonObject metadata = boundary.get("compactMetadata") instanceof JsonObject existing
+                    ? existing : new JsonObject();
+            copyNumber(source, metadata, "pre_tokens", "preTokens");
+            copyNumber(source, metadata, "post_tokens", "postTokens");
+            copyNumber(source, metadata, "duration_ms", "durationMs");
+            copyNumber(source, metadata, "cumulative_dropped_tokens", "cumulativeDroppedTokens");
+            copyString(source, metadata, "trigger", "trigger");
+            copyString(source, metadata, "user_context", "userContext");
+            if (!metadata.isEmpty()) {
+                boundary.add("compactMetadata", metadata);
+            }
+        }
+        synchronized (this.state.getMessageStateLock()) {
+            if (this.ownsCurrentTurn()) {
+                this.appendCompactionRow(new Message(Message.Type.SYSTEM, "", boundary));
+            }
+        }
+    }
+
+    private static void copyNumber(JsonObject source, JsonObject target, String from, String to) {
+        if (source.get(from) instanceof JsonPrimitive value && value.isNumber()) {
+            target.add(to, value);
+        }
+    }
+
+    private static void copyString(JsonObject source, JsonObject target, String from, String to) {
+        if (source.get(from) instanceof JsonPrimitive value && value.isString()) {
+            target.add(to, value);
         }
     }
 
@@ -864,6 +940,14 @@ public class ClaudeMessageHandler implements MessageCallback {
             if (subtype != null && (subtype.startsWith("task_") || "background_tasks_changed".equals(subtype))) {
                 callbackHandler.notifyTaskEvent(content);
                 // task_* events carry no slash_commands; skip the rest.
+                return;
+            }
+
+            // The CLI reports a compaction by streaming this frame before the
+            // summary user row. It carries the stats a history reload rebuilds
+            // from the JSONL boundary line, so record it as a transcript row.
+            if (MessageParser.isCompactBoundaryRaw(systemObj)) {
+                this.handleCompactBoundary(systemObj);
                 return;
             }
 

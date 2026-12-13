@@ -50,7 +50,7 @@ tasks.named('checkstyleTest') {
 group = 'com.github.idea-claude-code-gui'
 // Keep this line as a plain literal: webview/scripts/extract-version.mjs matches it
 // with /^version\s*=\s*'(.+)'$/ to generate the webview's APP_VERSION.
-version = '0.6.8'
+version = '0.6.9'
 
 // Local-only override for custom builds (e.g. distribution flavors). Put
 // plugin.version=... in the gitignored local.properties (or pass -Pplugin.version=...)
@@ -282,10 +282,26 @@ patchPluginXml {
     changeNotes = computedChangeNotes ?: '<p>No changelog found.</p>'
 }
 
-// macOS: Finder may recreate .DS_Store inside build/ while Gradle's Delete task is
-// removing it, which fails with "New files were found". Bypass Gradle's strict
-// directory-delete check and remove build/ with a tolerant strategy instead.
 tasks.named('clean', Delete) {
+    // Finder can recreate .DS_Store during deletion. Try rm first on macOS and
+    // let the normal Delete action retry any leftovers and report persistent errors.
+    if (System.getProperty('os.name', '').toLowerCase().contains('mac')) {
+        doFirst {
+            def buildDir = layout.buildDirectory.get().asFile
+            if (!buildDir.exists()) {
+                return
+            }
+            def removal = providers.exec {
+                commandLine 'rm', '-rf', buildDir.absolutePath
+                ignoreExitValue = true
+            }
+            if (removal.result.get().exitValue != 0) {
+                logger.warn("Retrying clean with Gradle after rm failed: {}", removal.standardError.asText.get().trim())
+            }
+        }
+        return
+    }
+
     // Clear targets registered by the Java plugin so the strict Delete action is a no-op.
     delete = []
     doLast {
@@ -293,15 +309,7 @@ tasks.named('clean', Delete) {
         if (!buildDir.exists()) {
             return
         }
-        // Prefer shell rm on macOS — more resilient to concurrent .DS_Store writes.
-        def isMac = System.getProperty('os.name', '').toLowerCase().contains('mac')
-        if (isMac) {
-            providers.exec {
-                commandLine 'rm', '-rf', buildDir.absolutePath
-            }.result.get()
-        } else {
-            ant.delete(dir: buildDir, failonerror: false)
-        }
+        ant.delete(dir: buildDir, failonerror: false)
         if (buildDir.exists()) {
             // One more attempt after stripping junk metadata files
             buildDir.eachFileRecurse(groovy.io.FileType.FILES) { f ->

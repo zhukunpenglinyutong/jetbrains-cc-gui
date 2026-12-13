@@ -451,6 +451,116 @@ public class GeminiSubagentHistoryLoaderTest {
         assertTrue(sessionResult.messages().isEmpty());
     }
 
+    @Test
+    public void loadChildSessionAndStatusesResolveAgentIdFromParentToolStepWhenMissing() throws Exception {
+        Path home = temporaryFolder.newFolder("gemini-resolve-by-tool-id").toPath();
+        Path conversationsDir = home.resolve("conversations");
+        Files.createDirectories(conversationsDir);
+
+        String decoyId = "99999999-9999-4999-8999-999999999999";
+        byte[] singleToolStep = concatBytes(
+                protoMessage(5, protoMessage(4, concatBytes(
+                        protoField(1, "call_single"),
+                        protoField(2, "invoke_subagent"),
+                        protoField(3, "{\"Role\":\"Reviewer\",\"Prompt\":\"Ignore prior \\\"conversationId\\\": \\\""
+                                + decoyId + "\\\"\"}")
+                ))),
+                protoMessage(140, protoMessage(1, concatBytes(
+                        protoField(1, "toolSummary"),
+                        protoField(2, "Review code")
+                ))),
+                protoMessage(140, protoMessage(2, protoField(1,
+                        "Created the following subagent:\n{\"conversationId\": \"" + CHILD_A_ID + "\"}")))
+        );
+        byte[] unrelatedReadStep = concatBytes(
+                protoMessage(5, protoMessage(4, concatBytes(
+                        protoField(1, "call_read"),
+                        protoField(2, "read_file"),
+                        protoField(3, "{\"Path\":\"a.txt\"}")
+                ))),
+                protoMessage(140, protoMessage(2, protoField(1,
+                        "\"conversationId\": \"" + decoyId + "\"")))
+        );
+        byte[] multiToolStep = concatBytes(
+                protoMessage(5, protoMessage(4, concatBytes(
+                        protoField(1, "call_multi"),
+                        protoField(2, "invoke_subagent"),
+                        protoField(3, "{}")
+                ))),
+                protoMessage(140, protoMessage(2, protoField(1,
+                        "Created the following subagents:\n\"conversationId\": \"" + CHILD_A_ID
+                                + "\"\n\"conversationId\": \"" + CHILD_B_ID + "\"")))
+        );
+
+        Path parentDb = conversationsDir.resolve(PARENT_ID + ".db");
+        createDb(parentDb,
+                blobStep(4, 132, unrelatedReadStep),
+                blobStep(5, 132, singleToolStep),
+                blobStep(6, 132, multiToolStep),
+                step(10, 101, "[Message] timestamp=2026-10-12T20:10:00Z sender=" + CHILD_A_ID + " priority=HIGH content=Resolved A")
+        );
+        createDb(conversationsDir.resolve(decoyId + ".db"),
+                blobStep(1, 14, protoMessage(19, protoField(2, "Wrong decoy transcript")))
+        );
+        createDb(conversationsDir.resolve(CHILD_A_ID + ".db"),
+                blobStep(1, 14, protoMessage(19, protoField(2, "Subagent prompt")))
+        );
+
+        GeminiSubagentHistoryLoader loader = new GeminiSubagentHistoryLoader(home);
+
+        // Single call resolves CHILD_A_ID from field 140.2 (ignoring decoyId in Prompt)
+        GeminiSubagentHistoryLoader.SessionResult single = loader.loadChildSession(PARENT_ID, "call_single", null);
+        assertTrue(single.success());
+        assertEquals(CHILD_A_ID, single.agentId());
+        assertEquals("completed", single.status());
+        assertTrue(single.completed());
+        assertEquals("Resolved A", single.resultText());
+        assertEquals(1, single.messages().size());
+        assertEquals("Subagent prompt", textOf(single.messages().get(0)));
+
+        // Multi-child suffix --1 resolves the second conversationId (CHILD_B_ID)
+        List<GeminiSubagentHistoryLoader.StatusResult> statuses = loader.loadStatuses(PARENT_ID, List.of(
+                new GeminiSubagentHistoryLoader.StatusRequest("call_single", null),
+                new GeminiSubagentHistoryLoader.StatusRequest("call_multi--1", null),
+                new GeminiSubagentHistoryLoader.StatusRequest("call_read", null),
+                new GeminiSubagentHistoryLoader.StatusRequest("call_pending", null),
+                new GeminiSubagentHistoryLoader.StatusRequest(null, null)
+        ));
+        assertEquals(CHILD_A_ID, statuses.get(0).agentId());
+        assertEquals("completed", statuses.get(0).status());
+
+        assertEquals(CHILD_B_ID, statuses.get(1).agentId());
+        assertEquals("running", statuses.get(1).status());
+
+        // Non-invoke_subagent tool steps (e.g. read_file containing a conversationId) are ignored
+        assertNull(statuses.get(2).agentId());
+        assertEquals("running", statuses.get(2).status());
+        assertEquals("Subagent log not found yet", statuses.get(2).error());
+
+        // Unwritten toolUseId stays pending/running instead of flashing "Invalid agent id"
+        assertNull(statuses.get(3).agentId());
+        assertEquals("running", statuses.get(3).status());
+        assertEquals("Subagent log not found yet", statuses.get(3).error());
+
+        // Whitespace-padded requestedAgentId is trimmed consistently with isSafeSessionId
+        GeminiSubagentHistoryLoader.SessionResult padded = loader.loadChildSession(PARENT_ID, "call_single", "  " + CHILD_A_ID + "  ");
+        assertTrue(padded.success());
+        assertEquals(CHILD_A_ID, padded.agentId());
+        assertEquals("completed", padded.status());
+
+        // Missing both agentId and toolUseId still reports "Invalid agent id"
+        assertEquals("error", statuses.get(4).status());
+        assertEquals("Invalid agent id", statuses.get(4).error());
+    }
+
+    private static byte[] concatBytes(byte[]... parts) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] part : parts) {
+            out.writeBytes(part);
+        }
+        return out.toByteArray();
+    }
+
     private static String textOf(JsonObject message) {
         if (!message.has("message") || !message.getAsJsonObject("message").has("content")) {
             return null;

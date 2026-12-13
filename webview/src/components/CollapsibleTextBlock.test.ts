@@ -1,4 +1,7 @@
+import { render } from '@testing-library/react';
+import { createElement } from 'react';
 import { describe, expect, it } from 'vitest';
+import CollapsibleTextBlock from './CollapsibleTextBlock';
 import { convertAtFileRefsToLinks } from './convertAtFileRefsToLinks';
 
 describe('convertAtFileRefsToLinks', () => {
@@ -233,5 +236,14 @@ describe('convertAtFileRefsToLinks', () => {
     const result = convertAtFileRefsToLinks('你好@');
     // 独立的 @ 不参与任何匹配
     expect(result).toBe('你好@');
+  });
+});
+
+describe('CollapsibleTextBlock text direction', () => {
+  it('keeps a sent message in its own direction', () => {
+    // Issue #2122: the input box already follows an RTL draft; the sent bubble
+    // must not flip it back to LTR.
+    const { container } = render(createElement(CollapsibleTextBlock, { content: 'سلام دنیا' }));
+    expect(container.querySelector('.plain-text-content')?.getAttribute('dir')).toBe('auto');
   });
 });

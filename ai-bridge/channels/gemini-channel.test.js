@@ -23,6 +23,13 @@ const bridgeDir = dirname(fileURLToPath(import.meta.url));
 const channelManager = join(bridgeDir, '..', 'channel-manager.js');
 const fixturesDir = join(bridgeDir, '..', 'services', 'gemini', 'fixtures');
 
+// Every case here spawns channel-manager as a fresh Node process. The first of
+// them pays that process's cold start (module graph, CLI discovery) and on
+// Windows CI that overhead alone outran a 15s budget while sibling spawns
+// finished in well under a second, so the limit guards against a hung child,
+// not against a slower runner.
+const SPAWN_TIMEOUT_MS = 30_000;
+
 const FAKE_CLI_BODY = `
 import fs from 'node:fs';
 const fixture = process.env.FIXTURE_FILE || '';
@@ -76,7 +83,7 @@ test('gemini is dispatched by channel-manager: listModels answers the live catal
     cwd: bridgeDir,
     input: '',
     encoding: 'utf8',
-    timeout: 15_000,
+    timeout: SPAWN_TIMEOUT_MS,
     env: baseEnv({
       GEMINI_BIN: FAKE_CLI,
       FIXTURE_FILE: join(fixturesDir, 'models-catalog.tsv'),
@@ -108,7 +115,7 @@ test('gemini listModels answers an honest failure payload on a CLI error (AC4)',
     cwd: bridgeDir,
     input: '',
     encoding: 'utf8',
-    timeout: 15_000,
+    timeout: SPAWN_TIMEOUT_MS,
     env: baseEnv({
       GEMINI_BIN: FAKE_CLI,
       FIXTURE_FILE: join(fixturesDir, 'models-catalog.tsv'),
@@ -134,7 +141,7 @@ test('an empty message is rejected through the marker protocol, never spawned (P
       input: JSON.stringify({ message: '   ', sessionId: '', cwd: tmpdir() }),
       env: baseEnv({ GEMINI_USE_STDIN: 'true' }),
       encoding: 'utf8',
-      timeout: 15_000,
+      timeout: SPAWN_TIMEOUT_MS,
     }
   );
 
@@ -161,7 +168,7 @@ test('a missing / non-string message is rejected too, never spawned (P-7)', () =
         input: stdinPayload,
         env: baseEnv({ GEMINI_USE_STDIN: 'true' }),
         encoding: 'utf8',
-        timeout: 15_000,
+        timeout: SPAWN_TIMEOUT_MS,
       }
     );
 
@@ -201,7 +208,7 @@ test('gemini send routes through channel-manager and plumbs requestedCwd end to 
         FIXTURE_EXIT: '0',
       }),
       encoding: 'utf8',
-      timeout: 15_000,
+      timeout: SPAWN_TIMEOUT_MS,
     }
   );
 
@@ -247,7 +254,7 @@ test('gemini send forwards the picked model as --model and never --effort', () =
         FAKE_ECHO_ARGV: '1',
       }),
       encoding: 'utf8',
-      timeout: 15_000,
+      timeout: SPAWN_TIMEOUT_MS,
     }
   );
 
@@ -293,7 +300,7 @@ test('gemini send maps stdin permissionMode onto the CLI posture flags', () => {
           FAKE_ECHO_ARGV: '1',
         }),
         encoding: 'utf8',
-        timeout: 15_000,
+        timeout: SPAWN_TIMEOUT_MS,
       }
     );
 
@@ -358,7 +365,7 @@ test('gemini send forwards the Thinking flag as summaries and never as --thinkin
           FAKE_ECHO_ARGV: '1',
         }),
         encoding: 'utf8',
-        timeout: 15_000,
+        timeout: SPAWN_TIMEOUT_MS,
       }
     );
 

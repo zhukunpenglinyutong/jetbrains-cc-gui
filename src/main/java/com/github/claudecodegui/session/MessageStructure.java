@@ -102,6 +102,44 @@ final class MessageStructure {
         return keys;
     }
 
+    static boolean hasCompletedImageView(List<ClaudeSession.Message> messages, String path) {
+        Set<String> pending = new HashSet<>();
+        for (ClaudeSession.Message message : messages) {
+            JsonArray blocks = findContentArray(message.raw);
+            if (blocks == null) {
+                continue;
+            }
+            for (JsonElement element : blocks) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject block = element.getAsJsonObject();
+                String type = primitiveString(block, "type");
+                if (message.type == ClaudeSession.Message.Type.ASSISTANT && "tool_use".equals(type)) {
+                    String id = primitiveString(block, "id");
+                    if (id == null || id.isBlank()) {
+                        continue;
+                    }
+                    pending.remove(id);
+                    String name = primitiveString(block, "name");
+                    JsonElement input = block.get("input");
+                    if (("imageView".equals(name) || "view_image".equals(name) || "image_view".equals(name))
+                            && input != null && input.isJsonObject()
+                            && path.equals(primitiveString(input.getAsJsonObject(), "path"))) {
+                        pending.add(id);
+                    }
+                } else if (message.type == ClaudeSession.Message.Type.USER && "tool_result".equals(type)
+                        && pending.remove(primitiveString(block, "tool_use_id"))) {
+                    JsonElement error = block.get("is_error");
+                    if (error == null || (error.isJsonPrimitive() && error.getAsJsonPrimitive().isBoolean() && !error.getAsBoolean())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private static String primitiveKey(JsonObject block, String field, String prefix) {
         String value = primitiveString(block, field);
         return value == null || value.isEmpty() ? null : prefix + ':' + value;
