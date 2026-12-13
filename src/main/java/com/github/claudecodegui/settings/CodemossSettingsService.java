@@ -2036,13 +2036,27 @@ public class CodemossSettingsService {
 
     // ==================== Sound Notification Management ====================
 
+    public record SoundNotificationConfig(boolean enabled, boolean onlyWhenUnfocused,
+                                          String selectedSound, String customSoundPath) {
+    }
+
+    public SoundNotificationConfig getSoundNotificationConfig() throws IOException {
+        JsonObject config = readConfig();
+        String path = getCustomSoundPath(config);
+        return new SoundNotificationConfig(getSoundNotificationEnabled(config), getSoundOnlyWhenUnfocused(config),
+                getSelectedSound(config), path == null ? "" : path);
+    }
+
     /**
      * Get whether sound notification is enabled.
      *
      * @return whether sound notification is enabled, default is false
      */
     public boolean getSoundNotificationEnabled() throws IOException {
-        JsonObject config = readConfig();
+        return getSoundNotificationEnabled(readConfig());
+    }
+
+    private static boolean getSoundNotificationEnabled(JsonObject config) {
 
         if (!config.has("soundNotification")) {
             return false;
@@ -2085,7 +2099,10 @@ public class CodemossSettingsService {
      * @return custom sound path, null means use default sound
      */
     public String getCustomSoundPath() throws IOException {
-        JsonObject config = readConfig();
+        return getCustomSoundPath(readConfig());
+    }
+
+    private static String getCustomSoundPath(JsonObject config) {
 
         if (!config.has("soundNotification")) {
             return null;
@@ -2133,7 +2150,10 @@ public class CodemossSettingsService {
      * @return whether only-when-unfocused is enabled, default is false
      */
     public boolean getSoundOnlyWhenUnfocused() throws IOException {
-        JsonObject config = readConfig();
+        return getSoundOnlyWhenUnfocused(readConfig());
+    }
+
+    private static boolean getSoundOnlyWhenUnfocused(JsonObject config) {
 
         if (!config.has("soundNotification")) {
             return false;
@@ -2176,7 +2196,10 @@ public class CodemossSettingsService {
      * @return sound ID (e.g. "default", "chime", "bell", "ding", "success", "custom"), defaults to "default"
      */
     public String getSelectedSound() throws IOException {
-        JsonObject config = readConfig();
+        return getSelectedSound(readConfig());
+    }
+
+    private static String getSelectedSound(JsonObject config) {
 
         if (!config.has("soundNotification")) {
             return "default";
