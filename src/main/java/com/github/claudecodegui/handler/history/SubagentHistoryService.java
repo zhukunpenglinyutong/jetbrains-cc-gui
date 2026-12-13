@@ -355,7 +355,9 @@ class SubagentHistoryService {
                                      StatusReader reader, OfflineReader offline, long timeoutMillis, int offset)
             throws InterruptedException {
         int count = agents.size();
-        if (count == 0) return new JsonArray();
+        if (count == 0) {
+            return new JsonArray();
+        }
         int start = Math.floorMod(offset, count);
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         var completed = new ExecutorCompletionService<NativeStatus>(STATUS_EXECUTOR);
@@ -374,7 +376,9 @@ class SubagentHistoryService {
                 long wait = fallback.isEmpty() ? left : Math.min(left / 2, TimeUnit.MILLISECONDS.toNanos(50));
                 Future<NativeStatus> next = remaining == 0 ? null : completed.poll(wait, TimeUnit.NANOSECONDS);
                 if (next == null) {
-                    if (fallback.isEmpty() || left <= 0) break;
+                    if (fallback.isEmpty() || left <= 0) {
+                        break;
+                    }
                     readOfflineStatuses(agents, fallback, results, offline, deadline);
                     fallback.clear();
                     continue;
@@ -382,14 +386,19 @@ class SubagentHistoryService {
                 remaining--;
                 try {
                     NativeStatus status = next.get();
-                    if (status.value() == null) fallback.add(status.index());
-                    else results[status.index()] = status.value();
+                    if (status.value() == null) {
+                        fallback.add(status.index());
+                    } else {
+                        results[status.index()] = status.value();
+                    }
                 } catch (ExecutionException ignored) {
                     // No observation: retain pending, never authorize fallback.
                 }
             }
         } finally {
-            for (var future : work) future.cancel(true);
+            for (var future : work) {
+                future.cancel(true);
+            }
         }
 
         JsonArray statuses = new JsonArray();
@@ -399,7 +408,9 @@ class SubagentHistoryService {
             JsonObject status = results[index] != null ? results[index] : pendingStatus(agent);
             status.addProperty("toolUseId", agent.toolUseId());
             status.addProperty("agentPath", agent.agentPath());
-            if (agent.nativeTaskId() != null) status.addProperty("nativeTaskId", agent.nativeTaskId());
+            if (agent.nativeTaskId() != null) {
+                status.addProperty("nativeTaskId", agent.nativeTaskId());
+            }
             statuses.add(status);
         }
         return statuses;
@@ -408,7 +419,9 @@ class SubagentHistoryService {
     private static JsonObject readStatus(CodexSubagentHistoryLoader.StatusRequest agent, StatusReader reader) {
         try {
             JsonObject status = reader.read(agent);
-            if (status == null) CodexSubagentHistoryLoader.validateStatusRequest(agent);
+            if (status == null) {
+                CodexSubagentHistoryLoader.validateStatusRequest(agent);
+            }
             return status;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -424,7 +437,9 @@ class SubagentHistoryService {
                                             List<Integer> indexes, JsonObject[] results, OfflineReader offline,
                                             long deadline) throws InterruptedException {
         var requests = indexes.stream().map(agents::get).toList();
-        if (System.nanoTime() >= deadline) return;
+        if (System.nanoTime() >= deadline) {
+            return;
+        }
         var read = AppExecutorUtil.getAppExecutorService().submit(() -> offline.read(requests));
         try {
             var rows = read.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
@@ -434,7 +449,9 @@ class SubagentHistoryService {
         } catch (TimeoutException ignored) {
             // A slow disk is not a terminal child status.
         } catch (ExecutionException error) {
-            for (int index : indexes) results[index] = failedStatus(agents.get(index), error.getCause());
+            for (int index : indexes) {
+                results[index] = failedStatus(agents.get(index), error.getCause());
+            }
         } finally {
             read.cancel(true);
         }
