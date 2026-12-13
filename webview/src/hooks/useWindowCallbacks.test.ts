@@ -2408,6 +2408,38 @@ describe('useWindowCallbacks integration', () => {
       });
     });
 
+    it('skips text-only snapshots but accepts equal-length tool and thinking edits', () => {
+      vi.useFakeTimers();
+      const snapshot = (text: string, command: string, thinking: string): ClaudeMessage[] => [{
+        type: 'assistant', content: text, raw: { content: [
+          { type: 'text', text },
+          { type: 'tool_use', id: 't1', name: 'Bash', input: { command } },
+          { type: 'thinking', thinking },
+        ] },
+      }];
+      const initial = snapshot('a', 'ls', 'one');
+      const { opts, buffer } = createOptsWithMessages(initial);
+      opts.extractRawBlocks = raw => {
+        const blocks = typeof raw === 'object' ? raw?.content : undefined;
+        return Array.isArray(blocks) ? blocks as Record<string, unknown>[] : [];
+      };
+      opts.isStreamingRef.current = true;
+      renderHook(() => useWindowCallbacks(opts));
+      const deliver = (messages: ClaudeMessage[]) => act(() => {
+        window.updateMessages!(JSON.stringify(messages));
+        vi.advanceTimersByTime(16);
+      });
+
+      deliver(snapshot('ab', 'ls', 'one'));
+      expect(buffer.current).toBe(initial);
+      const toolEdit = snapshot('ab', 'cd', 'one');
+      deliver(toolEdit);
+      expect(buffer.current[0].raw).toEqual(toolEdit[0].raw);
+      const thinkingEdit = snapshot('ab', 'cd', 'two');
+      deliver(thinkingEdit);
+      expect(buffer.current[0].raw).toEqual(thinkingEdit[0].raw);
+    });
+
     it('defers delta rendering until a pending structural snapshot is processed', () => {
       vi.useFakeTimers();
       // Delta renderers schedule via setTimeout (like the updateMessages batch
