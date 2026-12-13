@@ -644,6 +644,15 @@ describe('steer badge renders from raw.steered on reload', () => {
     cleanup();
   });
 
+  it('labels a deferred steer as a separate turn', () => {
+    const { container } = renderMessageItem({
+      type: 'user', content: 'later', timestamp: '2026-12-08T12:00:00.000Z', steerDeferred: true,
+    });
+    expect(container.querySelectorAll('.message-steer-badge')).toHaveLength(1);
+    expect(container.querySelector('.message-steer-badge-deferred')).not.toBeNull();
+    cleanup();
+  });
+
   it('does not render the delivered badge without steered', () => {
     const { container } = renderMessageItem({
       type: 'user',

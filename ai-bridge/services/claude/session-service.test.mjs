@@ -931,6 +931,7 @@ test('D13: ledger hit rewrites in BOTH full and paginated history, keeping the t
   const fullSteer = full.messages.find(m => m.steered === true);
   assert.ok(fullSteer, 'full history must rewrite the ledger hit');
   assert.equal(fullSteer.type, 'user');
+  assert.equal(fullSteer.steerId, 'attempt-steer-uuid');
   assert.deepEqual(fullSteer.message.content, [{ type: 'text', text: 'use the other file' }]);
   assert.equal(fullSteer.uuid, 'row-uuid-1');
   assert.equal(fullSteer.parentUuid, 'parent-uuid-1');
@@ -940,11 +941,20 @@ test('D13: ledger hit rewrites in BOTH full and paginated history, keeping the t
   const pageSteer = page.messages.find(m => m.steered === true);
   assert.ok(pageSteer, 'paginated history must rewrite the ledger hit');
   assert.equal(pageSteer.type, 'user');
+  assert.equal(pageSteer.steerId, 'attempt-steer-uuid');
   assert.deepEqual(pageSteer.message.content, [{ type: 'text', text: 'use the other file' }]);
   assert.equal(pageSteer.uuid, 'row-uuid-1');
   assert.equal(pageSteer.parentUuid, 'parent-uuid-1');
   assert.equal(pageSteer.timestamp, '2026-01-01T10:00:00Z');
 })));
+
+test('a deferred steer reloads as its own user turn with the original attempt ID', () => {
+  const row = { type: 'user', uuid: 'steer-uuid', message: { role: 'user', content: 'continue' } };
+  const ledger = new Map([['steer-uuid', 'attempt-1']]);
+  assert.deepEqual(rewriteSteeredQueuedCommand(row, ledger), { ...row, steerId: 'attempt-1', steered: false });
+  const ordinary = { ...row, uuid: 'other' };
+  assert.equal(rewriteSteeredQueuedCommand(ordinary, ledger), ordinary);
+});
 
 test('D13: the writer (appendSteer) and the reader (SteerLedger) agree on the ledger location', async () => {
   // Contract test: steer-service writes records via steer-ledger.appendSteer,

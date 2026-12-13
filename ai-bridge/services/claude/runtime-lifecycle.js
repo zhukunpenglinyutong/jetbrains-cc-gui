@@ -21,14 +21,10 @@ import {
 let cachedQueryFn = null;
 const FOLLOW_UP_ACTIVITY_EVENT = 'claude_follow_up_activity';
 
-// Steer fold detection lives in steer-service.js, which imports this module.
-// Register it from persistent-query-service to avoid a circular import. The
-// perpetual reader calls it on every message so a CLI fold that lands after
-// the foreground result (inter-turn) is still recognized instead of being
-// silently consumed and later reported as a false `undelivered`.
-let interTurnSteerFolder = null;
-export function setInterTurnSteerFolder(fn) {
-  interTurnSteerFolder = typeof fn === 'function' ? fn : null;
+// Registered by persistent-query-service to avoid importing steer-service in a cycle.
+let interTurnSteerObserver = null;
+export function setInterTurnSteerObserver(fn) {
+  interTurnSteerObserver = typeof fn === 'function' ? fn : null;
 }
 
 import { withExecutionScope } from '../../utils/execution-scope.js';
@@ -460,6 +456,8 @@ async function createRuntime(requestContext, callbacks) {
     // steerWindowOpen gates injection to the active foreground turn.
     // (settledSteerUuids is created lazily by steer-service.ensureSteerMaps.)
     pendingSteers: new Map(),
+    // UUIDs whose separate CLI results must drain before opening another sink.
+    followUpSteers: new Map(),
     steerWindowOpen: false,
     // Async Agent/Task sidechains may continue after the foreground result.
     // The idle reaper must wait for their terminal notifications.
@@ -540,7 +538,8 @@ async function createRuntime(requestContext, callbacks) {
  * sticky "answered my previous message" / one-behind shift (#1410).
  *
  * Quiescence = a full macrotask with no reader progress (the reader is parked on
- * a pending query.next()) AND cliTurnInFlight === false. An idle pipe therefore
+ * a pending query.next()), no CLI output in flight and no reserved steer
+ * results. An idle pipe therefore
  * returns after one macrotask — the CLI would queue our send behind an in-flight
  * run anyway, so this adds no latency on the common path; it only aligns the
  * daemon's accounting with the CLI's actual order. Resolves on quiescence, on
@@ -556,7 +555,7 @@ export async function waitForReaderQuiescent(runtime) {
   const deadline = Date.now() + 120_000;
   let lastProgress = runtime.readerProgress || 0;
   for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, runtime.followUpSteers?.size ? 10 : 0));
     if (runtime.closed) {
       throw runtime.abortRequested ? new Error('Turn aborted')
         : runtime.terminalError || new Error('Runtime closed while waiting for the CLI to become quiet');
@@ -567,10 +566,16 @@ export async function waitForReaderQuiescent(runtime) {
     const progress = runtime.readerProgress || 0;
     const progressed = progress !== lastProgress;
     lastProgress = progress;
-    if (!progressed && !runtime.cliTurnInFlight) {
+    if (!progressed && !runtime.cliTurnInFlight && !runtime.followUpSteers?.size) {
       return;
     }
     if (Date.now() > deadline) {
+      if (runtime.followUpSteers?.size) {
+        // Opening a sink now could close a new question with the previous answer.
+        const error = new Error('Timed out waiting for a steered message to finish');
+        error.runtimeTerminated = true;
+        throw error;
+      }
       console.warn('[LIFECYCLE] waitForReaderQuiescent timed out after 120s'
         + ' (protocol anomaly; proceeding) cliTurnInFlight=' + !!runtime.cliTurnInFlight);
       return;
@@ -797,14 +802,14 @@ export function startPerpetualReader(runtime, callbacks) {
           continue;
         }
 
-        // A steer consumed by the CLI can be folded after the foreground result,
-        // i.e. while this reader is in its inter-turn phase. executeTurn runs the
-        // same detection on the in-turn path (persistent-query-service.js), so do
-        // it here only when there is no active sink. Without this, the fold frame
-        // is silently consumed and the steer is later reported as a false
-        // `undelivered`, leaving the webview row as `steered-failed`.
-        if (!turnSink && interTurnSteerFolder && interTurnSteerFolder(runtime, msg)) {
-          continue;
+        // Observe even before executeTurn has consumed its queued result.
+        // A separate steer can start well before its first assistant delta.
+        if (!turnSink && interTurnSteerObserver) {
+          if (interTurnSteerObserver(runtime, msg)) continue;
+          if (mainSession && !runtime.abortRequested && msg?.type === 'command_lifecycle'
+              && msg.state === 'started' && runtime.followUpSteers?.has(msg.command_uuid)) {
+            setFollowUpActivity(runtime, true);
+          }
         }
 
         // Dual-mode routing: check if we're in an active turn or inter-turn period
@@ -824,7 +829,11 @@ export function startPerpetualReader(runtime, callbacks) {
               console.log('[PERPETUAL_READER] Inter-turn result detected, emitting session_updated for sessionId=' + runtime.sessionId);
             }
             emitInterTurnEvent(runtime);
-            if (!runtime.abortRequested) setFollowUpActivity(runtime, false);
+            // Only confirmed starts own the composer. An unresolved cancel
+            // still guards the next sink, but must not leave the UI busy.
+            const steerRunning = runtime.followUpSteers?.size
+              && [...runtime.followUpSteers.keys()].some(uuid => runtime.settledSteerUuids?.has(uuid));
+            if (!runtime.abortRequested && !steerRunning) setFollowUpActivity(runtime, false);
           }
           // Recent Claude Code terminates a background Agent by injecting a
           // <task-notification> XML into the main session, not as an SDK

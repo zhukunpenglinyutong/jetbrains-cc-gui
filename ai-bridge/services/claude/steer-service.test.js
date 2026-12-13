@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   steerMessagePersistent,
   tryFoldSteerFromAttachment,
+  observeInterTurnSteer,
   settleSteersOnResult,
   dumpPendingSteersAsUndeliveredOnAbort,
   STEER_REJECT,
@@ -485,21 +486,6 @@ test('D7: cancel returns true -> one undelivered/cancelled, no requeue signal', 
   assert.equal(runtime.settledSteerUuids.size, 2);
 });
 
-test('D7: cancel returns false -> folded at result (CLI already took the steer), no dispose', async () => {
-  const { runtime } = resultRuntime({ cancelImpl: async () => false });
-  const { value, events } = await captureEventsAsync(() => settleSteersOnResult(runtime, null));
-
-  // A refused cancel means the CLI dequeued the uuid into the live/next turn:
-  // the message IS delivered. Reporting undelivered here would invite a manual
-  // requeue and a double run; disposing the runtime would kill that reply.
-  assert.equal(value.needsDispose, false, 'a delivered steer must not dispose the runtime');
-  const folded = events.filter(e => e.event === 'steer_result' && e.status === 'folded');
-  assert.equal(folded.length, 2);
-  assert.ok(folded.every(e => e.atResult === true));
-  assert.equal(events.filter(e => e.status === 'undelivered').length, 0);
-  assert.ok(events.every(e => e.event !== 'requeue' && e.status !== 'requeued'), 'no requeue signal');
-});
-
 test('B2: a steer uuid listed in result.user_message_uuids is folded into THIS turn', async () => {
   // The result frame is authoritative evidence the CLI inserted it: no cancel
   // call is needed and the badge must say "inserted into this turn".
@@ -512,38 +498,43 @@ test('B2: a steer uuid listed in result.user_message_uuids is folded into THIS t
   assert.equal(calls.length, 1, 'only the unlisted steer is cancelled');
   assert.equal(calls[0], 'uuid-b');
   const folded = events.filter(e => e.event === 'steer_result' && e.status === 'folded');
-  assert.equal(folded.length, 2, 'the listed steer folds without a cancel call');
-  assert.ok(folded.some(e => e.steerUuid === 'uuid-a'));
+  assert.deepEqual(folded.map(event => event.steerUuid), ['uuid-a']);
+  assert.deepEqual([...runtime.followUpSteers.keys()], ['uuid-b']);
 });
 
-test('B2: a refused cancel with a queued follow-up turn is undelivered, not inserted', async () => {
-  // The steer missed the last tool round and the CLI runs it as its own
-  // untracked turn. Reporting folded would show "Inserted into this turn",
-  // and cliTurnInFlight=false would let the next send absorb its output.
-  const { runtime } = resultRuntime({ cancelImpl: async () => false });
-  const { events } = await captureEventsAsync(() => settleSteersOnResult(
-    runtime,
-    { type: 'result', queued_turn_count: 1 }
-  ));
+for (const count of [0, 1, undefined]) {
+  test(`refused cancellation with queued_turn_count=${count} requires UUID evidence`, async () => {
+    const { runtime } = resultRuntime({ cancelImpl: async () => false });
+    const { value, events } = await captureEventsAsync(() => settleSteersOnResult(
+      runtime, { type: 'result', queued_turn_count: count }
+    ));
+    assert.equal(value.needsDispose, false);
+    assert.deepEqual(events, []);
+    assert.equal(runtime.pendingSteers.size, 0);
+    assert.deepEqual([...runtime.followUpSteers.keys()], ['uuid-a', 'uuid-b']);
 
-  const undelivered = events.filter(e => e.status === 'undelivered');
-  assert.equal(undelivered.length, 2, 'both steers are reported as not delivered');
-  assert.ok(undelivered.every(e => e.reason === 'deferred_to_next_turn'));
-  assert.equal(events.filter(e => e.status === 'folded').length, 0,
-    'no success badge for a steer that runs as its own turn');
-  assert.equal(runtime.cliTurnInFlight, true,
-    'the CLI turn is marked in flight so the next send cannot absorb it');
-});
+    const receipts = await captureEventsAsync(() => {
+      observeInterTurnSteer(runtime, { type: 'command_lifecycle', state: 'started', command_uuid: 'uuid-a' });
+      observeInterTurnSteer(runtime, { type: 'result', user_message_uuid: 'unrelated' });
+      assert.equal(runtime.followUpSteers.size, 2);
+      observeInterTurnSteer(runtime, { type: 'result', user_message_uuids: ['uuid-a', 'uuid-b'] });
+    });
+    assert.deepEqual(receipts.events.map(e => [e.steerUuid, e.reason]), [
+      ['uuid-a', 'deferred_to_next_turn'], ['uuid-b', 'deferred_to_next_turn'],
+    ]);
+    assert.equal(runtime.followUpSteers.size, 0);
+  });
+}
 
-test('B2: a refused cancel with no follow-up turn still folds into this turn', async () => {
-  const { runtime } = resultRuntime({ cancelImpl: async () => false });
-  const { events } = await captureEventsAsync(() => settleSteersOnResult(
-    runtime,
-    { type: 'result', queued_turn_count: 0 }
-  ));
-
-  assert.equal(events.filter(e => e.status === 'folded').length, 2);
-  assert.equal(runtime.cliTurnInFlight, undefined, 'no turn was marked in flight');
+test('a follow-up that finishes during cancellation cannot re-arm the next send gate', async () => {
+  const { runtime } = resultRuntime({ cancelImpl: async uuid => {
+    observeInterTurnSteer(runtime, { type: 'command_lifecycle', state: 'started', command_uuid: uuid });
+    observeInterTurnSteer(runtime, { type: 'result', user_message_uuid: uuid });
+    return false;
+  } });
+  const { events } = await captureEventsAsync(() => settleSteersOnResult(runtime, { type: 'result' }));
+  assert.deepEqual(events.map(e => e.reason), ['deferred_to_next_turn', 'deferred_to_next_turn']);
+  assert.equal(runtime.followUpSteers.size, 0);
 });
 
 test('C7: a cancel that never answers times out into the unknown path', async () => {

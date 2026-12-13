@@ -104,16 +104,10 @@ export const getSteerIdOfMessage = (message: ClaudeMessage): string | undefined 
 export const isSteerPendingMessage = (message: ClaudeMessage): boolean =>
   message.type === 'user' && readSteerField(message, 'steerPending') === true;
 
-/**
- * Whether a transcript row exists only in the webview.
- *
- * A steer bubble is frontend-only: Java adds no row for it and reloaded history
- * rows carry `steered` but no `steerId`, so the bubble survives for the whole
- * session. It must never be counted when translating Java's message index into
- * a slice of the webview list (review round 2, blocker 1).
- */
+// Local bubbles carry a top-level attempt ID. Persisted rows carry it in
+// raw only, and consume a real Java index even when they replace a bubble.
 export const isWebviewOnlySteerRow = (message: ClaudeMessage): boolean =>
-  message.type === 'user' && getSteerIdOfMessage(message) !== undefined;
+  message.type === 'user' && !!message.steerId;
 
 /**
  * Slice `list` so it ends at Java's `backendIndex`, ignoring webview-only
@@ -225,10 +219,11 @@ const keepSteerBubbles = (
     if (message.type !== 'user' || skip.has(message)) continue;
     const steerId = getSteerIdOfMessage(message);
     // Only rows this module created or the CLI folded are candidates.
-    if (!steerId && !isSteerPendingMessage(message)) continue;
+    if (!isWebviewOnlySteerRow(message) && !isSteerPendingMessage(message)) continue;
     if (steerId && knownSteerIds.has(steerId)) continue;
-    if (!isSteerPendingMessage(message)) {
-      // Folded: drop it once the snapshot gained its persisted copy.
+    if (!isSteerPendingMessage(message) && !message.steerBoundary) {
+      // Legacy bubbles without a dispatch boundary may lack a persisted ID.
+      // Current folds must survive a subsequent question with identical text.
       const text = getUserMessageComparableContent(message);
       if (text) {
         const previousOtherCopies = countText(prevList, text, message);

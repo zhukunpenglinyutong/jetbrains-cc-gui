@@ -132,6 +132,7 @@
       "requeueLabel": "Вернуть сообщение {{position}} в очередь"
     },
     "steer": {
+      "badgeDeferred": "Начат отдельный ход",
       "badgeUnconfirmed": "Отправлено, не подтверждено",
       "badgeSteered": "Вставлено в этот ход",
       "badgePending": "Вставка в этот ход…",

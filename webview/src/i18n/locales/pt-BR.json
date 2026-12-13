@@ -128,6 +128,7 @@
       "requeueLabel": "Colocar a mensagem {{position}} de volta na fila"
     },
     "steer": {
+      "badgeDeferred": "Um turno separado foi iniciado",
       "badgeUnconfirmed": "Enviado, não confirmado",
       "badgeSteered": "Inserido neste turno",
       "badgePending": "Inserindo neste turno…",

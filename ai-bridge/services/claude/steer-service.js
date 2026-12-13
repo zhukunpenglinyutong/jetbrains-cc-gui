@@ -101,11 +101,12 @@ export function isSteerCapable(runtime) {
 export function ensureSteerMaps(runtime) {
   if (!runtime) return;
   if (!(runtime.pendingSteers instanceof Map)) runtime.pendingSteers = new Map();
+  if (!(runtime.followUpSteers instanceof Map)) runtime.followUpSteers = new Map();
   if (!(runtime.settledSteerUuids instanceof Set)) runtime.settledSteerUuids = new Set();
 }
 
 /**
- * Forget all steer bookkeeping at a turn boundary. The steer window itself is
+ * Reset foreground bookkeeping after the reader drains follow-up UUIDs. The window is
  * owned by persistent-query-service (D6/D11) and is intentionally untouched.
  *
  * @param {object|null} runtime
@@ -312,11 +313,11 @@ export function tryFoldSteerFromAttachment(runtime, msg) {
   const sourceUuid = attachment.source_uuid;
   if (typeof sourceUuid !== 'string' || !sourceUuid) return false;
   if (!runtime || !(runtime.pendingSteers instanceof Map)) return false;
-  if (!runtime.pendingSteers.has(sourceUuid)) return false;
-
-  const record = runtime.pendingSteers.get(sourceUuid) || {};
+  const record = runtime.pendingSteers.get(sourceUuid) ?? runtime.followUpSteers?.get(sourceUuid);
+  if (!record) return false;
   if (!markSettledSteer(runtime, sourceUuid)) return false;
   runtime.pendingSteers.delete(sourceUuid);
+  runtime.followUpSteers.delete(sourceUuid);
 
   emitDaemonEvent('steer_result', runtime.sessionId, {
     runtimeSessionEpoch: runtime.runtimeSessionEpoch,
@@ -331,9 +332,8 @@ export function tryFoldSteerFromAttachment(runtime, msg) {
 
 /**
  * Emit a terminal `undelivered` receipt for one pending steer. Both the
- * cancelled and the cancel-refused paths go through here: neither requeues the
- * message (design §2.4). A refused cancel means the CLI already dequeued the
- * uuid as its next top-level turn, so putting it back would run it twice.
+ * cancelled and deferred paths refer to delivery into the original turn.
+ * The reason distinguishes a failure from confirmed separate execution.
  *
  * @returns {boolean} True when this call newly settled the uuid.
  */
@@ -350,15 +350,7 @@ function emitUndelivered(runtime, uuid, record, reason) {
   return true;
 }
 
-/**
- * Settle a steer as delivered when the CLI has already taken it (a refused
- * cancel means the uuid was dequeued into the live/next turn). Reporting
- * `undelivered` here would leave the webview row as `steered-failed`, inviting
- * a manual requeue that runs the same message twice; disposing the runtime
- * would also kill the very reply the CLI is already producing. The CLI's
- * `queued_command` fold frame can arrive after the result, so this is the only
- * authoritative signal available at result time.
- */
+/** Only a matching UUID in the foreground result confirms a result-time fold. */
 function emitFoldedAtResult(runtime, uuid, record) {
   if (!markSettledSteer(runtime, uuid)) return false;
   runtime.pendingSteers.delete(uuid);
@@ -379,10 +371,8 @@ export const STEER_CANCEL_TIMEOUT_MS = 5_000;
 /**
  * Uuids the CLI reports as folded into this turn's result.
  *
- * `result.user_message_uuid` (singular) is the submitMessage uuid that
- * TRIGGERED the turn and never a steer, but SDK 0.3.311 also reports
- * `user_message_uuids` (plural) listing every queued message folded into the
- * turn. A steer uuid found there is authoritative evidence it was inserted.
+ * Use the plural list to confirm foreground folds. The singular field alone
+ * can identify a turn's initiating command, including a separate follow-up.
  *
  * @param {object|null} resultMsg - The SDK result message.
  * @returns {Set<string>} Steer-relevant uuids folded into this turn.
@@ -399,43 +389,36 @@ function foldedUuidsFromResult(resultMsg) {
 }
 
 /**
- * Whether another CLI turn is queued behind this one.
- *
- * The SDK documents `cancel_async_message` as a no-op once a message is
- * "already dequeued for execution" and notes the drain loop starts the next
- * queued turn immediately. `queued_turn_count` tells us whether such a turn
- * follows, so a steer that missed the last tool round can be reported as
- * "delivered in the next turn" instead of "inserted into this one".
+ * The reader can pass the foreground result and even drain the next turn
+ * while executeTurn is still awaiting cancellation. Observe both maps here.
+ * Only a matching start/result confirms separate execution. Keep the UUID
+ * reserved until its own result, even across unrelated background results.
  */
-function hasQueuedFollowUpTurn(resultMsg) {
-  const count = resultMsg?.queued_turn_count;
-  return typeof count === 'number' && Number.isFinite(count) && count > 0;
+export function observeInterTurnSteer(runtime, msg) {
+  if (runtime.abortRequested || msg?.parent_tool_use_id) return false;
+  if (msg?.type === 'attachment') return tryFoldSteerFromAttachment(runtime, msg);
+  if (!runtime.pendingSteers?.size && !runtime.followUpSteers?.size) return false;
+
+  const started = msg?.type === 'command_lifecycle' && msg.state === 'started';
+  if (!started && msg?.type !== 'result') return false;
+  const ids = started ? new Set([msg.command_uuid]) : foldedUuidsFromResult(msg);
+  if (!started && msg.user_message_uuid) ids.add(msg.user_message_uuid);
+  for (const uuid of ids) {
+    const record = runtime.pendingSteers?.get(uuid) ?? runtime.followUpSteers?.get(uuid);
+    if (!record) continue;
+    emitUndelivered(runtime, uuid, record, STEER_UNDELIVERED.DEFERRED_TO_NEXT_TURN);
+    if (started) runtime.followUpSteers.set(uuid, record);
+    else runtime.followUpSteers.delete(uuid);
+  }
+  // Results still need normal inter-turn routing and activity cleanup.
+  return false;
 }
 
 /**
- * Settle pending steers when the foreground turn reaches its `result`.
- *
- * Four outcomes per pending steer:
- *  - the result frame lists its uuid in `user_message_uuids` -> `folded`
- *    (authoritative: it was inserted into THIS turn);
- *  - `cancelAsyncMessage` returns true -> `undelivered reason:cancelled`;
- *  - the cancel is refused AND another CLI turn is queued -> `undelivered`
- *    with `reason:deferred_to_next_turn`, while `cliTurnInFlight` is marked
- *    so `waitForReaderQuiescent` does not let the next send absorb that
- *    turn's output (the #1410 one-behind shift). The UI shows "not delivered"
- *    and never auto-resends;
- *  - the cancel is refused with no follow-up turn -> `folded` (the CLI
- *    dequeued it into this turn's tail);
- *  - a thrown / timed-out cancel -> NO receipt (delivery unknown); the pending
- *    entry stays so a later authoritative fold or the `finally` sweep in
- *    executeTurn settles it as undelivered. Never a success badge.
- *
- * After every await we re-check the abort/close flags: if Stop landed during
- * the cancel loop, the abort path (D10) owns settlement and we defer to it.
- *
- * @param {object} runtime - Owning runtime.
- * @param {object|null} resultMsg - The SDK result message.
- * @returns {Promise<{needsDispose:boolean, deferredToAbort:boolean}>}
+ * Settle only UUIDs named in this result or successfully cancelled. A refused
+ * cancellation can mean the CLI has already started its next turn, even when
+ * queued_turn_count is zero. Reserve its output until the reader identifies it.
+ * Transport failures remain pending for the turn-end disposal sweep.
  */
 export async function settleSteersOnResult(runtime, resultMsg = null) {
   ensureSteerMaps(runtime);
@@ -454,7 +437,6 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
   }
 
   const foldedUuids = foldedUuidsFromResult(resultMsg);
-  const followUpQueued = hasQueuedFollowUpTurn(resultMsg);
 
   for (const [uuid, record] of [...runtime.pendingSteers.entries()]) {
     if (hasSettledSteer(runtime, uuid)) continue;
@@ -488,7 +470,8 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
           Promise.resolve(cancel.call(runtime.query, uuid)),
           STEER_CANCEL_TIMEOUT_MS,
         );
-        cancellation = cancelled === true ? 'cancelled' : 'refused';
+        if (cancelled === true) cancellation = 'cancelled';
+        if (cancelled === false) cancellation = 'refused';
       } catch {
         cancellation = 'unknown';
       }
@@ -499,30 +482,18 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
       break;
     }
 
+    // The reader may have already observed this UUID during the await.
+    if (hasSettledSteer(runtime, uuid)) continue;
     if (cancellation === 'cancelled') {
       // Cancellation succeeded: the CLI never took the steer. It is genuinely
       // undelivered and the row stays settled (never auto-requeued).
       emitUndelivered(runtime, uuid, record, 'cancelled');
     } else if (cancellation === 'refused') {
-      if (followUpQueued) {
-        // The cancel was refused because the CLI already dequeued the uuid,
-        // and another turn is queued behind this one: the steer missed the
-        // last tool round and runs as its own untracked turn. Mark the CLI
-        // turn in flight so the next send cannot absorb its output, and
-        // report it as NOT inserted into this turn.
-        runtime.cliTurnInFlight = true;
-        emitUndelivered(runtime, uuid, record, 'deferred_to_next_turn');
-      } else {
-        // Refused with no follow-up turn: the CLI dequeued it into this
-        // turn's tail. That is a delivery, not a failure — reporting
-        // `undelivered` here is what caused the message to be re-sent twice.
-        emitFoldedAtResult(runtime, uuid, record);
-      }
+      // No receipt until a matching frame arrives. The UI's stream-end
+      // backstop keeps the row unconfirmed and prevents an automatic retry.
+      runtime.pendingSteers.delete(uuid);
+      runtime.followUpSteers.set(uuid, record);
     }
-    // 'unknown': no terminal receipt from a transport error. Keep the pending
-    // entry and the uuid unsettled so a later authoritative fold/reject (or
-    // executeTurn's finally sweep, which emits undelivered and disposes the
-    // runtime) is the only thing that settles it. Never resend.
   }
   return outcome;
 }

@@ -126,6 +126,7 @@
       "requeueLabel": "메시지 {{position}}을(를) 대기열에 다시 넣기"
     },
     "steer": {
+      "badgeDeferred": "별도 턴에서 처리 시작",
       "badgeUnconfirmed": "전송됨, 확인되지 않음",
       "badgeSteered": "이 턴에 삽입됨",
       "badgePending": "이 턴에 삽입하는 중…",

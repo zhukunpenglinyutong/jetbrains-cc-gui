@@ -45,7 +45,7 @@ import {
   emitTaskEvent,
   waitForReaderQuiescent,
   finishForegroundTurn,
-  setInterTurnSteerFolder,
+  setInterTurnSteerObserver,
 } from './runtime-lifecycle.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
 import { appendSteer } from './steer-ledger.js';
@@ -53,6 +53,7 @@ import {
   steerMessagePersistent,
   resetSteerMaps,
   tryFoldSteerFromAttachment,
+  observeInterTurnSteer,
   settleSteersOnResult,
   settleResidualPendingSteers,
   dumpPendingSteersAsUndeliveredOnAbort,
@@ -85,10 +86,7 @@ import { withUltracodeSetting } from './ultracode.js';
 
 const SUPPORTED_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
-// Give the perpetual reader a way to recognize a steer fold that arrives after
-// the foreground result (inter-turn). Registered here because steer-service
-// imports runtime-lifecycle, so importing it there would create a cycle.
-setInterTurnSteerFolder(tryFoldSteerFromAttachment);
+setInterTurnSteerObserver(observeInterTurnSteer);
 
 // Individual sends own their cancellation intent. Never keep a session-level
 // tombstone that could accidentally cancel a later message in the same chat.
@@ -771,10 +769,7 @@ async function sendInternal(params, withAttachments) {
       return { outcome: 'cancelled' };
     }
     await executeTurn(runtime, requestContext, turnMeta);
-    // A refused steer cancel at result time means the CLI already dequeued that
-    // steer as its next top-level turn. Keeping the runtime alive would run it,
-    // so dispose it here too — not only on the error path — before reporting
-    // success, so "undelivered/cancel_refused_disposed" is actually true.
+    // Retire a query with unresolved delivery after a transport failure.
     if (runtime && !runtime.closed && turnMeta.needsDispose === true) {
       await disposeRuntime(runtime, { removeSession });
     }
@@ -819,12 +814,7 @@ async function sendInternal(params, withAttachments) {
       emitSendError(runtime, error, requestContext);
     }
 
-    // A failed resume must retire its query too, even if the SDK returned an
-    // error result without closing the iterator. A steer whose cancelAsyncMessage
-    // was refused (needsDispose) must also be disposed: the CLI may have dequeued
-    // it as a stray top-level turn, so keeping the process alive risks a double run.
-    // A plain error result with no pending steers leaves needsDispose false and
-    // keeps the runtime reusable.
+    // Failed resumes and transport failures must retire their query.
     if (runtime && !runtime.closed && !abortRequested
         && (error?.runtimeTerminated || expiredResume || turnMeta.needsDispose === true)) {
       await disposeRuntime(runtime, { removeSession });
@@ -1106,7 +1096,7 @@ export async function getContextUsagePersistent(params = {}) {
     // A status read must never replace or reconfigure a running turn, even if
     // the saved supplier was edited or deleted after that turn started.
     const active = runtime && !runtime.closed && ((runtime.activeTurnCount || 0) > 0
-      || runtime.cliTurnInFlight || runtime.backgroundTaskIds?.size > 0);
+      || runtime.cliTurnInFlight || runtime.followUpSteers?.size > 0 || runtime.backgroundTaskIds?.size > 0);
     if (active && safeParams.runtimeSessionEpoch && runtime.runtimeSessionEpoch !== safeParams.runtimeSessionEpoch) {
       throw new Error('The runtime session changed. Refresh the context usage query.');
     }

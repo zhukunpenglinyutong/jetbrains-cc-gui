@@ -21,27 +21,6 @@ import { isSessionTransitionPreparing } from '../../../utils/sessionTransitionSt
 import { THROTTLE_INTERVAL } from '../../useStreamingMessages';
 import { parseSequence } from '../parseSequence';
 import { chooseEndedStreamingContent, ensureRawTextCovers, getStreamEndHandlingMode, getRawUuid, isCodexMessageSnapshot, mergeRawBlocksForFinalization } from '../messageSync';
-import type { SteerFoldedInfo } from './steerCallbacks';
-import { getSteerIdOf } from './steerCallbacks';
-
-/**
- * Renderer for a folded steer, bound when `registerStreamingCallbacks` runs.
- * A module-level binding keeps the transcript side of the fold here while
- * `registerSteerCallbacks` (which owns receipts) calls it through this export.
- */
-let steerFoldRenderer: ((info: SteerFoldedInfo) => void) | null = null;
-
-/**
- * Render a steer the CLI folded into the live turn.
- *
- * A fold between tool rounds starts a new assistant segment; a fold settled
- * from the turn result (`atResult`) has no segment after it and must not open
- * a placeholder that nothing would ever fill (R1-4). No-op until the streaming
- * callbacks are registered.
- */
-export function handleSteerFolded(info: SteerFoldedInfo): void {
-  steerFoldRenderer?.(info);
-}
 
 /**
  * Pour every tool_use_id carried by tool_result blocks inside one message's raw
@@ -232,78 +211,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     patchAssistantForStreaming,
   } = options;
 
-  // ── Steer fold rendering ──
-  // A steer the CLI folded into the live turn (see steerCallbacks.ts). The
-  // optimistic bubble is already in the transcript; this only clears its
-  // pending marker and, between tool rounds, opens the segment that follows.
-  steerFoldRenderer = (info: SteerFoldedInfo) => {
-    if (window.__sessionTransitioning) return;
-    const { steerId, atResult } = info;
-    // Segment 1 is complete at the fold; later deltas belong to a new bubble.
-    if (!atResult) {
-      const nextTurnId = turnIdCounterRef.current + 1;
-      turnIdCounterRef.current = nextTurnId;
-      streamingTurnIdRef.current = nextTurnId;
-      streamingContentRef.current = '';
-      streamingThinkingRef.current = '';
-      clearStreamingBlockResets?.();
-      // Same bookkeeping as onBlockReset: a fold is a block boundary, so the
-      // throttle timers and collapse keys must start clean for the new segment.
-      if (contentUpdateTimeoutRef.current != null) {
-        clearTimeout(contentUpdateTimeoutRef.current);
-        contentUpdateTimeoutRef.current = null;
-      }
-      if (thinkingUpdateTimeoutRef.current != null) {
-        clearTimeout(thinkingUpdateTimeoutRef.current);
-        thinkingUpdateTimeoutRef.current = null;
-      }
-      lastContentUpdateRef.current = 0;
-      lastThinkingUpdateRef.current = 0;
-      autoExpandedThinkingKeysRef.current.clear();
-    }
-    setMessages((prev) => {
-      const settled = prev.map((message) => (
-        getSteerIdOf(message) === steerId
-          && (message.steerPending === true || message.steerUnconfirmed === true)
-          // A real fold is the confirmation: clear the neutral backstop flag.
-          ? { ...message, steerPending: false, steerUnconfirmed: false, isOptimistic: false }
-          : message
-      ));
-      if (atResult) {
-        // A result-time fold lands after the final answer: no segment follows,
-        // so opening a placeholder would leave a bubble no delta ever fills.
-        return settled;
-      }
-      const withoutStaleStreaming = settled.map((message) => (
-        message.type === 'assistant' && message.isStreaming
-          ? { ...message, isStreaming: false }
-          : message
-      ));
-      const placeholder: ClaudeMessage = {
-        type: 'assistant',
-        content: '',
-        isStreaming: true,
-        __turnId: streamingTurnIdRef.current,
-        timestamp: new Date().toISOString(),
-      };
-      // The placeholder must sit directly after the steer bubble it answers.
-      // Appending it to the end let Java's next update merge the post-fold text
-      // into the earlier assistant row, so the steer ended up BELOW its own
-      // reply (review round 2, item 5).
-      const steerIndex = withoutStaleStreaming.findIndex(
-        (message) => getSteerIdOf(message) === steerId,
-      );
-      const next = steerIndex >= 0
-        ? [
-          ...withoutStaleStreaming.slice(0, steerIndex + 1),
-          placeholder,
-          ...withoutStaleStreaming.slice(steerIndex + 1),
-        ]
-        : [...withoutStaleStreaming, placeholder];
-      streamingMessageIndexRef.current = steerIndex >= 0 ? steerIndex + 1 : next.length - 1;
-      return next;
-    });
-  };
+  // Steers share Java's single assistant row and delta buffers. The display
+  // projection in useMessageProcessing splits it without changing turn IDs.
 
   // ── Stream stall watchdog ──
   // Tracks the last time we received any streaming activity (delta or

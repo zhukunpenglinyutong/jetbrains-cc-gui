@@ -23,9 +23,9 @@ const STEER_SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
  * instead of using that module's async API. `has()` answers whether a CLI
  * attachment's source_uuid belongs to a steer injected this session.
  */
-class SteerLedger {
+class SteerLedger extends Map {
   constructor(sessionId) {
-    this.uuids = new Set();
+    super();
     if (typeof sessionId !== 'string' || !STEER_SESSION_ID_RE.test(sessionId)) return;
     // Same directory the writer (steer-ledger.appendSteer) uses: the ledger dir
     // directly, defaulting to ~/.codemoss/steer-ledger.
@@ -39,7 +39,7 @@ class SteerLedger {
         try {
           const record = JSON.parse(trimmed);
           if (record && typeof record.steerUuid === 'string' && record.steerUuid) {
-            this.uuids.add(record.steerUuid);
+            this.set(record.steerUuid, typeof record.steerId === 'string' ? record.steerId : undefined);
           }
         } catch { /* ignore a torn line */ }
       }
@@ -49,10 +49,6 @@ class SteerLedger {
         // Other read errors are non-fatal too: history must still load.
       }
     }
-  }
-
-  has(uuid) {
-    return typeof uuid === 'string' && this.uuids.has(uuid);
   }
 }
 
@@ -72,6 +68,12 @@ function sessionIdFromMessages(messages) {
  * prompt text and never by origin.kind. Content blocks are copied verbatim.
  */
 export function rewriteSteeredQueuedCommand(msg, ledger) {
+  // A late steer runs as an ordinary user turn whose UUID is the command
+  // UUID. Preserve that distinction and match the live bubble even on reload.
+  if (msg?.type === 'user') {
+    const steerId = ledger?.get?.(msg.uuid);
+    return steerId ? { ...msg, steerId, steered: false } : msg;
+  }
   const attachment = msg?.attachment;
   if (msg?.type !== 'attachment' || !attachment || attachment.type !== 'queued_command') return msg;
   if (attachment.commandMode !== 'prompt') return msg;
@@ -84,6 +86,8 @@ export function rewriteSteeredQueuedCommand(msg, ledger) {
     steered: true,
     message: { role: 'user', content: attachment.prompt },
   };
+  const steerId = ledger.get?.(sourceUuid);
+  if (steerId) rewritten.steerId = steerId;
   // Preserve the fields rewind/uuid-sync depend on, only when present.
   for (const field of ['uuid', 'parentUuid', 'timestamp']) {
     if (Object.prototype.hasOwnProperty.call(msg, field)) rewritten[field] = msg[field];

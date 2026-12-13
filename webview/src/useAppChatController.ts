@@ -404,10 +404,11 @@ export const useAppChatController = ({
 
   // The steer action is only offered during a live turn the runtime can accept
   // it into (design §2.1: the daemon owns the capability, nothing is cached).
-  const canSteer = foregroundOrFollowUpActive && steerCapabilities.steer;
+  const canSteer = currentProvider === 'claude' && loading && !claudeFollowUpActive
+    && !sessionTransitionPending && steerCapabilities.steer;
   const handleSteerFromQueue = useCallback(
-    (id: string) => steerCallbacksRef.current?.handleSteerFromQueue(id) ?? 'blocked',
-    [],
+    (id: string) => canSteer ? steerCallbacksRef.current?.handleSteerFromQueue(id) ?? 'blocked' : 'blocked',
+    [canSteer],
   );
 
   // The edit flow has to look at a queued message before it removes it.

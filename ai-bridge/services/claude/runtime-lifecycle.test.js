@@ -5,13 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildRuntimeSignature, applyDynamicControls, applyPermissionModeToRuntime, createTurnSink, emitDaemonEvent } from './runtime-lifecycle.js';
+import { buildRuntimeSignature, applyDynamicControls, applyPermissionModeToRuntime, createTurnSink, emitDaemonEvent, waitForReaderQuiescent } from './runtime-lifecycle.js';
 import { findRuntimeForRequest, rememberRuntime, resetRegistryState } from './runtime-registry.js';
 import { createPreToolUseHook } from './permission-mode.js';
 
 // ============================================================================
 // TurnSink Tests - Core Message Queue Functionality
 // ============================================================================
+
+test('a missing steer result times out without releasing the reader to a new question', async t => {
+  const runtime = { followUpSteers: new Map([['delayed', {}]]) };
+  const now = t.mock.method(Date, 'now', () => 121_000);
+  now.mock.mockImplementationOnce(() => 0);
+  await assert.rejects(waitForReaderQuiescent(runtime), { runtimeTerminated: true });
+});
 
 test('TurnSink: push and take single message', async () => {
   const sink = createTurnSink();

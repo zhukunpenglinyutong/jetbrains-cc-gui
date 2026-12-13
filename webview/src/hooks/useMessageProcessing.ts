@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import { createLocalizeMessage } from '../utils/localizationUtils';
+import { projectSteerTranscript } from '../utils/steerTranscript';
 import { projectCodexQuestionTranscript } from '../utils/codexQuestionTranscript';
 import {
   normalizeBlocks as normalizeBlocksUtil,
@@ -122,7 +123,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
       typeof message.raw === 'object' && message.raw?.isCompactSummary
         ? { ...message, type: MESSAGE_TYPES.NOTIFICATION } : message);
     const merged = mergeConsecutiveAssistantMessages(
-      withBoundaries,
+      projectSteerTranscript(withBoundaries),
       normalizeBlocks,
       mergedAssistantMessageCache.current
     );

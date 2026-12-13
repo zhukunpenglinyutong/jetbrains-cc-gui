@@ -12,7 +12,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useState } from 'react';
-import { registerStreamingCallbacks, collectUnresolvedToolUseIds, handleSteerFolded } from './streamingCallbacks';
+import { registerStreamingCallbacks, collectUnresolvedToolUseIds } from './streamingCallbacks';
 import { registerSteerCallbacks } from './steerCallbacks';
 import { useMessageQueue } from '../../useMessageQueue';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
@@ -565,16 +565,7 @@ describe('onStreamEnd append guard for a pending backend snapshot', () => {
   });
 });
 
-describe('steer fold rendering', () => {
-  const pendingSteer = (steerId: string): ClaudeMessage => ({
-    type: 'user',
-    content: 'steered text',
-    isOptimistic: true,
-    steered: true,
-    steerId,
-    steerPending: true,
-  });
-
+describe('steer settlement at stream end', () => {
   beforeEach(() => {
     window.__sessionTransitioning = false;
     window.__streamEndProcessedTurnId = undefined;
@@ -587,63 +578,6 @@ describe('steer fold rendering', () => {
       clearInterval(window.__stallWatchdogInterval);
       window.__stallWatchdogInterval = null;
     }
-  });
-
-  it('clears the pending marker and opens a new segment for a tool-boundary fold', () => {
-    const { refs, getMessages } = createHarness(
-      [{ type: 'user', content: 'q1' }, pendingSteer('s1'),
-        { type: 'assistant', content: 'answer so far', isStreaming: true, __turnId: 1 }],
-      1,
-    );
-    refs.streamingTurnIdRef.current = 1;
-
-    handleSteerFolded({ steerId: 's1', atResult: false });
-
-    const messages = getMessages();
-    expect(messages[1].steerPending).toBe(false);
-    expect(messages[1].isOptimistic).toBe(false);
-    // The new segment sits directly after the steer bubble it answers: placing
-    // it at the end let Java's next update merge the post-fold text into the
-    // earlier assistant row, so the steer ended up below its own reply
-    // (review round 2, item 5).
-    expect(messages[2].type).toBe('assistant');
-    expect(messages[2].isStreaming).toBe(true);
-    expect(messages[2].__turnId).toBe(2);
-    // Segment 1 is closed behind it.
-    expect(messages[3].isStreaming).toBe(false);
-    expect(messages[3].content).toBe('answer so far');
-    expect(refs.streamingTurnIdRef.current).toBe(2);
-    expect(refs.streamingMessageIndexRef.current).toBe(2);
-    expect(refs.streamingContentRef.current).toBe('');
-  });
-
-  it('does not open a placeholder for a result-time fold', () => {
-    const { refs, getMessages } = createHarness(
-      [{ type: 'user', content: 'q1' }, pendingSteer('s2'),
-        { type: 'assistant', content: 'final answer', isStreaming: false, __turnId: 1 }],
-      1,
-    );
-    refs.streamingTurnIdRef.current = 1;
-
-    handleSteerFolded({ steerId: 's2', atResult: true });
-
-    const messages = getMessages();
-    expect(messages[1].steerPending).toBe(false);
-    // No empty assistant bubble: the turn's usage/footer stays on the real one.
-    expect(messages.filter(message => message.type === 'assistant')).toHaveLength(1);
-    expect(messages[2].content).toBe('final answer');
-    expect(refs.streamingTurnIdRef.current).toBe(1);
-  });
-
-  it('clears the fold throttle bookkeeping like onBlockReset does', () => {
-    const { refs } = createHarness([pendingSteer('s3')], 1);
-    refs.autoExpandedThinkingKeysRef.current.add('thinking-key');
-
-    handleSteerFolded({ steerId: 's3', atResult: false });
-
-    expect(refs.lastContentUpdateRef.current).toBe(0);
-    expect(refs.lastThinkingUpdateRef.current).toBe(0);
-    expect(refs.autoExpandedThinkingKeysRef.current.size).toBe(0);
   });
 
   it('settles unsettled steers once the turn ends', () => {

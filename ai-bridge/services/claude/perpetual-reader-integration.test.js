@@ -954,14 +954,50 @@ test('D6: a non-matching queued_command attachment is emitted as a normal [MESSA
   const attachmentTag = messageTags.find(args => String(args[1]).includes('queued_command'));
   assert.ok(attachmentTag, 'a non-steer attachment must still be output');
   assert.equal(JSON.parse(attachmentTag[1]).attachment.source_uuid, 'foreign-uuid');
-  // A foreign source_uuid must never fold THIS attachment. The still-pending
-  // steer is settled at result time: cancel is unavailable/refused, which
-  // means the CLI already took the steer, so it is reported as a result-time
-  // fold attributed to OUR steer uuid (never a false undelivered, which used
-  // to invite a double run).
-  const folds = events.filter(e => e.event === 'steer_result' && e.status === 'folded');
-  assert.ok(folds.every(e => e.steerUuid === 'steer-uuid-d6'),
-    'a fold must carry the pending steer uuid, never a foreign attachment uuid');
+  assert.equal(events.some(e => e.event === 'steer_result' && e.status === 'folded'), false);
+});
+
+test('a late steer with an empty queue cannot close the next ordinary question', { timeout: 5000 }, async () => {
+  const events = captureInterTurnEvents();
+  let query;
+  __testing.setQueryFn(args => {
+    query = createScriptedQuery(args);
+    query.cancelAsyncMessage = async () => false;
+    return query;
+  });
+  try {
+    const context = await __testing.buildRequestContext(
+      { sessionId: 'late-steer', runtimeSessionEpoch: 'epoch', cwd: process.cwd(), message: 'A' },
+      false, { settings: { env: {} } }
+    );
+    const runtime = await __testing.acquireRuntime(context);
+    const first = __testing.executeTurn(runtime, context);
+    await query.waitForInput();
+    runtime.pendingSteers.set('b', { steerId: 'steer-b', steerUuid: 'b' });
+    query.channel.enqueue({ ...RESULT_OK, queued_turn_count: 0 });
+    await first;
+
+    const next = __testing.executeTurn(runtime, { ...context, userMessage: { type: 'user', message: 'C' } });
+    await settle();
+    assert.equal(query.inputs.length, 1, 'B has no output yet, but still owns the next result');
+    query.channel.enqueue({ type: 'command_lifecycle', state: 'started', command_uuid: 'b' });
+    query.channel.enqueue({ ...RESULT_OK, origin: { kind: 'task-notification' } });
+    await settle();
+    assert.equal(runtime.turnSink, null);
+    assert.equal(runtime.followUpActive, true, 'an unrelated result cannot release the composer');
+    query.channel.enqueue({ type: 'assistant', message: { content: [{ type: 'text', text: 'Answer B' }] } });
+    query.channel.enqueue({ ...RESULT_OK, user_message_uuids: ['b'] });
+    assert.equal((await query.waitForInput()).message, 'C');
+    assert.equal(runtime.followUpActive, false);
+    assert.deepEqual(events.list.filter(e => e.event === 'steer_result').map(e => e.reason), ['deferred_to_next_turn']);
+    assert.ok(events.list.some(e => e.event === 'inter_turn_message' && JSON.stringify(e).includes('Answer B')));
+    query.channel.enqueue({ ...RESULT_OK, result: 'Answer C' });
+    await next;
+    assert.equal(runtime.followUpSteers.size, 0);
+  } finally {
+    events.restore();
+    await __testing.resetState();
+  }
 });
 
 test('D9: a steer left pending across turns is settled at the next turn start, not silently dropped', async () => {

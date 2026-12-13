@@ -120,6 +120,10 @@ export interface ClaudeMessage {
    * delivery is still unconfirmed and the badge must stay neutral.
    */
   steerUnconfirmed?: boolean;
+  /** The CLI started a separate turn for this queued message. */
+  steerDeferred?: boolean;
+  /** Webview-only position inside the assistant row when this steer was sent. */
+  steerBoundary?: { text: string; blockCount: number };
   [key: string]: unknown;
 }
 

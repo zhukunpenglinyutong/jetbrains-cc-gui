@@ -40,7 +40,6 @@ import { registerUsageModeCallbacks } from './registerCallbacks/usageModeCallbac
 import { registerPermissionCallbacks } from './registerCallbacks/permissionCallbacks';
 import { registerAgentAndSelectionCallbacks } from './registerCallbacks/agentCallbacks';
 import { registerSteerCallbacks } from './registerCallbacks/steerCallbacks';
-import { handleSteerFolded } from './registerCallbacks/streamingCallbacks';
 import { sendBridgeEvent } from '../../utils/bridge';
 import {
   isCurrentSubagentResponse,
@@ -161,9 +160,7 @@ export function registerWindowCallbacks(
       currentSessionIdRef: options.currentSessionIdRef,
       steerQueueRef: options.steerQueueRef,
       steerSenderRef: options.steerSenderRef,
-      // A folded steer is rendered by the streaming callbacks (atResult opens
-      // no placeholder); fall back to the option for callers that wire their own.
-      onSteerFolded: options.onSteerFolded ?? handleSteerFolded,
+      onSteerFolded: options.onSteerFolded,
     }, tRef);
     if (options.steerCallbacksRef) {
       options.steerCallbacksRef.current = steerCallbacks;
@@ -181,8 +178,11 @@ export function registerWindowCallbacks(
   }
   window.onSteerCapabilities = (json: string) => {
     try {
-      const capabilities = JSON.parse(json) as { steer?: unknown };
-      options.applySteerCapabilities?.({ steer: !!capabilities.steer });
+      const capabilities = JSON.parse(json) as { steer?: unknown; sessionId?: string };
+      if (options.currentProviderRef.current !== 'claude') return;
+      const sessionId = options.currentSessionIdRef.current;
+      if (sessionId && capabilities.sessionId && capabilities.sessionId !== sessionId) return;
+      options.applySteerCapabilities?.({ steer: capabilities.steer === true });
     } catch {
       // Ignore malformed capability answers; the probe runs again next turn.
     }

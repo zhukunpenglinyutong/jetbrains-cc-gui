@@ -171,7 +171,7 @@ export interface UseWindowCallbacksOptions {
   steerQueueRef?: MutableRefObject<SteerQueueApi | null>;
   /** Sender API (`steerMessage`), resolved through a ref for the same reason. */
   steerSenderRef?: MutableRefObject<SteerSenderApi | null>;
-  /** Streaming-layer hook for a delivered steer (W5 renders atResult folds). */
+  /** Optional observer for confirmed in-turn delivery. */
   onSteerFolded?: (info: SteerFoldedInfo) => void;
   /** Filled with the registered state machine so callers can settle/steer. */
   steerCallbacksRef?: MutableRefObject<SteerCallbacksApi | null>;

@@ -156,6 +156,24 @@ describe('steerCallbacks state machine', () => {
     expect(statusOf(hook.result.current.queue, id)).toBe('steered-failed');
   });
 
+  it('keeps uncertain delivery neutral and accepts only one later confirmation', () => {
+    const { harness, hook } = renderSteer();
+    act(() => { hook.result.current.queue.enqueue('continue'); });
+    const id = hook.result.current.queue.queue[0].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+    receipt({ steerId, status: 'undelivered', reason: 'cancel_refused_disposed' });
+    expect(hook.result.current.messages[0].steerUnconfirmed).toBe(true);
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+    receipt({ steerId, status: 'undelivered', reason: 'deferred_to_next_turn' });
+    receipt({ steerId, status: 'folded' });
+    receipt({ steerId, status: 'rejected' });
+    expect(hook.result.current.messages[0]).toMatchObject({ steerDeferred: true, steerUnconfirmed: false });
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+    expect(harness.folded).toHaveLength(0);
+    expect(harness.addToast).not.toHaveBeenCalled();
+  });
+
   it('R2-1: reject, steer again, reject again leaves the row queued and steerable', () => {
     const { harness, hook } = renderSteer();
     act(() => { hook.result.current.queue.enqueue('rejected twice'); });

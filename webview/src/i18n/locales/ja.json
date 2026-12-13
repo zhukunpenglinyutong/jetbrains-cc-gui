@@ -126,6 +126,7 @@
       "requeueLabel": "メッセージ {{position}} をキューに戻す"
     },
     "steer": {
+      "badgeDeferred": "別のターンで処理を開始",
       "badgeUnconfirmed": "送信済み・未確認",
       "badgeSteered": "このターンに挿入済み",
       "badgePending": "このターンに挿入中…",
