@@ -512,9 +512,13 @@ for (const count of [0, 1, undefined]) {
     assert.deepEqual(events, []);
     assert.equal(runtime.pendingSteers.size, 0);
     assert.deepEqual([...runtime.followUpSteers.keys()], ['uuid-a', 'uuid-b']);
+    // The gate needs to know how long an unstarted reservation has waited.
+    assert.equal(typeof runtime.followUpSteers.get('uuid-a').reservedAt, 'number');
+    assert.notEqual(runtime.followUpSteers.get('uuid-a').started, true);
 
     const receipts = await captureEventsAsync(() => {
       observeInterTurnSteer(runtime, { type: 'command_lifecycle', state: 'started', command_uuid: 'uuid-a' });
+      assert.equal(runtime.followUpSteers.get('uuid-a').started, true);
       observeInterTurnSteer(runtime, { type: 'result', user_message_uuid: 'unrelated' });
       assert.equal(runtime.followUpSteers.size, 2);
       observeInterTurnSteer(runtime, { type: 'result', user_message_uuids: ['uuid-a', 'uuid-b'] });

@@ -159,7 +159,6 @@ export function registerWindowCallbacks(
       currentSessionIdRef: options.currentSessionIdRef,
       steerQueueRef: options.steerQueueRef,
       steerSenderRef: options.steerSenderRef,
-      onSteerFolded: options.onSteerFolded,
     }, tRef);
     if (options.steerCallbacksRef) {
       options.steerCallbacksRef.current = steerCallbacks;

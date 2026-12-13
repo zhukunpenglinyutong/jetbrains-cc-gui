@@ -407,7 +407,7 @@ export function observeInterTurnSteer(runtime, msg) {
     const record = runtime.pendingSteers?.get(uuid) ?? runtime.followUpSteers?.get(uuid);
     if (!record) continue;
     emitUndelivered(runtime, uuid, record, STEER_UNDELIVERED.DEFERRED_TO_NEXT_TURN);
-    if (started) runtime.followUpSteers.set(uuid, record);
+    if (started) runtime.followUpSteers.set(uuid, { ...record, started: true });
     else runtime.followUpSteers.delete(uuid);
   }
   // Results still need normal inter-turn routing and activity cleanup.
@@ -492,7 +492,7 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
       // No receipt until a matching frame arrives. The UI's stream-end
       // backstop keeps the row unconfirmed and prevents an automatic retry.
       runtime.pendingSteers.delete(uuid);
-      runtime.followUpSteers.set(uuid, record);
+      runtime.followUpSteers.set(uuid, { ...record, reservedAt: Date.now() });
     }
   }
   return outcome;

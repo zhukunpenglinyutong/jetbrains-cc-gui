@@ -529,6 +529,21 @@ async function createRuntime(requestContext, callbacks) {
 }
 
 /**
+ * A refused cancel means the CLI took the steer as its next turn, which
+ * announces itself within milliseconds. A reservation that never starts must
+ * not hold every later send.
+ */
+export const UNSTARTED_STEER_GRACE_MS = 30_000;
+
+function releaseUnstartedFollowUpSteers(runtime) {
+  for (const [uuid, record] of runtime.followUpSteers ?? []) {
+    if (record?.started || Date.now() - (record?.reservedAt ?? 0) < UNSTARTED_STEER_GRACE_MS) continue;
+    runtime.followUpSteers.delete(uuid);
+    console.warn('[LIFECYCLE] steer ' + uuid + ' never started after its cancel was refused; releasing the next send');
+  }
+}
+
+/**
  * Wait until the perpetual reader has drained the SDK pipe and parked on
  * query.next() with no CLI run in flight. Called by executeTurn BEFORE it opens
  * the turn sink and enqueues the user message, so anything still buffered in the
@@ -545,7 +560,8 @@ async function createRuntime(requestContext, callbacks) {
  * daemon's accounting with the CLI's actual order. Resolves on quiescence, on
  * dispose (runtime.closed is checked each tick so abort stays responsive and the
  * turn fails fast), or a loud 120s protocol-anomaly backstop so a stuck CLI
- * cannot wedge the daemon silently.
+ * cannot wedge the daemon silently. A steer running as its own turn is not an
+ * anomaly: it holds the gate until its result.
  */
 export async function waitForReaderQuiescent(runtime) {
   if (!runtime || runtime.closed) {
@@ -560,6 +576,7 @@ export async function waitForReaderQuiescent(runtime) {
       throw runtime.abortRequested ? new Error('Turn aborted')
         : runtime.terminalError || new Error('Runtime closed while waiting for the CLI to become quiet');
     }
+    releaseUnstartedFollowUpSteers(runtime);
     // Normalize: readerProgress is undefined until the reader processes its
     // first message, and undefined !== 0 would otherwise read as perpetual
     // progress and wedge the gate on a fresh/parked reader.
@@ -569,13 +586,10 @@ export async function waitForReaderQuiescent(runtime) {
     if (!progressed && !runtime.cliTurnInFlight && !runtime.followUpSteers?.size) {
       return;
     }
-    if (Date.now() > deadline) {
-      if (runtime.followUpSteers?.size) {
-        // Opening a sink now could close a new question with the previous answer.
-        const error = new Error('Timed out waiting for a steered message to finish');
-        error.runtimeTerminated = true;
-        throw error;
-      }
+    // A steer running as its own turn holds the gate until its result: opening
+    // a sink earlier would close this question with that answer. The CLI queues
+    // this send behind it anyway, and Stop still ends the wait.
+    if (Date.now() > deadline && !runtime.followUpSteers?.size) {
       console.warn('[LIFECYCLE] waitForReaderQuiescent timed out after 120s'
         + ' (protocol anomaly; proceeding) cliTurnInFlight=' + !!runtime.cliTurnInFlight);
       return;

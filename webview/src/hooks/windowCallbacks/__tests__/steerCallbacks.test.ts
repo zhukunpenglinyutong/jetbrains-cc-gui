@@ -164,14 +164,31 @@ describe('steerCallbacks state machine', () => {
     const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
     receipt({ steerId, status: 'undelivered', reason: 'cancel_refused_disposed' });
     expect(hook.result.current.messages[0].steerUnconfirmed).toBe(true);
-    expect(hook.result.current.queue.queue).toHaveLength(0);
+    // Unknown delivery: never auto-sent, but kept so the user can send it again.
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-failed');
     receipt({ steerId, status: 'undelivered', reason: 'deferred_to_next_turn' });
     receipt({ steerId, status: 'folded' });
     receipt({ steerId, status: 'rejected' });
     expect(hook.result.current.messages[0]).toMatchObject({ steerDeferred: true, steerUnconfirmed: false });
+    // A later confirmation retires the copy.
     expect(hook.result.current.queue.queue).toHaveLength(0);
     expect(harness.folded).toHaveLength(0);
     expect(harness.addToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps an uncertain steer in its queue position', () => {
+    const { harness, hook } = renderSteer();
+    act(() => {
+      hook.result.current.queue.enqueue('first');
+      hook.result.current.queue.enqueue('steered');
+      hook.result.current.queue.enqueue('last');
+    });
+    const id = hook.result.current.queue.queue[1].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+    receipt({ steerId, status: 'undelivered', reason: 'cancel_refused_disposed' });
+    expect(hook.result.current.queue.queue.map(item => item.content)).toEqual(['first', 'steered', 'last']);
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-failed');
   });
 
   it('R2-1: reject, steer again, reject again leaves the row queued and steerable', () => {

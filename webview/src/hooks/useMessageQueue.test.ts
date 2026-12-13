@@ -632,6 +632,23 @@ describe('useMessageQueue', () => {
     ]);
   });
 
+  it('refuses to prioritize a steering or settled row for Send now', () => {
+    const { result, onExecute } = renderQueue(true);
+    let ids: string[] = [];
+    act(() => {
+      ids = [result.current.queueApi.enqueue('in the turn'), result.current.queueApi.enqueue('waiting')];
+    });
+    act(() => { result.current.queueApi.markSteering(ids[0]); });
+    let prioritized = true;
+    act(() => { prioritized = result.current.queueApi.prioritizeForSend(ids[0]); });
+    expect(prioritized).toBe(false);
+    act(() => { result.current.queueApi.markSteeredFailed(ids[0]); });
+    act(() => { prioritized = result.current.queueApi.prioritizeForSend(ids[0]); });
+    expect(prioritized).toBe(false);
+    act(() => { result.current.setLoading(false); });
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('waiting', undefined);
+  });
+
   it('keeps a non-queued row at its original index when the rest are reordered', () => {
     const { result } = renderQueue(true);
 

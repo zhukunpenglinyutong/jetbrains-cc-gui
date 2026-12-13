@@ -307,12 +307,12 @@ export function registerSteerCallbacks(
    * Settle an attempt as delivered by the TTL backstop: the row stops
    * dispatching but stays visible. Never requeues (R1-1).
    */
-  const settleAttemptAsSteered = (attempt: SteerAttempt): void => {
+  const settleAttemptAsSteered = (attempt: SteerAttempt, keepRow = false): void => {
     if (attempt.status !== 'steering') return;
     attempt.status = 'steered';
-    attempt.removedBySteer = true;
+    attempt.removedBySteer = !keepRow;
     disarm(attempt);
-    options.steerQueueRef.current?.markSteered(attempt.rowId);
+    if (!keepRow) options.steerQueueRef.current?.markSteered(attempt.rowId);
     // The optimistic bubble must not keep saying "inserting into this turn…"
     // after a TTL / turn-end backstop settled the row. But this backstop is NOT
     // a delivery confirmation: the CLI may never have taken the message, so the
@@ -402,7 +402,8 @@ export function registerSteerCallbacks(
       if (attempt.deliveryConfirmed || attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
       attempt.deliveryConfirmed = true;
       disarm(attempt);
-      if (attempt.status !== 'steered') {
+      // Also retires the copy an unconfirmed delivery left in the queue.
+      if (attempt.status !== 'steered' || queue?.peekQueuedMessage(attempt.rowId)) {
         attempt.status = 'steered';
         queue?.markSteered(attempt.rowId);
       }
@@ -448,8 +449,15 @@ export function registerSteerCallbacks(
     }
 
     if (payload.status === 'undelivered' && payload.reason === 'cancel_refused_disposed') {
-      // Losing the transport does not prove whether the message was read.
-      settleAttemptAsSteered(attempt);
+      // Losing the transport does not prove whether the message was read: keep
+      // the neutral bubble, and a copy the user may deliberately send again
+      // (requeue asks first, since it may already have run).
+      if (attempt.deliveryConfirmed || attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
+      // Mark the row in place; restore (at the head) only if a backstop already removed it.
+      const present = !!queue?.peekQueuedMessage(attempt.rowId);
+      settleAttemptAsSteered(attempt, present);
+      if (!present) queue?.restore(attempt.backup);
+      queue?.markSteeredFailed(attempt.rowId);
       return;
     }
 

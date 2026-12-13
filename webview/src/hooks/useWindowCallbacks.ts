@@ -18,7 +18,6 @@ import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import { registerWindowCallbacks } from './windowCallbacks/registerCallbacks';
 import type {
   SteerCallbacksApi,
-  SteerFoldedInfo,
   SteerQueueApi,
   SteerSenderApi,
 } from './windowCallbacks/registerCallbacks/steerCallbacks';
@@ -30,7 +29,7 @@ export { OPTIMISTIC_MESSAGE_TIME_WINDOW } from './windowCallbacks/messageSync';
 
 // Steer types are part of this hook's options; re-export them so callers can
 // wire the queue/sender refs without reaching into the callback module.
-export type { SteerCallbacksApi, SteerFoldedInfo, SteerQueueApi, SteerSenderApi };
+export type { SteerCallbacksApi, SteerQueueApi, SteerSenderApi };
 
 export interface ContextInfo {
   file: string;
@@ -171,8 +170,6 @@ export interface UseWindowCallbacksOptions {
   steerQueueRef?: MutableRefObject<SteerQueueApi | null>;
   /** Sender API (`steerMessage`), resolved through a ref for the same reason. */
   steerSenderRef?: MutableRefObject<SteerSenderApi | null>;
-  /** Optional observer for confirmed in-turn delivery. */
-  onSteerFolded?: (info: SteerFoldedInfo) => void;
   /** Filled with the registered state machine so callers can settle/steer. */
   steerCallbacksRef?: MutableRefObject<SteerCallbacksApi | null>;
   /** Applies a capability answer from `onSteerCapabilities`. */

@@ -295,6 +295,29 @@ describe('appendOptimisticMessageIfMissing', () => {
     expect(appendOptimisticMessageIfMissing(prev, next)).toBe(next);
   });
 
+  it('never treats a local steer bubble as the backend copy of a send with the same text', () => {
+    const bubble = makeUserMsg('continue', { steerId: 'steer-1', steered: true });
+    const sent = makeUserMsg('continue', { isOptimistic: true, timestamp: new Date().toISOString() });
+    const snapshot = [makeUserMsg('question')];
+    const merged = appendOptimisticMessageIfMissing([makeUserMsg('question'), bubble, sent], snapshot);
+    expect(merged).toEqual([snapshot[0], bubble, sent]);
+  });
+
+  it('never treats a persisted steer row as the backend copy of a send with the same text', () => {
+    const bubble = makeUserMsg('continue', { steerId: 'steer-1', steered: true });
+    const sent = makeUserMsg('continue', {
+      isOptimistic: true,
+      timestamp: new Date().toISOString(),
+      raw: { clientMessageId: 'client-1', message: { content: [{ type: 'text', text: 'continue' }] } },
+    });
+    const persisted = makeUserMsg('continue', {
+      raw: { uuid: 'row-steer', steerId: 'steer-1', steered: true, message: { content: [{ type: 'text', text: 'continue' }] } },
+    });
+    const snapshot = [makeUserMsg('question'), persisted];
+    const merged = appendOptimisticMessageIfMissing([makeUserMsg('question'), bubble, sent], snapshot);
+    expect(merged).toEqual([...snapshot, sent]);
+  });
+
   it('appends optimistic message when no match in nextList', () => {
     const ts = new Date().toISOString();
     const optimistic = makeUserMsg('hello', { isOptimistic: true, timestamp: ts });

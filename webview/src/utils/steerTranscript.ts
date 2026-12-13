@@ -32,6 +32,23 @@ export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary | unde
 }
 
 /**
+ * Separator between text blocks in `content`. Streaming rows concatenate the
+ * deltas; with streaming off Java joins text blocks with "\n"
+ * (MessageParser.extractFromArrayContent).
+ */
+function textSeparator(content: string, blocks: ClaudeContentOrResultBlock[]): string {
+  let joined = '';
+  let concatenated = '';
+  for (const block of blocks) {
+    if (block.type !== 'text') continue;
+    if (joined) joined += '\n';
+    joined += block.text ?? '';
+    concatenated += block.text ?? '';
+  }
+  return content === joined && joined !== concatenated ? '\n' : '';
+}
+
+/**
  * Java extends one assistant row throughout a turn. It may append blocks or
  * extend the same text block. Split both representations at the same position,
  * leaving tool calls intact and turn metadata on the final segment only.
@@ -40,19 +57,26 @@ function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage,
   const blocks = blocksOf(row);
   const content = textOf(row, blocks);
   if (!content.startsWith(boundary.text)) return null;
+  const separator = textSeparator(content, blocks);
   const before: ClaudeContentOrResultBlock[] = [];
   const after: ClaudeContentOrResultBlock[] = [];
   let remaining = boundary.text.length;
+  let counted = 0;
   for (const [index, block] of blocks.entries()) {
     if (block.type !== 'text') {
       (index < boundary.blockCount || remaining > 0 ? before : after).push(block);
       continue;
     }
     const text = block.text ?? '';
+    // Java adds the separator only once some text precedes this block.
+    if (separator && counted > 0 && remaining > 0) {
+      remaining -= Math.min(remaining, separator.length);
+    }
     const cut = Math.min(remaining, text.length);
     if (cut) before.push({ ...block, text: text.slice(0, cut) });
     if (cut < text.length) after.push({ ...block, text: text.slice(cut) });
     remaining -= cut;
+    counted += cut;
   }
   if (content.length === boundary.text.length && !after.length) return null;
 

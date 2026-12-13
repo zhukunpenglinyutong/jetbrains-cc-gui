@@ -108,6 +108,17 @@ describe('MessageQueue', () => {
     expect(screen.queryAllByTitle('chat.queue.steer')).toHaveLength(0);
   });
 
+  it('offers Send now only on queued rows', () => {
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'queued', queuedAt: 1 },
+      { id: 'q-2', content: 'steering', queuedAt: 2, status: 'steering' },
+      { id: 'q-3', content: 'failed', queuedAt: 3, status: 'steered-failed' },
+    ];
+    render(<MessageQueue queue={queue} onRemove={vi.fn()} onSendNow={vi.fn()} t={t} />);
+    expect(screen.getAllByTitle('chat.queue.sendNow')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'chat.queue.sendNowLabel:1' })).toBeTruthy();
+  });
+
   it('hides edit and drag controls for non-queued rows', () => {
     const queue: QueuedMessage[] = [
       { id: 'q-1', content: 'queued', queuedAt: 1 },

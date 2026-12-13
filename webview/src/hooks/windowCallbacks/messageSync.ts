@@ -303,9 +303,9 @@ const appendLastOptimisticMessage = (
   let matchedIndex = -1;
   for (let i = nextList.length - 1; i >= 0; i--) {
     const candidate = nextList[i];
-    // A webview-only steer bubble can never be the backend copy of a normal send.
+    // A steer row (local bubble or persisted copy) is never the backend copy of a normal send.
     if (candidate.type !== 'user' || isToolResultOnlyUserMessage(candidate)
-        || isWebviewOnlySteerRow(candidate)) continue;
+        || getSteerIdOfMessage(candidate)) continue;
     const identity = sameUserIdentity(pendingRaw, parseRawMessage(candidate.raw));
     if (identity) {
       matchedIndex = i;

@@ -31,6 +31,20 @@ describe('steer transcript projection', () => {
     expect(blocks(combined)).toEqual([text('A'), tool, thinking, text('BC')]);
   });
 
+  it('splits a non-streaming row whose text blocks Java joined with newlines', () => {
+    // MessageParser.extractFromArrayContent puts "\n" between text blocks.
+    const joined = (blocks: ClaudeContentOrResultBlock[]): ClaudeMessage => assistant(
+      blocks.flatMap(block => (block.type === 'text' ? [block.text] : [])).join('\n'), blocks);
+    const first = { type: 'tool_use' as const, id: 'one', name: 'Read' };
+    const second = { type: 'tool_use' as const, id: 'two', name: 'Read' };
+    const before = [text('First part'), first, text('Second part'), second];
+    const fold = steer('use B', [joined(before)]);
+    const rows = projectSteerTranscript([joined([...before, text('Answer to B')]), fold]);
+    expect(rows.map(m => m.type)).toEqual(['assistant', 'user', 'assistant']);
+    expect(blocks(rows[0])).toEqual(before);
+    expect(blocks(rows[2])).toEqual([text('Answer to B')]);
+  });
+
   it('does not manufacture an empty answer before the first delta', () => {
     const early = steer('first', [assistant('', [])]);
     const answer = assistant('answer', [text('answer')]);
