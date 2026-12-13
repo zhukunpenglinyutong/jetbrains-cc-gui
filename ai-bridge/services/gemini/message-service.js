@@ -408,6 +408,19 @@ export function extractToolResultText(result) {
   }
 }
 
+function resolveTerminalToolResult(state, info, takeNotice) {
+  const error = info?.error;
+  const content = error?.message
+    ? `${error.type || 'TOOL_ERROR'}: ${error.message}`
+    : extractToolResultText(info?.output);
+  // Reading stderr consumes the notice. Only a blank result can claim it.
+  if (!String(content || '').trim()) {
+    const notice = takeNotice();
+    if (notice) return { content: notice, isError: true };
+  }
+  return { content, isError: state === 'ERROR' || Boolean(info?.isError || error) };
+}
+
 /**
  * Model ids that mean "no explicit model": the UI sentinel `auto` (omit
  * `--model`, let the CLI pick its own default), the generic sentinels Java's
@@ -2850,26 +2863,11 @@ export async function sendMessage({
             }
             if (terminal && !emittedToolResultIds.has(toolIndex)) {
               emittedToolResultIds.add(toolIndex);
-              const err = step.tool_info?.error;
-              let resultText = err?.message
-                ? `${err.type || 'TOOL_ERROR'}: ${err.message}`
-                : extractToolResultText(step.tool_info?.output);
-              let isError = step.state === 'ERROR' || Boolean(step.tool_info?.isError || step.tool_info?.error);
-              // A soft-denied command arrives as DONE with an empty output.
-              // The explanation is on stderr; attach it when it is already here.
-              if (!String(resultText || '').trim()) {
-                const notice = takeDenyNotice(toolIndex);
-                if (notice) {
-                  resultText = notice;
-                  isError = true;
-                }
-              }
-              noteToolDenial(resultText, isError);
-              emitToolResultMessage({
-                toolUseId: toolIndex,
-                content: resultText,
-                isError,
-              });
+              const { content, isError } = resolveTerminalToolResult(
+                step.state, step.tool_info, () => takeDenyNotice(toolIndex),
+              );
+              noteToolDenial(content, isError);
+              emitToolResultMessage({ toolUseId: toolIndex, content, isError });
             }
           } else if (step.step_type === 'error_message') {
             // Live captures show these steps carry no renderable content today

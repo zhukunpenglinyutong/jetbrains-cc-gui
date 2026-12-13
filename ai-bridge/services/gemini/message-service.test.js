@@ -318,6 +318,16 @@ if (mode) {
       process.stderr.write(notice.slice(40));
       await pause();
       await write(tool(2, 'DONE'));
+    } else if (order === 'whitespace') {
+      await write(tool(1, 'ACTIVE'));
+      await write(tool(2, 'ACTIVE'));
+      await pause();
+      process.stderr.write(notice);
+      await pause();
+      await write(tool(1, 'DONE', 'built'));
+      await write(tool(1, 'DONE'));
+      await write(tool(2, 'DONE', '   '));
+      await write(tool(3, 'DONE'));
     } else if (order === 'two-notices') {
       await write(tool(1, 'ACTIVE'));
       await write(tool(2, 'ACTIVE'));
@@ -1076,6 +1086,41 @@ test('a notice stays with its tool when another tool starts before that tool end
   assert.match(String(toolResults[0].content), /headless mode cannot prompt/);
   assert.equal(toolResults[1].is_error, false);
   assert.equal(toolResults[1].content, 'ok');
+});
+
+test('only an unsettled blank tool result consumes a pending notice', async () => {
+  const { stdout } = await runService({
+    mode: 'deny-order', timeoutMs: 8000,
+    extraEnv: { FAKE_DENY_STDERR: HEADLESS_DENY_STDERR, FAKE_DENY_ORDER: 'whitespace' },
+  });
+  assert.deepEqual(messageMarkers(stdout).filter(m => m.type === 'tool_result'), [
+    { type: 'tool_result', tool_use_id: '1', content: 'built', is_error: false },
+    { type: 'tool_result', tool_use_id: '2', content: extractHeadlessDenyNotice(HEADLESS_DENY_STDERR), is_error: true },
+    { type: 'tool_result', tool_use_id: '3', content: '', is_error: false },
+  ]);
+});
+
+test('explicit tool errors take precedence over output even for DONE steps', async () => {
+  const tool = (step_index, state, tool_info) => ({ event: 'step_update', step_update: {
+    step_index, state, step_type: 'tool', tool_name: 'read_file', tool_info,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', timeoutMs: 8000, postResultKillDelayMs: 100,
+    customLines: [
+      tool(1, 'ERROR', { error: { type: 'IO', message: 'missing' }, output: 'ignored' }),
+      tool(2, 'DONE', { error: { message: 'denied' }, output: 'ignored' }),
+      tool(3, 'DONE', { error: { type: 'IO' }, output: 'partial' }),
+      tool(4, 'DONE', { isError: true, output: { content: ['a', { text: 'b' }] } }),
+      tool(5, 'DONE', { output: 'ok' }),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  assert.deepEqual(messageMarkers(stdout).filter(m => m.type === 'tool_result'), [
+    { type: 'tool_result', tool_use_id: '1', content: 'IO: missing', is_error: true },
+    { type: 'tool_result', tool_use_id: '2', content: 'TOOL_ERROR: denied', is_error: true },
+    { type: 'tool_result', tool_use_id: '3', content: 'partial', is_error: true },
+    { type: 'tool_result', tool_use_id: '4', content: 'a\nb', is_error: true },
+    { type: 'tool_result', tool_use_id: '5', content: 'ok', is_error: false },
+  ]);
 });
 
 test('a notice split across two stderr writes is attached whole', async () => {

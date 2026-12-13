@@ -30,7 +30,7 @@
 | --- | --- | --- | --- | --- | --- |
 | R01 | 固定 Gemini 工具事件顺序和身份 | 无 | 测试 | 已验证 | `197ae172a` GEM 首跑 235/0/3（通过/跳过/失败，以下同），临时 HOME 移出 TMPDIR 后基线 238/0/0，补测后 241/0/0，NODE 2396/29/0，node --check 通过。indexed steps、string step、conversation rotation、cancelling 覆盖混排、DB 类型、去重、换代与取消顺序。复用 Live streaming 参数回填及 soft-deny 迟到用例。仅假 CLI，生产不变。 |
 | R02 | 分离有序号和无序号工具的 ID 配对 | R01 | 桥接 | 已验证 | `47dcb1a42` GEM 241/0/0，NODE 2396/29/0，node --check 通过。旧/新 ID 与队列 504 组一致（含未知状态）。onLine 判断点 132→122，pairToolId 6。仅本次发送持有 FIFO，复用 terminal、numericIdx，先收尾再清空。无序号仍按到达次序推断。 |
-| R03 | 分离工具终态结果与拒绝提示的选择 | R01 | 桥接 | 待做 | — |
+| R03 | 分离工具终态结果与拒绝提示的选择 | R01 | 桥接 | 已验证 | `5a561f411` 定向前测 7/0/0，GEM 243/0/0，NODE 2398/29/0，node --check 通过。576 组正文、错误位与提示读取一致。onLine 122→115，resolveTerminalToolResult 7。先去重再按需取提示，记录拒绝后发送。未完成工具保留独立兜底，stderr 时序仅模拟。 |
 | R04 | 固定聊天结束、回放和会话切换行为 | 无 | 测试 | 待做 | — |
 | R05 | 分离流结束时的助手消息定位 | R04 | Webview | 待做 | — |
 | R06 | 分离待处理快照的数据读取 | R04 | Webview | 待做 | — |
