@@ -99,8 +99,10 @@ import {
   resolveImageMimeType,
 } from '../../utils/cli-image-input.js';
 import { reformatFileLineReferences } from '../../utils/file-line-references.js';
+import { createStepUsageTracker, hasDisplayableGeminiUsage, readGeminiUsageFields, STORED_USAGE_DEFAULTS } from './step-usage.js';
 import { withConversationSnapshot } from './conversation-snapshot.js';
 
+export { hasDisplayableGeminiUsage, mapGeminiUsageToCanonical } from './step-usage.js';
 export { _resetSqliteCache, resetSqliteCache, copyBoundedFileSync } from './conversation-snapshot.js';
 
 function logDebug(...args) {
@@ -921,55 +923,6 @@ export function buildGeminiStdinPayload(prompt) {
   })}\n`;
 }
 
-/**
- * Map an agy usage object onto the canonical `[USAGE]` wire shape — the key
- * names every downstream consumer already reads (util/TokenUsageUtils.java,
- * the webview footer's turnUsage reader, claude's emitUsageTag output):
- * `input_tokens` / `output_tokens` / `cache_creation_input_tokens` /
- * `cache_read_input_tokens`, plus an additive `thinking_tokens`. Present
- * fields map verbatim (a reported 0 stays 0); absent fields stay absent, and
- * `total_tokens` (the CLI's own sum, read by no consumer) is not carried.
- *
- * Returns null when the object carries nothing displayable: absent, empty,
- * all-zero, or thinking-only (a figure must be showable in the per-turn
- * footer to be worth recording; thinking rides along on real turns, but a
- * thinking-only report maps to nothing at all). Emitting a stored zero
- * would read as a genuinely free turn — a lie — so an all-zero report maps
- * to nothing too.
- * @param {unknown} usage raw CLI usage object
- * @returns {Record<string, number>|null} canonical usage or null (nothing to emit)
- */
-export function mapGeminiUsageToCanonical(usage) {
-  const mapped = readGeminiUsageFields(usage);
-  return hasDisplayableGeminiUsage(mapped) ? mapped : null;
-}
-
-const GEMINI_FOOTER_COUNTERS = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'];
-
-export function hasDisplayableGeminiUsage(usage) {
-  // A thinking-only snapshot has no visible counters in the footer.
-  return usage && GEMINI_FOOTER_COUNTERS.some(key => usage[key] > 0);
-}
-
-function readGeminiUsageFields(usage) {
-  if (!usage || typeof usage !== 'object') return {};
-  const mapped = {};
-  const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
-  const input = num(usage.input_tokens);
-  const output = num(usage.output_tokens);
-  const cacheCreation = num(usage.cache_creation_input_tokens);
-  const cacheRead = num(usage.cache_read_tokens);
-  const thinking = num(usage.thinking_tokens);
-  if (input !== undefined) mapped.input_tokens = input;
-  if (output !== undefined) mapped.output_tokens = output;
-  // A reported cache-creation figure passes through verbatim instead of
-  // being dropped.
-  if (cacheCreation !== undefined) mapped.cache_creation_input_tokens = cacheCreation;
-  if (cacheRead !== undefined) mapped.cache_read_input_tokens = cacheRead;
-  if (thinking !== undefined) mapped.thinking_tokens = thinking;
-  return mapped;
-}
-
 function readVarint(buf, offset) {
   let result = 0;
   let shift = 0;
@@ -1377,8 +1330,6 @@ export function createCompactionMessage(checkpoint) {
     message: { role: 'user', content: [{ type: 'text', text: summary }] },
   };
 }
-
-const STORED_USAGE_DEFAULTS = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, thinking_tokens: 0 };
 
 /**
  * Extract single-step token usage from a `steps.metadata` protobuf blob.
@@ -2029,27 +1980,7 @@ export async function sendMessage({
       deniedToolText = value;
     }
   };
-  // Collect per-step usage figures for the current turn so CodexMessageHandler's
-  // TurnUsageAccumulator can sum all steps into turnUsage while keeping the
-  // latest step in message.usage and the context ring.
-  const streamStepUsages = new Map();
-  let unnamedStreamStepSeq = 0;
-  let activeUnnamedStreamStep = null;
-  const emittedUsageStepKeys = new Set();
-  let emittedUsageCount = 0;
-  let latestUsageIndex = -1;
-  const emitStepUsageOnce = (stepKey, numericIdx, mappedUsage) => {
-    if (!hasDisplayableGeminiUsage(mappedUsage)) return;
-    if (emittedUsageStepKeys.has(stepKey)) return;
-    emittedUsageStepKeys.add(stepKey);
-    emittedUsageCount += 1;
-    // Delayed earlier steps still belong in the total, but cannot replace the
-    // newer model step already displayed by the context ring.
-    const hasNumericIdx = Number.isFinite(numericIdx);
-    const contextSnapshot = !hasNumericIdx || numericIdx >= latestUsageIndex;
-    if (hasNumericIdx) latestUsageIndex = Math.max(latestUsageIndex, numericIdx);
-    emitUsage(contextSnapshot ? mappedUsage : { ...mappedUsage, contextSnapshot: false });
-  };
+  const stepUsage = createStepUsageTracker(emitUsage);
   const emitFailure = (errorText, details) => {
     if (failureEmitted || hadResult) return;
     failureEmitted = true;
@@ -2186,10 +2117,8 @@ export async function sendMessage({
     const toolStates = new Map();
     // stdout step index -> key of the agent-row call lent to it until its own tool row commits.
     const borrowedCallKeyByStep = new Map();
-    let maxSeenStreamStepIndex = -1;
-    let streamUserStepIdx = -1;
     const streamAgentStepIndices = new Set();
-    const completedStreamStepIndices = new Set();
+    let streamUserStepIdx = -1;
     // stderr offset at each tool's ACTIVE step: its notice can only come after that.
     const toolStderrStart = new Map();
     // shortcut: a tool first seen already finished has no start, so a notice that landed after
@@ -2420,16 +2349,6 @@ export async function sendMessage({
       }
     };
 
-    let hasStoredTurnCounters = false;
-    const emitStoredStepUsage = (idx, usage) => {
-      // Even a zero counter can supersede the cumulative result fallback.
-      hasStoredTurnCounters ||= GEMINI_FOOTER_COUNTERS.some(key => Object.hasOwn(usage, key));
-      const key = String(idx);
-      // The DB owns overlapping fields. Stdout can fill counters that the
-      // stored snapshot has not recorded for this step.
-      emitStepUsageOnce(key, idx, { ...STORED_USAGE_DEFAULTS, ...streamStepUsages.get(key), ...usage });
-    };
-
     const emitSettledDbUsages = (snapshot) => {
       if (!snapshot || snapshot.conversationId !== polledSessionId) return;
       const boundary = turnBoundary(snapshot);
@@ -2437,11 +2356,8 @@ export async function sendMessage({
         if (idx <= boundary) continue;
         // A higher index can arrive before the preceding step's terminal update.
         // Keep partial counters open for that update instead of publishing zeros.
-        const hasCompleteStoredBaseline = Object.hasOwn(usage, 'input_tokens') && Object.hasOwn(usage, 'output_tokens');
-        const settled = completedStreamStepIndices.has(idx) || (maxSeenStreamStepIndex > idx
-          && hasCompleteStoredBaseline && !streamStepUsages.has(String(idx)));
-        if (!settled) continue;
-        if (hasStoredTurnBoundary(snapshot) || streamAgentStepIndices.has(idx)) emitStoredStepUsage(idx, usage);
+        if (!stepUsage.isSettled(idx, usage)) continue;
+        if (hasStoredTurnBoundary(snapshot) || streamAgentStepIndices.has(idx)) stepUsage.emitStored(idx, usage);
       }
     };
 
@@ -2450,15 +2366,10 @@ export async function sendMessage({
       const hasUserBoundary = snapshot && hasStoredTurnBoundary(snapshot);
       for (const [idx, usage] of snapshot?.usageByIdx ?? []) {
         if (idx > boundary && (hasUserBoundary || streamAgentStepIndices.has(idx))) {
-          emitStoredStepUsage(idx, usage);
+          stepUsage.emitStored(idx, usage);
         }
       }
-      for (const [key, usage] of streamStepUsages) {
-        const idx = /^-?\d+$/.test(key) ? Number(key) : null;
-        if (idx !== null && (idx <= boundary || (snapshot?.usageByIdx.has(idx)
-          && (hasUserBoundary || streamAgentStepIndices.has(idx))))) continue;
-        emitStepUsageOnce(key, idx, usage);
-      }
+      stepUsage.finishStream(boundary, snapshot?.usageByIdx, hasUserBoundary, streamAgentStepIndices);
       return boundary;
     };
 
@@ -2584,13 +2495,8 @@ export async function sendMessage({
         toolStderrStart.clear();
         pendingUnnamedToolIds.length = 0;
         streamUserStepIdx = -1;
-        maxSeenStreamStepIndex = -1;
         streamAgentStepIndices.clear();
-        completedStreamStepIndices.clear();
-        streamStepUsages.clear();
-        activeUnnamedStreamStep = null;
-        emittedUsageStepKeys.clear();
-        latestUsageIndex = -1;
+        stepUsage.resetConversation();
         emittedTextByStep.clear();
         lastAgentStepIndex = null;
         if (!keepStreamedText) {
@@ -2784,33 +2690,13 @@ export async function sendMessage({
             ? polledSessionId === requestedSessionId && numericIdx <= preseededMaxStepIdx
             : numericIdx <= turnBoundary(cachedDbSnapshot));
           if (previousStep) return;
-          let usageStepKey = null;
-          if (step.step_type === 'agent_response') {
-            const fields = readGeminiUsageFields(step.usage);
-            const hasUsage = Object.keys(fields).length > 0;
-            if (step.step_index != null) {
-              usageStepKey = String(step.step_index);
-            } else if (activeUnnamedStreamStep !== null || hasUsage) {
-              // An unindexed terminal record completes the current unindexed
-              // model step, including when it omits counters sent while ACTIVE.
-              usageStepKey = activeUnnamedStreamStep ?? `unnamed-${++unnamedStreamStepSeq}`;
-              activeUnnamedStreamStep = terminal ? null : usageStepKey;
-            }
-            // Store the current update before a DB poll can settle this step.
-            if (usageStepKey !== null && hasUsage) {
-              streamStepUsages.set(usageStepKey, { ...streamStepUsages.get(usageStepKey), ...fields });
-            }
-          }
-          if (typeof step.step_index === 'number') {
-            if (step.step_index > maxSeenStreamStepIndex) {
-              maxSeenStreamStepIndex = step.step_index;
-            }
+          const usageStepKey = stepUsage.record(step, terminal);
+          if (numericIdx !== null) {
             const newUserBoundary = step.step_type === 'user_input' && step.step_index > streamUserStepIdx;
             const newModelStep = step.step_type === 'agent_response' && !streamAgentStepIndices.has(step.step_index);
             if (newUserBoundary) streamUserStepIdx = step.step_index;
             if (step.step_type === 'agent_response') {
               streamAgentStepIndices.add(step.step_index);
-              if (terminal) completedStreamStepIndices.add(step.step_index);
             }
             if ((newUserBoundary || (newModelStep && borrowedCallKeyByStep.size > 0))
               && cachedDbSnapshot?.conversationId === polledSessionId) {
@@ -2826,11 +2712,8 @@ export async function sendMessage({
           // Once stdout usage is emitted it cannot be amended. Consult the DB
           // before settlement even when thinking and its periodic poll are off.
           // An earlier read (for a tool) may have cached only part of this step's counters.
-          const cachedStepUsage = numericIdx === null ? undefined : cachedDbSnapshot?.usageByIdx.get(numericIdx);
-          const hasPartialCachedUsage = Boolean(cachedStepUsage)
-            && !(Object.hasOwn(cachedStepUsage, 'input_tokens') && Object.hasOwn(cachedStepUsage, 'output_tokens'));
-          const settlesStreamUsage = terminal && usageStepKey !== null
-            && (streamStepUsages.has(usageStepKey) || hasPartialCachedUsage);
+          const settlesStreamUsage = terminal && stepUsage.needsSnapshot(usageStepKey,
+            numericIdx === null ? undefined : cachedDbSnapshot?.usageByIdx.get(numericIdx));
           let currentDbSnapshot = cachedDbSnapshot;
           if (watchedStep && (step.step_type === 'tool' || settlesStreamUsage || needsIdleDbReads())) {
             // A step's first line (and any tool event) is read unthrottled so
@@ -2865,9 +2748,7 @@ export async function sendMessage({
               emitJsonStringMarker('[CONTENT_DELTA]', step.text_delta);
             }
             if (terminal && usageStepKey !== null) {
-              const storedUsage = currentDbSnapshot?.usageByIdx.get(numericIdx);
-              if (storedUsage) emitStoredStepUsage(numericIdx, storedUsage);
-              else emitStepUsageOnce(usageStepKey, numericIdx, streamStepUsages.get(usageStepKey));
+              stepUsage.settle(usageStepKey, numericIdx, currentDbSnapshot?.usageByIdx.get(numericIdx));
             }
           } else if (step.step_type === 'tool') {
             lastAgentStepIndex = null;
@@ -3027,7 +2908,7 @@ export async function sendMessage({
           // row in the ENTIRE conversation database (across all tool calls and all prior
           // turns), which inflates the context ring to tens of millions of tokens on long
           // sessions. Emitting each `step_type = 15` step of the current turn (`idx > maxUserIdx`
-          // in `.db`, or `streamStepUsages` from `step_update.usage`) lets Java's
+          // in `.db`, or counters from `step_update.usage`) lets Java's
           // TurnUsageAccumulator sum all steps of this turn into `turnUsage` while keeping
           // the latest step in `message.usage` and the context ring.
           const convIdForUsage = polledSessionId;
@@ -3040,12 +2921,7 @@ export async function sendMessage({
           // Without a stdout user step, rows already stored before the send are the previous turn's.
           const usageBoundary = finishConversationUsage(dbTurnSnapshot);
           // A resumed conversation's aggregate includes earlier turns.
-          if (emittedUsageCount === 0 && !hasStoredTurnCounters && !requestedSessionId) {
-            const fallbackResultUsage = mapGeminiUsageToCanonical(res.usage);
-            if (fallbackResultUsage) {
-              emitStepUsageOnce('result-fallback', null, fallbackResultUsage);
-            }
-          }
+          if (!requestedSessionId) stepUsage.emitFallback(res.usage);
           const finalSessionId = polledSessionId;
           // Print mode's own stream close uses a canned ERROR after the
           // answer is already in result.response. That is not a failed turn.

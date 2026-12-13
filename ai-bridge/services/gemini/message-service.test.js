@@ -5732,3 +5732,35 @@ test('an empty answer with no checkpoint keeps the plain empty-turn close (no in
   assert.equal(cards.length, 0, 'no checkpoint means no summary card');
   assert.equal(finalPayload(stdout).success, true);
 });
+
+test('indexed ERROR replay and unindexed ERROR preserve usage order and partial counters', async () => {
+  const step = (step_index, state, usage, text_delta) => ({
+    event: 'step_update', step_update: { step_index, state, usage, text_delta, step_type: 'agent_response' },
+  });
+  const { stdout, stderr } = await runService({
+    mode: 'custom-hang', thinking: false, postResultKillDelayMs: 100, timeoutMs: 8000,
+    customLines: [
+      step(1, 'ACTIVE', { input_tokens: 14 }, 'first'),
+      step(1, 'ERROR', { output_tokens: 2 }),
+      step(1, 'ERROR', { output_tokens: 2 }),
+      step(undefined, 'ACTIVE', { input_tokens: 22, cache_read_tokens: 3 }, 'second'),
+      step(undefined, 'ERROR', { output_tokens: 4 }),
+      { event: 'result', result: { status: 'SUCCESS', response: 'firstsecond', usage: { input_tokens: 99 } } },
+    ],
+  });
+  assert.equal(finalPayload(stdout)?.success, true, stderr);
+  assert.deepEqual(protocolLines(stdout).filter(line => /^\[(CONTENT_DELTA|USAGE|STREAM_END)\]/.test(line)), [
+    '[CONTENT_DELTA] "first"',
+    '[USAGE] {"input_tokens":14,"output_tokens":2}',
+    '[CONTENT_DELTA] "second"',
+    '[USAGE] {"input_tokens":22,"cache_read_input_tokens":3,"output_tokens":4}',
+    '[STREAM_END]',
+  ]);
+});
+
+test('a cancelled print turn emits no usage or stream markers', async t => {
+  const { sendMessage } = await import('./message-service.js');
+  const log = t.mock.method(console, 'log', () => {});
+  assert.deepEqual(await sendMessage({}, { signal: AbortSignal.abort() }), { outcome: 'cancelled' });
+  assert.equal(log.mock.callCount(), 0);
+});
