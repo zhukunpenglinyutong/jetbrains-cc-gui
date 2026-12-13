@@ -4836,6 +4836,16 @@ test('extractToolCallFromBlob and extractStepToolCalls decode step_type=132 and 
   assert.equal(extractStepToolCalls(15, buildAgentToolStepPayload([blob1, blob2])).length, 2);
 });
 
+test('stored agent steps retain ordered calls before a truncated field without accepting string step types', () => {
+  const calls = ['first', 'second'].map(callId => ({ callId, name: 'edit_file', input: { text: '答🧩' } }));
+  const payload = buildAgentToolStepPayload(calls.map(({ callId, name, input }) =>
+    buildCallBlob({ callId, name, args: input })));
+  const partial = new Uint8Array(Buffer.concat([payload, Buffer.from([0xa2, 0x01, 0x80])]));
+  assert.deepEqual(extractStepToolCalls(15, partial), calls);
+  assert.deepEqual(extractStepToolCalls('15', partial), []);
+  assert.deepEqual(extractStepToolCalls(15, payload.subarray(0, -1)), []);
+});
+
 test('Live streaming enriches stripped edit_file parameters from DB on ACTIVE/DONE and handles same-file parallel edits', async () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'gemini-live-edit-params-'));
   try {
