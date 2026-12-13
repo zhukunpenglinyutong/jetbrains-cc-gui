@@ -251,8 +251,6 @@ export function useChatComputations({
   const toolScope = useMemo(() => streamingActive ? { currentProvider, currentSessionId, getContentBlocks } : null,
     [streamingActive, currentProvider, currentSessionId, getContentBlocks]);
   const toolMessages = useToolMessages(messages, toolScope);
-  // Rewind counts and indexes refer to visible rows, which can differ from the raw transcript.
-  const rewindMessages = useToolMessages(mergedMessages, currentProvider === 'claude' ? toolScope : null);
   const rawResults = useMemo(() => new WeakMap<ClaudeRawMessage, { results: ToolResultEntry[]; ids: string[] }>(), [currentSessionId]);
   const previousSnapshot = useRef<ToolResultSnapshot | null>(null);
   const { toolResults, repeated } = useMemo(() => {
@@ -375,10 +373,14 @@ export function useChatComputations({
       (id) => toolResults.get(id)?.result);
   }, [todoScopeMessages, getContentBlocks, streamingActive, currentProvider, toolResults]);
 
+  // The visible row map is independent of the raw receipt index. Reuse it
+  // only when its own immutable prefix and tool-free tail are unchanged.
+  const visibleToolMessages = useToolMessages(mergedMessages,
+    currentProvider === 'claude' || repeated.size ? toolScope : null);
   const canRewindFromMessageIndex = useCallback(
     (userMessageIndex: number) => {
-      if (userMessageIndex < 0 || userMessageIndex >= rewindMessages.length) return false;
-      const current = rewindMessages[userMessageIndex];
+      if (userMessageIndex < 0 || userMessageIndex >= visibleToolMessages.length) return false;
+      const current = visibleToolMessages[userMessageIndex];
       if (current.type !== 'user') return false;
       if ((current.content || '').trim() === '[tool_result]') return false;
       // A steered row is an insert into the running turn, not a turn start:
@@ -391,8 +393,8 @@ export function useChatComputations({
           return false;
         }
       }
-      for (let i = userMessageIndex + 1; i < rewindMessages.length; i += 1) {
-        const msg = rewindMessages[i];
+      for (let i = userMessageIndex + 1; i < visibleToolMessages.length; i += 1) {
+        const msg = visibleToolMessages[i];
         // A steered row does not end the turn: the tool calls after it still
         // belong to the same turn, so keep scanning past it.
         if (msg.type === 'user' && !isSteeredUserMessage(msg)) break;
@@ -404,22 +406,22 @@ export function useChatComputations({
       }
       return false;
     },
-    [rewindMessages, getContentBlocks],
+    [visibleToolMessages, getContentBlocks],
   );
 
   const rewindableMessages = useMemo((): RewindableMessage[] => {
     if (currentProvider !== 'claude') return [];
     const result: RewindableMessage[] = [];
-    for (let i = 0; i < rewindMessages.length - 1; i++) {
+    for (let i = 0; i < visibleToolMessages.length - 1; i++) {
       if (!canRewindFromMessageIndex(i)) continue;
-      const message = rewindMessages[i];
+      const message = visibleToolMessages[i];
       const content = message.content || getMessageText(message);
       const timestamp = message.timestamp ? formatTime(message.timestamp) : undefined;
-      const messagesAfterCount = rewindMessages.length - i - 1;
+      const messagesAfterCount = visibleToolMessages.length - i - 1;
       result.push({ messageIndex: i, message, displayContent: content, timestamp, messagesAfterCount });
     }
     return result;
-  }, [rewindMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
+  }, [visibleToolMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
 
   const sessionTitle = useMemo(() => deriveSessionTitle({
     customSessionTitle,
@@ -434,13 +436,16 @@ export function useChatComputations({
   // source arrays and must not inherit the display projection's row numbers.
   const displayedLookup = useRef<DisplayedLookup | null>(null);
   const findDisplayedResult = useMemo(() => {
-    const lookup = displayToolResults(repeated, toolMessages, mergedMessages, getContentBlocks, findToolResult);
-    if (lookup === findToolResult) return lookup;
+    const lookup = displayToolResults(repeated, toolMessages, visibleToolMessages, getContentBlocks, findToolResult);
+    if (lookup === findToolResult) {
+      displayedLookup.current = null;
+      return lookup;
+    }
     displayedLookup.current = keepDisplayedLookup(
-      displayedLookup.current, lookup, findToolResult, repeated, mergedMessages, getContentBlocks,
+      displayedLookup.current, lookup, findToolResult, repeated, visibleToolMessages, getContentBlocks,
     );
     return displayedLookup.current.lookup;
-  }, [repeated, toolMessages, mergedMessages, getContentBlocks, findToolResult]);
+  }, [repeated, toolMessages, visibleToolMessages, getContentBlocks, findToolResult]);
 
   return {
     findToolResult: findDisplayedResult,
