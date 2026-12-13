@@ -2143,6 +2143,18 @@ export async function sendMessage({
     // has not arrived yet. Interleaved unnamed tools (ACTIVE A, ACTIVE B,
     // DONE A, ERROR B) pair in start order, not "most recent wins".
     const pendingUnnamedToolIds = [];
+    const pairToolId = (stepIndex, terminal) => {
+      if (stepIndex !== undefined && stepIndex !== null) {
+        return conversationGeneration ? `${conversationGeneration}:${stepIndex}` : String(stepIndex);
+      }
+      if (terminal && pendingUnnamedToolIds.length) return pendingUnnamedToolIds.shift();
+
+      // A terminal-only step gets its own ID without leaving an open entry.
+      const id = `tool-${emittedToolUseIds.size + 1}`;
+      if (!terminal) pendingUnnamedToolIds.push(id);
+      return id;
+    };
+
     const activeInvokeSubagentCalls = new Set();
     const subagentStartTimes = new Map();
     const deferredInvokeSubagentCalls = new Set();
@@ -2757,22 +2769,7 @@ export async function sendMessage({
             //   ACTIVE: { step_index, state:"ACTIVE", step_type:"tool", tool_name, tool_info:{ name, parameters } }
             //   DONE:   ... tool_info:{ name, parameters, output: "<string>" }
             //   ERROR:  ... tool_info:{ name, parameters, error:{ type:"TOOL_ERROR", message } }
-            const hasIndex = step.step_index !== undefined && step.step_index !== null;
-            let toolIndex;
-            if (hasIndex) {
-              toolIndex = conversationGeneration ? `${conversationGeneration}:${step.step_index}` : String(step.step_index);
-            } else if (step.state === 'DONE' || step.state === 'ERROR') {
-              // Terminal state of an unnamed tool: pair with the oldest
-              // still-pending tool_use; mint a fresh unique id only when no
-              // ACTIVE step announced one.
-              if (!pendingUnnamedToolIds.length) {
-                pendingUnnamedToolIds.push(`tool-${emittedToolUseIds.size + 1}`);
-              }
-              toolIndex = pendingUnnamedToolIds.shift();
-            } else {
-              toolIndex = `tool-${emittedToolUseIds.size + 1}`;
-              pendingUnnamedToolIds.push(toolIndex);
-            }
+            const toolIndex = pairToolId(step.step_index, terminal);
             const previousTool = toolStates.get(toolIndex);
             if (step.state === 'ACTIVE' && emittedToolResultIds.has(toolIndex)) return;
             const streamToolName = step.tool_name || step.tool_info?.name || previousTool?.streamToolName || '';
@@ -2780,18 +2777,17 @@ export async function sendMessage({
             // delivered by ACTIVE while allowing newer fields to replace them.
             const toolParams = mergeToolInputParams(previousTool?.streamParams, step.tool_info?.parameters);
 
-            const isKnownState = step.state === 'ACTIVE' || step.state === 'DONE' || step.state === 'ERROR';
+            const isKnownState = step.state === 'ACTIVE' || terminal;
             if (!isKnownState) {
               console.error(`[gemini] unknown tool step state: ${String(step.state)}`);
             }
-            const stepIdxNum = typeof step.step_index === 'number' ? step.step_index : null;
             const storedCall = resolveStoredToolCall({
-              stepIndex: stepIdxNum, toolName: streamToolName, streamParams: toolParams, snapshot: currentDbSnapshot,
+              stepIndex: numericIdx, toolName: streamToolName, streamParams: toolParams, snapshot: currentDbSnapshot,
             });
             const toolName = streamToolName || storedCall?.name || 'tool';
             const normalizedToolName = toolName.toLowerCase().trim();
             if ((normalizedToolName === 'manage_subagent' || normalizedToolName === 'manage_subagents')
-                && (step.state === 'DONE' || step.state === 'ERROR')) {
+                && terminal) {
               applyManageSubagentLiveness(
                 trackedSubagentConversationIds,
                 extractToolResultText(step.tool_info?.output),
@@ -2833,7 +2829,7 @@ export async function sendMessage({
               toolStates.set(toolIndex, {
                 toolName,
                 streamToolName,
-                stepIndex: stepIdxNum,
+                stepIndex: numericIdx,
                 streamParams: toolParams,
                 emittedInput: resolvedToolParams,
                 hadStoredCall: Boolean(storedCall),
@@ -2852,7 +2848,7 @@ export async function sendMessage({
                 emitToolUseMessage({ id: toolIndex, name: toolName, input: resolvedToolParams });
               }
             }
-            if ((step.state === 'DONE' || step.state === 'ERROR') && !emittedToolResultIds.has(toolIndex)) {
+            if (terminal && !emittedToolResultIds.has(toolIndex)) {
               emittedToolResultIds.add(toolIndex);
               const err = step.tool_info?.error;
               let resultText = err?.message
