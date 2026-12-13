@@ -950,13 +950,13 @@ class SubagentHistoryService {
         }
         String responseJson = GSON.toJson(response);
         String payload = JsUtils.escapeJs(responseJson);
-        if (payload.length() <= HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT) {
+        if (payload.length() <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT) {
             context.callJavaScript("onSubagentHistoryLoaded", payload);
             return;
         }
 
         String transferId = UUID.randomUUID().toString();
-        List<String> chunks = HistoryMessageInjector.splitHistoryPayload(responseJson);
+        List<String> chunks = HistoryPayloadSplitter.splitHistoryPayload(responseJson);
         for (int i = 0; i < chunks.size(); i++) {
             context.callJavaScript(
                     "onSubagentHistoryChunk",
