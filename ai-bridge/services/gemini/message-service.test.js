@@ -386,7 +386,17 @@ if (process.env.SVC_THINKING) {
 if (process.env.SVC_POST_RESULT_KILL_DELAY_MS) {
   sendOptions.postResultKillDelayMs = Number(process.env.SVC_POST_RESULT_KILL_DELAY_MS);
 }
-await sendMessage(sendOptions);
+if (process.env.SVC_ABORT_ON_TOOL === '1') {
+  const controller = new AbortController();
+  const log = console.log;
+  console.log = (line, ...rest) => {
+    log(line, ...rest);
+    if (String(line).startsWith('[MESSAGE]') && line.includes('"tool_use"')) controller.abort();
+  };
+  console.log(JSON.stringify(await sendMessage(sendOptions, { signal: controller.signal })));
+} else {
+  await sendMessage(sendOptions);
+}
 `;
 
 /**
@@ -1589,6 +1599,54 @@ test('interleaved unnamed tools pair in start order, not most-recent-wins (R-3)'
   assert.equal(toolResults[1].is_error, true, 'ERROR pairs with the second ACTIVE (run_command)');
   assert.match(toolResults[1].content, /TOOL_ERROR: denied/);
   assert.equal(finalPayload(stdout).success, true);
+});
+
+function toolTimeline(stdout) {
+  return protocolLines(stdout)
+    .filter(line => /^\[(MESSAGE|SESSION_ID|STREAM_END|MESSAGE_END)\]/.test(line))
+    .flatMap(line => line.startsWith('[MESSAGE]') ? decodeStringMarker(line).message.content : [line]);
+}
+
+test('indexed steps bypass the unnamed queue and terminal-only tools retain arrival order', async () => {
+  const tool = (step_index, state, path, fields = {}) => ({ event: 'step_update', step_update: {
+    step_index, state, step_type: 'tool', tool_name: 'read_file', tool_info: { parameters: { path }, ...fields },
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: false, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      tool(undefined, 'ACTIVE', 'a'), tool(0, 'ACTIVE', 'zero'), tool(null, 'ACTIVE', 'b'),
+      tool('7', 'DONE', 'seven', { output: 'seven' }),
+      tool(0, 'DONE', 'zero', { output: 'zero' }),
+      tool(0, 'ERROR', 'zero', { output: 'duplicate' }), tool(0, 'ACTIVE', 'stale'),
+      tool(null, 'DONE', 'a', { output: 'alpha' }),
+      tool(undefined, 'ERROR', 'b', { output: 'failed' }),
+      tool(null, 'DONE', 'c', { output: '  ' }), tool(null, 'DONE', 'c', { output: '  ' }),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  const use = (id, path) => ({ type: 'tool_use', id, name: 'read_file', input: { path } });
+  const result = (tool_use_id, content, is_error = false) => ({ type: 'tool_result', tool_use_id, content, is_error });
+  assert.deepEqual(toolTimeline(stdout), [
+    use('tool-1', 'a'), use('0', 'zero'), use('tool-3', 'b'), use('7', 'seven'),
+    result('7', 'seven'), result('0', 'zero'), result('tool-1', 'alpha'), result('tool-3', 'failed', true),
+    use('tool-5', 'c'), result('tool-5', '  '), use('tool-6', 'c'), result('tool-6', '  '),
+    '[STREAM_END]', '[MESSAGE_END]',
+  ]);
+});
+
+test('cancelling an active print tool closes it before the stream ends', async () => {
+  const { stdout, timedOut } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
+    extraEnv: { SVC_ABORT_ON_TOOL: '1' }, customLines: [
+      { event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_file' } },
+    ],
+  });
+  assert.equal(timedOut, false);
+  assert.deepEqual(toolTimeline(stdout), [
+    { type: 'tool_use', id: '1', name: 'read_file', input: {} },
+    { type: 'tool_result', tool_use_id: '1', content: 'interrupted', is_error: true },
+    '[STREAM_END]', '[MESSAGE_END]',
+  ]);
+  assert.equal(markers(stdout, 'SEND_ERROR').length, 0);
+  assert.deepEqual(JSON.parse(protocolLines(stdout).at(-1)), { outcome: 'cancelled' });
 });
 
 test('a materialized image attachment reaches the prompt (P-9 glue)', async () => {
@@ -5035,6 +5093,27 @@ test('A later terminal step fills stripped arguments without replaying a success
   assert.equal(blocks.filter(block => block.type === 'tool_result').length, 1);
 });
 
+test('a string step index identifies a tool without borrowing the numeric database row', async () => {
+  const home = makeTempDir('gemini-string-index-');
+  const convId = 'e1220000-0000-4000-8000-000000000013';
+  const call = buildCallBlob({ callId: 'numeric', name: 'edit_file', args: { Path: '/numeric' } });
+  createConversationDbRows(home, convId, [
+    { idx: 0, stepType: 14, payload: Buffer.alloc(0) },
+    { idx: 2, stepType: 132, payload: buildToolStepPayload(call) },
+  ]);
+  const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, thinking: false,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: convId },
+      { event: 'step_update', step_update: { step_index: '2', step_type: 'tool', state: 'DONE', tool_name: 'edit_file' } },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  assert.deepEqual(messageMarkers(stdout), [
+    { type: 'tool_use', id: '2', name: 'edit_file', input: {} },
+    { type: 'tool_result', tool_use_id: '2', content: '', is_error: false },
+  ]);
+});
+
 test('An exact tool row can identify an unnamed terminal update after stdout settles it', async () => {
   const home = makeTempDir('gemini-late-tool-name-');
   const convId = 'e1220000-0000-4000-8000-000000000012';
@@ -5129,14 +5208,17 @@ test('A conversation rotation keeps recycled indices independent and ignores lat
       { event: 'init', conversation_id: oldId },
       step(oldId, 0, 'user_input'),
       step(oldId, 1, 'agent_response', { state: 'ACTIVE', usage: { input_tokens: 100 }, text_delta: 'Earlier' }),
-      tool(oldId, '/proj/old.ts'),
+      step(oldId, 2, 'tool', { state: 'ACTIVE', tool_name: 'read_file', tool_info: { parameters: { Path: '/proj/old.ts' } } }),
+      step(oldId, null, 'tool', { state: 'ACTIVE', tool_name: 'list' }),
       { event: 'init', conversation_id: newId },
       step(newId, 0, 'user_input'),
       step(oldId, 50, 'user_input'),
       step(oldId, 51, 'agent_response', { usage: { input_tokens: 999 }, text_delta: 'Stale text' }),
       { event: 'result', result: { conversation_id: oldId, status: 'SUCCESS', response: 'Stale result.' } },
       step(newId, 1, 'agent_response', { usage: { input_tokens: 200 } }),
+      tool(oldId, '/proj/stale.ts'),
       tool(newId, '/proj/new.ts'),
+      step(newId, null, 'tool', { tool_name: 'list', tool_info: { output: 'fresh' } }),
       { event: 'result', result: { conversation_id: newId, status: 'SUCCESS', response: 'Earlier is a separate answer' } },
     ],
   });
@@ -5145,12 +5227,19 @@ test('A conversation rotation keeps recycled indices independent and ignores lat
     [{ input_tokens: 100 }, { input_tokens: 200 }]);
   assert.equal(finalPayload(stdout)?.sessionId, newId);
   assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Earlier', 'Earlier is a separate answer']);
-  const blocks = messageMarkers(stdout);
-  const uses = blocks.filter(block => block.type === 'tool_use');
-  assert.deepEqual(uses.map(block => block.input.Path), ['/proj/old.ts', '/proj/new.ts']);
-  assert.notEqual(uses[0].id, uses[1].id);
-  assert.deepEqual(blocks.filter(block => block.type === 'tool_result').map(block => block.tool_use_id),
-    uses.map(block => block.id));
+  assert.deepEqual(toolTimeline(stdout), [
+    `[SESSION_ID] ${oldId}`,
+    { type: 'tool_use', id: '2', name: 'read_file', input: { Path: '/proj/old.ts' } },
+    { type: 'tool_use', id: 'tool-2', name: 'list', input: {} },
+    { type: 'tool_result', tool_use_id: '2', content: 'interrupted', is_error: true },
+    { type: 'tool_result', tool_use_id: 'tool-2', content: 'interrupted', is_error: true },
+    `[SESSION_ID] ${newId}`,
+    { type: 'tool_use', id: '1:2', name: 'read_file', input: { Path: '/proj/new.ts' } },
+    { type: 'tool_result', tool_use_id: '1:2', content: '', is_error: false },
+    { type: 'tool_use', id: 'tool-4', name: 'list', input: {} },
+    { type: 'tool_result', tool_use_id: 'tool-4', content: 'fresh', is_error: false },
+    '[STREAM_END]', '[MESSAGE_END]',
+  ]);
 });
 
 test('A resumed turn drops replayed stdout tools and text from before its user step', async () => {
