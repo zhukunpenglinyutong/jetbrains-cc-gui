@@ -3,6 +3,8 @@ import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { useWindowCallbacks } from './useWindowCallbacks.js';
 import type { UseWindowCallbacksOptions } from './useWindowCallbacks.js';
 import type { ClaudeMessage, CodexHistoryPageInfo } from '../types/index.js';
+import { finishSessionTransition, prepareSessionTransition } from '../utils/sessionTransitionState';
+import { clearPendingStreamStart, markPendingStreamStart } from '../utils/streamLifecycle';
 import { forceWebviewRepaint } from '../utils/forceWebviewRepaint.js';
 import { CODEX_SUBAGENT_STATUS_SETTLED_EVENT, trackCodexStatusRequest, trackCodexSubagentTasks } from '../utils/codexStatusRequestTracker';
 import type { SubagentHistoryResponse } from '../types/subagent';
@@ -1948,6 +1950,66 @@ describe('useWindowCallbacks integration', () => {
   // ===== onStreamEnd idempotency (dual-path delivery) =====
 
   describe('onStreamEnd idempotency', () => {
+    const completed = () => vi.mocked(window.sendToJava!).mock.calls.filter(
+      ([event]) => event === 'tab_status_changed:{"status":"completed"}',
+    );
+
+    it('finishes A during switch preparation and ignores its late end while B streams', () => {
+      const { opts, buffer } = createOptsWithMessages([]);
+      renderHook(() => useWindowCallbacks(opts));
+      act(() => {
+        window.setSessionId!('A');
+        window.onStreamStart!();
+        window.onContentDelta!('first');
+      });
+      try {
+        window.__sessionTransitioning = true;
+        prepareSessionTransition('B', () => {});
+        act(() => window.onStreamEnd!(10));
+        expect(buffer.current).toMatchObject([{ content: 'first', __turnId: 1, isStreaming: false }]);
+        expect(completed()).toHaveLength(1);
+      } finally {
+        finishSessionTransition();
+        window.__sessionTransitioning = false;
+      }
+
+      act(() => {
+        window.clearMessages!();
+        window.setSessionId!('B');
+        window.onStreamStart!();
+        window.onContentDelta!('second');
+      });
+      vi.mocked(opts.setLoading).mockClear();
+      act(() => window.onStreamEnd!('10'));
+      expect(opts.isStreamingRef.current).toBe(true);
+      expect(opts.setLoading).not.toHaveBeenCalled();
+      expect(completed()).toHaveLength(1);
+      act(() => {
+        window.onStreamEnd!(11);
+        window.onStreamEnd!(11);
+      });
+      expect(buffer.current).toMatchObject([{ content: 'second', __turnId: 2, isStreaming: false }]);
+      expect(opts.setLoading).toHaveBeenCalledExactlyOnceWith(false);
+      expect(completed()).toHaveLength(2);
+    });
+
+    it.each([['codex', 1], ['claude', 0]] as const)(
+      'keeps a new submission pending during a late %s end without an active stream',
+      (provider, notifications) => {
+        const opts = createOptions({ currentProviderRef: { current: provider } });
+        renderHook(() => useWindowCallbacks(opts));
+        markPendingStreamStart('new-send');
+        try {
+          act(() => window.onStreamEnd!(10));
+          expect(window.__pendingStreamClientMessageId).toBe('new-send');
+          expect(opts.setLoading).not.toHaveBeenCalled();
+          expect(completed()).toHaveLength(notifications);
+        } finally {
+          clearPendingStreamStart();
+        }
+      },
+    );
+
     it('second onStreamEnd for same turn is ignored', () => {
       const opts = createOptions();
       // Simulate streaming state

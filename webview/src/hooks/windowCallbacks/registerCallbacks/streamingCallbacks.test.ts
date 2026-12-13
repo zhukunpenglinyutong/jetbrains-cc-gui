@@ -145,6 +145,20 @@ describe('stream callback ordering across stops', () => {
     expect(setLoading).toHaveBeenCalledTimes(2);
   });
 
+  it('finalizes a stalled stream once at 60 seconds and preserves the last delta', () => {
+    const { getMessages, setLoading } = createHarness([], 0);
+    window.onStreamStart!();
+    window.onContentDelta!('partial');
+    vi.advanceTimersByTime(59_999);
+    expect(setLoading).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(window.__stallWatchdogInterval).toBeNull();
+    window.onStreamEnd!(-1);
+    vi.advanceTimersByTime(60_000);
+    expect(setLoading).toHaveBeenCalledExactlyOnceWith(false);
+    expect(getMessages()).toMatchObject([{ content: 'partial', __turnId: 1, isStreaming: false }]);
+  });
+
   it.each(['applied', 'buffered'])('ignores a late numbered end when stop closes the %s snapshot', (stage) => {
     const { refs } = createHarness([], 0);
     window.onStreamStart!();
@@ -686,6 +700,45 @@ describe('onStreamEnd append guard for a pending backend snapshot', () => {
     expect(finalized.content).toBe('полный ответ');
     expect((finalized.raw as { message: { content: Array<{ text: string }> } }).message.content[0].text)
       .toBe('полный ответ');
+  });
+
+  it.each([0, 4])('relocates the stamped turn when history shifts index %i before commit', index => {
+    const history: ClaudeMessage = { type: 'assistant', content: 'same', __turnId: 1, raw: { uuid: 'old' } };
+    const question: ClaudeMessage = { type: 'user', content: 'again' };
+    harness = createHarness([history, question, {
+      type: 'assistant', content: 'same', __turnId: 2, isStreaming: true, raw: { uuid: 'live' },
+    }], 2);
+    harness.refs.isStreamingRef.current = true;
+    harness.refs.streamingTurnIdRef.current = 2;
+    harness.refs.streamingMessageIndexRef.current = index;
+    harness.refs.streamingContentRef.current = 'same plus tail';
+    const commit = harness.deferDuring(() => window.onStreamEnd!(1));
+    commit();
+    expect(harness.getMessages()).toMatchObject([
+      history, question,
+      { content: 'same plus tail', __turnId: 2, raw: { uuid: 'live' }, isStreaming: false },
+    ]);
+  });
+
+  it.each([true, false])('uses an untagged last assistant only while streaming (%s)', isStreaming => {
+    const row: ClaudeMessage = { type: 'assistant', content: 'same', isStreaming };
+    harness = createHarness([row], 2);
+    harness.refs.isStreamingRef.current = true;
+    harness.refs.streamingTurnIdRef.current = 2;
+    window.__pendingUpdateJson = JSON.stringify([{ type: 'assistant', content: 'same plus tail' }]);
+    window.onStreamEnd!(1);
+    const final = { type: 'assistant', content: 'same plus tail', isStreaming: false, __turnId: 2 };
+    expect(harness.getMessages()).toMatchObject(isStreaming ? [final] : [row, final]);
+  });
+
+  it('leaves an older stamped turn untouched even if its UUID matches the pending assistant', () => {
+    const old: ClaudeMessage = { type: 'assistant', content: 'old', __turnId: 1, raw: { uuid: 'same' } };
+    harness = createHarness([old], 2);
+    harness.refs.isStreamingRef.current = true;
+    harness.refs.streamingTurnIdRef.current = 2;
+    window.__pendingUpdateJson = JSON.stringify([{ ...old, content: 'late' }]);
+    window.onStreamEnd!(1);
+    expect(harness.getMessages()).toEqual([old]);
   });
 
   it('does not overwrite another assistant at a stale but valid index', () => {

@@ -31,7 +31,7 @@
 | R01 | 固定 Gemini 工具事件顺序和身份 | 无 | 测试 | 已验证 | `197ae172a` GEM 首跑 235/0/3（通过/跳过/失败，以下同），临时 HOME 移出 TMPDIR 后基线 238/0/0，补测后 241/0/0，NODE 2396/29/0，node --check 通过。indexed steps、string step、conversation rotation、cancelling 覆盖混排、DB 类型、去重、换代与取消顺序。复用 Live streaming 参数回填及 soft-deny 迟到用例。仅假 CLI，生产不变。 |
 | R02 | 分离有序号和无序号工具的 ID 配对 | R01 | 桥接 | 已验证 | `47dcb1a42` GEM 241/0/0，NODE 2396/29/0，node --check 通过。旧/新 ID 与队列 504 组一致（含未知状态）。onLine 判断点 132→122，pairToolId 6。仅本次发送持有 FIFO，复用 terminal、numericIdx，先收尾再清空。无序号仍按到达次序推断。 |
 | R03 | 分离工具终态结果与拒绝提示的选择 | R01 | 桥接 | 已验证 | `5a561f411` 定向前测 7/0/0，GEM 243/0/0，NODE 2398/29/0，node --check 通过。576 组正文、错误位与提示读取一致。onLine 122→115，resolveTerminalToolResult 7。先去重再按需取提示，记录拒绝后发送。未完成工具保留独立兜底，stderr 时序仅模拟。 |
-| R04 | 固定聊天结束、回放和会话切换行为 | 无 | 测试 | 待做 | — |
+| R04 | 固定聊天结束、回放和会话切换行为 | 无 | 测试 | 已验证 | `86d1e9caa` CHAT 567→576/0/0；WEB 6+4157/0/0；REPLAY 前后 8/0/0（2×4，含 BUILD）；JAVA-CHAT 无头 18/0/0，前两次中断见下。补历史移位、同文异轮、未知身份、切换准备与迟到结束通知、minimal/skip 等待和 60 秒超时。复用批处理、raw 尾部、工具恢复、Codex 缩短、跟进、full 及 steer probe 前缀测试。未改生产。 |
 | R05 | 分离流结束时的助手消息定位 | R04 | Webview | 待做 | — |
 | R06 | 分离待处理快照的数据读取 | R04 | Webview | 待做 | — |
 | R07 | 固定 Markdown 批注显示与发送规则 | 无 | 测试 | 待做 | — |
@@ -40,6 +40,12 @@
 | R10 | 独立回归、构建和最终验收 | R09，已实施项均有记录 | 验收 | 待做 | — |
 
 状态用 `待做 / 进行中 / 已验证 / 无需改动 / 待验证 / 受阻`。只有已验证和有验证依据的无需改动算完成。首项开工时将实际起始短哈希写入本行，作为 R09、R10 的比较起点。每项记录本卡修改前 HEAD、验证命令代号、通过/跳过/失败数、关键行为和未覆盖风险。提交标题前缀用编号，如 `R02 refactor(gemini): isolate tool step pairing`。提交后在回复列出哈希，后续用 `git log --oneline --grep='^R02 '` 查询，无须为写入自身哈希再做提交。
+
+### 本轮复测环境
+
+在 macOS arm64 使用 Node 22.24.0、JBR 21.0.5、Chromium 和独立端口 43179。GEM、NODE 通过 `env -i` 仅传 PATH、独立临时 HOME 和 TMPDIR，两目录互不嵌套。WEB 分列 Node 脚本与 Vitest，另含测试类型检查。各套件有交叠，不累计。浏览器连接模拟桥接。
+
+R04 首跑 JAVA-CHAT 和通过 JAVA_TOOL_OPTIONS 的重试均卡在 Swing 初始化（线程栈 `LWCToolkit.initAppkit`，测试进程终止，未取得有效计数）。`gradlew` 第 5 行覆盖该变量。后续 Gradle 命令使用 `-I` 指向临时脚本 `allprojects { tasks.withType(Test).configureEach { systemProperty 'java.awt.headless', 'true' } }`，不改仓库配置。JVM 计数取本次生成的测试 XML。
 
 ## 3. 每张卡的共同规则
 
