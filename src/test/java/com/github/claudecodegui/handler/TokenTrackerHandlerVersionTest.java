@@ -23,14 +23,16 @@ public class TokenTrackerHandlerVersionTest {
         assertFalse(TokenTrackerHandler.isAtLeastMinVersion("v0.87.3"));
         assertFalse(TokenTrackerHandler.isAtLeastMinVersion("1.4.7"));
         assertFalse(TokenTrackerHandler.isAtLeastMinVersion("1.5.3"));
+        assertFalse(TokenTrackerHandler.isAtLeastMinVersion("v1.5.4"));
+        assertFalse(TokenTrackerHandler.isAtLeastMinVersion("1.5.51"));
         assertFalse(TokenTrackerHandler.isAtLeastMinVersion("unknown"));
         assertFalse(TokenTrackerHandler.isAtLeastMinVersion(null));
     }
 
     @Test
     public void acceptsThePinnedVersionAndNewer() {
-        assertTrue(TokenTrackerHandler.isAtLeastMinVersion("v1.5.4"));
-        assertTrue(TokenTrackerHandler.isAtLeastMinVersion("1.5.19"));
+        assertTrue(TokenTrackerHandler.isAtLeastMinVersion("v1.5.52"));
+        assertTrue(TokenTrackerHandler.isAtLeastMinVersion("1.5.53"));
         assertTrue(TokenTrackerHandler.isAtLeastMinVersion("1.10.0"));
         assertTrue(TokenTrackerHandler.isAtLeastMinVersion("2.0.0"));
     }

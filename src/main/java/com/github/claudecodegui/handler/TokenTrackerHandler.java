@@ -55,7 +55,7 @@ public class TokenTrackerHandler {
      * Pinned npm package spec for the CLI install. The version is locked to
      * guard against supply-chain attacks; bump it manually when upgrading.
      */
-    private static final String TT_CLI_PACKAGE = "tokentracker-cli@1.5.4";
+    private static final String TT_CLI_PACKAGE = "tokentracker-cli@1.5.52";
     private static final Pattern VERSION_PATTERN = Pattern.compile("(\\d+)\\.(\\d+)\\.(\\d+)");
     /** Installed CLIs and running servers older than the pinned version are upgraded. */
     private static final int[] TT_MIN_VERSION = parseVersion(TT_CLI_PACKAGE);
