@@ -33,6 +33,30 @@ it('never marks native async questions as denied when the originating stream end
   }
 });
 
+it('keeps tool order and stops the last-turn result scan at the next assistant', () => {
+  const use = (id: string) => ({ type: 'tool_use' as const, id, name: 'bash', input: {} });
+  const result = (id: string): ClaudeMessage => ({
+    type: 'user', content: '',
+    raw: JSON.stringify({ message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } }),
+  });
+  const messages: ClaudeMessage[] = [
+    { type: 'assistant', content: '', raw: { content: [use('old')] } },
+    { type: 'assistant', content: '', raw: { content: ['a', 'b', 'c', 'd', 'e'].map(use) } },
+    result('a'), result('c'),
+    { type: 'assistant', content: 'next' },
+    result('b'),
+  ];
+  const previous = window.__deniedToolIds;
+  try {
+    window.__deniedToolIds = new Set(['d']);
+    expect(collectUnresolvedToolUseIds(messages)).toEqual(['b', 'e']);
+    expect(collectUnresolvedToolUseIds(messages, 'all')).toEqual(['old', 'e']);
+    expect([...window.__deniedToolIds]).toEqual(['d']);
+  } finally {
+    window.__deniedToolIds = previous;
+  }
+});
+
 function createHarness(
   initialMessages: ClaudeMessage[],
   turnIdCounter: number,

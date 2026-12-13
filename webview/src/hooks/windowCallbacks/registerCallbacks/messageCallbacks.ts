@@ -37,7 +37,7 @@ import {
 import { clearDeferredTransitionUpdateMessages, releaseSessionTransition } from '../sessionTransition';
 import { isOlderSequence, parseSequence } from '../parseSequence';
 import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstruction';
-import { collectUnresolvedToolUseIds } from './streamingCallbacks';
+import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { registerClaudeFollowUpCallbacks } from './claudeFollowUpCallbacks';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
@@ -974,7 +974,7 @@ export function registerMessageCallbacks(
     let orphanIds: string[] = [];
     setMessages((prev) => {
       if (prev.length === 0) return prev;
-      orphanIds = collectUnresolvedToolUseIds(prev, 'all');
+      orphanIds = findUnresolvedToolUseIds(prev, 'all', window.__deniedToolIds);
       // Shallow copy forces ChatMessages to re-render so the now-denied IDs are
       // picked up by BashToolGroupBlock's deniedToolIds prop.
       return prev.map(m => ({ ...m }));
