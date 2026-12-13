@@ -2,8 +2,9 @@ package com.github.claudecodegui.handler.history;
 
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.handler.core.HandlerContext;
-
+import com.github.claudecodegui.handler.file.FileExportHandler;
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -11,8 +12,6 @@ import com.google.gson.JsonParser;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -24,7 +23,7 @@ class HistoryExportService {
     private static final Logger LOG = Logger.getInstance(HistoryExportService.class);
 
     private final HandlerContext context;
-    private final Gson gson = new Gson();
+    private final Gson gson = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
 
     private final HistoryReaders readers;
 
@@ -37,28 +36,9 @@ class HistoryExportService {
         this.context = context;
     }
 
-    /**
-     * Export session data.
-     * Reads all messages of the session and returns them to the frontend.
-     */
     void handleExportSession(String content, String currentProvider) {
         CompletableFuture.runAsync(() -> {
-            LOG.info("[HistoryHandler] ========== 开始导出会话 ==========");
-
             try {
-                // Parse JSON from frontend to extract sessionId and title
-                JsonObject exportRequest = gson.fromJson(content, JsonObject.class);
-                String sessionId = exportRequest.get("sessionId").getAsString();
-                String title = exportRequest.get("title").getAsString();
-                // Prefer provider embedded in the export request (history row) when present.
-                String provider = currentProvider;
-                if (exportRequest.has("provider") && !exportRequest.get("provider").isJsonNull()) {
-                    String fromRequest = exportRequest.get("provider").getAsString();
-                    if (fromRequest != null && !fromRequest.trim().isEmpty()) {
-                        provider = fromRequest.trim();
-                    }
-                }
-
                 String rawPath = context.resolveEffectiveWorkingDirectory();
                 String nodePath = NodeDetector.getInstance().getCachedNodePath();
                 String projectPath = NodeDetector.isWslPath(nodePath) ? NodeDetector.convertToWslPath(rawPath) : rawPath;
@@ -66,62 +46,50 @@ class HistoryExportService {
                     LOG.warn("[HistoryHandler] Project base path is null");
                     return;
                 }
-                LOG.info("[HistoryHandler] SessionId: " + sessionId);
-                LOG.info("[HistoryHandler] Title: " + title);
-                LOG.info("[HistoryHandler] ProjectPath: " + projectPath);
-                LOG.info("[HistoryHandler] CurrentProvider: " + provider);
-
-                JsonElement messagesElement = loadMessagesForExport(provider, sessionId, projectPath);
-
-                // Wrap messages into an object containing sessionId and title
-                JsonObject exportData = new JsonObject();
-                exportData.addProperty("sessionId", sessionId);
-                exportData.addProperty("title", title);
-                exportData.addProperty("provider", provider != null ? provider : "claude");
-                exportData.add("messages", messagesElement);
-
-                String wrappedJson = gson.toJson(exportData);
-
-                LOG.info("[HistoryHandler] 读取到会话消息，准备注入到前端");
-
-                // Use Base64 encoding to avoid JavaScript string escaping issues
-                String base64Json = Base64.getEncoder().encodeToString(
-                        wrappedJson.getBytes(StandardCharsets.UTF_8));
-
-                ApplicationManager.getApplication().invokeLater(() -> {
-                    String jsCode = "console.log('[Backend->Frontend] Starting to inject export data');" +
-                                            "if (window.onExportSessionData) { " +
-                                            "  try { " +
-                                            "    var base64Str = '" + base64Json + "'; " +
-                                            "    var binaryStr = atob(base64Str); " +
-                                            "    var bytes = new Uint8Array(binaryStr.length); " +
-                                            "    for (var i = 0; i < binaryStr.length; i++) { bytes[i] = binaryStr.charCodeAt(i); } " +
-                                            "    var jsonStr = new TextDecoder('utf-8').decode(bytes); " +
-                                            "    window.onExportSessionData(jsonStr); " +
-                                            "    console.log('[Backend->Frontend] Export data injected successfully'); " +
-                                            "  } catch(e) { " +
-                                            "    console.error('[Backend->Frontend] Failed to inject export data:', e); " +
-                                            "  } " +
-                                            "} else { " +
-                                            "  console.error('[Backend->Frontend] onExportSessionData not available!'); " +
-                                            "}";
-
-                    context.executeJavaScriptQueued(jsCode);
-                });
-
-                LOG.info("[HistoryHandler] ========== 导出会话完成 ==========");
-
+                exportSession(content, currentProvider, projectPath, new FileExportHandler(context));
             } catch (Exception e) {
-                LOG.error("[HistoryHandler] 导出会话失败: " + e.getMessage(), e);
-
+                LOG.warn("[HistoryHandler] Session export failed", e);
                 ApplicationManager.getApplication().invokeLater(() -> {
-                    String jsCode = "if (window.addToast) { " +
-                                            "  window.addToast('导出失败: " + context.escapeJs(e.getMessage() != null ? e.getMessage() : "未知错误") + "', 'error'); " +
-                                            "}";
-                    context.executeJavaScriptQueued(jsCode);
+                    String message = com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("file.saveFailed");
+                    context.executeJavaScriptQueued("if (window.addToast) window.addToast('"
+                            + context.escapeJs(message) + "', 'error');");
                 });
             }
         });
+    }
+
+    void exportSession(String content, String currentProvider, String projectPath, FileExportHandler files)
+            throws Exception {
+        JsonObject request = gson.fromJson(content, JsonObject.class);
+        String sessionId = request.get("sessionId").getAsString();
+        if (sessionId.isEmpty()) {
+            throw new IllegalArgumentException("Missing session ID");
+        }
+        String title = request.get("title").getAsString();
+        JsonElement rowProvider = request.get("provider");
+        String provider = rowProvider == null || rowProvider.isJsonNull() ? "" : rowProvider.getAsString().trim();
+        if (provider.isEmpty()) {
+            provider = currentProvider == null || currentProvider.isBlank() ? "claude" : currentProvider;
+        }
+
+        JsonObject data = new JsonObject();
+        data.addProperty("sessionId", sessionId);
+        data.addProperty("title", title);
+        data.addProperty("provider", provider);
+        JsonElement messages = loadMessagesForExport(provider, sessionId, projectPath);
+        if (messages == null || messages.isJsonNull()) {
+            throw new IllegalStateException("Missing session messages");
+        }
+        data.add("messages", messages);
+        files.saveJson(exportFilename(title, sessionId), gson.toJson(data));
+    }
+
+    private static String exportFilename(String title, String sessionId) {
+        String invalid = "[<>:\"/\\\\|?*\\x00]";
+        String name = (title.isEmpty() ? "session" : title).replaceAll(invalid, "_")
+                .replaceAll("[\\p{Z}\\t-\\r\\uFEFF]+", "_");
+        String prefix = sessionId.substring(0, Math.min(8, sessionId.length())).replaceAll(invalid, "_");
+        return name.substring(0, Math.min(50, name.length())) + "_" + prefix + ".json";
     }
 
     JsonElement loadMessagesForExport(String provider, String sessionId, String projectPath) throws Exception {
