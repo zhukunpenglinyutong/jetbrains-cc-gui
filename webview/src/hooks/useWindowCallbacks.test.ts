@@ -2511,6 +2511,88 @@ describe('useWindowCallbacks integration', () => {
     });
   });
 
+  describe('queued snapshot consumption at stream end', () => {
+    it.each([
+      [null, 3, false], ['', 3, false], ['{', 3, true], ['null', 3, true],
+      ['{}', 3, false], ['"text"', 3, false], ['[]', 8, false],
+    ] as const)('retains live content and gates the sequence for %j', (json, sequence, warns) => {
+      const { opts, buffer } = createOptsWithMessages([]);
+      renderHook(() => useWindowCallbacks(opts));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        act(() => {
+          window.onStreamStart!();
+          window.onContentDelta!('live');
+          window.__pendingUpdateJson = json;
+          window.__pendingUpdateSequence = 8;
+          window.onStreamEnd!(3);
+        });
+        expect(buffer.current).toMatchObject([{ content: 'live', isStreaming: false }]);
+        expect(window.__minAcceptedUpdateSequence).toBe(sequence);
+        expect(window.__pendingUpdateJson).toBeNull();
+        expect(warn.mock.calls.some(([message]) => String(message).includes('__pendingUpdateJson'))).toBe(warns);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    const result = (id: string) => ({
+      type: 'user', content: '[tool_result]', raw: { content: [{ type: 'tool_result', tool_use_id: id, content: id }] },
+    });
+
+    it.each(['object', 'string'])('recovers the last assistant with %s raw and ordered, unique results', shape => {
+      const { opts, buffer } = createOptsWithMessages([]);
+      renderHook(() => useWindowCallbacks(opts));
+      const raw = { message: { content: [
+        { type: 'text', text: 'final' },
+        ...['a', 'b', 'open'].map(id => ({ type: 'tool_use', name: 'Read', id, input: {} })),
+      ] } };
+      act(() => {
+        window.onStreamStart!();
+        window.updateMessages!(JSON.stringify([
+          { type: 'assistant', content: 'older' },
+          { type: 'assistant', content: 'final', raw: shape === 'string' ? JSON.stringify(raw) : raw },
+          result('b'), result('b'), result('a'),
+        ]), '8');
+        window.onStreamEnd!();
+      });
+      expect(buffer.current).toMatchObject([
+        { content: 'final', raw, isStreaming: false, __turnId: 1 }, result('b'), result('a'),
+      ]);
+      expect(window.__deniedToolIds).toEqual(new Set(['open']));
+      expect(window.__minAcceptedUpdateSequence).toBe(8);
+      expect(window.__pendingUpdateTimer).toBeNull();
+    });
+
+    it.each([
+      ['claude', false, true], ['claude', true, false], ['gemini', false, false],
+    ] as const)('checks %s compaction before cancelling the batch (ordinary user=%s)', (provider, user, flush) => {
+      const { opts } = createOptsWithMessages([]);
+      opts.currentProviderRef.current = provider;
+      renderHook(() => useWindowCallbacks(opts));
+      act(() => window.onStreamStart!());
+      const callbacks = window as Required<Pick<Window, '__flushPendingUpdateMessages' | '__cancelPendingUpdateMessages'>>;
+      const flushSpy = vi.spyOn(callbacks, '__flushPendingUpdateMessages');
+      const cancelSpy = vi.spyOn(callbacks, '__cancelPendingUpdateMessages');
+      try {
+        act(() => {
+          window.updateMessages!(JSON.stringify([
+            { type: 'user', content: 'summary', raw: { isCompactSummary: true } },
+            result('done'),
+            ...(user ? [{ type: 'user', content: 'next' }] : []),
+          ]), '8');
+          window.onStreamEnd!();
+        });
+        expect(flushSpy).toHaveBeenCalledTimes(flush ? 1 : 0);
+        expect(cancelSpy).toHaveBeenCalledOnce();
+        if (flush) expect(flushSpy).toHaveBeenCalledBefore(cancelSpy);
+      } finally {
+        flushSpy.mockRestore();
+        cancelSpy.mockRestore();
+      }
+    });
+  });
+
   it('keeps Claude compaction rows when the stream ends before the snapshot timer', () => {
     const command: ClaudeMessage = { type: 'user', content: '/compact' };
     const boundary: ClaudeMessage = {

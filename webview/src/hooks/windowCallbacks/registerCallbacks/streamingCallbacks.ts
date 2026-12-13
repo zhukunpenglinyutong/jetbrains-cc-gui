@@ -226,6 +226,40 @@ function findEndedAssistantIndex(
   return -1;
 }
 
+function readPendingSnapshot(messages: readonly ClaudeMessage[], isClaude: boolean) {
+  let assistant: ClaudeMessage | undefined;
+  const toolResults: Array<{ content: string; raw: ClaudeRawMessage }> = [];
+  let hasCompaction = false;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (!message) continue;
+    if (message.type === 'assistant') assistant = message;
+
+    // A tool result belongs to the current turn even though its role is user.
+    if (message.type === 'user' && typeof message.content === 'string' && message.content.trim() === '[tool_result]') {
+      if (message.raw != null && typeof message.raw === 'object') {
+        toolResults.push({ content: '[tool_result]', raw: message.raw });
+      }
+    } else if (isClaude) {
+      if (isCompactBoundaryMessage(message) || (typeof message.raw === 'object' && message.raw?.isCompactSummary)) {
+        hasCompaction = true;
+      } else if (message.type === 'user') {
+        hasCompaction = false;
+      }
+    }
+  }
+
+  // A tool-only assistant may carry its entire payload in raw.
+  const raw = assistant?.raw;
+  return {
+    assistant,
+    content: typeof assistant?.content === 'string' ? assistant.content : '',
+    raw: raw != null && (typeof raw === 'object' || typeof raw === 'string') ? raw : undefined,
+    toolResults,
+    hasCompaction,
+  };
+}
+
 export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, flushDeferredInterTurnOutput?: () => void): void {
   const {
     setMessages,
@@ -668,59 +702,14 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       return;
     }
 
-    // FIX: Extract backend final snapshot from pending updateMessages BEFORE cancelling
-    // the pending batch timer. The backend's final flush contains the authoritative message
-    // state (complete raw blocks). If onStreamEnd cancels that timer without processing this
-    // snapshot, the final message may show incomplete content (e.g., last delta missing) or
-    // duplicated content in raw blocks.
-    //
-    // FIX: Also preserve tool_result user messages from the pending snapshot.
-    // Previously only the assistant message was extracted; tool_result user messages were
-    // silently dropped when the pending snapshot timer was cancelled.  This caused tool cards to
-    // remain stuck in "pending" state (spinner) even though the tool had completed.
-    let backendSnapshotContent: string | undefined;
-    let backendSnapshotRaw: ClaudeRawMessage | string | undefined = undefined;
-    let backendSnapshotAssistant: ClaudeMessage | undefined;
-    let pendingClaudeCompaction = false;
-    const pendingToolResultMsgs: Array<{ content: string; raw: Record<string, unknown> }> = [];
+    // Recover the final assistant and completed tools before cancelling the queued batch.
+    let pending: ReturnType<typeof readPendingSnapshot> | undefined;
     if (typeof window.__pendingUpdateJson === 'string' && window.__pendingUpdateJson.length > 0) {
       try {
         const parsed = JSON.parse(window.__pendingUpdateJson) as ClaudeMessage[];
         // Stop can consume this snapshot before its timer commits the sequence.
         if (Array.isArray(parsed)) acceptFinalSequence(window.__pendingUpdateSequence);
-        for (let i = parsed.length - 1; i >= 0; i--) {
-          if (parsed[i]?.type === 'assistant') {
-            const candidate = parsed[i];
-            const rawContent = parsed[i].content;
-            const content = typeof rawContent === 'string' ? rawContent : '';
-            backendSnapshotAssistant = candidate;
-            backendSnapshotContent = content;
-            const rawVal = parsed[i].raw;
-            if (rawVal != null && (typeof rawVal === 'object' || typeof rawVal === 'string')) {
-              // Keep raw even when content is empty: tool-only assistant messages
-              // carry their complete structure exclusively in raw.message.content.
-              backendSnapshotRaw = rawVal as ClaudeRawMessage | string;
-            }
-            break;
-          }
-        }
-        // Collect tool_result user messages from the pending snapshot so that
-        // completed tool calls are not lost when the pending timer is cancelled below.
-        for (let i = 0; i < parsed.length; i++) {
-          const msg = parsed[i];
-          if (msg?.type === 'user' && typeof msg.content === 'string' && msg.content.trim() === '[tool_result]') {
-            const raw = msg.raw as Record<string, unknown> | undefined;
-            if (raw != null && typeof raw === 'object') {
-              pendingToolResultMsgs.push({ content: '[tool_result]', raw });
-            }
-          } else if (msg && options.currentProviderRef.current === 'claude') {
-            if (isCompactBoundaryMessage(msg) || (typeof msg.raw === 'object' && msg.raw?.isCompactSummary)) {
-              pendingClaudeCompaction = true;
-            } else if (msg.type === 'user') {
-              pendingClaudeCompaction = false;
-            }
-          }
-        }
+        pending = readPendingSnapshot(parsed, options.currentProviderRef.current === 'claude');
       } catch (error) {
         // __pendingUpdateJson is produced internally by the bridge; a parse failure
         // indicates an upstream contract violation worth surfacing for diagnosis.
@@ -728,7 +717,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       }
     }
 
-    if (pendingClaudeCompaction) {
+    const backendSnapshotAssistant = pending?.assistant;
+    const pendingToolResultMsgs = pending?.toolResults ?? [];
+    if (pending?.hasCompaction) {
       // Keep the compact rows in transcript order before cancelling the batch.
       // The assistant and tool-result extraction above cannot recover them.
       window.__flushPendingUpdateMessages?.();
@@ -771,9 +762,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     // is that same buffer plus a tail the webview never applied, keep the tail.
     const endedStreamingContent = chooseEndedStreamingContent(
       streamingContentRef.current,
-      backendSnapshotContent,
+      pending?.content,
     );
-    const endedBackendRaw = backendSnapshotRaw;
+    const endedBackendRaw = pending?.raw;
 
     // FIX: Clear streaming refs BEFORE setMessages updater to prevent race conditions.
     //
