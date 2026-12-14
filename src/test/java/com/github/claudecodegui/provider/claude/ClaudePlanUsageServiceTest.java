@@ -35,6 +35,24 @@ public class ClaudePlanUsageServiceTest {
     }
 
     @Test
+    public void buildCapacityPayload_unifiedWindowsOnly_readsBothWindows() {
+        long now = System.currentTimeMillis() / 1000L;
+        // Shape emitted by Claude Code 2.1.33x: no top-level utilization.
+        JsonObject info = com.google.gson.JsonParser.parseString("{\"status\":\"allowed\",\"resetsAt\":" + (now + 3600)
+                + ",\"rateLimitType\":\"five_hour\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.09,\"resetsAt\":" + (now + 3600)
+                + ",\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.51,\"resetsAt\":" + (now + 86400) + ",\"status\":\"allowed\"}}}")
+                .getAsJsonObject();
+        JsonObject payload = ClaudePlanUsageService.buildCapacityPayload(info);
+        assertTrue(payload.get("present").getAsBoolean());
+        assertEquals(9.0, payload.get("capacity_pct").getAsDouble(), 1e-9);
+        assertEquals("5h", payload.get("period_type").getAsString());
+        assertEquals(2, payload.getAsJsonArray("windows").size());
+        assertEquals(51.0, payload.getAsJsonArray("windows").get(1).getAsJsonObject().get("used_pct").getAsDouble(), 1e-9);
+        assertTrue(payload.has("reset_at"));
+        assertEquals("allowed", payload.get("rate_limit_status").getAsString());
+    }
+
+    @Test
     public void buildCapacityPayload_fractionUtilization_mapsToPercentWith5hWindow() {
         long resetsAt = nowSec() + 3L * 60 * 60; // ~3h out → 5h bucket
         JsonObject payload = ClaudePlanUsageService.buildCapacityPayload(info(0.42, resetsAt, "allowed_warning"));
@@ -180,5 +198,41 @@ public class ClaudePlanUsageServiceTest {
         assertSame(global, ClaudePlanUsageService.relaySettingsFor(settings, null));
         assertSame(global, ClaudePlanUsageService.relaySettingsFor(settings, ProviderManager.LOCAL_SETTINGS_PROVIDER_ID));
         assertNull(ClaudePlanUsageService.relaySettingsFor(null, "any"));
+    }
+
+    @Test
+    public void resolvePlanUsagePayload_providerWithOwnRoute_neverShowsClaudeSnapshot() {
+        ClaudePlanUsageService.cacheRateLimitInfo(info(0.42, nowSec() + 3L * 60 * 60, null));
+        JsonObject env = new JsonObject();
+        env.addProperty("ANTHROPIC_BASE_URL", "https://relay.example.invalid/anthropic");
+        env.addProperty("ANTHROPIC_AUTH_TOKEN", "test-token");
+        JsonObject routed = new JsonObject();
+        routed.add("env", env);
+        CodemossSettingsService routedSettings = new CodemossSettingsService() {
+            @Override
+            public JsonObject readClaudeSettings() {
+                return routed;
+            }
+        };
+        // No vendor reports usage for this host: the Claude subscription figure would be mislabeled.
+        JsonObject payload = ClaudePlanUsageService.resolvePlanUsagePayload(routedSettings);
+        assertFalse(payload.get("present").getAsBoolean());
+        assertTrue(payload.get("unavailable").getAsBoolean());
+
+        CodemossSettingsService unrouted = new CodemossSettingsService() {
+            @Override
+            public JsonObject readClaudeSettings() {
+                return new JsonObject();
+            }
+        };
+        assertEquals(42.0, ClaudePlanUsageService.resolvePlanUsagePayload(unrouted).get("capacity_pct").getAsDouble(), 0.01);
+    }
+
+    @Test
+    public void routesAwayFromAnthropic_onlyForThirdPartyHosts() {
+        assertFalse(ClaudePlanUsageService.routesAwayFromAnthropic(null));
+        assertFalse(ClaudePlanUsageService.routesAwayFromAnthropic("https://api.anthropic.com"));
+        assertTrue(ClaudePlanUsageService.routesAwayFromAnthropic("https://api.deepseek.com/anthropic"));
+        assertTrue(ClaudePlanUsageService.routesAwayFromAnthropic("http://127.0.0.1:8080"));
     }
 }

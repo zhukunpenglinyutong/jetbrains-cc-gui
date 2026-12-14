@@ -1,5 +1,6 @@
 package com.github.claudecodegui.provider.claude;
 
+import com.github.claudecodegui.provider.claude.usage.RelayUsageEnv;
 import com.github.claudecodegui.provider.claude.usage.RelayUsageJson;
 import com.github.claudecodegui.provider.claude.usage.RelayUsageRegistry;
 import com.github.claudecodegui.settings.CodemossSettingsService;
@@ -9,7 +10,11 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
+import java.net.URI;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * Claude plan-usage snapshot builder + resolver.
@@ -91,6 +96,11 @@ public final class ClaudePlanUsageService {
                 if (relay != null) {
                     return relay;
                 }
+                // A provider with its own route: the cached snapshot belongs to the
+                // Claude subscription, so showing it here would mislabel the usage.
+                if (routesAwayFromAnthropic(RelayUsageEnv.from(settings).baseUrl())) {
+                    return unavailable("Usage unavailable for this provider");
+                }
             }
         } catch (Exception e) {
             LOG.warn("Claude plan-usage resolve failed, falling back to rate_limit cache: " + e.getMessage());
@@ -114,6 +124,23 @@ public final class ClaudePlanUsageService {
             return null;
         }
         return SessionSupplierCatalog.claudeSettings(settingsService, supplierId);
+    }
+
+    /** True for a base URL that points somewhere other than Anthropic's own API. */
+    static boolean routesAwayFromAnthropic(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return false;
+        }
+        try {
+            String host = URI.create(baseUrl.trim()).getHost();
+            if (host == null) {
+                return true;
+            }
+            host = host.toLowerCase(Locale.ROOT);
+            return !(host.equals("anthropic.com") || host.endsWith(".anthropic.com"));
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     /**
@@ -140,6 +167,15 @@ public final class ClaudePlanUsageService {
     // ===== real Anthropic rate_limit_event =====
 
     static JsonObject buildCapacityPayload(JsonObject rateLimitInfo) {
+        // Newer CLIs report per-window utilization only under unifiedWindows
+        // (five_hour / seven_day); the top-level utilization is then absent.
+        JsonObject unified = RelayUsageJson.asObject(rateLimitInfo, "unifiedWindows");
+        if (unified != null) {
+            JsonObject fromWindows = buildUnifiedWindowsPayload(unified, rateLimitInfo);
+            if (fromWindows != null) {
+                return fromWindows;
+            }
+        }
         Double utilization = RelayUsageJson.asDouble(rateLimitInfo, "utilization");
         if (utilization == null || !Double.isFinite(utilization)) {
             return null;
@@ -177,6 +213,39 @@ public final class ClaudePlanUsageService {
         }
         out.addProperty("period_type", periodType);
         out.add("windows", windows);
+        String status = RelayUsageJson.asString(rateLimitInfo, "status");
+        if (status != null) {
+            out.addProperty("rate_limit_status", status);
+        }
+        return out;
+    }
+
+    static JsonObject buildUnifiedWindowsPayload(JsonObject unified, JsonObject rateLimitInfo) {
+        List<JsonObject> windows = new ArrayList<>();
+        String[][] keys = {{"five_hour", "5h"}, {"seven_day", "7d"}};
+        for (String[] key : keys) {
+            JsonObject w = RelayUsageJson.asObject(unified, key[0]);
+            if (w == null) {
+                continue;
+            }
+            Double utilization = RelayUsageJson.asDouble(w, "utilization");
+            if (utilization == null || !Double.isFinite(utilization)) {
+                continue;
+            }
+            double pct = RelayUsageJson.clampPct(utilization <= 10.0 ? utilization * 100.0 : utilization);
+            windows.add(RelayUsageJson.window(key[1], pct,
+                    RelayUsageJson.asEpochMs(w, "resetsAt", "resets_at")));
+        }
+        JsonObject out = RelayUsageJson.capacityPayload("sdk-rate-limit", windows, null);
+        if (out == null) {
+            return null;
+        }
+        String binding = RelayUsageJson.asString(out, "period_type");
+        for (JsonObject w : windows) {
+            if (w.get("id").getAsString().equals(binding) && w.has("reset_at")) {
+                out.add("reset_at", w.get("reset_at"));
+            }
+        }
         String status = RelayUsageJson.asString(rateLimitInfo, "status");
         if (status != null) {
             out.addProperty("rate_limit_status", status);
