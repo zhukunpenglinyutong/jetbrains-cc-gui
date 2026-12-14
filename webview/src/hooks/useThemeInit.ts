@@ -6,12 +6,15 @@ import {
 } from '../utils/chatBarTheme';
 import { fontSizeLevelToScale } from '../utils/fontScale';
 import { getFontSizeLevel } from '../utils/fontSizePreference';
+import { useIdeBackground } from './useIdeBackground';
 
 /**
  * Manages IDE theme initialization and synchronization.
  * Handles font scaling, background color, and theme mode detection.
  */
 export function useThemeInit() {
+  useIdeBackground();
+
   // IDE theme state - prefer initial theme injected by Java
   const [ideTheme, setIdeTheme] = useState<'light' | 'dark' | null>(() => {
     const injectedTheme = window.__INITIAL_IDE_THEME__;

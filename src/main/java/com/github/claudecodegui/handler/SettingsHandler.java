@@ -105,6 +105,8 @@ public class SettingsHandler extends BaseMessageHandler {
         "get_ask_user_question_sound_notification_enabled",
         "set_ask_user_question_sound_notification_enabled",
         "get_ide_theme",
+        "get_ide_background",
+        "set_ide_background",
         "get_commit_prompt",
         "set_commit_prompt",
         "get_commit_ai_config",
@@ -387,6 +389,14 @@ public class SettingsHandler extends BaseMessageHandler {
                 return true;
             case "get_ide_theme":
                 projectConfigHandler.handleGetIdeTheme();
+                return true;
+            case "get_ide_background":
+                context.syncIdeBackground(null);
+                return true;
+            case "set_ide_background":
+                if ("true".equals(content) || "false".equals(content)) {
+                    context.syncIdeBackground(Boolean.valueOf(content));
+                }
                 return true;
             case "get_commit_prompt":
                 projectConfigHandler.handleGetCommitPrompt();

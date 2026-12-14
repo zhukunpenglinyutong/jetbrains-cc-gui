@@ -465,7 +465,7 @@ public class WebviewInitializer {
                     new CombinedRequestHandler(
                             status -> onRendererExit(createdBrowser, status),
                             new UiFontResourceRequestHandler(),
-                            new WebviewAssetRequestHandler(),
+                            new WebviewAssetRequestHandler(host.getHandlerContext().getIdeBackground()),
                             ExternalNavigationGuard.install(createdBrowser)),
                     createdBrowser.getCefBrowser()
             );

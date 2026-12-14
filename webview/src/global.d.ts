@@ -730,6 +730,9 @@ interface Window {
    */
   onIdeThemeChanged?: (json: string) => void;
 
+  /** The IDE sends an empty URL when there is no wallpaper for this panel. */
+  onIdeBackgroundChanged?: (enabled: boolean, url: string) => void;
+
   /**
    * Update agents list
    */

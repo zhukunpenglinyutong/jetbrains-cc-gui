@@ -525,6 +525,12 @@
         "unit": "segundos",
         "hint": "Defina o tempo limite para os diálogos de perguntas do Claude e os diálogos de solicitação de permissão (30~3600 segundos). Após o tempo limite, o diálogo será fechado automaticamente e o Claude continuará."
       },
+      "ideBackground": {
+        "label": "Usar a imagem de fundo do IDEA",
+        "enabled": "Ativado",
+        "disabled": "Desativado",
+        "hint": "Exibe a imagem de fundo do IDEA no chat. Se nenhuma imagem estiver definida, o chat usa a cor de fundo configurada."
+      },
       "chatBgColor": {
         "label": "Plano de Fundo do Chat",
         "custom": "Personalizado",

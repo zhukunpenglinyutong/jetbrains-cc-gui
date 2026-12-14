@@ -545,6 +545,12 @@
         "unit": "秒",
         "hint": "設定 Claude 提問對話框和權限請求對話框的超時時間（30~3600 秒）。超時後對話框將自動關閉，Claude 會繼續執行。"
       },
+      "ideBackground": {
+        "label": "跟隨 IDEA 背景圖",
+        "enabled": "已開啟",
+        "disabled": "已關閉",
+        "hint": "在聊天區顯示 IDEA 的背景圖。未設定背景圖時使用聊天背景色。"
+      },
       "chatBgColor": {
         "label": "聊天背景色",
         "custom": "自訂",

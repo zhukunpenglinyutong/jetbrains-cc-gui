@@ -535,6 +535,12 @@
         "unit": "segundos",
         "hint": "Establece el tiempo de espera para los diálogos de preguntas de Claude y los diálogos de solicitud de permisos (30~3600 segundos). Después del tiempo de espera, el diálogo se cerrará automáticamente y Claude continuará."
       },
+      "ideBackground": {
+        "label": "Usar la imagen de fondo de IDEA",
+        "enabled": "Activado",
+        "disabled": "Desactivado",
+        "hint": "Muestra la imagen de fondo de IDEA en el chat. Si no hay ninguna imagen configurada, se usa el color de fondo del chat."
+      },
       "chatBgColor": {
         "label": "Color de fondo del chat",
         "custom": "Personalizado",

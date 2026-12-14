@@ -535,6 +535,12 @@
         "unit": "secondes",
         "hint": "Définissez le délai d'expiration pour les dialogues de questions de Claude et les dialogues de demande de permission (30~3600 secondes). Après expiration, le dialogue se fermera automatiquement et Claude continuera."
       },
+      "ideBackground": {
+        "label": "Utiliser l’image de fond d’IDEA",
+        "enabled": "Activé",
+        "disabled": "Désactivé",
+        "hint": "Affiche l’image de fond d’IDEA dans le chat. Si aucune image n’est définie, le chat garde sa couleur de fond."
+      },
       "chatBgColor": {
         "label": "Couleur de fond du chat",
         "custom": "Personnalisé",

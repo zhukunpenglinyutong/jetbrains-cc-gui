@@ -786,6 +786,12 @@
         "unit": "seconds",
         "hint": "Set the timeout for Claude question dialogs and permission request dialogs (30~3600 seconds). After timeout, the dialog will close automatically and Claude will continue."
       },
+      "ideBackground": {
+        "label": "Use IDEA background image",
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "hint": "Show the IDEA background image in chat. If no image is set, use the chat background color."
+      },
       "chatBgColor": {
         "label": "Chat Background",
         "custom": "Custom",
