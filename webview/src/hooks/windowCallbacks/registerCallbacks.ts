@@ -70,7 +70,7 @@ export function registerWindowCallbacks(
   options: UseWindowCallbacksOptions,
   tRef: MutableRefObject<UseWindowCallbacksOptions['t']>,
   requestHistoryRenderCommit: (refreshEpoch: number) => void,
-): void {
+): () => void {
   // -------------------------------------------------------------------------
   // Session transition helpers
   // -------------------------------------------------------------------------
@@ -92,6 +92,7 @@ export function registerWindowCallbacks(
     streamingContentRef: options.streamingContentRef,
     streamingThinkingRef: options.streamingThinkingRef,
     clearStreamingBlockResets: options.clearStreamingBlockResets,
+    replaySnapshotStateRef: options.replaySnapshotStateRef,
     autoExpandedThinkingKeysRef: options.autoExpandedThinkingKeysRef,
     contentUpdateTimeoutRef: options.contentUpdateTimeoutRef,
     thinkingUpdateTimeoutRef: options.thinkingUpdateTimeoutRef,
@@ -114,7 +115,7 @@ export function registerWindowCallbacks(
   // =========================================================================
 
   const flushDeferredInterTurnOutput = registerMessageCallbacks(options, resetTransientUiState, requestHistoryRenderCommit);
-  registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
+  const disposeStreamingReplay = registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
 
   // Steer capability probe (design §2.1): once per foreground Claude turn, on
   // `onStreamStart`. The answer is the only source of `capabilities.steer`, so
@@ -349,4 +350,6 @@ export function registerWindowCallbacks(
   startActiveProviderRequest();
   startModeRequest();
   startThinkingEnabledRequest();
+
+  return disposeStreamingReplay;
 }
