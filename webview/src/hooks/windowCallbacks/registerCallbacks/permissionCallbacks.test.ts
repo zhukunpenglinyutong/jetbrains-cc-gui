@@ -24,6 +24,7 @@ function registerDialogCallbacks(dialogs: ReturnType<typeof useDialogManagement>
 
 afterEach(() => {
   vi.useRealTimers();
+  localStorage.clear();
   delete window.onCodexRuntimeEvent;
   delete window.__pendingCodexRuntimeEvents;
   delete window.__pendingDialogEvents;
@@ -188,12 +189,24 @@ describe('Codex CLI version notice', () => {
     expect(addToast).toHaveBeenCalledTimes(1);
   });
 
-  it('notices a different CLI and stays scoped to its chat window', () => {
+  it('notices a different CLI, but not the same CLI again on another channel', () => {
     const { addToast, emit } = setup();
     emit('0.159.0');
     emit('0.158.0');
-    emit('0.159.0', { channelId: 'other-channel' });
-    expect(addToast).toHaveBeenCalledTimes(3);
+    emit('0.158.0', { channelId: 'other-channel' });
+    expect(addToast).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not repeat in a newly opened chat tab for the same CLI', () => {
+    const first = setup();
+    first.emit('0.159.0');
+    expect(first.addToast).toHaveBeenCalledTimes(1);
+    // A new tab is a new webview: callbacks are registered again with fresh in-memory state.
+    const second = setup();
+    second.emit('0.159.0', { channelId: 'new-tab-channel' });
+    expect(second.addToast).not.toHaveBeenCalled();
+    second.emit('0.158.0', { channelId: 'new-tab-channel' });
+    expect(second.addToast).toHaveBeenCalledTimes(1);
   });
 });
 
