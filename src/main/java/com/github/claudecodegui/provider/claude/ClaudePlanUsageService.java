@@ -180,11 +180,7 @@ public final class ClaudePlanUsageService {
         if (utilization == null || !Double.isFinite(utilization)) {
             return null;
         }
-        // The CLI documents utilization as a fraction of the window (0-1, and
-        // exceeding 1 when over capacity), so scale it to a percent. The <= 10
-        // guard only protects against a hypothetical already-percent payload
-        // (0-100) from being scaled twice.
-        double pct = RelayUsageJson.clampPct(utilization <= 10.0 ? utilization * 100.0 : utilization);
+        double pct = utilizationToPct(utilization);
 
         // resetsAt is unix epoch SECONDS in the CLI schema (the CLI computes
         // `resetsAt - Date.now()/1000`), not millis — convert before use.
@@ -220,37 +216,49 @@ public final class ClaudePlanUsageService {
         return out;
     }
 
+    /**
+     * Payload from {@code rate_limit_info.unifiedWindows} (Claude Code 2.1.33x+):
+     * one window per known key, the 5h one binding when present. Null when no
+     * window carries a finite utilization.
+     */
     static JsonObject buildUnifiedWindowsPayload(JsonObject unified, JsonObject rateLimitInfo) {
         List<JsonObject> windows = new ArrayList<>();
-        String[][] keys = {{"five_hour", "5h"}, {"seven_day", "7d"}};
-        for (String[] key : keys) {
-            JsonObject w = RelayUsageJson.asObject(unified, key[0]);
-            if (w == null) {
-                continue;
-            }
-            Double utilization = RelayUsageJson.asDouble(w, "utilization");
-            if (utilization == null || !Double.isFinite(utilization)) {
-                continue;
-            }
-            double pct = RelayUsageJson.clampPct(utilization <= 10.0 ? utilization * 100.0 : utilization);
-            windows.add(RelayUsageJson.window(key[1], pct,
-                    RelayUsageJson.asEpochMs(w, "resetsAt", "resets_at")));
-        }
+        addUnifiedWindow(windows, unified, "five_hour", "5h");
+        addUnifiedWindow(windows, unified, "seven_day", "7d");
         JsonObject out = RelayUsageJson.capacityPayload("sdk-rate-limit", windows, null);
         if (out == null) {
             return null;
         }
-        String binding = RelayUsageJson.asString(out, "period_type");
-        for (JsonObject w : windows) {
-            if (w.get("id").getAsString().equals(binding) && w.has("reset_at")) {
-                out.add("reset_at", w.get("reset_at"));
-            }
-        }
+        // hasWindowReset reads the top-level reset_at: take it from the binding window.
+        String binding = out.get("period_type").getAsString();
+        windows.stream()
+                .filter(w -> binding.equals(w.get("id").getAsString()) && w.has("reset_at"))
+                .findFirst()
+                .ifPresent(w -> out.add("reset_at", w.get("reset_at")));
         String status = RelayUsageJson.asString(rateLimitInfo, "status");
         if (status != null) {
             out.addProperty("rate_limit_status", status);
         }
         return out;
+    }
+
+    private static void addUnifiedWindow(List<JsonObject> windows, JsonObject unified, String key, String id) {
+        JsonObject w = RelayUsageJson.asObject(unified, key);
+        Double utilization = w == null ? null : RelayUsageJson.asDouble(w, "utilization");
+        if (utilization == null || !Double.isFinite(utilization)) {
+            return;
+        }
+        windows.add(RelayUsageJson.window(id, utilizationToPct(utilization),
+                RelayUsageJson.asEpochMs(w, "resetsAt", "resets_at")));
+    }
+
+    /**
+     * The CLI documents utilization as a fraction of the window (0-1, and
+     * exceeding 1 when over capacity). The <= 10 guard only protects against a
+     * hypothetical already-percent payload (0-100) from being scaled twice.
+     */
+    static double utilizationToPct(double utilization) {
+        return RelayUsageJson.clampPct(utilization <= 10.0 ? utilization * 100.0 : utilization);
     }
 
     /**

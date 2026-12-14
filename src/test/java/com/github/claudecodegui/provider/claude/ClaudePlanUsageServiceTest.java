@@ -1,7 +1,9 @@
 package com.github.claudecodegui.provider.claude;
 
+import com.github.claudecodegui.provider.claude.usage.RelayUsageJson;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.settings.ProviderManager;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.junit.After;
 import org.junit.Test;
@@ -29,6 +31,30 @@ public class ClaudePlanUsageServiceTest {
         return System.currentTimeMillis() / 1000L;
     }
 
+    /** rate_limit_info as emitted by Claude Code 2.1.33x: no top-level utilization. */
+    private static JsonObject unifiedInfo(JsonObject unifiedWindows, String status) {
+        JsonObject o = new JsonObject();
+        if (status != null) {
+            o.addProperty("status", status);
+        }
+        o.addProperty("rateLimitType", "five_hour");
+        o.add("unifiedWindows", unifiedWindows);
+        return o;
+    }
+
+    private static JsonObject windowById(JsonObject payload, String id) {
+        for (JsonElement w : payload.getAsJsonArray("windows")) {
+            if (id.equals(w.getAsJsonObject().get("id").getAsString())) {
+                return w.getAsJsonObject();
+            }
+        }
+        throw new AssertionError("no window " + id + " in " + payload);
+    }
+
+    private static String isoOf(long epochSec) {
+        return RelayUsageJson.epochMsToIso(epochSec * 1000L);
+    }
+
     @After
     public void tearDown() {
         ClaudePlanUsageService.clearRateLimitCache();
@@ -36,20 +62,47 @@ public class ClaudePlanUsageServiceTest {
 
     @Test
     public void buildCapacityPayload_unifiedWindowsOnly_readsBothWindows() {
-        long now = System.currentTimeMillis() / 1000L;
-        // Shape emitted by Claude Code 2.1.33x: no top-level utilization.
-        JsonObject info = com.google.gson.JsonParser.parseString("{\"status\":\"allowed\",\"resetsAt\":" + (now + 3600)
-                + ",\"rateLimitType\":\"five_hour\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.09,\"resetsAt\":" + (now + 3600)
-                + ",\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.51,\"resetsAt\":" + (now + 86400) + ",\"status\":\"allowed\"}}}")
-                .getAsJsonObject();
-        JsonObject payload = ClaudePlanUsageService.buildCapacityPayload(info);
+        long fiveHourReset = nowSec() + 2L * 60 * 60;
+        long sevenDayReset = nowSec() + 4L * 24 * 60 * 60;
+        JsonObject unified = new JsonObject();
+        unified.add("five_hour", info(0.09, fiveHourReset, "allowed"));
+        unified.add("seven_day", info(0.51, sevenDayReset, "allowed"));
+
+        JsonObject payload = ClaudePlanUsageService.buildCapacityPayload(unifiedInfo(unified, "allowed"));
+
         assertTrue(payload.get("present").getAsBoolean());
-        assertEquals(9.0, payload.get("capacity_pct").getAsDouble(), 1e-9);
         assertEquals("5h", payload.get("period_type").getAsString());
-        assertEquals(2, payload.getAsJsonArray("windows").size());
-        assertEquals(51.0, payload.getAsJsonArray("windows").get(1).getAsJsonObject().get("used_pct").getAsDouble(), 1e-9);
-        assertTrue(payload.has("reset_at"));
+        assertEquals(9.0, payload.get("capacity_pct").getAsDouble(), 0.01);
+        assertEquals(isoOf(fiveHourReset), payload.get("reset_at").getAsString());
         assertEquals("allowed", payload.get("rate_limit_status").getAsString());
+        assertEquals(2, payload.getAsJsonArray("windows").size());
+        assertEquals(9.0, windowById(payload, "5h").get("used_pct").getAsDouble(), 0.01);
+        assertEquals(51.0, windowById(payload, "7d").get("used_pct").getAsDouble(), 0.01);
+        assertEquals(isoOf(sevenDayReset), windowById(payload, "7d").get("reset_at").getAsString());
+    }
+
+    @Test
+    public void buildCapacityPayload_unifiedSevenDayOnly_bindsTheWeeklyWindow() {
+        long sevenDayReset = nowSec() + 4L * 24 * 60 * 60;
+        JsonObject unified = new JsonObject();
+        unified.add("seven_day", info(0.51, sevenDayReset, null));
+
+        JsonObject payload = ClaudePlanUsageService.buildCapacityPayload(unifiedInfo(unified, null));
+
+        assertEquals("7d", payload.get("period_type").getAsString());
+        assertEquals(51.0, payload.get("capacity_pct").getAsDouble(), 0.01);
+        assertEquals(isoOf(sevenDayReset), payload.get("reset_at").getAsString());
+        assertFalse(payload.has("rate_limit_status"));
+    }
+
+    @Test
+    public void buildCapacityPayload_unifiedWindowsWithoutUtilization_returnsNull() {
+        JsonObject noUtil = new JsonObject();
+        noUtil.addProperty("resetsAt", nowSec() + 3600);
+        JsonObject unified = new JsonObject();
+        unified.add("five_hour", noUtil);
+
+        assertNull(ClaudePlanUsageService.buildCapacityPayload(unifiedInfo(unified, "allowed")));
     }
 
     @Test
