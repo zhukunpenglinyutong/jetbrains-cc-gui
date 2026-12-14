@@ -446,6 +446,53 @@ public class ClaudeSessionTest {
         assertEquals(PermissionManager.PermissionMode.ALLOW_ALL, session.getPermissionManager().getPermissionMode());
     }
 
+    /** Checks that timeout also triggers pending read cleanup. */
+    @Test
+    public void boundedEditorContextTimesOutAndTriggersCancellationHook() throws Exception {
+        java.util.concurrent.CompletableFuture<com.google.gson.JsonObject> stalled =
+                new java.util.concurrent.CompletableFuture<>();
+        CountDownLatch cleanupTriggered = new CountDownLatch(1);
+        stalled.whenComplete((res, ex) -> {
+            if (ex != null) {
+                cleanupTriggered.countDown();
+            }
+        });
+
+        com.google.gson.JsonObject result = ClaudeSession
+                .awaitBoundedEditorContext(stalled, 50L)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(0, result.size());
+        assertTrue("Timed-out send must complete the context future exceptionally",
+                stalled.isCompletedExceptionally());
+        assertTrue("Timed-out send must trigger the context future cleanup hook",
+                cleanupTriggered.await(5, TimeUnit.SECONDS));
+    }
+
+    /** Checks fallback and successful context delivery. */
+    @Test
+    public void boundedEditorContextFallsBackOnFailureNullAndPreservesSuccessfulContext() throws Exception {
+        com.google.gson.JsonObject nullFallback = ClaudeSession
+                .awaitBoundedEditorContext(null, 50L)
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(0, nullFallback.size());
+
+        java.util.concurrent.CompletableFuture<com.google.gson.JsonObject> failed =
+                new java.util.concurrent.CompletableFuture<>();
+        failed.completeExceptionally(new IllegalStateException("context boom"));
+        com.google.gson.JsonObject fallback = ClaudeSession
+                .awaitBoundedEditorContext(failed, 1000L)
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(0, fallback.size());
+
+        com.google.gson.JsonObject payload = new com.google.gson.JsonObject();
+        payload.addProperty("active", "/workspace/Main.java");
+        com.google.gson.JsonObject resolved = ClaudeSession
+                .awaitBoundedEditorContext(java.util.concurrent.CompletableFuture.completedFuture(payload), 1000L)
+                .get(5, TimeUnit.SECONDS);
+        assertEquals("/workspace/Main.java", resolved.get("active").getAsString());
+    }
+
     private static class RecordingCallback implements ClaudeSession.SessionCallback {
         private String lastSessionId;
 

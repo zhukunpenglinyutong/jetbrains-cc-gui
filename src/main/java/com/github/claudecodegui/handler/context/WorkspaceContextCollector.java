@@ -135,6 +135,7 @@ public class WorkspaceContextCollector {
             }
 
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.warn("Failed to collect workspace context: " + t.getMessage(), t);
         }
 
@@ -164,6 +165,7 @@ public class WorkspaceContextCollector {
                 return Boolean.TRUE.equals(isWorkspaceMethod.invoke(settings));
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to check isWorkspace: " + e.getMessage());
         }
 
@@ -216,6 +218,7 @@ public class WorkspaceContextCollector {
                 }
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.warn("Failed to collect subprojects: " + e.getMessage());
         }
 
@@ -245,6 +248,7 @@ public class WorkspaceContextCollector {
                 return handlerClassName.replace("SubprojectHandler", "");
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to get handler type: " + e.getMessage());
         }
         return null;
@@ -273,6 +277,7 @@ public class WorkspaceContextCollector {
                 return Boolean.TRUE.equals(isLoadedMethod.invoke(handler, subproject));
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to check subproject loaded status: " + e.getMessage());
         }
         return false;
@@ -313,6 +318,7 @@ public class WorkspaceContextCollector {
                 LOG.debug("Collected " + modulesArray.size() + " modules");
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.warn("Failed to collect module info: " + e.getMessage());
         }
     }
@@ -381,6 +387,7 @@ public class WorkspaceContextCollector {
                 return (String) getSubprojectNameMethod.invoke(subproject);
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to get subproject name by path: " + e.getMessage());
         }
         return null;
@@ -407,6 +414,7 @@ public class WorkspaceContextCollector {
         } catch (ClassNotFoundException e) {
             LOG.debug("SubprojectInfoProvider not available: " + e.getMessage());
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to get subproject path from provider: " + e.getMessage());
         }
         return null;
@@ -444,6 +452,7 @@ public class WorkspaceContextCollector {
                 }
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to get module for file: " + e.getMessage());
         }
         return null;

@@ -39,6 +39,7 @@ public class PythonContextCollector {
                 semanticData.add("scope", scopeInfo);
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             // ignore - optional context collection
         }
         
@@ -49,6 +50,7 @@ public class PythonContextCollector {
                 semanticData.add("imports", imports);
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             // ignore - optional context collection
         }
     }
@@ -92,6 +94,7 @@ public class PythonContextCollector {
                     }
                 }
             } catch (Exception e) {
+                ContextCollector.rethrowIfCanceled(e);
                 // ignore - docstring is optional
             }
 
@@ -105,6 +108,7 @@ public class PythonContextCollector {
                 }
                 scope.add("args", args);
             } catch (Exception e) {
+                ContextCollector.rethrowIfCanceled(e);
                 // ignore - args extraction may fail with experimental API
             }
         }

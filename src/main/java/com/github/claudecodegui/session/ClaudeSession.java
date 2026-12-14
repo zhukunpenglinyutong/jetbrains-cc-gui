@@ -21,6 +21,8 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -1058,8 +1060,12 @@ public class ClaudeSession {
             }
             sendService.prepareContextCollector(contextCollector);
 
-            return contextCollector.collectContext().thenCompose(openedFilesJson ->
-                    sendService.sendMessageToProvider(
+            // Provider setup must not run under the read lock or on the shared timeout thread.
+            return awaitBoundedEditorContext(
+                    this.contextCollector.collectContext(),
+                    EditorContextCollector.EDITOR_CONTEXT_MAX_WAIT_MS
+            ).thenComposeAsync(openedFilesJson ->
+                    this.sendService.sendMessageToProvider(
                             chId,
                             userMessage.content,
                             attachments,
@@ -1085,6 +1091,27 @@ public class ClaudeSession {
             }
             return null;
         });
+    }
+
+    static CompletableFuture<JsonObject> awaitBoundedEditorContext(
+            CompletableFuture<JsonObject> contextFuture,
+            long maxWaitMillis
+    ) {
+        if (contextFuture == null) {
+            return CompletableFuture.completedFuture(new JsonObject());
+        }
+        return contextFuture
+                .orTimeout(maxWaitMillis, TimeUnit.MILLISECONDS)
+                .exceptionally(ex -> {
+                    Throwable cause = ex instanceof CompletionException && ex.getCause() != null
+                            ? ex.getCause() : ex;
+                    if (cause instanceof TimeoutException) {
+                        LOG.warn("Editor context not ready after " + maxWaitMillis + " ms; sending without it");
+                    } else {
+                        LOG.warn("Editor context collection failed; sending without it", cause);
+                    }
+                    return new JsonObject();
+                });
     }
 
     private CompletableFuture<Void> syncUserMessageUuidsAfterSend() {

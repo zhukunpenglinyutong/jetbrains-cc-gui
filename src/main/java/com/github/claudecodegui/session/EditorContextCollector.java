@@ -2,22 +2,31 @@ package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.handler.context.ContextCollector;
 import com.github.claudecodegui.handler.context.WorkspaceContextCollector;
+import com.github.claudecodegui.ui.toolwindow.ToolWindowLifecycleDisposableService;
 import com.github.claudecodegui.util.EditorFileUtils;
 import com.github.claudecodegui.util.IgnoreRuleMatcher;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
+import com.intellij.openapi.application.NonBlockingReadAction;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.project.Project;
 import com.intellij.util.concurrency.AppExecutorUtil;
+import org.jetbrains.concurrency.CancellablePromise;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Editor context collector.
@@ -26,6 +35,16 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class EditorContextCollector {
     private static final Logger LOG = Logger.getInstance(EditorContextCollector.class);
+
+    /**
+     * Maximum time a chat send waits for editor context collection before starting without it.
+     */
+    public static final long EDITOR_CONTEXT_MAX_WAIT_MS = 3000;
+
+    // Budget for one semantic scan attempt. The deadline is fixed before submission so a
+    // ReadAction that gets canceled and restarted (PSI commits, dumb-mode churn) inherits
+    // it instead of paying the full cost again per attempt.
+    private static final long SEMANTIC_CONTEXT_BUDGET_MS = 2000;
 
     private final Project project;
     private boolean psiContextEnabled = true;
@@ -64,51 +83,100 @@ public class EditorContextCollector {
 
     /**
      * Asynchronously collect editor context information.
-     * Returns an empty object if autoOpenFileEnabled is false.
+     *
+     * <p>Returns an empty object if {@code autoOpenFileEnabled} is false, the project is unavailable
+     * or disposed, or context collection fails or is cancelled.
+     *
+     * @return future completed with collected editor context JSON
      */
     public CompletableFuture<JsonObject> collectContext() {
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
 
         // If the user has disabled the auto open file toggle, skip all editor context collection
-        if (!autoOpenFileEnabled) {
+        if (!this.autoOpenFileEnabled) {
             LOG.info("Auto open file disabled, skipping editor context collection");
             future.complete(new JsonObject());
             return future;
         }
 
-        // First, get editor on EDT (required for getSelectedTextEditor)
-        AtomicReference<Editor> editorRef = new AtomicReference<>();
-        AtomicReference<String> activeFileRef = new AtomicReference<>();
+        Application application = ApplicationManager.getApplication();
+        if (application == null || this.project == null || this.project.isDisposed()) {
+            future.complete(new JsonObject());
+            return future;
+        }
 
-        ApplicationManager.getApplication().invokeAndWait(() -> {
-            try {
-                editorRef.set(FileEditorManager.getInstance(project).getSelectedTextEditor());
-                activeFileRef.set(EditorFileUtils.getCurrentActiveFile(project));
-            } catch (Exception e) {
-                LOG.warn("Failed to get editor on EDT: " + e.getMessage());
+        // Fix the monotonic deadline before scheduling so ReadAction restarts due to PSI
+        // commits or dumb-mode churn inherit the same budget instead of resetting it.
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SEMANTIC_CONTEXT_BUDGET_MS);
+        Runnable scheduleReadAction = () -> {
+            if (future.isDone() || this.project.isDisposed()) {
+                future.complete(new JsonObject());
+                return;
             }
-        });
+            try {
+                // The selection and PSI must belong to the path checked against .gitignore,
+                // even if the user switches tabs before the read action runs or retries.
+                Editor editor = FileEditorManager.getInstance(this.project).getSelectedTextEditor();
+                VirtualFile file = editor == null ? null : FileDocumentManager.getInstance().getFile(editor.getDocument());
+                String activeFile = editor == null ? EditorFileUtils.getCurrentActiveFile(this.project)
+                        : file == null ? null : file.getPath();
 
-        // Then collect context in background read action
-        ReadAction
-            .nonBlocking(() -> {
-                try {
-                    return buildContextJson(editorRef.get(), activeFileRef.get());
-                } catch (Exception e) {
-                    LOG.warn("Failed to get file info: " + e.getMessage());
-                    return new JsonObject();
+                NonBlockingReadAction<JsonObject> readAction = ReadAction
+                    .nonBlocking(() -> {
+                        if (future.isDone() || this.project.isDisposed()) {
+                            return new JsonObject();
+                        }
+                        try {
+                            return this.buildContextJson(editor, activeFile, deadlineNanos);
+                        } catch (Exception e) {
+                            ContextCollector.rethrowIfCanceled(e);
+                            LOG.warn("Failed to get file info: " + e.getMessage());
+                            return new JsonObject();
+                        }
+                    })
+                    .expireWhen(() -> future.isDone() || this.project.isDisposed());
+
+                ToolWindowLifecycleDisposableService disposable = ToolWindowLifecycleDisposableService.getInstance(this.project);
+                if (disposable != null) {
+                    readAction = readAction.expireWith(disposable);
                 }
-            })
-            .finishOnUiThread(com.intellij.openapi.application.ModalityState.defaultModalityState(), future::complete)
-            .submit(AppExecutorUtil.getAppExecutorService());
 
+                CancellablePromise<JsonObject> promise = readAction
+                    .submit(AppExecutorUtil.getAppExecutorService());
+                // Registration also handles a timeout that raced with submit().
+                future.whenComplete((result, failure) -> {
+                    if (failure != null) {
+                        promise.cancel();
+                    }
+                });
+                promise
+                    .onSuccess(future::complete)
+                    .onError(err -> {
+                        if (!future.isDone()) {
+                            if (!(err instanceof ProcessCanceledException) && !(err instanceof CancellationException)) {
+                                LOG.warn("Failed to collect editor context: " + err.getMessage());
+                            }
+                            future.complete(new JsonObject());
+                        }
+                    });
+            } catch (ProcessCanceledException e) {
+                future.complete(new JsonObject());
+                throw e;
+            } catch (Exception t) {
+                LOG.warn("Failed to schedule editor context collection: " + t.getMessage(), t);
+                future.complete(new JsonObject());
+            }
+        };
+
+        // Return before touching editor services so the caller can arm the timeout even on EDT.
+        application.invokeLater(scheduleReadAction, ModalityState.any());
         return future;
     }
 
     /**
      * Build the context JSON object.
      */
-    private JsonObject buildContextJson(Editor editor, String activeFile) {
+    private JsonObject buildContextJson(Editor editor, String activeFile, long deadlineNanos) {
         /*
          * ========== Editor Context Information Collection ==========
          *
@@ -123,11 +191,13 @@ public class EditorContextCollector {
          * 4. others (other open files) - Lowest priority, potential context references
          */
 
-        List<String> allOpenedFiles = EditorFileUtils.getOpenedFiles(project);
-        Map<String, Object> selectionInfo = EditorFileUtils.getSelectedCodeInfo(project);
+        List<String> allOpenedFiles = EditorFileUtils.getOpenedFiles(this.project);
+        if (editor != null && editor.isDisposed()) {
+            editor = null;
+        }
 
         // Get cached .gitignore matcher for filtering sensitive files
-        IgnoreRuleMatcher gitIgnoreMatcher = IgnoreRuleMatcher.forProjectSafe(project.getBasePath());
+        IgnoreRuleMatcher gitIgnoreMatcher = IgnoreRuleMatcher.forProjectSafe(this.project.getBasePath());
 
         JsonObject openedFilesJson = new JsonObject();
 
@@ -140,7 +210,7 @@ public class EditorContextCollector {
             openedFilesJson.addProperty("active", activeFile);
             LOG.debug("Current active file: " + activeFile);
 
-            // If the user has selected code, add selection info
+            Map<String, Object> selectionInfo = EditorFileUtils.getEditorSelection(editor);
             if (selectionInfo != null) {
                 JsonObject selectionJson = new JsonObject();
                 selectionJson.addProperty("startLine", (Integer) selectionInfo.get("startLine"));
@@ -152,10 +222,10 @@ public class EditorContextCollector {
             }
 
             // Collect PSI semantic context (all files)
-            if (psiContextEnabled && editor != null) {
+            if (this.psiContextEnabled && editor != null) {
                 try {
                     ContextCollector semanticCollector = new ContextCollector();
-                    JsonObject semanticContext = semanticCollector.collectSemanticContext(editor, project);
+                    JsonObject semanticContext = semanticCollector.collectSemanticContext(editor, this.project, deadlineNanos);
                     if (semanticContext != null && semanticContext.size() > 0) {
                         // Merge semantic context properties directly into main object
                         for (String key : semanticContext.keySet()) {
@@ -164,6 +234,7 @@ public class EditorContextCollector {
                         LOG.debug("PSI semantic context merged for: " + activeFile);
                     }
                 } catch (Exception e) {
+                    ContextCollector.rethrowIfCanceled(e);
                     LOG.warn("Failed to collect PSI semantic context: " + e.getMessage());
                 }
             }
@@ -185,9 +256,9 @@ public class EditorContextCollector {
         }
 
         // Collect workspace/multi-project context
-        if (workspaceContextEnabled) {
+        if (this.workspaceContextEnabled && !ContextCollector.isDeadlineExceeded(deadlineNanos)) {
             try {
-                JsonObject workspaceContext = WorkspaceContextCollector.collectWorkspaceContext(project);
+                JsonObject workspaceContext = WorkspaceContextCollector.collectWorkspaceContext(this.project);
                 if (workspaceContext != null && workspaceContext.size() > 0) {
                     // Merge workspace context into main object
                     for (String key : workspaceContext.keySet()) {
@@ -200,7 +271,7 @@ public class EditorContextCollector {
                     // Determine which subproject the active file belongs to
                     if (activeFile != null && workspaceContext.has("isWorkspace")
                             && workspaceContext.get("isWorkspace").getAsBoolean()) {
-                        String subproject = WorkspaceContextCollector.getSubprojectForFile(project, activeFile);
+                        String subproject = WorkspaceContextCollector.getSubprojectForFile(this.project, activeFile);
                         if (subproject != null) {
                             openedFilesJson.addProperty("activeSubproject", subproject);
                             LOG.debug("Active file belongs to subproject: " + subproject);
@@ -208,11 +279,12 @@ public class EditorContextCollector {
                     }
                 }
             } catch (Exception e) {
+                ContextCollector.rethrowIfCanceled(e);
                 LOG.warn("Failed to collect workspace context: " + e.getMessage());
             }
         }
 
-        if (isQuickFix) {
+        if (this.isQuickFix) {
             openedFilesJson.addProperty("isQuickFix", true);
         }
 
