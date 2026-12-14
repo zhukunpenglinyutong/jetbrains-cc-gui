@@ -686,13 +686,14 @@ describe('sliceBackendPrefix', () => {
 // ---------------------------------------------------------------------------
 
 describe('appendOptimisticMessageIfMissing steer bubbles', () => {
-  const makeSteerBubble = (content: string, steerId: string, timestamp?: string): ClaudeMessage =>
+  const steerTime = '2026-04-26T10:00:01.000Z';
+  const makeSteerBubble = (content: string, steerId: string, timestamp = steerTime): ClaudeMessage =>
     makeUserMsg(content, {
       isOptimistic: true,
       steered: true,
       steerId,
       steerPending: true,
-      timestamp: timestamp ?? new Date().toISOString(),
+      timestamp,
       raw: { steerId, steered: true } as any,
     });
 
@@ -700,7 +701,7 @@ describe('appendOptimisticMessageIfMissing steer bubbles', () => {
     const earlier = makeUserMsg('continue', { timestamp: '2026-04-26T00:00:00.000Z' });
     const steer = makeSteerBubble('continue', 'steer-1');
     // The snapshot has the earlier copy of the same text but no steer row yet.
-    const next = [earlier, makeAssistantMsg('working on it')];
+    const next = [earlier, makeAssistantMsg('working on it', { timestamp: '2026-04-26T10:00:00.000Z' })];
 
     const result = appendOptimisticMessageIfMissing([earlier, steer], next);
 
@@ -710,11 +711,11 @@ describe('appendOptimisticMessageIfMissing steer bubbles', () => {
 
   it('keeps two back-to-back pending steers that are not the tail', () => {
     const first = makeSteerBubble('yes', 'steer-1');
-    const second = makeSteerBubble('yes', 'steer-2');
-    const tail = makeUserMsg('a normal message', { timestamp: new Date().toISOString() });
+    const second = makeSteerBubble('yes', 'steer-2', '2026-04-26T10:00:02.000Z');
+    const tail = makeUserMsg('a normal message', { timestamp: '2026-04-26T10:00:03.000Z' });
     // The tail is a non-optimistic row, so the old early return would have
     // dropped both steers before this change.
-    const next = [makeAssistantMsg('answer')];
+    const next = [makeAssistantMsg('answer', { timestamp: '2026-04-26T10:00:00.000Z' })];
 
     const result = appendOptimisticMessageIfMissing([first, second, tail], next);
 
@@ -736,7 +737,10 @@ describe('appendOptimisticMessageIfMissing steer bubbles', () => {
     expect(result[0]).toBe(backendCopy);
   });
 
-  it('keeps a folded steer bubble while the snapshot has no persisted copy', () => {
+  it.each([
+    { answerTime: steerTime, steerIndex: 1 },
+    { answerTime: '2026-04-26T10:00:01.001Z', steerIndex: 0 },
+  ])('keeps a folded steer in order before persistence (answer at $answerTime)', ({ answerTime, steerIndex }) => {
     // The daemon drops the queued_command attachment and Java inserts no live
     // row, so after the fold the transcript copy is the only one until history
     // is rewritten. A snapshot without it must not blank the bubble.
@@ -744,14 +748,15 @@ describe('appendOptimisticMessageIfMissing steer bubbles', () => {
       steered: true,
       steerId: 'steer-1',
       steerPending: false,
-      timestamp: new Date().toISOString(),
+      timestamp: steerTime,
     });
 
-    const next = [makeAssistantMsg('answer')];
-    const result = appendOptimisticMessageIfMissing([settled], next);
+    const answer = makeAssistantMsg('answer', { timestamp: answerTime });
+    const result = appendOptimisticMessageIfMissing([settled], [answer]);
 
     expect(result).toHaveLength(2);
-    expect(result[1]).toBe(settled);
+    expect(result[steerIndex]).toBe(settled);
+    expect(result[1 - steerIndex]).toBe(answer);
   });
 
   it('drops a folded steer bubble once the snapshot carries its persisted copy', () => {
@@ -777,7 +782,7 @@ describe('appendOptimisticMessageIfMissing steer bubbles', () => {
       steered: true,
       steerId: 'steer-1',
       steerPending: false,
-      timestamp: new Date().toISOString(),
+      timestamp: steerTime,
     });
 
     // Snapshot still has only the earlier copy (count 1, unchanged).
