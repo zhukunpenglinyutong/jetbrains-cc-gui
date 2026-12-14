@@ -199,18 +199,29 @@ function buildMcpQuestionRequest(
   };
 }
 
+/**
+ * Every chat tab is its own webview, so an in-memory set alone would show the
+ * outdated-CLI notice again in each new tab. localStorage is shared by the tabs
+ * (see fileTouchRegistry), so the last version noticed is kept there and the
+ * notice appears once per CLI version until the user changes the CLI.
+ */
+export const CODEX_CLI_OUTDATED_NOTICE_KEY = 'ccgui-codex-cli-outdated-noticed-v1';
+
+/** @returns false when this CLI version was already noticed in any tab. */
+function rememberOutdatedCliNotice(version: string, shownInThisTab: Set<string>): boolean {
+  if (shownInThisTab.has(version)) return false;
+  shownInThisTab.add(version);
+  try {
+    if (localStorage.getItem(CODEX_CLI_OUTDATED_NOTICE_KEY) === version) return false;
+    localStorage.setItem(CODEX_CLI_OUTDATED_NOTICE_KEY, version);
+  } catch {
+    // localStorage can throw in sandboxed contexts; the in-tab set still prevents repeats here.
+  }
+  return true;
+}
+
 export function registerPermissionCallbacks(options: PermissionCallbacks, getTranslation?: () => UseWindowCallbacksOptions['t']): void {
-  const shownOneShotWarnings = new Set<string>();
-  /** @returns false when this warning was already shown. */
-  const rememberOneShotWarning = (key: string) => {
-    if (shownOneShotWarnings.has(key)) return false;
-    shownOneShotWarnings.add(key);
-    if (shownOneShotWarnings.size > 64) {
-      const oldest = shownOneShotWarnings.values().next().value;
-      if (oldest !== undefined) shownOneShotWarnings.delete(oldest);
-    }
-    return true;
-  };
+  const shownOutdatedCliVersions = new Set<string>();
   const {
     openPermissionDialog,
     openAskUserQuestionDialog,
@@ -276,8 +287,8 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
           // keeps working, so only errors (no method) and the CLI version notice interrupt the user.
           if (method === 'cliVersionOutdated') {
             const { message, version, minimumVersion } = event.payload;
-            // Stays true until the CLI changes, so a new runtime on this channel does not repeat it.
-            if (!rememberOneShotWarning(JSON.stringify([event.channelId, version]))) {
+            // Once per CLI version across all chat tabs, so new tabs and new runtimes do not repeat it.
+            if (!rememberOutdatedCliNotice(String(version), shownOutdatedCliVersions)) {
               return;
             }
             const t = getTranslation?.() ?? options.t;
