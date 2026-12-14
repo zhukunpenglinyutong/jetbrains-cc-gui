@@ -40,6 +40,24 @@ export function findLatestConversationTurnStart(messages: ClaudeMessage[]): numb
   return -1;
 }
 
+/** Steers and tool results continue the same reply. Only native Codex summaries own a snapshot. */
+export function getStreamingTurnRole(message: ClaudeMessage): 'user' | 'assistant' | undefined {
+  const raw = typeof message.raw === 'object' ? message.raw : undefined;
+  if (raw?.isCompactSummary && !(raw.codexSnapshot || raw.codexAuthoritative)) return;
+  if (message.type === 'assistant') return 'assistant';
+  if (message.type === 'user' && !isToolResultOnlyUserMessage(message) && !isSteeredUserMessage(message)) return 'user';
+}
+
+/** Stop at the current prompt so a matching prefix cannot revive an older answer. */
+export function findStreamingAssistantIndex(messages: ClaudeMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const role = getStreamingTurnRole(messages[i]);
+    if (role === 'assistant') return i;
+    if (role === 'user') break;
+  }
+  return -1;
+}
+
 export function sliceLatestConversationTurn(messages: ClaudeMessage[]): ClaudeMessage[] {
   const start = findLatestConversationTurnStart(messages);
   return start >= 0 ? messages.slice(start) : [];

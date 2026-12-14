@@ -577,6 +577,29 @@ test('stopping a reloaded stream immediately keeps its queued transcript and las
   await expect(transcript).toContainText('Hello there');
 });
 
+test('reconnect finishes one visible reply before the full replay snapshot arrives', async ({ page }) => {
+  await page.evaluate(() => {
+    window.onStreamStart?.('', '', '', '7');
+    window.onContentDelta?.('Opening');
+  });
+  const replies = page.locator('.message.assistant');
+  await expect(replies).toContainText('Opening');
+  await page.evaluate(() => {
+    window.onStreamStart?.('replay', JSON.stringify({ content: 'Opening', boundaries: [] }), '40', '7');
+    window.onContentDelta?.(' finished');
+    window.onStreamEnd?.('-1');
+  });
+  await expect(replies).toHaveCount(1);
+  await expect(replies).toContainText('Opening finished');
+  await page.evaluate(() => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Greeting request' },
+    { type: 'assistant', content: 'Opening', raw: { message: { content: [{ type: 'text', text: 'Opening' }] } } },
+  ]), '40'));
+  await expect(page.locator('.messages-container')).toContainText('Greeting request');
+  await expect(replies).toHaveCount(1);
+  await expect(replies).toContainText('Opening finished');
+});
+
 test('remote session reconciliation repairs a missed terminal while keeping the input document', async ({ page, context }, testInfo) => {
   await page.evaluate(() => {
     window.setSessionId?.('remote-reconnect-fixture');
@@ -2217,7 +2240,7 @@ for (const errorTransport of ['user-and-error', 'error-only'] as const) {
   });
 }
 
-test('Codex message dispatch failure ends waiting and leaves the next explicit send usable', async ({ page }) => {
+test('Codex dispatch refusal keeps the submission editable and allows the next send', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {
     window.historyLoadComplete?.();
