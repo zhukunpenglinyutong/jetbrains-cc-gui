@@ -7,6 +7,7 @@ import {
   isCustomBaseUrl,
   loadClaudeSettings,
   setupApiKey,
+  buildCliEnv,
   buildWebviewControlledSettingsOverride,
 } from '../../config/api-config.js';
 import { selectWorkingDirectory } from '../../utils/path-utils.js';
@@ -18,7 +19,6 @@ import { buildIDEContextPrompt } from '../system-prompts.js';
 import { buildQuickFixPrompt } from '../quickfix-prompts.js';
 import { emitAccumulatedUsage, mergeUsage } from '../../utils/usage-utils.js';
 import {
-  buildClaudeChatEnv,
   ensureClaudeSdk,
   AUTO_RETRY_CONFIG,
   isRetryableError,
@@ -97,7 +97,7 @@ function buildQueryOptions({ workingDirectory, permissionMode, sdkModelName, max
     model: sdkModelName,
     maxTurns: 1000,
     enableFileCheckpointing: true,
-    env: buildClaudeChatEnv(childEnv, settingsEnv),
+    env: childEnv ?? buildCliEnv(),
     settings: withUltracodeSetting(buildWebviewControlledSettingsOverride(modelId, settingsEnv, resolvedModelId), ultracode),
     ...(maxThinkingTokens !== undefined && { maxThinkingTokens }),
     ...(streamingEnabled && { includePartialMessages: true }),

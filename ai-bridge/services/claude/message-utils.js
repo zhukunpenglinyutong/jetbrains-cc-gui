@@ -10,26 +10,12 @@ import {
   getClaudeSettingsDisplayPath,
   getExistingClaudeProjectSessionFilePath
 } from '../../utils/path-utils.js';
-import { buildCliEnv, loadClaudeSettings } from '../../config/api-config.js';
+import { loadClaudeSettings } from '../../config/api-config.js';
 
 // SDK cache (module-internal, accessed via ensure* functions)
 let claudeSdk = null;
 let anthropicSdk = null;
 let bedrockSdk = null;
-
-/**
- * A cold or resumed CLI can hold the first prompt until the slowest MCP
- * server connects (30s by default). Limit only the initial wait so pending
- * servers can still connect in the background under their own MCP_TIMEOUT.
- */
-export function buildClaudeChatEnv(childEnv, settingsEnv) {
-  const env = childEnv ?? buildCliEnv();
-  return {
-    ...env,
-    CLAUDE_CODE_MCP_STARTUP_WAIT_MS: settingsEnv?.CLAUDE_CODE_MCP_STARTUP_WAIT_MS
-      ?? env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS ?? '1000',
-  };
-}
 
 /**
  * Ensure Claude SDK is loaded
