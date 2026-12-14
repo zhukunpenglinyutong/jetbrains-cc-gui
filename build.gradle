@@ -630,68 +630,17 @@ tasks.register('packageAiBridge', Exec) {
 // Extract plugin name
 def pluginName = project.name
 
-tasks.matching { it.name.startsWith('prepareSandbox') }.configureEach {
-    dependsOn('buildWebview', 'packageAiBridge')
-    // Declare ai-bridge files as task inputs so changes to JS source
-    // invalidate the UP-TO-DATE check and ensure doLast (copy/cleanup) runs.
-    inputs.files(aiBridgeArchive, aiBridgeHashFile)
-    def sandboxRootProvider = layout.buildDirectory.dir('idea-sandbox')
-    // Capture needed file references during configuration phase
-    def archiveSource = aiBridgeArchive
-    def hashSource = aiBridgeHashFile
-    def bridgeDir = aiBridgeDir
+// Sync can encounter dangling npm links while scanning its destination, before
+// a sandbox task action can clean up an older, unpacked Bridge installation.
+def prepareIdeSandbox = tasks.named('prepareSandbox')
+def removeUnpackedSandboxBridge = tasks.register('removeUnpackedSandboxBridge', Delete) {
+    delete { prepareIdeSandbox.get().pluginDirectory.get().dir('ai-bridge').asFile }
+}
 
-    doLast {
-        if (!bridgeDir.exists() && !archiveSource.exists()) {
-            throw new GradleException('ai-bridge directory does not exist. Please ensure it has been pulled and dependencies installed.')
-        }
-        def sandboxRoot = sandboxRootProvider.get().asFile
-
-        // Find all plugin directories (including versioned ones like IC-2024.3.1/plugins/)
-        def pluginDirs = []
-
-        // Direct plugins directory
-        def directPluginDir = new File(sandboxRoot, "plugins/${pluginName}")
-        if (directPluginDir.exists() || directPluginDir.parentFile.exists()) {
-            pluginDirs.add(directPluginDir)
-        }
-
-        // Versioned plugin directories (IC-*/plugins/, PC-*/plugins/, etc.)
-        sandboxRoot.listFiles()?.each { file ->
-            if (file.isDirectory() && file.name.matches(/[A-Z]+-\d+\.\d+\.\d+/)) {
-                def versionedPluginDir = new File(file, "plugins/${pluginName}")
-                if (versionedPluginDir.exists() || versionedPluginDir.parentFile.exists()) {
-                    pluginDirs.add(versionedPluginDir)
-                }
-            }
-        }
-
-        if (pluginDirs.isEmpty()) {
-            println "Warning: No plugin directories found in sandbox"
-        }
-
-        // Copy ai-bridge.zip to all found plugin directories
-        pluginDirs.each { pluginDir ->
-            println "Copying ai-bridge to: ${pluginDir.absolutePath}"
-
-            def extractedDir = new File(pluginDir, 'ai-bridge')
-            def archiveTarget = new File(pluginDir, 'ai-bridge.zip')
-            def hashTarget = new File(pluginDir, 'ai-bridge.hash')
-
-            // Ensure plugin directory exists
-            pluginDir.mkdirs()
-
-            // Use ant tasks for delete and copy, avoiding project.* methods
-            ant.delete(dir: extractedDir, failonerror: false)
-            ant.delete(file: archiveTarget, failonerror: false)
-            ant.delete(file: hashTarget, failonerror: false)
-            ant.copy(file: archiveSource, todir: pluginDir)
-            if (hashSource.exists()) {
-                ant.copy(file: hashSource, todir: pluginDir)
-            }
-
-            println "✓ ai-bridge.zip copied to: ${archiveTarget.absolutePath}"
-        }
+prepareIdeSandbox.configure {
+    dependsOn(removeUnpackedSandboxBridge, 'buildWebview', 'packageAiBridge')
+    from([aiBridgeArchive, aiBridgeHashFile]) {
+        into(pluginName)
     }
 }
 
