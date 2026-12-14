@@ -18,7 +18,8 @@ import {
   scheduleLoadingResyncAfterImmunity,
 } from '../../../utils/streamLifecycle';
 import { isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
-import { THROTTLE_INTERVAL } from '../../useStreamingMessages';
+import { findStreamingAssistantIndex, getStreamingTurnRole } from '../../../utils/turnScope';
+import { createStreamingAssistantMessage, THROTTLE_INTERVAL } from '../../useStreamingMessages';
 import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { parseSequence } from '../parseSequence';
 import { chooseEndedStreamingContent, ensureRawTextCovers, getStreamEndHandlingMode, getRawUuid, isCodexMessageSnapshot, mergeRawBlocksForFinalization } from '../messageSync';
@@ -43,6 +44,11 @@ export function collectUnresolvedToolUseIds(
  */
 const STREAM_STALL_TIMEOUT_MS = 60_000;
 const STREAM_STALL_CHECK_INTERVAL_MS = 5_000;
+/**
+ * Allow a temporary assistant row if the full replay snapshot is delayed.
+ * The first full snapshot still establishes the transcript and replaces that row.
+ */
+const REPLAY_SNAPSHOT_PENDING_TIMEOUT_MS = 5_000;
 
 /**
  * Whether a streaming assistant bubble has any renderable content yet.
@@ -95,15 +101,14 @@ function findEndedAssistantIndex(
   snapshot: ClaudeMessage | undefined,
   findLastAssistantIndex: UseWindowCallbacksOptions['findLastAssistantIndex'],
 ): number {
-  if (belongsToEndedTurn(messages[preferredIndex], turnId, snapshot)) return preferredIndex;
-
-  // History may have shifted or shrunk since the index was captured.
-  if (turnId > 0) {
+  // A replay can leave an unstamped historical answer at the old index.
+  if (turnId > 0 && messages[preferredIndex]?.__turnId !== turnId) {
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i];
       if (message?.type === 'assistant' && message.__turnId === turnId) return i;
     }
   }
+  if (belongsToEndedTurn(messages[preferredIndex], turnId, snapshot)) return preferredIndex;
   if (!snapshot) return -1;
 
   const lastIndex = findLastAssistantIndex(messages);
@@ -124,7 +129,9 @@ function readPendingSnapshot(messages: readonly ClaudeMessage[], isClaude: boole
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i];
     if (!message) continue;
-    if (message.type === 'assistant') assistant = message;
+    const role = getStreamingTurnRole(message);
+    if (role === 'assistant') assistant = message;
+    if (role === 'user') assistant = undefined;
 
     // A tool result belongs to the current turn even though its role is user.
     if (message.type === 'user' && typeof message.content === 'string' && message.content.trim() === '[tool_result]') {
@@ -134,7 +141,7 @@ function readPendingSnapshot(messages: readonly ClaudeMessage[], isClaude: boole
     } else if (isClaude) {
       if (isCompactBoundaryMessage(message) || (typeof message.raw === 'object' && message.raw?.isCompactSummary)) {
         hasCompaction = true;
-      } else if (message.type === 'user') {
+      } else if (role === 'user') {
         hasCompaction = false;
       }
     }
@@ -151,7 +158,7 @@ function readPendingSnapshot(messages: readonly ClaudeMessage[], isClaude: boole
   };
 }
 
-export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, flushDeferredInterTurnOutput?: () => void): void {
+export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, flushDeferredInterTurnOutput?: () => void): () => void {
   const {
     setMessages,
     setStreamingActive,
@@ -177,8 +184,26 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     patchAssistantForStreaming,
   } = options;
 
-  // Steers share Java's single assistant row and delta buffers. The display
-  // projection in useMessageProcessing splits it without changing turn IDs.
+  // Steers share the turn's assistant row and delta buffers across replay.
+  // Declared before the schedulers so the timeout can release buffered deltas.
+  let replaySnapshotTimeout: ReturnType<typeof setTimeout> | null = null;
+  let activeReplaySequence: number | null = null;
+  let activeStreamId: string | undefined;
+  const clearReplaySnapshotTimeout = (): void => {
+    if (replaySnapshotTimeout != null) {
+      clearTimeout(replaySnapshotTimeout);
+      replaySnapshotTimeout = null;
+    }
+  };
+  const armReplaySnapshotTimeout = (): void => {
+    clearReplaySnapshotTimeout();
+    replaySnapshotTimeout = setTimeout(() => {
+      replaySnapshotTimeout = null;
+      if (options.replaySnapshotStateRef?.current !== 'waiting' || !isStreamingRef.current) return;
+      options.replaySnapshotStateRef.current = 'timedOut';
+      if (streamingContentRef.current || streamingThinkingRef.current) scheduleContentRender();
+    }, REPLAY_SNAPSHOT_PENDING_TIMEOUT_MS);
+  };
 
   // ── Stream stall watchdog ──
   // Tracks the last time we received any streaming activity (delta or
@@ -251,12 +276,15 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     if (!delta) return prefix;
     return delta.startsWith(prefix) || prefix.startsWith(delta) ? delta : prefix + delta;
   };
-  const resumeReplay = (row: ClaudeMessage, turnId: number) => {
-    if (replay?.turnId !== turnId) return;
+  const readReplayPrefix = (row: ClaudeMessage) => {
     const blocks = options.extractRawBlocks?.(row.raw) ?? [];
     const text = blocks.filter(block => block?.type === 'text').map(block => block.text).join('');
     const thinking = blocks.filter(block => block?.type === 'thinking').map(block => block.thinking ?? block.text).join('');
-    const prefix = text || row.content || '';
+    return { content: text || row.content || '', thinking };
+  };
+  const resumeReplay = (row: ClaudeMessage, turnId: number) => {
+    if (replay?.turnId !== turnId) return;
+    const { content: prefix, thinking } = readReplayPrefix(row);
     if (prefix.length < (replay.prefixLength ?? 0) || (!prefix && !thinking)) return;
     streamingContentRef.current = withReplayPrefix(prefix, streamingContentRef.current, replay.prefixLength);
     streamingThinkingRef.current = withReplayPrefix(thinking, streamingThinkingRef.current);
@@ -264,12 +292,19 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     window.__seedStreamingReplay = undefined;
   };
 
-  window.onStreamStart = (mode?: string | boolean, prefixLength?: string | number) => {
+  window.onStreamStart = (mode, replayBaseline, replaySequence, streamId) => {
     if (window.__sessionTransitioning) return;
     // The dispatched turn now owns the loading state — late cleanup echoes
     // from a previously interrupted turn must no longer be suppressed.
     clearPendingStreamStart();
     const isReplayStart = mode === 'replay' || mode === true;
+    const sameStream = streamId && activeStreamId ? streamId === activeStreamId : undefined;
+    // The local watchdog can finish a bubble while its Java stream is still running.
+    const previousTurnId = isStreamingRef.current ? streamingTurnIdRef.current
+      : sameStream ? window.__streamEndProcessedTurnId : undefined;
+    const previousContent = streamingContentRef.current;
+    const previousThinking = streamingThinkingRef.current;
+    activeStreamId = streamId;
     if (!isReplayStart) {
       closedThroughSequence = Math.max(closedThroughSequence, window.__minAcceptedUpdateSequence ?? 0);
       window.__previousTurnSequence = closedThroughSequence;
@@ -288,17 +323,37 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     window.__lastStreamEndedAt = undefined;
     // Clear idempotency guard for the new turn
     window.__streamEndProcessedTurnId = undefined;
-    // Record turn start time for duration calculation in onStreamEnd. A replay into a page that is
-    // still streaming (remote reconnect) continues the same turn, so keep its original start.
-    if (!(isReplayStart && isStreamingRef.current && window.__turnStartedAt)) {
-      window.__turnStartedAt = Date.now();
-    }
     // A replay or a missing end can leave a timer bound to the previous buffers.
     resetStreamingRenderTimers();
     window.__streamingDeltaRenderDeferred = false;
     streamingContentRef.current = '';
     streamingThinkingRef.current = '';
     clearStreamingBlockResets?.();
+    const firstReplaySequence = isReplayStart ? parseSequence(replaySequence) : null;
+    const replaySnapshotPending = firstReplaySequence != null;
+    activeReplaySequence = firstReplaySequence;
+    clearReplaySnapshotTimeout();
+    if (options.replaySnapshotStateRef) {
+      options.replaySnapshotStateRef.current = replaySnapshotPending ? 'waiting' : null;
+    }
+    if (replaySnapshotPending) armReplaySnapshotTimeout();
+    if (firstReplaySequence != null) {
+      if (typeof replayBaseline === 'string' && replayBaseline) {
+        options.seedReplayStreamingBaseline?.(replayBaseline);
+      }
+      window.__minAcceptedUpdateSequence = Math.max(window.__minAcceptedUpdateSequence ?? 0, firstReplaySequence);
+    }
+    const baselineContent = streamingContentRef.current;
+    const baselineThinking = streamingThinkingRef.current;
+    // Older hosts have no stream ID. A matching, nonempty prefix can still
+    // identify an active reply, including one rendered entirely from a snapshot.
+    const matchesPrefix = (content: string, thinking: string) => Boolean(content || thinking)
+      && baselineContent.startsWith(content) && baselineThinking.startsWith(thinking);
+    const continuesTurn = sameStream ?? (previousContent || previousThinking
+      ? matchesPrefix(previousContent, previousThinking) : undefined);
+    if (!isReplayStart || !isStreamingRef.current || (replaySnapshotPending && continuesTurn === false) || !window.__turnStartedAt) {
+      window.__turnStartedAt = Date.now();
+    }
     isStreamingRef.current = true;
     startStallWatchdog();
     autoExpandedThinkingKeysRef.current.clear();
@@ -310,8 +365,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     turnIdCounterRef.current += 1;
     const currentTurnId = turnIdCounterRef.current;
     streamingTurnIdRef.current = currentTurnId;
-    const length = Number(prefixLength);
-    replay = isReplayStart && options.currentProviderRef.current !== 'codex'
+    const length = Number(replayBaseline);
+    replay = isReplayStart && !replaySnapshotPending && options.currentProviderRef.current !== 'codex'
       ? { turnId: currentTurnId, prefixLength: Number.isSafeInteger(length) && length >= 0 ? length : undefined }
       : undefined;
     window.__seedStreamingReplay = replay ? (snapshot) => {
@@ -327,6 +382,28 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     const recordIndex = (index: number) => {
       if (streamingTurnIdRef.current === currentTurnId) streamingMessageIndexRef.current = index;
     };
+    if (replaySnapshotPending) {
+      const matchesReplay = (message: ClaudeMessage) => {
+        if (message.__turnId !== previousTurnId) return false;
+        if (continuesTurn != null) return continuesTurn;
+        // A legacy start can leave a placeholder before the first delta.
+        if (!streamingBubbleHasContent(message)) return true;
+        const { content, thinking } = readReplayPrefix(message);
+        return matchesPrefix(content, thinking);
+      };
+      setMessages((prev) => {
+        const assistantIndex = previousTurnId != null && previousTurnId > 0 ? findStreamingAssistantIndex(prev) : -1;
+        return prev.map((message, index) => {
+          if (message.type !== 'assistant') return message;
+          if (index === assistantIndex && matchesReplay(message)) {
+            recordIndex(index);
+            return { ...message, __turnId: currentTurnId, isStreaming: true };
+          }
+          return message.isStreaming ? { ...message, isStreaming: false } : message;
+        });
+      });
+      return;
+    }
     setMessages((prev) => {
       const last = prev[prev.length - 1];
       if (isReplayStart && last?.type === 'assistant') {
@@ -416,8 +493,11 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       if (timeoutRef.current != null) return;
       const elapsed = Math.max(0, Date.now() - lastUpdateRef.current);
       const delay = Math.max(16, THROTTLE_INTERVAL - elapsed);
+      const turnId = streamingTurnIdRef.current;
       timeoutRef.current = setTimeout(() => {
         timeoutRef.current = null;
+        if (!isStreamingRef.current || turnId !== streamingTurnIdRef.current
+            || options.replaySnapshotStateRef?.current === 'waiting') return;
         const now = Date.now();
         // Recheck early timers, but let a backwards clock jump reset the baseline.
         if (now >= lastUpdateRef.current && now - lastUpdateRef.current < THROTTLE_INTERVAL) {
@@ -425,18 +505,29 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
           return;
         }
         lastUpdateRef.current = now;
-        const renderTurnId = streamingTurnIdRef.current;
         startTransition(() => {
           setMessages((prev) => {
-            // A queued React transition can outlive its timer and its turn.
-            if (!isStreamingRef.current || streamingTurnIdRef.current !== renderTurnId) return prev;
+            const replayState = options.replaySnapshotStateRef?.current;
+            if (!isStreamingRef.current || turnId !== streamingTurnIdRef.current || replayState === 'waiting') return prev;
             const newMessages = [...prev];
-            const idx = getOrCreateStreamingAssistantIndex(newMessages);
+            let idx: number;
+            if (replayState === 'timedOut') {
+              // The visible transcript may still end in a previous turn.
+              idx = findStreamingAssistantIndex(newMessages);
+              if (newMessages[idx]?.__turnId !== turnId) {
+                idx = newMessages.length;
+                streamingMessageIndexRef.current = idx;
+                newMessages.push({ ...createStreamingAssistantMessage(), __turnId: turnId });
+              }
+            } else {
+              idx = getOrCreateStreamingAssistantIndex(newMessages);
+            }
             if (idx >= 0 && newMessages[idx]?.type === 'assistant') {
               // A deferred snapshot can arrive after onStreamStart.
-              if (replay && replay.prefixLength === undefined) resumeReplay(newMessages[idx], renderTurnId);
+              if (replay && replay.prefixLength === undefined) resumeReplay(newMessages[idx], turnId);
               newMessages[idx] = patchAssistantForStreaming({
                 ...newMessages[idx],
+                __turnId: turnId,
                 isStreaming: true,
               });
             }
@@ -463,6 +554,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     if (!isStreamingRef.current) return;
     window.__lastStreamActivityAt = Date.now();
     streamingContentRef.current += delta;
+    if (options.replaySnapshotStateRef?.current === 'waiting') return;
     if (window.__pendingUpdateTimer != null || window.__pendingUpdateJson != null) {
       // Let the pending structural snapshot establish the message identity first.
       // The snapshot merge already consumes this buffer, so a second React update
@@ -478,6 +570,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     if (!isStreamingRef.current) return;
     window.__lastStreamActivityAt = Date.now();
     streamingThinkingRef.current += delta;
+    if (options.replaySnapshotStateRef?.current === 'waiting') return;
     if (window.__pendingUpdateTimer != null || window.__pendingUpdateJson != null) {
       window.__streamingDeltaRenderDeferred = true;
       return;
@@ -514,6 +607,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     // Its observed terminal must remain valid if the attempted swap fails.
     if (window.__sessionTransitioning && !isSessionTransitionPreparing()) return;
     const parsedSequence = parseSequence(sequence);
+    // An older, in-flight terminal event cannot end the replay that superseded it.
+    if (activeReplaySequence != null && parsedSequence != null && parsedSequence >= 0
+        && parsedSequence < activeReplaySequence) return;
     if (parsedSequence != null && parsedSequence > 0) {
       if (parsedSequence <= closedThroughSequence) return;
       closedThroughSequence = parsedSequence;
@@ -567,8 +663,26 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
 
     clearStallWatchdog();
     const nativeProvider = options.currentProviderRef.current === 'codex';
-    // Keep the whole queued transcript, including the user row of a replay.
-    if (nativeProvider || replay?.turnId === currentTurnId) window.__flushPendingUpdateMessages?.();
+    const replaySnapshotPending = options.replaySnapshotStateRef?.current != null;
+    // The first replay may be the only transcript in the page. Commit it and native
+    // final snapshots in full before the normal stream-end path cancels the timer.
+    if (nativeProvider || replaySnapshotPending || replay?.turnId === currentTurnId) {
+      window.__flushPendingUpdateMessages?.();
+    }
+    const replaySnapshotMissing = options.replaySnapshotStateRef?.current != null;
+    const replaySequence = activeReplaySequence;
+    const isDeltaReplay = replaySequence != null && !nativeProvider;
+    const hasReplayDeltas = isDeltaReplay && Boolean(streamingContentRef.current || streamingThinkingRef.current);
+    // A replay can settle before any snapshot or render creates its assistant.
+    // Capture the fallback now and use it only if the final updater needs a row.
+    const recoveredReplayAssistant = hasReplayDeltas && (replaySnapshotMissing || streamingMessageIndexRef.current < 0)
+      ? patchAssistantForStreaming({ ...createStreamingAssistantMessage(), __turnId: currentTurnId })
+      : null;
+    // Stop can beat a scheduled render on both live and replayed streams.
+    // Capture the block offsets before clearing the refs used by React.
+    const patchEndedAssistant = !nativeProvider && (streamingContentRef.current || streamingThinkingRef.current)
+      ? options.captureStreamingAssistantPatch?.()
+      : undefined;
     acceptFinalSequence(parsedSequence);
     // Notify backend about stream completion for tab status indicator
     sendBridgeEvent('tab_status_changed', JSON.stringify({ status: 'completed' }));
@@ -683,6 +797,19 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     streamingContentRef.current = '';
     streamingThinkingRef.current = '';
     clearStreamingBlockResets?.();
+    if (options.replaySnapshotStateRef) {
+      // The replay snapshot may still contain only the baseline. Reapply the
+      // captured suffix when it eventually supplies the transcript structure.
+      options.replaySnapshotStateRef.current = replaySnapshotMissing && patchEndedAssistant && hasReplayDeltas
+        ? {
+          turnId: endedStreamingTurnId,
+          sequence: parsedSequence != null && parsedSequence >= 0 ? parsedSequence : replaySequence,
+          durationMs,
+          patchAssistant: patchEndedAssistant,
+        }
+        : null;
+    }
+    clearReplaySnapshotTimeout();
     autoExpandedThinkingKeysRef.current.clear();
 
     // Mark that streaming just ended - used by mergeConsecutiveAssistantMessages to
@@ -716,6 +843,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       if (idx < 0 && backendSnapshotAssistant) {
         newMessages = [...prev, { ...backendSnapshotAssistant, isStreaming: false }];
         idx = newMessages.length - 1;
+      } else if (idx < 0 && recoveredReplayAssistant) {
+        idx = prev.length;
+        newMessages = [...prev, recoveredReplayAssistant];
       }
       if (idx >= 0 && idx < newMessages.length && newMessages[idx]?.type === 'assistant'
           && (newMessages !== prev || belongsToEndedTurn(newMessages[idx], endedStreamingTurnId, backendSnapshotAssistant))) {
@@ -737,6 +867,9 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         let finalRaw = newMessages[idx].raw;
         if (!nativeTarget && endedBackendRaw != null) {
           finalRaw = mergeRawBlocksForFinalization(finalRaw, endedBackendRaw) as ClaudeMessage['raw'];
+        }
+        if (patchEndedAssistant) {
+          finalRaw = patchEndedAssistant({ ...newMessages[idx], content: finalContent, raw: finalRaw }).raw;
         }
         // The bubble renders from raw text blocks. A recovered tail that lives
         // only on the content string would stay invisible.
@@ -909,8 +1042,14 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     // cumulative buffer remains available for prefix reconciliation.
     // Intentionally NOT resetting streamingMessageIndexRef either: the assistant
     // message is shared across turns, so the index already points at it.
-    resetStreamingRenderTimers();
+    // Keep queued renders alive: the next segment may not emit a delta while a
+    // tool starts, and the current render still owns the text before the reset.
+    // Reset last update timestamps to prevent throttle delays
+    lastContentUpdateRef.current = 0;
+    lastThinkingUpdateRef.current = 0;
     // Clear auto-expanded thinking keys for the new turn
     autoExpandedThinkingKeysRef.current.clear();
   };
+
+  return clearReplaySnapshotTimeout;
 }
