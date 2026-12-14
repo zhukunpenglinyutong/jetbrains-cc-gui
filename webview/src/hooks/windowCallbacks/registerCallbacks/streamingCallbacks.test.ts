@@ -177,6 +177,8 @@ describe('stream callback ordering across stops', () => {
     expect(setLoading).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(window.__stallWatchdogInterval).toBeNull();
+    expect(setLoading).toHaveBeenCalledExactlyOnceWith(false);
+    expect(getMessages()).toMatchObject([{ content: 'partial', __turnId: 1, isStreaming: false }]);
     window.onStreamEnd!(-1);
     vi.advanceTimersByTime(60_000);
     expect(setLoading).toHaveBeenCalledExactlyOnceWith(false);

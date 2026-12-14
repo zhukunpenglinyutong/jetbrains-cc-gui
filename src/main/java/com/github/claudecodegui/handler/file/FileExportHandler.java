@@ -11,8 +11,8 @@ import com.intellij.openapi.diagnostic.Logger;
 import javax.swing.*;
 import java.awt.*;
 import java.io.File;
+import java.io.FileWriter;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 
@@ -123,7 +123,8 @@ public class FileExportHandler extends BaseMessageHandler {
     private void writeFileAsync(File fileToSave, String content) {
         CompletableFuture.runAsync(() -> {
             try {
-                try (var writer = Files.newBufferedWriter(fileToSave.toPath(), StandardCharsets.UTF_8)) {
+                // FileWriter replaces a lone surrogate (a truncated emoji) instead of failing mid-write.
+                try (var writer = new FileWriter(fileToSave, StandardCharsets.UTF_8)) {
                     writer.write(content);
                 }
                 LOG.info("[FileExportHandler] 文件保存成功: " + fileToSave.getAbsolutePath());

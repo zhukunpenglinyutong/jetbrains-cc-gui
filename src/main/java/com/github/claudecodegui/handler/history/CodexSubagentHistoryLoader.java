@@ -8,6 +8,7 @@ import com.google.gson.JsonSyntaxException;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -183,6 +184,12 @@ final class CodexSubagentHistoryLoader {
             if (activityPendingError == null) {
                 activityPendingError = e.getMessage();
             }
+        } catch (IOException | UncheckedIOException e) {
+            // A failed scan only fails the children that needed it; cached children keep their status.
+            for (int index : unresolvedIndexes) {
+                results.set(index, failedStatus(requests.get(index), errorMessage(e)));
+            }
+            return results;
         }
 
         for (int index : unresolvedIndexes) {

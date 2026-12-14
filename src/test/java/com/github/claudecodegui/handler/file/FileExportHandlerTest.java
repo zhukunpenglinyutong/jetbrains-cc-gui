@@ -43,6 +43,13 @@ public class FileExportHandlerTest {
         assertEquals("你好🙂", Files.readString(temporary.getRoot().toPath().resolve("selected.json")));
     }
 
+    @Test public void loneSurrogateIsReplacedInsteadOfFailingTheWrite() throws Exception {
+        selection = new File(temporary.getRoot(), "selected.json");
+        handler.chooseAndSave("test.json", "cut \ud83d", ".json", "Save");
+        assertTrue(saved.get(5, TimeUnit.SECONDS));
+        assertEquals("cut ?", Files.readString(selection.toPath()));
+    }
+
     @Test public void failedWriteDoesNotReportSuccess() throws Exception {
         selection = temporary.newFolder("existing.JSON");
         handler.chooseAndSave("test.json", "content", ".json", "Save");
