@@ -11,6 +11,7 @@
 
 import type { EditOperation, FileChangeStatus, FileChangeSummary } from '../types/fileChanges';
 import { getFileName } from './helpers';
+import { finalNewlineChange } from './patchLedger';
 import { normalizeToolName } from './toolConstants';
 
 /** Write-style tools that replace entire file content */
@@ -308,10 +309,13 @@ export function buildSessionFileLedger(ops: LedgerOp[]): SessionFileLedgerEntry[
 
   byPath.forEach((fileOps, filePath) => {
     if (fileOps[0].fileChangeKind === 'add' && fileOps[fileOps.length - 1].fileChangeKind === 'delete') return;
+    let needsPatchStats = false;
     const operations: EditOperation[] = fileOps.map((o) => {
       const writeWithoutBaseline = isWriteTool(o.toolName) && o.oldStringKnown === false;
       const fullFile = o.fileChangeKind === 'add' || o.fileChangeKind === 'delete' || writeWithoutBaseline;
       const patchLines = o.patch?.split('\n');
+      // A snippet LCS treats an EOF change as an extra blank line or loses it entirely.
+      if (patchLines && (o.oldString === o.newString || finalNewlineChange(patchLines))) needsPatchStats = true;
       const perOp = patchLines ? { additions: patchLines.filter(line => line.startsWith('+')).length,
         deletions: patchLines.filter(line => line.startsWith('-')).length } : diffLineStats(o.oldString, o.newString, fullFile);
       return {
@@ -339,9 +343,7 @@ export function buildSessionFileLedger(ops: LedgerOp[]): SessionFileLedgerEntry[
     let baseline = reconstructed.baseline;
     let current = reconstructed.current;
 
-    const blankLineOnly = fileOps.some((op, index) => op.patch && op.oldString === op.newString
-      && operations[index].additions !== operations[index].deletions);
-    if (reconstructed.fullyApplied && !blankLineOnly) {
+    if (reconstructed.fullyApplied && !needsPatchStats) {
       const fullFile = fileOps.some(op => op.fileChangeKind === 'add' || op.fileChangeKind === 'delete');
       const net = diffLineStats(baseline, current, fullFile);
       additions = net.additions;

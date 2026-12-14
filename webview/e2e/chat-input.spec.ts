@@ -1887,6 +1887,61 @@ test('Codex runtime interaction survives page recreation and message identity is
   expect(parsed.clientMessageId).toEqual(expect.any(String));
   expect(parsed.clientMessageId).not.toEqual('');
 });
+
+test('Codex MCP patches keep their edit card from the first snapshot through history reload', async ({ page }) => {
+  // Both the streaming page and the history page load the full application.
+  test.setTimeout(60_000);
+  await switchToCodex(page);
+  const threadId = 'mcp-patch';
+  const project = (status: string) => projectCodexItemMessages({
+    type: 'mcpToolCall', id: 'patch', server: 'jetbrains', tool: 'apply_patch', status,
+    arguments: { input: '*** Begin Patch\n*** Update File: src/main.ts\n@@\n-old line\n+new line\n*** End Patch',
+      projectPath: '/proj', status: 'completed' },
+    result: status === 'completed' ? { content: [{ type: 'text', text: 'Success' }] } : null,
+  }, { threadId, turnId: 'turn', authoritative: status === 'completed' }).map(raw => ({ type: raw.type, raw }));
+  await page.evaluate(({ messages, threadId }) => {
+    window.setSessionId?.(threadId);
+    window.onStreamStart?.();
+    window.updateMessages?.(JSON.stringify(messages));
+  }, { threadId, messages: project('inProgress') });
+  const card = page.locator('.file-changes-tool-block .edit-file-card');
+  const refreshedPaths = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('refresh_file:'))
+    .map(message => JSON.parse(message.slice('refresh_file:'.length)).filePath));
+  await expect(card.locator('.tool-status-indicator.pending')).toBeVisible();
+  expect(await refreshedPaths()).toEqual([]);
+  const messages = project('completed');
+  await page.evaluate(messages => {
+    window.updateMessageTail?.(JSON.stringify(messages), 0);
+    window.onStreamEnd?.();
+  }, messages);
+  const checkEdit = async () => {
+    await expect(card.locator('.tool-status-indicator.completed')).toHaveCount(1);
+    await expect(card.locator('.clickable-file')).toHaveText('main.ts');
+    await expect(card.locator('.edit-stats')).toHaveText('+1-1');
+    await card.locator('.edit-line-toggle').click();
+    await expect(card.locator('.edit-preview')).toContainText('old line');
+    await expect(card.locator('.edit-preview')).toContainText('new line');
+    await expect(page.locator('.messages-container .inline-tool')).toHaveCount(0);
+  };
+  await checkEdit();
+  await expect.poll(refreshedPaths).toEqual(['/proj/src/main.ts']);
+  await page.reload();
+  await switchToCodex(page);
+  await page.evaluate(({ messages, threadId }) => {
+    window.setSessionId?.(threadId);
+    const page = { pageId: 'edits', sessionId: threadId, mode: 'replace' };
+    window.beginCodexHistoryPage?.(JSON.stringify(page));
+    window.appendCodexHistoryPageBatch?.(page.pageId, JSON.stringify(messages));
+    window.completeCodexHistoryPage?.(JSON.stringify({ ...page, source: 'native', cursor: null, hasMore: false,
+      fromTurn: 0, toTurn: 1, totalTurns: 1, loadedMessageCount: messages.length }));
+  }, { threadId, messages });
+  await checkEdit();
+  await page.locator('.status-panel-tab').last().click();
+  await expect(page.locator('.file-change-item')).toHaveCount(1);
+  await expect(page.locator('.file-change-item')).toContainText('main.ts');
+});
+
 test('Codex generic history shows typed native results and the actual wrapper error', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {
@@ -1897,8 +1952,11 @@ test('Codex generic history shows typed native results and the actual wrapper er
       { type: 'user', raw: { uuid: 'typed-result', message: { content: [
         { type: 'tool_result', tool_use_id: 'typed', content: [{ type: 'text', text: 'Native typed tool result' },
           { type: 'image', source: { type: 'url', url: image } }] }] } } },
+      { type: 'assistant', raw: { uuid: 'preview', content: [
+        { type: 'tool_use', id: 'preview', name: 'apply_patch', input: { status: 'unknown',
+          patch: '*** Begin Patch\n*** Add File: preview.ts\n+const preview = true;\n*** End Patch' } }] } },
       { type: 'assistant', raw: { uuid: 'wrapper-call', message: { content: [
-        { type: 'tool_use', id: 'wrapper', name: 'exec', input: { patch: 'Mixed wrapper source' } }] } } },
+        { type: 'tool_use', id: 'wrapper', name: 'exec', input: { patch: 'await tools.apply_patch(patch); await tools.custom_lookup({})' } }] } } },
       { type: 'user', raw: { uuid: 'wrapper-result', message: { content: [
         { type: 'tool_result', tool_use_id: 'wrapper', is_error: true,
           content: 'Script failed\napply_patch verification failed: actual historical error' }] } } },
@@ -1909,15 +1967,20 @@ test('Codex generic history shows typed native results and the actual wrapper er
     window.completeCodexHistoryPage?.(JSON.stringify({ pageId: 'typed-results', sessionId: 'thread-typed-results', mode: 'replace',
       source: 'native', cursor: null, hasMore: false, fromTurn: 0, toTurn: 1, totalTurns: 1, loadedMessageCount: messages.length }));
   });
-  const cards = page.locator('.task-container');
-  await expect(cards).toHaveCount(1);
-  await cards.first().locator('.task-header').click();
-  await expect(cards.first()).toContainText('Native typed tool result');
-  await expect(cards.first().locator('img')).toBeVisible();
-  await expect(cards.first().locator('.tool-status-indicator.completed')).toHaveCount(1);
-  await page.locator('.activity-toggle').click();
-  await expect(page.locator('.activity-output')).toContainText('actual historical error');
-  await expect(page.locator('.activity-row.error')).toHaveCount(1);
+  const typed = page.locator('.task-container').filter({ hasText: 'fixture.inspect' });
+  await typed.locator('.task-header').click();
+  await expect(typed).toContainText('Native typed tool result');
+  await expect(typed.locator('img')).toBeVisible();
+  await expect(typed.locator('.tool-status-indicator.completed')).toHaveCount(1);
+  const preview = page.locator('.file-changes-tool-block');
+  await expect(preview.locator('.clickable-file')).toHaveText('preview.ts');
+  await expect(preview.locator('.tool-status-indicator.unknown')).toHaveCount(1);
+  await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(0);
+  const wrapper = page.locator('.task-container').filter({ has: page.getByText('exec', { exact: true }) });
+  await expect(wrapper.locator('.tool-status-indicator.error')).toHaveCount(1);
+  await wrapper.locator('.task-header').click();
+  await expect(wrapper.locator('.task-details')).toContainText('tools.apply_patch');
+  await expect(wrapper.locator('.task-details')).toContainText('actual historical error');
   expect(await sentMessages(page)).toEqual([]);
 });
 

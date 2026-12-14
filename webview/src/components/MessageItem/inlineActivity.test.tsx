@@ -69,6 +69,22 @@ describe('shared inline transcript', () => {
     expect(container.querySelector('.activity-row.pending')).toBeNull();
   });
 
+  it('keeps an exec script pending until its turn ends, even after later text', () => {
+    const messages = [assistant(tool('script', 'exec', { code: 'await tools.custom()' })), assistant(text)];
+    const { container, rerender } = render(view(messages));
+    expect(container.querySelector('.inline-tool .pending')).toBeTruthy();
+    rerender(view(messages, 'codex', false));
+    expect(container.querySelector('.inline-tool .unknown')).toBeTruthy();
+  });
+
+  it('keeps expanded exec details with the same call when an earlier block appears', () => {
+    const script = tool('original', 'exec', { code: 'await tools.original()' });
+    const { container, rerender } = render(view([assistant(script)]));
+    fireEvent.click(container.querySelector('.inline-tool .task-header')!);
+    rerender(view([assistant(tool('other', 'exec', { code: 'await tools.other()' }), script)]));
+    expect(container.querySelector('.task-details-accordion.expanded')?.textContent).toContain('tools.original()');
+  });
+
   it('keeps errors inside rows, opens the actual file at its lines and mounts a single detail on demand', () => {
     const { container, getByText } = render(view([assistant(command, file, image, tool('j', 'view_file', { AbsolutePath: 'Main.java' }))],
       'claude', false, id => id === 'c' ? { type: 'tool_result', is_error: true, content: 'failed output' } : null));
@@ -83,6 +99,45 @@ describe('shared inline transcript', () => {
     expect(container.querySelectorAll('.activity-detail')).toHaveLength(1);
     fireEvent.click(container.querySelector('.activity-detail .tool-file-link')!);
     expect(openFile).toHaveBeenCalledWith('/src/App.vue', 10, 12);
+  });
+
+  it('uses Codex MCP arguments for file links, queries and command labels', () => {
+    const wrap = (args: Record<string, unknown>) => ({ server: 'jetbrains', arguments: args });
+    const { container } = render(view([assistant(
+      tool('read', 'get_file_text_by_path', wrap({ pathInProject: 'src/main.ts', projectPath: '/proj' })),
+      tool('search', 'search_files', wrap({ pattern: 'class Example' })),
+      tool('cmd', 'exec_command', wrap({ cmd: 'pwd' })),
+    )]));
+    expect([...container.querySelectorAll('.activity-label')].map(node => node.textContent)).toEqual(['main.ts', 'class Example', 'pwd']);
+    fireEvent.click(container.querySelector('.activity-toggle')!);
+    fireEvent.click(container.querySelector('.tool-file-link')!);
+    expect(openFile).toHaveBeenCalledWith('/proj/src/main.ts', undefined, undefined);
+  });
+
+  it('uses current JetBrains MCP names and resolves read_file against the requested project', () => {
+    const wrap = (args: Record<string, unknown>) => ({ server: 'jetbrains', arguments: { projectPath: '/proj', ...args } });
+    const { container } = render(view([assistant(
+      tool('read', 'read_file', wrap({ file_path: 'src/main.ts', offset: 10, limit: 3 })),
+      tool('search', 'search_text', wrap({ q: 'needle', paths: ['src'] })),
+      tool('cmd', 'execute_terminal_command', wrap({ command: 'pwd' })),
+    )]));
+    expect([...container.querySelectorAll('.activity-label')].map(node => node.textContent)).toEqual(['main.ts', 'needle', 'pwd']);
+    fireEvent.click(container.querySelector('.activity-toggle')!);
+    fireEvent.click(container.querySelector('.tool-file-link')!);
+    expect(openFile).toHaveBeenCalledWith('/proj/src/main.ts', 10, 12);
+    expect(container.querySelector('.activity-input')?.textContent).not.toContain('"arguments"');
+  });
+
+  it.each([
+    [{ offset: 18 }, 18, undefined],
+    [{ limit: 6 }, 1, 6],
+  ] as const)('opens the requested MCP read range with only %j', (range, start, end) => {
+    const { container } = render(view([assistant(tool('read', 'read_file', {
+      server: 'jetbrains', arguments: { file_path: 'src/part.ts', projectPath: '/proj', ...range },
+    }))]));
+    fireEvent.click(container.querySelector('.activity-toggle')!);
+    fireEvent.click(container.querySelector('.tool-file-link')!);
+    expect(openFile).toHaveBeenLastCalledWith('/proj/src/part.ts', start, end);
   });
 
   it('keeps native turn boundaries and looks up late results in the original source row', () => {

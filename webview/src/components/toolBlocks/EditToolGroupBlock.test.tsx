@@ -61,6 +61,68 @@ describe('shared edit batches', () => {
     expect(container.querySelector('.edit-preview')?.textContent).not.toContain('pathInProject');
   });
 
+  it.each(['input', 'patch'])('renders a Codex MCP patch from arguments.%s with project-relative moves', field => {
+    const input = { server: 'jetbrains', arguments: { [field]: patch, projectPath: '/proj' } };
+    const { container } = render(<EditToolBlock items={[{ name: 'apply_patch', input, result: success }]} />);
+    expect([...container.querySelectorAll('.clickable-file')].map(node => node.textContent)).toEqual(['a.ts', 'moved.ts']);
+    expect(screen.getByTitle('tools.patchKind.move: /proj/b.ts → /proj/moved.ts')).toBeTruthy();
+    fireEvent.click(screen.getByText('moved.ts', { selector: '.clickable-file' }));
+    expect(openFile).toHaveBeenCalledWith('/proj/moved.ts', undefined, undefined);
+    fireEvent.click(container.querySelectorAll('.edit-line')[1]);
+    expect(screen.getByText('new line')).toBeTruthy();
+    expect(refreshFile).toHaveBeenCalledWith('/proj/a.ts');
+    expect(showDiff).not.toHaveBeenCalled();
+  });
+
+  it('ignores status arguments on a flat MCP patch until its receipt arrives', () => {
+    const item = { name: 'mcp__jetbrains__apply_patch', toolId: 'flat', input: { patch, status: 'completed' } };
+    const { container, rerender } = render(<EditToolBlock items={[item]} />);
+    expect(container.querySelectorAll('.edit-line .pending')).toHaveLength(2);
+    expect(refreshFile).not.toHaveBeenCalled();
+    rerender(<EditToolBlock items={[{ ...item, input: { patch, status: 'failed' }, result: success }]} />);
+    expect(container.querySelectorAll('.edit-line .completed')).toHaveLength(2);
+    expect(refreshFile).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['next', 'first', undefined])('refreshes on a later call (%s), but not on replay', toolId => {
+    const input = { server: 'jetbrains', arguments: { pathInProject: 'a.ts', projectPath: '/proj', oldText: 'a', newText: 'b' } };
+    const first = { name: 'replace_text_in_file', input, toolId: toolId && 'first', result: success };
+    const next = { ...first, toolId };
+    const { rerender } = render(<EditToolBlock items={[first, { ...next, result: null }]} />);
+    expect(refreshFile).toHaveBeenCalledExactlyOnceWith('/proj/a.ts');
+    rerender(<EditToolBlock items={[first, next]} />);
+    rerender(<EditToolBlock items={[first, next]} />);
+    expect(refreshFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces completed calls by the same path key as the edit row', () => {
+    const items = ['src/a.ts', 'src\\a.ts'].map((path, index) => ({
+      name: 'edit_file', input: { path, oldText: 'before', newText: 'after' }, toolId: String(index), result: success,
+    }));
+    const { container, rerender } = render(<EditToolBlock items={items} />);
+    expect(container.querySelectorAll('.edit-line')).toHaveLength(1);
+    rerender(<EditToolBlock items={[...items]} />);
+    expect(refreshFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('batches wrapped file tools without treating a dry run or failed patch as applied', () => {
+    const wrap = (args: Record<string, unknown>) => ({ server: 'jetbrains', arguments: { projectPath: '/proj', ...args } });
+    const { container } = render(<EditToolBlock items={[
+      { name: 'create_new_file', input: wrap({ pathInProject: 'new.ts', text: 'created' }), result: success },
+      { name: 'replace_text_in_file', input: wrap({ pathInProject: 'edit.ts', oldText: 'old', newText: 'new' }), result: success },
+      { name: 'apply_patch', input: wrap({ input: patch, dryRun: true }), result: success },
+      { name: 'apply_patch', input: wrap({ input: patch }), result: { ...success, is_error: true, content: 'rejected' } },
+    ]} />);
+    expect(container.querySelectorAll('.edit-line .completed')).toHaveLength(2);
+    expect(container.querySelectorAll('.edit-line .error')).toHaveLength(2);
+    expect(container.querySelectorAll('.inline-tool')).toHaveLength(1);
+    expect(refreshFile).toHaveBeenCalledTimes(2);
+    expect(refreshFile).toHaveBeenCalledWith('/proj/new.ts');
+    expect(refreshFile).toHaveBeenCalledWith('/proj/edit.ts');
+    fireEvent.click(container.querySelectorAll('.edit-line')[2]);
+    expect(screen.getByText('rejected')).toBeTruthy();
+  });
+
   it('previews every recorded chunk in a single agy edit card', () => {
     render(<EditToolBlock items={[chunkedEdit]} />);
     fireEvent.click(screen.getByTitle('tools.diffButton'));

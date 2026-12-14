@@ -6,6 +6,7 @@ import type { ClaudeContentBlock } from '../../types';
 import { GroupedBlocksRenderer } from './GroupedBlocksRenderer';
 import { groupBlocks } from './groupBlocks';
 import { matchErrorPattern } from '../../utils/errorMatcher';
+import { displayToolResults } from '../../utils/displayToolResults';
 import {
   BASH_GROUP_COLLAPSED_KEY,
   bashGroupCollapsePreference,
@@ -63,6 +64,22 @@ it('looks up each single and grouped search result once at the original message 
   expect(container.querySelectorAll('.content-block')).toHaveLength(1);
   expect(container.textContent).toContain('tools.activity.search');
   expect(findToolResult.mock.calls.map(args => args.slice(0, 2))).toEqual([['one', 17], ['read', 17], ['two', 17], ['three', 17]]);
+});
+
+it('keeps exec and dry-run receipts distinct when merged into one row with a repeated ID', () => {
+  const calls: ClaudeContentBlock[] = [
+    { type: 'tool_use', name: 'exec', id: 'tool', input: { code: 'await tools.custom()' } },
+    { type: 'tool_use', name: 'apply_patch', id: 'tool', input: { server: 'jetbrains', arguments: { dryRun: true } } },
+  ];
+  const lookup = displayToolResults(new Set(['tool']), calls.flatMap((call, index) => [
+    { type: 'assistant' as const, raw: { content: [call] } },
+    { type: 'user' as const, raw: { content: [{ type: 'tool_result' as const, tool_use_id: 'tool',
+      content: index ? 'preview' : 'failure', is_error: !index }] } },
+  ]), [{ type: 'assistant' }], () => calls, () => null);
+  const { container } = renderGroups('codex', calls, { findToolResult: lookup });
+  const cards = container.querySelectorAll('.inline-tool');
+  expect(cards[0].querySelector('.tool-status-indicator.error')).toBeTruthy();
+  expect(cards[1].querySelector('.tool-status-indicator.completed')).toBeTruthy();
 });
 
 it('preserves a denied command when a batch also has pending commands', () => {
