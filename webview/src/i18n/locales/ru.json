@@ -1151,7 +1151,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "Режим «Предложение» принудительно использует read-only, чтобы правки файлов требовали подтверждения. Выбранный sandbox ({{mode}}) действует в других режимах."
     },
     "hooks": {
       "title": "Hooks",
@@ -2221,8 +2222,8 @@
   "codexModes": {
     "default": {
       "label": "Предложение (одобрение)",
-      "tooltip": "Codex approval_policy=on-request - запрашивает перед редактированием файлов или выполнением команд.",
-      "description": "Самый безопасный вариант. Каждая запись или команда требует вашего одобрения."
+      "tooltip": "Codex read-only sandbox + approval_policy=on-request — запрашивает подтверждение перед изменением файлов; команды только для чтения могут выполняться без запроса, а часть записей через shell может отклоняться напрямую.",
+      "description": "Самый безопасный вариант. Запрашивает подтверждение перед изменением файлов; команды только для чтения выполняются без запроса, а часть записей через shell может отклоняться напрямую."
     },
     "plan": {
       "label": "Режим планирования",

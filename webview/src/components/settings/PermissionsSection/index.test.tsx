@@ -61,4 +61,23 @@ describe('PermissionsSection', () => {
     expect(screen.getByRole('alert')).toBeTruthy();
     expect((screen.getByDisplayValue('workspace-write') as HTMLInputElement).checked).toBe(true);
   });
+
+  it('aligns desired/effective display and explains read-only enforcement in Suggest Mode', () => {
+    render(
+      <PermissionsSection
+        codexSandboxMode="workspace-write"
+        codexSandboxSource="default"
+        codexSandboxDesired="read-only"
+        codexSandboxEffective="read-only"
+        codexSuggestModeEnforced
+        onCodexSandboxModeChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Desired: read-only · Effective: read-only')).toBeTruthy();
+    expect(screen.getByText(
+      'Suggest Mode enforces read-only so file edits require approval. Your selected sandbox (workspace-write) applies in other modes.',
+    )).toBeTruthy();
+    expect((screen.getByDisplayValue('workspace-write') as HTMLInputElement).checked).toBe(true);
+  });
 });

@@ -132,6 +132,7 @@ const App = () => {
           onAutoOpenFileEnabledChange={model.handleAutoOpenFileEnabledChange}
           permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
           onPermissionDialogTimeoutChange={setPermissionDialogTimeoutSeconds}
+          codexPermissionMode={model.codexPermissionMode}
           codexSandboxSelection={model.codexSandboxSelection}
           codexSandboxSource={model.codexSandboxSource}
           codexSandboxEffective={model.codexEffectiveSandbox}

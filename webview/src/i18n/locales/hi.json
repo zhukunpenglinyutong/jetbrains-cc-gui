@@ -1135,7 +1135,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "Suggest Mode enforces read-only so file edits require approval. Your selected sandbox ({{mode}}) applies in other modes."
     },
     "hooks": {
       "title": "Hooks",
@@ -2203,8 +2204,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex read-only sandbox + approval_policy=on-request – prompts before file edits; read-only commands can run without a prompt, and some shell writes may be denied directly.",
+      "description": "Safest option. Prompts before file edits; read-only commands run without a prompt and some shell writes may be denied directly."
     },
     "plan": {
       "label": "Plan Mode",

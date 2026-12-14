@@ -1959,7 +1959,11 @@ export class CodexAppServerService extends EventEmitter {
    */
   updateSettings(desired) {
     this.settingsRevision += 1;
-    this.desiredSettings = { ...(this.desiredSettings || {}), ...desired, revision: this.settingsRevision };
+    const next = { ...(this.desiredSettings || {}), ...desired, revision: this.settingsRevision };
+    if (desired && Object.hasOwn(desired, 'sandbox') && !Object.hasOwn(desired, 'sandboxPolicy')) {
+      delete next.sandboxPolicy;
+    }
+    this.desiredSettings = next;
     return { revision: this.settingsRevision, applied: false };
   }
 
