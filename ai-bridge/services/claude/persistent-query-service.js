@@ -7,7 +7,6 @@ import {
   isCustomBaseUrl,
   loadClaudeSettings,
   setupApiKey,
-  buildCliEnv,
   buildWebviewControlledSettingsOverride,
 } from '../../config/api-config.js';
 import { selectWorkingDirectory } from '../../utils/path-utils.js';
@@ -24,7 +23,7 @@ import { buildQuickFixPrompt } from '../quickfix-prompts.js';
 import { registerActiveQueryResult, removeSession } from './message-service.js';
 import { normalizePermissionMode } from './permission-mode.js';
 import { MAX_SEND_ERROR_LENGTH, prependSdkStderr, redactSecrets, truncateString } from './message-output-filter.js';
-import { extractResultError } from './message-utils.js';
+import { buildClaudeChatEnv, extractResultError } from './message-utils.js';
 import {
   beginRuntimeTurn,
   cleanupStaleAnonymousRuntimes,
@@ -195,7 +194,7 @@ function buildQueryOptions(workingDirectory, sdkModelName, permissionMode, maxTh
     model: sdkModelName,
     maxTurns: 1000,
     enableFileCheckpointing: true,
-    env: childEnv ?? buildCliEnv(),
+    env: buildClaudeChatEnv(childEnv, settingsEnv),
     settings: withUltracodeSetting(buildWebviewControlledSettingsOverride(modelId, settingsEnv, resolvedModelId), ultracode),
     ...(reasoningEffort && { effort: reasoningEffort }),
     ...(maxThinkingTokens !== undefined && { maxThinkingTokens }),
