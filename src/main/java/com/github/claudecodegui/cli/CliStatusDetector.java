@@ -38,6 +38,9 @@ public final class CliStatusDetector {
     private static final int WSL_PROBE_TIMEOUT_SECONDS = 10;
     private static final String WSL_CODEX_PROBE_SCRIPT = "services/codex/codex-cli-probe.js";
     private static final long CACHE_TTL_MILLIS = 30_000L;
+    /** CLI shipped inside the Devin Desktop app bundle (macOS). */
+    private static final String DEVIN_DESKTOP_BUNDLED_BIN =
+            "/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin";
     private static final Pattern VERSION_TOKEN = Pattern.compile(
             "(\\d+\\.\\d+(?:\\.\\d+)?(?:[-+][A-Za-z0-9.]+)?)"
     );
@@ -369,6 +372,19 @@ public final class CliStatusDetector {
                 dirs.add(join(home, ".minimax-code"));
                 dirs.add(join(home, ".local", "bin"));
                 break;
+            case DEVIN:
+                dirs.add(join(home, ".local", "bin"));
+                if (PlatformUtils.isMac()) {
+                    dirs.add(DEVIN_DESKTOP_BUNDLED_BIN);
+                    dirs.add(join(home, "Applications", "Devin.app", "Contents", "Resources", "app",
+                            "extensions", "windsurf", "devin", "bin"));
+                } else if (PlatformUtils.isWindows()) {
+                    String localAppData = firstNonBlank(System.getenv("LOCALAPPDATA"));
+                    String base = localAppData != null ? localAppData : join(home, "AppData", "Local");
+                    dirs.add(join(base, "devin", "bin"));
+                    dirs.add(join(base, "Programs", "devin"));
+                }
+                break;
             case GEMINI:
                 dirs.add(join(home, ".local", "bin"));
                 if (PlatformUtils.isWindows()) {
@@ -488,6 +504,7 @@ public final class CliStatusDetector {
             case MINIMAX -> new String[]{"MINIMAX_BIN", "MINIMAX_PATH", "MINIMAX_CLI_PATH", "MCODE_BIN"};
             case ZCODE -> new String[]{"ZCODE_CLI_PATH", "ZCODE_PATH"};
             case GEMINI -> new String[]{"GEMINI_BIN", "GEMINI_PATH", "GEMINI_CLI_PATH"};
+            case DEVIN -> new String[]{"DEVIN_BIN", "DEVIN_PATH", "DEVIN_CLI_PATH"};
         };
     }
     /**

@@ -19,6 +19,7 @@
             <li><strong>PI CLI</strong> - PI 命令行编程助手</li>
             <li><strong>OMP CLI</strong> - OMP 命令行编程助手</li>
             <li><strong>DeepSeek Harness</strong> - DeepSeek 命令行编程 Harness</li>
+            <li><strong>Devin CLI</strong> - Cognition Devin 终端编程智能体（通过 ACP 驱动）</li>
         </ul>
 
         <p><strong>Connection &amp; proxy disclosure / 连接与代理说明：</strong></p>
@@ -60,7 +61,7 @@
             <li>即时获得 AI 驱动的代码辅助和智能建议</li>
         </ul>
 
-        <p><em>Keywords: CCGUI, CC-GUI, Claude, Claude Code, Codex, OpenAI Codex, OpenCode, Gemini, Kimi, Grok, PI CLI, OMP, DeepSeek, Code Generation, AI Coding, AI Coding Assistant</em></p>
+        <p><em>Keywords: CCGUI, CC-GUI, Claude, Claude Code, Codex, OpenAI Codex, OpenCode, Gemini, Kimi, Grok, PI CLI, OMP, DeepSeek, Devin, Code Generation, AI Coding, AI Coding Assistant</em></p>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>

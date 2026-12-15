@@ -1,6 +1,7 @@
 package com.github.claudecodegui.ui.toolwindow;
 
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
+import com.github.claudecodegui.provider.devin.DevinCliBridge;
 import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import com.github.claudecodegui.provider.kimi.KimiCliBridge;
 import com.github.claudecodegui.provider.minimax.MiniMaxCliBridge;
@@ -34,10 +35,12 @@ public class ClaudeChatWindowCliBridgesTest {
                 new MiniMaxCliBridge()
         );
 
-        assertEquals(7, bridges.size());
+        assertEquals(8, bridges.size());
         assertTrue("gemini must be registered as a CLI bridge",
                 bridges.get("gemini") instanceof GeminiCliBridge);
-        for (String provider : new String[]{"kimi", "opencode", "pi", "omp", "dsh", "minimax"}) {
+        assertTrue("devin must be registered as a CLI bridge",
+                bridges.get("devin") instanceof DevinCliBridge);
+        for (String provider : new String[]{"kimi", "opencode", "pi", "omp", "dsh", "minimax", "devin"}) {
             assertTrue("missing bundled bridge: " + provider, bridges.containsKey(provider));
         }
     }

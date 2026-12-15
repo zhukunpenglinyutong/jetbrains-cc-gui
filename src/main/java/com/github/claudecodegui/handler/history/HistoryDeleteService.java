@@ -6,6 +6,7 @@ import com.github.claudecodegui.handler.NodeJsServiceCaller;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.claude.ClaudeHistoryReader;
+import com.github.claudecodegui.provider.devin.DevinHistoryReader;
 import com.github.claudecodegui.provider.dsh.DshHistoryReader;
 
 import com.github.claudecodegui.cache.SessionIndexCache;
@@ -315,6 +316,9 @@ class HistoryDeleteService {
         if ("dsh".equals(currentProvider)) {
             return new DeleteResult(deleteDshSession(sessionId), 0);
         }
+        if ("devin".equals(currentProvider)) {
+            return new DeleteResult(deleteDevinSession(sessionId), 0);
+        }
 
         String rawPath = context.resolveEffectiveWorkingDirectory();
         String nodePath = NodeDetector.getInstance().getCachedNodePath();
@@ -424,6 +428,13 @@ class HistoryDeleteService {
         boolean deleted = reader.deleteSession(sessionId, projectPath);
         LOG.info("[HistoryHandler] Delete ZCode session " + sessionId + ": " + (deleted ? "ok" : "not found"));
         return deleted;
+    }
+
+    private boolean deleteDevinSession(String sessionId) {
+        String rawPath = context.resolveEffectiveWorkingDirectory();
+        String nodePath = NodeDetector.getInstance().getCachedNodePath();
+        String projectPath = NodeDetector.isWslPath(nodePath) ? NodeDetector.convertToWslPath(rawPath) : rawPath;
+        return new DevinHistoryReader().deleteSession(sessionId, projectPath);
     }
 
     private boolean deleteDshSession(String sessionId) throws java.io.IOException {
@@ -747,6 +758,10 @@ class HistoryDeleteService {
     }
 
     private void cleanupCache(String currentProvider) {
+        if ("devin".equals(currentProvider)) {
+            // Live ACP listings have no disk index. Leave the Claude project cache alone.
+            return;
+        }
         try {
             String rawPath2 = context.resolveEffectiveWorkingDirectory();
             String nodePath2 = NodeDetector.getInstance().getCachedNodePath();

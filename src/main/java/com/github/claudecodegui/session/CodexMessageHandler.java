@@ -35,7 +35,7 @@ public class CodexMessageHandler implements MessageCallback {
      * CLI providers whose bridge emits one Claude-schema {@code [USAGE]} marker per
      * model step, with cache-exclusive input and the provider's own {@code cost_usd}.
      */
-    private static final Set<String> STEP_USAGE_PROVIDERS = Set.of("gemini", "opencode", "omp");
+    private static final Set<String> STEP_USAGE_PROVIDERS = Set.of("gemini", "opencode", "omp", "devin");
 
     /**
      * state.
@@ -161,7 +161,7 @@ public class CodexMessageHandler implements MessageCallback {
                 // Handle session_id/thread_id (for session recovery)
                 handleSessionId(content);
             } else if ("usage".equals(type)) {
-                // Gemini, OpenCode and OMP emit one [USAGE] marker per model step,
+                // Gemini, OpenCode, OMP and Devin emit one [USAGE] marker per model step,
                 // which handleUsage sums into turnUsage (the latest step also feeds
                 // the context ring). Every other CLI provider (kimi / minimax /
                 // pi / dsh / ...) sends one usage snapshot per turn, which

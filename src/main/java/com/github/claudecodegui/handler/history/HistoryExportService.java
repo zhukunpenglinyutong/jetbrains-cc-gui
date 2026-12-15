@@ -102,6 +102,7 @@ class HistoryExportService {
         }
         return switch (cli) {
             case CODEX -> parseMessages(readers.codex().getSessionMessagesAsJson(sessionId));
+            case DEVIN -> toJsonArray(readers.devin().getSessionMessages(sessionId, projectPath));
             case DSH -> toJsonArray(readers.dsh().getSessionMessages(sessionId, projectPath, () -> false));
             case GEMINI -> toJsonArray(readers.gemini().getSessionMessages(sessionId, projectPath));
             case GROK -> toJsonArray(readers.grok().getSessionMessages(sessionId, projectPath));

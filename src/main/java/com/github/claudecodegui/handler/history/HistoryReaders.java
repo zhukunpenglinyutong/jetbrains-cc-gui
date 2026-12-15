@@ -3,6 +3,7 @@ package com.github.claudecodegui.handler.history;
 import com.github.claudecodegui.cli.CliToolId;
 import com.github.claudecodegui.provider.claude.ClaudeHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
+import com.github.claudecodegui.provider.devin.DevinHistoryReader;
 import com.github.claudecodegui.provider.dsh.DshHistoryReader;
 import com.github.claudecodegui.provider.gemini.GeminiHistoryReader;
 import com.github.claudecodegui.provider.grok.GrokHistoryReader;
@@ -28,6 +29,7 @@ class HistoryReaders {
 
     ClaudeHistoryReader claude() { return new ClaudeHistoryReader(); }
     CodexHistoryReader codex() { return new CodexHistoryReader(); }
+    DevinHistoryReader devin() { return new DevinHistoryReader(); }
     DshHistoryReader dsh() { return new DshHistoryReader(); }
     GeminiHistoryReader gemini() { return new GeminiHistoryReader(); }
     GrokHistoryReader grok() { return new GrokHistoryReader(); }

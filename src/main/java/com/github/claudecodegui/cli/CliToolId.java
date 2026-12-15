@@ -18,7 +18,9 @@ public enum CliToolId {
     // ZCode has no PATH binary — the app-server entry (zcode.cjs) lives inside
     // the desktop app bundle; CliStatusDetector resolves it from well-known
     // install locations (the binary name is only a display/fallback label).
-    ZCODE("zcode", "ZCode", "zcode", null);
+    ZCODE("zcode", "ZCode", "zcode", null),
+    // Official installer links ~/.local/bin/devin; Devin Desktop bundles its own copy.
+    DEVIN("devin", "Devin CLI", "devin", null);
 
     private final String id;
     private final String displayName;

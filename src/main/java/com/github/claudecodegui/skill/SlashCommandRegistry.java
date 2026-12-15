@@ -75,6 +75,21 @@ public final class SlashCommandRegistry {
             new SlashCommand("/review", "Review working tree changes", "builtin")
     );
 
+    // Devin CLI commands advertised over ACP that fit a GUI turn. Mode, model and
+    // account commands (/code, /smart, /bypass, /fast, /login, ...) are left out:
+    // the chat toolbar owns those settings and re-applies them on every turn.
+    public static final List<SlashCommand> DEVIN_BUILTIN = List.of(
+            new SlashCommand("/ask", "Answer a question without code changes [question]", "builtin"),
+            new SlashCommand("/plan", "Plan changes before implementing [prompt]", "builtin"),
+            new SlashCommand("/compact", "Force conversation compaction", "builtin"),
+            new SlashCommand("/context", "Show context window usage", "builtin"),
+            new SlashCommand("/goal", "Set a goal the agent keeps working on until it is done", "builtin"),
+            new SlashCommand("/recap", "Recap the session so far with a short summary", "builtin"),
+            new SlashCommand("/session-stats", "Show session statistics", "builtin"),
+            new SlashCommand("/mcp", "List configured MCP servers and their status", "builtin"),
+            new SlashCommand("/help", "Show available commands", "builtin")
+    );
+
     /**
      * Gets the list of directories to scan for Claude skills or commands.
      * Scans from CWD upward to home directory.
@@ -170,6 +185,12 @@ public final class SlashCommandRegistry {
             // OMP does not understand Claude's built-ins or .claude/ scans: its own
             // catalog (cached, never blocking) is the whole list.
             return OmpSlashCommandService.getCached(cwd);
+        }
+
+        if ("devin".equalsIgnoreCase(provider)) {
+            // Devin loads skills and rules on its own side; Claude's built-in
+            // commands (/init, /review, bundled skills) do not exist there.
+            return DEVIN_BUILTIN;
         }
 
         boolean isCodex = "codex".equalsIgnoreCase(provider);

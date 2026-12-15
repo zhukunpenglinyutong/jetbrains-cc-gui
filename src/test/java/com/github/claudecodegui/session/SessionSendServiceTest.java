@@ -239,6 +239,28 @@ public class SessionSendServiceTest {
     }
 
     @Test
+    public void devinKeepsItsNativePlanAndSmartModes() {
+        assertEquals("plan", SessionSendService.resolveEffectivePermissionMode("devin", "plan", "default"));
+        assertEquals("auto", SessionSendService.resolveEffectivePermissionMode("devin", null, "auto"));
+        assertEquals("bypassPermissions",
+                SessionSendService.resolveEffectivePermissionMode("devin", "bypassPermissions", null));
+        assertEquals("default", SessionSendService.resolveEffectivePermissionMode("devin", "sandbox", null));
+    }
+
+    @Test
+    public void devinForwardsMultiVendorModelsAndItsEffortLevels() {
+        assertEquals("claude-opus-5-5-medium",
+                SessionSendService.normalizeCliModelForProvider("devin", "claude-opus-5-5-medium"));
+        assertEquals("gpt-6-sol-medium", SessionSendService.normalizeCliModelForProvider("devin", "gpt-6-sol-medium"));
+        assertNull(SessionSendService.normalizeCliModelForProvider("devin", "auto"));
+        assertEquals("xhigh", SessionSendService.normalizeCliReasoningEffort("devin", "XHIGH"));
+        assertEquals("max", SessionSendService.normalizeCliReasoningEffort("devin", "max"));
+        assertEquals("", SessionSendService.normalizeCliReasoningEffort("devin", "ultra"));
+        assertEquals("", SessionSendService.normalizeCliReasoningEffort("devin", null));
+        assertTrue(SessionProviderRouter.isCliProvider("devin"));
+    }
+
+    @Test
     public void resolveEffectivePermissionModeKeepsPlanForOmpModelRole() {
         // omp's "plan" is a model role (`omp --model plan`), NOT Claude plan mode,
         // so it must survive resolution while other CLI providers are coerced.

@@ -37,6 +37,7 @@ public class SessionSendService {
     private static final String PROVIDER_GROK = "grok";
     private static final String PROVIDER_ZCODE = "zcode";
     private static final String PROVIDER_GEMINI = "gemini";
+    private static final String PROVIDER_DEVIN = "devin";
 
     private final Project project;
     private final SessionState state;
@@ -532,21 +533,14 @@ public class SessionSendService {
             return "default";
         }
 
+        // Gemini and Devin support both plan and auto (Devin calls auto "Smart").
+        boolean isCliProviderWithoutNativeAuto = SessionProviderRouter.isCliProvider(provider)
+                && !PROVIDER_GEMINI.equals(provider) && !PROVIDER_DEVIN.equals(provider);
+        // OMP has a "plan" model role. Grok and ZCode are separate SDK bridges
+        // without plan mode; Grok retains its internal auto-approve alias.
         boolean isProviderWithoutPlanMode = "grok".equals(provider)
                 || "zcode".equals(provider)
-                || (SessionProviderRouter.isCliProvider(provider)
-                        && !"omp".equals(provider) && !PROVIDER_GEMINI.equals(provider));
-        boolean isCliProviderWithoutNativeAuto = SessionProviderRouter.isCliProvider(provider)
-                && !PROVIDER_GEMINI.equals(provider);
-        // Grok and ZCode run as full SDK bridges (not MarkerCli providers, so they
-        // are absent from CLI_PROVIDER_IDS), but like the headless CLI providers
-        // they have no plan-mode equivalent — so plan still downgrades to default.
-        // EXCEPT omp, where "plan" is a model role (`omp --model plan`), not Claude
-        // plan mode. Codex owns its native collaboration mode in app-server.
-        // Gemini keeps plan and auto: its CLI natively supports both (`agy --mode plan`,
-        // `agy --mode auto`, and ACP `session/set_mode`).
-        // Native auto review is limited to Claude/Codex/Gemini; Grok retains its
-        // existing internal auto-approve alias, while the Webview still hides auto there.
+                || (isCliProviderWithoutNativeAuto && !"omp".equals(provider));
         if (isProviderWithoutPlanMode
                 && "plan".equals(resolvedMode)) {
             return "default";
@@ -981,6 +975,11 @@ public class SessionSendService {
         if ("omp".equals(provider)) {
             return SessionState.isValidReasoningEffort(normalized) ? normalized : "";
         }
+        if (PROVIDER_DEVIN.equals(provider)) {
+            // Devin maps the effort onto the session's thought_level option and
+            // skips levels the selected model does not offer.
+            return SessionState.isValidReasoningEffort(normalized) && !"ultra".equals(normalized) ? normalized : "";
+        }
         if ("low".equals(normalized) || "medium".equals(normalized) || "high".equals(normalized)) {
             return normalized;
         }
@@ -1018,9 +1017,10 @@ public class SessionSendService {
         // claude-opus-4-6-thinking, gpt-oss-120b-medium) the user can really
         // pick — stripping them would silently run the CLI default instead of
         // the selected model.
-        boolean isGemini = PROVIDER_GEMINI.equals(provider);
-        if ((lower.startsWith("claude-") && !isGemini)
-                || (lower.startsWith("gpt-") && !"opencode".equals(provider) && !isGemini)) {
+        // Devin's catalog is multi-vendor too (claude-opus-5-5-medium, gpt-6-sol-medium, ...).
+        boolean isMultiVendorCatalog = PROVIDER_GEMINI.equals(provider) || PROVIDER_DEVIN.equals(provider);
+        if ((lower.startsWith("claude-") && !isMultiVendorCatalog)
+                || (lower.startsWith("gpt-") && !"opencode".equals(provider) && !isMultiVendorCatalog)) {
             LOG.warn("[" + provider + "] Ignoring non-provider model leftover for CLI: " + trimmed);
             return null;
         }

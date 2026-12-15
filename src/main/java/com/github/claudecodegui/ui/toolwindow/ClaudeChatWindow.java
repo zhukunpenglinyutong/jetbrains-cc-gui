@@ -13,6 +13,7 @@ import com.github.claudecodegui.provider.common.MarkerCliBridge;
 import com.github.claudecodegui.provider.dsh.DshCliBridge;
 import com.github.claudecodegui.provider.grok.GrokSDKBridge;
 import com.github.claudecodegui.provider.zcode.ZcodeSDKBridge;
+import com.github.claudecodegui.provider.devin.DevinCliBridge;
 import com.github.claudecodegui.provider.kimi.KimiCliBridge;
 import com.github.claudecodegui.provider.minimax.MiniMaxCliBridge;
 import com.github.claudecodegui.provider.opencode.OpenCodeCliBridge;
@@ -246,7 +247,7 @@ public class ClaudeChatWindow {
 
     /**
      * Register the bundled marker-CLI bridges (kimi, openCode, pi, omp, dsh,
-     * gemini, minimax) under their provider ids. Extracted from the constructor
+     * gemini, minimax, devin) under their provider ids. Extracted from the constructor
      * so a test can pin the bundled set — a provider dropped from the list (e.g.
      * gemini) fails there instead of only surfacing as a missing CLI provider
      * inside the IDE. Grok is not on this list: it uses {@code GrokSDKBridge}
@@ -260,7 +261,8 @@ public class ClaudeChatWindow {
             MarkerCliBridge gemini,
             MarkerCliBridge miniMax
     ) {
-        return SessionProviderRouter.registerCliBridges(kimi, openCode, pi, omp, new DshCliBridge(), gemini, miniMax);
+        return SessionProviderRouter.registerCliBridges(
+                kimi, openCode, pi, omp, new DshCliBridge(), gemini, miniMax, new DevinCliBridge());
     }
 
     private static void showUntrustedProjectNotice(Project project) {
@@ -311,7 +313,7 @@ public class ClaudeChatWindow {
         this.geminiCliBridge = new GeminiCliBridge();
         this.miniMaxCliBridge = new MiniMaxCliBridge();
         // Grok uses GrokSDKBridge (persistent ACP / grok agent stdio), not MarkerCliBridge.
-        // DshCliBridge is fieldless and constructed inside registerBundledCliBridges.
+        // DshCliBridge and DevinCliBridge are fieldless and constructed inside registerBundledCliBridges.
         this.cliBridges = registerBundledCliBridges(
                 this.kimiCliBridge, this.openCodeCliBridge, this.piCliBridge,
                 this.ompCliBridge, this.geminiCliBridge, this.miniMaxCliBridge);

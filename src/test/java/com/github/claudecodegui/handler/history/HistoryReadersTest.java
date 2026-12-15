@@ -3,6 +3,7 @@ package com.github.claudecodegui.handler.history;
 import com.github.claudecodegui.cli.CliToolId;
 import com.github.claudecodegui.provider.claude.ClaudeHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
+import com.github.claudecodegui.provider.devin.DevinHistoryReader;
 import com.github.claudecodegui.provider.dsh.DshHistoryReader;
 import com.github.claudecodegui.provider.gemini.GeminiHistoryReader;
 import com.github.claudecodegui.provider.grok.GrokHistoryReader;
@@ -62,6 +63,12 @@ public class HistoryReadersTest {
             return new CodexHistoryReader() {
                 @Override public String getSessionsForProjectAsJson(String cwd, Predicate<String> match) { return "codex"; }
                 @Override public String getSessionMessagesAsJson(String session) { return messages("codex").toString(); }
+            };
+        }
+        @Override DevinHistoryReader devin() {
+            return new DevinHistoryReader() {
+                @Override public String getSessionsForProjectAsJson(String cwd) { return "devin"; }
+                @Override public List<JsonObject> getSessionMessages(String session, String cwd) { return messages("devin"); }
             };
         }
         @Override DshHistoryReader dsh() {

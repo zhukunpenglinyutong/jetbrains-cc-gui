@@ -21,7 +21,7 @@ public class CliModelsHandlerProvidersTest {
 
     @Test
     public void supportedProvidersCoverEveryBundledCliProvider() {
-        for (String provider : new String[]{"claude", "opencode", "kimi", "pi", "omp", "codex", "grok", "dsh"}) {
+        for (String provider : new String[]{"claude", "opencode", "kimi", "pi", "omp", "codex", "grok", "dsh", "devin"}) {
             assertTrue("missing CLI model provider: " + provider,
                     CliModelsHandler.SUPPORTED_PROVIDERS.contains(provider));
         }

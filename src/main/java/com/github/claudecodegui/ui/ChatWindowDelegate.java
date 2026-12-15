@@ -31,12 +31,14 @@ import com.github.claudecodegui.handler.PromptEnhancerHandler;
 import com.github.claudecodegui.handler.PromptHandler;
 import com.github.claudecodegui.handler.provider.CustomModelPricingHandler;
 import com.github.claudecodegui.handler.provider.ModelProviderHandler;
+import com.github.claudecodegui.handler.provider.PlanUsageRequestHandler;
 import com.github.claudecodegui.handler.provider.ProviderHandler;
 import com.github.claudecodegui.handler.provider.claude.ClaudePlanUsageHandler;
 import com.github.claudecodegui.handler.provider.gemini.GeminiPlanUsageHandler;
 import com.github.claudecodegui.handler.provider.grok.GrokPlanUsageHandler;
 import com.github.claudecodegui.handler.provider.omp.OmpApprovalModeHandler;
 import com.github.claudecodegui.handler.provider.omp.OmpPlanUsageHandler;
+import com.github.claudecodegui.provider.devin.DevinPlanUsageService;
 import com.github.claudecodegui.handler.RewindHandler;
 import com.github.claudecodegui.handler.SessionHandler;
 import com.github.claudecodegui.handler.SettingsHandler;
@@ -669,6 +671,8 @@ public class ChatWindowDelegate {
         messageDispatcher.registerHandler(new ProviderHandler(handlerContext));
         messageDispatcher.registerHandler(new ClaudePlanUsageHandler(handlerContext));
         messageDispatcher.registerHandler(new GeminiPlanUsageHandler(handlerContext));
+        messageDispatcher.registerHandler(new PlanUsageRequestHandler(handlerContext,
+                "get_devin_plan_usage", "window.updateDevinPlanUsage", DevinPlanUsageService::requestPlanUsage));
         messageDispatcher.registerHandler(new GrokPlanUsageHandler(handlerContext));
         messageDispatcher.registerHandler(new OmpPlanUsageHandler(handlerContext));
         messageDispatcher.registerHandler(new OmpApprovalModeHandler(handlerContext, host::persistTabSessionState));

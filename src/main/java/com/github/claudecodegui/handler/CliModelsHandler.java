@@ -47,7 +47,7 @@ public class CliModelsHandler extends BaseMessageHandler {
     // Package-private so a test can pin the provider set: dropping gemini here
     // makes the webview's model picker break for that provider only.
     static final Set<String> SUPPORTED_PROVIDERS = Set.of(
-            "claude", "opencode", "kimi", "pi", "omp", "codex", "grok", "dsh", "gemini", "minimax", "zcode"
+            "claude", "opencode", "kimi", "pi", "omp", "codex", "grok", "dsh", "gemini", "minimax", "zcode", "devin"
     );
 
     private final Gson gson = new Gson();

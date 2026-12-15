@@ -133,6 +133,7 @@ class HistoryLoadService {
         }
         return switch (cli) {
             case CODEX -> readers.codex().getSessionsForProjectAsJson(projectPath, additionalMatch);
+            case DEVIN -> readers.devin().getSessionsForProjectAsJson(projectPath);
             case DSH -> readers.dsh().getSessionsForProjectAsJson(projectPath);
             case GEMINI -> readers.gemini().getSessionsForProjectAsJson(projectPath);
             case GROK -> readers.grok().getSessionsForProjectAsJson(projectPath);
@@ -168,6 +169,8 @@ class HistoryLoadService {
                     || "kimi".equals(provider) || "minimax".equals(provider) || "gemini".equals(provider)) {
                 // Disk readers scan live filesystem; no dedicated index cache.
                 LOG.info("[HistoryHandler] " + provider + " deep search: reloading from disk");
+            } else if ("devin".equals(provider)) {
+                LOG.info("[HistoryHandler] Devin deep search: reloading via ACP session/list");
             } else if ("zcode".equals(provider)) {
                 // ZCode history is a live app-server query; no index cache to clear.
                 LOG.info("[HistoryHandler] ZCode deep search: reloading via app-server query");
