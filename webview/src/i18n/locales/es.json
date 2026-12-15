@@ -1914,6 +1914,7 @@
     "listFiles": "Listar archivos",
     "findFile": "Buscar archivo",
     "todoList": "Lista de tareas",
+    "previewOnly": "Solo vista previa",
     "editFileTitle": "Editar archivo",
     "clickToOpen": "Haz clic para abrir {{filePath}}",
     "refreshFileInIdea": "Actualizar archivo en IDEA",

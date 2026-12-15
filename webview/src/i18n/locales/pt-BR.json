@@ -2053,6 +2053,7 @@
     "listFiles": "Listar Arquivos",
     "findFile": "Encontrar Arquivo",
     "todoList": "Lista de Tarefas",
+    "previewOnly": "Apenas prévia",
     "editFileTitle": "Editar Arquivo",
     "clickToOpen": "Clique para abrir {{filePath}}",
     "refreshFileInIdea": "Atualizar arquivo no IDEA",

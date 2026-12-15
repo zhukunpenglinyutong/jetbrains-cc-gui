@@ -37,14 +37,15 @@ import { join } from 'node:path';
 import { CodexPrivacyIndex } from './codex-privacy-index.js';
 import { readNativeHistoryPage } from './codex-native-history.js';
 import { createNativeHistoryCounter } from './codex-history-message-count.js';
-import { readCodexSessionEdits } from './codex-session-edits.js';
+import { projectThreadFileChanges, readCodexSessionEdits } from './codex-session-edits.js';
 import { readNativeSubagent } from './codex-native-subagents.js';
-import { projectCodexItemMessages } from './codex-item-projection.js';
 import { isGuardianReviewThread } from './codex-thread-visibility.js';
 import { settleCodexSessionTitle, readCodexCustomTitles, applyCodexCustomTitles } from './codex-session-title.js';
 import { generateCodexText } from './codex-text-service.js';
 import { prepareCodexRuntimeEnvironment } from './codex-native-runtime-env.js';
 import { mergeCachedOfficialModels, readCodexModelsCache } from './models-service.js';
+
+export { projectThreadFileChanges };
 
 // =============================================================================
 // State
@@ -850,15 +851,6 @@ export async function codexReadThreadPersistent(stdinData) {
   if (params.includeTurns !== true || !result?.thread) return result;
   const fileChangeMessages = projectThreadFileChanges(result.thread);
   return { ...result, fileChangeMessages };
-}
-
-/** Keeps the edit ledger independent of the visible conversation's pagination. */
-export function projectThreadFileChanges(thread) {
-  return (thread?.turns ?? []).flatMap(turn => (turn.items ?? [])
-    .filter(item => item.type === 'fileChange' || item.type === 'file_change')
-    .flatMap(item => projectCodexItemMessages(item, { threadId: thread.id, turnId: turn.id, authoritative: true }))
-    // This endpoint is a snapshot ledger, while chat/history also need the paired tool receipts.
-    .filter(message => message.type === 'assistant'));
 }
 
 function hasCustomModelEndpoint({ authMode, modelProvider, nativeConfig }) {

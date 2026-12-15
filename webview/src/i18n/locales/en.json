@@ -2353,6 +2353,7 @@
     "listFiles": "List Files",
     "findFile": "Find File",
     "todoList": "Todo List",
+    "previewOnly": "Preview only",
     "editFileTitle": "Edit File",
     "clickToOpen": "Click to open {{filePath}}",
     "refreshFileInIdea": "Refresh file in IDEA",

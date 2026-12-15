@@ -4,6 +4,7 @@ import { refreshFile } from '../../utils/bridge';
 import { getToolLineInfo, resolveToolTarget } from '../../utils/toolPresentation';
 import { normalizeToolInput } from '../../utils/toolInputNormalization';
 import { readPatchFiles, readPatchOutcome } from '../../utils/codexPatch';
+import { isDryRun, isMcpToolCall, patchFileInProject, readPathInProject, unwrapMcpArguments } from '../../utils/mcpFileToolInput';
 import { PATCH_TOOL_NAMES, isToolName, normalizeToolName } from '../../utils/toolConstants';
 import { diffLineStats } from '../../utils/sessionFileLedger';
 import { editGroupCollapsePreference as preference } from '../../utils/editGroupCollapsePreference';
@@ -68,7 +69,7 @@ function parseEditItem(item: EditToolItem): EditItem | null {
   const input = normalizeToolInput(name, item.input);
   if (!input) return null;
   const tool = normalizeToolName(name ?? '');
-  const path = text(input.file_path, input.path, input.pathInProject, input.filePath, input.notebook_path);
+  const path = text(input.file_path, input.path, input.filePath, input.notebook_path, readPathInProject(input));
   const target = resolveToolTarget(path ? { ...input, file_path: path } : input, name);
   if (!target) return null;
 
@@ -109,30 +110,38 @@ function collectEditItems(items: EditToolItem[]) {
   const editItems: EditItem[] = [];
   const opaqueItems: EditToolItem[] = [];
   for (const item of items) {
+    if (isDryRun(item.input)) {
+      opaqueItems.push(item);
+      continue;
+    }
+    const input = item.input && unwrapMcpArguments(item.input);
     if (!isToolName(item.name, PATCH_TOOL_NAMES)) {
-      if (Array.isArray(item.input?.edits) && item.input.edits.length
-          && !Array.isArray(item.input.ReplacementChunks) && !Array.isArray(item.input.Edits)) {
-        const parts = item.input.edits.flatMap(part => {
+      if (Array.isArray(input?.edits) && input.edits.length
+          && !Array.isArray(input.ReplacementChunks) && !Array.isArray(input.Edits)) {
+        const parts = input.edits.flatMap(part => {
           if (!part || typeof part !== 'object') return [];
-          const parsed = parseEditItem({ ...item, input: { ...item.input, edits: undefined, ...part } });
+          const parsed = parseEditItem({ ...item, input: { ...input, edits: undefined, ...part } });
           return parsed ? [parsed] : [];
         });
-        if (parts.length === item.input.edits.length) { editItems.push(...parts); continue; }
+        if (parts.length === input.edits.length) { editItems.push(...parts); continue; }
       }
-      const edit = parseEditItem(item);
+      const edit = parseEditItem({ ...item, input });
       if (edit) editItems.push(edit);
       else opaqueItems.push(item);
       continue;
     }
-    const files = readPatchFiles(item.input);
-    const outcome = readPatchOutcome(item.input, item.result);
+    const files = readPatchFiles(input);
+    // Only native patches carry lifecycle status in their input.
+    const nativeInput = item.input && !isMcpToolCall(item.name, item.input) ? item.input : undefined;
+    const outcome = readPatchOutcome(nativeInput, item.result);
     if (!files.length) {
       opaqueItems.push({ ...item, result: item.result ?? (outcome.isCompleted ? {
         type: 'tool_result', tool_use_id: item.toolId, content: '', is_error: outcome.isError,
       } : null) });
       continue;
     }
-    for (const file of files) {
+    for (const patch of files) {
+      const file = patchFileInProject(patch, input?.projectPath);
       const target = resolveToolTarget({ file_path: file.movePath ?? file.path }, 'edit');
       if (!target) continue;
       // Supplied hunks are previews, so their counts must not come from an LCS
@@ -186,8 +195,10 @@ function groupEditRows(editItems: EditItem[]): EditRow[] {
     const existing = rowByKey.get(key);
     if (existing) {
       existing.edits.push(item);
-      existing.additions += item.additions;
-      existing.deletions += item.deletions;
+      if (!isError) {
+        existing.additions += item.additions;
+        existing.deletions += item.deletions;
+      }
       if (!existing.lineStart) {
         existing.lineStart = item.lineStart;
         existing.lineEnd = item.lineEnd;
@@ -205,8 +216,8 @@ function groupEditRows(editItems: EditItem[]): EditRow[] {
       displayPath: item.displayPath,
       fileName: item.fileName,
       edits: [item],
-      additions: item.additions,
-      deletions: item.deletions,
+      additions: isError ? 0 : item.additions,
+      deletions: isError ? 0 : item.deletions,
       lineStart: item.lineStart,
       lineEnd: item.lineEnd,
       isCompleted: item.isCompleted || isError,
@@ -234,13 +245,22 @@ export function useEditToolState({ items, groupKey, autoOpen = true, live = true
   const single = editItems.length === 1;
   const [preview, setPreview] = useState<string | null | undefined>();
   const previewKey = preview === undefined && single && defaultDiffOpen() ? rows[0].key : preview;
-  const refreshed = useRef(new Set<string>());
+  const refreshed = useRef(new Map<string, number>());
   useEffect(() => {
+    // Providers may reuse or omit IDs. Count successful occurrences without replaying old receipts.
+    const completed = new Map<string, number>();
+    const paths = new Map<string, string>();
     for (const item of editItems) {
-      if (!item.isCompleted || item.isError || item.isUnknown || isDeniedEdit(item) || refreshed.current.has(item.openPath)) continue;
-      refreshed.current.add(item.openPath);
-      refreshFile(item.openPath);
+      if (!item.isCompleted || item.isError || item.isUnknown || isDeniedEdit(item)) continue;
+      const path = editRowKey(item);
+      const key = JSON.stringify([item.toolId, path]);
+      const count = (completed.get(key) ?? 0) + 1;
+      completed.set(key, count);
+      if (count <= (refreshed.current.get(key) ?? 0)) continue;
+      refreshed.current.set(key, count);
+      paths.set(path, item.openPath);
     }
+    for (const path of paths.values()) refreshFile(path);
   }, [editItems]);
 
   for (const row of rows) {

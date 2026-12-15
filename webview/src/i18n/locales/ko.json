@@ -1997,6 +1997,7 @@
     "listFiles": "파일 목록",
     "findFile": "파일 찾기",
     "todoList": "할 일 목록",
+    "previewOnly": "미리보기 전용",
     "editFileTitle": "파일 편집",
     "clickToOpen": "{{filePath}} 열기",
     "refreshFileInIdea": "IDEA에서 파일 새로고침",

@@ -460,6 +460,16 @@ test('a warm managed to CLI Login switch resolves missing credentials for the ne
   assert.match(rejected.error, /\[redacted credential\]/);
 });
 
+test('full thread projection includes only successful MCP writes and redacts tool output', () => {
+  const call = { id: 'write', type: 'mcpToolCall', server: 'jetbrains', tool: 'create_new_file',
+    status: 'completed', arguments: { pathInProject: 'a.ts', text: 'ok' }, result: { content: 'private output' } };
+  const messages = projectThreadFileChanges({ id: 'whole', turns: [{ id: 't', items: [
+    call, { ...call, id: 'read', tool: 'read_file' }, { ...call, id: 'failure', status: 'failed' },
+  ] }] });
+  assert.deepEqual(messages.map(raw => raw.codexItemId), ['write', 'write:result']);
+  assert.equal(JSON.stringify(messages).includes('private output'), false);
+});
+
 test('projects all session file changes without the visible history page limit', () => {
   const thread = { id: 'whole', turns: Array.from({ length: 40 }, (_, index) => ({ id: `turn-${index}`, items: [
     { id: `edit-${index}`, type: 'fileChange', status: 'completed', changes: [{ path: `/file-${index}.ts`, kind: 'add', diff: '+created' }] },
