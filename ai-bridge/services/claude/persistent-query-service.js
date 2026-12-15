@@ -72,6 +72,7 @@ import { loadMcpServersConfigAsRecord } from './mcp-status/config-loader.js';
 import {
   createTurnState,
   emitUsageTag,
+  flushPendingStreamDelta,
   processMessageContent,
   processStreamEvent,
   processToolResultMessages,
@@ -496,6 +497,7 @@ _runtimeCleanupTimer.unref();
 
       const outputMessage = shouldOutputMessage(msg, turnState);
       if (outputMessage) {
+        if (msg?.type === 'assistant' || msg?.type === 'result') flushPendingStreamDelta(turnState);
         console.log('[MESSAGE]', JSON.stringify(msg));
       }
 
@@ -795,6 +797,7 @@ async function sendInternal(params, withAttachments) {
     }
 
     if (turnMeta.state?.streamingEnabled && turnMeta.state?.streamStarted && !turnMeta.state?.streamEnded) {
+      flushPendingStreamDelta(turnMeta.state);
       process.stdout.write('[STREAM_END]\n');
       turnMeta.state.streamEnded = true;
     }
