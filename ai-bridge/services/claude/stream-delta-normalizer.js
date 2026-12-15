@@ -42,6 +42,17 @@ function computeNovelDelta(previous, incoming, mode, origin) {
     return { novel: incoming, next: incoming, mode };
   }
 
+  // Once a block is confirmed to stream incrementally, every live stream delta
+  // is a fresh chunk rather than a cumulative snapshot. Bypass the startsWith
+  // heuristic below so a coincidental prefix match (e.g. "- item" after "- ",
+  // or "ab" after "ab") cannot slice/drop the delta or flip the block into
+  // snapshot mode and swallow the rest of the reply. Assistant snapshots
+  // (origin === 'snapshot') still reach the snapshot branch for replay
+  // absorption and tail-fill.
+  if (origin === 'stream' && mode === 'incremental') {
+    return { novel: incoming, next: previous + incoming, mode };
+  }
+
   // Cumulative-snapshot path: incoming is previous + new content. Confirms the
   // block is in snapshot mode for any subsequent corrective rewrites.
   //
@@ -67,7 +78,7 @@ function computeNovelDelta(previous, incoming, mode, origin) {
   if (incoming.startsWith(previous)) {
     const novel = incoming.slice(previous.length);
     if (!novel) {
-      if (origin === 'snapshot' || mode === 'snapshot' || mode === 'incremental') {
+      if (origin === 'snapshot' || mode === 'snapshot') {
         return { novel: '', next: previous, mode };
       }
       return { novel: incoming, next: previous + incoming, mode };

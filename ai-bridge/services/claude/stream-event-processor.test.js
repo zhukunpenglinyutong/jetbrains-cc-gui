@@ -1328,3 +1328,93 @@ test('thinking + text streamed normally: Claude Code per-block snapshots do not 
 test('REGRESSION: relay streams thinking_delta but never text_delta, text comes from the snapshot', () => {
   assert.deepEqual(runThinkingThenTextTurn({ streamText: false }), { text: '结论', thinking: '想一想' });
 });
+
+test('REGRESSION: incremental-mode text delta starting with accumulated prefix does not truncate or switch to snapshot mode', () => {
+  const state = makeTurnState(true);
+  const fragments = ['-', ' ', '- item', ' rest of answer'];
+
+  const captured = captureStdout(() => {
+    for (const text of fragments) {
+      processStreamEvent(
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text },
+          },
+        },
+        state,
+      );
+    }
+    state.hasStreamEvents = true;
+    // Final assistant snapshot carrying the same full text must still be absorbed.
+    processMessageContent(
+      { type: 'assistant', message: { content: [{ type: 'text', text: '- - item rest of answer' }] } },
+      state,
+    );
+  });
+
+  const emitted = tagLines(captured, '[CONTENT_DELTA]')
+    .map((line) => JSON.parse(line.replace(/^\[CONTENT_DELTA\]\s+/, '').trim()))
+    .join('');
+
+  assert.equal(emitted, '- - item rest of answer');
+  assert.equal(state.lastAssistantContent, '- - item rest of answer');
+  assert.equal(state.blockStreamModeByKey.get('text:0'), 'incremental');
+});
+
+test('REGRESSION: incremental-mode text delta equal to accumulated content is emitted instead of dropped', () => {
+  const state = makeTurnState(true);
+
+  const captured = captureStdout(() => {
+    for (const text of ['a', 'b', 'ab', 'c']) {
+      processStreamEvent(
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text },
+          },
+        },
+        state,
+      );
+    }
+  });
+
+  const emitted = tagLines(captured, '[CONTENT_DELTA]')
+    .map((line) => JSON.parse(line.replace(/^\[CONTENT_DELTA\]\s+/, '').trim()))
+    .join('');
+
+  assert.equal(emitted, 'ababc');
+  assert.equal(state.lastAssistantContent, 'ababc');
+});
+
+test('REGRESSION: incremental-mode thinking delta starting with accumulated prefix keeps streaming intact', () => {
+  const state = makeTurnState(true);
+
+  const captured = captureStdout(() => {
+    for (const thinking of ['#', ' ', '# Plan', '\nStep 1']) {
+      processStreamEvent(
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'thinking_delta', thinking },
+          },
+        },
+        state,
+      );
+    }
+  });
+
+  const emitted = tagLines(captured, '[THINKING_DELTA]')
+    .map((line) => JSON.parse(line.replace(/^\[THINKING_DELTA\]\s+/, '').trim()))
+    .join('');
+
+  assert.equal(emitted, '# # Plan\nStep 1');
+  assert.equal(state.lastThinkingContent, '# # Plan\nStep 1');
+  assert.equal(state.blockStreamModeByKey.get('thinking:0'), 'incremental');
+});
