@@ -106,12 +106,22 @@
       overflow-wrap: anywhere;
       white-space: normal;
     }
-    .activity-input, .activity-output-label {
+    .activity-input, .activity-command-label, .activity-output-label {
       display: flex;
       justify-content: space-between;
       gap: 6px;
       margin-block: 4px;
       align-items: flex-start;
+    }
+    .activity-command-label, .activity-command-label ~ .activity-output-label {
+      align-items: center;
+      font-weight: 600;
+    }
+    .activity-command-label { margin-block-start: 0; }
+    .activity-command-label ~ .activity-output-label {
+      margin-block-start: 10px;
+      border-block-start: 1px solid color-mix(in srgb, var(--text-primary) 28%, transparent);
+      padding-block-start: 8px;
     }
     .activity-input > pre { flex: 1; }
     .bash-group-copy { opacity: .8; }

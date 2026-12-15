@@ -84,17 +84,23 @@ function ActivityDetail({ info, result, status, t }: {
   const params = target ? Object.fromEntries(Object.entries(input).filter(([key, value]) =>
     value !== target.rawPath || !/^(file_?path|path|absolute_?path|target_?file|image_?path)$/i.test(key))) : input;
   const body = command || (Object.keys(params).length ? JSON.stringify(params, null, 2) : '');
+  const outputLabel = previewPath && !output ? t('chat.imagePreview') : t('tools.bashGroupOutput');
   const label = status === 'pending' ? t('tools.bashGroupRunning') : status === 'error' ? t('tools.bashGroupOutputFailed')
-    : status === 'unknown' ? t('tools.activity.unknown') : t('tools.bashGroupOutput');
+    : status === 'unknown' ? t('tools.activity.unknown') : outputLabel;
   return <div className="activity-detail">
     {target && <button type="button" className="tool-file-link" {...tooltip}
       onClick={() => openFile(target.openPath, lines.start, lines.end)}>{pathLabel}</button>}
     {justification && <div>{t('tools.commandApprovalReason')} · {justification}</div>}
+    {command && <div className="activity-command-label">
+      {t('chat.backgroundTaskTypes.local_bash')}
+      <BashGroupCopyButton text={command} label={t('tools.bashGroupCopyCommand')} />
+    </div>}
     {body && <div className="activity-input">
       <pre className="code-font-surface">{body}</pre>
-      <BashGroupCopyButton text={body} label={t(command ? 'tools.bashGroupCopyCommand' : 'markdown.copyCode')} />
+      {!command && <BashGroupCopyButton text={body} label={t('markdown.copyCode')} />}
     </div>}
-    <div className="activity-output-label">{previewPath && !output ? t('chat.imagePreview') : label}
+    <div className="activity-output-label">
+      {command && status === 'error' ? `${outputLabel} · ${label}` : label}
       {output && <BashGroupCopyButton text={output} label={t('tools.bashGroupCopyOutput')} />}
     </div>
     {output && <pre className="activity-output code-font-surface">{output}</pre>}

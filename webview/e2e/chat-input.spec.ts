@@ -2904,6 +2904,33 @@ test('a screenshot in a long reply previews in the center of the viewport after 
   await expect(thumbnail).toHaveCSS('border-top-left-radius', '8px');
 });
 
+test('inline activity visually separates commands from successful and failed output', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('command-output');
+    window.updateMessages?.(JSON.stringify(['ok', 'error'].flatMap(id => [
+      { type: 'assistant', raw: { uuid: id, message: { content: [
+        { type: 'tool_use', name: 'Bash', id, input: { command: `pwd\ncat ${id}.txt` } },
+      ] } } },
+      { type: 'user', raw: { uuid: id + '-result', message: { content: [
+        { type: 'tool_result', tool_use_id: id, content: `/project\n${id}`, is_error: id === 'error' },
+      ] } } },
+    ])));
+  });
+  for (const id of ['ok', 'error']) {
+    const row = page.locator(`.activity-row[data-tool-id="${id}"]`);
+    await row.locator('.activity-toggle').click();
+    const commandLabel = row.locator('.activity-command-label');
+    await expect(commandLabel).toHaveText('Command');
+    await expect(commandLabel.getByRole('button', { name: 'Copy command' })).toBeVisible();
+    await expect(row.locator('.activity-input pre')).toHaveText(`pwd\ncat ${id}.txt`);
+    const outputLabel = row.locator('.activity-output-label');
+    await expect(outputLabel).toHaveText(id === 'error' ? 'Output · Failed' : 'Output');
+    await expect(outputLabel).toHaveCSS('border-top-style', 'solid');
+    await expect(outputLabel.getByRole('button', { name: 'Copy output' })).toBeVisible();
+    await expect(row.locator('.activity-output')).toHaveText(`/project\n${id}`);
+  }
+});
+
 test('inline activity scrolls a multiline command when wheeling beyond its short lines', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const command = Array.from({ length: 24 }, (_, i) => `echo ${i}`).join('\n');
@@ -2919,7 +2946,7 @@ test('inline activity scrolls a multiline command when wheeling beyond its short
   const input = page.locator('.activity-input');
   const code = input.locator('pre');
   await expect(code).toHaveText(command);
-  // The center of the row is past the longest line, clear of the copy button.
+  // The center of the row is past the longest line.
   await input.hover();
   await page.mouse.wheel(0, 100);
   await expect.poll(() => code.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
