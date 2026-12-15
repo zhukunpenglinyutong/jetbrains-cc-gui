@@ -190,6 +190,7 @@ export async function negotiateWire(options) {
   }
 
   // Observation step 1: the legacy-only readiness probe.
+  let unansweredProbe = null;
   try {
     const describe = await new DshHostClient(origin, { dialect: LEGACY_DIALECT }).describe();
     log(`[dsh] ${origin} speaks the legacy wire`);
@@ -200,22 +201,33 @@ export async function negotiateWire(options) {
       describe,
     };
   } catch (error) {
-    if (!(error instanceof DshHttpError) || (error.status !== 401 && error.status !== 404)) {
+    if (error instanceof DshHttpError && (error.status === 401 || error.status === 404)) {
+      log(`[dsh] ${origin} answered HTTP ${error.status} to host.describe — assuming the modern wire`);
+    } else if (error instanceof DshTransportError) {
+      // A probe that never answers is inconclusive: a host still booting and
+      // a newer wire that dropped the endpoint look identical from here. Let
+      // the modern verification decide, and keep this error if it cannot.
+      unansweredProbe = error;
+      log(`[dsh] ${origin} left host.describe unanswered (${error.message}) — trying the modern wire`);
+    } else {
       throw error;
     }
-    log(`[dsh] ${origin} answered HTTP ${error.status} to host.describe — assuming the modern wire`);
   }
 
   // Observation step 2: a modern host. Authenticate, then verify.
   const cookie = knownCookie || await acquireCookie({ origin, logFile, dshHome, log, launchTimeoutMs });
   if (!cookie) {
-    throw new DshTransportError(authFailureMessage(origin));
+    throw unansweredProbe || new DshTransportError(authFailureMessage(origin));
   }
   const client = new DshHostClient(origin, { dialect: MODERN_DIALECT, cookie });
   try {
     const describe = await client.describe();
     return { client, dialect: MODERN_DIALECT, cookie, describe };
   } catch (error) {
+    if (unansweredProbe && error instanceof DshTransportError) {
+      // Both wires are silent: the original probe failure is the honest one.
+      throw unansweredProbe;
+    }
     if (error instanceof DshHttpError && error.status === 401) {
       throw new DshTransportError(
         `dsh ${origin} rejected the minted browser-session cookie (HTTP 401). The cookie is `

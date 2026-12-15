@@ -40,7 +40,7 @@ test('wireMethodFor keeps the legacy spelling and modernizes the modern one', ()
 
 test('wireMethodFor maps the endpoints modern hosts renamed or removed', () => {
   assert.equal(wireMethodFor(MODERN_DIALECT, 'session.history'), 'session/page');
-  assert.equal(wireMethodFor(MODERN_DIALECT, 'llm.models'), 'session/modelCatalog');
+  assert.equal(wireMethodFor(MODERN_DIALECT, 'llm.models'), 'models/catalog');
   // `host.describe` is gone on modern hosts: the probe uses the catalog instead.
   assert.equal(wireMethodFor(MODERN_DIALECT, 'host.describe'), null);
   assert.equal(wireMethodFor(LEGACY_DIALECT, 'host.describe'), 'host.describe');
@@ -48,7 +48,7 @@ test('wireMethodFor maps the endpoints modern hosts renamed or removed', () => {
 
 test('modernPayloadFor uses each endpoint\'s descriptor argument name', () => {
   assert.deepEqual(modernPayloadFor('session/list', {}), { _request: {} });
-  assert.deepEqual(modernPayloadFor('session/modelCatalog', {}), {});
+  assert.deepEqual(modernPayloadFor('models/catalog', {}), {});
   assert.deepEqual(modernPayloadFor('session/prompt', { a: 1 }), { request: { a: 1 } });
   assert.deepEqual(modernPayloadFor('workspace/archiveSession', { sessionId: 's' }), {
     request: { sessionId: 's' },
@@ -60,7 +60,7 @@ test('rpcPayloadFor wraps only the modern dialect', () => {
   assert.deepEqual(rpcPayloadFor(MODERN_DIALECT, 'session/list', { a: 1 }), {
     args: { _request: { a: 1 } },
   });
-  assert.deepEqual(rpcPayloadFor(MODERN_DIALECT, 'session/modelCatalog', {}), { args: {} });
+  assert.deepEqual(rpcPayloadFor(MODERN_DIALECT, 'models/catalog', {}), { args: {} });
 });
 
 test('normalizeDialectId accepts only the known pins', () => {

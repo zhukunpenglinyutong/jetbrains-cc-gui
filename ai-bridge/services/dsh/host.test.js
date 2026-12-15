@@ -126,7 +126,7 @@ test('a modern describe falls back to the model catalog default', async () => {
     async (calls) => {
       const client = new DshHostClient('http://127.0.0.1:3080', { dialect: 'modern', cookie: 'c=1' });
       const describe = await client.describe();
-      assert.equal(calls[0].url, 'http://127.0.0.1:3080/api/session/modelCatalog');
+      assert.equal(calls[0].url, 'http://127.0.0.1:3080/api/models/catalog');
       assert.deepEqual(calls[0].body.payload, { args: {} });
       assert.equal(describe.model, 'deepseek-flash');
       assert.equal(describe.reasoningEffort, 'high');

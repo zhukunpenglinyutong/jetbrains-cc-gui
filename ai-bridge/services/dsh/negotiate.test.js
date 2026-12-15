@@ -74,6 +74,10 @@ async function stubHost(mode, options = {}) {
         res.end();
         return;
       }
+      if (options.describeHangs && url.pathname === '/api/host.describe') {
+        // The host accepted the probe but never answered it (still booting).
+        return;
+      }
       if (mode === 'modern' && !String(req.headers.cookie || '').startsWith('dsh-auth-')) {
         res.writeHead(401, { 'content-type': 'text/plain' });
         res.end('unauthorized');
@@ -98,7 +102,7 @@ async function stubHost(mode, options = {}) {
         res.end('not found');
         return;
       }
-      if (url.pathname === '/api/session/modelCatalog') {
+      if (url.pathname === '/api/models/catalog') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(rpc({
           default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' },
@@ -192,6 +196,36 @@ test('a rejected minted cookie explains the DSH_HOME mismatch', async () => {
   } finally {
     await host.close();
   }
+});
+
+test('an unanswered host.describe is inconclusive and falls through to the modern wire', async () => {
+  const host = await stubHost('modern', { describeHangs: true });
+  const dshHome = tempDshHome();
+  try {
+    const { dialect, cookie, describe } = await negotiateWire({ origin: host.origin, dshHome });
+    assert.equal(dialect, 'modern');
+    assert.ok(cookieMatchesAuthority(cookie, host.origin));
+    // The modern verification, not the silent probe, decided the dialect.
+    assert.equal(describe.model, 'deepseek-flash');
+  } finally {
+    await host.close();
+  }
+});
+
+test('a host that answers neither wire surfaces the probe error', async () => {
+  const host = await stubHost('modern');
+  const origin = host.origin;
+  const dshHome = tempDshHome();
+  await host.close();
+  await assert.rejects(
+    () => negotiateWire({ origin, dshHome }),
+    (error) => {
+      assert.ok(error instanceof DshTransportError);
+      // A dead host must not be reported as a missing cookie.
+      assert.doesNotMatch(error.message, /requires browser-session authentication/);
+      return true;
+    }
+  );
 });
 
 test('DSH_WIRE pins the dialect and skips observation', async () => {

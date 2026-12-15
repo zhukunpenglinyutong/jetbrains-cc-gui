@@ -68,7 +68,8 @@ const DIALECTS = {
 const MODERN_ALIASES = {
   'host.describe': null,
   'session.history': 'session/page',
-  'llm.models': 'session/modelCatalog',
+  // DSH 0.3.0-rc.2 moved the catalog out of the `session/` namespace.
+  'llm.models': 'models/catalog',
   'llm.providers': 'llm/listProviders',
   'llm.discoverModels': 'llm/discoverModels',
 };
@@ -133,7 +134,7 @@ export function wireMethodFor(id, logicalMethod) {
  */
 const MODERN_ARG_NAMES = {
   'session/list': '_request',
-  'session/modelCatalog': null,
+  'models/catalog': null,
 };
 
 /**
