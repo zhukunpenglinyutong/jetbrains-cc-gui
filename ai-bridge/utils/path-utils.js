@@ -4,7 +4,7 @@
  */
 
 import fs from 'fs';
-import { resolve, join, dirname } from 'path';
+import { resolve, join, dirname, isAbsolute, normalize, parse, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { homedir, tmpdir, platform } from 'os';
 
@@ -216,16 +216,20 @@ export function getManagedSettingsPath() {
   }
 }
 
-function stripTrailingSlashes(normalizedPath) {
-  if (!normalizedPath) return '';
-  if (/^\/+$/.test(normalizedPath)) return '/';
-  if (/^[a-zA-Z]:\/+$/.test(normalizedPath)) return normalizedPath.slice(0, 3);
-  return normalizedPath.replace(/\/+$/, '');
+/**
+ * Normalize absolute paths for temp matching while preserving filename case for rewrites.
+ * Ignore filesystem roots so a temp setting cannot cover a whole drive or share.
+ */
+export function normalizeTempPath(pathValue) {
+  if (typeof pathValue !== 'string' || !isAbsolute(pathValue)) return '';
+  const normalized = normalize(pathValue);
+  if (normalized === parse(normalized).root) return '';
+  return normalized.endsWith(sep) ? normalized.slice(0, -1) : normalized;
 }
 
 function normalizeTempPrefix(pathValue) {
-  if (!pathValue || typeof pathValue !== 'string') return '';
-  return stripTrailingSlashes(normalizePathForComparison(pathValue));
+  const normalized = normalizeTempPath(pathValue);
+  return process.platform === 'win32' ? normalizePathForComparison(normalized) : normalized;
 }
 
 /**
@@ -308,19 +312,11 @@ export function sanitizePath(candidate) {
  * @returns {boolean}
  */
 export function isTempDirectory(pathValue) {
-  if (!pathValue || typeof pathValue !== 'string') return false;
-
-  const normalizedPath = stripTrailingSlashes(normalizePathForComparison(pathValue));
+  const normalizedPath = normalizeTempPrefix(pathValue);
   if (!normalizedPath) return false;
-  const tempPrefixes = getTempPathPrefixes();
-
-  return tempPrefixes.some(tempPath => {
-    const normalizedPrefix = stripTrailingSlashes(tempPath);
-    if (!normalizedPrefix) return false;
-    if (normalizedPath === normalizedPrefix) return true;
-    const prefixBoundary = normalizedPrefix.endsWith('/') ? normalizedPrefix : `${normalizedPrefix}/`;
-    return normalizedPath.startsWith(prefixBoundary);
-  });
+  return getTempPathPrefixes().some(prefix =>
+    normalizedPath === prefix || normalizedPath.startsWith(prefix + '/')
+  );
 }
 
 // Cache the resolved ai-bridge install directory path.

@@ -3,7 +3,7 @@
  * Handles path rewriting (/tmp → project root) and dangerous path detection.
  */
 import { basename, resolve, sep } from 'path';
-import { getClaudeDir, getRealHomeDir } from './utils/path-utils.js';
+import { getClaudeDir, getRealHomeDir, normalizeTempPath } from './utils/path-utils.js';
 
 const TEMP_PATH_PREFIXES = ['/tmp', '/var/tmp', '/private/tmp'];
 
@@ -11,21 +11,10 @@ export function getProjectRoot() {
   return process.env.IDEA_PROJECT_PATH || process.env.PROJECT_PATH || process.cwd();
 }
 
-function trimTrailingSeparators(pathValue, isWindows) {
-  return pathValue.replace(isWindows ? /[\\/]+$/ : /\/+$/, '');
-}
-
-function matchesTempPrefix(pathValue, prefix, isWindows) {
-  if (isWindows) {
-    const normalizedPath = pathValue.replace(/\\/g, '/').toLowerCase();
-    const normalizedPrefix = prefix.replace(/\\/g, '/').toLowerCase();
-    if (!normalizedPath.startsWith(normalizedPrefix)) return false;
-    const nextChar = normalizedPath[normalizedPrefix.length];
-    return nextChar === undefined || nextChar === '/';
-  }
-  if (!pathValue.startsWith(prefix)) return false;
-  const nextChar = pathValue[prefix.length];
-  return nextChar === undefined || nextChar === '/';
+function matchesTempPrefix(pathValue, prefix) {
+  if (pathValue.length !== prefix.length && pathValue[prefix.length] !== sep) return false;
+  const start = pathValue.slice(0, prefix.length);
+  return process.platform === 'win32' ? start.toLowerCase() === prefix.toLowerCase() : start === prefix;
 }
 
 /**
@@ -40,33 +29,22 @@ export function rewriteToolInputPaths(toolName, input) {
     return { changed: false };
   }
 
-  const isWindows = process.platform === 'win32';
-  const rawPrefixes = [...TEMP_PATH_PREFIXES];
-  if (process.env.TMPDIR) {
-    rawPrefixes.push(process.env.TMPDIR);
-  }
-  const prefixes = [...new Set(
-    rawPrefixes
-      .filter((prefix) => typeof prefix === 'string' && prefix.trim() !== '')
-      .map((prefix) => trimTrailingSeparators(prefix, isWindows))
-      .filter((prefix) => prefix && !(isWindows && /^[a-zA-Z]:$/.test(prefix)))
-  )].sort((a, b) => b.length - a.length);
+  const prefixes = [...TEMP_PATH_PREFIXES, process.env.TMPDIR]
+    .map(normalizeTempPath)
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
 
   const rewrites = [];
   const resolvedRoot = resolve(projectRoot);
   const rootPrefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep;
 
   const rewritePath = (pathValue) => {
-    if (typeof pathValue !== 'string') return pathValue;
-    const matchedPrefix = prefixes.find(prefix => matchesTempPrefix(pathValue, prefix, isWindows));
+    const normalized = normalizeTempPath(pathValue);
+    if (!normalized) return pathValue;
+    const matchedPrefix = prefixes.find(prefix => matchesTempPrefix(normalized, prefix));
     if (!matchedPrefix) return pathValue;
 
-    let relative = pathValue
-      .slice(matchedPrefix.length)
-      .replace(isWindows ? /^[\\/]+/ : /^\/+/, '');
-    if (!relative) {
-      relative = basename(pathValue);
-    }
+    const relative = normalized.slice(matchedPrefix.length + 1) || basename(normalized);
     const sanitized = resolve(projectRoot, relative);
 
     // Verify the resolved path is still within the project root

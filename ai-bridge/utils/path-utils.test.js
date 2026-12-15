@@ -305,6 +305,28 @@ function withEnv(overrides, fn) {
   }
 }
 
+test('root-only temp settings do not disqualify ordinary working directories', () => {
+  const roots = process.platform === 'win32' ? ['D:\\', 'D:///', '\\\\server\\share\\'] : ['/', '///'];
+  for (const root of roots) {
+    withEnv({ TMPDIR: root, TEMP: root, TMP: root }, () => {
+      assert.equal(isTempDirectory(path.join(root, 'workspace', 'app')), false, root);
+      assert.equal(isTempDirectory(process.platform === 'win32' ? 'C:\\Temp\\app' : '/tmp/app'), true);
+    });
+  }
+});
+
+test('temp directory detection normalizes both the configured and requested paths', () => {
+  const root = path.parse(process.cwd()).root;
+  const temp = path.join(root, 'custom', 'temp');
+  const configured = path.join(root, 'custom') + '//./temp/';
+  withEnv({ TMPDIR: configured, TEMP: configured, TMP: configured }, () => {
+    assert.equal(isTempDirectory(temp), true);
+    assert.equal(isTempDirectory(temp + '/child'), true);
+    assert.equal(isTempDirectory(temp + '/../sibling'), false);
+    assert.equal(isTempDirectory(temp + '-project'), false);
+  });
+});
+
 test('isTempDirectory enforces path segment boundaries and normalizes trailing slashes', () => {
   if (process.platform === 'win32') {
     withEnv({ TEMP: 'D:\\custom-tmp\\', TMP: undefined, LOCALAPPDATA: 'D:\\LocalAppData' }, () => {

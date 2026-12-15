@@ -262,6 +262,25 @@ test('rewriteToolInputPaths rewrites files under /tmp and TMPDIR into the projec
   });
 });
 
+test('equivalent paths use the same nested temp directory for reads and writes', () => {
+  const projectRoot = path.resolve(home, 'demo-project');
+  for (const TMPDIR of ['/tmp/claude-agent-tmp', '/tmp//./claude-agent-tmp/']) {
+    withEnv({ IDEA_PROJECT_PATH: projectRoot, TMPDIR }, () => {
+      for (const filePath of [
+        '/tmp/claude-agent-tmp/Notes.txt',
+        '/tmp//claude-agent-tmp/Notes.txt',
+        '/tmp/./claude-agent-tmp/Notes.txt',
+      ]) {
+        for (const tool of ['Read', 'Write']) {
+          const input = { file_path: filePath };
+          assert.equal(rewriteToolInputPaths(tool, input).changed, true);
+          assert.equal(input.file_path, path.join(projectRoot, 'Notes.txt'), filePath);
+        }
+      }
+    });
+  }
+});
+
 test('rewriteToolInputPaths leaves sibling paths sharing a temp prefix untouched', () => {
   const projectRoot = path.resolve(home, 'demo-project');
   withEnv({ IDEA_PROJECT_PATH: projectRoot, PROJECT_PATH: undefined, TMPDIR: '/var/folders/xx/T' }, () => {
@@ -278,15 +297,18 @@ test('rewriteToolInputPaths leaves sibling paths sharing a temp prefix untouched
     }
   });
 
-  // Root TMPDIR must not rewrite arbitrary absolute paths
-  withEnv({ IDEA_PROJECT_PATH: projectRoot, PROJECT_PATH: undefined, TMPDIR: '/' }, () => {
-    const input = { file_path: '/workspace/app.js' };
-    assert.deepEqual(rewriteToolInputPaths('Write', input), { changed: false });
-    assert.equal(input.file_path, '/workspace/app.js');
-  });
+  const roots = process.platform === 'win32' ? ['/', 'D:\\', '\\\\server\\share\\'] : ['/', '///'];
+  for (const TMPDIR of roots) {
+    withEnv({ IDEA_PROJECT_PATH: projectRoot, TMPDIR }, () => {
+      const filePath = path.join(TMPDIR, 'workspace', 'app.js');
+      const input = { file_path: filePath };
+      assert.equal(rewriteToolInputPaths('Write', input).changed, false);
+      assert.equal(input.file_path, filePath);
+    });
+  }
 });
 
-test('rewriteToolInputPaths blocks traversal escaping the project root', () => {
+test('rewriteToolInputPaths leaves the original path unchanged when it escapes the temp directory', () => {
   const projectRoot = path.resolve(home, 'demo-project');
   withEnv({ IDEA_PROJECT_PATH: projectRoot, PROJECT_PATH: undefined, TMPDIR: undefined }, () => {
     const input = { file_path: '/tmp/../escape.txt' };
