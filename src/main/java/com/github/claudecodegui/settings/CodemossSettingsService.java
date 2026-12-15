@@ -866,6 +866,11 @@ public class CodemossSettingsService {
         return claudeSettingsManager.readClaudeSettings();
     }
 
+    /** Read the live route without substituting a backup or empty settings for a corrupt file. */
+    public JsonObject readClaudeSettingsStrict() throws IOException {
+        return claudeSettingsManager.readClaudeSettingsForUpdate();
+    }
+
     public Boolean getAlwaysThinkingEnabledFromClaudeSettings() throws IOException {
         return claudeSettingsManager.getAlwaysThinkingEnabled();
     }

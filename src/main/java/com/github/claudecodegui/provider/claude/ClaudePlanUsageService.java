@@ -1,17 +1,16 @@
 package com.github.claudecodegui.provider.claude;
 
-import com.github.claudecodegui.provider.claude.usage.RelayUsageEnv;
 import com.github.claudecodegui.provider.claude.usage.RelayUsageJson;
 import com.github.claudecodegui.provider.claude.usage.RelayUsageRegistry;
+import com.github.claudecodegui.settings.ClaudeSettingsSyncPlan;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.settings.ProviderManager;
 import com.github.claudecodegui.settings.SessionSupplierCatalog;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.net.URI;
-import java.time.Instant;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -39,8 +38,17 @@ public final class ClaudePlanUsageService {
 
     private static final Logger LOG = Logger.getInstance(ClaudePlanUsageService.class);
 
-    /** Last rate_limit_event snapshot (real Anthropic). Null until the first event arrives. */
-    private static volatile JsonObject cachedRateLimit;
+    private record RateWindow(String id, double usedPct, Long resetMs, String status, long expiresMs) {
+        // A reading with no reported reset cannot outlive the period in which we received it.
+        // Keep that upper bound internal: it is not a known reset time for the tooltip.
+        RateWindow(String id, double usedPct, Long resetMs, String status) {
+            this(id, usedPct, resetMs, status, resetMs != null ? resetMs : System.currentTimeMillis()
+                    + ("5h".equals(id) ? Duration.ofHours(5) : Duration.ofDays(7)).toMillis());
+        }
+    }
+
+    /** Immutable snapshot of the latest SDK event, shared by Claude subscription polls. */
+    private static volatile List<RateWindow> cachedRateLimit = List.of();
 
     private ClaudePlanUsageService() {
     }
@@ -54,9 +62,9 @@ public final class ClaudePlanUsageService {
             return;
         }
         try {
-            JsonObject payload = buildCapacityPayload(rateLimitInfo);
-            if (payload != null) {
-                cachedRateLimit = payload;
+            List<RateWindow> windows = rateWindows(rateLimitInfo);
+            if (!windows.isEmpty()) {
+                cachedRateLimit = windows;
             }
         } catch (Exception e) {
             LOG.warn("Failed to cache Claude rate_limit_event: " + e.getMessage());
@@ -64,11 +72,8 @@ public final class ClaudePlanUsageService {
     }
 
     /**
-     * Resolve the plan-usage payload for the webview poll. Delegates to the
-     * relay vendor registry (cache + probe + stale policy inside); when no
-     * vendor matches or every probe path fails, falls back to the cached
-     * rate_limit snapshot (real Anthropic). Final fallback is an unavailable
-     * marker.
+     * Resolve the active supplier's own balance first. Only a Claude subscription
+     * can use the SDK snapshot when no relay balance is available.
      *
      * <p>The settings service is passed in by the caller (which holds a long-lived
      * instance) — constructing a fresh {@code CodemossSettingsService} per poll would
@@ -89,39 +94,55 @@ public final class ClaudePlanUsageService {
     }
 
     static JsonObject resolvePlanUsagePayload(CodemossSettingsService settingsService, String supplierId, long nowMs) {
+        if (ProviderManager.CLI_LOGIN_PROVIDER_ID.equals(supplierId) || (settingsService == null && supplierId == null)) {
+            return subscriptionUsage(nowMs);
+        }
         try {
             JsonObject settings = relaySettingsFor(settingsService, supplierId);
-            if (settings != null) {
-                JsonObject relay = RelayUsageRegistry.resolve(settings, nowMs);
-                if (relay != null) {
-                    return relay;
-                }
-                // A provider with its own route: the cached snapshot belongs to the
-                // Claude subscription, so showing it here would mislabel the usage.
-                if (routesAwayFromAnthropic(RelayUsageEnv.from(settings).baseUrl())) {
-                    return unavailable("Usage unavailable for this provider");
-                }
+            if (settings == null) {
+                return unavailable();
             }
+            JsonObject env = RelayUsageJson.asObject(settings, "env");
+            if ((settings.has("env") && env == null) || ClaudeSettingsSyncPlan.usesCloudProvider(env)) {
+                return unavailable();
+            }
+            JsonObject relay = RelayUsageRegistry.resolve(settings, nowMs);
+            if (relay != null) {
+                return relay;
+            }
+            // A managed supplier (including a deleted binding) never owns the CLI subscription.
+            if (supplierId != null && !ProviderManager.LOCAL_SETTINGS_PROVIDER_ID.equals(supplierId)) {
+                return unavailable();
+            }
+            if (routesAwayFromAnthropic(RelayUsageJson.asString(env, "ANTHROPIC_BASE_URL"))
+                    || hasCredential(env, "ANTHROPIC_AUTH_TOKEN") || hasCredential(env, "ANTHROPIC_API_KEY")
+                    || hasCredential(settings, "apiKeyHelper")) {
+                return unavailable();
+            }
+            return subscriptionUsage(nowMs);
         } catch (Exception e) {
-            LOG.warn("Claude plan-usage resolve failed, falling back to rate_limit cache: " + e.getMessage());
+            LOG.warn("Could not resolve Claude usage settings: " + e.getClass().getSimpleName());
+            return unavailable();
         }
-        JsonObject cached = cachedRateLimit;
-        // The snapshot only changes when the CLI emits another rate_limit_event, so
-        // once its window has reset the figure describes a window that is over.
-        // Report unavailable until the next event instead of showing it as current.
-        if (cached != null && !hasWindowReset(cached, nowMs)) {
-            return cached.deepCopy();
-        }
-        return unavailable("Claude usage unavailable");
     }
 
-    /**
-     * Settings whose relay vendor describes this conversation's balance. CLI login talks to
-     * Anthropic directly, so the global provider's relay must not be probed for it.
-     */
+    private static boolean hasCredential(JsonObject settings, String key) {
+        return settings != null && settings.has(key) && !settings.get(key).isJsonNull()
+                && (!settings.get(key).isJsonPrimitive() || !settings.get(key).getAsString().isBlank());
+    }
+
+    private static JsonObject subscriptionUsage(long nowMs) {
+        JsonObject payload = capacityPayload(cachedRateLimit, nowMs);
+        return payload != null ? payload : unavailable();
+    }
+
+    /** CLI login is independent of the global settings file and its relay credentials. */
     static JsonObject relaySettingsFor(CodemossSettingsService settingsService, String supplierId) throws java.io.IOException {
         if (settingsService == null || ProviderManager.CLI_LOGIN_PROVIDER_ID.equals(supplierId)) {
             return null;
+        }
+        if (supplierId == null || ProviderManager.LOCAL_SETTINGS_PROVIDER_ID.equals(supplierId)) {
+            return settingsService.readClaudeSettingsStrict();
         }
         return SessionSupplierCatalog.claudeSettings(settingsService, supplierId);
     }
@@ -149,107 +170,76 @@ public final class ClaudePlanUsageService {
      * until the new one emits its own event.
      */
     public static void clearRateLimitCache() {
-        cachedRateLimit = null;
-    }
-
-    private static boolean hasWindowReset(JsonObject payload, long nowMs) {
-        String resetAt = RelayUsageJson.asString(payload, "reset_at");
-        if (resetAt == null) {
-            return false;
-        }
-        try {
-            return Instant.parse(resetAt).toEpochMilli() <= nowMs;
-        } catch (RuntimeException e) {
-            return false;
-        }
+        cachedRateLimit = List.of();
     }
 
     // ===== real Anthropic rate_limit_event =====
 
+    @org.jetbrains.annotations.TestOnly
     static JsonObject buildCapacityPayload(JsonObject rateLimitInfo) {
-        // Newer CLIs report per-window utilization only under unifiedWindows
-        // (five_hour / seven_day); the top-level utilization is then absent.
-        JsonObject unified = RelayUsageJson.asObject(rateLimitInfo, "unifiedWindows");
+        return capacityPayload(rateWindows(rateLimitInfo), Long.MIN_VALUE);
+    }
+
+    private static List<RateWindow> rateWindows(JsonObject info) {
+        JsonObject unified = RelayUsageJson.asObject(info, "unifiedWindows");
+        Long resetMs = RelayUsageJson.asEpochMs(info, "resetsAt", "resets_at", "resetAt");
+        String status = RelayUsageJson.asString(info, "status");
         if (unified != null) {
-            JsonObject fromWindows = buildUnifiedWindowsPayload(unified, rateLimitInfo);
-            if (fromWindows != null) {
-                return fromWindows;
+            List<RateWindow> windows = new ArrayList<>(2);
+            String type = RelayUsageJson.asString(info, "rateLimitType", "rate_limit_type");
+            for (String key : List.of("five_hour", "seven_day")) {
+                JsonObject window = RelayUsageJson.asObject(unified, key);
+                Double utilization = RelayUsageJson.asDouble(window, "utilization");
+                if (utilization == null || !Double.isFinite(utilization)) {
+                    continue;
+                }
+                Long reset = RelayUsageJson.asEpochMs(window, "resetsAt", "resets_at", "resetAt");
+                String windowStatus = RelayUsageJson.asString(window, "status");
+                // Only the explicitly named window can inherit the event's reset and status.
+                if (key.equals(type)) {
+                    reset = reset != null ? reset : resetMs;
+                    windowStatus = windowStatus != null ? windowStatus : status;
+                }
+                windows.add(new RateWindow("five_hour".equals(key) ? "5h" : "7d",
+                        utilizationToPct(utilization), reset, windowStatus));
+            }
+            if (!windows.isEmpty()) {
+                return List.copyOf(windows);
             }
         }
-        Double utilization = RelayUsageJson.asDouble(rateLimitInfo, "utilization");
+        // Legacy events report a single top-level utilization.
+        Double utilization = RelayUsageJson.asDouble(info, "utilization");
         if (utilization == null || !Double.isFinite(utilization)) {
-            return null;
+            return List.of();
         }
-        double pct = utilizationToPct(utilization);
-
-        // resetsAt is unix epoch SECONDS in the CLI schema (the CLI computes
-        // `resetsAt - Date.now()/1000`), not millis — convert before use.
-        Long resetsAtMs = RelayUsageJson.asEpochMs(rateLimitInfo, "resetsAt", "resets_at", "resetAt");
-        String resetAt = resetsAtMs != null ? RelayUsageJson.epochMsToIso(resetsAtMs) : null;
-        String periodType = periodTypeFromRateLimit(rateLimitInfo, resetsAtMs);
-
-        JsonObject window = new JsonObject();
-        window.addProperty("id", periodType);
-        window.addProperty("used_pct", pct);
-        if (resetAt != null) {
-            window.addProperty("reset_at", resetAt);
-        }
-        window.addProperty("period_type", periodType);
-        JsonArray windows = new JsonArray();
-        windows.add(window);
-
-        JsonObject out = new JsonObject();
-        out.addProperty("ok", true);
-        out.addProperty("present", true);
-        out.addProperty("provider", "claude");
-        out.addProperty("source", "sdk-rate-limit");
-        out.addProperty("capacity_pct", pct);
-        if (resetAt != null) {
-            out.addProperty("reset_at", resetAt);
-        }
-        out.addProperty("period_type", periodType);
-        out.add("windows", windows);
-        String status = RelayUsageJson.asString(rateLimitInfo, "status");
-        if (status != null) {
-            out.addProperty("rate_limit_status", status);
-        }
-        return out;
+        return List.of(new RateWindow(periodTypeFromRateLimit(info, resetMs), utilizationToPct(utilization), resetMs, status));
     }
 
-    /**
-     * Payload from {@code rate_limit_info.unifiedWindows} (Claude Code 2.1.33x+):
-     * one window per known key, the 5h one binding when present. Null when no
-     * window carries a finite utilization.
-     */
-    static JsonObject buildUnifiedWindowsPayload(JsonObject unified, JsonObject rateLimitInfo) {
-        List<JsonObject> windows = new ArrayList<>();
-        addUnifiedWindow(windows, unified, "five_hour", "5h");
-        addUnifiedWindow(windows, unified, "seven_day", "7d");
+    /** Rebind on every poll so an expired window cannot hide or warn on behalf of a live one. */
+    private static JsonObject capacityPayload(List<RateWindow> snapshot, long nowMs) {
+        List<JsonObject> windows = new ArrayList<>(snapshot.size());
+        RateWindow binding = null;
+        for (RateWindow window : snapshot) {
+            if (window.expiresMs() <= nowMs) {
+                continue;
+            }
+            // rateWindows orders the 5h window first, matching RelayUsageJson.capacityPayload.
+            if (binding == null) {
+                binding = window;
+            }
+            windows.add(RelayUsageJson.window(window.id(), window.usedPct(), window.resetMs()));
+        }
+        if (binding == null) {
+            return null;
+        }
         JsonObject out = RelayUsageJson.capacityPayload("sdk-rate-limit", windows, null);
-        if (out == null) {
-            return null;
+        if (binding.resetMs() != null) {
+            out.addProperty("reset_at", RelayUsageJson.epochMsToIso(binding.resetMs()));
         }
-        // hasWindowReset reads the top-level reset_at: take it from the binding window.
-        String binding = out.get("period_type").getAsString();
-        windows.stream()
-                .filter(w -> binding.equals(w.get("id").getAsString()) && w.has("reset_at"))
-                .findFirst()
-                .ifPresent(w -> out.add("reset_at", w.get("reset_at")));
-        String status = RelayUsageJson.asString(rateLimitInfo, "status");
-        if (status != null) {
-            out.addProperty("rate_limit_status", status);
+        if (binding.status() != null) {
+            out.addProperty("rate_limit_status", binding.status());
         }
         return out;
-    }
-
-    private static void addUnifiedWindow(List<JsonObject> windows, JsonObject unified, String key, String id) {
-        JsonObject w = RelayUsageJson.asObject(unified, key);
-        Double utilization = w == null ? null : RelayUsageJson.asDouble(w, "utilization");
-        if (utilization == null || !Double.isFinite(utilization)) {
-            return;
-        }
-        windows.add(RelayUsageJson.window(id, utilizationToPct(utilization),
-                RelayUsageJson.asEpochMs(w, "resetsAt", "resets_at")));
     }
 
     /**
@@ -290,12 +280,11 @@ public final class ClaudePlanUsageService {
         return "7d";
     }
 
-    static JsonObject unavailable(String message) {
+    private static JsonObject unavailable() {
         JsonObject out = new JsonObject();
         out.addProperty("present", false);
         out.addProperty("unavailable", true);
         out.addProperty("provider", "claude");
-        out.addProperty("message", message);
         return out;
     }
 

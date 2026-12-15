@@ -3,10 +3,19 @@ package com.github.claudecodegui.provider.claude;
 import com.github.claudecodegui.provider.claude.usage.RelayUsageJson;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.settings.ProviderManager;
+import com.github.claudecodegui.util.ClaudeConfigDir;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.junit.After;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -15,6 +24,9 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class ClaudePlanUsageServiceTest {
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
 
     /** resetsAt is epoch SECONDS in the CLI rate_limit_info schema. */
     private static JsonObject info(double utilization, long resetsAtSec, String status) {
@@ -55,9 +67,47 @@ public class ClaudePlanUsageServiceTest {
         return RelayUsageJson.epochMsToIso(epochSec * 1000L);
     }
 
+    private static JsonObject undatedWindows() {
+        JsonObject unified = new JsonObject();
+        for (String key : List.of("five_hour", "seven_day")) {
+            JsonObject window = new JsonObject();
+            window.addProperty("utilization", 0.25);
+            unified.add(key, window);
+        }
+        return unified;
+    }
+
+    private static CodemossSettingsService settingsWithEnv(JsonObject env) {
+        JsonObject config = new JsonObject();
+        config.add("env", env);
+        JsonObject supplier = new JsonObject();
+        supplier.addProperty("id", "bound");
+        supplier.add("settingsConfig", config);
+        return new CodemossSettingsService() {
+            @Override
+            public JsonObject readClaudeSettingsStrict() {
+                return config;
+            }
+
+            @Override
+            public List<JsonObject> getClaudeProviders() {
+                return List.of(supplier);
+            }
+        };
+    }
+
+    private static void assertUnavailable(JsonObject result) {
+        assertFalse(result.get("present").getAsBoolean());
+        assertTrue(result.get("unavailable").getAsBoolean());
+        assertFalse(result.has("capacity_pct"));
+        assertFalse(result.has("windows"));
+        assertFalse(result.has("message"));
+    }
+
     @After
     public void tearDown() {
         ClaudePlanUsageService.clearRateLimitCache();
+        ClaudeConfigDir.setSettingReaderForTests(null);
     }
 
     @Test
@@ -186,7 +236,7 @@ public class ClaudePlanUsageServiceTest {
         assertEquals("7d", ClaudePlanUsageService.periodTypeFromResetMs(now + 2L * 24 * 60 * 60 * 1000));
     }
 
-    // ===== facade: registry miss falls back to the cached rate_limit snapshot =====
+    // ===== Subscription cache and supplier routing =====
 
     @Test
     public void resolvePlanUsagePayload_noSettings_fallsBackToRateLimitCache() {
@@ -222,6 +272,118 @@ public class ClaudePlanUsageServiceTest {
     }
 
     @Test
+    public void resolvePlanUsagePayload_expiresEachWindowAtItsOwnReset() {
+        long first = nowSec() + 3600;
+        long second = first + 7200;
+        for (boolean weeklyFirst : new boolean[]{true, false}) {
+            JsonObject unified = new JsonObject();
+            unified.add("five_hour", info(0.09, weeklyFirst ? second : first, "allowed"));
+            unified.add("seven_day", info(1.0, weeklyFirst ? first : second, "rejected"));
+            ClaudePlanUsageService.cacheRateLimitInfo(unifiedInfo(unified, "allowed"));
+
+            JsonObject before = ClaudePlanUsageService.resolvePlanUsagePayload(null, first * 1000 - 1);
+            assertEquals(2, before.getAsJsonArray("windows").size());
+            for (long at : new long[]{first * 1000, first * 1000 + 1, second * 1000 - 1}) {
+                JsonObject remaining = ClaudePlanUsageService.resolvePlanUsagePayload(null, at);
+                assertEquals(1, remaining.getAsJsonArray("windows").size());
+                String id = weeklyFirst ? "5h" : "7d";
+                assertEquals(id, remaining.get("period_type").getAsString());
+                assertEquals(weeklyFirst ? 9.0 : 100.0, remaining.get("capacity_pct").getAsDouble(), 0.01);
+                assertEquals(weeklyFirst ? "allowed" : "rejected", remaining.get("rate_limit_status").getAsString());
+                assertEquals(isoOf(second), remaining.get("reset_at").getAsString());
+                assertEquals(isoOf(second), windowById(remaining, id).get("reset_at").getAsString());
+            }
+            assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(null, second * 1000));
+        }
+    }
+
+    @Test
+    public void resolvePlanUsagePayload_onlyMatchingWindowInheritsTopLevelReset() {
+        long reset = nowSec() + 60;
+        JsonObject event = unifiedInfo(undatedWindows(), "allowed");
+        event.addProperty("resetsAt", reset);
+        ClaudePlanUsageService.cacheRateLimitInfo(event);
+        JsonObject before = ClaudePlanUsageService.resolvePlanUsagePayload(null, reset * 1000 - 1);
+        assertEquals(isoOf(reset), windowById(before, "5h").get("reset_at").getAsString());
+        assertFalse(windowById(before, "7d").has("reset_at"));
+        JsonObject after = ClaudePlanUsageService.resolvePlanUsagePayload(null, reset * 1000);
+        assertEquals("7d", after.get("period_type").getAsString());
+        assertFalse(after.has("reset_at"));
+    }
+
+    @Test
+    public void resolvePlanUsagePayload_undatedWindowsCannotOutliveTheirPeriod() {
+        ClaudePlanUsageService.cacheRateLimitInfo(unifiedInfo(undatedWindows(), null));
+        long now = System.currentTimeMillis();
+        JsonObject afterFiveHours = ClaudePlanUsageService.resolvePlanUsagePayload(null, now + Duration.ofHours(5).toMillis());
+        assertEquals("7d", afterFiveHours.get("period_type").getAsString());
+        assertFalse(afterFiveHours.has("reset_at"));
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(null, now + Duration.ofDays(7).toMillis()));
+    }
+
+    @Test
+    public void resolvePlanUsagePayload_corruptSettingsDoNotLookLikeAnUnroutedProfile() throws IOException {
+        Path profile = tmp.newFolder("profile").toPath();
+        ClaudeConfigDir.setSettingReaderForTests(profile::toString);
+        Path settingsFile = profile.resolve("settings.json");
+        CodemossSettingsService service = new CodemossSettingsService();
+        ClaudePlanUsageService.cacheRateLimitInfo(info(0.42, nowSec() + 3600, null));
+        Files.writeString(settingsFile, "{");
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(service, ProviderManager.LOCAL_SETTINGS_PROVIDER_ID));
+        Files.writeString(settingsFile, "{\"apiKeyHelper\":\"custom-helper\"}");
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(service));
+        Files.writeString(settingsFile, "{}");
+        assertEquals(42.0, ClaudePlanUsageService.resolvePlanUsagePayload(service).get("capacity_pct").getAsDouble(), 0.01);
+    }
+
+    @Test
+    public void resolvePlanUsagePayload_cloudRoutesWithoutBaseUrlDoNotInheritSubscription() {
+        ClaudePlanUsageService.cacheRateLimitInfo(info(0.42, nowSec() + 3600, null));
+        for (String flag : List.of("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")) {
+            JsonObject env = new JsonObject();
+            env.addProperty(flag, "1");
+            CodemossSettingsService service = settingsWithEnv(env);
+            assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(service, "bound"));
+            assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(service, ProviderManager.LOCAL_SETTINGS_PROVIDER_ID));
+            env.addProperty(flag, true);
+            assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(service));
+            assertEquals(42.0, ClaudePlanUsageService.resolvePlanUsagePayload(service, ProviderManager.CLI_LOGIN_PROVIDER_ID)
+                    .get("capacity_pct").getAsDouble(), 0.01);
+            env.addProperty(flag, "false");
+            assertTrue(ClaudePlanUsageService.resolvePlanUsagePayload(service).get("present").getAsBoolean());
+        }
+    }
+
+    @Test
+    public void resolvePlanUsagePayload_missingOrInvalidSupplierCannotBorrowUsage() {
+        ClaudePlanUsageService.cacheRateLimitInfo(info(0.42, nowSec() + 3600, null));
+        JsonObject env = new JsonObject();
+        CodemossSettingsService settings = settingsWithEnv(env);
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(settings, "deleted"));
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(settings, "bound"));
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(null, "bound"));
+        env.addProperty("ANTHROPIC_API_KEY", "test-key");
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(settings));
+        env.addProperty("ANTHROPIC_AUTH_TOKEN", "");
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(settings));
+        env.addProperty("ANTHROPIC_BASE_URL", "https://proxy.example.invalid");
+        env.add("ANTHROPIC_MODEL", new JsonObject());
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(settings, "bound"));
+    }
+
+    @Test
+    public void resolvePlanUsagePayload_settingsReadFailureIsUnavailable() {
+        ClaudePlanUsageService.cacheRateLimitInfo(info(0.42, nowSec() + 3600, null));
+        CodemossSettingsService settings = new CodemossSettingsService() {
+            @Override
+            public List<JsonObject> getClaudeProviders() throws IOException {
+                throw new IOException("Settings unavailable");
+            }
+        };
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(settings, "bound"));
+    }
+
+    @Test
     public void clearRateLimitCache_dropsTheSnapshotOfThePreviousAccount() {
         ClaudePlanUsageService.cacheRateLimitInfo(info(0.42, nowSec() + 3L * 60 * 60, null));
         ClaudePlanUsageService.clearRateLimitCache();
@@ -242,7 +404,7 @@ public class ClaudePlanUsageServiceTest {
         global.addProperty("marker", "global");
         CodemossSettingsService settings = new CodemossSettingsService() {
             @Override
-            public JsonObject readClaudeSettings() {
+            public JsonObject readClaudeSettingsStrict() {
                 return global;
             }
         };
@@ -259,26 +421,12 @@ public class ClaudePlanUsageServiceTest {
         JsonObject env = new JsonObject();
         env.addProperty("ANTHROPIC_BASE_URL", "https://relay.example.invalid/anthropic");
         env.addProperty("ANTHROPIC_AUTH_TOKEN", "test-token");
-        JsonObject routed = new JsonObject();
-        routed.add("env", env);
-        CodemossSettingsService routedSettings = new CodemossSettingsService() {
-            @Override
-            public JsonObject readClaudeSettings() {
-                return routed;
-            }
-        };
-        // No vendor reports usage for this host: the Claude subscription figure would be mislabeled.
-        JsonObject payload = ClaudePlanUsageService.resolvePlanUsagePayload(routedSettings);
-        assertFalse(payload.get("present").getAsBoolean());
-        assertTrue(payload.get("unavailable").getAsBoolean());
-
-        CodemossSettingsService unrouted = new CodemossSettingsService() {
-            @Override
-            public JsonObject readClaudeSettings() {
-                return new JsonObject();
-            }
-        };
-        assertEquals(42.0, ClaudePlanUsageService.resolvePlanUsagePayload(unrouted).get("capacity_pct").getAsDouble(), 0.01);
+        CodemossSettingsService settings = settingsWithEnv(env);
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(settings));
+        env.remove("ANTHROPIC_AUTH_TOKEN");
+        assertUnavailable(ClaudePlanUsageService.resolvePlanUsagePayload(settings));
+        env.remove("ANTHROPIC_BASE_URL");
+        assertEquals(42.0, ClaudePlanUsageService.resolvePlanUsagePayload(settings).get("capacity_pct").getAsDouble(), 0.01);
     }
 
     @Test
@@ -287,5 +435,8 @@ public class ClaudePlanUsageServiceTest {
         assertFalse(ClaudePlanUsageService.routesAwayFromAnthropic("https://api.anthropic.com"));
         assertTrue(ClaudePlanUsageService.routesAwayFromAnthropic("https://api.deepseek.com/anthropic"));
         assertTrue(ClaudePlanUsageService.routesAwayFromAnthropic("http://127.0.0.1:8080"));
+        assertTrue(ClaudePlanUsageService.routesAwayFromAnthropic("https://api.anthropic.com.example.invalid"));
+        assertTrue(ClaudePlanUsageService.routesAwayFromAnthropic("not a URL"));
+        assertTrue(ClaudePlanUsageService.routesAwayFromAnthropic("localhost:8080"));
     }
 }

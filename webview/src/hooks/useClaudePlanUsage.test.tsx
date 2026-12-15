@@ -64,6 +64,7 @@ describe('useClaudePlanUsage', () => {
     });
     expect(result.current.status).toBe('unavailable');
     expect(result.current.snapshot?.present).toBe(false);
+    expect(result.current.snapshot?.message).toBeUndefined();
   });
 
   it('is empty for non-claude providers and never polls', () => {
