@@ -1152,7 +1152,7 @@
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
       "readOnlyDesc": "Inspect files without writing to the workspace.",
-      "suggestModeReadOnlyHint": "Режим «Предложение» принудительно использует read-only, чтобы правки файлов требовали подтверждения. Выбранный sandbox ({{mode}}) действует в других режимах."
+      "suggestModeReadOnlyHint": "В режиме предложений доступно только чтение. Перед изменением файлов Codex запрашивает подтверждение. При переключении режима сохранённая настройка песочницы ({{mode}}) может измениться."
     },
     "hooks": {
       "title": "Hooks",

@@ -76,7 +76,7 @@ describe('PermissionsSection', () => {
 
     expect(screen.getByText('Desired: read-only · Effective: read-only')).toBeTruthy();
     expect(screen.getByText(
-      'Suggest Mode enforces read-only so file edits require approval. Your selected sandbox (workspace-write) applies in other modes.',
+      'Suggest Mode uses read-only access and asks before file edits. Your saved choice (workspace-write) may change when you switch modes.',
     )).toBeTruthy();
     expect((screen.getByDisplayValue('workspace-write') as HTMLInputElement).checked).toBe(true);
   });

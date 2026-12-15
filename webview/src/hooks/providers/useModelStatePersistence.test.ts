@@ -161,6 +161,22 @@ describe('useModelStatePersistence — boot sync does not clobber the persisted 
     expect(bridgeEventsFor('set_codex_fast_mode')).toHaveLength(1);
   });
 
+  it('restores the Codex preset and sandbox together without overriding the Java session mode', () => {
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'codex', codexPermissionMode: 'plan', codexApprovalPreset: 'full-access',
+      codexSandboxSelection: 'read-only', codexSandboxSource: 'user',
+    }));
+    renderHook(() => useModelStatePersistence(makeOptions()));
+    vi.advanceTimersByTime(200);
+    const updates = bridgeEventsFor('codex_update_settings');
+    expect(updates).toHaveLength(1);
+    expect(JSON.parse(String(updates[0][1])).settings).toEqual({
+      collaborationMode: 'plan', approvalPreset: 'full-access', sandboxSelection: 'read-only', sandboxSource: 'user',
+    });
+    expect(bridgeEventsFor('set_codex_approval_preset')).toHaveLength(0);
+    expect(bridgeEventsFor('set_codex_sandbox_selection')).toHaveLength(0);
+  });
+
   it('restores a cc-switch route without assuming 1M before the picker has loaded', () => {
     localStorage.setItem('model-selection-state', JSON.stringify({
       provider: 'claude', claudeModel: 'ccs-claude-provider-b--glm-5.3[1M]', longContextEnabled: true,

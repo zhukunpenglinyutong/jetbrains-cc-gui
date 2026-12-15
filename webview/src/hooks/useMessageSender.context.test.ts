@@ -410,11 +410,38 @@ describe('useMessageSender - /context command', () => {
     });
   });
 
+  it('retries a blocked message in Suggest while preserving the saved scope for other modes', () => {
+    const opts = createOptions({
+      currentProvider: 'codex', codexApprovalPreset: 'auto', codexSandboxSelection: 'danger-full-access',
+    });
+    const { result, rerender } = renderHook(({ mode }: { mode: 'plan' | 'default' }) => {
+      const sender = useMessageSender({ ...opts, permissionMode: mode, codexCollaborationMode: mode });
+      return useMessageQueue({ isLoading: false, onExecute: sender.handleSubmit, retryKey: sender.queueRetryKey });
+    }, { initialProps: { mode: 'plan' as 'plan' | 'default' } });
+    act(() => { result.current.enqueue('describe the file'); });
+    expect(result.current.queue).toHaveLength(1);
+    rerender({ mode: 'default' });
+    expect(result.current.queue).toHaveLength(0);
+    expect(getBridgePayload('send_message')).toMatchObject({
+      permissionMode: 'default',
+      codexSettings: { approvalPreset: 'auto', sandboxSelection: 'danger-full-access' },
+    });
+  });
+
+  it('uses the per-message Plan override for the auto review check even from Suggest', () => {
+    const opts = createOptions({ currentProvider: 'codex', permissionMode: 'default',
+      codexApprovalPreset: 'auto', codexSandboxSelection: 'danger-full-access' });
+    const { result } = renderHook(() => useMessageSender(opts));
+    act(() => { expect(result.current.handleSubmit('/plan explain this')).toBe('blocked'); });
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringContaining('send_message:'));
+  });
+
   it('blocks native auto review when the desired sandbox is full access', () => {
     const addToast = vi.fn();
     const opts = createOptions({
       addToast,
       currentProvider: 'codex',
+      permissionMode: 'auto',
       codexApprovalPreset: 'auto',
       codexSandboxSelection: 'danger-full-access',
     });

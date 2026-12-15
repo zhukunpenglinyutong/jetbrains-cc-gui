@@ -1015,7 +1015,7 @@
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
       "readOnlyDesc": "Inspect files without writing to the workspace.",
-      "suggestModeReadOnlyHint": "Suggest Mode enforces read-only so file edits require approval. Your selected sandbox ({{mode}}) applies in other modes."
+      "suggestModeReadOnlyHint": "Suggest Mode uses read-only access and asks before file edits. Your saved choice ({{mode}}) may change when you switch modes."
     },
     "commit": {
       "title": "Commit AI",

@@ -636,11 +636,10 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           // The mode is only sent to Java on an explicit user switch
           // (handleModeSelect → set_mode).
           sendBridgeEvent('set_codex_fast_mode', restoredCodexFastMode);
-          sendBridgeEvent('set_codex_collaboration_mode', restoredCodexSettings.collaborationMode);
-          sendBridgeEvent('set_codex_approval_preset', restoredCodexSettings.approvalPreset);
-          sendBridgeEvent('set_codex_sandbox_selection', JSON.stringify({
-            selection: restoredCodexSettings.sandboxSelection,
-            source: restoredCodexSettings.sandboxSource,
+          // Restore the scope and preset atomically. Java supplies the live permission mode.
+          const { collaborationMode, approvalPreset, sandboxSelection, sandboxSource } = restoredCodexSettings;
+          sendBridgeEvent('codex_update_settings', JSON.stringify({
+            settings: { collaborationMode, approvalPreset, sandboxSelection, sandboxSource },
           }));
           if (restoredProvider === 'dsh') {
             sendBridgeEvent('set_dsh_preset', restoredDshPreset);

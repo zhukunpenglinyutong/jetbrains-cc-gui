@@ -235,6 +235,81 @@ test('settings updates enforce read-only manual review only for default mode and
   assert.equal(fullAutoDesired.approvalPolicy, 'never');
 });
 
+test('a saved sandbox is not replayed over unrelated updates or a new read-only mode', async (context) => {
+  const update = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  const base = { channelId: 'scope-updates', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('permission-settings') };
+  await codexUpdateSettingsPersistent({ ...base, settings: { sandboxSelection: 'danger-full-access' } });
+  await codexUpdateSettingsPersistent({ ...base, settings: { model: 'new-model' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, undefined);
+  await codexUpdateSettingsPersistent({ ...base, permissionMode: 'readOnly' });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'read-only');
+});
+
+test('an implicit full-access default does not become a saved sandbox selection', async (context) => {
+  const update = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  const base = { channelId: 'preset-defaults', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('permission-settings') };
+  await codexUpdateSettingsPersistent({ ...base, settings: { approvalPreset: 'full-access' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'danger-full-access');
+  await codexUpdateSettingsPersistent({ ...base, settings: { approvalPreset: 'sandboxed-auto' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'workspace-write');
+});
+
+for (const preset of ['full-access', 'sandboxed-auto']) {
+  test(`restoring ${preset} and an explicit read-only sandbox works in either order`, async () => {
+    const scope = { permissionMode: 'plan', sandboxSelection: 'read-only', sandboxSource: 'user' };
+    const approval = { permissionMode: 'plan', approvalPreset: preset };
+    for (const [first, second] of [[scope, approval], [approval, scope]]) {
+      const channelId = `${preset}-${first === scope ? 'scope' : 'preset'}-first`;
+      const base = { channelId, cwd: testCwd, codexCommandPrefix: peerCommandPrefix('permission-settings') };
+      await codexUpdateSettingsPersistent({ ...base, settings: first });
+      await codexUpdateSettingsPersistent({ ...base, settings: second });
+      const result = await codexSendPersistent({ ...base, message: 'check restored access' },
+        { titleDependencies: { enabled: async () => false } });
+      assert.equal(result.outcome, 'completed');
+      const item = codexEvents().find(event => event.channelId === channelId && event.kind === 'itemCompleted');
+      const actual = JSON.parse(item.payload.item.text);
+      assert.equal(actual.threadSandbox, 'read-only');
+      assert.equal(actual.sandboxPolicy.type, 'readOnly');
+      assert.equal(actual.approvalPolicy, 'never');
+    }
+  });
+}
+
+test('rejected plans cannot change the permission mode inherited by partial updates', async (context) => {
+  const update = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  const base = { channelId: 'rejected-plan', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('native-items') };
+  await codexSendPersistent({ ...base, permissionMode: 'plan', message: 'plan a change' },
+    { titleDependencies: { enabled: async () => false } });
+  const plan = codexEvents().find(event => event.kind === 'planUpdated' && event.payload.authoritative);
+  await codexUpdateSettingsPersistent({ ...base, settings: { permissionMode: 'default' } });
+  const request = { ...base, threadId: plan.threadId, planItemId: plan.payload.item.id,
+    planText: plan.payload.item.text, permissionMode: 'plan' };
+  await assert.rejects(codexExecutePlanPersistent({ ...request, planItemId: 'stale' }), { code: 'STALE_PLAN' });
+  await codexUpdateSettingsPersistent({ ...base, settings: { sandboxSelection: 'workspace-write' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'read-only');
+
+  context.mock.method(CodexAppServerService.prototype, 'readOnly', async () => { throw new Error('offline'); });
+  await assert.rejects(codexExecutePlanPersistent(request), /offline/);
+  await codexUpdateSettingsPersistent({ ...base, settings: { approvalPreset: 'full-access' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].approvalPolicy, 'on-request');
+});
+
+test('settings changed during plan verification cannot be overwritten by the pending execution', async (context) => {
+  const base = { channelId: 'verification-race', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('native-items') };
+  await codexSendPersistent({ ...base, permissionMode: 'plan', message: 'plan a change' },
+    { titleDependencies: { enabled: async () => false } });
+  const plan = codexEvents().find(event => event.kind === 'planUpdated' && event.payload.authoritative);
+  const request = { ...base, threadId: plan.threadId, planItemId: plan.payload.item.id,
+    planText: plan.payload.item.text, permissionMode: 'plan' };
+  const execute = codexExecutePlanPersistent(request);
+  await codexUpdateSettingsPersistent({ ...base, settings: { permissionMode: 'default' } });
+  await assert.rejects(execute, /settings changed/i);
+  assert.equal(codexEvents().filter(event => event.kind === 'turnStarted').length, 1);
+  const update = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  await codexUpdateSettingsPersistent({ ...base, settings: { sandboxSelection: 'workspace-write' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'read-only');
+});
+
 test('Suggest -> Plan -> Suggest -> Execute plan prompts for file approval on both accept and decline', async () => {
   for (const decision of ['accept', 'decline']) {
     const runDir = mkdtempSync(join(tmpdir(), `codex-plan-exec-${decision}-`));
@@ -292,6 +367,10 @@ test('Suggest -> Plan -> Suggest -> Execute plan prompts for file approval on bo
         permissionMode: 'default',
       },
     });
+    if (decision === 'decline') {
+      await assert.rejects(codexExecutePlanPersistent({ ...base, threadId: 'th-test-root-0001',
+        planItemId: 'stale', planText: 'Old plan', permissionMode: 'plan' }), { code: 'STALE_PLAN' });
+    }
     await codexUpdateSettingsPersistent({
       ...base,
       settings: {

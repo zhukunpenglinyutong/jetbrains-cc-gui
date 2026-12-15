@@ -354,10 +354,13 @@ function enforceFileReviewSettings(settings) {
   return settings;
 }
 
-function recordBaseAccessSettings(entry, source) {
+function recordBaseAccessSettings(entry, source, selectedSandbox) {
   if (!entry || !source || typeof source !== 'object') return;
-  entry.baseAccessSettings ??= {};
-  if (source.sandbox !== undefined) entry.baseAccessSettings.sandbox = source.sandbox;
+  if (source.sandbox !== undefined) {
+    entry.baseAccessSettings.sandbox = source.sandbox;
+    // Only an explicit choice should take precedence over a future preset's default.
+    entry.baseAccessSettings.selectedSandbox = selectedSandbox;
+  }
   if (source.approvalPolicy !== undefined) entry.baseAccessSettings.approvalPolicy = source.approvalPolicy;
   if (source.approvalsReviewer !== undefined) entry.baseAccessSettings.approvalsReviewer = source.approvalsReviewer;
 }
@@ -525,11 +528,7 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
     || `cm-${Date.now()}`;
   const explicitPermissionMode = normalizePermissionMode(stdinData?.permissionMode);
   const effectivePermissionMode = explicitPermissionMode || entry?.permissionMode || '';
-  if (entry && explicitPermissionMode) {
-    entry.permissionMode = explicitPermissionMode;
-  }
   const unforcedTurnSettings = buildTurnSettings(stdinData, { enforceManualReview: false });
-  recordBaseAccessSettings(entry, unforcedTurnSettings);
   const turnSettings = requiresManualFileReview(effectivePermissionMode)
     ? enforceFileReviewSettings({ ...(unforcedTurnSettings || {}) })
     : unforcedTurnSettings;
@@ -540,6 +539,8 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
     settings: turnSettings ?? undefined,
     markerPayload: { input: buildNativeInput(stdinData), additionalContext: stdinData?.additionalContext },
   });
+  if (entry && explicitPermissionMode) entry.permissionMode = explicitPermissionMode;
+  recordBaseAccessSettings(entry, unforcedTurnSettings, stdinData?.sandboxSelection || stdinData?.sandbox);
   // Capture the marker emitter so legacy markers carry this operation's
   // identity even while background events flow through the process channel.
   captureOperationMarkers(operation);
@@ -585,18 +586,6 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
 export async function codexExecutePlanPersistent(stdinData) {
   const { service, sessionKey } = ensureSessionService(stdinData);
   const entry = sessionServices.get(sessionKey);
-  const explicitPermissionMode = normalizePermissionMode(stdinData?.permissionMode);
-  const effectivePermissionMode = explicitPermissionMode || entry?.permissionMode || '';
-  if (entry && explicitPermissionMode) {
-    entry.permissionMode = explicitPermissionMode;
-  }
-  const modeDefaults = effectivePermissionMode
-    ? (buildTurnSettings({ permissionMode: effectivePermissionMode }, { enforceManualReview: false }) || {})
-    : {};
-  const explicitOverrides = buildTurnSettings(
-    { ...stdinData, permissionMode: undefined },
-    { enforceManualReview: false },
-  ) || {};
   const threadId = stdinData?.threadId || service.rootThreadId;
   if (!threadId) {
     throw new Error('Start a Codex conversation before executing a plan');
@@ -613,6 +602,7 @@ export async function codexExecutePlanPersistent(stdinData) {
     && item.threadId === threadId && item.authoritative && item.text?.trim() === text);
   if (!reviewed) throw stalePlan();
   const generation = service.runtimeGeneration;
+  const settingsRevision = service.settingsRevision;
   // Verify the native latest turn as another client can replace the reviewed
   // plan while this browser still displays its earlier version.
   const page = await service.readOnly('thread/turns/list', {
@@ -624,6 +614,16 @@ export async function codexExecutePlanPersistent(stdinData) {
   if (latest?.id !== reviewed.turnId || latest?.status !== 'completed' || nativePlan?.text?.trim() !== text
       || service.runtimeGeneration !== generation || service.rootThreadId !== threadId
       || service.busy || service.queue.length > 0) throw stalePlan();
+  // Settings controls bypass the operation queue and can arrive during the native read.
+  if (service.settingsRevision !== settingsRevision) {
+    throw new Error('Codex settings changed while verifying the plan. Review the settings and try again.');
+  }
+  const explicitPermissionMode = normalizePermissionMode(stdinData?.permissionMode);
+  const effectivePermissionMode = explicitPermissionMode || entry?.permissionMode || '';
+  const modeDefaults = effectivePermissionMode
+    ? buildTurnSettings({ permissionMode: effectivePermissionMode }, { enforceManualReview: false })
+    : {};
+  const explicitOverrides = buildTurnSettings({ ...stdinData, permissionMode: undefined }) || {};
   const finalSettings = {
     ...modeDefaults,
     ...(service.desiredSettings || {}),
@@ -647,6 +647,8 @@ export async function codexExecutePlanPersistent(stdinData) {
     settings: finalSettings,
     markerPayload: { input: [{ type: 'text', text: `Implement the following plan:\n\n${text}` }] },
   });
+  // Rejected plans must leave the session mode unchanged for later requests.
+  if (entry && explicitPermissionMode) entry.permissionMode = explicitPermissionMode;
   captureOperationMarkers(operation);
   markerLine('[MESSAGE_START]');
   return await operation.promise;
@@ -958,8 +960,16 @@ export async function codexUpdateSettingsPersistent(stdinData) {
     ...(buildTurnSettings(stdinData, { enforceManualReview: false }) || {}),
     ...overrides,
   };
+  // Legacy controls can restore the sandbox and approval preset in either order.
+  // Apply the saved choice only in place of a preset's implicit sandbox.
+  let selectedSandbox = overrides.sandboxSelection || overrides.sandbox || stdinData?.sandboxSelection || stdinData?.sandbox;
+  const preset = settings.approvalPreset || stdinData?.approvalPreset;
+  if (!selectedSandbox && !settings.sandboxPolicy && !stdinData?.permissionMode
+      && (preset === 'full-access' || preset === 'sandboxed-auto')) {
+    selectedSandbox = entry?.baseAccessSettings.selectedSandbox;
+    if (selectedSandbox) settings.sandbox = selectedSandbox;
+  }
   if (settings.approvalPreset) {
-    const preset = settings.approvalPreset;
     delete settings.approvalPreset;
     if (preset === 'request') {
       settings.approvalPolicy = 'on-request';
@@ -993,7 +1003,7 @@ export async function codexUpdateSettingsPersistent(stdinData) {
     };
   }
   delete settings.permissionMode;
-  recordBaseAccessSettings(entry, settings);
+  recordBaseAccessSettings(entry, settings, selectedSandbox);
   if (requiresManualFileReview(effectivePermissionMode)) {
     enforceFileReviewSettings(settings);
   } else if (requiresManualFileReview(previousPermissionMode) && entry?.baseAccessSettings) {

@@ -1176,7 +1176,7 @@
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
       "readOnlyDesc": "Inspect files without writing to the workspace.",
-      "suggestModeReadOnlyHint": "建議模式會強制使用只讀沙箱，以確保修改檔案前都需要確認。您選擇的沙箱（{{mode}}）會在其他模式中生效。"
+      "suggestModeReadOnlyHint": "建議模式使用唯讀權限，修改檔案前會要求確認。切換模式時，已儲存的沙箱設定（{{mode}}）可能會改變。"
     },
     "hooks": {
       "title": "Hooks 管理",

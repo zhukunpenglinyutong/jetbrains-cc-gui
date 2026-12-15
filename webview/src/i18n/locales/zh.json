@@ -1013,7 +1013,7 @@
       "source": "来源：{{source}}",
       "readOnlyTitle": "只读",
       "readOnlyDesc": "允许查看文件，不写入工作区。",
-      "suggestModeReadOnlyHint": "建议模式会强制使用只读沙箱，以确保文件修改前都弹窗确认。你选择的沙箱（{{mode}}）会在其他模式中生效。"
+      "suggestModeReadOnlyHint": "建议模式使用只读权限，修改文件前会请求确认。切换模式时，已保存的沙箱设置（{{mode}}）可能会改变。"
     },
     "commit": {
       "title": "Commit AI",

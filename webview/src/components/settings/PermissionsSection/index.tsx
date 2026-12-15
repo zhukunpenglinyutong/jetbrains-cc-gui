@@ -47,7 +47,7 @@ const PermissionsSection = ({
         {codexSuggestModeEnforced && codexSandboxMode !== 'read-only' && (
           <small className={styles.hint}>
             {t('settings.permissionsPanel.suggestModeReadOnlyHint', {
-              defaultValue: 'Suggest Mode enforces read-only so file edits require approval. Your selected sandbox ({{mode}}) applies in other modes.',
+              defaultValue: 'Suggest Mode uses read-only access and asks before file edits. Your saved choice ({{mode}}) may change when you switch modes.',
               mode: codexSandboxMode,
             })}
           </small>

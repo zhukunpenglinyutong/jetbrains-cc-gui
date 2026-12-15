@@ -648,7 +648,7 @@
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
       "readOnlyDesc": "Inspect files without writing to the workspace.",
-      "suggestModeReadOnlyHint": "O modo Sugerir aplica read-only para que edições de arquivos exijam aprovação. O sandbox selecionado ({{mode}}) se aplica nos outros modos."
+      "suggestModeReadOnlyHint": "O modo Sugerir usa acesso somente leitura e solicita aprovação antes de editar arquivos. A configuração salva da sandbox ({{mode}}) pode mudar ao trocar de modo."
     },
     "commit": {
       "title": "IA para Commits",

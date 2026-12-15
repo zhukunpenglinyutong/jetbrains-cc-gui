@@ -1136,7 +1136,7 @@
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
       "readOnlyDesc": "Inspect files without writing to the workspace.",
-      "suggestModeReadOnlyHint": "Suggest Mode enforces read-only so file edits require approval. Your selected sandbox ({{mode}}) applies in other modes."
+      "suggestModeReadOnlyHint": "Le mode Suggestion utilise un accès en lecture seule et demande votre accord avant de modifier les fichiers. Changer de mode peut modifier le réglage enregistré du bac à sable ({{mode}})."
     },
     "hooks": {
       "title": "Hooks",
@@ -2206,8 +2206,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex read-only sandbox + approval_policy=on-request – prompts before file edits; read-only commands can run without a prompt, and some shell writes may be denied directly.",
-      "description": "Safest option. Prompts before file edits; read-only commands run without a prompt and some shell writes may be denied directly."
+      "tooltip": "Codex utilise un bac à sable en lecture seule avec approval_policy=on-request. Il demande votre accord avant de modifier des fichiers. Les commandes de lecture peuvent s’exécuter sans confirmation et certaines écritures du shell peuvent être bloquées directement.",
+      "description": "Demande votre accord avant de modifier les fichiers. Les commandes de lecture peuvent s’exécuter sans confirmation et certaines écritures du shell peuvent être bloquées directement."
     },
     "plan": {
       "label": "Plan Mode",
