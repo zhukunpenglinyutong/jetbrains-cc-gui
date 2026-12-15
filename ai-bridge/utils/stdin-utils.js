@@ -14,6 +14,7 @@ const STDIN_ENV_BY_PROVIDER = {
   gemini: 'GEMINI_USE_STDIN',
   minimax: 'MINIMAX_USE_STDIN',
   zcode: 'ZCODE_USE_STDIN',
+  devin: 'DEVIN_USE_STDIN',
 };
 
 /**

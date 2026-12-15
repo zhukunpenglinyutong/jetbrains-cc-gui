@@ -18,6 +18,7 @@
  *   dsh      - DeepSeek Harness (Host RPC + WS mux against local `dsh web`)
  *   minimax  - MiniMax Code CLI (no SDK; spawns local `minimax` / mcode binary)
  *   zcode    - ZCode app-server (no SDK; persistent `zcode.cjs app-server` JSON-RPC child)
+ *   devin    - Devin CLI (no SDK; drives local `devin acp` over the Agent Client Protocol)
  *
  * Commands:
  *   send                - Send a message (parameters passed via stdin as JSON)
@@ -43,6 +44,7 @@ import { handleDshCommand } from './channels/dsh-channel.js';
 import { handleGeminiCommand } from './channels/gemini-channel.js';
 import { handleMiniMaxCommand } from './channels/minimax-channel.js';
 import { handleZcodeCommand } from './channels/zcode-channel.js';
+import { handleDevinCommand } from './channels/devin-channel.js';
 import { getSdkStatus, isClaudeSdkAvailable, isCodexSdkAvailable } from './utils/sdk-loader.js';
 import { injectStartupEnvVars, configureCliIdentity } from './config/api-config.js';
 
@@ -159,6 +161,7 @@ const providerHandlers = {
   gemini: handleGeminiCommand,
   minimax: handleMiniMaxCommand,
   zcode: handleZcodeCommand,
+  devin: handleDevinCommand,
   system: handleSystemCommand
 };
 
@@ -169,7 +172,7 @@ const providerHandlers = {
     // Validate provider
     console.error('[DIAG-EXEC] Validating provider...');
     if (!provider || !providerHandlers[provider]) {
-      console.error('Invalid provider. Use "claude", "codex", "grok", "kimi", "opencode", "pi", "omp", "dsh", "gemini", "minimax", "zcode", or "system"');
+      console.error('Invalid provider. Use "claude", "codex", "grok", "kimi", "opencode", "pi", "omp", "dsh", "gemini", "minimax", "zcode", "devin", or "system"');
       writeJsonAndExit({
         success: false,
         error: 'Invalid provider: ' + provider

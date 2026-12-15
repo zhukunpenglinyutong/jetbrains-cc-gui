@@ -1,0 +1,525 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runDevinTurn } from './message-service.js';
+import { buildHistoryMessages, listSessions, mapSessionInfo } from './history-service.js';
+import { buildModelCatalog } from './models-service.js';
+import {
+  effortsForModel,
+  fusionLeadModel,
+  isFusionModel,
+  mapDevinToolCall,
+  normalizeDevinUsage,
+  resolveDevinEffort,
+  resolveDevinMode,
+  resolveDevinModel,
+} from './devin-utils.js';
+
+const CONFIG_OPTIONS = [
+  {
+    id: 'mode',
+    currentValue: 'accept-edits',
+    options: [
+      { value: 'accept-edits', name: 'Code' },
+      { value: 'smart', name: 'Smart' },
+      { value: 'plan', name: 'Plan' },
+      { value: 'bypass', name: 'Bypass Permissions' },
+    ],
+  },
+  {
+    id: 'model',
+    currentValue: 'claude-opus-5-5-medium',
+    options: [
+      { value: 'swe-2-1-medium', name: 'SWE-2.1' },
+      { value: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5' },
+    ],
+  },
+  {
+    id: 'thought_level',
+    currentValue: 'medium',
+    options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+  },
+];
+
+const update = (sessionUpdate, fields = {}) => ({ sessionUpdate, ...fields });
+
+/**
+ * Fake `devin acp`: answers requests from `responses` (method → result or
+ * function), and lets `session/prompt` play scripted notifications / requests.
+ */
+function fakeDevin({ responses = {}, promptScript = async () => ({ stopReason: 'end_turn' }) } = {}) {
+  const received = [];
+  let handlers;
+  const client = {
+    started: false,
+    closed: false,
+    killed: false,
+    start() { this.started = true; },
+    notify(method, params) {
+      received.push({ kind: 'notify', method, params });
+    },
+    async request(method, params) {
+      received.push({ kind: 'request', method, params });
+      if (method === 'session/prompt') {
+        const send = (u) => handlers.onNotification('session/update', { sessionId: params.sessionId, update: u });
+        const ask = (m, p) => handlers.onRequest(m, p);
+        return promptScript({ send, ask, params });
+      }
+      const response = responses[method];
+      if (response instanceof Error) throw response;
+      if (typeof response === 'function') return response(params);
+      return response ?? {};
+    },
+    async close() { this.closed = true; return { code: 0, signal: null }; },
+    kill() { this.killed = true; },
+  };
+  return {
+    client,
+    received,
+    createClient: (h) => {
+      handlers = h;
+      return client;
+    },
+  };
+}
+
+async function runTurn(fake, options = {}) {
+  const events = [];
+  const record = (kind) => (value) => events.push([kind, value]);
+  const result = await runDevinTurn({
+    createClient: fake.createClient,
+    message: 'hello',
+    cwd: '/work/project',
+    emit: {
+      sessionId: record('sessionId'),
+      contentDelta: record('content'),
+      thinkingDelta: record('thinking'),
+      toolUse: record('toolUse'),
+      toolResult: record('toolResult'),
+      usage: record('usage'),
+      notice: record('notice'),
+      finished: () => events.push(['finished']),
+    },
+    requestPermission: async () => true,
+    ...options,
+  });
+  return { result, events };
+}
+
+test('resolvers map plugin selections onto Devin values', () => {
+  assert.equal(resolveDevinModel('auto'), null);
+  assert.equal(resolveDevinModel(' swe-2-1-medium '), 'swe-2-1-medium');
+  assert.equal(resolveDevinModel('fusion-claude-opus-5-5-medium-sidekick-swe-2-high'), 'claude-opus-5-5-medium');
+  assert.equal(resolveDevinMode('default'), 'accept-edits');
+  assert.equal(resolveDevinMode('plan'), 'plan');
+  assert.equal(resolveDevinMode('auto'), 'smart');
+  assert.equal(resolveDevinMode('bypassPermissions'), 'bypass');
+  assert.equal(resolveDevinMode('bogus'), 'accept-edits');
+  assert.equal(resolveDevinEffort('XHIGH'), 'xhigh');
+  assert.equal(resolveDevinEffort('ultra'), null);
+});
+
+test('a new session streams text, thinking, tools, todos and usage', async () => {
+  const fake = fakeDevin({
+    responses: {
+      initialize: { agentCapabilities: { loadSession: true } },
+      'session/new': { sessionId: 'brave-otter', configOptions: CONFIG_OPTIONS },
+      'session/set_config_option': (params) => ({ configOptions: CONFIG_OPTIONS.map((o) => (o.id === params.configId ? { ...o, currentValue: params.value } : o)) }),
+    },
+    promptScript: async ({ send }) => {
+      send(update('agent_thought_chunk', { content: { type: 'text', text: 'Thinking.' } }));
+      send(update('tool_call', {
+        toolCallId: 'exec:1',
+        title: 'Ran ls',
+        kind: 'execute',
+        rawInput: { command: 'ls', workdir: '/work/project' },
+        _meta: { 'cognition.ai/inferenceToolName': 'exec' },
+      }));
+      send(update('tool_call_update', { toolCallId: 'exec:1', status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: 'a.txt' } }] }));
+      send(update('tool_call_update', { toolCallId: 'exec:1', status: 'completed' }));
+      send(update('tool_call', {
+        toolCallId: 'write:1',
+        title: 'Wrote ./b.txt',
+        kind: 'edit',
+        rawInput: { file_path: '/work/project/b.txt' },
+        _meta: { 'cognition.ai/inferenceToolName': 'write' },
+      }));
+      send(update('tool_call_update', {
+        toolCallId: 'write:1',
+        status: 'completed',
+        content: [{ type: 'diff', path: '/work/project/b.txt', newText: 'hi' }],
+      }));
+      send(update('plan', { entries: [{ content: 'Step one', status: 'in_progress', priority: 'medium' }] }));
+      send(update('usage_update', { used: 1200, size: 262144, _meta: { 'cognition.ai/inputTokens': 1100, 'cognition.ai/outputTokens': 100, 'cognition.ai/cachedReadTokens': 1000 } }));
+      send(update('usage_update', { used: 1200, size: 262144, _meta: { 'cognition.ai/inputTokens': 1100, 'cognition.ai/outputTokens': 100, 'cognition.ai/subagent_context': { parentAgentId: 'root' } } }));
+      send(update('agent_message_chunk', { content: { type: 'text', text: 'Done' } }));
+      return { stopReason: 'end_turn' };
+    },
+  });
+
+  const { result, events } = await runTurn(fake, { model: 'swe-2-1-medium', reasoningEffort: 'high', permissionMode: 'plan' });
+
+  assert.deepEqual(result, { status: 'completed', stopReason: 'end_turn', sessionId: 'brave-otter' });
+  const configCalls = fake.received.filter((r) => r.method === 'session/set_config_option').map((r) => [r.params.configId, r.params.value]);
+  assert.deepEqual(configCalls, [['model', 'swe-2-1-medium'], ['thought_level', 'high'], ['mode', 'plan']]);
+  const kinds = events.map(([kind]) => kind);
+  assert.deepEqual(kinds, ['sessionId', 'thinking', 'toolUse', 'toolResult', 'toolUse', 'toolResult', 'toolUse', 'toolResult', 'usage', 'content', 'finished']);
+  assert.deepEqual(events[2][1], { id: 'exec:1', name: 'Bash', input: { command: 'ls', description: 'Ran ls', cwd: '/work/project' } });
+  assert.deepEqual(events[3][1], { toolUseId: 'exec:1', content: 'a.txt', isError: false });
+  // The write card waits for its diff, then shows the written content.
+  assert.deepEqual(events[4][1], { id: 'write:1', name: 'Write', input: { file_path: '/work/project/b.txt', content: 'hi' } });
+  assert.equal(events[6][1].name, 'TodoWrite');
+  assert.deepEqual(events[6][1].input.todos, [{ content: 'Step one', activeForm: 'Step one', status: 'in_progress' }]);
+  assert.deepEqual(events[8][1], {
+    input_tokens: 100,
+    output_tokens: 100,
+    cache_read_input_tokens: 1000,
+    cache_creation_input_tokens: 0,
+    model_context_window: 262144,
+  });
+  assert.ok(fake.client.closed);
+});
+
+test('a resumed session ignores the replayed history and keeps current config', async () => {
+  let loadReplay;
+  const fake = fakeDevin({
+    responses: {
+      initialize: { agentCapabilities: { loadSession: true } },
+      'session/load': async () => {
+        loadReplay?.();
+        return { configOptions: CONFIG_OPTIONS };
+      },
+    },
+    promptScript: async ({ send }) => {
+      send(update('agent_message_chunk', { content: { type: 'text', text: 'again' } }));
+      return { stopReason: 'end_turn' };
+    },
+  });
+  const original = fake.createClient;
+  fake.createClient = (handlers) => {
+    loadReplay = () => handlers.onNotification('session/update', {
+      sessionId: 'old-one',
+      update: update('agent_message_chunk', { content: { type: 'text', text: 'replayed' } }),
+    });
+    return original(handlers);
+  };
+
+  const { events } = await runTurn(fake, { sessionId: 'old-one', model: 'auto', reasoningEffort: 'medium', permissionMode: 'default' });
+
+  assert.deepEqual(events, [['sessionId', 'old-one'], ['content', 'again'], ['finished']]);
+  assert.equal(fake.received.some((r) => r.method === 'session/new'), false);
+  assert.equal(fake.received.some((r) => r.method === 'session/set_config_option'), false);
+});
+
+test('a missing session or unavailable resume never sends the follow-up in a new chat', async () => {
+  for (const loadSession of [true, false]) {
+    const fake = fakeDevin({
+      responses: {
+        initialize: { agentCapabilities: { loadSession } },
+        'session/load': new Error('Session not found'),
+      },
+    });
+    await assert.rejects(runTurn(fake, { sessionId: 'missing' }), /resume/);
+    assert.equal(fake.received.some(r => ['session/new', 'session/prompt'].includes(r.method)), false);
+    assert.ok(fake.client.closed);
+  }
+});
+
+test('a resumed session cannot keep bypass permissions when switching to Plan fails', async () => {
+  const configOptions = CONFIG_OPTIONS.map(o => o.id === 'mode' ? { ...o, currentValue: 'bypass' } : o);
+  for (const reply of [new Error('Mode change rejected'), { configOptions }]) {
+    const fake = fakeDevin({ responses: {
+      'session/load': { configOptions },
+      'session/set_config_option': reply,
+    } });
+    await assert.rejects(runTurn(fake, { sessionId: 'existing', permissionMode: 'plan' }), /mode/i);
+    assert.equal(fake.received.some(r => r.method === 'session/prompt'), false);
+  }
+});
+
+test('a session open in another Devin client fails the turn instead of forking it', async () => {
+  const fake = fakeDevin({
+    responses: {
+      initialize: { agentCapabilities: { loadSession: true } },
+      'session/load': new Error("Session 'x' is already open in another process (PID 1)."),
+      'session/new': { sessionId: 'fresh-one', configOptions: CONFIG_OPTIONS },
+    },
+  });
+  const events = [];
+  await assert.rejects(runDevinTurn({
+    createClient: fake.createClient,
+    message: 'hello',
+    sessionId: 'x',
+    cwd: '/work/project',
+    emit: { sessionId: () => {}, notice: () => {}, finished: () => events.push('finished') },
+    requestPermission: async () => true,
+  }), /open in another Devin window/);
+  assert.deepEqual(events, [], 'a failed turn ends through the error path, not as finished');
+  assert.equal(fake.received.some((r) => r.method === 'session/new'), false);
+  assert.ok(fake.client.closed);
+});
+
+test('permission requests go through the plugin dialog and pick the matching option', async () => {
+  const asked = [];
+  const answers = [];
+  const options = [
+    { optionId: 'allow_once', kind: 'allow_once' },
+    { optionId: 'allow_always', kind: 'allow_always' },
+    { optionId: 'reject_once', kind: 'reject_once' },
+  ];
+  const fake = fakeDevin({
+    responses: {
+      initialize: {},
+      'session/new': { sessionId: 's1', configOptions: CONFIG_OPTIONS },
+    },
+    promptScript: async ({ send, ask }) => {
+      send(update('tool_call', { toolCallId: 'exec:9', title: 'Ran curl', kind: 'execute', rawInput: { command: 'curl x' }, _meta: { 'cognition.ai/inferenceToolName': 'exec' } }));
+      answers.push(await ask('session/request_permission', { sessionId: 's1', toolCall: { toolCallId: 'exec:9' }, options }));
+      answers.push(await ask('session/request_permission', { sessionId: 's1', toolCall: { toolCallId: 'exec:9' }, options }));
+      answers.push(await ask('session/request_permission', {
+        sessionId: 's1', toolCall: { toolCallId: 'exec:9' }, options: [options[1]],
+      }));
+      await assert.rejects(ask('fs/read_text_file', { path: '/x' }), (error) => error.code === -32601);
+      return { stopReason: 'end_turn' };
+    },
+  });
+  let allow = true;
+  await runTurn(fake, {
+    requestPermission: async (name, input, { cwd }) => {
+      asked.push([name, input, cwd]);
+      const result = allow;
+      allow = !allow;
+      return result;
+    },
+  });
+  assert.deepEqual(asked[0], ['Bash', { command: 'curl x', description: 'Ran curl' }, '/work/project']);
+  assert.deepEqual(answers, [
+    { outcome: { outcome: 'selected', optionId: 'allow_once' } },
+    { outcome: { outcome: 'selected', optionId: 'reject_once' } },
+    { outcome: { outcome: 'cancelled' } },
+  ]);
+});
+
+test('exit_plan_mode goes through the plan dialog and applies the chosen posture', async () => {
+  let answer;
+  const fake = fakeDevin({
+    responses: {
+      initialize: {},
+      'session/new': { sessionId: 'p1', configOptions: CONFIG_OPTIONS },
+    },
+    promptScript: async ({ send, ask }) => {
+      send(update('tool_call', { toolCallId: 'x1', title: 'Exit plan mode', rawInput: { plan: 'Do one thing' }, _meta: { 'cognition.ai/inferenceToolName': 'exit_plan_mode' } }));
+      answer = await ask('session/request_permission', {
+        sessionId: 'p1',
+        toolCall: { toolCallId: 'x1' },
+        options: [{ optionId: 'approve', kind: 'allow_once' }, { optionId: 'keep', kind: 'reject_once' }],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { stopReason: 'end_turn' };
+    },
+  });
+  const plans = [];
+  await runTurn(fake, {
+    permissionMode: 'plan',
+    requestPermission: async () => { throw new Error('generic dialog must not open'); },
+    requestPlanApproval: async (input) => {
+      plans.push(input);
+      return { approved: true, targetMode: 'bypassPermissions' };
+    },
+  });
+  assert.deepEqual(plans, [{ plan: 'Do one thing' }]);
+  assert.deepEqual(answer, { outcome: { outcome: 'selected', optionId: 'approve' } });
+  const modeCalls = fake.received.filter((r) => r.method === 'session/set_config_option' && r.params.configId === 'mode').map((r) => r.params.value);
+  assert.deepEqual(modeCalls, ['plan', 'bypass']);
+});
+
+test('stopping a turn cancels the prompt and any open dialog', async () => {
+  const controller = new AbortController();
+  let dialogSignal;
+  let dialog;
+  const fake = fakeDevin({
+    responses: {
+      initialize: {},
+      'session/new': { sessionId: 's2', configOptions: CONFIG_OPTIONS },
+    },
+    promptScript: async ({ ask }) => {
+      dialog = ask('session/request_permission', {
+        sessionId: 's2',
+        toolCall: { toolCallId: 'exec:1', rawInput: { command: 'rm -rf build' }, _meta: { 'cognition.ai/inferenceToolName': 'exec' } },
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      });
+      setTimeout(() => controller.abort(), 10);
+      assert.deepEqual(await dialog, { outcome: { outcome: 'cancelled' } });
+      return { stopReason: 'cancelled' };
+    },
+  });
+  const { result } = await runTurn(fake, {
+    abortSignal: controller.signal,
+    requestPermission: (_name, _input, { signal }) => {
+      dialogSignal = signal;
+      return new Promise(() => {});
+    },
+  });
+  assert.equal(dialogSignal.aborted, true);
+  assert.equal(result.status, 'cancelled');
+  assert.ok(fake.received.some((r) => r.kind === 'notify' && r.method === 'session/cancel' && r.params.sessionId === 's2'));
+});
+
+test('tool calls map onto the Claude tool names the webview renders', () => {
+  const meta = (name) => ({ 'cognition.ai/inferenceToolName': name });
+  assert.deepEqual(mapDevinToolCall({ rawInput: { file_path: '/a', offset: 2 }, _meta: meta('read') }), { name: 'Read', input: { file_path: '/a', offset: 2 } });
+  assert.deepEqual(mapDevinToolCall({ rawInput: { file_path: '/a', old_string: 'x', new_string: 'y' }, _meta: meta('edit') }), {
+    name: 'Edit', input: { file_path: '/a', old_string: 'x', new_string: 'y' },
+  });
+  assert.deepEqual(mapDevinToolCall({
+    rawInput: { file_path: '/a' },
+    content: [{ type: 'diff', path: '/a', oldText: 'x\n', newText: 'y\n' }],
+    _meta: meta('edit'),
+  }), { name: 'Edit', input: { file_path: '/a', old_string: 'x\n', new_string: 'y\n' } });
+  assert.deepEqual(mapDevinToolCall({ rawInput: { pattern: 'foo', path: 'src', glob_pattern: '*.ts', case_insensitive: true }, _meta: meta('grep') }), {
+    name: 'Grep', input: { pattern: 'foo', path: 'src', glob: '*.ts', '-i': true },
+  });
+  assert.deepEqual(mapDevinToolCall({ rawInput: { pattern: '**/*.md' }, _meta: meta('find_file_by_name') }), { name: 'Glob', input: { pattern: '**/*.md' } });
+  assert.deepEqual(mapDevinToolCall({ rawInput: { server_name: 'figma', tool_name: 'get', arguments: { id: 1 } }, _meta: meta('mcp_call_tool') }), {
+    name: 'mcp__figma__get', input: { id: 1 },
+  });
+  assert.deepEqual(mapDevinToolCall({ rawInput: { title: 'Look', task: 'find it', profile: 'subagent_explore' }, _meta: meta('run_subagent') }), {
+    name: 'Task', input: { description: 'Look', prompt: 'find it', subagent_type: 'subagent_explore' },
+  });
+  assert.deepEqual(mapDevinToolCall({ title: 'Fetch', kind: 'execute', rawInput: { command: 'ls' } }), { name: 'Bash', input: { command: 'ls', description: 'Fetch' } });
+});
+
+test('usage keeps cached input apart and skips subagent echoes', () => {
+  assert.equal(normalizeDevinUsage({ _meta: { 'cognition.ai/inputTokens': 5, 'cognition.ai/subagent_context': {} } }), null);
+  assert.deepEqual(normalizeDevinUsage({ size: 1000, _meta: { 'cognition.ai/inputTokens': 100, 'cognition.ai/outputTokens': 7, 'cognition.ai/cachedWriteTokens': 60 } }), {
+    input_tokens: 40,
+    output_tokens: 7,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 60,
+    model_context_window: 1000,
+  });
+});
+
+test('model catalog lists the session models with their effort levels', () => {
+  const families = [
+    { variants: [{ model_uid: 'swe-2-1-medium', cost_tier: 'Free' }, { model_uid: 'swe-2-1-low' }, { model_uid: 'swe-2-1-high' }, { model_uid: 'swe-2-1-low-lightning' }] },
+    { variants: [{ model_uid: 'claude-opus-5-5-medium', cost_summary: '$4 / 1M Input' }] },
+  ];
+  assert.deepEqual(effortsForModel('swe-2-1-medium', families), ['low', 'medium', 'high']);
+  assert.equal(effortsForModel('claude-opus-5-5-medium', families), undefined);
+  const catalog = buildModelCatalog(CONFIG_OPTIONS, families);
+  assert.equal(catalog.success, true);
+  assert.equal(catalog.defaultModel, 'auto');
+  assert.equal(catalog.currentModel, 'claude-opus-5-5-medium');
+  assert.deepEqual(catalog.models.map((m) => m.id), ['auto', 'swe-2-1-medium', 'claude-opus-5-5-medium']);
+  assert.match(catalog.models[0].description, /Claude Opus 5\.5/);
+  assert.deepEqual(catalog.models[1], { id: 'swe-2-1-medium', label: 'SWE-2.1', description: 'Free', supportedReasoningEfforts: ['low', 'medium', 'high'] });
+});
+
+const FUSION_OPTIONS = CONFIG_OPTIONS.map((option) => (option.id !== 'model' ? option : {
+  ...option,
+  currentValue: 'fusion-claude-opus-5-5-medium-sidekick-swe-2-high',
+  options: [
+    ...option.options,
+    { value: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5' },
+    { value: 'fusion-claude-opus-5-5-medium-sidekick-swe-2-high', name: 'Fusion (Claude Opus 5.5 Medium + SWE-2 High)' },
+    { value: 'fusion-claude-sonnet-5-5-high-sidekick-swe-2-high', name: 'Fusion (Claude Sonnet 5.5 High + SWE-2 High)' },
+  ],
+}));
+
+test('Fusion pairings are hidden from the catalog and never selected', async () => {
+  assert.equal(isFusionModel('fusion-claude-opus-5-5-medium-sidekick-swe-2-high'), true);
+  assert.equal(isFusionModel('claude-opus-5-5-medium'), false);
+  assert.equal(fusionLeadModel('fusion-gpt-6-2-astra-high-sidekick-swe-2-1-medium'), 'gpt-6-2-astra-high');
+
+  const catalog = buildModelCatalog(FUSION_OPTIONS, []);
+  assert.deepEqual(catalog.models.map((m) => m.id), ['auto', 'swe-2-1-medium', 'claude-opus-5-5-medium', 'claude-sonnet-5-5-medium']);
+  assert.equal(catalog.currentModel, 'claude-opus-5-5-medium');
+  assert.match(catalog.models[0].description, /\(Claude Opus 5\.5\)/);
+
+  const configCalls = async (sessionModel, model) => {
+    const fake = fakeDevin({
+      responses: {
+        initialize: { agentCapabilities: { loadSession: true } },
+        'session/new': {
+          sessionId: 'calm-heron',
+          configOptions: FUSION_OPTIONS.map((o) => (o.id === 'model' ? { ...o, currentValue: sessionModel } : o)),
+        },
+      },
+    });
+    await runTurn(fake, { model });
+    return fake.received.filter((r) => r.method === 'session/set_config_option' && r.params.configId === 'model').map((r) => r.params.value);
+  };
+  // Devin Default on a Fusion `agent.model` runs the lead alone (its offered family variant).
+  assert.deepEqual(await configCalls('fusion-claude-opus-5-5-medium-sidekick-swe-2-high', 'auto'), ['claude-opus-5-5-medium']);
+  assert.deepEqual(await configCalls('fusion-claude-sonnet-5-5-high-sidekick-swe-2-high', ''), ['claude-sonnet-5-5-medium']);
+  // A stale Fusion selection resolves to its lead; a plain default is left alone.
+  assert.deepEqual(await configCalls('swe-2-1-medium', 'fusion-claude-opus-5-5-medium-sidekick-swe-2-high'), ['claude-opus-5-5-medium']);
+  assert.deepEqual(await configCalls('claude-opus-5-5-medium', 'auto'), []);
+});
+
+test('history replay becomes Claude-shaped messages with filled-in tool cards', () => {
+  const messages = buildHistoryMessages([
+    update('user_message_chunk', { content: { type: 'text', text: 'Do it' }, _meta: { 'cognition.ai/eventId': '2', 'cognition.ai/timestamp': '2026-12-10T06:00:00Z' } }),
+    update('agent_thought_chunk', { content: { type: 'text', text: 'Hmm' } }),
+    update('tool_call', { toolCallId: 'w1', title: 'Wrote ./a', kind: 'edit', rawInput: { file_path: '/p/a' }, _meta: { 'cognition.ai/inferenceToolName': 'write' } }),
+    update('tool_call_update', { toolCallId: 'w1', status: 'completed', content: [{ type: 'diff', path: '/p/a', newText: 'body' }] }),
+    update('tool_call', { toolCallId: 't1', rawInput: { todos: [{ content: 'x', status: 'completed' }] }, _meta: { 'cognition.ai/inferenceToolName': 'todo_write' } }),
+    update('agent_message_chunk', { content: { type: 'text', text: 'Do' } }),
+    update('agent_message_chunk', { content: { type: 'text', text: 'ne' } }),
+  ], 'abc');
+
+  assert.deepEqual(messages.map((m) => [m.type, m.message.content[0].type]), [
+    ['user', 'text'],
+    ['assistant', 'thinking'],
+    ['assistant', 'tool_use'],
+    ['user', 'tool_result'],
+    ['assistant', 'tool_use'],
+    ['assistant', 'text'],
+  ]);
+  assert.equal(messages[0].timestamp, '2026-12-10T06:00:00Z');
+  assert.match(messages[0].uuid, /^devin-abc-2-/);
+  assert.deepEqual(messages[2].message.content[0], { type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: '/p/a', content: 'body' } });
+  assert.equal(messages[3].message.content[0].content, 'Updated /p/a');
+  assert.equal(messages[4].message.content[0].name, 'TodoWrite');
+  assert.equal(messages[5].message.content[0].text, 'Done');
+});
+
+test('history keeps consecutive prompts distinct without splitting chunks from one event', () => {
+  const chunk = (id, text) => update('user_message_chunk', {
+    content: { type: 'text', text }, _meta: { 'cognition.ai/eventId': id },
+  });
+  const input = [chunk(1, 'foo'), chunk(1, 'bar'), chunk(2, 'foobar')];
+  const replay = buildHistoryMessages(input, 'thread');
+  assert.deepEqual(replay.map(row => row.message.content[0].text), ['foobar', 'foobar']);
+  assert.notEqual(replay[0].uuid, replay[1].uuid);
+  assert.deepEqual(buildHistoryMessages(input, 'thread'), replay);
+});
+
+test('failed history queries are not successful empty lists, including a failed next page', async () => {
+  for (const paged of [false, true]) {
+    const fake = fakeDevin({ responses: {
+      'session/list': ({ cursor }) => {
+        if (paged && !cursor) return { sessions: [{ sessionId: 'one' }], nextCursor: 'next' };
+        throw new Error('History unavailable');
+      },
+    } });
+    await assert.rejects(listSessions('/work/project', fake.createClient), /History unavailable/);
+    assert.ok(fake.client.closed);
+  }
+});
+
+test('session list rows follow the shared history shape', () => {
+  assert.deepEqual(mapSessionInfo({
+    sessionId: 'quiet-fox',
+    cwd: '/p',
+    title: ' Fix it ',
+    updatedAt: '2026-12-10T06:20:11+00:00',
+    _meta: { 'cognition.ai/createdAt': '2026-12-10T06:03:30.000Z', 'cognition.ai/hasUserMessages': true },
+  }, '/fallback'), {
+    sessionId: 'quiet-fox',
+    title: 'Fix it',
+    lastTimestamp: '2026-12-10T06:20:11.000Z',
+    cwd: '/p',
+    provider: 'devin',
+  });
+});

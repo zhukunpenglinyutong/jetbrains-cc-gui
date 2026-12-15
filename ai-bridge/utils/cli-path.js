@@ -1064,3 +1064,21 @@ export function resolveGeminiCliPath() {
     homeCandidates,
   });
 }
+
+export function resolveDevinCliPath() {
+  // The official installer links ~/.local/bin/devin; Devin Desktop bundles its own CLI.
+  const homeCandidates = ['{home}/.local/bin/{bin}'];
+  if (process.platform === 'darwin') {
+    homeCandidates.push(
+      '/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/{bin}',
+      '{home}/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/{bin}',
+    );
+  } else if (process.platform === 'win32') {
+    homeCandidates.push('{localAppData}/devin/bin/{bin}', '{localAppData}/Programs/devin/{bin}');
+  }
+  return resolveCliPath({
+    binaryName: 'devin',
+    envKeys: ['DEVIN_BIN', 'DEVIN_PATH', 'DEVIN_CLI_PATH'],
+    homeCandidates,
+  });
+}
