@@ -38,6 +38,19 @@ describe('linkify', () => {
     expect(isMarkdownFileNavigationHref('https://example.com/docs')).toBe(false);
   });
 
+  it('preserves literal and percent-encoded plus signs in file navigation paths', () => {
+    expect(normalizeFileNavigationTarget('src/routes/+page.svelte')).toBe('src/routes/+page.svelte');
+    expect(normalizeFileNavigationTarget('src/c++/main.cpp')).toBe('src/c++/main.cpp');
+    expect(normalizeFileNavigationTarget('file:///Users/demo/c++/main.cpp')).toBe('/Users/demo/c++/main.cpp');
+    expect(normalizeFileNavigationTarget('file:///Users/demo/c%2B%2B/main.cpp')).toBe('/Users/demo/c++/main.cpp');
+    expect(normalizeFileNavigationTarget('/Users/demo/%2Bpage.svelte')).toBe('/Users/demo/+page.svelte');
+    expect(normalizeFileNavigationTarget(normalizeFileLinkHref('NSString+Utils.h#L10')!)).toBe('NSString+Utils.h:10');
+    expect(normalizeFileNavigationTarget(normalizeFileLinkHref('src/routes/+page.svelte#L12-L20')!)).toBe(
+      'src/routes/+page.svelte:12-20',
+    );
+    expect(normalizeFileLinkHref('web%2Bfoo%3Ax.cs#L1')).toBeNull();
+  });
+
   it('normalizes markdown-style file hrefs with GitHub line fragments', () => {
     expect(normalizeFileLinkHref('Assets/GameScripts/Foo.cs')).toBe('Assets/GameScripts/Foo.cs');
     expect(normalizeFileLinkHref('Assets/GameScripts/Foo.cs:42')).toBe('Assets/GameScripts/Foo.cs:42');
