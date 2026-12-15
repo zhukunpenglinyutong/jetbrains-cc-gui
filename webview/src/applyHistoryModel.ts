@@ -29,6 +29,7 @@ export interface ApplyHistoryModelDeps {
   setSelectedPiModel: (model: string) => void;
   setSelectedDshModel: (model: string) => void;
   setSelectedGeminiModel: (model: string) => void;
+  setSelectedDevinModel?: (model: string) => void;
   setSelectedOmpModel: (model: string) => void;
   setOmpPermissionMode: (mode: PermissionMode) => void;
 }
@@ -64,6 +65,7 @@ export const createApplyHistoryModel = ({
     setSelectedPiModel,
     setSelectedDshModel,
     setSelectedGeminiModel,
+    setSelectedDevinModel,
     setSelectedOmpModel,
     setOmpPermissionMode,
   } = modelState;
@@ -87,6 +89,9 @@ export const createApplyHistoryModel = ({
         sendBridgeEvent('set_model', model);
       } else if (provider === 'minimax') {
         setSelectedMiniMaxModel(model);
+        sendBridgeEvent('set_model', model);
+      } else if (provider === 'devin') {
+        setSelectedDevinModel?.(model);
         sendBridgeEvent('set_model', model);
       } else if (provider === 'zcode') {
         setSelectedZcodeModel(model);

@@ -1184,6 +1184,10 @@
         "gemini": {
           "name": "Antigravity CLI",
           "description": "गूगल एंटीग्रेविटी टर्मिनल कोडिंग एजेंट (agy)"
+        },
+        "devin": {
+          "name": "Devin CLI",
+          "description": "Cognition का Devin एजेंट आपके टर्मिनल में, Agent Client Protocol (`devin acp`) के ज़रिए चलता है। `devin auth login` से साइन इन करें।"
         }
       },
       "installDialog": {
@@ -1578,6 +1582,15 @@
       "loading": "प्रदाता लोड हो रहे हैं...",
       "empty": "कोई प्रदाता उपलब्ध नहीं",
       "switched": "{{provider}} पर स्विच किया गया"
+    },
+    "devinQuota": {
+      "title": "Devin प्लान का उपयोग",
+      "daily": "दैनिक कोटा",
+      "weekly": "साप्ताहिक कोटा",
+      "reset": "अनुमानित रीसेट: {{value}}",
+      "refresh": "Devin कोटा रीफ़्रेश करें",
+      "startup": "क्वेरी का समय समाप्त हो गया। CLI शुरू होने पर दिखा कोटा पुराना हो सकता है।",
+      "failed": "कोटा उपलब्ध नहीं है। स्थानीय Devin CLI में /usage चलाकर जाँचें कि आप लॉग इन हैं और दैनिक या साप्ताहिक कोटा दिख रहा है।"
     },
     "antigravityQuota": {
       "title": "Antigravity कोटा",
@@ -2393,6 +2406,32 @@
       "description": "इस वार्तालाप को omp की plan भूमिका के लिए कॉन्फ़िगर किए गए मॉडल के साथ चलाता है। मॉडल ड्रॉपडाउन को ओवरराइड करता है।"
     }
   },
+  "devinModes": {
+    "default": {
+      "label": "Code",
+      "shortLabel": "Code",
+      "tooltip": "Devin Code मोड",
+      "description": "वर्कस्पेस के संपादन अपने आप होते हैं; शेल कमांड और जोखिम भरे कार्य पहले पूछते हैं"
+    },
+    "plan": {
+      "label": "Plan",
+      "shortLabel": "Plan",
+      "tooltip": "Devin प्लान मोड - केवल पढ़ना",
+      "description": "केवल-पढ़ने वाली खोज जो किसी बदलाव से पहले योजना बनाती है"
+    },
+    "auto": {
+      "label": "Smart",
+      "shortLabel": "Smart",
+      "tooltip": "Devin Smart मोड",
+      "description": "तेज़ मॉडल जिन कार्यों को सुरक्षित मानता है उन्हें स्वतः स्वीकृत करता है, बाकी के लिए पूछता है"
+    },
+    "bypassPermissions": {
+      "label": "Bypass",
+      "shortLabel": "Bypass",
+      "tooltip": "सभी अनुमति संकेत छोड़ें",
+      "description": "जब तक आपका संगठन अनुमोदन न माँगे, हर टूल कॉल स्वतः स्वीकृत [सावधानी से उपयोग करें]"
+    }
+  },
   "providers": {
     "claude": {
       "label": "Claude Code"
@@ -2417,6 +2456,9 @@
     },
     "omp": {
       "label": "OMP CLI"
+    },
+    "devin": {
+      "label": "Devin CLI"
     }
   },
   "promptEnhancer": {

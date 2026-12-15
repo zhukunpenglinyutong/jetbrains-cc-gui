@@ -20,6 +20,7 @@ export type ModelVendor =
   | 'zhipu'
   | 'minimax'
   | 'zcode'
+  | 'devin'
   | 'xiaomi'
   | 'bailian'
   | 'longcat'
@@ -124,6 +125,8 @@ const PROVIDER_TO_VENDOR: Record<string, ModelVendor> = {
   // Runtime CLI provider id (ProviderSelect, BlinkingLogo, CliSection)
   pi: 'pi',
   omp: 'omp',
+  // Runtime CLI provider id; Devin's multi-vendor model ids keep their own brand marks.
+  devin: 'devin',
   // DeepSeek Harness — brand follows DeepSeek.
   dsh: 'deepseek',
   openrouter: 'openrouter',

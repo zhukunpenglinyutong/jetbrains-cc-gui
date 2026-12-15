@@ -21,6 +21,7 @@ import { useOmpProvider } from './providers/useOmpProvider';
 import { isCliOnlyProvider } from './providers/cliProviders';
 import { useOmpRoles } from './providers/useCliModels';
 import { useDshProvider } from './providers/useDshProvider';
+import { useDevinProvider } from './providers/useDevinProvider';
 import { useUsageTracking } from './providers/useUsageTracking';
 import { useProviderSettings } from './providers/useProviderSettings';
 import { useModelStatePersistence } from './providers/useModelStatePersistence';
@@ -132,6 +133,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   // loaded) — drive mode⇔model unification for omp.
   const ompRoles = useOmpRoles();
   const dsh = useDshProvider();
+  const devin = useDevinProvider();
   const { isSdkInstalled, isSdkStatusKnown, sdkStatus, ...usage } = useUsageTracking();
   const settings = useProviderSettings({ addToast, t });
 
@@ -287,6 +289,10 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     dshPermissionMode, setDshPermissionMode,
     dshPreset, setDshPreset,
   } = dsh;
+  const {
+    selectedDevinModel, setSelectedDevinModel,
+    devinPermissionMode, setDevinPermissionMode,
+  } = devin;
 
   // ── Persistence: load on mount + save on change ──
   useModelStatePersistence({
@@ -304,6 +310,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     setSelectedOmpModel,
     setSelectedDshModel,
     setSelectedGeminiModel,
+    setSelectedDevinModel,
     setGrokPermissionMode,
     setKimiPermissionMode,
     setMiniMaxPermissionMode,
@@ -313,6 +320,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     setOmpPermissionMode,
     setDshPermissionMode,
     setGeminiPermissionMode,
+    setDevinPermissionMode,
     setPermissionMode,
     setLongContextEnabled,
     setReasoningEffort,
@@ -338,6 +346,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     selectedOmpModel,
     selectedDshModel,
     selectedGeminiModel,
+    selectedDevinModel,
     grokPermissionMode,
     kimiPermissionMode,
     miniMaxPermissionMode,
@@ -347,6 +356,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     ompPermissionMode,
     dshPermissionMode,
     geminiPermissionMode,
+    devinPermissionMode,
     longContextEnabled,
     reasoningEffort,
     claudeUltracode,
@@ -372,6 +382,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     omp: selectedOmpModel,
     dsh: selectedDshModel,
     gemini: selectedGeminiModel,
+    devin: selectedDevinModel,
   });
   const currentSdkInstalled = useMemo(
     () => isSdkInstalled(currentProvider),
@@ -446,6 +457,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
         setOmpPermissionMode,
         setDshPermissionMode,
         setGeminiPermissionMode,
+        setDevinPermissionMode,
         setSelectedOmpModel,
       });
       return;
@@ -476,6 +488,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     setSelectedOmpModel,
     setDshPermissionMode,
     setGeminiPermissionMode,
+    setDevinPermissionMode,
   ]);
 
   /**
@@ -512,6 +525,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
       setSelectedPiModel,
       setSelectedOmpModel,
       setSelectedDshModel,
+      setSelectedDevinModel,
       setOmpPermissionMode,
       setPermissionMode,
     });
@@ -531,6 +545,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     setOmpPermissionMode,
     setSelectedDshModel,
     setSelectedGeminiModel,
+    setSelectedDevinModel,
   ]);
 
   const handleProviderSelect = useCallback((providerId: string) => {
@@ -550,6 +565,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
       omp: ompPermissionMode,
       dsh: dshPermissionMode,
       gemini: geminiPermissionMode,
+      devin: devinPermissionMode,
     });
     setPermissionMode(modeToSet);
     // Dynamic omp roles are not in Java's static mode whitelist — the
@@ -570,6 +586,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
       omp: selectedOmpModel,
       dsh: selectedDshModel,
       gemini: selectedGeminiModel,
+      devin: selectedDevinModel,
     }, longContextEnabled);
     sendBridgeEvent('set_model', newModel);
     if (providerId === 'gemini') {
@@ -588,6 +605,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     dshPermissionMode,
     geminiPermissionMode,
     geminiSandbox,
+    devinPermissionMode,
     selectedCodexModel,
     selectedClaudeModel,
     selectedGrokModel,
@@ -599,6 +617,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     selectedOmpModel,
     selectedDshModel,
     selectedGeminiModel,
+    selectedDevinModel,
     longContextEnabled,
   ]);
 
@@ -647,6 +666,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     ...pi,
     ...omp,
     ...dsh,
+    ...devin,
     ...usage,
     ...settings,
     sdkStatus,

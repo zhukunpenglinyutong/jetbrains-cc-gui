@@ -389,7 +389,9 @@ export function useMessageSender({
     const codexEfforts = currentProvider === 'codex' ? codexModelReasoningEfforts(selectedModel) : undefined;
     // omp resolves a level its model lacks by itself, so its stored effort goes out unchanged;
     // a Codex-only 'ultra' becomes omp's top level, which is what its picker shows.
-    const effectiveEffort = currentProvider === 'omp'
+    // Devin does the same: the bridge only applies a level the session's model offers,
+    // and the picker has already snapped the stored effort to the catalog's levels.
+    const effectiveEffort = currentProvider === 'omp' || currentProvider === 'devin'
       ? (reasoningEffort === 'ultra' ? 'max' : reasoningEffort)
       : currentProvider === 'codex' && reasoningEffort !== 'ultra'
         ? reasoningEffort

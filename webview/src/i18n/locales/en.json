@@ -954,6 +954,10 @@
         "gemini": {
           "name": "Antigravity CLI",
           "description": "Google Antigravity terminal coding agent (agy)"
+        },
+        "devin": {
+          "name": "Devin CLI",
+          "description": "Cognition's Devin agent in your terminal, driven over the Agent Client Protocol (`devin acp`). Sign in with `devin auth login`."
         }
       },
       "installDialog": {
@@ -1999,6 +2003,15 @@
       "empty": "No providers available",
       "switched": "Switched to {{provider}}"
     },
+    "devinQuota": {
+      "title": "Devin plan usage",
+      "daily": "Daily quota",
+      "weekly": "Weekly quota",
+      "reset": "Estimated reset: {{value}}",
+      "refresh": "Refresh Devin quota",
+      "startup": "Query timed out. The CLI startup reading may be out of date.",
+      "failed": "Quota unavailable. Run /usage in the local Devin CLI to check that you are signed in and see a daily or weekly quota."
+    },
     "antigravityQuota": {
       "title": "Antigravity quota",
       "cliMissing": "Install Antigravity CLI (agy) to view quota.",
@@ -2874,6 +2887,32 @@
       "description": "Runs this conversation with the model configured for omp's plan role. Overrides the model dropdown."
     }
   },
+  "devinModes": {
+    "default": {
+      "label": "Code",
+      "shortLabel": "Code",
+      "tooltip": "Devin Code mode",
+      "description": "Workspace edits run automatically; shell commands and other risky actions ask first"
+    },
+    "plan": {
+      "label": "Plan",
+      "shortLabel": "Plan",
+      "tooltip": "Devin Plan mode - read-only",
+      "description": "Read-only exploration that produces a plan before any change is made"
+    },
+    "auto": {
+      "label": "Smart",
+      "shortLabel": "Smart",
+      "tooltip": "Devin Smart mode",
+      "description": "Auto-approves the actions a fast model judges safe and asks for the rest"
+    },
+    "bypassPermissions": {
+      "label": "Bypass",
+      "shortLabel": "Bypass",
+      "tooltip": "Bypass all permission prompts",
+      "description": "Auto-approves every tool call unless your organization requires approval [use with caution]"
+    }
+  },
   "providers": {
     "claude": {
       "label": "Claude Code"
@@ -2907,6 +2946,9 @@
     },
     "dsh": {
       "label": "DeepSeek Harness"
+    },
+    "devin": {
+      "label": "Devin CLI"
     },
     "manageCli": "CLI Settings"
   },

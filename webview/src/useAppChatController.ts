@@ -75,6 +75,8 @@ export interface ChatControllerModelSlice {
   setSelectedCodexModel: UseWindowCallbacksOptions['setSelectedCodexModel'];
   setSelectedGeminiModel?: UseWindowCallbacksOptions['setSelectedGeminiModel'];
   setGeminiPermissionMode?: UseWindowCallbacksOptions['setGeminiPermissionMode'];
+  setSelectedDevinModel?: UseWindowCallbacksOptions['setSelectedDevinModel'];
+  setDevinPermissionMode?: UseWindowCallbacksOptions['setDevinPermissionMode'];
   setLongContextEnabled: UseWindowCallbacksOptions['setLongContextEnabled'];
   setReasoningEffort: UseWindowCallbacksOptions['setReasoningEffort'];
   setClaudeUltracode?: UseWindowCallbacksOptions['setClaudeUltracode'];
@@ -181,6 +183,7 @@ export const useAppChatController = ({
     setPermissionMode, setCurrentProvider,
     setClaudePermissionMode, setCodexPermissionMode,
     setSelectedClaudeModel, setSelectedCodexModel, setSelectedGeminiModel, setGeminiPermissionMode,
+    setSelectedDevinModel, setDevinPermissionMode,
     setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setGeminiSandbox, setCodexFastMode,
     setProviderConfigVersion, setActiveProviderConfig,
     setClaudeSettingsAlwaysThinkingEnabled, setStreamingEnabledSetting,
@@ -285,6 +288,7 @@ export const useAppChatController = ({
     setCurrentSessionId, setUsagePercentage, setUsageUsedTokens, setUsageMaxTokens,
     setPermissionMode, setCurrentProvider, setClaudePermissionMode, setCodexPermissionMode,
     setSelectedClaudeModel, setSelectedCodexModel, setSelectedGeminiModel, setGeminiPermissionMode,
+    setSelectedDevinModel, setDevinPermissionMode,
     setLongContextEnabled, setReasoningEffort, setClaudeUltracode, setGeminiSandbox, setCodexFastMode,
     setProviderConfigVersion, setActiveProviderConfig,
     setClaudeSettingsAlwaysThinkingEnabled, setStreamingEnabledSetting,

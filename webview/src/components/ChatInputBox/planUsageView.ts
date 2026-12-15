@@ -27,6 +27,8 @@ export function formatPlanUsagePercent(value: number): string {
  */
 function planUsageTitle(provider: string | undefined, t: TFunction): string {
   switch (provider) {
+    case 'devin':
+      return t('config.devinQuota.title');
     case 'grok':
       return t('chat.planUsage.grokTitle', { defaultValue: 'Grok plan usage' });
     case 'gemini':
@@ -104,7 +106,9 @@ export function derivePlanUsageView(snapshot: PlanUsageSnapshot, display: PlanUs
       usage: t('chat.planUsage.tooltipWindow', {
         period, percent: formatPlanUsagePercent(used), defaultValue: '{{period}} · {{percent}} used',
       }),
-      reset: reset ? t('chat.planUsage.tooltipReset', { value: reset, defaultValue: 'Resets: {{value}} (local time)' }) : '',
+      reset: reset ? snapshot.provider === 'devin'
+        ? t('config.devinQuota.reset', { value: reset })
+        : t('chat.planUsage.tooltipReset', { value: reset, defaultValue: 'Resets: {{value}} (local time)' }) : '',
     };
   };
   const main = row(planUsagePeriodCaption(selected, display.label || display.periodType || display.windowId || 'limit', t),
@@ -120,9 +124,11 @@ export function derivePlanUsageView(snapshot: PlanUsageSnapshot, display: PlanUs
     .sort((a, b) => b.used - a.used)[0];
   const switchHint = windows.length > 1
     ? t('chat.planUsage.clickToSwitch', { defaultValue: 'Click period label to switch window' }) : '';
-  const updated = snapshot.fetchedAt && snapshot.fetchedAt > 0 && snapshot.fetchedAt <= now.getTime()
+  const startupReading = snapshot.provider === 'devin' && snapshot.stale;
+  const updated = !startupReading && snapshot.fetchedAt && snapshot.fetchedAt > 0 && snapshot.fetchedAt <= now.getTime()
     ? t('chat.planUsage.updated', { time: new Date(snapshot.fetchedAt).toLocaleString(language) }) : '';
-  const stale = snapshot.stale ? t(snapshot.dormant ? 'chat.planUsage.staleIdle' : 'chat.planUsage.stale') : '';
+  const stale = startupReading ? t('config.devinQuota.startup')
+    : snapshot.stale ? t(snapshot.dormant ? 'chat.planUsage.staleIdle' : 'chat.planUsage.stale') : '';
   const tooltip = [title, tier, remainingLabel + ' ' + remainingText, badge, main.usage, resetIn, forecast, main.reset,
     ...others.flatMap(w => [w.usage, w.reset]), switchHint, updated, stale].filter(Boolean).join('\n');
   return {

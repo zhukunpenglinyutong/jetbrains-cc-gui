@@ -82,3 +82,16 @@ describe('isCliOnlyProvider', () => {
     expect(isCliOnlyProvider(undefined)).toBe(false);
   });
 });
+
+describe('devin permission modes', () => {
+  it('keeps Devin native plan / smart / bypass postures and folds acceptEdits into Code', () => {
+    expect(isCliOnlyProvider('devin')).toBe(true);
+    expect(normalizeCliPermissionMode('plan', 'devin')).toBe('plan');
+    expect(normalizeCliPermissionMode('auto', 'devin')).toBe('auto');
+    expect(normalizeCliPermissionMode('bypassPermissions', 'devin')).toBe('bypassPermissions');
+    expect(normalizeCliPermissionMode('acceptEdits', 'devin')).toBe('default');
+    expect(normalizeCliPermissionMode('autoEdit', 'devin')).toBe('default');
+    expect(normalizeCliPermissionMode('sandbox', 'devin')).toBe('default');
+    expect(normalizeCliPermissionMode('smol', 'devin')).toBe('default');
+  });
+});

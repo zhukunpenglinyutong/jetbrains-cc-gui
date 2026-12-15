@@ -1177,6 +1177,10 @@
         "gemini": {
           "name": "Antigravity CLI",
           "description": "Google Antigravity ターミナルコーディングエージェント (agy)"
+        },
+        "devin": {
+          "name": "Devin CLI",
+          "description": "Cognition の Devin エージェントをターミナルで実行します。Agent Client Protocol（`devin acp`）経由で動作し、`devin auth login` でサインインします。"
         }
       },
       "installDialog": {
@@ -1571,6 +1575,15 @@
       "loading": "プロバイダーを読み込み中...",
       "empty": "利用可能なプロバイダーがありません",
       "switched": "{{provider}} に切り替えました"
+    },
+    "devinQuota": {
+      "title": "Devin プランの使用状況",
+      "daily": "1 日の上限",
+      "weekly": "1 週間の上限",
+      "reset": "リセット予定：{{value}}",
+      "refresh": "Devin の使用状況を更新",
+      "startup": "タイムアウトしました。CLI 起動時の値は古い可能性があります。",
+      "failed": "使用状況を取得できません。ローカルの Devin CLI で /usage を実行し、ログイン済みで日次または週次の上限が表示されることを確認してください。"
     },
     "antigravityQuota": {
       "title": "Antigravity の利用枠",
@@ -2385,6 +2398,32 @@
       "description": "omp の plan ロールに設定されたモデルでこの会話を実行します。モデルドロップダウンを上書きします。"
     }
   },
+  "devinModes": {
+    "default": {
+      "label": "Code モード",
+      "shortLabel": "Code",
+      "tooltip": "Devin Code モード",
+      "description": "ワークスペース内の編集は自動実行、シェルコマンドなど危険な操作は事前に確認"
+    },
+    "plan": {
+      "label": "Plan モード",
+      "shortLabel": "Plan",
+      "tooltip": "Devin プランモード - 読み取り専用",
+      "description": "読み取り専用で調査し、変更前に計画を作成"
+    },
+    "auto": {
+      "label": "Smart モード",
+      "shortLabel": "Smart",
+      "tooltip": "Devin Smart モード",
+      "description": "高速モデルが安全と判断した操作を自動承認し、それ以外は確認"
+    },
+    "bypassPermissions": {
+      "label": "Bypass モード",
+      "shortLabel": "Bypass",
+      "tooltip": "すべての権限確認をスキップ",
+      "description": "組織で承認が必要な場合を除き、すべてのツール呼び出しを自動承認【注意して使用】"
+    }
+  },
   "providers": {
     "claude": {
       "label": "Claude Code"
@@ -2409,6 +2448,9 @@
     },
     "omp": {
       "label": "OMP CLI"
+    },
+    "devin": {
+      "label": "Devin CLI"
     }
   },
   "promptEnhancer": {

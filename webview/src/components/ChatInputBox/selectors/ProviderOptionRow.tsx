@@ -1,10 +1,10 @@
 import type { ProviderInfo } from '../types';
 import { ProviderModelIcon } from '../../shared/ProviderModelIcon';
 
-export type QuotaProvider = 'codex' | 'gemini';
+export type QuotaProvider = 'codex' | 'gemini' | 'devin';
 
 export function hasProviderQuota(id: string): id is QuotaProvider {
-  return id === 'codex' || id === 'gemini';
+  return id === 'codex' || id === 'gemini' || id === 'devin';
 }
 
 function getProviderOptionStyle(enabled: boolean): React.CSSProperties {

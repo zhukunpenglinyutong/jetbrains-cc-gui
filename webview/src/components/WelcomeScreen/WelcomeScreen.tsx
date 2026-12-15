@@ -40,6 +40,7 @@ export const WelcomeScreen = memo(function WelcomeScreen({
     opencode: t('providers.opencode.label'),
     pi: t('providers.pi.label'),
     dsh: t('providers.dsh.label'),
+    devin: t('providers.devin.label'),
   };
 
   return (

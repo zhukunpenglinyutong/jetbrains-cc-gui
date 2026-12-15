@@ -66,6 +66,8 @@ export interface UseWindowCallbacksOptions {
   /** Receives Gemini model confirmations and authoritative tab recovery state. */
   setSelectedGeminiModel?: React.Dispatch<React.SetStateAction<string>>;
   setGeminiPermissionMode?: React.Dispatch<React.SetStateAction<PermissionMode>>;
+  setSelectedDevinModel?: React.Dispatch<React.SetStateAction<string>>;
+  setDevinPermissionMode?: React.Dispatch<React.SetStateAction<PermissionMode>>;
   setLongContextEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   setReasoningEffort: React.Dispatch<React.SetStateAction<ReasoningEffort>>;
   setClaudeUltracode?: React.Dispatch<React.SetStateAction<boolean>>;

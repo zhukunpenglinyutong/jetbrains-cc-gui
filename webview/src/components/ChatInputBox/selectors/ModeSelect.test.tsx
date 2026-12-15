@@ -137,6 +137,11 @@ describe('ModeSelect', () => {
     }
   });
 
+  it('shows Devin Code, Plan, Smart and Bypass postures', () => {
+    expect(openAndGetOptionIds('devin')).toEqual(['default', 'plan', 'auto', 'bypassPermissions']);
+    cleanup();
+  });
+
   it('shows all five gemini modes matching Claude/Codex (sandbox is an independent ModelConfigSelect toggle)', () => {
     expect(openAndGetOptionIds('gemini')).toEqual(['default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions']);
     cleanup();

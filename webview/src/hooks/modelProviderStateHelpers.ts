@@ -29,6 +29,7 @@ export interface ProviderModelSelection {
   omp: string;
   dsh: string;
   gemini: string;
+  devin: string;
 }
 
 /** Per-provider permission-mode snapshot, keyed by provider id. */
@@ -44,6 +45,7 @@ export interface ProviderPermissionModes {
   omp: PermissionMode;
   dsh: PermissionMode;
   gemini: PermissionMode;
+  devin: PermissionMode;
 }
 
 /** Native Codex settings persisted independently from the legacy mode field. */
@@ -248,6 +250,7 @@ export function selectedModelForProvider(providerId: string, models: ProviderMod
     case 'omp': return models.omp;
     case 'dsh': return models.dsh;
     case 'gemini': return models.gemini;
+    case 'devin': return models.devin;
     default: return models.claude;
   }
 }
@@ -280,6 +283,7 @@ export function resolveProviderPermissionMode(
     case 'omp': return normalizeCliPermissionMode(modes.omp, providerId);
     case 'dsh': return normalizeCliPermissionMode(modes.dsh, providerId);
     case 'gemini': return normalizeCliPermissionMode(modes.gemini, providerId);
+    case 'devin': return normalizeCliPermissionMode(modes.devin, providerId);
     default: return modes.claude === 'sandbox' ? 'default' : modes.claude;
   }
 }
@@ -306,6 +310,7 @@ export function resolveProviderModel(
     // Gemini carries its OWN slot ('auto' until the user picks) — forwarding
     // the claude slug would send a wrong-vendor model to the agy CLI.
     case 'gemini': return models.gemini;
+    case 'devin': return models.devin;
     default: return apply1MContextSuffix(models.claude, longContextEnabled);
   }
 }
@@ -322,6 +327,7 @@ export interface CliModeSelectActions {
   setOmpPermissionMode: (mode: PermissionMode) => void;
   setDshPermissionMode: (mode: PermissionMode) => void;
   setGeminiPermissionMode: (mode: PermissionMode) => void;
+  setDevinPermissionMode: (mode: PermissionMode) => void;
   setSelectedOmpModel: (modelId: string) => void;
 }
 
@@ -361,6 +367,7 @@ export function applyCliModeSelect(
     }
     case 'dsh': actions.setDshPermissionMode(cliMode); break;
     case 'gemini': actions.setGeminiPermissionMode(cliMode); break;
+    case 'devin': actions.setDevinPermissionMode(cliMode); break;
   }
   sendBridgeEvent('set_mode', cliMode);
 }
@@ -377,6 +384,7 @@ export interface ModelSelectActions {
   setSelectedPiModel: (modelId: string) => void;
   setSelectedOmpModel: (modelId: string) => void;
   setSelectedDshModel: (modelId: string) => void;
+  setSelectedDevinModel: (modelId: string) => void;
   setOmpPermissionMode: (mode: PermissionMode) => void;
   setPermissionMode: (mode: PermissionMode) => void;
 }
@@ -425,6 +433,7 @@ export function applyModelSelect(
     opencode: actions.setSelectedOpenCodeModel,
     pi: actions.setSelectedPiModel,
     dsh: actions.setSelectedDshModel,
+    devin: actions.setSelectedDevinModel,
   };
   const setSelectedModel = simpleSetters[providerId];
   if (setSelectedModel) {

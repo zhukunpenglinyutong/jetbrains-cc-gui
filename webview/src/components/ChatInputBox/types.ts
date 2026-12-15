@@ -776,6 +776,20 @@ export const MINIMAX_MODELS: ModelInfo[] = [
   },
 ];
 
+/**
+ * Devin default: keep the model configured in Devin CLI (`agent.model`). The
+ * live catalog comes from the ACP session's model option (get_cli_models).
+ */
+export const DEVIN_DEFAULT_MODEL_ID = 'auto';
+
+export const DEVIN_MODELS: ModelInfo[] = [
+  {
+    id: DEVIN_DEFAULT_MODEL_ID,
+    label: 'Devin Default',
+    description: 'Use the model configured in Devin CLI',
+  },
+];
+
 /** ZCode default: GLM coding models served by the ZCode app-server. */
 export const ZCODE_DEFAULT_MODEL_ID = 'GLM-5.3';
 
@@ -827,6 +841,7 @@ export const AVAILABLE_PROVIDERS: ProviderInfo[] = [
   { id: 'gemini', label: 'Antigravity CLI', icon: 'codicon-terminal', enabled: true },
   { id: 'minimax', label: 'MiniMax Code', icon: 'codicon-terminal', enabled: true },
   { id: 'zcode', label: 'ZCode', icon: 'codicon-terminal', enabled: true },
+  { id: 'devin', label: 'Devin CLI', icon: 'codicon-terminal', enabled: true },
 ];
 
 /**

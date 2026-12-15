@@ -92,6 +92,13 @@ export function getAvailableReasoningLevels(
     if (currentProvider === 'codex' && supportedReasoningEfforts) {
       return supportedReasoningEfforts.includes(level.id);
     }
+    // Devin offers the effort variants of the selected model's family
+    // (`devin models list`); without them it keeps the model's own default.
+    if (currentProvider === 'devin') {
+      return supportedReasoningEfforts
+        ? supportedReasoningEfforts.includes(level.id)
+        : level.id === 'low' || level.id === 'medium' || level.id === 'high';
+    }
     if (level.id === 'ultra') return false;
     if (currentProvider === 'grok') {
       return level.id === 'low' || level.id === 'medium' || level.id === 'high' || level.id === 'xhigh';

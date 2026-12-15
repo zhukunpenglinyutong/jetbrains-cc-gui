@@ -1338,6 +1338,10 @@
         "gemini": {
           "name": "Antigravity CLI",
           "description": "Agente de código no terminal Google Antigravity (agy)"
+        },
+        "devin": {
+          "name": "Devin CLI",
+          "description": "O agente Devin da Cognition no seu terminal, controlado pelo Agent Client Protocol (`devin acp`). Faça login com `devin auth login`."
         }
       },
       "installDialog": {
@@ -1717,6 +1721,15 @@
       "loading": "Carregando provedores...",
       "empty": "Nenhum provedor disponível",
       "switched": "Alternado para {{provider}}"
+    },
+    "devinQuota": {
+      "title": "Uso do plano Devin",
+      "daily": "Cota diária",
+      "weekly": "Cota semanal",
+      "reset": "Redefinição prevista: {{value}}",
+      "refresh": "Atualizar cota do Devin",
+      "startup": "Tempo de consulta esgotado. O valor na inicialização da CLI pode estar desatualizado.",
+      "failed": "Cota indisponível. Execute /usage na CLI local do Devin para verificar o login e consultar a cota diária ou semanal."
     },
     "antigravityQuota": {
       "title": "Cota do Antigravity",
@@ -2541,6 +2554,32 @@
       "description": "Executa esta conversa com o modelo configurado para a função plan do omp. Substitui o menu suspenso de modelos."
     }
   },
+  "devinModes": {
+    "default": {
+      "label": "Code",
+      "shortLabel": "Code",
+      "tooltip": "Modo Code do Devin",
+      "description": "Edições no workspace são aplicadas automaticamente; comandos de shell e ações arriscadas pedem confirmação"
+    },
+    "plan": {
+      "label": "Plan",
+      "shortLabel": "Plan",
+      "tooltip": "Modo Plan do Devin - somente leitura",
+      "description": "Exploração somente leitura que gera um plano antes de qualquer alteração"
+    },
+    "auto": {
+      "label": "Smart",
+      "shortLabel": "Smart",
+      "tooltip": "Modo Smart do Devin",
+      "description": "Aprova automaticamente as ações que um modelo rápido considera seguras e pergunta o restante"
+    },
+    "bypassPermissions": {
+      "label": "Bypass",
+      "shortLabel": "Bypass",
+      "tooltip": "Ignorar todas as confirmações",
+      "description": "Aprova todas as chamadas de ferramentas, a menos que sua organização exija aprovação [use com cuidado]"
+    }
+  },
   "providers": {
     "claude": {
       "label": "Claude Code"
@@ -2565,6 +2604,9 @@
     },
     "omp": {
       "label": "OMP CLI"
+    },
+    "devin": {
+      "label": "Devin CLI"
     }
   },
   "promptEnhancer": {

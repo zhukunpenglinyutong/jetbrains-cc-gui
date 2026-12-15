@@ -167,7 +167,8 @@ export const ButtonArea = ({
       || currentProvider === 'opencode'
       || currentProvider === 'pi' || currentProvider === 'codex'
       || currentProvider === 'grok' || currentProvider === 'omp'
-      || currentProvider === 'dsh' || currentProvider === 'gemini';
+      || currentProvider === 'dsh' || currentProvider === 'gemini'
+      || currentProvider === 'devin';
     if (!isDynamicProvider) return;
     // Only correct once a *real* catalog arrived. Static fallback lists
     // (OPENCODE_MODELS = just "opencode-default", CODEX built-ins, …) must not

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useSessionSupplier } from '../../contexts/SessionSupplierContext';
 import { useClaudePlanUsage } from '../../hooks/useClaudePlanUsage';
 import { useCodexPlanUsageIndicator } from '../../hooks/useCodexPlanUsage';
+import { refreshDevinQuota, useDevinPlanUsage } from '../../hooks/useDevinPlanUsage';
 import { useGeminiPlanUsageIndicator } from '../../hooks/useGeminiPlanUsage';
 import { useGrokPlanUsage } from '../../hooks/useGrokPlanUsage';
 import { useOmpPlanUsage } from '../../hooks/useOmpPlanUsage';
@@ -24,6 +25,25 @@ const CodexPlanUsage = memo(function CodexPlanUsage() {
   if (status === 'idle') return null;
   return <PlanUsageIndicator snapshot={snapshot} status={status} windowStorageKey="ccgui.planUsage.codex.windowId" />;
 });
+
+function DevinPlanUsage() {
+  const { t } = useTranslation();
+  const { status, snapshot } = useDevinPlanUsage();
+  const refresh = t('config.devinQuota.refresh');
+  return (
+    <>
+      <PlanUsageIndicator
+        snapshot={status === 'unavailable' ? { present: false, message: t('config.devinQuota.failed') } : snapshot}
+        status={status}
+        windowStorageKey="ccgui.planUsage.devin.windowId"
+      />
+      <button type="button" className="context-tool-btn has-tooltip" aria-label={refresh}
+        data-tooltip={refresh} disabled={status === 'loading'} onClick={refreshDevinQuota}>
+        <span className="codicon codicon-refresh" aria-hidden="true" />
+      </button>
+    </>
+  );
+}
 
 function SessionCodexPlanUsage() {
   const session = useSessionSupplier();
@@ -65,6 +85,7 @@ export const ContextToolsRight: React.FC<ContextToolsRightProps> = memo(({
         />
       )}
       {currentProvider === 'codex' && <SessionCodexPlanUsage />}
+      {currentProvider === 'devin' && <DevinPlanUsage />}
       {isGemini && (
         <PlanUsageIndicator
           snapshot={geminiPlanUsage.snapshot}

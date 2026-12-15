@@ -13,6 +13,7 @@ import {
   OPENCODE_DEFAULT_MODEL_ID,
   PI_DEFAULT_MODEL_ID,
   DSH_DEFAULT_MODEL_ID,
+  DEVIN_DEFAULT_MODEL_ID,
   DSH_PRESET_NONE,
   isValidDshPreset,
   isValidPermissionMode,
@@ -85,6 +86,7 @@ export interface UseModelStatePersistenceOptions {
   setSelectedOmpModel: (value: string) => void;
   setSelectedDshModel: (value: string) => void;
   setSelectedGeminiModel: (value: string) => void;
+  setSelectedDevinModel?: (value: string) => void;
   setGrokPermissionMode: (value: PermissionMode) => void;
   setKimiPermissionMode: (value: PermissionMode) => void;
   setMiniMaxPermissionMode: (value: PermissionMode) => void;
@@ -94,6 +96,7 @@ export interface UseModelStatePersistenceOptions {
   setOmpPermissionMode: (value: PermissionMode) => void;
   setDshPermissionMode: (value: PermissionMode) => void;
   setGeminiPermissionMode: (value: PermissionMode) => void;
+  setDevinPermissionMode?: (value: PermissionMode) => void;
   setPermissionMode: (value: PermissionMode) => void;
   setLongContextEnabled: (value: boolean) => void;
   setReasoningEffort: (value: ReasoningEffort) => void;
@@ -120,6 +123,7 @@ export interface UseModelStatePersistenceOptions {
   selectedOmpModel: string;
   selectedDshModel: string;
   selectedGeminiModel: string;
+  selectedDevinModel?: string;
   grokPermissionMode: PermissionMode;
   kimiPermissionMode: PermissionMode;
   miniMaxPermissionMode: PermissionMode;
@@ -129,6 +133,7 @@ export interface UseModelStatePersistenceOptions {
   ompPermissionMode: PermissionMode;
   dshPermissionMode: PermissionMode;
   geminiPermissionMode: PermissionMode;
+  devinPermissionMode?: PermissionMode;
   longContextEnabled: boolean;
   reasoningEffort: ReasoningEffort;
   claudeUltracode?: boolean;
@@ -167,6 +172,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     setSelectedOmpModel,
     setSelectedDshModel,
     setSelectedGeminiModel,
+    setSelectedDevinModel,
     setGrokPermissionMode,
     setKimiPermissionMode,
     setMiniMaxPermissionMode,
@@ -176,6 +182,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     setOmpPermissionMode,
     setDshPermissionMode,
     setGeminiPermissionMode,
+    setDevinPermissionMode,
     setPermissionMode,
     setLongContextEnabled,
     setReasoningEffort,
@@ -201,6 +208,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     selectedOmpModel,
     selectedDshModel,
     selectedGeminiModel,
+    selectedDevinModel = DEVIN_DEFAULT_MODEL_ID,
     grokPermissionMode,
     kimiPermissionMode,
     miniMaxPermissionMode,
@@ -210,6 +218,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     ompPermissionMode,
     dshPermissionMode,
     geminiPermissionMode,
+    devinPermissionMode = 'default',
     longContextEnabled,
     reasoningEffort,
     claudeUltracode = false,
@@ -263,6 +272,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       let restoredOmpModel = OMP_DEFAULT_MODEL_ID;
       let restoredDshModel = DSH_DEFAULT_MODEL_ID;
       let restoredGeminiModel = GEMINI_DEFAULT_MODEL_ID;
+      let restoredDevinModel = DEVIN_DEFAULT_MODEL_ID;
       let restoredGrokPermissionMode: PermissionMode = 'default';
       let restoredKimiPermissionMode: PermissionMode = 'default';
       let restoredMiniMaxPermissionMode: PermissionMode = 'default';
@@ -273,6 +283,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       let restoredDshPermissionMode: PermissionMode = 'default';
       let restoredGeminiPermissionMode: PermissionMode = 'default';
       let restoredGeminiSandbox: boolean | undefined;
+      let restoredDevinPermissionMode: PermissionMode = 'default';
       let restoredLongContextEnabled = true;
       let restoredCodexFastMode: CodexFastMode = 'normal';
       let restoredDshPreset = DSH_PRESET_NONE;
@@ -344,6 +355,10 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       const applyDshModel = makeCliModelApplier((id) => {
         restoredDshModel = id;
         setSelectedDshModel(id);
+      });
+      const applyDevinModel = makeCliModelApplier((id) => {
+        restoredDevinModel = id;
+        setSelectedDevinModel?.(id);
       });
       const applyGeminiModel = makeCliModelApplier((id) => {
         restoredGeminiModel = id;
@@ -419,6 +434,10 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           restoredGeminiSandbox = true;
         } else if (isValidPermissionMode(state.geminiPermissionMode)) {
           restoredGeminiPermissionMode = normalizeCliPermissionMode(state.geminiPermissionMode, 'gemini');
+        }
+        const restoredDevinMode = normalizeRestoredPermissionMode(state.devinPermissionMode);
+        if (restoredDevinMode) {
+          restoredDevinPermissionMode = normalizeCliPermissionMode(restoredDevinMode, 'devin');
         }
 
         if (typeof state.longContextEnabled === 'boolean') {
@@ -497,6 +516,11 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           ? initialTabModel
           : state.geminiModel;
         applyGeminiModel(geminiModelCandidate);
+
+        const devinModelCandidate = hasBackendModel && restoredProvider === 'devin'
+          ? initialTabModel
+          : state.devinModel;
+        applyDevinModel(devinModelCandidate);
       } else if (hasBackendProvider) {
         // No localStorage yet (fresh user) but backend supplied a provider:
         // honor it so the tab starts with the right provider.
@@ -514,6 +538,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           else if (initialTabProvider === 'omp') applyOmpModel(initialTabModel);
           else if (initialTabProvider === 'dsh') applyDshModel(initialTabModel);
           else if (initialTabProvider === 'gemini') applyGeminiModel(initialTabModel);
+          else if (initialTabProvider === 'devin') applyDevinModel(initialTabModel);
         }
         setCodexCollaborationMode?.(restoredCodexSettings.collaborationMode);
         setCodexApprovalPreset?.(restoredCodexSettings.approvalPreset);
@@ -567,7 +592,9 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
                     ? restoredDshPermissionMode
                     : restoredProvider === 'gemini'
                       ? restoredGeminiPermissionMode
-                      : restoredClaudePermissionMode;
+                      : restoredProvider === 'devin'
+                        ? restoredDevinPermissionMode
+                        : restoredClaudePermissionMode;
       setClaudePermissionMode(restoredClaudePermissionMode);
       setCodexPermissionMode(restoredCodexPermissionMode);
       setGrokPermissionMode(restoredGrokPermissionMode);
@@ -579,6 +606,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       setOmpPermissionMode(restoredOmpPermissionMode);
       setDshPermissionMode(restoredDshPermissionMode);
       setGeminiPermissionMode(restoredGeminiPermissionMode);
+      setDevinPermissionMode?.(restoredDevinPermissionMode);
       setPermissionMode(initialPermissionMode);
 
       let syncRetryCount = 0;
@@ -619,7 +647,9 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
                         ? restoredDshModel
                         : restoredProvider === 'gemini'
                           ? restoredGeminiModel
-                          : apply1MContextSuffix(restoredClaudeModel, restoredLongContextEnabled);
+                          : restoredProvider === 'devin'
+                            ? restoredDevinModel
+                            : apply1MContextSuffix(restoredClaudeModel, restoredLongContextEnabled);
           sendBridgeEvent('set_model', modelToSync);
           // Import a saved Gemini choice when the active tab needs it.
           if (restoredProvider === 'gemini'
@@ -703,6 +733,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           ompModel: selectedOmpModel,
           dshModel: selectedDshModel,
           geminiModel: selectedGeminiModel,
+          devinModel: selectedDevinModel,
           grokPermissionMode,
           kimiPermissionMode,
           miniMaxPermissionMode,
@@ -712,6 +743,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           ompPermissionMode,
           dshPermissionMode,
           geminiPermissionMode,
+          devinPermissionMode,
           longContextEnabled,
           reasoningEffort,
           claudeUltracode,
@@ -768,5 +800,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     codexSandboxSelection,
     codexSandboxSource,
     selectedGeminiModel,
+    selectedDevinModel,
+    devinPermissionMode,
   ]);
 }

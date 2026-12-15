@@ -22,6 +22,7 @@ function getProviderDisplayName(providerId?: string): string {
   if (providerId === 'omp') return 'OMP';
   if (providerId === 'dsh') return 'DSH';
   if (providerId === 'zcode') return 'ZCode';
+  if (providerId === 'devin') return 'Devin';
   if (providerId) return providerId.charAt(0).toUpperCase() + providerId.slice(1);
   return 'Claude';
 }

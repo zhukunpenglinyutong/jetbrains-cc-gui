@@ -6,6 +6,7 @@ import { ProviderModelIcon } from '../../shared/ProviderModelIcon';
 import { useDropdownPosition } from '../../../hooks/useDropdownPosition';
 import { useHiddenCliProviders } from '../../../hooks/useCliProviderVisibility';
 import { CodexQuotaSubmenu } from './CodexQuotaSubmenu';
+import { DevinQuotaSubmenu } from './DevinQuotaSubmenu';
 import { GeminiQuotaSubmenu } from './GeminiQuotaSubmenu';
 import { hasProviderQuota, ProviderOptionRow, type QuotaProvider } from './ProviderOptionRow';
 import { ProviderCliFooter } from './ProviderCliFooter';
@@ -306,6 +307,9 @@ export const ProviderSelect = ({ value, onChange, compact = false, onOpenCliSett
             )}
             {activeQuota === 'gemini' && (
               <GeminiQuotaSubmenu id={quotaId} anchorRef={dropdownRef} />
+            )}
+            {activeQuota === 'devin' && (
+              <DevinQuotaSubmenu id={quotaId} anchorRef={dropdownRef} />
             )}
             <div className="provider-option-list">
               <div ref={menuRef} id={menuId} role="menu" aria-label={t('config.switchProvider')}>

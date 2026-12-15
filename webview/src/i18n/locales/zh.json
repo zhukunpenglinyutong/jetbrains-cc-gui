@@ -952,6 +952,10 @@
         "gemini": {
           "name": "Antigravity CLI",
           "description": "Google Antigravity 终端代码智能体 (agy)"
+        },
+        "devin": {
+          "name": "Devin CLI",
+          "description": "Cognition 出品的 Devin 终端编程智能体，通过 Agent Client Protocol（`devin acp`）驱动。使用 `devin auth login` 登录。"
         }
       },
       "installDialog": {
@@ -2003,6 +2007,15 @@
       "empty": "暂无可用供应商",
       "switched": "已切换到 {{provider}}"
     },
+    "devinQuota": {
+      "title": "Devin 额度详情",
+      "daily": "每日额度",
+      "weekly": "每周额度",
+      "reset": "预计重置时间：{{value}}",
+      "refresh": "刷新 Devin 额度",
+      "startup": "查询超时，显示的是 CLI 启动时的额度，可能已过期。",
+      "failed": "暂时无法读取额度。请在本机 Devin CLI 中运行 /usage，确认已登录且能看到每日或每周额度。"
+    },
     "antigravityQuota": {
       "title": "Antigravity 额度",
       "cliMissing": "请安装 Antigravity CLI（agy）后查看额度。",
@@ -2872,6 +2885,32 @@
       "description": "使用为 omp 的 plan 角色配置的模型运行此对话。覆盖模型下拉框的选择。"
     }
   },
+  "devinModes": {
+    "default": {
+      "label": "Code 模式",
+      "shortLabel": "Code",
+      "tooltip": "Devin Code 模式",
+      "description": "工作区内的文件编辑自动执行；Shell 命令等风险操作需先确认"
+    },
+    "plan": {
+      "label": "Plan 模式",
+      "shortLabel": "Plan",
+      "tooltip": "Devin 规划模式 - 只读",
+      "description": "只读探索代码，先产出计划再进行任何修改"
+    },
+    "auto": {
+      "label": "Smart 模式",
+      "shortLabel": "Smart",
+      "tooltip": "Devin 智能审批模式",
+      "description": "由快速模型判断安全的操作自动批准，其余操作仍需确认"
+    },
+    "bypassPermissions": {
+      "label": "Bypass 模式",
+      "shortLabel": "Bypass",
+      "tooltip": "跳过所有权限确认",
+      "description": "自动批准所有工具调用（除非组织策略要求审批）【谨慎使用】"
+    }
+  },
   "providers": {
     "claude": {
       "label": "Claude Code"
@@ -2905,6 +2944,9 @@
     },
     "dsh": {
       "label": "DeepSeek Harness"
+    },
+    "devin": {
+      "label": "Devin CLI"
     },
     "manageCli": "CLI 配置管理"
   },

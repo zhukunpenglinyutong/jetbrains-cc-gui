@@ -98,6 +98,12 @@ export const ModeSelect = ({
       // in ModelConfigSelect, and smol/slow stay OMP-only.
       return AVAILABLE_MODES.filter((mode) => mode.id !== 'smol' && mode.id !== 'slow' && mode.id !== 'sandbox');
     }
+    if (provider === 'devin') {
+      // Devin's ACP session modes: Code (default), Plan, Smart (auto) and Bypass.
+      // acceptEdits would duplicate Code, which already applies workspace edits.
+      return AVAILABLE_MODES.filter((mode) => mode.id === 'default' || mode.id === 'plan'
+        || mode.id === 'auto' || mode.id === 'bypassPermissions');
+    }
     if (provider === 'grok' || provider === 'kimi' || provider === 'minimax' || provider === 'zcode' || provider === 'opencode' || provider === 'pi' || provider === 'omp' || provider === 'dsh') {
       // Headless CLI providers do not expose Claude/Codex native automatic reviewers.
       return AVAILABLE_MODES.filter((mode) => mode.id !== 'auto' && mode.id !== 'plan' && mode.id !== 'smol' && mode.id !== 'slow' && mode.id !== 'sandbox');
@@ -118,6 +124,11 @@ export const ModeSelect = ({
         return t(codexKey, { defaultValue: t(fallbackKey, { defaultValue: t(`codexModes.${modeId}.label`) }) });
       }
       return t(codexKey, { defaultValue: t(fallbackKey) });
+    }
+    if (provider === 'devin') {
+      const devinKey = `devinModes.${modeId}.${field}`;
+      if (i18n.exists(devinKey)) return t(devinKey);
+      if (field === 'shortLabel' && i18n.exists(`devinModes.${modeId}.label`)) return t(`devinModes.${modeId}.label`);
     }
     if (provider === 'omp') {
       const ompKey = `ompModes.${modeId}.${field}`;

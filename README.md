@@ -76,6 +76,8 @@ Then restart the IDE.
 - **PI CLI** - PI command-line coding assistant
 - **OMP CLI** - OMP command-line coding assistant
 - **DeepSeek Harness** - DeepSeek's command-line coding harness
+- **Devin CLI** - Sign in with `devin auth login`, then select Devin CLI to chat or resume a session via `devin acp`. Close the session in other Devin clients before resuming it here.
+  - Hover over Devin in the provider menu or click the quota ring to see daily or weekly limits from `/usage`. Use the refresh button for a new reading. Reset times are estimates. Quota display requires the native interactive CLI and is unavailable with a WSL bridge.
 
 ### Intelligent Conversation
 - Context-aware AI coding assistant

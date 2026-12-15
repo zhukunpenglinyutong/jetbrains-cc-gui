@@ -193,3 +193,16 @@ describe('omp catalog-driven effort levels', () => {
     expect(resolveOmpReasoningLevel(effort, levels)?.id).toBe(expected);
   });
 });
+
+describe('devin effort levels', () => {
+  it('follows the effort variants of the selected Devin model', () => {
+    expect(getAvailableReasoningLevels('devin', 'swe-2-high', undefined, ['medium', 'high', 'max']).map(level => level.id))
+      .toEqual(['medium', 'high', 'max']);
+    expect(getAvailableReasoningLevels('devin', 'claude-opus-5-5-medium', undefined, ['low', 'medium', 'high', 'xhigh', 'max'])
+      .map(level => level.id)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+  });
+
+  it('offers low/medium/high when the catalog does not describe the model', () => {
+    expect(getAvailableReasoningLevels('devin', 'auto').map(level => level.id)).toEqual(['low', 'medium', 'high']);
+  });
+});

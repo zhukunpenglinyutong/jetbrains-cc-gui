@@ -1184,6 +1184,10 @@
         "gemini": {
           "name": "Antigravity CLI",
           "description": "Agent de codage en terminal Google Antigravity (agy)"
+        },
+        "devin": {
+          "name": "Devin CLI",
+          "description": "L'agent Devin de Cognition dans votre terminal, piloté via l'Agent Client Protocol (`devin acp`). Connectez-vous avec `devin auth login`."
         }
       },
       "installDialog": {
@@ -1578,6 +1582,15 @@
       "loading": "Chargement des fournisseurs...",
       "empty": "Aucun fournisseur disponible",
       "switched": "Basculé vers {{provider}}"
+    },
+    "devinQuota": {
+      "title": "Utilisation du forfait Devin",
+      "daily": "Quota quotidien",
+      "weekly": "Quota hebdomadaire",
+      "reset": "Réinitialisation prévue : {{value}}",
+      "refresh": "Actualiser le quota Devin",
+      "startup": "Délai dépassé. La valeur au démarrage du CLI peut être obsolète.",
+      "failed": "Quota indisponible. Exécutez /usage dans le CLI Devin local pour vérifier votre connexion et consulter votre quota quotidien ou hebdomadaire."
     },
     "antigravityQuota": {
       "title": "Quota Antigravity",
@@ -2400,6 +2413,32 @@
       "description": "Exécute cette conversation avec le modèle configuré pour le rôle plan d'omp. Remplace la liste déroulante de modèles."
     }
   },
+  "devinModes": {
+    "default": {
+      "label": "Code",
+      "shortLabel": "Code",
+      "tooltip": "Mode Code de Devin",
+      "description": "Les modifications de l'espace de travail s'appliquent seules ; les commandes shell et actions risquées demandent confirmation"
+    },
+    "plan": {
+      "label": "Plan",
+      "shortLabel": "Plan",
+      "tooltip": "Mode Plan de Devin - lecture seule",
+      "description": "Exploration en lecture seule qui produit un plan avant toute modification"
+    },
+    "auto": {
+      "label": "Smart",
+      "shortLabel": "Smart",
+      "tooltip": "Mode Smart de Devin",
+      "description": "Approuve automatiquement les actions jugées sûres par un modèle rapide et demande pour le reste"
+    },
+    "bypassPermissions": {
+      "label": "Bypass",
+      "shortLabel": "Bypass",
+      "tooltip": "Ignorer toutes les confirmations",
+      "description": "Approuve tous les appels d'outils sauf si votre organisation exige une validation [à utiliser avec prudence]"
+    }
+  },
   "providers": {
     "claude": {
       "label": "Claude Code"
@@ -2424,6 +2463,9 @@
     },
     "omp": {
       "label": "OMP CLI"
+    },
+    "devin": {
+      "label": "Devin CLI"
     }
   },
   "promptEnhancer": {

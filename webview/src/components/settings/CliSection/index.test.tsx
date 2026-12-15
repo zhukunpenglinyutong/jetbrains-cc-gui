@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CliSection from './index';
+import { CLI_TOOL_DEFINITIONS } from '../../../types/cliTool';
 import {
   CLI_PROVIDER_VISIBILITY_KEY,
   getHiddenCliProviderIds,
@@ -41,6 +42,8 @@ const translations: Record<string, string> = {
   'settings.cli.tools.dsh.description': 'DSH desc',
   'settings.cli.tools.gemini.name': 'Antigravity CLI',
   'settings.cli.tools.gemini.description': 'Antigravity desc',
+  'settings.cli.tools.devin.name': 'Devin CLI',
+  'settings.cli.tools.devin.description': 'Devin desc',
   'settings.cli.dsh.groupTitle': 'DeepSeek Harness',
   'settings.cli.installDialog.title': 'Install {{name}}',
   'settings.cli.installDialog.lead': 'Lead {{name}} {{binary}}',
@@ -158,6 +161,13 @@ describe('CliSection', () => {
           version: '1.1.22',
           path: '/Users/test/.local/bin/agy',
         },
+        devin: {
+          id: 'devin',
+          name: 'Devin CLI',
+          binaryName: 'devin',
+          installed: true,
+          path: '/Users/test/.local/bin/devin',
+        },
       }));
     });
 
@@ -177,9 +187,10 @@ describe('CliSection', () => {
     // status entry (codex, minimax, zcode) count as missing.
     const installedGroup = screen.getByTestId('cli-installed-group');
     const missingGroup = screen.getByTestId('cli-missing-group');
-    expect(within(installedGroup).getByText('Installed · 5')).toBeTruthy();
-    expect(within(missingGroup).getByText('Not installed · 5')).toBeTruthy();
-    for (const name of ['Grok CLI', 'OpenCode', 'OMP CLI', 'DeepSeek Harness', 'Antigravity CLI']) {
+    const installedNames = ['Grok CLI', 'OpenCode', 'OMP CLI', 'DeepSeek Harness', 'Antigravity CLI', 'Devin CLI'];
+    expect(within(installedGroup).getByText(`Installed · ${installedNames.length}`)).toBeTruthy();
+    expect(within(missingGroup).getByText(`Not installed · ${CLI_TOOL_DEFINITIONS.length - installedNames.length}`)).toBeTruthy();
+    for (const name of installedNames) {
       expect(installedGroup.contains(screen.getByText(name))).toBe(true);
     }
     for (const name of ['Kimi CLI', 'PI CLI', 'Codex CLI']) {
@@ -214,7 +225,7 @@ describe('CliSection', () => {
       }));
     });
 
-    const toggle = screen.getByRole('button', { name: /Not installed · 10/ });
+    const toggle = screen.getByRole('button', { name: `Not installed · ${CLI_TOOL_DEFINITIONS.length}` });
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Grok CLI')).toBeTruthy();
 

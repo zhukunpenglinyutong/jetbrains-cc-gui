@@ -6,6 +6,7 @@ import { failCodexReasoningCapabilities, getCodexReasoningCapabilities, subscrib
 import type { ModelInfo } from '../../components/ChatInputBox/types';
 import {
   CODEX_MODELS,
+  DEVIN_MODELS,
   DSH_MODELS,
   GEMINI_MODELS,
   GROK_MODELS,
@@ -80,6 +81,7 @@ function fallbackModels(providerId: string): ModelInfo[] {
   if (providerId === 'pi') return PI_MODELS;
   if (providerId === 'omp') return OMP_MODELS;
   if (providerId === 'dsh') return DSH_MODELS;
+  if (providerId === 'devin') return DEVIN_MODELS;
   if (providerId === 'codex') return CODEX_MODELS;
   // Gemini's only honest offline entry: the 'auto' sentinel (CLI default).
   // Fabricating families would present an invented catalog as real.

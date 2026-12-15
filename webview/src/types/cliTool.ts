@@ -3,7 +3,7 @@
  * Missing tools require manual installation. Updates require an explicit user action.
  */
 
-export type CliToolId = 'codex' | 'grok' | 'kimi' | 'opencode' | 'pi' | 'dsh' | 'omp' | 'minimax' | 'gemini' | 'zcode';
+export type CliToolId = 'codex' | 'grok' | 'kimi' | 'opencode' | 'pi' | 'dsh' | 'omp' | 'minimax' | 'gemini' | 'zcode' | 'devin';
 
 export interface CliToolStatus {
   id: CliToolId;
@@ -27,8 +27,8 @@ export interface CliToolDefinition {
   binaryName: string;
   /** Docs / homepage URL */
   docsUrl: string;
-  /** Primary install command (macOS / Linux) */
-  installCommand: string;
+  /** Primary install command (macOS / Linux), or omit to link to the install guide. */
+  installCommand?: string;
   /** Optional Windows PowerShell install command */
   installCommandWindows?: string;
   /** Optional secondary install command (e.g. npm) */
@@ -134,5 +134,12 @@ export const CLI_TOOL_DEFINITIONS: CliToolDefinition[] = [
     // app from the site, so the "command" slot carries the download page.
     installCommand: 'https://zcode.z.ai/cn',
     installCommandWindows: 'https://zcode.z.ai/cn',
+  },
+  {
+    id: 'devin',
+    nameKey: 'settings.cli.tools.devin.name',
+    descriptionKey: 'settings.cli.tools.devin.description',
+    binaryName: 'devin',
+    docsUrl: 'https://docs.devin.ai/cli',
   },
 ];

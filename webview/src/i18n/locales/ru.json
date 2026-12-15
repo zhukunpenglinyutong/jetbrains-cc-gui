@@ -1200,6 +1200,10 @@
         "gemini": {
           "name": "Antigravity CLI",
           "description": "Терминальный агент кодирования Google Antigravity (agy)"
+        },
+        "devin": {
+          "name": "Devin CLI",
+          "description": "Агент Devin от Cognition в терминале, работающий через Agent Client Protocol (`devin acp`). Войдите командой `devin auth login`."
         }
       },
       "installDialog": {
@@ -1594,6 +1598,15 @@
       "loading": "Загрузка провайдеров...",
       "empty": "Нет доступных провайдеров",
       "switched": "Переключено на {{provider}}"
+    },
+    "devinQuota": {
+      "title": "Использование тарифа Devin",
+      "daily": "Дневная квота",
+      "weekly": "Недельная квота",
+      "reset": "Примерное время сброса: {{value}}",
+      "refresh": "Обновить квоту Devin",
+      "startup": "Время запроса истекло. Данные на момент запуска CLI могут быть устаревшими.",
+      "failed": "Квота недоступна. Выполните /usage в локальном Devin CLI и проверьте, что вы вошли в аккаунт и видите дневную или недельную квоту."
     },
     "antigravityQuota": {
       "title": "Квота Antigravity",
@@ -2421,6 +2434,32 @@
       "description": "Запускает этот диалог с моделью, настроенной для роли plan в omp. Переопределяет выбор в списке моделей."
     }
   },
+  "devinModes": {
+    "default": {
+      "label": "Code",
+      "shortLabel": "Code",
+      "tooltip": "Режим Code в Devin",
+      "description": "Правки в рабочей области применяются сами; команды оболочки и рискованные действия требуют подтверждения"
+    },
+    "plan": {
+      "label": "Plan",
+      "shortLabel": "Plan",
+      "tooltip": "Режим планирования Devin — только чтение",
+      "description": "Исследование только для чтения, план составляется до любых изменений"
+    },
+    "auto": {
+      "label": "Smart",
+      "shortLabel": "Smart",
+      "tooltip": "Режим Smart в Devin",
+      "description": "Автоматически одобряет действия, которые быстрая модель считает безопасными, остальное спрашивает"
+    },
+    "bypassPermissions": {
+      "label": "Bypass",
+      "shortLabel": "Bypass",
+      "tooltip": "Пропускать все запросы разрешений",
+      "description": "Одобряет все вызовы инструментов, если организация не требует подтверждения [используйте осторожно]"
+    }
+  },
   "providers": {
     "claude": {
       "label": "Claude Code"
@@ -2445,6 +2484,9 @@
     },
     "omp": {
       "label": "OMP CLI"
+    },
+    "devin": {
+      "label": "Devin CLI"
     }
   },
   "promptEnhancer": {

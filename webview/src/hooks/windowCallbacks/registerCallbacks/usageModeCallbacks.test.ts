@@ -106,6 +106,40 @@ describe('gemini mode from Java', () => {
   });
 });
 
+describe('Devin tab recovery', () => {
+  it('restores the Devin selection and keeps later mode and model pushes in its own slot', () => {
+    const { options } = createOptions();
+    const setSelectedDevinModel = vi.fn();
+    const setDevinPermissionMode = vi.fn();
+    const setReasoningEffort = vi.fn();
+    const setClaudePermissionMode = vi.fn();
+    const setGeminiSandbox = vi.fn();
+    const setCodexFastMode = vi.fn();
+    registerUsageModeCallbacks({
+      ...options, setSelectedDevinModel, setDevinPermissionMode, setReasoningEffort,
+      setClaudePermissionMode, setGeminiSandbox, setCodexFastMode,
+    });
+
+    window.applyBackendTabState?.(JSON.stringify({
+      provider: 'devin', model: 'swe-2-1-medium', permissionMode: 'auto',
+      reasoningEffort: 'xhigh', geminiSandbox: false, codexFastMode: 'normal',
+    }));
+    expect(window.__CCGUI_RECOVERY_STATE_APPLIED__).toBe(true);
+    expect(options.currentProviderRef.current).toBe('devin');
+    expect(setSelectedDevinModel).toHaveBeenCalledWith('swe-2-1-medium');
+    expect(setDevinPermissionMode).toHaveBeenCalledWith('auto');
+    expect(setReasoningEffort).toHaveBeenCalledWith('xhigh');
+
+    window.onModeReceived?.('plan');
+    window.onModelConfirmed?.('swe-2-high', 'devin');
+    expect(setDevinPermissionMode).toHaveBeenLastCalledWith('plan');
+    expect(setSelectedDevinModel).toHaveBeenLastCalledWith('swe-2-high');
+    expect(setClaudePermissionMode).not.toHaveBeenCalled();
+    expect(setGeminiSandbox).not.toHaveBeenCalled();
+    expect(setCodexFastMode).not.toHaveBeenCalled();
+  });
+});
+
 describe('Gemini sandbox recovery', () => {
   it.each([true, false])('restores the current tab sandbox value %s over stale HTML', (enabled) => {
     const setGeminiSandbox = vi.fn();

@@ -1,7 +1,7 @@
 import type { ModelInfo, PermissionMode } from '../../components/ChatInputBox/types';
 
 /** Headless CLI providers that share Grok-style marker streaming (no npm SDK). */
-export const CLI_ONLY_PROVIDERS = new Set(['grok', 'kimi', 'opencode', 'pi', 'omp', 'dsh', 'minimax', 'gemini', 'zcode']);
+export const CLI_ONLY_PROVIDERS = new Set(['grok', 'kimi', 'opencode', 'pi', 'omp', 'dsh', 'minimax', 'gemini', 'zcode', 'devin']);
 
 export function isCliOnlyProvider(providerId: string | null | undefined): boolean {
   return !!providerId && CLI_ONLY_PROVIDERS.has(providerId);
@@ -38,8 +38,8 @@ const GEMINI_MODE_IDS: ReadonlySet<string> = new Set([
  * Plan mode and provider-native auto review are not exposed for headless CLI
  * providers, so they are coerced to default. The legacy autoEdit alias is
  * migrated to acceptEdits (or default for OMP), while OMP preserves model-role
- * ids (default / smol / slow / plan). Gemini is the other exception: the CLI
- * natively supports plan/read-only (`agy --mode plan`) and auto (`agy --mode auto`).
+ * ids (default / smol / slow / plan). Gemini and Devin natively support both
+ * plan and auto. Devin's Code mode already accepts workspace edits.
  *
  * Legacy `'sandbox'` mode values are coerced to default for every provider now
  * that Gemini sandbox is an independent boolean toggle; persistence migrates
@@ -51,6 +51,9 @@ export function normalizeCliPermissionMode(mode: PermissionMode, provider?: stri
   }
   if (provider === 'gemini') {
     return GEMINI_MODE_IDS.has(mode) ? mode : 'default';
+  }
+  if (provider === 'devin') {
+    return mode === 'plan' || mode === 'auto' || mode === 'bypassPermissions' ? mode : 'default';
   }
   if (mode === 'autoEdit') {
     return 'acceptEdits';

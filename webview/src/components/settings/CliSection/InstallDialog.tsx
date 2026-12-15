@@ -22,8 +22,9 @@ const InstallDialog = ({ tool, onClose, onCopy, onOpenDocs }: InstallDialogProps
     return () => window.removeEventListener('keydown', onKey);
   }, [tool, onClose]);
 
-  if (!tool) return null;
+  if (!tool?.installCommand) return null;
 
+  const { installCommand } = tool;
   const name = t(tool.nameKey);
 
   return (
@@ -64,11 +65,11 @@ const InstallDialog = ({ tool, onClose, onCopy, onOpenDocs }: InstallDialogProps
 
           <p className={styles.commandLabel}>{t('settings.cli.installDialog.primaryCommand')}</p>
           <div className={styles.commandBlock}>
-            {tool.installCommand}
+            {installCommand}
             <button
               type="button"
               className={styles.copyBtn}
-              onClick={() => onCopy(tool.installCommand)}
+              onClick={() => onCopy(installCommand)}
               title={t('settings.cli.copy')}
               aria-label={t('settings.cli.copy')}
             >

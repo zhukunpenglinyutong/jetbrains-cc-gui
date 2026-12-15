@@ -61,6 +61,8 @@ Windows 用户请看 [Windows 安装与排错指南（英文）](docs/WINDOWS_GU
 - **PI CLI** - PI 命令行 AI 编程助手
 - **OMP CLI** - OMP 命令行 AI 编程助手
 - **DeepSeek Harness** - DeepSeek 的命令行编程 Harness
+- **Devin CLI** - 运行 `devin auth login` 登录后，选择 Devin CLI 即可通过 `devin acp` 发起对话或恢复会话。续聊前，请先在其他 Devin 客户端关闭该会话。
+  - 将鼠标悬停在供应商菜单中的 Devin 上，或点击输入框上方的额度环，即可查看 `/usage` 返回的每日或每周额度。重置时间按倒计时估算，可点击旁边的刷新按钮重新查询。额度显示需要本机交互式 CLI，不支持 WSL 桥接。
 
 ### 智能对话功能
 - 上下文感知的 AI 编程助手

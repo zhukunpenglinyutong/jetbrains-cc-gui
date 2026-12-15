@@ -134,6 +134,10 @@ const CliSection = ({ addToast }: CliSectionProps) => {
 
   const openInstallGuide = useCallback((id: CliToolId) => {
     const def = CLI_TOOL_DEFINITIONS.find((item) => item.id === id) ?? null;
+    if (def && !def.installCommand) {
+      openBrowserExternal(def.docsUrl);
+      return;
+    }
     setInstallTool(def);
   }, []);
 

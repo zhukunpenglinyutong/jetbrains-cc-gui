@@ -38,7 +38,7 @@ const LOCALES: Record<string, Record<string, unknown>> = {
 type Dict = Record<string, unknown>;
 
 /** Provider namespaces whose keys stay provider-only. */
-const PROVIDER_NAMESPACES = ['codexQuota', 'antigravityQuota'];
+const PROVIDER_NAMESPACES = ['codexQuota', 'antigravityQuota', 'devinQuota'];
 
 function namespaceOf(locale: Dict, path: string[]): Dict {
   return pick(locale, path) as Dict;

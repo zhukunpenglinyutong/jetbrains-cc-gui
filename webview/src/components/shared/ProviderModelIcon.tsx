@@ -195,6 +195,25 @@ const ZcodeIcon = (size: number, colored: boolean): ReactElement => (
   </svg>
 );
 
+const DEVIN_BRAND_COLOR = '#0F766E';
+// Plain geometric "D" badge (no third-party artwork).
+const DEVIN_D_PATH = 'M18 14h13c11.6 0 19 7.4 19 18s-7.4 18-19 18H18V14zm8 8v20h5c6.6 0 11-4 11-10s-4.4-10-11-10h-5z';
+const DevinIcon = (size: number, colored: boolean): ReactElement => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 64 64"
+    width={size}
+    height={size}
+    aria-label="Devin"
+    role="img"
+    style={{ flex: 'none', display: 'block' }}
+  >
+    <title>Devin</title>
+    {colored && <rect width={64} height={64} rx={14} fill={DEVIN_BRAND_COLOR} />}
+    <path fill={colored ? '#fff' : 'currentColor'} fillRule="evenodd" d={DEVIN_D_PATH} />
+  </svg>
+);
+
 /**
  * Icon renderers for each vendor.
  * Returns [coloredVersion, avatarVersion] JSX elements.
@@ -236,6 +255,8 @@ const VENDOR_ICON_MAP: Record<
   // resolve to the zhipu brand via the pattern rules, not this entry.
   zcode: (size, colored) =>
     ZcodeIcon(size, colored),
+  devin: (size, colored) =>
+    DevinIcon(size, colored),
   xiaomi: (size, colored) =>
     XiaomiMiMoIcon(size, colored),
   doubao: (size, colored) =>

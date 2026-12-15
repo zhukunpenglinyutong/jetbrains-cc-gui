@@ -33,6 +33,8 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
     setSelectedCodexModel,
     setSelectedGeminiModel,
     setGeminiPermissionMode,
+    setSelectedDevinModel,
+    setDevinPermissionMode,
     setLongContextEnabled,
     setReasoningEffort,
     setClaudeUltracode,
@@ -104,6 +106,8 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
       } else if (activeProvider === 'gemini') {
         // Gemini's plan/sandbox would otherwise leak into the Claude slot.
         setGeminiPermissionMode?.((prev) => (prev === nextMode ? prev : nextMode));
+      } else if (activeProvider === 'devin') {
+        setDevinPermissionMode?.(nextMode);
       } else {
         setClaudePermissionMode((prev) => (prev === nextMode ? prev : nextMode));
       }
@@ -133,6 +137,8 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
       // gemini model slot never heard about it. Gemini ids are full catalog
       // slugs (family+effort in ONE slug) — stored raw, like codex.
       setSelectedGeminiModel?.(modelId);
+    } else if (provider === 'devin') {
+      setSelectedDevinModel?.(modelId);
     }
   };
 
@@ -140,11 +146,11 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
     try {
       const state = JSON.parse(json) as Record<string, unknown>;
       const provider = state.provider;
-      if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') {
+      if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini' && provider !== 'devin') {
         throw new Error('invalid provider');
       }
 
-      if (typeof state.geminiSandbox === 'boolean') {
+      if (provider !== 'devin' && typeof state.geminiSandbox === 'boolean') {
         // Recovery may arrive before the restore effect runs. Replace the stale HTML value too.
         window.__INITIAL_TAB_GEMINI_SANDBOX__ = state.geminiSandbox;
         setGeminiSandbox?.(state.geminiSandbox);
@@ -165,6 +171,8 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
           setLongContextEnabled(has1MContextSuffix(state.model));
         } else if (provider === 'codex') {
           setSelectedCodexModel(state.model);
+        } else if (provider === 'devin') {
+          setSelectedDevinModel?.(state.model);
         } else {
           setSelectedGeminiModel?.(state.model);
         }
@@ -180,6 +188,10 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
       const reasoningValues: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
       if (reasoningValues.includes(state.reasoningEffort as ReasoningEffort)) {
         setReasoningEffort(state.reasoningEffort as ReasoningEffort);
+      }
+      if (provider === 'devin') {
+        window.__CCGUI_RECOVERY_STATE_APPLIED__ = true;
+        return;
       }
       if (typeof state.claudeUltracode === 'boolean') {
         setClaudeUltracode?.(state.claudeUltracode);
