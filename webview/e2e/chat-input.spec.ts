@@ -1942,6 +1942,28 @@ test('Codex MCP patches keep their edit card from the first snapshot through his
   await expect(page.locator('.file-change-item')).toContainText('main.ts');
 });
 
+test('Codex distinguishes previews and failed retries from applied MCP edits', async ({ page }) => {
+  await switchToCodex(page);
+  const messages = ['failed', 'applied', 'preview'].flatMap(id => projectCodexItemMessages({
+    type: 'mcpToolCall', id, server: 'jetbrains', tool: 'apply_patch', status: 'completed',
+    arguments: { projectPath: '/proj', dryRun: id === 'preview',
+      input: '*** Begin Patch\n*** Update File: demo.txt\n@@\n-old\n+' + id + '\n*** End Patch' },
+    result: { isError: id === 'failed', content: [{ type: 'text', text: id }] },
+  }, { threadId: 'retry', turnId: 'turn', authoritative: true }).map(raw => ({ type: raw.type, raw })));
+  await page.evaluate(messages => {
+    window.setSessionId?.('retry');
+    window.updateMessages?.(JSON.stringify(messages));
+  }, messages);
+  await expect(page.locator('.edit-group-header .edit-stats')).toHaveText('+1-1');
+  await expect(page.locator('.edit-line .edit-stats')).toHaveText('+1-1');
+  await expect(page.locator('.inline-tool .task-header')).toContainText('Preview only');
+  await page.locator('.status-panel-tab').last().click();
+  await expect(page.locator('.file-change-item')).toHaveCount(1);
+  await expect(page.locator('.file-change-item')).toContainText('demo.txt');
+  expect(await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('refresh_file:')))).toHaveLength(1);
+});
+
 test('Codex generic history shows typed native results and the actual wrapper error', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {

@@ -6,6 +6,7 @@ import ToolDetailsAccordion from './ToolDetailsAccordion';
 import ToolSummarySection from './ToolSummarySection';
 import { useGenericToolState } from './useGenericToolState';
 import { isNonRenderedToolUse } from '../../utils/toolConstants';
+import { isDryRun } from '../../utils/mcpFileToolInput';
 import { isBrowserAccessError } from '../../utils/browserAccessError';
 import BrowserAccessHint from './BrowserAccessHint';
 
@@ -80,7 +81,7 @@ const GenericToolBlock = memo(function GenericToolBlock({ name, input = EMPTY_IN
           <span className={`codicon ${codicon} tool-title-icon`} />
 
           <span className="tool-title-text">
-            {displayName}
+            {isDryRun(input) ? t('tools.previewOnly') + ' · ' : ''}{displayName}
           </span>
           <ToolSummarySection
             summary={summary}

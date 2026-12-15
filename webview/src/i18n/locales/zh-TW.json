@@ -1903,6 +1903,7 @@
     "listFiles": "列出文件",
     "findFile": "查找文件",
     "todoList": "任務列表",
+    "previewOnly": "僅預演",
     "editFileTitle": "編輯文件",
     "clickToOpen": "點擊打開 {{filePath}}",
     "refreshFileInIdea": "在 IDEA 中重新整理檔案",

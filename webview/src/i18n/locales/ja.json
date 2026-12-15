@@ -1873,6 +1873,7 @@
     "listFiles": "ファイルをリスト",
     "findFile": "ファイルを検索",
     "todoList": "Todoリスト",
+    "previewOnly": "プレビューのみ",
     "editFileTitle": "ファイルを編集",
     "clickToOpen": "クリックして{{filePath}}を開く",
     "refreshFileInIdea": "IDEAでファイルを更新",

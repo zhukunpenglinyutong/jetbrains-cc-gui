@@ -116,11 +116,26 @@ describe('shared edit batches', () => {
     expect(container.querySelectorAll('.edit-line .completed')).toHaveLength(2);
     expect(container.querySelectorAll('.edit-line .error')).toHaveLength(2);
     expect(container.querySelectorAll('.inline-tool')).toHaveLength(1);
+    expect(container.querySelector('.inline-tool .task-header')?.textContent).toContain('tools.previewOnly');
     expect(refreshFile).toHaveBeenCalledTimes(2);
     expect(refreshFile).toHaveBeenCalledWith('/proj/new.ts');
     expect(refreshFile).toHaveBeenCalledWith('/proj/edit.ts');
     fireEvent.click(container.querySelectorAll('.edit-line')[2]);
     expect(screen.getByText('rejected')).toBeTruthy();
+  });
+
+  it.each([0, 1])('excludes failed attempt %i from both totals but labels its preview', failed => {
+    const items = [0, 1].map(index => ({
+      name: 'apply_patch', toolId: String(index), result: index === failed ? { ...success, is_error: true, content: 'rejected' } : success,
+      input: { server: 'jetbrains', arguments: { projectPath: '/proj',
+        patch: '*** Begin Patch\n*** Update File: same.ts\n@@\n-a\n+b' + index + '\n*** End Patch' } },
+    }));
+    const { container } = render(<EditToolBlock items={items} />);
+    expect([...container.querySelectorAll('.edit-stats')].map(node => node.textContent)).toEqual(['+1-1', '+1-1']);
+    fireEvent.click(container.querySelector('.edit-line-toggle')!);
+    expect(screen.getByText('tools.bashGroupOutputFailed')).toBeTruthy();
+    expect(screen.getByText('rejected')).toBeTruthy();
+    expect(refreshFile).toHaveBeenCalledExactlyOnceWith('/proj/same.ts');
   });
 
   it('previews every recorded chunk in a single agy edit card', () => {
@@ -462,6 +477,7 @@ describe('EditToolGroupBlock collapse preference', () => {
       // Same items: the row must re-read the denied set like the header does.
       rerender(<EditToolGroupBlock items={sameFileEdits} />);
       expect(rowStatus()).toContain('error');
+      expect(container.querySelector('.edit-line .edit-stats')?.textContent).toBe('+1-1');
     } finally {
       window.__deniedToolIds = undefined;
     }

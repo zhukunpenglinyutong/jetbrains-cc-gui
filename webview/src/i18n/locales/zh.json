@@ -2324,6 +2324,7 @@
     "listFiles": "列出文件",
     "findFile": "查找文件",
     "todoList": "任务列表",
+    "previewOnly": "仅预演",
     "editFileTitle": "编辑文件",
     "clickToOpen": "点击打开 {{filePath}}",
     "refreshFileInIdea": "在 IDEA 中刷新文件",

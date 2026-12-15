@@ -1880,6 +1880,7 @@
     "listFiles": "फ़ाइलें सूचीबद्ध करें",
     "findFile": "फ़ाइल खोजें",
     "todoList": "कार्य सूची",
+    "previewOnly": "केवल पूर्वावलोकन",
     "editFileTitle": "फ़ाइल संपादित करें",
     "clickToOpen": "{{filePath}} खोलने के लिए क्लिक करें",
     "refreshFileInIdea": "IDEA में फ़ाइल रीफ्रेश करें",

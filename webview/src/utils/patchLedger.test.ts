@@ -22,6 +22,29 @@ describe('reversible patch ledger', () => {
     expect(buildSessionFileLedger(collectPatchLedger(file, owner))[0]).toMatchObject({ additions: 2, deletions: 2 });
   });
 
+  it.each(['old', 'new'])('nets opposite EOF edits while keeping both undo patches (%s)', replacement => {
+    const patches = [
+      '-old\n\\ No newline at end of file\n+' + replacement,
+      '-' + replacement + '\n+old\n\\ No newline at end of file',
+    ];
+    const ops = patches.flatMap((body, index) => {
+      const [file] = readPatchFiles({ changes: [{ path: '/last.ts', kind: 'update', diff: '@@ -1 +1 @@\n' + body }] });
+      return collectPatchLedger(file, { ...owner, toolUseId: String(index) });
+    });
+    const [entry] = buildSessionFileLedger(ops);
+    expect(entry).toMatchObject({ additions: 0, deletions: 0, baseline: 'old', current: 'old' });
+    expect(entry.operations.map(op => op.patch)).toEqual(patches.map(body => '@@ -1 +1 @@\n' + body));
+  });
+
+  it('counts a newly created line only once when a later edit removes its newline', () => {
+    const files = readPatchFiles({ changes: [
+      { path: '/last.ts', kind: 'add', diff: 'one\n' },
+      { path: '/last.ts', kind: 'update', diff: '@@ -1 +1 @@\n-one\n+two\n\\ No newline at end of file' },
+    ] });
+    const [entry] = buildSessionFileLedger(files.flatMap(file => collectPatchLedger(file, owner)));
+    expect(entry).toMatchObject({ status: 'A', additions: 1, deletions: 0, current: 'two' });
+  });
+
   it.each(['-last\n\\ No newline at end of file\n+last\n\\ No newline at end of file',
     ' last\n\\ No newline at end of file'])('ignores an unchanged final newline: %s', body => {
     const [file] = readPatchFiles({ changes: [{ path: '/last.ts', kind: 'update', diff: '@@ -1 +1 @@\n' + body }] });

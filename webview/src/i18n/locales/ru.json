@@ -1895,6 +1895,7 @@
     "listFiles": "Просматриваю файлы",
     "findFile": "Ищу файл",
     "todoList": "Список задач",
+    "previewOnly": "Только предпросмотр",
     "editFileTitle": "Редактирую файл",
     "clickToOpen": "Нажмите для открытия {{filePath}}",
     "refreshFileInIdea": "Обновить файл в IDEA",

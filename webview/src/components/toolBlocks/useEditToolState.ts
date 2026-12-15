@@ -195,8 +195,10 @@ function groupEditRows(editItems: EditItem[]): EditRow[] {
     const existing = rowByKey.get(key);
     if (existing) {
       existing.edits.push(item);
-      existing.additions += item.additions;
-      existing.deletions += item.deletions;
+      if (!isError) {
+        existing.additions += item.additions;
+        existing.deletions += item.deletions;
+      }
       if (!existing.lineStart) {
         existing.lineStart = item.lineStart;
         existing.lineEnd = item.lineEnd;
@@ -214,8 +216,8 @@ function groupEditRows(editItems: EditItem[]): EditRow[] {
       displayPath: item.displayPath,
       fileName: item.fileName,
       edits: [item],
-      additions: item.additions,
-      deletions: item.deletions,
+      additions: isError ? 0 : item.additions,
+      deletions: isError ? 0 : item.deletions,
       lineStart: item.lineStart,
       lineEnd: item.lineEnd,
       isCompleted: item.isCompleted || isError,

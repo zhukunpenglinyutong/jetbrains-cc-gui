@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
 import EditDiffTopBar from './EditDiffTopBar';
 import EditFileHeader, { type EditRowProps } from './EditFileHeader';
@@ -19,10 +20,15 @@ export default function EditFileCard(props: EditRowProps) {
     </div>
     {expanded && <div className="edit-preview">
       {row.edits.map((edit, index) => {
-        if (edit.preview !== undefined) return <pre key={index} className="code-font-surface">{edit.preview}</pre>;
-        const diff = edit.diff ?? computeTextDiff(edit.oldString, edit.newString);
-        return diff.lines.length ? <EditDiffView key={index} diff={diff} />
-          : <div key={index} className="edit-empty-diff">{t('tools.patchNoDiff')}</div>;
+        const denied = isDeniedEdit(edit);
+        const diff = edit.preview === undefined ? edit.diff ?? computeTextDiff(edit.oldString, edit.newString) : undefined;
+        return <Fragment key={index}>
+          {row.edits.length > 1 && (edit.isError || denied) &&
+            <div className="edit-empty-diff">{t(denied ? 'permission.userDenied' : 'tools.bashGroupOutputFailed')}</div>}
+          {edit.preview !== undefined ? <pre className="code-font-surface">{edit.preview}</pre>
+            : diff?.lines.length ? <EditDiffView diff={diff} />
+              : <div className="edit-empty-diff">{t('tools.patchNoDiff')}</div>}
+        </Fragment>;
       })}
       {row.isError && row.errorOutputs.map((output, index) => <ToolDetailsAccordion key={index} expanded
         otherParams={[[t('tools.errorOutput'), output]]} resultImages={[]} />)}
