@@ -2842,6 +2842,27 @@ test('a screenshot in a long reply previews in the center of the viewport after 
   await expect(thumbnail).toHaveCSS('border-top-left-radius', '8px');
 });
 
+test('inline activity scrolls a multiline command when wheeling beyond its short lines', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const command = Array.from({ length: 24 }, (_, i) => `echo ${i}`).join('\n');
+  await page.evaluate(command => {
+    window.setSessionId?.('command-scroll');
+    window.updateMessages?.(JSON.stringify([{ type: 'assistant', raw: {
+      uuid: 'multiline', message: { content: [
+        { type: 'tool_use', name: 'Bash', id: 'script', input: { command } },
+      ] },
+    } }]));
+  }, command);
+  await page.locator('.activity-toggle').click();
+  const input = page.locator('.activity-input');
+  const code = input.locator('pre');
+  await expect(code).toHaveText(command);
+  // The center of the row is past the longest line, clear of the copy button.
+  await input.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => code.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+});
+
 test('inline activity keeps the same paragraph gaps when hovered, expanded or collapsed', async ({ page }) => {
   await page.evaluate(() => {
     window.setSessionId?.('activity-spacing');
