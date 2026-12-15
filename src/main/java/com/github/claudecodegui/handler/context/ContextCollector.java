@@ -13,17 +13,20 @@ import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.ex.MarkupModelEx;
 import com.intellij.openapi.editor.impl.DocumentMarkupModel;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
+import com.intellij.openapi.progress.ProcessCanceledException;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.psi.*;
 import com.intellij.psi.util.PsiTreeUtil;
 import org.jetbrains.annotations.NotNull;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Context collector with optional Java plugin support.
@@ -48,10 +51,10 @@ public class ContextCollector {
                     "com.github.claudecodegui.handler.context.JavaContextCollector");
                 collectJavaContextMethod = javaCollectorClass.getMethod(
                     "collectJavaContext",
-                    JsonObject.class, Editor.class, Project.class, PsiFile.class, Document.class);
+                    JsonObject.class, Editor.class, Project.class, PsiFile.class, Document.class, long.class);
                 collectFocusedContextMethod = javaCollectorClass.getMethod(
                     "collectFocusedContext",
-                    JsonObject.class, Editor.class, Project.class, PsiFile.class);
+                    JsonObject.class, Editor.class, Project.class, PsiFile.class, long.class);
             } catch (Exception e) {
                 LOG.warn("Failed to load JavaContextCollector: " + e.getMessage());
             }
@@ -63,7 +66,7 @@ public class ContextCollector {
                     "com.github.claudecodegui.handler.context.PythonContextCollector");
                 collectPythonContextMethod = pythonCollectorClass.getMethod(
                     "collectPythonContext",
-                    JsonObject.class, Editor.class, Project.class, PsiFile.class, Document.class);
+                    JsonObject.class, Editor.class, Project.class, PsiFile.class, Document.class, long.class);
             } catch (Exception e) {
                 LOG.warn("Failed to load PythonContextCollector: " + e.getMessage());
             }
@@ -100,113 +103,211 @@ public class ContextCollector {
         "node_modules", "build", "out", "target", "vendor", ".gradle", ".idea", ".git", ".vh", "dist", "bin"
     ));
 
-    public @NotNull JsonObject collectSemanticContext(@NotNull Editor editor, @NotNull Project project) {
+    /**
+     * Collect semantic context for the active editor.
+     *
+     * <p>Resolve-heavy PSI work can stall for tens of seconds on large projects, so
+     * {@code deadlineNanos} (a monotonic {@link System#nanoTime()} timestamp) bounds
+     * every section: once it passes, remaining sections are skipped and partial data is
+     * returned.
+     *
+     * @param editor        active text editor
+     * @param project       current project
+     * @param deadlineNanos monotonic {@link System#nanoTime()} deadline
+     * @return collected semantic context fields
+     */
+    public @NotNull JsonObject collectSemanticContext(@NotNull Editor editor, @NotNull Project project,
+                                                      long deadlineNanos) {
         JsonObject semanticData = new JsonObject();
         try {
             Document document = editor.getDocument();
-            PsiFile psiFile = PsiDocumentManager.getInstance(project).getPsiFile(document);
-            if (psiFile == null) {
-                return semanticData;
+            // Queueing or a write-action retry may already have consumed the PSI budget.
+            if (!isDeadlineExceeded(deadlineNanos)) {
+                PsiFile psiFile = PsiDocumentManager.getInstance(project).getPsiFile(document);
+                if (psiFile != null && this.collectSemanticSections(semanticData, editor, project, psiFile, document, deadlineNanos)) {
+                    return semanticData;
+                }
             }
-
-            collectDataRobustly(semanticData, editor, project, psiFile, document);
+            semanticData.add("currentWindow", getCodeWindow(editor, document));
 
         } catch (Throwable t) {
+            rethrowIfCanceled(t);
             LOG.warn("Critical failure in collectSemanticContext: " + t.getMessage(), t);
         }
         return semanticData;
     }
 
-    private void collectDataRobustly(JsonObject semanticData, Editor editor, Project project, PsiFile psiFile, Document document) {
+    private boolean collectSemanticSections(JsonObject semanticData, Editor editor, Project project, PsiFile psiFile,
+                                            Document document, long deadlineNanos) {
         int offset = editor.getCaretModel().getOffset();
 
         // 1-6. Java-specific context (scope, references, class info, method calls, imports, package)
         if (JAVA_PLUGIN_AVAILABLE && collectJavaContextMethod != null) {
             try {
-                collectJavaContextMethod.invoke(null, semanticData, editor, project, psiFile, document);
+                collectJavaContextMethod.invoke(null, semanticData, editor, project, psiFile, document, deadlineNanos);
             } catch (Throwable t) {
+                rethrowIfCanceled(t);
                 LOG.debug("Failed to collect Java context: " + t.getMessage());
             }
+        }
+
+        if (shouldStop(deadlineNanos)) {
+            return false;
         }
 
         // Python-specific context
         if (PYTHON_PLUGIN_AVAILABLE && collectPythonContextMethod != null) {
             try {
                 if (isPythonFile(psiFile)) {
-                    collectPythonContextMethod.invoke(null, semanticData, editor, project, psiFile, document);
+                    collectPythonContextMethod.invoke(null, semanticData, editor, project, psiFile, document, deadlineNanos);
                 }
             } catch (Throwable t) {
+                rethrowIfCanceled(t);
                 LOG.debug("Failed to collect Python context: " + t.getMessage());
             }
         }
 
+        if (shouldStop(deadlineNanos)) {
+            return false;
+        }
+
         // 7. Comments (platform-independent)
         try {
-            JsonObject comments = getNearbyComments(psiFile, offset);
-            if (comments.size() > 0) { semanticData.add("comments", comments); }
+            JsonObject comments = this.getNearbyComments(psiFile, offset, deadlineNanos);
+            if (comments.size() > 0) {
+                semanticData.add("comments", comments);
+            }
         } catch (Throwable t) {
+            rethrowIfCanceled(t);
             LOG.debug("Failed to collect comments: " + t.getMessage());
+        }
+
+        if (shouldStop(deadlineNanos)) {
+            return false;
         }
 
         // 8. Highlight Information (platform-independent)
         try {
-            JsonArray highlights = getHighlightInfo(editor, document);
-            if (highlights.size() > 0) { semanticData.add("highlights", highlights); }
+            JsonArray highlights = this.getHighlightInfo(editor, document, deadlineNanos);
+            if (highlights.size() > 0) {
+                semanticData.add("highlights", highlights);
+            }
         } catch (Throwable t) {
+            rethrowIfCanceled(t);
             LOG.debug("Failed to collect highlights: " + t.getMessage());
+        }
+
+        if (shouldStop(deadlineNanos)) {
+            return false;
         }
 
         // 9. Injected Languages (platform-independent)
         try {
-            JsonArray injected = getInjectedLanguages(psiFile, offset, project);
-            if (injected.size() > 0) { semanticData.add("injectedLanguages", injected); }
+            JsonArray injected = this.getInjectedLanguages(psiFile, offset, project);
+            if (injected.size() > 0) {
+                semanticData.add("injectedLanguages", injected);
+            }
         } catch (Throwable t) {
+            rethrowIfCanceled(t);
             LOG.debug("Failed to collect injected languages: " + t.getMessage());
+        }
+
+        if (shouldStop(deadlineNanos)) {
+            return false;
         }
 
         // 10. Syntax Errors (platform-independent)
         try {
-            JsonArray errors = getSyntaxErrors(psiFile);
-            if (errors.size() > 0) { semanticData.add("errors", errors); }
+            JsonArray errors = this.getSyntaxErrors(psiFile, deadlineNanos);
+            if (errors.size() > 0) {
+                semanticData.add("errors", errors);
+            }
         } catch (Throwable t) {
+            rethrowIfCanceled(t);
             LOG.debug("Failed to collect syntax errors: " + t.getMessage());
+        }
+
+        if (shouldStop(deadlineNanos)) {
+            return false;
         }
 
         // 11. Quick Fixes (platform-independent)
         try {
-            JsonArray quickFixes = getQuickFixes(editor, psiFile, project);
-            if (quickFixes.size() > 0) { semanticData.add("quickFixes", quickFixes); }
+            JsonArray quickFixes = this.getQuickFixes(editor, psiFile, project, deadlineNanos);
+            if (quickFixes.size() > 0) {
+                semanticData.add("quickFixes", quickFixes);
+            }
         } catch (Throwable t) {
+            rethrowIfCanceled(t);
             LOG.debug("Failed to collect quick fixes: " + t.getMessage());
         }
 
+        if (shouldStop(deadlineNanos)) {
+            return false;
+        }
+
         // 12. Focused Context
-        try {
-            boolean focusedCollected = false;
-
-            if (JAVA_PLUGIN_AVAILABLE && collectFocusedContextMethod != null) {
-                try {
-                    Object result = collectFocusedContextMethod.invoke(null, semanticData, editor, project, psiFile);
-                    focusedCollected = Boolean.TRUE.equals(result);
-                } catch (Throwable t) {
-                    LOG.debug("Failed to collect Java focused context: " + t.getMessage());
-                }
+        if (JAVA_PLUGIN_AVAILABLE && collectFocusedContextMethod != null) {
+            try {
+                Object result = collectFocusedContextMethod.invoke(null, semanticData, editor, project, psiFile, deadlineNanos);
+                return Boolean.TRUE.equals(result) && semanticData.has("selectedFunctions");
+            } catch (Throwable t) {
+                rethrowIfCanceled(t);
+                LOG.debug("Failed to collect Java focused context: " + t.getMessage());
             }
+        }
+        return false;
+    }
 
-            // Always provide code window as fallback or primary context for non-Java IDEs
-            if (!focusedCollected || !semanticData.has("selectedFunctions")) {
-                semanticData.add("currentWindow", getCodeWindow(editor, document));
-            }
-        } catch (Throwable t) {
-            LOG.debug("Failed to collect focused context: " + t.getMessage());
+    /**
+     * Compute a monotonic {@link System#nanoTime()} deadline from a millisecond budget.
+     *
+     * @param budgetMillis budget duration in milliseconds
+     * @return monotonic deadline timestamp in nanoseconds
+     */
+    public static long computeDeadlineNanos(long budgetMillis) {
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, budgetMillis));
+    }
+
+    /**
+     * Return whether the monotonic {@code deadlineNanos} timestamp has passed.
+     *
+     * @param deadlineNanos monotonic {@link System#nanoTime()} deadline
+     * @return {@code true} if the deadline has been reached or exceeded
+     */
+    public static boolean isDeadlineExceeded(long deadlineNanos) {
+        return System.nanoTime() - deadlineNanos >= 0L;
+    }
+
+    /**
+     * Rethrow {@link ProcessCanceledException} directly or unwrapped from {@link InvocationTargetException}.
+     * Non-blocking read actions rely on cancellation propagating instead of being logged or swallowed.
+     *
+     * @param throwable caught throwable to inspect
+     */
+    public static void rethrowIfCanceled(Throwable throwable) {
+        if (throwable instanceof ProcessCanceledException) {
+            throw (ProcessCanceledException) throwable;
+        }
+        if (throwable instanceof InvocationTargetException && throwable.getCause() instanceof ProcessCanceledException) {
+            throw (ProcessCanceledException) throwable.getCause();
         }
     }
 
-    private JsonObject getCodeWindow(Editor editor, Document document) {
+    static boolean shouldStop(long deadlineNanos) {
+        ProgressManager.checkCanceled();
+        return isDeadlineExceeded(deadlineNanos);
+    }
+
+    /** Read a local code window without resolving PSI. */
+    public static JsonObject getCodeWindow(Editor editor, Document document) {
         JsonObject window = new JsonObject();
         try {
-            int cursorLine = document.getLineNumber(editor.getCaretModel().getOffset());
             int totalLines = document.getLineCount();
+            if (totalLines <= 0) {
+                return window;
+            }
+            int cursorLine = document.getLineNumber(editor.getCaretModel().getOffset());
 
             int startLine = Math.max(0, cursorLine - CODE_WINDOW_LINES_RANGE);
             int endLine = Math.min(totalLines - 1, cursorLine + CODE_WINDOW_LINES_RANGE);
@@ -221,6 +322,7 @@ public class ContextCollector {
             window.addProperty("content", content);
 
         } catch (Exception e) {
+            rethrowIfCanceled(e);
             LOG.warn("Failed to get code window: " + e.getMessage());
         }
         return window;
@@ -234,7 +336,7 @@ public class ContextCollector {
         }
     }
 
-    private JsonObject getNearbyComments(PsiFile psiFile, int offset) {
+    private JsonObject getNearbyComments(PsiFile psiFile, int offset, long deadlineNanos) {
         JsonObject comments = new JsonObject();
         Document document = PsiDocumentManager.getInstance(psiFile.getProject()).getDocument(psiFile);
         if (document == null) { return comments; }
@@ -253,6 +355,7 @@ public class ContextCollector {
 
             PsiElement elem = psiFile.findElementAt(lineStart);
             while (elem != null && elem.getTextRange().getStartOffset() < lineEnd) {
+                if (shouldStop(deadlineNanos)) { break; }
                 if (elem instanceof PsiComment) {
                     JsonObject c = new JsonObject();
                     c.addProperty("line", line + 1);
@@ -270,7 +373,7 @@ public class ContextCollector {
         return comments;
     }
 
-    private JsonArray getHighlightInfo(Editor editor, Document document) {
+    private JsonArray getHighlightInfo(Editor editor, Document document, long deadlineNanos) {
         JsonArray highlights = new JsonArray();
         try {
             int offset = editor.getCaretModel().getOffset();
@@ -290,6 +393,7 @@ public class ContextCollector {
 
             // Iterate through all highlighters and extract HighlightInfo
             for (RangeHighlighter highlighter : markupModel.getAllHighlighters()) {
+                if (shouldStop(deadlineNanos)) { break; }
                 if (highlighter.getStartOffset() >= searchEnd || highlighter.getEndOffset() <= searchStart) {
                     continue;
                 }
@@ -322,6 +426,7 @@ public class ContextCollector {
                 highlights.add(h);
             }
         } catch (Exception e) {
+            rethrowIfCanceled(e);
             LOG.warn("Failed to get rich highlight info: " + e.getMessage());
         }
         return highlights;
@@ -364,32 +469,36 @@ public class ContextCollector {
             });
 
         } catch (Exception e) {
+            rethrowIfCanceled(e);
             LOG.warn("Failed to get injected languages: " + e.getMessage());
         }
         return injected;
     }
 
-    private JsonArray getSyntaxErrors(PsiFile psiFile) {
+    private JsonArray getSyntaxErrors(PsiFile psiFile, long deadlineNanos) {
         JsonArray errors = new JsonArray();
         try {
             Document document = PsiDocumentManager.getInstance(psiFile.getProject()).getDocument(psiFile);
             if (document == null) { return errors; }
 
-            Collection<PsiErrorElement> errorElements = PsiTreeUtil.findChildrenOfType(psiFile, PsiErrorElement.class);
-            for (PsiErrorElement error : errorElements) {
+            PsiTreeUtil.processElements(psiFile, element -> {
+                if (shouldStop(deadlineNanos)) { return false; }
+                if (!(element instanceof PsiErrorElement error)) { return true; }
                 JsonObject err = new JsonObject();
                 int line = document.getLineNumber(error.getTextRange().getStartOffset()) + 1;
                 err.addProperty("line", line);
                 err.addProperty("message", error.getErrorDescription());
                 errors.add(err);
-            }
+                return true;
+            });
         } catch (Exception e) {
+            rethrowIfCanceled(e);
             LOG.warn("Failed to get syntax errors: " + e.getMessage());
         }
         return errors;
     }
 
-    private JsonArray getQuickFixes(Editor editor, PsiFile psiFile, Project project) {
+    private JsonArray getQuickFixes(Editor editor, PsiFile psiFile, Project project, long deadlineNanos) {
         JsonArray quickFixes = new JsonArray();
         try {
             Document document = editor.getDocument();
@@ -403,6 +512,10 @@ public class ContextCollector {
 
             // Collect quick fixes from HighlightInfo
             for (RangeHighlighter highlighter : markupModel.getAllHighlighters()) {
+                ProgressManager.checkCanceled();
+                if (isDeadlineExceeded(deadlineNanos)) {
+                    return quickFixes;
+                }
                 if (highlighter.getStartOffset() > cursorOffset || highlighter.getEndOffset() < cursorOffset) {
                     continue;
                 }
@@ -433,9 +546,13 @@ public class ContextCollector {
 
             // Also include available intention actions at cursor position
             PsiElement elementAtCursor = psiFile.findElementAt(cursorOffset);
-            if (elementAtCursor != null) {
+            if (elementAtCursor != null && !isDeadlineExceeded(deadlineNanos)) {
                 List<IntentionAction> availableIntentions = IntentionManager.getInstance().getAvailableIntentions();
                 for (IntentionAction intention : availableIntentions) {
+                    ProgressManager.checkCanceled();
+                    if (isDeadlineExceeded(deadlineNanos)) {
+                        break;
+                    }
                     try {
                         if (intention.isAvailable(project, editor, psiFile)) {
                             String fixKey = intention.getText() + "|" + intention.getFamilyName();
@@ -448,13 +565,15 @@ public class ContextCollector {
                                 quickFixes.add(fix);
                             }
                         }
-                    } catch (Exception ignored) {
+                    } catch (Exception e) {
+                        rethrowIfCanceled(e);
                         // Some intentions may throw exceptions during availability check
                     }
                 }
             }
 
         } catch (Exception e) {
+            rethrowIfCanceled(e);
             LOG.warn("Failed to get quick fixes: " + e.getMessage());
         }
         return quickFixes;

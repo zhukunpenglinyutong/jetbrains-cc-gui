@@ -1,5 +1,6 @@
 package com.github.claudecodegui.ui;
 
+import com.github.claudecodegui.session.QuickFixTarget;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.session.SessionExecutionState;
@@ -206,8 +207,8 @@ public class ChatWindowDelegate {
         }
     }
     private ScheduledFuture<?> statusResetTask;
-    private volatile String pendingQuickFixPrompt = null;
-    private volatile MessageCallback pendingQuickFixCallback = null;
+    private record QuickFixRequest(ClaudeSession session, String prompt, QuickFixTarget target, MessageCallback callback) { }
+    private final AtomicReference<QuickFixRequest> pendingQuickFix = new AtomicReference<>();
     // Reference to the SettingsHandler for clean theme-callback unregistration on dispose.
     private com.github.claudecodegui.handler.SettingsHandler settingsHandler;
     private volatile ClipboardHandler clipboardHandler;
@@ -922,7 +923,7 @@ public class ChatWindowDelegate {
         updateTabStatus(loading ? TabAnswerStatus.ANSWERING : TabAnswerStatus.IDLE);
     }
 
-    public void sendQuickFixMessage(String prompt, boolean isQuickFix, MessageCallback callback) {
+    public void sendQuickFixMessage(String prompt, QuickFixTarget target, MessageCallback callback) {
         ClaudeSession session = host.getSession();
         if (session == null) {
             LOG.warn("QuickFix: Session is null, cannot send message");
@@ -932,53 +933,55 @@ public class ChatWindowDelegate {
             return;
         }
 
-        session.getContextCollector().setQuickFix(isQuickFix);
-
-        if (!host.isFrontendReady()) {
-            LOG.info("QuickFix: Frontend not ready, queuing message for later");
-            pendingQuickFixPrompt = prompt;
-            pendingQuickFixCallback = callback;
-            return;
+        pendingQuickFix.set(new QuickFixRequest(session, prompt, target, callback));
+        if (host.isFrontendReady()) {
+            dispatchPendingQuickFix();
         }
-
-        executeQuickFixInternal(prompt, callback);
     }
 
-    private void executePendingQuickFix(String prompt, MessageCallback callback) {
-        ClaudeSession session = host.getSession();
-        if (session == null || host.isDisposed()) {
-            ApplicationManager.getApplication().invokeLater(() -> {
-                callback.onError("Session not available");
-            });
-            return;
+    private void dispatchPendingQuickFix() {
+        QuickFixRequest request = pendingQuickFix.getAndSet(null);
+        if (request != null) {
+            ApplicationManager.getApplication().executeOnPooledThread(() -> executeQuickFixInternal(request));
         }
-        executeQuickFixInternal(prompt, callback);
     }
 
-    private void executeQuickFixInternal(String prompt, MessageCallback callback) {
-        String escapedPrompt = JsUtils.escapeJs(prompt);
-        host.callJavaScript("addUserMessage", escapedPrompt);
+    private void executeQuickFixInternal(QuickFixRequest request) {
+        ClaudeSession session = request.session();
+        MessageCallback callback = request.callback();
+        if (host.isDisposed() || host.getSession() != session) {
+            return;
+        }
+        host.callJavaScript("addUserMessage", JsUtils.escapeJs(request.prompt()));
         host.callJavaScript("showLoading", "true");
 
-        host.getSession().send(prompt, null, (String) null).thenRun(() -> {
-            // Only the last message's content string is read, and content is immutable,
-            // so the shallow copy is enough — getMessagesSnapshot would deep-copy every
-            // raw tree in the transcript for a value this call never touches.
-            List<ClaudeSession.Message> messages = host.getSession().getMessages();
+        var send = session.sendQuickFix(request.prompt(), request.target());
+        Object owner = session.getState().getTurnOwner();
+        send.whenComplete((ignored, failure) -> uiScheduler.accept(() -> {
+            if (host.isDisposed() || host.getSession() != session || !session.getState().isCurrentTurn(owner)
+                    || session.isManuallyInterrupted()) {
+                return;
+            }
+            if (failure != null) {
+                callback.onError(failure.getMessage());
+                return;
+            }
+            if (session.getError() != null) {
+                // The session already notified the user about the failure.
+                return;
+            }
+            if (!request.target().isCurrent()) {
+                callback.onError(ClaudeCodeGuiBundle.message("quickfix.targetUnavailable"));
+                return;
+            }
+            List<ClaudeSession.Message> messages = session.getMessages();
             if (!messages.isEmpty()) {
                 ClaudeSession.Message last = messages.get(messages.size() - 1);
                 if (last.type == ClaudeSession.Message.Type.ASSISTANT && last.content != null) {
-                    ApplicationManager.getApplication().invokeLater(() -> {
-                        callback.onComplete(SDKResult.success(last.content));
-                    });
+                    callback.onComplete(SDKResult.success(last.content));
                 }
             }
-        }).exceptionally(ex -> {
-            ApplicationManager.getApplication().invokeLater(() -> {
-                callback.onError(ex.getMessage());
-            });
-            return null;
-        });
+        }));
     }
 
     /** A resumed Gateway transport may have lost its last transcript or turn-terminal event. */
@@ -1034,16 +1037,7 @@ public class ChatWindowDelegate {
         }
         host.persistTabSessionState();
 
-        if (this.pendingQuickFixPrompt != null && this.pendingQuickFixCallback != null) {
-            LOG.info("Processing pending QuickFix message after frontend ready");
-            String prompt = this.pendingQuickFixPrompt;
-            MessageCallback callback = this.pendingQuickFixCallback;
-            this.pendingQuickFixPrompt = null;
-            this.pendingQuickFixCallback = null;
-            ApplicationManager.getApplication().executeOnPooledThread(() -> {
-                this.executePendingQuickFix(prompt, callback);
-            });
-        }
+        dispatchPendingQuickFix();
 
         // replayCurrentSessionStateToFrontend already force-fulls the live transcript
         // through the coalescer. A second flush would serialize the same snapshot
