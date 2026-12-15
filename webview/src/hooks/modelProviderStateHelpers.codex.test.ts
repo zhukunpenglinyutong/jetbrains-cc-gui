@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  codexRequiresManualFileReview,
   deriveCodexAccessScopeFromMode,
   effectiveCodexSandboxFromSettings,
+  expectedCodexRuntimeSettings,
   migrateCodexSettingsSnapshot,
 } from './modelProviderStateHelpers';
 
@@ -112,5 +114,56 @@ describe('effectiveCodexSandboxFromSettings', () => {
     expect(effectiveCodexSandboxFromSettings({})).toBeNull();
     expect(effectiveCodexSandboxFromSettings({ sandboxPolicy: { type: 'something-else' } }))
       .toBeNull();
+  });
+});
+
+describe('expectedCodexRuntimeSettings', () => {
+  it('enforces read-only + manual approval only for Suggest Mode (default)', () => {
+    expect(codexRequiresManualFileReview('default')).toBe(true);
+    expect(codexRequiresManualFileReview('plan')).toBe(false);
+    expect(codexRequiresManualFileReview('acceptEdits')).toBe(false);
+    expect(codexRequiresManualFileReview('auto')).toBe(false);
+    expect(codexRequiresManualFileReview('bypassPermissions')).toBe(false);
+
+    expect(expectedCodexRuntimeSettings({
+      permissionMode: 'default',
+      collaborationMode: 'default',
+      approvalPreset: 'full-access',
+      sandboxSelection: 'workspace-write',
+    })).toEqual({
+      collaborationMode: 'default',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'read-only',
+      sandboxPolicyType: 'readOnly',
+    });
+  });
+
+  it('preserves independent approval and sandbox choices for Plan Mode and other modes', () => {
+    expect(expectedCodexRuntimeSettings({
+      permissionMode: 'plan',
+      collaborationMode: 'plan',
+      approvalPreset: 'request',
+      sandboxSelection: 'workspace-write',
+    })).toEqual({
+      collaborationMode: 'plan',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+      sandboxPolicyType: 'workspaceWrite',
+    });
+
+    expect(expectedCodexRuntimeSettings({
+      permissionMode: 'plan',
+      collaborationMode: 'plan',
+      approvalPreset: 'full-access',
+      sandboxSelection: 'danger-full-access',
+    })).toEqual({
+      collaborationMode: 'plan',
+      approvalPolicy: 'never',
+      approvalsReviewer: 'auto_review',
+      sandbox: 'danger-full-access',
+      sandboxPolicyType: 'dangerFullAccess',
+    });
   });
 });

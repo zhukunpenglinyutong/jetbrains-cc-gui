@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,7 @@ const {
   codexSendPersistent,
   codexExecutePlanPersistent,
   codexPreconnectPersistent,
+  codexUpdateSettingsPersistent,
   codexRespondInteractionPersistent,
   codexAbortTurnPersistent,
   codexResetRuntimePersistent,
@@ -110,8 +111,41 @@ test('native auto review stays inside the workspace sandbox', () => {
   assert.equal(settings.sandbox, 'workspace-write');
 });
 
+test('default mode enforces read-only manual file review while plan mode stays independent', () => {
+  for (const extra of [
+    {},
+    { approvalPreset: 'request', sandboxSelection: 'workspace-write' },
+    { approvalPreset: 'full-access', approvalPolicy: 'never', approvalsReviewer: 'auto_review',
+      sandboxSelection: 'danger-full-access' },
+    { sandbox: 'workspace-write' },
+  ]) {
+    const settings = buildTurnSettings({ permissionMode: 'default', ...extra });
+    assert.equal(settings.approvalPolicy, 'on-request');
+    assert.equal(settings.approvalsReviewer, 'user');
+    assert.equal(settings.sandbox, 'read-only');
+  }
+  const planDefault = buildTurnSettings({ permissionMode: 'plan' });
+  assert.equal(planDefault.approvalPolicy, 'on-request');
+  assert.equal(planDefault.approvalsReviewer, 'user');
+  assert.equal(planDefault.sandbox, 'workspace-write');
+
+  const planIndependent = buildTurnSettings({
+    permissionMode: 'plan',
+    approvalPreset: 'full-access',
+    sandboxSelection: 'danger-full-access',
+  });
+  assert.equal(planIndependent.approvalPolicy, 'never');
+  assert.equal(planIndependent.approvalsReviewer, 'auto_review');
+  assert.equal(planIndependent.sandbox, 'danger-full-access');
+
+  const acceptEdits = buildTurnSettings({ permissionMode: 'acceptEdits' });
+  assert.equal(acceptEdits.approvalPolicy, 'on-request');
+  assert.equal(acceptEdits.approvalsReviewer, 'user');
+  assert.equal(acceptEdits.sandbox, 'workspace-write');
+});
+
 test('Ultra selects native delegation in both effort fields without changing access or instructions', () => {
-  for (const permissionMode of ['default', 'plan']) {
+  for (const [permissionMode, expectedSandbox] of [['default', 'read-only'], ['plan', 'workspace-write']]) {
     const settings = buildTurnSettings({ model: 'gpt-6-astra', reasoningEffort: 'ultra', permissionMode });
     assert.equal(settings.effort, 'ultra');
     assert.equal(settings.collaborationMode.settings.reasoning_effort, 'ultra',
@@ -119,18 +153,283 @@ test('Ultra selects native delegation in both effort fields without changing acc
     assert.equal(settings.collaborationMode.mode, permissionMode);
     assert.equal(settings.collaborationMode.settings.developer_instructions, null);
     assert.equal(settings.approvalPolicy, 'on-request');
-    assert.equal(settings.sandbox, 'workspace-write');
+    assert.equal(settings.approvalsReviewer, 'user');
+    assert.equal(settings.sandbox, expectedSandbox);
     assert.equal(settings.multiAgentMode, undefined, 'the deprecated native field must not replace Ultra');
   }
 });
 
-test('an explicit per-turn sandbox selection wins over the mode mapping', () => {
+test('an explicit per-turn sandbox selection wins over the mode mapping for non-default modes', () => {
   const settings = buildTurnSettings({
-    permissionMode: 'default',
+    permissionMode: 'acceptEdits',
     sandboxSelection: 'danger-full-access',
   });
   assert.equal(settings.sandbox, 'danger-full-access');
   assert.equal(settings.approvalPolicy, 'on-request');
+});
+
+test('settings updates enforce read-only manual review only for default mode and preserve it across partial updates', async (context) => {
+  const updateSettings = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  const base = { channelId: 'settings-update-modes', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('permission-settings') };
+
+  await codexUpdateSettingsPersistent({ ...base, settings: {
+    permissionMode: 'default',
+    collaborationMode: 'default',
+    approvalPreset: 'full-access',
+    approvalPolicy: 'never',
+    approvalsReviewer: 'auto_review',
+    sandboxPolicy: { type: 'dangerFullAccess' },
+    sandboxSelection: 'danger-full-access',
+  } });
+  const defaultDesired = updateSettings.mock.calls.at(-1).arguments[0];
+  assert.equal(defaultDesired.sandbox, 'read-only');
+  assert.equal(defaultDesired.sandboxPolicy, undefined);
+  assert.equal(defaultDesired.approvalPolicy, 'on-request');
+  assert.equal(defaultDesired.approvalsReviewer, 'user');
+  assert.equal(defaultDesired.permissionMode, undefined);
+
+  // Partial update/restore omitting permissionMode must keep Suggest Mode read-only.
+  await codexUpdateSettingsPersistent({ ...base, settings: {
+    sandboxSelection: 'workspace-write',
+    sandboxSource: 'user',
+  } });
+  const partialDefaultDesired = updateSettings.mock.calls.at(-1).arguments[0];
+  assert.equal(partialDefaultDesired.sandbox, 'read-only');
+  assert.equal(partialDefaultDesired.approvalPolicy, 'on-request');
+  assert.equal(partialDefaultDesired.approvalsReviewer, 'user');
+
+  // Switching to Plan Mode via a partial update restores the saved non-default sandbox.
+  await codexUpdateSettingsPersistent({ ...base, settings: {
+    permissionMode: 'plan',
+    collaborationMode: 'plan',
+  } });
+  const planRestoredDesired = updateSettings.mock.calls.at(-1).arguments[0];
+  assert.equal(planRestoredDesired.sandbox, 'workspace-write');
+  assert.equal(planRestoredDesired.collaborationMode.mode, 'plan');
+
+  // Plan Mode keeps independent sandbox and approval choices.
+  await codexUpdateSettingsPersistent({ ...base, settings: {
+    permissionMode: 'plan',
+    collaborationMode: 'plan',
+    approvalPreset: 'full-access',
+    sandboxSelection: 'danger-full-access',
+  } });
+  const planIndependentDesired = updateSettings.mock.calls.at(-1).arguments[0];
+  assert.equal(planIndependentDesired.sandbox, 'danger-full-access');
+  assert.equal(planIndependentDesired.approvalPolicy, 'never');
+  assert.equal(planIndependentDesired.approvalsReviewer, 'auto_review');
+
+  await codexUpdateSettingsPersistent({ ...base, permissionMode: 'acceptEdits', settings: {
+    approvalPreset: 'request', sandboxSelection: 'workspace-write',
+  } });
+  const acceptEditsDesired = updateSettings.mock.calls.at(-1).arguments[0];
+  assert.equal(acceptEditsDesired.sandbox, 'workspace-write');
+  assert.equal(acceptEditsDesired.approvalPolicy, 'on-request');
+  assert.equal(acceptEditsDesired.approvalsReviewer, 'user');
+
+  await codexUpdateSettingsPersistent({ ...base, settings: {
+    approvalPreset: 'full-access', sandboxSelection: 'danger-full-access',
+  } });
+  const fullAutoDesired = updateSettings.mock.calls.at(-1).arguments[0];
+  assert.equal(fullAutoDesired.sandbox, 'danger-full-access');
+  assert.equal(fullAutoDesired.approvalPolicy, 'never');
+});
+
+test('a saved sandbox is not replayed over unrelated updates or a new read-only mode', async (context) => {
+  const update = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  const base = { channelId: 'scope-updates', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('permission-settings') };
+  await codexUpdateSettingsPersistent({ ...base, settings: { sandboxSelection: 'danger-full-access' } });
+  await codexUpdateSettingsPersistent({ ...base, settings: { model: 'new-model' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, undefined);
+  await codexUpdateSettingsPersistent({ ...base, permissionMode: 'readOnly' });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'read-only');
+});
+
+test('an implicit full-access default does not become a saved sandbox selection', async (context) => {
+  const update = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  const base = { channelId: 'preset-defaults', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('permission-settings') };
+  await codexUpdateSettingsPersistent({ ...base, settings: { approvalPreset: 'full-access' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'danger-full-access');
+  await codexUpdateSettingsPersistent({ ...base, settings: { approvalPreset: 'sandboxed-auto' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'workspace-write');
+});
+
+for (const preset of ['full-access', 'sandboxed-auto']) {
+  test(`restoring ${preset} and an explicit read-only sandbox works in either order`, async () => {
+    const scope = { permissionMode: 'plan', sandboxSelection: 'read-only', sandboxSource: 'user' };
+    const approval = { permissionMode: 'plan', approvalPreset: preset };
+    for (const [first, second] of [[scope, approval], [approval, scope]]) {
+      const channelId = `${preset}-${first === scope ? 'scope' : 'preset'}-first`;
+      const base = { channelId, cwd: testCwd, codexCommandPrefix: peerCommandPrefix('permission-settings') };
+      await codexUpdateSettingsPersistent({ ...base, settings: first });
+      await codexUpdateSettingsPersistent({ ...base, settings: second });
+      const result = await codexSendPersistent({ ...base, message: 'check restored access' },
+        { titleDependencies: { enabled: async () => false } });
+      assert.equal(result.outcome, 'completed');
+      const item = codexEvents().find(event => event.channelId === channelId && event.kind === 'itemCompleted');
+      const actual = JSON.parse(item.payload.item.text);
+      assert.equal(actual.threadSandbox, 'read-only');
+      assert.equal(actual.sandboxPolicy.type, 'readOnly');
+      assert.equal(actual.approvalPolicy, 'never');
+    }
+  });
+}
+
+test('rejected plans cannot change the permission mode inherited by partial updates', async (context) => {
+  const update = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  const base = { channelId: 'rejected-plan', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('native-items') };
+  await codexSendPersistent({ ...base, permissionMode: 'plan', message: 'plan a change' },
+    { titleDependencies: { enabled: async () => false } });
+  const plan = codexEvents().find(event => event.kind === 'planUpdated' && event.payload.authoritative);
+  await codexUpdateSettingsPersistent({ ...base, settings: { permissionMode: 'default' } });
+  const request = { ...base, threadId: plan.threadId, planItemId: plan.payload.item.id,
+    planText: plan.payload.item.text, permissionMode: 'plan' };
+  await assert.rejects(codexExecutePlanPersistent({ ...request, planItemId: 'stale' }), { code: 'STALE_PLAN' });
+  await codexUpdateSettingsPersistent({ ...base, settings: { sandboxSelection: 'workspace-write' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'read-only');
+
+  context.mock.method(CodexAppServerService.prototype, 'readOnly', async () => { throw new Error('offline'); });
+  await assert.rejects(codexExecutePlanPersistent(request), /offline/);
+  await codexUpdateSettingsPersistent({ ...base, settings: { approvalPreset: 'full-access' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].approvalPolicy, 'on-request');
+});
+
+test('settings changed during plan verification cannot be overwritten by the pending execution', async (context) => {
+  const base = { channelId: 'verification-race', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('native-items') };
+  await codexSendPersistent({ ...base, permissionMode: 'plan', message: 'plan a change' },
+    { titleDependencies: { enabled: async () => false } });
+  const plan = codexEvents().find(event => event.kind === 'planUpdated' && event.payload.authoritative);
+  const request = { ...base, threadId: plan.threadId, planItemId: plan.payload.item.id,
+    planText: plan.payload.item.text, permissionMode: 'plan' };
+  const execute = codexExecutePlanPersistent(request);
+  await codexUpdateSettingsPersistent({ ...base, settings: { permissionMode: 'default' } });
+  await assert.rejects(execute, /settings changed/i);
+  assert.equal(codexEvents().filter(event => event.kind === 'turnStarted').length, 1);
+  const update = context.mock.method(CodexAppServerService.prototype, 'updateSettings');
+  await codexUpdateSettingsPersistent({ ...base, settings: { sandboxSelection: 'workspace-write' } });
+  assert.equal(update.mock.calls.at(-1).arguments[0].sandbox, 'read-only');
+});
+
+test('Suggest -> Plan -> Suggest -> Execute plan prompts for file approval on both accept and decline', async () => {
+  for (const decision of ['accept', 'decline']) {
+    const runDir = mkdtempSync(join(tmpdir(), `codex-plan-exec-${decision}-`));
+    const channelId = `plan-exec-suggest-${decision}`;
+    const base = {
+      channelId,
+      cwd: runDir,
+      codexCommandPrefix: peerCommandPrefix('plan-execute-file-approval'),
+    };
+    const dependencies = { titleDependencies: { enabled: async () => false } };
+
+    // 1. Start in Suggest Mode with the default workspace-write selection.
+    await codexUpdateSettingsPersistent({
+      ...base,
+      settings: {
+        collaborationMode: 'default',
+        approvalPreset: 'request',
+        sandboxSelection: 'workspace-write',
+        sandboxSource: 'default',
+        permissionMode: 'default',
+      },
+    });
+
+    // 2. Switch to Plan Mode and complete a plan that creates a file.
+    await codexUpdateSettingsPersistent({
+      ...base,
+      settings: {
+        collaborationMode: 'plan',
+        approvalPreset: 'request',
+        sandboxSelection: 'workspace-write',
+        sandboxSource: 'default',
+        permissionMode: 'plan',
+      },
+    });
+    const planTurn = await codexSendPersistent({
+      ...base,
+      permissionMode: 'plan',
+      collaborationMode: 'plan',
+      approvalPreset: 'request',
+      sandboxSelection: 'workspace-write',
+      message: 'Plan creating created-by-plan.txt',
+      clientMessageId: `cm-plan-create-${decision}`,
+    }, dependencies);
+    assert.equal(planTurn.outcome, 'completed');
+
+    // 3. Switch back to Suggest Mode using the webview payload shape, followed by a
+    //    partial settings update omitting permissionMode (as during restore/Settings edits).
+    await codexUpdateSettingsPersistent({
+      ...base,
+      settings: {
+        collaborationMode: 'default',
+        approvalPreset: 'request',
+        sandboxSelection: 'workspace-write',
+        sandboxSource: 'default',
+        permissionMode: 'default',
+      },
+    });
+    if (decision === 'decline') {
+      await assert.rejects(codexExecutePlanPersistent({ ...base, threadId: 'th-test-root-0001',
+        planItemId: 'stale', planText: 'Old plan', permissionMode: 'plan' }), { code: 'STALE_PLAN' });
+    }
+    await codexUpdateSettingsPersistent({
+      ...base,
+      settings: {
+        sandboxSelection: 'workspace-write',
+        sandboxSource: 'user',
+      },
+    });
+
+    // 4. Execute the completed plan without passing sandbox overrides; final permissions
+    //    must still enforce read-only + on-request + user and prompt before creating the file.
+    const executing = codexExecutePlanPersistent({
+      ...base,
+      threadId: 'th-test-root-0001',
+      planItemId: 'plan-create-file',
+      planText: 'Create created-by-plan.txt',
+    });
+
+    let approval;
+    const deadline = Date.now() + 5000;
+    while (!approval && Date.now() < deadline) {
+      approval = codexEvents().find(event => event.channelId === channelId
+        && event.kind === 'interactionRequested'
+        && event.payload?.method === 'item/fileChange/requestApproval');
+      if (!approval) await new Promise(resolvePromise => setTimeout(resolvePromise, 15));
+    }
+    assert.ok(approval, `expected item/fileChange/requestApproval before file creation (${decision})`);
+
+    const reply = await codexRespondInteractionPersistent({
+      ...base,
+      rpcId: approval.payload.rpcId,
+      result: { decision },
+    });
+    assert.equal(reply.replied, true);
+    assert.equal((await executing).outcome, 'completed');
+
+    const summaryEvent = codexEvents().filter(event => event.channelId === channelId
+      && event.kind === 'itemCompleted'
+      && event.payload?.item?.type === 'agentMessage').at(-1);
+    assert.ok(summaryEvent, 'expected execution summary item');
+    const summary = JSON.parse(summaryEvent.payload.item.text);
+    assert.equal(summary.sandboxPolicy?.type, 'readOnly');
+    assert.equal(summary.approvalPolicy, 'on-request');
+    assert.equal(summary.approvalsReviewer, 'user');
+    assert.equal(summary.prompted, true);
+    assert.equal(summary.decision, decision);
+
+    const targetPath = join(runDir, 'created-by-plan.txt');
+    if (decision === 'accept') {
+      assert.equal(summary.applied, true);
+      assert.equal(existsSync(targetPath), true);
+      assert.equal(readFileSync(targetPath, 'utf8'), 'created from plan\n');
+    } else {
+      assert.equal(summary.applied, false);
+      assert.equal(existsSync(targetPath), false);
+    }
+
+    await codexResetRuntimePersistent({ ...base, dispose: true });
+  }
 });
 
 test('a warm managed to CLI Login switch resolves missing credentials for the new native child', async () => {

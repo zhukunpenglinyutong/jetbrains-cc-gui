@@ -15,6 +15,7 @@ import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, R
 import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { encodeReviewMessage, parseReviewMessage } from '../utils/markdownReviewMessage';
 import type { ViewMode } from './useModelProviderState';
+import { codexRequiresManualFileReview } from './modelProviderStateHelpers';
 import { parseCodexCommand } from './codexCommandDispatcher';
 import {
   codexModelReasoningEfforts,
@@ -128,7 +129,7 @@ export function useMessageSender({
   geminiSandbox = false,
   codexFastMode,
   codexCollaborationMode = 'default',
-  codexApprovalPreset = 'request',
+  codexApprovalPreset: savedCodexPreset = 'request',
   codexSandboxSelection = 'workspace-write',
   codexNativeAutoReviewAvailable,
   dshPreset,
@@ -157,6 +158,8 @@ export function useMessageSender({
   codexTurnActive = false,
   codexCompactionPending = false,
 }: UseMessageSenderOptions) {
+  // Retry a blocked message when switching to Suggest removes an auto-review conflict.
+  const codexApprovalPreset = codexRequiresManualFileReview(permissionMode) ? 'request' : savedCodexPreset;
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
   const reasoningCapabilitiesUnconfirmed = currentProvider === 'codex' && reasoningEffort === 'ultra'
@@ -419,7 +422,7 @@ export function useMessageSender({
         ...(currentProvider === 'codex' ? {
           codexSettings: {
             collaborationMode: effectivePermissionMode === 'plan' ? 'plan' : codexCollaborationMode,
-            approvalPreset: codexApprovalPreset,
+            approvalPreset: savedCodexPreset,
             sandboxSelection: codexSandboxSelection,
             skills: selectedCodexSkillInputs(text),
           },
@@ -435,7 +438,7 @@ export function useMessageSender({
       // Losing attachments changes the user's task; never retry it as text-only work.
       return false;
     }
-  }, [claudeUltracode, codexApprovalPreset, codexCollaborationMode, codexFastMode, codexNativeAutoReviewAvailable,
+  }, [claudeUltracode, savedCodexPreset, codexCollaborationMode, codexFastMode, codexNativeAutoReviewAvailable,
     codexSandboxSelection, currentProvider, dshPreset, geminiSandbox, ompApprovalMode, selectedModel, reasoningEffort, longContextEnabled]);
 
   /**
@@ -465,11 +468,12 @@ export function useMessageSender({
       return 'blocked';
     }
 
-    // Native automatic review is bounded to a protected sandbox. Keep the
-    // user's desired full-access value visible for correction, but never send
-    // a contradictory combination to the app-server.
+    // Suggest enforces human review and read-only access regardless of saved
+    // preferences. A /plan message can override the picker for this turn.
+    const turnMode = permissionModeOverride ?? permissionMode;
     if (currentProvider === 'codex'
-      && codexApprovalPreset === 'auto'
+      && !codexRequiresManualFileReview(turnMode)
+      && savedCodexPreset === 'auto'
       && codexSandboxSelection === 'danger-full-access') {
       addToast(t('chat.codexSandboxConflict', {
         defaultValue: 'Codex automatic review cannot use danger-full-access. Choose workspace-write or request approval.',
@@ -567,7 +571,7 @@ export function useMessageSender({
       attachments,
       agentInfo,
       fileTagsInfo,
-      permissionModeOverride ?? permissionMode,
+      turnMode,
       (userMessage.raw as { clientMessageId: string }).clientMessageId,
     );
     if (!sent) {
@@ -591,6 +595,8 @@ export function useMessageSender({
     dshPreset,
     ompApprovalMode,
     permissionMode,
+    savedCodexPreset,
+    codexSandboxSelection,
     selectedAgent,
     buildUserContentBlocks,
     sendMessageToBackend,

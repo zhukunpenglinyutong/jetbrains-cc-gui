@@ -205,6 +205,7 @@ export const useAppChatController = ({
   } = useCodexPlanState({
     provider: currentProvider,
     threadId: currentSessionId,
+    permissionMode,
     turnActive: loading || codexTurnActive || codexCompactionPending,
   });
 

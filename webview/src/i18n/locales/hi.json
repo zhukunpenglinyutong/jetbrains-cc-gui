@@ -1220,7 +1220,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "सुझाव मोड में फ़ाइलें केवल पढ़ी जा सकती हैं। बदलाव करने से पहले अनुमति माँगी जाती है। मोड बदलने पर सैंडबॉक्स की सहेजी गई सेटिंग ({{mode}}) बदल सकती है।"
     },
     "hooks": {
       "title": "Hooks",
@@ -2326,8 +2327,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex केवल पढ़ने के लिए सैंडबॉक्स और approval_policy=on-request का उपयोग करता है। फ़ाइलों में बदलाव से पहले अनुमति माँगी जाती है। केवल पढ़ने वाले कमांड बिना पूछे चल सकते हैं और शेल से लिखने के कुछ प्रयास सीधे रोके जा सकते हैं।",
+      "description": "फ़ाइलों में बदलाव से पहले अनुमति माँगी जाती है। केवल पढ़ने वाले कमांड बिना पूछे चल सकते हैं और शेल से लिखने के कुछ प्रयास सीधे रोके जा सकते हैं।"
     },
     "plan": {
       "label": "Plan Mode",

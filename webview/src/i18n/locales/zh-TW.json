@@ -1254,7 +1254,8 @@
       "hint": "This setting only affects Codex process sandboxing and does not change Claude Code permission behavior.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "建議模式使用唯讀權限，修改檔案前會要求確認。切換模式時，已儲存的沙箱設定（{{mode}}）可能會改變。"
     },
     "hooks": {
       "title": "Hooks 管理",
@@ -2369,8 +2370,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex 只讀沙箱 + approval_policy=on-request：修改檔案前會提示確認；只讀指令可直接執行，部分 Shell 寫入可能會被直接拒絕。",
+      "description": "最安全的選項。修改檔案前需要核准；只讀指令無需提示，部分 Shell 寫入可能會被直接拒絕。"
     },
     "plan": {
       "label": "Plan Mode",

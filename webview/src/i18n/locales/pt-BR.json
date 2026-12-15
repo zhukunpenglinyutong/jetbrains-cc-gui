@@ -701,7 +701,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "O modo Sugerir usa acesso somente leitura e solicita aprovação antes de editar arquivos. A configuração salva da sandbox ({{mode}}) pode mudar ao trocar de modo."
     },
     "commit": {
       "title": "IA para Commits",
@@ -2474,8 +2475,8 @@
   "codexModes": {
     "default": {
       "label": "Sugerir (aprovação)",
-      "tooltip": "Codex approval_policy=on-request – solicita antes de editar arquivos ou executar comandos shell.",
-      "description": "Opção mais segura. Cada escrita ou comando requer sua aprovação."
+      "tooltip": "Sandbox read-only do Codex + approval_policy=on-request – solicita aprovação antes de editar arquivos; comandos somente leitura podem ser executados sem confirmação e algumas escritas via shell podem ser negadas diretamente.",
+      "description": "Opção mais segura. Solicita aprovação antes de editar arquivos; comandos somente leitura executam sem confirmação e algumas escritas via shell podem ser negadas diretamente."
     },
     "plan": {
       "label": "Modo Plano",

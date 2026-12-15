@@ -1025,6 +1025,151 @@ export const SCENARIOS = {
       ctx.notify(turnCompleted(TURN_ID));
     },
   },
+
+  /**
+   * Simulates the real Codex CLI sequence: Plan Mode produces a plan to create
+   * a file, then Execute Plan runs a default-mode turn that prompts for file
+   * approval only when effective settings are readOnly + on-request + user.
+   */
+  'plan-execute-file-approval': {
+    async onThreadStart(params, ctx) {
+      ctx.threadCwd = params?.cwd || process.cwd();
+      ctx.threadSandbox = params?.sandbox ?? null;
+      ctx.reply(ctx.currentId, makeThreadStartResponse(params || {}));
+    },
+    async onTurnsList(_params, ctx) {
+      ctx.reply(ctx.currentId, {
+        data: [{
+          id: 'turn-plan-0001',
+          status: 'completed',
+          items: [{
+            id: 'plan-create-file',
+            type: 'plan',
+            text: 'Create created-by-plan.txt',
+            status: 'completed',
+          }],
+        }],
+        nextCursor: null,
+      });
+    },
+    async onTurnStart(params, ctx) {
+      const mode = params?.collaborationMode?.mode
+        ?? ctx.lastThreadSettings?.collaborationMode?.mode
+        ?? 'default';
+      if (mode === 'plan') {
+        const turnId = 'turn-plan-0001';
+        ctx.notify({
+          method: 'turn/started',
+          params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } },
+        });
+        ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+        ctx.notify({
+          method: 'item/completed',
+          params: {
+            threadId: THREAD_ID,
+            turnId,
+            item: {
+              id: 'plan-create-file',
+              type: 'plan',
+              text: 'Create created-by-plan.txt',
+              status: 'completed',
+            },
+          },
+        });
+        ctx.notify(turnCompleted(turnId));
+        return;
+      }
+      const turnId = `turn-exec-${ctx.currentId}`;
+      const sandboxPolicy = params?.sandboxPolicy ?? ctx.lastThreadSettings?.sandboxPolicy ?? null;
+      const approvalPolicy = params?.approvalPolicy ?? ctx.lastThreadSettings?.approvalPolicy ?? null;
+      const approvalsReviewer = params?.approvalsReviewer ?? ctx.lastThreadSettings?.approvalsReviewer ?? null;
+      const sandboxType = typeof sandboxPolicy === 'string' ? sandboxPolicy : sandboxPolicy?.type ?? null;
+      const cwd = params?.cwd || ctx.threadCwd || process.cwd();
+      const targetFile = resolve(cwd, 'created-by-plan.txt');
+
+      ctx.notify({
+        method: 'turn/started',
+        params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } },
+      });
+      ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+
+      const requiresPrompt = sandboxType === 'readOnly'
+        && approvalPolicy === 'on-request'
+        && approvalsReviewer === 'user';
+      let prompted = false;
+      let decision = null;
+      let applied = false;
+
+      if (requiresPrompt) {
+        prompted = true;
+        ctx.notify({
+          method: 'item/started',
+          params: {
+            threadId: THREAD_ID,
+            turnId,
+            item: {
+              id: 'item-plan-file-1',
+              type: 'fileChange',
+              changes: [{
+                path: targetFile,
+                kind: 'add',
+                diff: '+created from plan\n',
+              }],
+            },
+          },
+        });
+        const reqId = ctx.nextServerId();
+        ctx.serverRequest(reqId, 'item/fileChange/requestApproval', {
+          threadId: THREAD_ID,
+          turnId,
+          itemId: 'item-plan-file-1',
+          reason: 'plan file creation requires approval',
+        });
+        const response = await ctx.waitServerResponse(reqId);
+        decision = typeof response === 'string' ? response : response?.decision ?? null;
+        applied = decision === 'accept' || decision === 'acceptForSession';
+        if (applied) {
+          writeFileSync(targetFile, 'created from plan\n', 'utf8');
+        }
+        ctx.notify({
+          method: 'item/completed',
+          params: {
+            threadId: THREAD_ID,
+            turnId,
+            item: {
+              id: 'item-plan-file-1',
+              type: 'fileChange',
+              status: applied ? 'completed' : 'declined',
+            },
+          },
+        });
+      } else {
+        applied = true;
+        writeFileSync(targetFile, 'created from plan\n', 'utf8');
+      }
+
+      ctx.notify({
+        method: 'item/completed',
+        params: {
+          threadId: THREAD_ID,
+          turnId,
+          item: {
+            id: `item-plan-summary-${ctx.currentId}`,
+            type: 'agentMessage',
+            text: JSON.stringify({
+              sandboxPolicy,
+              approvalPolicy,
+              approvalsReviewer,
+              prompted,
+              decision,
+              applied,
+            }),
+          },
+        },
+      });
+      ctx.notify(turnCompleted(turnId));
+    },
+  },
 };
 
 export const SCENARIO_NAMES = Object.keys(SCENARIOS);
@@ -1151,6 +1296,7 @@ class PeerContext {
       return;
     }
     if (method === 'thread/settings/update') {
+      this.lastThreadSettings = { ...(this.lastThreadSettings || {}), ...(params || {}) };
       // Ack the request, then confirm effectiveness via the notification.
       this.reply(id, {});
       this.notify({

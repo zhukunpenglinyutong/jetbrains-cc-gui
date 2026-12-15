@@ -1091,7 +1091,8 @@
       "hint": "该设置仅影响 Codex 进程沙箱，不会改变 Claude Code 的权限策略。",
       "source": "来源：{{source}}",
       "readOnlyTitle": "只读",
-      "readOnlyDesc": "允许查看文件，不写入工作区。"
+      "readOnlyDesc": "允许查看文件，不写入工作区。",
+      "suggestModeReadOnlyHint": "建议模式使用只读权限，修改文件前会请求确认。切换模式时，已保存的沙箱设置（{{mode}}）可能会改变。"
     },
     "commit": {
       "title": "Commit AI",
@@ -2823,8 +2824,8 @@
     "default": {
       "label": "建议模式",
       "shortLabel": "建议",
-      "tooltip": "Codex approval_policy=on-request：执行命令或写文件前都会弹窗确认。",
-      "description": "最安全的选择，每一步都需要你亲自批准。"
+      "tooltip": "Codex 只读沙箱 + approval_policy=on-request：修改文件前会弹窗确认；只读命令可直接执行，部分 Shell 写入可能被沙箱直接拒绝。",
+      "description": "最安全的选择。修改文件前需要批准；只读命令无需确认，部分 Shell 写入可能被直接拒绝。"
     },
     "plan": {
       "label": "规划模式",

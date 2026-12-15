@@ -30,6 +30,7 @@ import {
   buildThinkingUpdatePayload,
   deriveCodexAccessScopeFromMode,
   effectiveCodexSandboxFromSettings,
+  expectedCodexRuntimeSettings,
   resolveProviderModel,
   resolveProviderPermissionMode,
   selectedModelForProvider,
@@ -77,6 +78,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     approvalPreset: CodexApprovalPreset;
     sandboxSelection: CodexSandboxSelection;
     sandboxSource: CodexSandboxSource;
+    permissionMode: PermissionMode;
   }) => {
     const requestId = crypto.randomUUID();
     pendingCodexSettingsRequest.current = requestId;
@@ -116,76 +118,6 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     setCodexSettingsPending(false);
   }, [currentProvider]);
 
-  // Native settings acknowledgements only become effective after the app
-  // server emits thread/settings/updated. Keep that boundary visible to the
-  // UI so a mid-turn selection is presented as “next turn” until confirmed.
-  useEffect(() => {
-    const handleRuntimeEvent = (event: Event) => {
-      const detail = (event as CustomEvent<Record<string, unknown>>).detail;
-      if (currentProvider !== 'codex' || !detail) return;
-      const payload = detail.payload;
-      const runtimeState = payload && typeof payload === 'object'
-        ? (payload as Record<string, unknown>).state : undefined;
-      if (detail.kind === 'runtimeReset' || (detail.kind === 'runtimeStateChanged'
-        && typeof runtimeState === 'string'
-        && ['starting', 'initializing', 'draining', 'stopped', 'failed'].includes(runtimeState))) {
-        setCodexEffectiveSettings(null);
-        return;
-      }
-      if (detail.kind !== 'thread/settings/updated'
-        || (detail.rootThreadId && detail.threadId !== detail.rootThreadId)) return;
-      setCodexEffectiveSettings(payload && typeof payload === 'object' && !Array.isArray(payload)
-        ? payload as Record<string, unknown> : null);
-      const settings = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
-      const collaboration = settings.collaborationMode as { mode?: string } | undefined;
-      const sandbox = settings.sandboxPolicy as { type?: string } | string | undefined;
-      const sandboxType = typeof sandbox === 'string' ? sandbox : sandbox?.type;
-      const expectedSandbox = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[codexSandboxSelection];
-      const expectedPolicy = codexApprovalPreset === 'sandboxed-auto' || codexApprovalPreset === 'full-access' ? 'never' : 'on-request';
-      const expectedReviewer = codexApprovalPreset === 'request' ? 'user' : 'auto_review';
-      const matches = collaboration?.mode === codexCollaborationMode && settings.approvalPolicy === expectedPolicy
-        && settings.approvalsReviewer === expectedReviewer && (sandboxType === expectedSandbox || sandboxType === codexSandboxSelection);
-      if (matches) pendingCodexSettingsRequest.current = null;
-      setCodexSettingsPending((pending) => pending && !matches);
-    };
-    window.addEventListener('codex-runtime-event', handleRuntimeEvent);
-    return () => window.removeEventListener('codex-runtime-event', handleRuntimeEvent);
-  }, [currentProvider, codexApprovalPreset, codexCollaborationMode, codexSandboxSelection]);
-
-  useEffect(() => {
-    const handleSettingsResponse = (event: Event) => {
-      if (currentProvider !== 'codex') return;
-      let detail: unknown = (event as CustomEvent<unknown>).detail;
-      if (typeof detail === 'string') {
-        try { detail = JSON.parse(detail); } catch { return; }
-      }
-      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-      const response = detail as Record<string, unknown>;
-      if (response.requestType !== 'codex_update_settings' || typeof response.error !== 'string'
-        || !pendingCodexSettingsRequest.current || response.requestId !== pendingCodexSettingsRequest.current) return;
-      const requested = response.requestedSettings;
-      if (!requested || typeof requested !== 'object' || Array.isArray(requested)) return;
-      const values = requested as Record<string, unknown>;
-      const expected: Record<string, string> = { collaborationMode: codexCollaborationMode,
-        approvalPreset: codexApprovalPreset, sandboxSelection: codexSandboxSelection };
-      const keys = Object.keys(expected).filter(key => Object.hasOwn(values, key));
-      // A late failure from a previous selection must not clear the current selection's pending state.
-      if (!keys.length || keys.some(key => values[key] !== expected[key])) return;
-      pendingCodexSettingsRequest.current = null;
-      setCodexSettingsPending(false);
-      const errorKey = response.error === 'Codex runtime access is inactive'
-        ? 'toast.codexSettingsRuntimeInactive'
-        : response.error === 'Codex app-server daemon is unavailable' || response.error === 'Codex bridge is unavailable'
-          ? 'toast.codexSettingsServiceUnavailable'
-          : response.error === 'Codex settings update failed' || response.error === 'Codex settings update returned no acknowledgement'
-            ? 'toast.codexSettingsUpdateFailed'
-            : null;
-      addToast(errorKey ? t(errorKey) : response.error, 'error');
-    };
-    window.addEventListener('codex-interaction-response', handleSettingsResponse);
-    return () => window.removeEventListener('codex-interaction-response', handleSettingsResponse);
-  }, [currentProvider, codexApprovalPreset, codexCollaborationMode, codexSandboxSelection, addToast, t]);
-
   // ── Provider-specific sub-hooks ──
   const claude = useClaudeProvider();
   const codex = useCodexProvider();
@@ -217,6 +149,85 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     codexFastMode, setCodexFastMode,
   } = codex;
 
+  // Native settings acknowledgements only become effective after the app
+  // server emits thread/settings/updated. Keep that boundary visible to the
+  // UI so a mid-turn selection is presented as “next turn” until confirmed.
+  useEffect(() => {
+    const handleRuntimeEvent = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail;
+      if (currentProvider !== 'codex' || !detail) return;
+      const payload = detail.payload;
+      const runtimeState = payload && typeof payload === 'object'
+        ? (payload as Record<string, unknown>).state : undefined;
+      if (detail.kind === 'runtimeReset' || (detail.kind === 'runtimeStateChanged'
+        && typeof runtimeState === 'string'
+        && ['starting', 'initializing', 'draining', 'stopped', 'failed'].includes(runtimeState))) {
+        setCodexEffectiveSettings(null);
+        return;
+      }
+      if (detail.kind !== 'thread/settings/updated'
+        || (detail.rootThreadId && detail.threadId !== detail.rootThreadId)) return;
+      setCodexEffectiveSettings(payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? payload as Record<string, unknown> : null);
+      const settings = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+      const collaboration = settings.collaborationMode as { mode?: string } | undefined;
+      const sandbox = settings.sandboxPolicy as { type?: string } | string | undefined;
+      const sandboxType = typeof sandbox === 'string' ? sandbox : sandbox?.type;
+      const expected = expectedCodexRuntimeSettings({
+        permissionMode: codexPermissionMode,
+        collaborationMode: codexCollaborationMode,
+        approvalPreset: codexApprovalPreset,
+        sandboxSelection: codexSandboxSelection,
+      });
+      const matches = collaboration?.mode === expected.collaborationMode
+        && settings.approvalPolicy === expected.approvalPolicy
+        && settings.approvalsReviewer === expected.approvalsReviewer
+        && (sandboxType === expected.sandboxPolicyType || sandboxType === expected.sandbox);
+      if (matches) pendingCodexSettingsRequest.current = null;
+      setCodexSettingsPending((pending) => pending && !matches);
+    };
+    window.addEventListener('codex-runtime-event', handleRuntimeEvent);
+    return () => window.removeEventListener('codex-runtime-event', handleRuntimeEvent);
+  }, [currentProvider, codexPermissionMode, codexApprovalPreset, codexCollaborationMode, codexSandboxSelection]);
+
+  useEffect(() => {
+    const handleSettingsResponse = (event: Event) => {
+      if (currentProvider !== 'codex') return;
+      let detail: unknown = (event as CustomEvent<unknown>).detail;
+      if (typeof detail === 'string') {
+        try { detail = JSON.parse(detail); } catch { return; }
+      }
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+      const response = detail as Record<string, unknown>;
+      if (response.requestType !== 'codex_update_settings' || typeof response.error !== 'string'
+        || !pendingCodexSettingsRequest.current || response.requestId !== pendingCodexSettingsRequest.current) return;
+      const requested = response.requestedSettings;
+      if (!requested || typeof requested !== 'object' || Array.isArray(requested)) return;
+      const values = requested as Record<string, unknown>;
+      const expected: Record<string, string> = {
+        collaborationMode: codexCollaborationMode,
+        approvalPreset: codexApprovalPreset,
+        sandboxSelection: codexSandboxSelection,
+        permissionMode: codexPermissionMode,
+      };
+      const keys = Object.keys(expected).filter(key => Object.hasOwn(values, key));
+      // A late failure from a previous selection must not clear the current selection's pending state.
+      if (!keys.length || keys.some(key => values[key] !== expected[key])) return;
+      pendingCodexSettingsRequest.current = null;
+      setCodexSettingsPending(false);
+      const errorKey = response.error === 'Codex runtime access is inactive'
+        ? 'toast.codexSettingsRuntimeInactive'
+        : response.error === 'Codex app-server daemon is unavailable' || response.error === 'Codex bridge is unavailable'
+          ? 'toast.codexSettingsServiceUnavailable'
+          : response.error === 'Codex settings update failed' || response.error === 'Codex settings update returned no acknowledgement'
+            ? 'toast.codexSettingsUpdateFailed'
+            : null;
+      addToast(errorKey ? t(errorKey) : response.error, 'error');
+    };
+    window.addEventListener('codex-interaction-response', handleSettingsResponse);
+    return () => window.removeEventListener('codex-interaction-response', handleSettingsResponse);
+  }, [currentProvider, codexPermissionMode, codexApprovalPreset, codexCollaborationMode, codexSandboxSelection, addToast, t]);
+
   // The permission mode is app-level state that survives a plugin reinstall,
   // while the access scope lives in webview localStorage, which does not. When
   // the scope was never claimed explicitly (`source === 'default'`, i.e. a wiped
@@ -240,7 +251,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     setCodexSandboxSelection(derived.sandboxSelection);
     submitCodexSettings({ collaborationMode: codexCollaborationMode,
       approvalPreset: derived.approvalPreset, sandboxSelection: derived.sandboxSelection,
-      sandboxSource: codexSandboxSource });
+      sandboxSource: codexSandboxSource, permissionMode: codexPermissionMode });
   }, [currentProvider, codexApprovalPreset, codexPermissionMode, codexSandboxSelection, codexSandboxSource, codexCollaborationMode, submitCodexSettings]);
 
   const {
@@ -413,7 +424,13 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
         sandboxSelection = 'workspace-write';
         sandboxSource = 'user';
       }
-      submitCodexSettings({ collaborationMode, approvalPreset, sandboxSelection, sandboxSource });
+      submitCodexSettings({
+        collaborationMode,
+        approvalPreset,
+        sandboxSelection,
+        sandboxSource,
+        permissionMode: normalizedMode,
+      });
       sendBridgeEvent('set_mode', normalizedMode);
       return;
     }
@@ -469,9 +486,14 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   const handleCodexSandboxSelectionChange = useCallback((mode: CodexSandboxSelection) => {
     setCodexSandboxSelection(mode);
     setCodexSandboxSource('user');
-    submitCodexSettings({ collaborationMode: codexCollaborationMode, approvalPreset: codexApprovalPreset,
-      sandboxSelection: mode, sandboxSource: 'user' });
-  }, [codexCollaborationMode, codexApprovalPreset, submitCodexSettings, setCodexSandboxSelection, setCodexSandboxSource]);
+    submitCodexSettings({
+      collaborationMode: codexCollaborationMode,
+      approvalPreset: codexApprovalPreset,
+      sandboxSelection: mode,
+      sandboxSource: 'user',
+      permissionMode: codexPermissionMode,
+    });
+  }, [codexCollaborationMode, codexApprovalPreset, codexPermissionMode, submitCodexSettings, setCodexSandboxSelection, setCodexSandboxSource]);
 
   const handleModelSelect = useCallback((modelId: string) => {
     if (currentProvider === 'gemini') {

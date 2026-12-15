@@ -1220,7 +1220,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "Le mode Suggestion utilise un accès en lecture seule et demande votre accord avant de modifier les fichiers. Changer de mode peut modifier le réglage enregistré du bac à sable ({{mode}})."
     },
     "hooks": {
       "title": "Hooks",
@@ -2333,8 +2334,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex utilise un bac à sable en lecture seule avec approval_policy=on-request. Il demande votre accord avant de modifier des fichiers. Les commandes de lecture peuvent s’exécuter sans confirmation et certaines écritures du shell peuvent être bloquées directement.",
+      "description": "Demande votre accord avant de modifier les fichiers. Les commandes de lecture peuvent s’exécuter sans confirmation et certaines écritures du shell peuvent être bloquées directement."
     },
     "plan": {
       "label": "Plan Mode",
