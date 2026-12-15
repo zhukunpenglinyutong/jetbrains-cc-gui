@@ -51,6 +51,13 @@ describe('steer transcript projection', () => {
     expect(projectSteerTranscript([answer, early]).map(m => m.content)).toEqual(['first', 'answer']);
   });
 
+  it('places a steer dispatched before any assistant row ahead of the answer', () => {
+    expect(captureSteerBoundary([])).toEqual({ text: '', blockCount: 0 });
+    const early = steer('first', []);
+    const answer = assistant('answer', [text('answer')]);
+    expect(projectSteerTranscript([answer, early]).map(m => m.content)).toEqual(['first', 'answer']);
+  });
+
   it('keeps corrected snapshots, deferred turns and ordinary questions intact', () => {
     const fold = steer('change', [assistant('old', [text('old')])]);
     const reply = assistant('old answer', [text('old answer')]);

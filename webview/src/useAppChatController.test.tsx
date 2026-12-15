@@ -796,9 +796,15 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
   it.each([true, false])('keeps a folded correction before its answer across updates (atResult=%s)', atResult => {
     const { result } = renderSessionController();
     const timestamp = new Date(Date.now() - 8000).toISOString();
+    const rawTimestampAfterSteer = new Date(Date.now() + 1000).toISOString();
     const assistant = (text: string) => ({
       type: 'assistant', content: text, timestamp,
-      raw: { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+      // The live row is created before the steer but Java merges every
+      // assistant frame's raw timestamp, moving it past the steer dispatch.
+      raw: {
+        type: 'assistant', timestamp: rawTimestampAfterSteer,
+        message: { content: [{ type: 'text', text }] },
+      },
     });
     const question = { type: 'user', content: 'old conversation' };
     const rows = () => result.current.controller.mergedMessages.map(message => message.content);
@@ -835,6 +841,57 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     expect(rows()).toEqual([...expected, 'Q2', 'A2']);
     act(() => window.updateMessageTail!(JSON.stringify([assistant('updated A2')]), 5));
     expect(rows()).toEqual([...expected, 'Q2', 'updated A2']);
+  });
+
+  it.each([false, true])('orders a steer before the first non-streaming response (prior steer=%s)', priorSteer => {
+    const { result } = renderSessionController();
+    const history = [
+      { type: 'user', content: 'old conversation' },
+      { type: 'assistant', content: 'old answer', timestamp: Date.now() - 8000 },
+      { type: 'user', content: 'new question', timestamp: Date.now() - 5000 },
+    ];
+    act(() => {
+      window.updateMessages!(JSON.stringify(history));
+      window.showLoading!('true');
+      window.onSteerCapabilities!(JSON.stringify({ sessionId: 'old-session', steer: true }));
+    });
+    // A previous local bubble shifts the assistant index relative to Java's list.
+    if (priorSteer) act(() => result.current.messages.setMessages(prev => [
+      prev[0],
+      {
+        type: 'user', content: 'Use A', timestamp: new Date(Date.now() - 9000).toISOString(),
+        steerId: 'earlier', steered: true, raw: { steered: true },
+      },
+      ...prev.slice(1),
+    ]));
+    const steerId = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    const answer = {
+      type: 'assistant', content: 'Answer to B', timestamp: Date.now() + 1000,
+      raw: { type: 'assistant', timestamp: new Date(Date.now() + 2000).toISOString() },
+    };
+    act(() => window.updateMessages!(JSON.stringify([...history, answer])));
+    const expected = ['old conversation', ...(priorSteer ? ['Use A'] : []), 'old answer', 'new question', 'Use B', 'Answer to B'];
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+
+    const repeated = { type: 'user', content: 'Use B', timestamp: Date.now() + 3000 };
+    act(() => window.updateMessages!(JSON.stringify([...history, answer, repeated])));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual([...expected, 'Use B']);
+  });
+
+  it('replaces a local steer at the tail splice with its persisted row exactly once', () => {
+    const { result } = renderSessionController();
+    start();
+    act(() => { window.onContentDelta!('before'); vi.advanceTimersByTime(50); });
+    const steerId = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    finish();
+    const persisted = { type: 'user', content: 'Use B', raw: { uuid: 'row-b', steered: true, steerId } };
+    act(() => window.updateMessageTail!(JSON.stringify([persisted, { type: 'assistant', content: 'after' }]), 2));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual([
+      'old conversation', 'before', 'Use B', 'after',
+    ]);
+    expect(result.current.messages.messages[2].raw).toMatchObject({ uuid: 'row-b' });
   });
 
   it('keeps streaming deltas on the same backend row across a tool-boundary fold', () => {

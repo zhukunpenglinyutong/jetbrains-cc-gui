@@ -26,6 +26,7 @@ import {
   appendOptimisticMessageIfMissing,
   ensureStreamingAssistantInList,
   getRawUuid,
+  getSteerIdOfMessage,
   isCodexMessageSnapshot,
   isWebviewOnlySteerRow,
   preserveLastAssistantIdentity,
@@ -394,10 +395,14 @@ export function registerMessageCallbacks(
         }
         // Non-streaming case (or streaming hasn't started yet)
         if (!isStreamingRef.current) {
+          // Java has no rows for local steers. Counting them here shifts the
+          // identity matches and can make a new answer look like a shrink,
+          // restoring the steer as a trailing send before it can be ordered.
+          const previousRows = prev.some(isWebviewOnlySteerRow) ? prev.filter(row => !isWebviewOnlySteerRow(row)) : prev;
           // Smart merge: reuse old message objects for performance
           let smartMerged = parsed.map((newMsg, i) => {
-            if (i < prev.length) {
-              const oldMsg = prev[i];
+            if (i < previousRows.length) {
+              const oldMsg = previousRows[i];
               // Preserve frontend-only durationMs across backend updates
               if (typeof oldMsg.durationMs === 'number' && newMsg.type === 'assistant') {
                 newMsg = { ...newMsg, durationMs: oldMsg.durationMs };
@@ -416,8 +421,8 @@ export function registerMessageCallbacks(
           });
 
           if (streamingAtDispatch) smartMerged = stampPendingAssistant(smartMerged, turnAtDispatch);
-          smartMerged = preserveLastAssistantIdentity(prev, smartMerged, findLastAssistantIndex);
-          smartMerged = preserveLatestMessagesOnShrink(prev, smartMerged, options.currentProviderRef.current);
+          smartMerged = preserveLastAssistantIdentity(previousRows, smartMerged, findLastAssistantIndex);
+          smartMerged = preserveLatestMessagesOnShrink(previousRows, smartMerged, options.currentProviderRef.current);
           return finalizeMessageList(prev, appendOptimisticMessageIfMissing(prev, smartMerged));
         }
 
@@ -538,9 +543,10 @@ export function registerMessageCallbacks(
         }
         // Translate Java's index into a webview index: local steer bubbles are kept
         // but consume no backend slot.
-        const prefixLength = hasFullPrefix
-          ? sliceBackendPrefix(prev, prependedCount, baseIndex).length
-          : prependedCount;
+        const prefix = hasFullPrefix
+          ? sliceBackendPrefix(prev, prependedCount, baseIndex)
+          : prev.slice(0, prependedCount);
+        const prefixLength = prefix.length;
         window.__messageBaseIndex = hasFullPrefix ? 0 : baseIndex;
 
         // A nonempty reply cannot be a duplicate tool-only tail. Leave
@@ -560,7 +566,23 @@ export function registerMessageCallbacks(
           }
         }
 
-        let merged = prev.slice(0, prefixLength).concat(tail);
+        // A persisted steer can be the very first row after the splice.
+        // Only its backend copy should survive and count toward future tails.
+        let merged = prefix;
+        if (prefix.some(isWebviewOnlySteerRow)) {
+          const persistedIds = new Set<string>();
+          for (const row of tail) {
+            const id = getSteerIdOfMessage(row);
+            if (id) persistedIds.add(id);
+          }
+          if (persistedIds.size) {
+            merged = prefix.filter(row => {
+              const steerId = isWebviewOnlySteerRow(row) ? row.steerId : undefined;
+              return !steerId || !persistedIds.has(steerId);
+            });
+          }
+        }
+        merged = merged.concat(tail);
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(merged[findLastAssistantIndex(merged)])) {
           return acceptNativeSnapshots(prev, merged, streamingAtDispatch, turnAtDispatch);

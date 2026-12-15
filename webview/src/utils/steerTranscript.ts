@@ -24,9 +24,11 @@ function textOf(row: ClaudeMessage, blocks: ClaudeContentOrResultBlock[]): strin
 }
 
 /** Save the visible position at dispatch. The result receipt can arrive after all the text. */
-export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary | undefined {
+export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary {
   const assistant = messages[precedingAssistant(messages, messages.length)];
-  if (!assistant) return undefined;
+  // An early steer still has a known position. A missing boundary is
+  // reserved for legacy bubbles reconciled by text instead of attempt ID.
+  if (!assistant) return { text: '', blockCount: 0 };
   const blocks = blocksOf(assistant);
   return { text: textOf(assistant, blocks), blockCount: blocks.length };
 }

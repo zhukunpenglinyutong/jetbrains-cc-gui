@@ -21,6 +21,7 @@ import { APP_VERSION } from '../src/version/version';
 
 type QueueTestWindow = Window & typeof globalThis & {
   __sentMessages: string[];
+  __steer?: { steerId: string; sessionId: string };
   __interrupts: number;
   __sentAttachments: Array<Array<{ data: string }>>;
   sendToJava?: (message: string) => void;
@@ -70,6 +71,9 @@ test.beforeEach(async ({ page }) => {
     bridge.__interrupts = 0;
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
+      if (message.startsWith('steer_message:')) {
+        bridge.__steer = JSON.parse(message.slice('steer_message:'.length));
+      }
       if (message === 'interrupt_session:') bridge.__interrupts++;
       if (message.startsWith('create_new_session:')) {
         const { transitionToken } = JSON.parse(message.slice('create_new_session:'.length)) as {
@@ -118,6 +122,42 @@ test('a submission made while the chat is busy is queued instead of sent', async
   expect(await sentMessages(page)).toEqual([]);
   await expect(page.locator('.message-queue')).toBeVisible();
   await expect(page.locator('.input-editable')).toHaveText('');
+});
+
+test('a mid-turn steer leaves the queue and splits the live assistant before stream end', async ({ page }) => {
+  const timestamp = await page.evaluate(() => {
+    const sessionId = 'steer-session';
+    window.setSessionId!(sessionId);
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'Question' }]));
+    window.showLoading!('true');
+    window.onStreamStart!();
+    window.onSteerCapabilities!(JSON.stringify({ sessionId, steer: true }));
+    window.onContentDelta!('Preparing.');
+    return Date.now();
+  });
+  const rows = page.locator('.message .message-content');
+  await expect(rows).toHaveText(['Question', 'Preparing.']);
+  await queueMessage(page, 'Use B');
+  await page.locator('.message-queue-steer').click();
+  await expect(page.locator('.message-steer-badge-pending')).toHaveCount(1);
+  await page.evaluate(timestamp => {
+    const request = (window as QueueTestWindow).__steer;
+    window.onSteerReceipt!(JSON.stringify({ ...request, status: 'folded', atResult: false }));
+    // The SDK timestamps the newest block while Java keeps the row creation time.
+    const text = 'Preparing. Answer to B.';
+    window.updateMessageTail!(JSON.stringify([{
+      type: 'assistant', content: text, timestamp,
+      raw: { timestamp: new Date(Date.now() + 1000).toISOString(), message: { content: [{ type: 'text', text }] } },
+    }]), 1);
+  }, timestamp);
+  await expect(page.locator('.message-queue-item')).toHaveCount(0);
+  await expect(page.locator('.message-steer-badge-delivered')).toHaveCount(1);
+  const expected = ['Question', 'Preparing.', 'Use B', 'Answer to B.'];
+  await expect(rows).toHaveText(expected);
+  await page.evaluate(() => window.onStreamEnd!());
+  await endTurn(page);
+  await expect(rows).toHaveText(expected);
+  expect(await sentMessages(page)).toEqual([]);
 });
 
 test('a session switch during deferred submit never sends the old draft into the new chat', async ({ page }) => {
