@@ -6,6 +6,7 @@ Search by feature or keyword. To interact with a design, open its local `index.h
 
 | Updated 更新日期 | Feature 需求 | Status 状态 | Links 入口与资料 |
 | --- | --- | --- | --- |
+| 2026-12-15 | CLI updates · CLI 一键更新与聊天提醒 | Implemented 已实现 | 采用输入框上沿 · [交互稿](2026-12-15-cli-updates/index.html) · [对话中更新](2026-12-15-cli-updates/index.html#rail-chat-busy) · [CLI 设置](2026-12-15-cli-updates/index.html#rail-settings-ready) |
 | 2026-12-12 | Conversation navigation · 窄栏提问目录与轮次跳转 | Implemented 已实现 | [交互稿](2026-12-12-conversation-navigation/index.html) · 采用对话区左侧目录 |
 | 2026-12-12 | Conversation flow · 对话过程、行内摘要与底部任务 | Implemented 已实现 | [交互稿](2026-12-12-conversation-process/index.html) · [计划与后台任务](2026-12-12-conversation-process/index.html#scene-6) · [提问与审批](2026-12-12-conversation-process/index.html#scene-8) · [11 个 CLI 适配评估](2026-12-12-conversation-process/cli-inline-assessment.md) |
 

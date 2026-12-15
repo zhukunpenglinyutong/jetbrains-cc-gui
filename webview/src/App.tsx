@@ -8,6 +8,7 @@ import {
 } from './hooks';
 import type { MessageListRevealHandle } from './components/ConversationSearch/types';
 import { ToastContainer } from './components/Toast';
+import { CliUpdateProvider } from './components/CliUpdate/CliUpdateProvider';
 import { AppHeader } from './components/AppHeader';
 import { AppSettingsOverlay } from './components/AppSettingsOverlay';
 import { AppChatArea } from './components/AppChatArea';
@@ -79,7 +80,7 @@ const App = () => {
   // ── Chat orchestration: scroll/streaming, session management, bridge window
   // callbacks, message processing/sending, queue, computations, rewind ──
   const {
-    sessionTitle, mergedMessages, getMessageText, getContentBlocks,
+    cliUpdateBusy, sessionTitle, mergedMessages, getMessageText, getContentBlocks,
     findToolResult, getToolResultRaw, subagents, allSubagents, globalTodos,
     filteredFileChanges, rewindableMessages,
     subagentHistoryCtxValue, sessionIdCtxValue,
@@ -125,6 +126,8 @@ const App = () => {
         canRegenerateTitle={model.currentProvider === 'claude'}
       />
 
+      <CliUpdateProvider provider={model.currentProvider} sessionId={sessionIdCtxValue.currentSessionId}
+        busy={cliUpdateBusy} chat={currentView === 'chat'}>
       {currentView === 'settings' ? (
         <AppSettingsOverlay
           currentProvider={model.currentProvider}
@@ -236,6 +239,7 @@ const App = () => {
           onConvertToCliSession={convertToCliSession}
         />
       )}
+      </CliUpdateProvider>
 
       <AppDialogMounts
         showNewSessionConfirm={showNewSessionConfirm}

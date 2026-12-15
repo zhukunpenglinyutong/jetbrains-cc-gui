@@ -232,6 +232,68 @@ async function switchToCodex(page: Page) {
   await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
 }
 
+async function showCodexUpdate(page: Page) {
+  await switchToCodex(page);
+  const editable = page.locator('.input-editable');
+  await editable.fill('unfinished question');
+  const query = () => page.evaluate(() =>
+    (window as InputTestWindow).__bridgeMessages.find(m => m.startsWith('check_cli_update:')));
+  await expect.poll(query).toBeTruthy();
+  const request = JSON.parse((await query())!.slice('check_cli_update:'.length));
+  expect(request).toMatchObject({ id: 'codex', manual: false });
+  await page.evaluate(payload => window.onCliUpdateCheck?.(JSON.stringify({
+    ...payload,
+    result: { currentVersion: '0.177.1', latestVersion: '0.177.4', updateAvailable: true, homebrew: true },
+  })), request);
+  const notice = page.getByRole('complementary', { name: 'CLI update available' });
+  await expect(notice).toContainText('0.177.1 → 0.177.4');
+  await expect(editable).toBeFocused();
+  await expect(page.locator('.messages-container')).not.toContainText('0.177.4');
+  return { notice, editable };
+}
+
+test('Codex update notice preserves the draft and stays out of the transcript', async ({ page }) => {
+  const { notice, editable } = await showCodexUpdate(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await notice.evaluate(el => {
+    const composer = el.nextElementSibling!;
+    const { bottom, left, right } = el.getBoundingClientRect();
+    const box = composer.getBoundingClientRect();
+    return composer.classList.contains('chat-input-box') && el.scrollWidth <= el.clientWidth
+      && Math.abs(left - box.left) < 1 && Math.abs(right - box.right) < 1 && bottom >= box.top;
+  })).toBe(true);
+  await notice.getByRole('button', { name: 'More update options' }).click();
+  await notice.getByRole('button', { name: 'Update details' }).click();
+  await expect(page.getByRole('dialog')).toContainText('brew upgrade --cask codex');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await notice.getByRole('button', { name: 'Remind me in 24 hours' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(editable).toHaveText('unfinished question');
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('Codex update notice waits for the reply and verifies the update without sending the draft', async ({ page }) => {
+  const { notice, editable } = await showCodexUpdate(page);
+  const installs = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('install_cli_update:')));
+  await page.evaluate(() => window.showLoading?.('true'));
+  await notice.getByRole('button', { name: 'Update after reply' }).click();
+  await expect(notice).toContainText('Update queued');
+  expect(await installs()).toEqual([]);
+  await page.evaluate(() => window.showLoading?.('false'));
+  await expect.poll(installs).toHaveLength(1);
+  const payload = JSON.parse((await installs())[0].slice('install_cli_update:'.length));
+  await page.evaluate(request => window.onCliUpdateInstall?.(JSON.stringify({ ...request, status: 'verifying' })), payload);
+  await expect(notice).toContainText('Verifying new version');
+  await page.evaluate(request => window.onCliUpdateInstall?.(JSON.stringify({
+    ...request, status: 'updated', version: '0.177.4',
+  })), payload);
+  await expect(notice).toContainText('Codex CLI updated');
+  await expect(editable).toHaveText('unfinished question');
+  expect(await sentMessages(page)).toEqual([]);
+});
+
 async function emitCodexRuntimeEvent(page: Page, event: Record<string, unknown>) {
   await page.evaluate((payload) => {
     (window as InputTestWindow).onCodexRuntimeEvent?.(JSON.stringify(payload));

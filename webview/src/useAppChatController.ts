@@ -614,6 +614,8 @@ export const useAppChatController = ({
     startupHistoryLoadState,
     // Refs
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef, isUserAtBottomRef,
+    cliUpdateBusy: turnBlocksSend || streamingActive || sessionTransitionPending
+      || messageQueue.some(row => !row.status || row.status === 'queued' || row.status === 'steering'),
     // Message actions
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,

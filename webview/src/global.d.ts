@@ -1042,6 +1042,8 @@ interface Window {
    * Payload is a map of tool id → { id, name, binaryName, installed, version?, path?, error? }.
    */
   updateCliStatus?: (json: string) => void;
+  onCliUpdateInstall?: (json: string) => void;
+  onCliUpdateCheck?: (json: string) => void;
 
   /**
    * Dependency install progress callback

@@ -23,6 +23,7 @@ import {
 } from '../contexts/SubagentContext';
 import { useMessages } from '../contexts/MessagesContext';
 import { useSession } from '../contexts/SessionContext';
+import { CliUpdateNotice } from './CliUpdate';
 import { useUIState } from '../contexts/UIStateContext';
 import { extractMarkdownContent } from '../utils/copyUtils';
 import type { ClaudeMessage, TodoItem, ToolResultBlock } from '../types';
@@ -223,7 +224,7 @@ export const ChatScreen = ({
     previousMessageKeySnapshotRef.current = messageKeySnapshot;
   }, [messageKeySnapshot]);
   const {
-    setSettingsInitialTab, setCurrentView, setSettingsProviderSubTab,
+    currentView, setSettingsInitialTab, setCurrentView, setSettingsProviderSubTab,
     contextInfo, setContextInfo,
     setAddModelDialogOpen,
     addToast,
@@ -231,6 +232,11 @@ export const ChatScreen = ({
     openChangelogDialog,
     searchOpen, setSearchOpen,
   } = useUIState();
+  const openCliSettings = useCallback(() => {
+    setSettingsInitialTab('providers');
+    setSettingsProviderSubTab('cli');
+    setCurrentView('settings');
+  }, [setSettingsInitialTab, setSettingsProviderSubTab, setCurrentView]);
   const { enabled: petEnabled, toggle: togglePet } = useCodexPetPreference();
   const codexPetErrorCount = useMemo(
     () => messages.reduce((count, message) => count + (message.type === 'error' ? 1 : 0), 0),
@@ -409,6 +415,9 @@ export const ChatScreen = ({
       )}
 
       <div className="input-area" ref={inputAreaRef}>
+        {currentView === 'chat' && (
+          <CliUpdateNotice onOpenSettings={openCliSettings} />
+        )}
         <SessionSupplierContext.Provider value={sessionSuppliers}>
           <ChatInputBox
             ref={chatInputRef}
@@ -466,11 +475,7 @@ export const ChatScreen = ({
               setSettingsInitialTab('agents');
               setCurrentView('settings');
             }}
-            onOpenCliSettings={() => {
-              setSettingsInitialTab('providers');
-              setSettingsProviderSubTab('cli');
-              setCurrentView('settings');
-            }}
+            onOpenCliSettings={openCliSettings}
             onOpenPromptSettings={() => {
               setSettingsInitialTab('prompts');
               setCurrentView('settings');

@@ -242,6 +242,19 @@ public class DependencyManager {
         return null;
     }
 
+    /** Use the configured registry, ignoring project npmrc files and disabling background retries. */
+    String queryCliVersion(String packageName) {
+        try {
+            String nodePath = nodeDetector.findNodeExecutable();
+            return queryRegistry(nodePath, getNpmPath(nodePath), "view", packageName + "@latest", "version",
+                    "--global", "--ignore-scripts", "--no-update-notifier", "--fetch-retries=0",
+                    "--fetch-timeout=8000", "--loglevel=error").trim();
+        } catch (Exception e) {
+            LOG.debug("[DependencyManager] CLI update check unavailable", e);
+            return null;
+        }
+    }
+
     public List<String> getAvailableVersions(String sdkId) {
         return getVersionInfo(sdkId).versions();
     }
@@ -328,19 +341,23 @@ public class DependencyManager {
 
     /** Drains both pipes while enforcing the deadline, including a stalled npm registry request. */
     static String runNpmQuery(ProcessBuilder builder, long timeoutMillis) throws Exception {
+        return runProcess(builder, timeoutMillis, "NPM_QUERY");
+    }
+
+    static String runProcess(ProcessBuilder builder, long timeoutMillis, String operation) throws Exception {
         Process process = builder.start();
         CompletableFuture<String> stdout = drainQueryOutput(process.getInputStream());
         CompletableFuture<String> stderr = drainQueryOutput(process.getErrorStream());
         try {
             process.getOutputStream().close();
             if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) {
-                throw new IOException("NPM_QUERY_TIMEOUT");
+                throw new IOException(operation + "_TIMEOUT");
             }
             String output = stdout.get(2, TimeUnit.SECONDS);
             String diagnostic = stderr.get(2, TimeUnit.SECONDS);
             if (process.exitValue() != 0) {
                 Matcher code = Pattern.compile("npm (?:ERR!|error) code ([A-Z0-9_]+)").matcher(diagnostic);
-                throw new IOException("NPM_QUERY_EXIT_" + process.exitValue() + (code.find() ? ": " + code.group(1) : ""));
+                throw new IOException(operation + "_EXIT_" + process.exitValue() + (code.find() ? ": " + code.group(1) : ""));
             }
             return output;
         } catch (InterruptedException error) {
@@ -370,7 +387,7 @@ public class DependencyManager {
             } catch (IOException error) {
                 result.completeExceptionally(error);
             }
-        }, "ccgui-npm-query-output");
+        }, "ccgui-process-output");
         reader.setDaemon(true);
         reader.start();
         return result;
