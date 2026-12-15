@@ -121,6 +121,9 @@ interface Window {
   codexHistoryPageRenderComplete?: () => void;
   __codexHistoryPageInfo?: import('./types').CodexHistoryPageInfo;
 
+  /** Ordered chunks of a prompt index or one independently read historical turn. */
+  receiveHistoryDirectory?: (id: string, index: string, count: string, chunk: string) => void;
+
   // Claude history pagination callbacks
   claudeHistoryPageInfo?: (json: string) => void;
   claudeHistoryPageError?: (json: string) => void;

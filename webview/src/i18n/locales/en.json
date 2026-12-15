@@ -264,8 +264,10 @@
     "streamingConnected": "{{provider}} connected, understanding your question",
     "showEarlierMessages": "Show {{count}} earlier messages",
     "directory": {
+      "earlier": "Load earlier turns",
       "title": "Question directory",
-      "search": "Search questions"
+      "search": "Search questions",
+      "return": "Turn {{number}} · Back to latest messages"
     },
     "showEarlierTurns": "Show {{count}} earlier turns ({{remaining}} loaded turns remaining)",
     "loadEarlierTurns": "Load {{count}} earlier turns from disk ({{remaining}} of {{total}} remaining)",

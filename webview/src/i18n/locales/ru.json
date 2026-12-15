@@ -210,8 +210,10 @@
     "streamingConnected": "{{provider}} обрабатывает запрос",
     "showEarlierMessages": "Показать предыдущие сообщения ({{count}})",
     "directory": {
+      "earlier": "Загрузить предыдущие сообщения",
       "title": "Список вопросов",
-      "search": "Поиск вопросов"
+      "search": "Поиск вопросов",
+      "return": "Ход {{number}} · Вернуться к последним сообщениям"
     },
     "showEarlierTurns": "Показать предыдущие ходы: {{count}} (загружено, осталось: {{remaining}})",
     "loadEarlierTurns": "Загрузить с диска предыдущие ходы: {{count}} (осталось {{remaining}} из {{total}})",

@@ -262,8 +262,10 @@
     "streamingConnected": "AI 已成功连接，正在理解问题",
     "showEarlierMessages": "显示之前的 {{count}} 条消息",
     "directory": {
+      "earlier": "加载更早的对话",
       "title": "提问目录",
-      "search": "查找提问"
+      "search": "查找提问",
+      "return": "第 {{number}} 轮 · 返回最新消息"
     },
     "showEarlierTurns": "显示更早的 {{count}} 轮对话（当前已加载还剩 {{remaining}} 轮）",
     "loadEarlierTurns": "从磁盘加载更早的 {{count}} 轮（共 {{total}} 轮，尚有 {{remaining}} 轮）",

@@ -250,6 +250,7 @@ export function registerHistoryPageCallbacks({
   return () => {
     window.__codexHistoryPageInfo = undefined;
     window.__claudeHistoryPageInfo = undefined;
+    window.dispatchEvent(new Event('history-pages-cleared'));
     for (const pending of pendingCodexHistoryPages.values()) {
       clearTimeout(pending.timeoutId);
     }

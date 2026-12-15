@@ -502,6 +502,7 @@ final class WebviewEventQueue<T> {
         classes.put("beginCodexHistoryPage", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("appendCodexHistoryPageBatch", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE, EventClass.HISTORY_APPEND));
         classes.put("appendCodexHistoryPageChunk", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE, EventClass.HISTORY_APPEND));
+        classes.put("receiveHistoryDirectory", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE, EventClass.HISTORY_APPEND));
         classes.put("completeCodexHistoryPage", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("codexHistoryPageError", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         return Collections.unmodifiableMap(classes);

@@ -158,3 +158,159 @@ test('when all turns fit, the last turn count does not obscure the first questio
   await page.locator('.turn-directory-item').first().click();
   await expect(page.locator('.turn-directory-trigger')).toHaveText(/1\s*\/\s*2/);
 });
+
+test('searches unloaded prompts and seeks only the selected historical turn without moving the disk cursor', async ({ page }) => {
+  const trigger = page.locator('.turn-directory-trigger');
+  const items = page.locator('.turn-directory-item');
+  const preview = page.locator('.directory-history-turn');
+  const input = page.locator('.turn-directory input');
+  await page.evaluate(messages => {
+    window.setSessionId?.('directory-claude');
+    window.updateMessages?.(JSON.stringify(messages));
+    window.sendToJava = line => {
+      const [event] = line.split(':');
+      if (!['load_turn_directory', 'load_history_turn', 'load_claude_history_page'].includes(event)) return;
+      const { requestId, id, turn, beforeTurn } = JSON.parse(line.slice(event.length + 1));
+      const send = (rows: unknown[]) => {
+        const json = JSON.stringify(rows);
+        window.receiveHistoryDirectory?.(requestId, '0', '2', json.slice(0, 20));
+        window.receiveHistoryDirectory?.(requestId, '1', '2', json.slice(20));
+      };
+      if (event === 'load_turn_directory') {
+        send(Array.from({ length: 70 }, (_, i) => ({
+          turn: i, id: 'disk-' + i, text: i === 0 || i === 29 ? 'Duplicate' : 'Earlier ' + (i + 1),
+        })));
+      } else if (event === 'load_history_turn') {
+        document.body.dataset.seek = id + '/' + turn;
+        send([{ type: 'user', content: 'Duplicate', raw: { uuid: id } },
+          { type: 'assistant', content: 'Earlier answer ' + (turn + 1) }]);
+      } else {
+        document.body.dataset.cursor = String(beforeTurn);
+      }
+    };
+  }, conversation(5));
+  await page.evaluate(() => window.claudeHistoryPageInfo?.(JSON.stringify({
+    sessionId: 'directory-claude', fromTurn: 70, totalTurns: 75, hasMore: true,
+  })));
+  await expect(trigger).toHaveText(/75\s*\/\s*75/);
+  await trigger.click();
+  await expect(items).toHaveCount(75);
+  await expect(page.locator('.message.user')).toHaveCount(5);
+  await input.fill('duplicate');
+  await expect(items).toHaveCount(2);
+  await items.last().click();
+  await expect(page.locator('body')).toHaveAttribute('data-seek', 'disk-29/29');
+  await expect(preview).toContainText('Earlier answer 30');
+  await expect(preview.locator('.message.user')).toBeInViewport();
+  await expect(trigger).toHaveText(/30\s*\/\s*75/);
+  await expect(page.locator('.message.user')).toHaveCount(6);
+  await expect(page.locator('body')).not.toHaveAttribute('data-cursor');
+  await trigger.click();
+  await input.fill('Question 2');
+  await input.press('Enter');
+  await expect(preview).toHaveCount(0);
+  await expect(trigger).toHaveText(/72\s*\/\s*75/);
+  await expect(page.locator('.message.user').filter({ hasText: 'Question 2' })).toBeInViewport();
+  await trigger.click();
+  await input.fill('Duplicate');
+  await items.last().click();
+  await preview.locator(':scope > button').click();
+  await expect(preview).toHaveCount(0);
+  await expect(trigger).toHaveText(/75\s*\/\s*75/);
+  await page.locator('.collapsed-messages-indicator').click();
+  await expect(page.locator('body')).toHaveAttribute('data-cursor', '70');
+
+  await page.evaluate(messages => {
+    window.updateMessages?.(JSON.stringify([
+      ...Array.from({ length: 30 }, (_, i) => ({
+        type: 'user', raw: { uuid: 'disk-' + (40 + i) }, content: 'Earlier ' + (41 + i),
+      })), ...messages,
+    ]));
+    window.claudeHistoryPageInfo?.(JSON.stringify({ sessionId: 'directory-claude', fromTurn: 40, totalTurns: 75, hasMore: true }));
+  }, conversation(5));
+  await trigger.click();
+  await expect(items).toHaveCount(75);
+  await input.fill('Earlier 41');
+  await expect(items).toHaveCount(1);
+  await input.press('Enter');
+  await expect(trigger).toHaveText(/41\s*\/\s*75/);
+  await expect(page.locator('.message.user').filter({ hasText: 'Earlier 41' })).toBeInViewport();
+  await expect(page.locator('body')).toHaveAttribute('data-seek', 'disk-29/29');
+});
+
+test('native directory removes overlapping items by identity and discards a late jump after a switch', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('model-selection-state', JSON.stringify({ provider: 'codex' })));
+  await page.reload();
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
+  await page.evaluate(() => {
+    window.sendToJava = line => {
+      if (!line.startsWith('load_turn_directory:') && !line.startsWith('load_history_turn:')) return;
+      const { requestId, id } = JSON.parse(line.slice(line.indexOf(':') + 1));
+      if (!id) {
+        window.receiveHistoryDirectory?.(requestId, '0', '1', JSON.stringify([
+          { turn: 1, id: 'earlier', text: 'Repeated' }, { turn: 0, id: 'newer', text: 'Repeated' },
+        ]));
+      } else {
+        document.body.dataset.pendingDirectory = requestId;
+      }
+    };
+    window.setSessionId?.('native-directory');
+    const info = { sessionId: 'native-directory', pageId: 'native1', mode: 'replace', source: 'native',
+      cursor: 'opaque', hasMore: true, fromTurn: 0, totalTurns: 0, loadedMessageCount: 1 };
+    window.beginCodexHistoryPage?.(JSON.stringify(info));
+    window.appendCodexHistoryPageBatch?.('native1', JSON.stringify([{ type: 'user', content: 'Repeated', raw: { uuid: 'newer' } }]));
+    window.completeCodexHistoryPage?.(JSON.stringify(info));
+  });
+  await page.locator('.turn-directory-trigger').click();
+  const items = page.locator('.turn-directory-item');
+  await expect(items).toHaveCount(2);
+  await items.first().click();
+  await expect(page.locator('body')).toHaveAttribute('data-pending-directory', /.+/);
+  await page.evaluate(() => {
+    window.clearMessages?.();
+    window.setSessionId?.('other-thread');
+    window.updateMessages?.(JSON.stringify([{ type: 'user', content: 'Other thread' }]));
+  });
+  await expect(page.locator('.message.user')).toHaveText(/Other thread/);
+  await page.evaluate(() => window.receiveHistoryDirectory?.(document.body.dataset.pendingDirectory!, '0', '1',
+    JSON.stringify([{ type: 'user', content: 'Previous thread', raw: { uuid: 'earlier' } }])));
+  await expect(page.locator('.message.user')).toHaveCount(1);
+  await expect(page.locator('.directory-history-turn')).toHaveCount(0);
+  await expect(page.locator('.turn-directory-trigger')).toHaveCount(0);
+});
+
+test('large directories keep keyboard navigation and full search with bounded DOM rows', async ({ page }) => {
+  await page.evaluate(messages => {
+    window.setSessionId?.('long-directory');
+    window.updateMessages?.(JSON.stringify(messages));
+    window.sendToJava = line => {
+      if (!line.startsWith('load_turn_directory:')) return;
+      const { requestId } = JSON.parse(line.slice(line.indexOf(':') + 1));
+      window.receiveHistoryDirectory?.(requestId, '0', '1', JSON.stringify(
+        Array.from({ length: 1000 }, (_, i) => ({ id: 'q-' + i, turn: i, text: 'Earlier ' + (i + 1) })),
+      ));
+    };
+  }, conversation(5));
+  await page.evaluate(() => window.claudeHistoryPageInfo?.(JSON.stringify({
+    sessionId: 'long-directory', fromTurn: 1000, totalTurns: 1005, hasMore: true,
+  })));
+  const trigger = page.locator('.turn-directory-trigger');
+  await expect(trigger).toHaveText(/1005\s*\/\s*1005/);
+  await trigger.click();
+  const items = page.locator('.turn-directory-item');
+  const input = page.locator('.turn-directory input');
+  await expect(page.locator('.turn-directory-item[aria-current]')).toBeInViewport();
+  expect(await items.count()).toBeLessThan(50);
+  await input.press('ArrowDown');
+  await expect(items.first()).toBeFocused();
+  await expect(items.first()).toContainText('Earlier 1');
+  await page.keyboard.press('ArrowUp');
+  await expect(input).toBeFocused();
+  await input.press('ArrowUp');
+  await expect(items.last()).toBeFocused();
+  await expect(items.last()).toContainText('Question 5');
+  await input.fill('Earlier 624');
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toBeInViewport();
+  await expect(items).toContainText('Earlier 624');
+});

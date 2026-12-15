@@ -206,8 +206,10 @@
     "streamingConnected": "{{provider}} connecté, en train de comprendre votre question",
     "showEarlierMessages": "Afficher {{count}} messages précédents",
     "directory": {
+      "earlier": "Charger les échanges précédents",
       "title": "Liste des questions",
-      "search": "Rechercher une question"
+      "search": "Rechercher une question",
+      "return": "Tour {{number}} · Revenir aux derniers messages"
     },
     "showEarlierTurns": "Afficher les {{count}} tours précédents ({{remaining}} tours chargés restants)",
     "loadEarlierTurns": "Charger {{count}} tours précédents depuis le disque ({{remaining}} sur {{total}} restants)",

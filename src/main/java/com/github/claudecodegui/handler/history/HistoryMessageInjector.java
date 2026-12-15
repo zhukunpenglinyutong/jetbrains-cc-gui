@@ -9,6 +9,7 @@ import com.github.claudecodegui.provider.codex.CodexHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexNativeHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.HistoryPrompt;
 import com.github.claudecodegui.session.SessionExecutionState;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.util.JsUtils;
@@ -56,6 +57,7 @@ public class HistoryMessageInjector {
     private final HandlerContext context;
     private final AtomicLong sessionLoadGeneration = new AtomicLong();
     private final CodexHistoryPageIndex codexPageIndex = new CodexHistoryPageIndex();
+    private final HistoryTurnDirectory directory;
     private volatile CodexNativeHistoryReader nativeHistoryReader;
     private volatile JsonElement nativeHistoryCursor;
     // A lost WebView batch leaves the UI on the previous cursor. Keep only its
@@ -67,6 +69,7 @@ public class HistoryMessageInjector {
 
     HistoryMessageInjector(HandlerContext context) {
         this.context = context;
+        this.directory = new HistoryTurnDirectory(context, codexPageIndex, sessionLoadGeneration);
         if (context != null && context.getProject() != null) {
             com.intellij.openapi.util.Disposer.register(context.getProject(), this::invalidateCodexHistory);
         }
@@ -105,7 +108,12 @@ public class HistoryMessageInjector {
         this.context.callJavaScript("codexHistoryFullyLoaded", this.context.escapeJs(sessionId));
     }
 
+    void readDirectory(String content, boolean turn) {
+        directory.read(content, turn);
+    }
+
     private void clearNativeCursor() {
+        this.directory.clear();
         this.nativeHistoryReader = null;
         this.nativeHistoryCursor = null;
         this.lastNativeDelivery = null;
@@ -258,6 +266,7 @@ public class HistoryMessageInjector {
                             + new Gson().toJson(transitionToken) + "); }");
                     context.getSession().setProvider("codex");
                     context.getSession().setSessionInfo(threadIdToUse, cwd, transitionToken);
+                    this.directory.bindCodex(threadIdToUse, page);
                     this.nativeHistoryReader = page.nativeReader;
                     this.nativeHistoryCursor = page.cursor;
                     this.codexPageCommitBaseline = context.getSession().getCommittedHistoryLoadCount();
@@ -574,6 +583,7 @@ public class HistoryMessageInjector {
                     }
                     boolean replace = page.cursorReset;
                     if (replace) {
+                        this.directory.bindCodex(requestedSessionId, page);
                         pushRestoredCodexUsage();
                     }
                     this.lastNativeDelivery = page.nativeReader == null ? null
@@ -737,6 +747,7 @@ public class HistoryMessageInjector {
 
     static final class CodexHistoryPage {
         List<JsonObject> messages = new ArrayList<>();
+        List<HistoryPrompt> directory = List.of();
         int fromTurn;
         int toTurn;
         int totalTurns;
@@ -772,6 +783,7 @@ public class HistoryMessageInjector {
         private List<JsonObject> currentTurn;
         private int currentTurnIndex = -1;
         private int totalTurns;
+        private final List<HistoryPrompt> prompts = new ArrayList<>();
 
         private CodexTurnPageCollector(Integer requestedBeforeTurn, int pageSize) {
             this.requestedBeforeTurn = requestedBeforeTurn;
@@ -785,6 +797,9 @@ public class HistoryMessageInjector {
             if (isHumanUserMessage(message)) {
                 finishCurrentTurn();
                 currentTurnIndex = totalTurns++;
+                if (requestedBeforeTurn == null || currentTurnIndex < requestedBeforeTurn) {
+                    prompts.add(HistoryTurnDirectory.codexPrompt(message, currentTurnIndex));
+                }
                 currentTurn = new ArrayList<>();
             }
             if (currentTurn != null) {
@@ -836,6 +851,7 @@ public class HistoryMessageInjector {
                 page.messages.addAll(turn.messages);
             }
             page.fromTurn = recentTurns.isEmpty() ? 0 : recentTurns.getFirst().index;
+            page.directory = List.copyOf(prompts.subList(0, page.fromTurn));
             page.toTurn = totalTurns;
         }
     }

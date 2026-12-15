@@ -204,8 +204,10 @@
     "streamingConnected": "{{provider}} 연결됨, 질문을 이해하는 중",
     "showEarlierMessages": "이전 메시지 {{count}}개 보기",
     "directory": {
+      "earlier": "이전 대화 불러오기",
       "title": "질문 목록",
-      "search": "질문 검색"
+      "search": "질문 검색",
+      "return": "{{number}}번째 대화 · 최신 메시지로 돌아가기"
     },
     "showEarlierTurns": "이전 {{count}}개 대화 턴 표시 (로드된 턴 {{remaining}}개 남음)",
     "loadEarlierTurns": "디스크에서 이전 {{count}}개 턴 불러오기 (전체 {{total}}개 중 {{remaining}}개 남음)",

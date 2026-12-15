@@ -204,8 +204,10 @@
     "streamingConnected": "{{provider}}に接続しました、質問を理解しています",
     "showEarlierMessages": "以前の{{count}}件のメッセージを表示",
     "directory": {
+      "earlier": "以前の会話を読み込む",
       "title": "質問一覧",
-      "search": "質問を検索"
+      "search": "質問を検索",
+      "return": "{{number}} ターン目 · 最新のメッセージに戻る"
     },
     "showEarlierTurns": "前の{{count}}ターンを表示（読み込み済み残り{{remaining}}ターン）",
     "loadEarlierTurns": "ディスクから前の{{count}}ターンを読み込む（全{{total}}ターン中、残り{{remaining}}ターン）",

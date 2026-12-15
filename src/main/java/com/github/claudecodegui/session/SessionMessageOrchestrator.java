@@ -195,6 +195,9 @@ public class SessionMessageOrchestrator {
     private final AtomicInteger liveNarrativeRetryAttempt = new AtomicInteger();
 
     // Claude history pagination state
+    private List<HistoryPrompt> claudeDirectory = List.of();
+    private String directorySessionId;
+    private String directoryCwd;
     private volatile int claudeHistoryFromTurn = 0;
     private volatile int claudeHistoryTotalTurns = 0;
     private volatile boolean claudeHistoryHasMore = false;
@@ -489,6 +492,9 @@ public class SessionMessageOrchestrator {
                         state.setError(null);
                         if (committedHistoryLoad != null) {
                             claudeHistoryVersion++;
+                            claudeDirectory = committedHistoryLoad.directory;
+                            directorySessionId = requestedSessionId;
+                            directoryCwd = requestedCwd;
                             // Publish the cursor only after this transcript is accepted.
                             if (!committedKeptOlderLivePrefix) {
                                 claudeHistoryFromTurn = committedHistoryLoad.fromTurn;
@@ -586,10 +592,12 @@ public class SessionMessageOrchestrator {
         private final boolean hasMore;
         private final boolean cursorReset;
         private final String sessionTitle;
+        private final List<HistoryPrompt> directory;
 
         private ClaudeHistoryLoad(List<JsonObject> messages, JsonObject page) {
             this.messages = messages;
             this.paged = page != null;
+            this.directory = HistoryPrompt.claudeDirectory(page);
             this.fromTurn = page != null ? requirePageInt(page, "fromTurn") : 0;
             this.totalTurns = page != null ? requirePageInt(page, "totalTurns") : 0;
             this.hasMore = page != null && requirePageBoolean(page, "hasMore");
@@ -767,6 +775,11 @@ public class SessionMessageOrchestrator {
                     } else {
                         this.state.prependMessages(newMessages);
                     }
+                    if (historyLoad.cursorReset) {
+                        this.claudeDirectory = historyLoad.directory;
+                        this.directorySessionId = sessionId;
+                        this.directoryCwd = cwd;
+                    }
                     this.claudeHistoryVersion++;
                     this.claudeHistoryFromTurn = historyLoad.fromTurn;
                     this.claudeHistoryHasMore = historyLoad.hasMore && historyLoad.fromTurn > 0;
@@ -838,6 +851,17 @@ public class SessionMessageOrchestrator {
             }
         }
         return true;
+    }
+
+    /** Only expose the index of the transcript accepted by this session. */
+    public List<HistoryPrompt> earlierClaudePrompts(String sessionId, String cwd) {
+        synchronized (state.getMessageStateLock()) {
+            if (!recognizesClaudeHistorySession(sessionId, cwd) || !Objects.equals(directorySessionId, sessionId)
+                    || !Objects.equals(directoryCwd, cwd)) {
+                return List.of();
+            }
+            return claudeDirectory;
+        }
     }
 
     private boolean recognizesClaudeHistorySession(String sessionId, String cwd) {

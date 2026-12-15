@@ -237,8 +237,10 @@
     "streamingConnected": "AI 已成功連接，正在理解問題",
     "showEarlierMessages": "顯示之前的 {{count}} 則訊息",
     "directory": {
+      "earlier": "載入更早的對話",
       "title": "提問目錄",
-      "search": "搜尋提問"
+      "search": "搜尋提問",
+      "return": "第 {{number}} 輪 · 返回最新訊息"
     },
     "showEarlierTurns": "顯示更早的 {{count}} 輪對話（目前已載入尚餘 {{remaining}} 輪）",
     "loadEarlierTurns": "從磁碟載入更早的 {{count}} 輪（共 {{total}} 輪，尚餘 {{remaining}} 輪）",

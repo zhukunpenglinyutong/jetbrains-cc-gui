@@ -8,6 +8,8 @@ import type {
   ChatInputBoxProps,
 } from './ChatInputBox/types';
 import { TurnDirectory } from './TurnDirectory';
+import { HistoryTurn } from './HistoryTurn';
+import { useHistoryDirectory } from '../hooks/useHistoryDirectory';
 import { MessageList, type TurnWindow } from './MessageList';
 import { ScrollControl } from './ScrollControl';
 import { StatusPanel, StatusPanelErrorBoundary } from './StatusPanel';
@@ -211,6 +213,13 @@ export const ChatScreen = ({
     loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
   const sessionThinking = sessionSuppliers.thinkingSettings;
   const [turns, setTurns] = useState<TurnWindow>({ startIndexes: [], hiddenTurns: 0 });
+  const directory = useHistoryDirectory(currentProvider, currentSessionId, turns.page);
+  const returnToLatest = useCallback(() => {
+    directory.clear();
+    isUserAtBottomRef.current = true;
+    const container = messagesContainerRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
+  }, [directory.clear, isUserAtBottomRef, messagesContainerRef]);
   const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
   const messageKeySnapshot = useMemo(
     () => reconcileMessageKeys(
@@ -308,10 +317,11 @@ export const ChatScreen = ({
   return (
     <>
       <div className="messages-shell">
-        {!searchOpen && turns.startIndexes.length > 1 && (
+        {!searchOpen && (turns.startIndexes.length + directory.earlier.length > 1 || !!directory.status) && (
           <TurnDirectory
             key={messageKeySnapshot.scope}
             turns={turns}
+            directory={directory}
             messages={mergedMessages}
             messageKeys={messageKeySnapshot.keys}
             getMessageText={getMessageText}
@@ -360,6 +370,12 @@ export const ChatScreen = ({
                   messagesEndRef={messagesEndRef}
                   onMessageNodeRef={onMessageNodeRef}
                   onTurnWindowChange={setTurns}
+                  earlierPromptCount={directory.earlier.length || undefined}
+                  historyTurn={currentSessionId && directory.selection && (
+                    <HistoryTurn key={directory.selection.prompt.id} selection={directory.selection}
+                      provider={currentProvider} sessionId={currentSessionId}
+                      ordinal={directory.selectedIndex + 1} onReturn={returnToLatest} />
+                  )}
                   onNavigateToProviderSettings={onNavigateToProviderSettings}
                   onNavigateToDependencySettings={handleNavigateToDependencySettings}
                   currentProvider={currentProvider}

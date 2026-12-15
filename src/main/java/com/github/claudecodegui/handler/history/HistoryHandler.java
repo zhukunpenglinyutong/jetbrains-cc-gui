@@ -19,6 +19,8 @@ public class HistoryHandler extends BaseMessageHandler {
             "load_session",
             "load_codex_history_page",
             "load_claude_history_page",
+            "load_turn_directory",
+            "load_history_turn",
             "delete_session",  // Delete session
             "delete_sessions", // Batch delete sessions
             "export_session",  // Export session
@@ -141,6 +143,10 @@ public class HistoryHandler extends BaseMessageHandler {
             case "load_codex_history_page":
                 LOG.debug("[HistoryHandler] Processing: load_codex_history_page");
                 historyMessageInjector.loadEarlierCodexHistoryPage(content);
+                return true;
+            case "load_turn_directory":
+            case "load_history_turn":
+                historyMessageInjector.readDirectory(content, "load_history_turn".equals(type));
                 return true;
             case "load_claude_history_page":
                 LOG.debug("[HistoryHandler] Processing: load_claude_history_page");

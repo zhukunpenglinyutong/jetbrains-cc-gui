@@ -206,8 +206,10 @@
     "streamingConnected": "{{provider}} conectado, entendendo sua pergunta",
     "showEarlierMessages": "Mostrar {{count}} mensagens anteriores",
     "directory": {
+      "earlier": "Carregar turnos anteriores",
       "title": "Lista de perguntas",
-      "search": "Buscar perguntas"
+      "search": "Buscar perguntas",
+      "return": "Turno {{number}} · Voltar às mensagens mais recentes"
     },
     "showEarlierTurns": "Mostrar {{count}} turnos anteriores (restam {{remaining}} carregados)",
     "loadEarlierTurns": "Carregar {{count}} turnos anteriores do disco (restam {{remaining}} de {{total}})",

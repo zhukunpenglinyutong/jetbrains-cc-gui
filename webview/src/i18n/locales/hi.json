@@ -206,8 +206,10 @@
     "streamingConnected": "{{provider}} कनेक्ट हो गया, आपके प्रश्न को समझ रहा है",
     "showEarlierMessages": "{{count}} पुराने संदेश दिखाएं",
     "directory": {
+      "earlier": "पिछली बातचीत लोड करें",
       "title": "प्रश्न सूची",
-      "search": "प्रश्न खोजें"
+      "search": "प्रश्न खोजें",
+      "return": "चरण {{number}} · नवीनतम संदेशों पर लौटें"
     },
     "showEarlierTurns": "पहले के {{count}} संवाद दौर दिखाएं ({{remaining}} लोड किए हुए शेष)",
     "loadEarlierTurns": "डिस्क से पहले के {{count}} दौर लोड करें ({{total}} में से {{remaining}} शेष)",

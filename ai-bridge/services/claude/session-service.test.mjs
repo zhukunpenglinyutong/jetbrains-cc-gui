@@ -564,6 +564,50 @@ test('buildSessionMessagesPagePayload never splits a turn across pages', () => {
   }
 });
 
+test('bookkeeping rows do not create a phantom prompt before the first question', (t) => {
+  const { tempDir, file } = writeTurnFixture(0);
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const rows = [
+    { type: 'system', uuid: 'setup' },
+    { type: 'user', uuid: 'auto', origin: { kind: 'peer' }, message: { content: 'status' } },
+    { type: 'user', uuid: 'receipt', message: { content: [{ type: 'tool_result', tool_use_id: 't' }] } },
+  ];
+  fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const empty = buildSessionMessagesPagePayload(file);
+  assert.equal(empty.totalTurns, 0);
+  assert.deepEqual(empty.messages, rows);
+  fs.appendFileSync(file, JSON.stringify({ type: 'user', uuid: 'first', message: { content: 'Question' } }));
+  const first = buildSessionMessagesPagePayload(file, null, 1);
+  assert.equal(first.totalTurns, 1);
+  assert.equal(first.hasMore, false);
+  assert.equal(first.messages.length, 4);
+});
+
+test('Claude pages count human prompts and keep a long tool chain with its question', (t) => {
+  const { tempDir, file } = writeTurnFixture(1);
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const rows = [];
+  for (let i = 0; i < 30; i++) {
+    rows.push({ type: 'assistant', uuid: 'call' + i, message: { content: [{ type: 'tool_use', id: 't' + i }] } },
+      { type: 'user', uuid: 'result' + i, message: { content: [{ type: 'tool_result', tool_use_id: 't' + i, content: 'private result' }] } });
+  }
+  rows.push({ type: 'user', uuid: 'image', message: { content: [{ type: 'image', source: { data: 'private image' } }] } },
+    { type: 'user', uuid: 'repeat', message: { content: 'q0' } });
+  fs.appendFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+
+  const latest = buildSessionMessagesPagePayload(file, null, 1);
+  assert.equal(latest.totalTurns, 3);
+  assert.equal(latest.fromTurn, 2);
+  assert.deepEqual(latest.directory, [
+    { turn: 0, id: 'u0', content: 'q0' },
+    { turn: 1, id: 'image', content: [{ type: 'image' }] },
+  ]);
+  const first = buildSessionMessagesPagePayload(file, 1, 1);
+  assert.equal(first.messages.length, 62);
+  assert.equal(first.messages.at(-1).uuid, 'result29');
+  assert.equal(first.directory, undefined);
+});
+
 test('history pagination keeps the compact boundary, summary and slash command together', (t) => {
   const { tempDir, file } = writeTurnFixture(2);
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
