@@ -1,5 +1,6 @@
 package com.github.claudecodegui.ui.toolwindow;
 
+import com.github.claudecodegui.session.QuickFixTarget;
 import com.github.claudecodegui.action.SendShortcutSync;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.history.HistoryHandler;
@@ -2359,8 +2360,8 @@ public class ClaudeChatWindow {
         chatWindowDelegate.updateTabLoadingState(loading);
     }
 
-    public void sendQuickFixMessage(String prompt, boolean isQuickFix, MessageCallback callback) {
-        chatWindowDelegate.sendQuickFixMessage(prompt, isQuickFix, callback);
+    public void sendQuickFixMessage(String prompt, QuickFixTarget target, MessageCallback callback) {
+        chatWindowDelegate.sendQuickFixMessage(prompt, target, callback);
     }
 
     /** Execute raw JavaScript through the same ordered webview queue as callback events. */

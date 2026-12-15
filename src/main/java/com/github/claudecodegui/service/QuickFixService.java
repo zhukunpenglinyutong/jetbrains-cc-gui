@@ -1,6 +1,8 @@
 package com.github.claudecodegui.service;
 
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
+import com.github.claudecodegui.session.QuickFixTarget;
 import com.intellij.diff.DiffContentFactory;
 import com.intellij.diff.DiffManager;
 import com.intellij.diff.contents.DiffContent;
@@ -28,7 +30,8 @@ public class QuickFixService {
     // Maximum response size to process with regex (1MB)
     private static final int MAX_RESPONSE_SIZE = 1024 * 1024;
 
-    public static void handleAIResponse(Project project, Editor editor, String response) {
+    public static void handleAIResponse(Project project, QuickFixTarget target, String response) {
+        Editor editor = target.editor();
         // Guard against extremely large responses that could cause regex performance issues
         if (response == null || response.isEmpty()) {
             LOG.warn("Quick Fix: Empty response received");
@@ -47,11 +50,10 @@ public class QuickFixService {
         }
 
         // Extract code block
-        Pattern pattern = Pattern.compile("```(?:java|javascript|typescript|js|ts|html|css|python|py)?\\s*([\\s\\S]*?)```");
+        Pattern pattern = Pattern.compile("```(?:[\\w.+#-]*[ \\t]*\\R)?([\\s\\S]*?)```");
         Matcher matcher = pattern.matcher(processedResponse);
 
         if (matcher.find()) {
-            final String newCode = matcher.group(1).trim();
             final com.intellij.openapi.editor.SelectionModel selectionModel = editor.getSelectionModel();
 
             final String oldCode;
@@ -72,13 +74,14 @@ public class QuickFixService {
                 LOG.info("Quick Fix: Using full file for diff");
             }
 
+            final String newCode = replacementText(matcher.group(1), oldCode);
             ApplicationManager.getApplication().invokeLater(() -> {
                 // Warn user if response was truncated - code block may be incomplete
                 if (wasTruncated) {
                     ClaudeNotifier.showWarning(project,
                         "Response was truncated due to size limit. The suggested code may be incomplete.");
                 }
-                showDiffAndApply(project, editor, oldCode, newCode, startOffset, endOffset);
+                showDiffAndApply(project, target, oldCode, newCode, startOffset, endOffset);
             });
         } else {
             // No code block found
@@ -96,8 +99,18 @@ public class QuickFixService {
         ClaudeNotifier.clearStatus(project);
     }
 
-    private static void showDiffAndApply(Project project, Editor editor, String oldCode, String newCode, int startOffset, int endOffset) {
-        Document document = editor.getDocument();
+    // A fence ends on its own line. Preserve indentation and the original range's line boundary.
+    static String replacementText(String block, String original) {
+        String text = block.replace("\r\n", "\n").replace('\r', '\n');
+        if (original != null && original.endsWith("\n")) {
+            return text.endsWith("\n") ? text : text + "\n";
+        }
+        return text.endsWith("\n") ? text.substring(0, text.length() - 1) : text;
+    }
+
+    private static void showDiffAndApply(Project project, QuickFixTarget target, String oldCode, String newCode, int startOffset, int endOffset) {
+        if (project.isDisposed() || target.editor().isDisposed()) { return; }
+        Document document = target.editor().getDocument();
         VirtualFile file = FileDocumentManager.getInstance().getFile(document);
         if (file == null) { return; }
         
@@ -143,6 +156,11 @@ public class QuickFixService {
             
             if (result == Messages.OK) {
                 WriteCommandAction.runWriteCommandAction(project, "Apply Claude Quick Fix", null, () -> {
+                    // The diff and confirmation dialogs can outlive the original selection.
+                    if (!target.isCurrent()) {
+                        ClaudeNotifier.showError(project, ClaudeCodeGuiBundle.message("quickfix.targetUnavailable"));
+                        return;
+                    }
                     document.replaceString(startOffset, endOffset, newCode);
                 });
             }

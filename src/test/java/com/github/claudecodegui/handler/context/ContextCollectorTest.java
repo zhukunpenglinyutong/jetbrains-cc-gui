@@ -50,6 +50,14 @@ public class ContextCollectorTest {
         assertEquals("code", result.getAsJsonObject("currentWindow").get("content").getAsString());
     }
 
+    @Test
+    public void expiredWorkspaceScanSkipsProjectServices() {
+        Project project = (Project) Proxy.newProxyInstance(Project.class.getClassLoader(),
+                new Class<?>[]{Project.class}, (proxy, method, args) -> { throw new AssertionError(method); });
+        assertEquals(0, WorkspaceContextCollector.collectWorkspaceContext(
+                project, ContextCollector.computeDeadlineNanos(0L)).size());
+    }
+
     /** Checks monotonic deadline boundaries. */
     @Test
     public void computeDeadlineNanosAndIsDeadlineExceededRespectBudget() {

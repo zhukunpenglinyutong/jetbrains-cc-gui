@@ -207,6 +207,10 @@ sourceSets {
 }
 
 tasks.withType(Test).configureEach {
+    // Only the Java reflection signature test requires the optional collector.
+    if (project.sourceSets.main.java.excludes.contains('**/JavaContextCollector.java')) {
+        filter.excludeTestsMatching('com.github.claudecodegui.handler.context.ContextCollectorTest.javaContextCollectorReflectionSignaturesMatchContextCollector')
+    }
     // Configuration fixtures must never inherit the host CLI data directory.
     environment 'CODEX_HOME', ''
 }

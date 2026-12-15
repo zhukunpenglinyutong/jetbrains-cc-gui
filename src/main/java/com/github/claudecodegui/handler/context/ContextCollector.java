@@ -66,7 +66,7 @@ public class ContextCollector {
                     "com.github.claudecodegui.handler.context.PythonContextCollector");
                 collectPythonContextMethod = pythonCollectorClass.getMethod(
                     "collectPythonContext",
-                    JsonObject.class, Editor.class, Project.class, PsiFile.class, Document.class);
+                    JsonObject.class, Editor.class, Project.class, PsiFile.class, Document.class, long.class);
             } catch (Exception e) {
                 LOG.warn("Failed to load PythonContextCollector: " + e.getMessage());
             }
@@ -128,7 +128,7 @@ public class ContextCollector {
                     return semanticData;
                 }
             }
-            semanticData.add("currentWindow", this.getCodeWindow(editor, document));
+            semanticData.add("currentWindow", getCodeWindow(editor, document));
 
         } catch (Throwable t) {
             rethrowIfCanceled(t);
@@ -159,7 +159,7 @@ public class ContextCollector {
         if (PYTHON_PLUGIN_AVAILABLE && collectPythonContextMethod != null) {
             try {
                 if (isPythonFile(psiFile)) {
-                    collectPythonContextMethod.invoke(null, semanticData, editor, project, psiFile, document);
+                    collectPythonContextMethod.invoke(null, semanticData, editor, project, psiFile, document, deadlineNanos);
                 }
             } catch (Throwable t) {
                 rethrowIfCanceled(t);
@@ -299,7 +299,8 @@ public class ContextCollector {
         return isDeadlineExceeded(deadlineNanos);
     }
 
-    private JsonObject getCodeWindow(Editor editor, Document document) {
+    /** Read a local code window without resolving PSI. */
+    public static JsonObject getCodeWindow(Editor editor, Document document) {
         JsonObject window = new JsonObject();
         try {
             int totalLines = document.getLineCount();
