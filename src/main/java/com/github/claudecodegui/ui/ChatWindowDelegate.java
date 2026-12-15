@@ -126,6 +126,7 @@ public class ChatWindowDelegate {
         HandlerContext.JsSender captureJavaScriptExecutor();
 
         Content getParentContent();
+        boolean hasCustomTabName();
         String getOriginalTabName();
         void setOriginalTabName(String name);
         String getSessionId();
@@ -175,6 +176,8 @@ public class ChatWindowDelegate {
     private final AtomicBoolean executionUpdateQueued = new AtomicBoolean();
     private SessionState observedExecutionOwner;
     private boolean executionObserverDisposed;
+    private String displayedPromptTitle;
+    private String untitledTabName;
     private Content tooltipContent;
     private String previousTooltip;
     private String appliedTooltip;
@@ -234,25 +237,50 @@ public class ChatWindowDelegate {
         SessionState owner = session == null ? null : session.getState();
         if (owner != observedExecutionOwner) {
             if (observedExecutionOwner != null) {
-                observedExecutionOwner.setExecutionChangeListener(null);
+                observedExecutionOwner.setTabChangeListener(null);
             }
             observedExecutionOwner = owner;
             if (owner != null) {
-                owner.setExecutionChangeListener(this::queueExecutionRefresh);
+                owner.setTabChangeListener(this::queueTabRefresh);
             }
         }
-        queueExecutionRefresh();
+        queueTabRefresh();
     }
 
-    private void queueExecutionRefresh() {
+    private void queueTabRefresh() {
         if (!host.isDisposed() && executionUpdateQueued.compareAndSet(false, true)) {
             uiScheduler.accept(() -> {
                 executionUpdateQueued.set(false);
                 if (!host.isDisposed()) {
+                    refreshTabTitle();
                     renderTabIndicator();
                 }
             });
         }
+    }
+
+    /** Read the current binding on the EDT, never the previously selected tab or a retired session. */
+    private void refreshTabTitle() {
+        Content content = host.getParentContent();
+        ClaudeSession session = host.getSession();
+        if (content == null || session == null) {
+            return;
+        }
+        String title = session.getState().getFirstPromptTitle();
+        if (java.util.Objects.equals(title, displayedPromptTitle)) {
+            return;
+        }
+        displayedPromptTitle = title;
+        if (host.hasCustomTabName()) {
+            return;
+        }
+        if (untitledTabName == null) {
+            untitledTabName = content.getDisplayName();
+        }
+        String name = title != null ? title : untitledTabName;
+        content.setDisplayName(name);
+        host.setOriginalTabName(name);
+        host.persistTabSessionState();
     }
 
     // Rebinding a provider, runtime or history replaces this object. An ID assigned
@@ -357,11 +385,7 @@ public class ChatWindowDelegate {
     }
 
     public void refreshTabIndicator() {
-        uiScheduler.accept(() -> {
-            if (!host.isDisposed()) {
-                renderTabIndicator();
-            }
-        });
+        queueTabRefresh();
     }
 
     /**
@@ -1270,7 +1294,7 @@ public class ChatWindowDelegate {
         synchronized (this) {
             executionObserverDisposed = true;
             if (observedExecutionOwner != null) {
-                observedExecutionOwner.setExecutionChangeListener(null);
+                observedExecutionOwner.setTabChangeListener(null);
                 observedExecutionOwner = null;
             }
         }

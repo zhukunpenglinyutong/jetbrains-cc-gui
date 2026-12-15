@@ -8,7 +8,9 @@ import com.github.claudecodegui.ui.detached.DetachedWindowManager;
 import com.github.claudecodegui.util.JcefClassAvailability;
 import com.github.claudecodegui.util.JcefMissingGuidance;
 import com.github.claudecodegui.util.PlatformUtils;
+import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
+import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
@@ -28,6 +30,7 @@ import org.jetbrains.annotations.NotNull;
 
 import javax.swing.*;
 import java.awt.*;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -93,7 +96,7 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         }
 
         ContentManager contentManager = toolWindow.getContentManager();
-        int maxNumber = 0;
+        int maxNumber = contentManager.getContentCount();
 
         for (Content content : contentManager.getContents()) {
             String displayName = content.getDisplayName();
@@ -115,6 +118,22 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         }
 
         return TAB_NAME_PREFIX + (maxNumber + 1);
+    }
+
+    /** Both the IDE toolbar and the webview open a fresh conversation, not a saved tab slot. */
+    public static void createNewTab(@NotNull Project project, @NotNull ToolWindow toolWindow) {
+        ContentManager manager = toolWindow.getContentManager();
+        ClaudeChatWindow source = getChatWindowForContent(manager.getSelectedContent());
+        ClaudeChatWindow window = new ClaudeChatWindow(project, true);
+        window.inheritSessionPreferencesFrom(source != null ? source : getChatWindow(project));
+
+        Content content = ContentFactory.getInstance().createContent(window.getContent(), getNextTabName(toolWindow), false);
+        content.setCloseable(true);
+        content.setDisposer(window::dispose);
+        manager.addContent(content);
+        window.setParentContent(content);
+        manager.setSelectedContent(content);
+        toolWindow.show(null);
     }
 
     static void registerWindow(Project project, ClaudeChatWindow window) {
@@ -339,27 +358,24 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             });
         }
 
+        ActionManager actions = ActionManager.getInstance();
+        List<AnAction> titleActions = new ArrayList<>();
+        AnAction newTabAction = actions.getAction("ClaudeCodeGUI.CreateNewTabAction");
+        if (newTabAction != null) {
+            titleActions.add(newTabAction);
+        }
         if (PlatformUtils.isPluginDevMode()) {
-            com.intellij.openapi.actionSystem.AnAction devToolsAction =
-                    com.intellij.openapi.actionSystem.ActionManager.getInstance()
-                            .getAction("ClaudeCodeGUI.OpenDevToolsAction");
+            AnAction devToolsAction = actions.getAction("ClaudeCodeGUI.OpenDevToolsAction");
             if (devToolsAction != null) {
-                toolWindow.setTitleActions(java.util.List.of(devToolsAction));
+                titleActions.add(devToolsAction);
             }
         }
+        toolWindow.setTitleActions(titleActions);
 
-        com.intellij.openapi.actionSystem.AnAction renameTabAction =
-                com.intellij.openapi.actionSystem.ActionManager.getInstance()
-                        .getAction("ClaudeCodeGUI.RenameTabAction");
-        com.intellij.openapi.actionSystem.AnAction detachTabAction =
-                com.intellij.openapi.actionSystem.ActionManager.getInstance()
-                        .getAction("ClaudeCodeGUI.DetachTabAction");
-        com.intellij.openapi.actionSystem.AnAction saveAsTemplateAction =
-                com.intellij.openapi.actionSystem.ActionManager.getInstance()
-                        .getAction("ClaudeCodeGUI.SaveAsTemplateAction");
-        com.intellij.openapi.actionSystem.AnAction createFromTemplateAction =
-                com.intellij.openapi.actionSystem.ActionManager.getInstance()
-                        .getAction("ClaudeCodeGUI.CreateFromTemplateAction");
+        AnAction renameTabAction = actions.getAction("ClaudeCodeGUI.RenameTabAction");
+        AnAction detachTabAction = actions.getAction("ClaudeCodeGUI.DetachTabAction");
+        AnAction saveAsTemplateAction = actions.getAction("ClaudeCodeGUI.SaveAsTemplateAction");
+        AnAction createFromTemplateAction = actions.getAction("ClaudeCodeGUI.CreateFromTemplateAction");
 
         com.intellij.openapi.actionSystem.DefaultActionGroup gearActions =
                 new com.intellij.openapi.actionSystem.DefaultActionGroup();

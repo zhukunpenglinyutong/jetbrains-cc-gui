@@ -273,7 +273,7 @@ public class HistoryMessageInjector {
                     if (model != null && !model.isBlank()) {
                         context.getSession().setModel(model.trim());
                     }
-                    restoreCodexFrontendMessagesToSessionState(context.getSession().getState(), page.messages);
+                    restoreCodexFrontendMessagesToSessionState(context.getSession().getState(), page);
                     pushRestoredCodexUsage();
                     LOG.info("[HistoryHandler] 恢复 Codex 会话状态: threadId=" + threadIdToUse + " (from sessionId=" + sessionId + "), cwd=" + cwd);
 
@@ -492,6 +492,7 @@ public class HistoryMessageInjector {
             }
             state.replaceMessages(page.cursorReset ? earlier
                     : com.github.claudecodegui.session.CodexHistoryMerger.merge(earlier, state.getMessages()));
+            state.updateHistoryTitle(page.directory, page.partial || page.fromTurn > 0);
         }
         return PageCommit.APPLIED;
     }
@@ -1672,10 +1673,9 @@ public class HistoryMessageInjector {
         return 0;
     }
 
-    private static void restoreCodexFrontendMessagesToSessionState(SessionState state,
-                                                                    List<JsonObject> frontendMessages) {
-        List<ClaudeSession.Message> restoredMessages = new ArrayList<>(frontendMessages.size());
-        for (JsonObject frontendMsg : frontendMessages) {
+    private static void restoreCodexFrontendMessagesToSessionState(SessionState state, CodexHistoryPage page) {
+        List<ClaudeSession.Message> restoredMessages = new ArrayList<>(page.messages.size());
+        for (JsonObject frontendMsg : page.messages) {
             ClaudeSession.Message restoredMessage = toSessionMessage(frontendMsg);
             if (restoredMessage != null) {
                 restoredMessages.add(restoredMessage);
@@ -1683,6 +1683,7 @@ public class HistoryMessageInjector {
         }
         synchronized (state.getMessageStateLock()) {
             state.replaceMessages(restoredMessages);
+            state.updateHistoryTitle(page.directory, page.partial || page.fromTurn > 0);
         }
     }
 

@@ -200,6 +200,7 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
         public String projectPath;
         public String provider;
         public String sessionId;
+        public String firstPromptTitle;
         public String cwd;
         public String model;
         public String permissionMode;
@@ -218,6 +219,7 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
             copy.projectPath = this.projectPath;
             copy.provider = this.provider;
             copy.sessionId = this.sessionId;
+            copy.firstPromptTitle = this.firstPromptTitle;
             copy.cwd = this.cwd;
             copy.model = this.model;
             copy.permissionMode = this.permissionMode;

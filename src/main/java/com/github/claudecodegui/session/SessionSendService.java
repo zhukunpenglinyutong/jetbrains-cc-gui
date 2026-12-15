@@ -138,6 +138,7 @@ public class SessionSendService {
             turnOwner = state.beginTurn();
             pending = new PendingSend(turnOwner);
             state.addMessage(userMessage);
+            state.rememberFirstPrompt(normalizedInput);
             callbackFacade.notifyMessageUpdate(state.getMessages());
         }
 

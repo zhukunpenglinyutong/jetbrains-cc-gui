@@ -63,6 +63,7 @@ public class ChatWindowDelegateUnreadTest {
         final AtomicBoolean showing = new AtomicBoolean(true);
         final AtomicBoolean ready = new AtomicBoolean(true);
         final AtomicBoolean disposed = new AtomicBoolean();
+        final AtomicBoolean customName = new AtomicBoolean();
         final AtomicInteger saves = new AtomicInteger();
         final AtomicReference<ClaudeSession> session = new AtomicReference<>(new ClaudeSession(null, null, null, null));
         final AtomicReference<Tab> tab = new AtomicReference<>(new Tab());
@@ -75,6 +76,7 @@ public class ChatWindowDelegateUnreadTest {
                 new Class<?>[]{ChatWindowDelegate.DelegateHost.class}, (proxy, method, args) -> {
                     switch (method.getName()) {
                         case "getParentContent": return tab.get().content;
+                        case "hasCustomTabName": return customName.get();
                         case "getSession": return session.get();
                         case "getMainPanel": return panel;
                         case "getOriginalTabName": return "AI test";
@@ -95,6 +97,45 @@ public class ChatWindowDelegateUnreadTest {
             delegate.bindExecutionState();
             return next;
         }
+    }
+
+    @Test
+    public void backgroundTabsKeepTheirOwnFirstQuestionAndIgnoreQueuedRetiredTitles() {
+        Fixture left = new Fixture();
+        Fixture right = new Fixture();
+        ClaudeSession first = left.open(null);
+        ClaudeSession second = right.open(null);
+        first.getState().rememberFirstPrompt("first task");
+        second.getState().rememberFirstPrompt("second task");
+        right.selected.set(true);
+        right.drain();
+        left.drain();
+        assertEquals("first task", left.tab.get().name.get());
+        assertEquals("second tas", right.tab.get().name.get());
+        first.getState().rememberFirstPrompt("follow-up");
+        left.delegate.onAssistantActivity();
+        left.drain();
+        assertEquals("first task", left.tab.get().name.get());
+        assertNotNull(left.tab.get().icon.get());
+
+        left.open(null).getState().rememberFirstPrompt("retired");
+        ClaudeSession current = left.open(null);
+        left.drain();
+        assertEquals("AI test", left.tab.get().name.get());
+        current.getState().rememberFirstPrompt("replacement");
+        left.drain();
+        assertEquals("replacemen", left.tab.get().name.get());
+        assertEquals("second tas", right.tab.get().name.get());
+    }
+
+    @Test
+    public void manualRenameWinsEvenIfTheFirstQuestionIsQueued() {
+        Fixture f = new Fixture();
+        f.open(null).getState().rememberFirstPrompt("automatic title");
+        f.tab.get().name.set("manual");
+        f.customName.set(true);
+        f.drain();
+        assertEquals("manual", f.tab.get().name.get());
     }
 
     @Test

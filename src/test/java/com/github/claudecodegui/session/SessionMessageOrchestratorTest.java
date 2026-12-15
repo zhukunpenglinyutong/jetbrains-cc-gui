@@ -2690,6 +2690,7 @@ public class SessionMessageOrchestratorTest {
         orchestrator.loadFromServer().join();
         assertEquals(List.of(new HistoryPrompt(0, "older", "hello"), new HistoryPrompt(1, "image", "")),
                 orchestrator.earlierClaudePrompts("session-directory", "/workspace"));
+        assertEquals("hello", state.getFirstPromptTitle());
         assertEquals(1, state.getMessages().size());
         assertTrue(orchestrator.earlierClaudePrompts("other", "/workspace").isEmpty());
         state.setCwd("/other");

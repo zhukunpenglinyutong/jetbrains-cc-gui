@@ -510,6 +510,7 @@ public class SessionMessageOrchestrator {
                                     committedHistoryLoad.cursorReset || !pagedClaudeLoad,
                                     claudeHistorySessionTitle);
                         }
+                        state.updateHistoryTitle(claudeDirectory, committedHistoryLoad != null && claudeHistoryFromTurn > 0);
                         restoreTokenUsage(committedServerMessages);
                         committedHistoryLoads.incrementAndGet();
                         callbackFacade.notifyMessageUpdate(state.getMessagesSnapshot());
@@ -782,6 +783,7 @@ public class SessionMessageOrchestrator {
                     }
                     this.claudeHistoryVersion++;
                     this.claudeHistoryFromTurn = historyLoad.fromTurn;
+                    this.state.updateHistoryTitle(claudeDirectory, claudeHistoryFromTurn > 0);
                     this.claudeHistoryHasMore = historyLoad.hasMore && historyLoad.fromTurn > 0;
                     this.claudeHistoryTotalTurns = historyLoad.totalTurns;
                     this.claudeHistorySessionTitle = historyLoad.sessionTitle;

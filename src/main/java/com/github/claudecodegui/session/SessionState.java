@@ -133,25 +133,41 @@ public class SessionState {
     // Claims and releases share messageStateLock with history application.
     private volatile Object loadingOwner;
     private volatile Object turnOwner = new Object();
-    private volatile Runnable executionChangeListener;
-    private volatile SessionExecutionState executionState = new SessionExecutionState(this::notifyExecutionChanged);
+    private volatile Runnable tabChangeListener;
+    private volatile SessionExecutionState executionState = new SessionExecutionState(this::notifyTabChanged);
+    private final FirstPromptTitle firstPromptTitle = new FirstPromptTitle(this::notifyTabChanged);
 
     /**
      * The owning chat window installs this listener and clears it on session replacement or disposal.
      * Each window creates its own session and state. Detaching a tab moves the same window.
      * If windows ever share a state, each delegate will need an independent subscription.
      */
-    public void setExecutionChangeListener(Runnable listener) {
-        executionChangeListener = listener;
+    public void setTabChangeListener(Runnable listener) {
+        tabChangeListener = listener;
     }
 
-    private void notifyExecutionChanged() {
-        Runnable listener = executionChangeListener;
+    private void notifyTabChanged() {
+        Runnable listener = tabChangeListener;
         if (listener != null) {
             listener.run();
         }
     }
 
+    public String getFirstPromptTitle() {
+        return firstPromptTitle.get();
+    }
+
+    public void rememberFirstPrompt(String text) {
+        synchronized (messageStateLock) {
+            firstPromptTitle.remember(text);
+        }
+    }
+
+    public void updateHistoryTitle(List<HistoryPrompt> directory, boolean hasEarlierTurns) {
+        synchronized (messageStateLock) {
+            firstPromptTitle.readHistory(directory, hasEarlierTurns, messages);
+        }
+    }
 
     // Message history is also updated by daemon reader and history-loader threads.
     // Every message callback and history replacement takes this lock so a transport
@@ -466,6 +482,8 @@ public class SessionState {
     public void setRestoredSessionId(String sessionId) {
         synchronized (messageStateLock) {
             if (!java.util.Objects.equals(this.sessionId, sessionId)) {
+                // Codex can select another history thread without replacing this SessionState.
+                firstPromptTitle.reset();
                 rebindExecution();
                 this.sessionId = sessionId;
             }
@@ -710,13 +728,13 @@ public class SessionState {
      * history owns it. It never notifies the webview; callers that keep the page must do so.
      */
     private void rebindExecution() {
-        executionState = new SessionExecutionState(this::notifyExecutionChanged);
+        executionState = new SessionExecutionState(this::notifyTabChanged);
         turnOwner = new Object();
         busy = false;
         if (loadingOwner == null) {
             loading = false;
         }
-        notifyExecutionChanged();
+        notifyTabChanged();
     }
 
     public void setSlashCommands(List<String> slashCommands) {
@@ -772,6 +790,7 @@ public class SessionState {
             messageMaterializer.run();
             messageMaterializer = () -> { };
             messages.clear();
+            firstPromptTitle.reset();
         }
     }
 

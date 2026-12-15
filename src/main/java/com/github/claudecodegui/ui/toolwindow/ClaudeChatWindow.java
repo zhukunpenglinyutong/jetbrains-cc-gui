@@ -106,7 +106,7 @@ public class ClaudeChatWindow {
     private Content parentContent;
     private String reviewTargetId = java.util.UUID.randomUUID().toString();
     private boolean allowReviewRecovery;
-    private String originalTabName;
+    private volatile String originalTabName;
     private volatile String sessionId = null;
     // Stable PermissionService routing key, assigned once at construction.
     // Kept separate from sessionId, which is overwritten with AI session IDs
@@ -664,10 +664,7 @@ public class ClaudeChatWindow {
     }
 
     public void setOriginalTabName(String name) {
-        this.originalTabName = (name != null && name.endsWith("..."))
-                ? name.substring(0, name.length() - 3)
-                : name;
-        LOG.debug("[TabLoading] Set original tab name: " + this.originalTabName);
+        this.originalTabName = name;
     }
 
     public boolean isDisposed() {
@@ -1853,6 +1850,9 @@ public class ClaudeChatWindow {
         }
         String restoredSupplier = "codex".equals(session.getProvider()) ? savedState.codexSupplierId : savedState.claudeSupplierId;
         session.setSessionInfo(restoredSessionId, restoredCwd, null, restoredSupplier);
+        if (sameProject) {
+            session.getState().rememberFirstPrompt(savedState.firstPromptTitle);
+        }
         restoredHistoryLoader.bind(session, restoredSessionId);
         chatWindowDelegate.restoreUnread(sameProject && savedState.unread);
         persistTabSessionState();
@@ -3241,6 +3241,7 @@ public class ClaudeChatWindow {
                 project.getBasePath());
         snapshot.provider = session.getProvider();
         snapshot.sessionId = session.getSessionId();
+        snapshot.firstPromptTitle = session.getState().getFirstPromptTitle();
         snapshot.cwd = session.getCwd();
         snapshot.model = session.getModel();
         snapshot.permissionMode = session.getPermissionMode();
@@ -3854,6 +3855,12 @@ public class ClaudeChatWindow {
             @Override
             public Content getParentContent() {
                 return parentContent;
+            }
+
+            @Override
+            public boolean hasCustomTabName() {
+                int index = getTabIndex();
+                return index >= 0 && TabStateService.getInstance(project).getTabName(index) != null;
             }
 
             @Override

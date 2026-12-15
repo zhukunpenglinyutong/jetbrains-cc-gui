@@ -8,6 +8,20 @@ import static org.junit.Assert.assertTrue;
 
 public class TabStateServiceTest {
     @Test
+    public void automaticTitleMovesWithTheSessionAndIsNotAManualRename() {
+        TabStateService service = new TabStateService();
+        service.saveTabCount(2);
+        TabStateService.TabSessionState tab = new TabStateService.TabSessionState();
+        tab.firstPromptTitle = "first task";
+        service.saveTabSessionState(1, tab);
+        service.onTabRemoved(0);
+        TabStateService restored = new TabStateService();
+        restored.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(service.getState()), TabStateService.State.class));
+        assertEquals("first task", restored.getTabSessionState(0).firstPromptTitle);
+        assertTrue(restored.getAllTabNames().isEmpty());
+    }
+
+    @Test
     public void supplierBindingsSurviveTabCopyAndProjectXmlRestore() {
         TabStateService service = new TabStateService();
         TabStateService.TabSessionState snapshot = new TabStateService.TabSessionState();

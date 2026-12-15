@@ -13,7 +13,7 @@ public class SessionStateTest {
     public void observerSurvivesExecutionReplacement() {
         SessionState state = new SessionState();
         java.util.concurrent.atomic.AtomicInteger notifications = new java.util.concurrent.atomic.AtomicInteger();
-        state.setExecutionChangeListener(notifications::incrementAndGet);
+        state.setTabChangeListener(notifications::incrementAndGet);
         state.beginTurn();
         SessionExecutionState old = state.getExecutionState();
         state.beginTurn();
@@ -22,7 +22,7 @@ public class SessionStateTest {
         state.getExecutionState().beginInteraction(state.getExecutionState().currentTurn(),
                 SessionExecutionState.WaitReason.QUESTION);
         Assert.assertEquals(before + 1, notifications.get());
-        state.setExecutionChangeListener(null);
+        state.setTabChangeListener(null);
         state.getExecutionState().beginTurn();
         Assert.assertEquals(before + 1, notifications.get());
     }
