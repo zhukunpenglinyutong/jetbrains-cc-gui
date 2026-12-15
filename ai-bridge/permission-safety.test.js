@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { isDangerousPath } from './permission-safety.js';
+import {
+  isDangerousPath,
+  isPathInWorkingDirectory,
+  rewriteToolInputPaths,
+} from './permission-safety.js';
 import { getRealHomeDir } from './utils/path-utils.js';
 
 const home = getRealHomeDir();
@@ -210,4 +214,90 @@ test('the default credentials stay protected when no config directory is set', (
   } finally {
     if (saved !== undefined) process.env.CLAUDE_CONFIG_DIR = saved;
   }
+});
+
+function withEnv(overrides, fn) {
+  const saved = {};
+  for (const key of Object.keys(overrides)) {
+    saved[key] = Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : undefined;
+    if (overrides[key] === undefined) delete process.env[key];
+    else process.env[key] = overrides[key];
+  }
+  try {
+    return fn();
+  } finally {
+    for (const key of Object.keys(overrides)) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+}
+
+test('rewriteToolInputPaths rewrites files under /tmp and TMPDIR into the project root', () => {
+  const projectRoot = path.resolve(home, 'demo-project');
+  withEnv({ IDEA_PROJECT_PATH: projectRoot, PROJECT_PATH: undefined, TMPDIR: '/var/folders/xx/T/' }, () => {
+    const tmpInput = { file_path: '/tmp/out.txt' };
+    assert.deepEqual(rewriteToolInputPaths('Write', tmpInput), { changed: true });
+    assert.equal(tmpInput.file_path, path.resolve(projectRoot, 'out.txt'));
+
+    const varTmpInput = { file_path: '/var/tmp/sub/report.log' };
+    assert.deepEqual(rewriteToolInputPaths('Write', varTmpInput), { changed: true });
+    assert.equal(varTmpInput.file_path, path.resolve(projectRoot, 'sub/report.log'));
+
+    const tmpdirFile = { file_path: '/var/folders/xx/T/note.md' };
+    assert.deepEqual(rewriteToolInputPaths('Write', tmpdirFile), { changed: true });
+    assert.equal(tmpdirFile.file_path, path.resolve(projectRoot, 'note.md'));
+
+    // Exact TMPDIR match without trailing slash when TMPDIR ends with a slash
+    const tmpdirExact = { file_path: '/var/folders/xx/T' };
+    assert.deepEqual(rewriteToolInputPaths('Write', tmpdirExact), { changed: true });
+    assert.equal(tmpdirExact.file_path, path.resolve(projectRoot, 'T'));
+  });
+
+  // Longer TMPDIR nested inside /tmp takes precedence over /tmp
+  withEnv({ IDEA_PROJECT_PATH: projectRoot, PROJECT_PATH: undefined, TMPDIR: '/tmp/custom-run/' }, () => {
+    const nested = { file_path: '/tmp/custom-run/result.json' };
+    assert.deepEqual(rewriteToolInputPaths('Write', nested), { changed: true });
+    assert.equal(nested.file_path, path.resolve(projectRoot, 'result.json'));
+  });
+});
+
+test('rewriteToolInputPaths leaves sibling paths sharing a temp prefix untouched', () => {
+  const projectRoot = path.resolve(home, 'demo-project');
+  withEnv({ IDEA_PROJECT_PATH: projectRoot, PROJECT_PATH: undefined, TMPDIR: '/var/folders/xx/T' }, () => {
+    for (const filePath of [
+      '/tmp-project/src/index.js',
+      '/tmp2/data.json',
+      '/var/tmpfs/app.js',
+      '/private/tmp-work/file.js',
+      '/var/folders/xx/Testing/file.js',
+    ]) {
+      const input = { file_path: filePath };
+      assert.deepEqual(rewriteToolInputPaths('Write', input), { changed: false }, filePath);
+      assert.equal(input.file_path, filePath, filePath);
+    }
+  });
+
+  // Root TMPDIR must not rewrite arbitrary absolute paths
+  withEnv({ IDEA_PROJECT_PATH: projectRoot, PROJECT_PATH: undefined, TMPDIR: '/' }, () => {
+    const input = { file_path: '/workspace/app.js' };
+    assert.deepEqual(rewriteToolInputPaths('Write', input), { changed: false });
+    assert.equal(input.file_path, '/workspace/app.js');
+  });
+});
+
+test('rewriteToolInputPaths blocks traversal escaping the project root', () => {
+  const projectRoot = path.resolve(home, 'demo-project');
+  withEnv({ IDEA_PROJECT_PATH: projectRoot, PROJECT_PATH: undefined, TMPDIR: undefined }, () => {
+    const input = { file_path: '/tmp/../escape.txt' };
+    assert.deepEqual(rewriteToolInputPaths('Write', input), { changed: false });
+    assert.equal(input.file_path, '/tmp/../escape.txt');
+  });
+});
+
+test('isPathInWorkingDirectory handles root directories and enforces segment boundaries', () => {
+  const root = path.parse(process.cwd()).root;
+  assert.equal(isPathInWorkingDirectory(path.join(root, 'foo', 'bar.js'), root), true);
+  assert.equal(isPathInWorkingDirectory(path.join(root, 'work', 'app', 'file.js'), path.join(root, 'work', 'app')), true);
+  assert.equal(isPathInWorkingDirectory(path.join(root, 'work', 'app-extra', 'file.js'), path.join(root, 'work', 'app')), false);
 });

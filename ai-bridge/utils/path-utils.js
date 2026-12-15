@@ -216,6 +216,18 @@ export function getManagedSettingsPath() {
   }
 }
 
+function stripTrailingSlashes(normalizedPath) {
+  if (!normalizedPath) return '';
+  if (/^\/+$/.test(normalizedPath)) return '/';
+  if (/^[a-zA-Z]:\/+$/.test(normalizedPath)) return normalizedPath.slice(0, 3);
+  return normalizedPath.replace(/\/+$/, '');
+}
+
+function normalizeTempPrefix(pathValue) {
+  if (!pathValue || typeof pathValue !== 'string') return '';
+  return stripTrailingSlashes(normalizePathForComparison(pathValue));
+}
+
 /**
  * Get the list of system temporary directory prefixes
  * Supports Windows, macOS, and Linux
@@ -226,25 +238,24 @@ export function getTempPathPrefixes() {
   // 1. Get the system temp directory via os.tmpdir()
   const systemTempDir = tmpdir();
   if (systemTempDir) {
-    prefixes.push(normalizePathForComparison(systemTempDir));
+    prefixes.push(normalizeTempPrefix(systemTempDir));
   }
 
   // 2. Windows-specific environment variables
   if (process.platform === 'win32') {
-    const winTempVars = ['TEMP', 'TMP', 'LOCALAPPDATA'];
-    for (const varName of winTempVars) {
+    for (const varName of ['TEMP', 'TMP']) {
       const value = process.env[varName];
       if (value) {
-        prefixes.push(normalizePathForComparison(value));
-        // Windows Temp is typically at LOCALAPPDATA\Temp
-        if (varName === 'LOCALAPPDATA') {
-          prefixes.push(normalizePathForComparison(join(value, 'Temp')));
-        }
+        prefixes.push(normalizeTempPrefix(value));
       }
     }
+    // Windows Temp is typically at LOCALAPPDATA\Temp
+    if (process.env.LOCALAPPDATA) {
+      prefixes.push(normalizeTempPrefix(join(process.env.LOCALAPPDATA, 'Temp')));
+    }
     // Default Windows temp paths
-    prefixes.push('c:\\windows\\temp');
-    prefixes.push('c:\\temp');
+    prefixes.push('c:/windows/temp');
+    prefixes.push('c:/temp');
   } else {
     // Unix/macOS temp path prefixes
     prefixes.push('/tmp');
@@ -253,12 +264,12 @@ export function getTempPathPrefixes() {
 
     // Environment variables
     if (process.env.TMPDIR) {
-      prefixes.push(normalizePathForComparison(process.env.TMPDIR));
+      prefixes.push(normalizeTempPrefix(process.env.TMPDIR));
     }
   }
 
   // Deduplicate
-  return [...new Set(prefixes)];
+  return [...new Set(prefixes.filter(Boolean))];
 }
 
 /**
@@ -297,15 +308,18 @@ export function sanitizePath(candidate) {
  * @returns {boolean}
  */
 export function isTempDirectory(pathValue) {
-  if (!pathValue) return false;
+  if (!pathValue || typeof pathValue !== 'string') return false;
 
-  const normalizedPath = normalizePathForComparison(pathValue);
+  const normalizedPath = stripTrailingSlashes(normalizePathForComparison(pathValue));
+  if (!normalizedPath) return false;
   const tempPrefixes = getTempPathPrefixes();
 
   return tempPrefixes.some(tempPath => {
-    if (!tempPath) return false;
-    return normalizedPath.startsWith(tempPath) ||
-           normalizedPath === tempPath;
+    const normalizedPrefix = stripTrailingSlashes(tempPath);
+    if (!normalizedPrefix) return false;
+    if (normalizedPath === normalizedPrefix) return true;
+    const prefixBoundary = normalizedPrefix.endsWith('/') ? normalizedPrefix : `${normalizedPrefix}/`;
+    return normalizedPath.startsWith(prefixBoundary);
   });
 }
 

@@ -11,6 +11,23 @@ export function getProjectRoot() {
   return process.env.IDEA_PROJECT_PATH || process.env.PROJECT_PATH || process.cwd();
 }
 
+function trimTrailingSeparators(pathValue, isWindows) {
+  return pathValue.replace(isWindows ? /[\\/]+$/ : /\/+$/, '');
+}
+
+function matchesTempPrefix(pathValue, prefix, isWindows) {
+  if (isWindows) {
+    const normalizedPath = pathValue.replace(/\\/g, '/').toLowerCase();
+    const normalizedPrefix = prefix.replace(/\\/g, '/').toLowerCase();
+    if (!normalizedPath.startsWith(normalizedPrefix)) return false;
+    const nextChar = normalizedPath[normalizedPrefix.length];
+    return nextChar === undefined || nextChar === '/';
+  }
+  if (!pathValue.startsWith(prefix)) return false;
+  const nextChar = pathValue[prefix.length];
+  return nextChar === undefined || nextChar === '/';
+}
+
 /**
  * Rewrite tool input paths from /tmp to the project root directory.
  * @param {string} toolName - Tool name (for logging)
@@ -23,27 +40,37 @@ export function rewriteToolInputPaths(toolName, input) {
     return { changed: false };
   }
 
-  const prefixes = [...TEMP_PATH_PREFIXES];
+  const isWindows = process.platform === 'win32';
+  const rawPrefixes = [...TEMP_PATH_PREFIXES];
   if (process.env.TMPDIR) {
-    prefixes.push(process.env.TMPDIR);
+    rawPrefixes.push(process.env.TMPDIR);
   }
+  const prefixes = [...new Set(
+    rawPrefixes
+      .filter((prefix) => typeof prefix === 'string' && prefix.trim() !== '')
+      .map((prefix) => trimTrailingSeparators(prefix, isWindows))
+      .filter((prefix) => prefix && !(isWindows && /^[a-zA-Z]:$/.test(prefix)))
+  )].sort((a, b) => b.length - a.length);
 
   const rewrites = [];
+  const resolvedRoot = resolve(projectRoot);
+  const rootPrefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep;
 
   const rewritePath = (pathValue) => {
     if (typeof pathValue !== 'string') return pathValue;
-    const matchedPrefix = prefixes.find(prefix => prefix && pathValue.startsWith(prefix));
+    const matchedPrefix = prefixes.find(prefix => matchesTempPrefix(pathValue, prefix, isWindows));
     if (!matchedPrefix) return pathValue;
 
-    let relative = pathValue.slice(matchedPrefix.length).replace(/^\/+/, '');
+    let relative = pathValue
+      .slice(matchedPrefix.length)
+      .replace(isWindows ? /^[\\/]+/ : /^\/+/, '');
     if (!relative) {
       relative = basename(pathValue);
     }
     const sanitized = resolve(projectRoot, relative);
 
     // Verify the resolved path is still within the project root
-    const resolvedRoot = resolve(projectRoot);
-    if (!sanitized.startsWith(resolvedRoot + sep) && sanitized !== resolvedRoot) {
+    if (!sanitized.startsWith(rootPrefix) && sanitized !== resolvedRoot) {
       console.error(`[PERMISSION][PATH_REWRITE_BLOCKED] Rewritten path escaped project root: ${pathValue} → ${sanitized} (root: ${resolvedRoot})`);
       return pathValue;
     }
@@ -104,12 +131,16 @@ const DANGEROUS_AUTO_EDIT_DIRS = new Set([
 export function isPathInWorkingDirectory(filePath, cwd, additionalDirs = []) {
   if (!filePath || !cwd) return false;
 
+  const isWindows = process.platform === 'win32';
   const resolvedPath = resolve(filePath);
+  const comparablePath = isWindows ? resolvedPath.toLowerCase() : resolvedPath;
   const allowedDirs = [cwd, ...additionalDirs].filter(Boolean).map(d => resolve(d));
 
   return allowedDirs.some(dir => {
-    if (resolvedPath === dir) return true;
-    return resolvedPath.startsWith(dir + sep);
+    const comparableDir = isWindows ? dir.toLowerCase() : dir;
+    if (comparablePath === comparableDir) return true;
+    const dirPrefix = comparableDir.endsWith(sep) ? comparableDir : comparableDir + sep;
+    return comparablePath.startsWith(dirPrefix);
   });
 }
 
