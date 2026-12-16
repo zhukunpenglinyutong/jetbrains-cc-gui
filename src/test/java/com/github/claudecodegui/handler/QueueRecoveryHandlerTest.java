@@ -152,6 +152,36 @@ public class QueueRecoveryHandlerTest {
     }
 
     @Test
+    public void bulkRestoreLeavesRowsWithMissingClientConfirmationForExplicitRetry() {
+        Fixture fixture = fixture("native-thread");
+        String old = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", old);
+        JsonArray saved = items();
+        JsonObject pending = saved.get(0).getAsJsonObject().deepCopy();
+        pending.addProperty("id", "pending");
+        saved.add(pending);
+        write.add("items", saved);
+        write.addProperty("revision", 1);
+        assertTrue(fixture.send(write).get("ok").getAsBoolean());
+        fixture.page.incrementAndGet();
+        String current = fixture.bind(null).get("owner").getAsString();
+        JsonObject restore = fixture.request("restore", current);
+        restore.addProperty("revision", 1);
+        restore.add("items", new JsonArray());
+        JsonArray owners = new JsonArray();
+        owners.add(old);
+        restore.add("sourceOwners", owners);
+        JsonArray selection = new JsonArray();
+        selection.add("pending");
+        restore.add("requestedIds", selection);
+        JsonObject reply = fixture.send(restore);
+        JsonArray restored = reply.getAsJsonArray("items");
+        assertEquals(1, restored.size());
+        assertEquals(pending, restored.get(0));
+        assertEquals(items(), reply.getAsJsonArray("candidates").get(0).getAsJsonObject().get("items"));
+    }
+
+    @Test
     public void invalidSnapshotsReturnCorrelatedErrorsAndDisposalIsIdempotent() {
         Fixture fixture = fixture("native-thread");
         String owner = fixture.bind(null).get("owner").getAsString();

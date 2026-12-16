@@ -151,11 +151,45 @@ public class QueueRecoveryStoreTest {
         store.write(provisionalKey, owner, 4, queue);
         store.migrate(owner, provisionalKey, KEY, () -> true);
         assertEquals(4, store.revision(KEY, owner));
+        try (var paths = Files.list(temporary.getRoot().toPath().resolve(provisionalKey).resolve("blobs"))) {
+            assertEquals(0, paths.count());
+        }
         store.release(owner);
         String current = store.bind(KEY, () -> true);
         assertEquals(queue, store.restore(KEY, current, 1, new JsonArray(), sources(owner), null));
         String previous = store.bind(provisionalKey, () -> true);
         assertTrue(store.candidates(provisionalKey, previous).isEmpty());
+    }
+
+    @Test
+    public void rebindOnlyTakesOverMatchingIdsFromRetiredOwners() throws Exception {
+        QueueRecoveryStore store = store();
+        String old = store.bind(KEY, () -> true);
+        store.write(KEY, old, 1, items("sent", "unrelated"));
+        store.release(old);
+        String live = store.bind(KEY, () -> true);
+        store.write(KEY, live, 1, items("live"));
+        String replacement = store.bind(KEY, () -> true);
+        store.write(KEY, replacement, 1, items("sent"));
+        store.markDispatch(KEY, replacement, 2, "sent");
+        store.write(KEY, replacement, 3, new JsonArray());
+        store.release(replacement);
+        String reopened = store.bind(KEY, () -> true);
+        assertEquals(items("unrelated"), store.restore(KEY, reopened, 1, new JsonArray(), sources(old), null));
+        assertEquals(items("live"), store.currentItems(KEY, live));
+    }
+
+    @Test
+    public void dispatchAfterRebindProtectsRetiredRowEvenIfReplacementWriteFailed() throws Exception {
+        QueueRecoveryStore store = store();
+        String old = store.bind(KEY, () -> true);
+        store.write(KEY, old, 1, items("sent", "other"));
+        store.release(old);
+        String current = store.bind(KEY, () -> true);
+        store.markDispatch(KEY, current, 2, "sent");
+        assertEquals(items("other"), store.restore(KEY, current, 3, new JsonArray(), sources(old), null));
+        JsonArray remaining = store.candidates(KEY, current).get(0).getAsJsonObject().getAsJsonArray("items");
+        assertTrue(remaining.get(0).getAsJsonObject().get("dispatching").getAsBoolean());
     }
 
     @Test

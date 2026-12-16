@@ -70,6 +70,12 @@
   display: none;
 }
 
+.queue-recovery-list {
+  max-height: min(24vh, 240px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .queue-recovery-review {
   padding-top: 8px;
   margin-top: 8px;

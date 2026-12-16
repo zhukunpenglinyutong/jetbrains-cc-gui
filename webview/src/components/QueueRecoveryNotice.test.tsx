@@ -94,3 +94,10 @@ it('keeps recovery and continue actions disabled while a restore is being commit
     expect((screen.getByRole('button', { name: `chat.queueRecovery.${key}` }) as HTMLButtonElement).disabled).toBe(true);
   }
 });
+
+it('keeps the write failure visible after the last queued task was sent', () => {
+  const retry = vi.fn();
+  render(<QueueRecoveryNotice queue={[]} recovery={recovery({ status: 'error', writeFailed: true, retry })} />);
+  fireEvent.click(screen.getByRole('button', { name: 'chat.queueRecovery.retry' }));
+  expect(retry).toHaveBeenCalledOnce();
+});

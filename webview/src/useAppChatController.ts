@@ -625,7 +625,8 @@ export const useAppChatController = ({
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, queueRecovery, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
     requeueMessageQueue, canSteer, handleSteerFromQueue,
-    handleSendQueuedMessage: sessionTransitionPending || reasoningCapabilitiesUnconfirmed ? undefined : handleSendQueuedMessage,
+    handleSendQueuedMessage: sessionTransitionPending || reasoningCapabilitiesUnconfirmed || queueRecovery.paused || queueRecovery.busy
+      ? undefined : handleSendQueuedMessage,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     codexPlan, codexPlanExecutionPending,
     codexCompactionPending,

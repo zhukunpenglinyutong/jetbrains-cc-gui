@@ -16,7 +16,7 @@ export function QueueRecoveryNotice({ recovery, queue }: Props) {
     .map(item => ({ owner: candidate.owner, item })));
   needsReview.push(...queue.filter(item => item.dispatching).map(item => ({ owner: '', item })));
   // A committed restore can consume the last candidate before its reply reaches this page.
-  const canRetry = recovery.status === 'error' && (hasQueue || hasCandidates || recovery.unconfirmed);
+  const canRetry = recovery.status === 'error' && (hasQueue || hasCandidates || recovery.unconfirmed || recovery.writeFailed);
   if (!hasQueue && !pending.length && !needsReview.length && !canRetry) return null;
   const compact = !hasCandidates && !needsReview.length && !recovery.paused && recovery.status !== 'error';
   const statusIcon = recovery.status === 'error' ? 'warning'
@@ -55,22 +55,24 @@ export function QueueRecoveryNotice({ recovery, queue }: Props) {
         </button>}
       </div>
     </div>
-    {needsReview.map(({ owner, item }) => <div className="queue-recovery-review" key={`${owner}:${item.id}`}>
-      <div className="queue-recovery-review-copy">
-        <span className="queue-recovery-review-status">
-          <span className="codicon codicon-warning" aria-hidden="true" />
-          {t(item.error ? 'chat.queueRecovery.damaged' : 'chat.queueRecovery.uncertain')}
-        </span>
-        <span className="queue-recovery-preview" title={item.content}>
-          {item.content || item.attachments?.map(attachment => attachment.fileName).join(', ')}
-        </span>
-      </div>
-      <div className="queue-recovery-actions">
-        {!item.error && <button type="button" className="btn-small queue-recovery-button" disabled={recovery.busy}
-          onClick={() => recovery.restore(owner, item.id)}>{t('chat.queueRecovery.requeue')}</button>}
-        <button type="button" className="btn-small queue-recovery-button queue-recovery-button--quiet"
-          disabled={recovery.busy} onClick={() => recovery.discard(owner, item.id)}>{t('chat.queueRecovery.remove')}</button>
-      </div>
-    </div>)}
+    {needsReview.length > 0 && <div className="queue-recovery-list">
+      {needsReview.map(({ owner, item }) => <div className="queue-recovery-review" key={`${owner}:${item.id}`}>
+        <div className="queue-recovery-review-copy">
+          <span className="queue-recovery-review-status">
+            <span className="codicon codicon-warning" aria-hidden="true" />
+            {t(item.error ? 'chat.queueRecovery.damaged' : 'chat.queueRecovery.uncertain')}
+          </span>
+          <span className="queue-recovery-preview" title={item.content}>
+            {item.content || item.attachments?.map(attachment => attachment.fileName).join(', ')}
+          </span>
+        </div>
+        <div className="queue-recovery-actions">
+          {!item.error && <button type="button" className="btn-small queue-recovery-button" disabled={recovery.busy}
+            onClick={() => recovery.restore(owner, item.id)}>{t('chat.queueRecovery.requeue')}</button>}
+          <button type="button" className="btn-small queue-recovery-button queue-recovery-button--quiet"
+            disabled={recovery.busy} onClick={() => recovery.discard(owner, item.id)}>{t('chat.queueRecovery.remove')}</button>
+        </div>
+      </div>)}
+    </div>}
   </div>;
 }

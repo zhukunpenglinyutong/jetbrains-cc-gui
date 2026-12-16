@@ -5,7 +5,7 @@ import type { Attachment } from '../components/ChatInputBox/types';
 export interface QueueBackup {
   owner: string;
   revision: number;
-  items: (QueuedMessage & { dispatching?: boolean; error?: string })[];
+  items: (QueuedMessage & { verifyPending?: boolean; error?: string })[];
 }
 
 export interface QueueRecoveryReply {
@@ -24,6 +24,7 @@ interface Request {
   revision?: number;
   items?: unknown[];
   sourceOwners?: string[];
+  requestedIds?: string[];
   itemId?: string;
   attachment?: Attachment;
 }

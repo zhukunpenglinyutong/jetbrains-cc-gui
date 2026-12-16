@@ -147,6 +147,7 @@ public final class QueueRecoveryStore {
         oldDocument.getAsJsonObject("owners").remove(owner);
         try {
             save(oldKey, oldDocument);
+            sweepBlobsQuietly(oldKey, oldDocument);
         } catch (IOException error) {
             // A stale provisional copy is isolated from history and expires independently of the committed target.
         }
@@ -190,11 +191,17 @@ public final class QueueRecoveryStore {
         if (revision <= record.get("revision").getAsLong()) {
             throw failure("STALE_REVISION");
         }
-        for (JsonElement value : record.getAsJsonArray("items")) {
-            JsonObject item = value.getAsJsonObject();
-            if (string(item, "id").equals(itemId)) {
-                item.addProperty("dispatching", true);
-                break;
+        // A replacement binding may dispatch before its first full snapshot succeeds.
+        for (Map.Entry<String, JsonElement> entry : document.getAsJsonObject("owners").entrySet()) {
+            if (!owner.equals(entry.getKey()) && isAlive(entry.getKey())) {
+                continue;
+            }
+            for (JsonElement value : entry.getValue().getAsJsonObject().getAsJsonArray("items")) {
+                JsonObject item = value.getAsJsonObject();
+                if (string(item, "id").equals(itemId)) {
+                    item.addProperty("dispatching", true);
+                    break;
+                }
             }
         }
         record.addProperty("revision", revision);
@@ -213,6 +220,7 @@ public final class QueueRecoveryStore {
         }
         JsonArray stored = externalize(key, items);
         requireLease(owner, key);
+        removeRetiredCopies(document, owner, stored);
         record.add("items", stored);
         record.addProperty("revision", revision);
         record.addProperty("savedAt", clock.millis());
@@ -222,9 +230,41 @@ public final class QueueRecoveryStore {
         sweepBlobsQuietly(key, document);
     }
 
+    /** Transfer only IDs taken over by this snapshot, in the same atomic manifest update. */
+    private void removeRetiredCopies(JsonObject document, String owner, JsonArray items) throws IOException {
+        Set<String> ids = new HashSet<>();
+        for (JsonElement value : items) {
+            ids.add(string(value.getAsJsonObject(), "id"));
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, JsonElement> entry : document.getAsJsonObject("owners").entrySet()) {
+            if (!owner.equals(entry.getKey()) && !isAlive(entry.getKey())) {
+                JsonArray previous = entry.getValue().getAsJsonObject().getAsJsonArray("items");
+                previous.asList().removeIf(item -> ids.contains(item.getAsJsonObject().get("id").getAsString()));
+            }
+        }
+    }
+
     /** Merge and consume source items in one atomic manifest replacement. Uncertain or corrupt items remain recoverable. */
     public synchronized JsonArray restore(String key, String owner, long revision, JsonArray current,
                                          JsonArray sources, String itemId) throws IOException {
+        return restore(key, owner, revision, current, sources, itemId, null);
+    }
+
+    /** Only consume rows the page included in its bulk selection. An individual retry names one ID. */
+    public synchronized JsonArray restore(String key, String owner, long revision, JsonArray current,
+                                         JsonArray sources, String itemId, JsonArray requestedIds) throws IOException {
+        Set<String> requested = new HashSet<>();
+        if (requestedIds != null) {
+            for (JsonElement value : requestedIds) {
+                if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                    throw failure("INVALID_REQUEST");
+                }
+                requested.add(value.getAsString());
+            }
+        }
         requireLease(owner, key);
         JsonObject document = read(key);
         JsonObject target = record(document, owner);
@@ -251,13 +291,16 @@ public final class QueueRecoveryStore {
             for (JsonElement value : materialize(key, sourceRecord.getAsJsonArray("items"))) {
                 JsonObject item = value.getAsJsonObject();
                 boolean dispatching = item.has("dispatching") && item.get("dispatching").getAsBoolean();
-                boolean selected = itemId == null ? !dispatching : itemId.equals(string(item, "id"));
+                String id = string(item, "id");
+                boolean selected = itemId == null
+                        ? !dispatching && (requestedIds == null || requested.contains(id))
+                        : itemId.equals(id);
                 if (!selected || item.has("error")) {
                     remaining.add(value);
                     continue;
                 }
                 item.remove("dispatching");
-                if (ids.add(string(item, "id"))) {
+                if (ids.add(id)) {
                     merged.add(item);
                 }
             }

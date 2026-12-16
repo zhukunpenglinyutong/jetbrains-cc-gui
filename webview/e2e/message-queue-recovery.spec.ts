@@ -111,6 +111,7 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
   await openHistory(reopened, true);
   await reopened.getByRole('button', { name: 'Restore to queue', exact: true }).click();
   await expect(reopened.locator('.message-queue-item')).toHaveCount(2);
+  await expect(reopened.locator('.message-queue-send-now')).toHaveCount(0);
   expect(sent).toEqual([]);
   await reopened.locator('.message-queue-item').filter({ hasText: 'second with attachment' }).locator('.message-queue-edit').click();
   await expect(reopened.locator('.input-editable')).toContainText('second with attachment');
@@ -122,4 +123,32 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
     text: 'first @' + reference,
     fileTags: [{ displayPath: reference, absolutePath: originalPath }],
   }]);
+});
+
+test('a long list of uncertain deliveries leaves the composer and controls accessible', async ({ page }) => {
+  await page.addInitScript(version => {
+    localStorage.setItem('lastSeenChangelogVersion', version);
+    window.sendToJava = line => {
+      if (line.startsWith('queue_recovery:')) {
+        const { requestId } = JSON.parse(line.slice('queue_recovery:'.length));
+        const items = Array.from({ length: 10 }, (_, index) => ({
+          id: String(index), content: 'uncertain ' + index, queuedAt: index, dispatching: true,
+        }));
+        const detail = { requestId, ok: true, owner: 'current', candidates: [{ owner: 'old', revision: 1, items }] };
+        queueMicrotask(() => window.dispatchEvent(new CustomEvent('queue-recovery-response', { detail })));
+      }
+      if (line.startsWith('get_dependency_status:')) setTimeout(() => window.updateDependencyStatus?.(JSON.stringify({
+        'claude-sdk': { status: 'installed', meetsMinimumVersion: true },
+        'codex-sdk': { status: 'installed', meetsMinimumVersion: true },
+      })), 0);
+    };
+  }, APP_VERSION);
+  await page.goto('/');
+  await expect(page.locator('.queue-recovery-review')).toHaveCount(10);
+  await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
+  await expect(page.locator('.input-editable')).toBeInViewport();
+  await page.locator('.queue-recovery-review').last().scrollIntoViewIfNeeded();
+  await expect(page.locator('.queue-recovery-review').last()).toBeInViewport();
+  await expect(page.locator('.queue-recovery-toolbar')).toBeInViewport();
+  await expect(page.locator('.input-editable')).toBeInViewport();
 });

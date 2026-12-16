@@ -27,6 +27,7 @@ function materialize(items: unknown[] = []): QueuedMessage[] {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   stored = [];
   blobs = new Map();
   candidates = [{ owner: 'closed', revision: 1, items: [
@@ -48,8 +49,9 @@ beforeEach(() => {
       stored = stored.map(item => item.id === value.itemId ? { ...item, dispatching: true } : item);
     }
     if (value.action === 'restore') {
-      stored = [...materialize(value.items), ...candidates.flatMap(candidate => candidate.items.filter(item => !item.dispatching))];
-      candidates = candidates.map(candidate => ({ ...candidate, items: candidate.items.filter(item => item.dispatching) }));
+      const selected = (item: QueuedMessage) => !item.dispatching && value.requestedIds?.includes(item.id);
+      stored = [...materialize(value.items), ...candidates.flatMap(candidate => candidate.items.filter(selected))];
+      candidates = candidates.map(candidate => ({ ...candidate, items: candidate.items.filter(item => !selected(item)) }));
     }
     return { items: stored, candidates };
   });
@@ -625,4 +627,76 @@ it.each(['steering', 'steered-failed'])('keeps a %s row out of ordinary recovery
   expect(stored[0]).not.toHaveProperty('status');
   act(() => result.current.markSteered(result.current.queue[0].id));
   await waitFor(() => expect(stored).toEqual([]));
+});
+
+it.each(['folded', 'failed'])('marks a %s steer independently of a later failed upload', async receipt => {
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async value => {
+    if (value.action === 'putAttachment') throw new Error('QUEUE_QUOTA_EXCEEDED');
+    return original(value);
+  });
+  const { result } = renderHook(() => useMessageQueue({
+    isLoading: true, onExecute: () => 'started', recoveryScope: { ...scope, provider: 'claude' },
+  }));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  act(() => result.current.enqueue('steer'));
+  await waitFor(() => expect(stored).toHaveLength(1));
+  const id = stored[0].id;
+  act(() => result.current.enqueue('too large', [file]));
+  await waitFor(() => expect(result.current.recovery.status).toBe('error'));
+  await act(async () => {
+    result.current.markSteering(id);
+    if (receipt === 'folded') result.current.markSteered(id);
+    else result.current.markSteeredFailed(id);
+  });
+  expect(stored).toMatchObject([{ id, dispatching: true }]);
+});
+
+it('keeps a sent row out of mixed bulk recovery if both disk writes failed', async () => {
+  candidates = [];
+  const execute = vi.fn(() => 'started' as const);
+  const first = renderHook(({ loading }) => useMessageQueue({
+    isLoading: loading, onExecute: execute, recoveryScope: scope,
+  }), { initialProps: { loading: true } });
+  await waitFor(() => expect(first.result.current.recovery.status).toBe('saved'));
+  act(() => {
+    first.result.current.enqueue('same text');
+    first.result.current.enqueue('same text');
+  });
+  await waitFor(() => expect(stored).toHaveLength(2));
+  const [sent, pending] = structuredClone(stored);
+  const original = request.getMockImplementation()!;
+  request.mockRejectedValue(new Error('QUEUE_STORAGE_FAILED'));
+  first.rerender({ loading: false });
+  await waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  await waitFor(() => expect(first.result.current.recovery.status).toBe('error'));
+  first.unmount();
+  candidates = [{ owner: 'closed', revision: 2, items: [sent, pending] }];
+  request.mockImplementation(original);
+  const next = renderHook(() => useMessageQueue({ isLoading: false, onExecute: execute, recoveryScope: scope }));
+  await waitFor(() => expect(next.result.current.recovery.candidates).toHaveLength(1));
+  expect(next.result.current.recovery.candidates[0].items[0]).toMatchObject({ id: sent.id, dispatching: true });
+  await act(async () => next.result.current.recovery.restore());
+  expect(request.mock.calls.find(([r]) => r.action === 'restore')?.[0]).toMatchObject({ requestedIds: [pending.id] });
+  expect(next.result.current.queue.map(row => row.id)).toEqual([pending.id]);
+  expect(next.result.current.recovery.candidates[0].items).toMatchObject([{ id: sent.id, dispatching: true }]);
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('requires individual review after the page loses its pending ID records', async () => {
+  candidates = [];
+  const execute = vi.fn(() => 'started' as const);
+  const first = renderHook(() => useMessageQueue({ isLoading: true, onExecute: execute, recoveryScope: scope }));
+  await waitFor(() => expect(first.result.current.recovery.status).toBe('saved'));
+  act(() => first.result.current.enqueue('check history'));
+  await waitFor(() => expect(stored).toHaveLength(1));
+  first.unmount();
+  candidates = [{ owner: 'closed', revision: 1, items: structuredClone(stored) }];
+  localStorage.clear();
+  const next = renderHook(() => useMessageQueue({ isLoading: false, onExecute: execute, recoveryScope: scope }));
+  await waitFor(() => expect(next.result.current.recovery.candidates[0]?.items[0].dispatching).toBe(true));
+  await act(async () => next.result.current.recovery.restore());
+  expect(request.mock.calls.some(([r]) => r.action === 'restore')).toBe(false);
+  expect(execute).not.toHaveBeenCalled();
+  expect(stored).toHaveLength(1);
 });

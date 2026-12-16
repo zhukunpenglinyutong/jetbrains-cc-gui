@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import type { Attachment } from '../components/ChatInputBox/types';
 import { restoreQuotes, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
+import { checkPendingRows, setQueuePending } from './queueRecoveryPending';
 import { useQueueRecovery } from './useQueueRecovery';
 import type { QueueRecoveryScope } from './useQueueRecovery';
 import type { QueueBackup } from './queueRecoveryBridge';
@@ -96,7 +97,7 @@ export interface UseMessageQueueReturn {
   shouldEnqueue: () => boolean;
   recovery: {
     status: string; candidates: QueueBackup[]; paused: boolean; busy: boolean;
-    unconfirmed?: boolean;
+    unconfirmed?: boolean; writeFailed?: boolean;
     restore: (owner?: string, itemId?: string) => void;
     discard: (owner?: string, itemId?: string) => void;
     resume: () => void; retry: () => void;
@@ -216,6 +217,15 @@ export function useMessageQueue({
   }, []);
 
   const commitQueue = useCallback((next: QueuedMessage[], persist = true) => {
+    if (latest.current.backend.enabled) {
+      // Update eligibility synchronously. A delayed backup must never authorize a sent row again.
+      const previous = new Set(queueRef.current);
+      for (const item of next) {
+        if (!previous.has(item)) {
+          setQueuePending(item.id, !item.dispatching && (!item.status || item.status === 'queued'));
+        }
+      }
+    }
     queueRef.current = next;
     if (restoredIdsRef.current.size > 0) {
       const retained = new Set(next.map(item => item.id));
@@ -263,6 +273,7 @@ export function useMessageQueue({
   const dequeueForEdit = useCallback((id: string): QueuedMessage | undefined => {
     const removed = queueRef.current.find(item => item.id === id);
     if (!removed) return undefined;
+    if (latest.current.backend.enabled) setQueuePending(id, false);
     commitQueue(queueRef.current.filter(item => item.id !== id));
     return removed;
   }, [commitQueue]);
@@ -315,16 +326,22 @@ export function useMessageQueue({
     if (!current.ready || !current.owner) return;
     const owners = owner ? [owner] : current.candidates.map(candidate => candidate.owner);
     const before = queueRef.current;
+    let selection: string[] | undefined;
     if (action === 'restore' || action === 'retryItem') {
-      const requestedIds = new Set(itemId ? [itemId] : current.candidates.flatMap(candidate =>
+      // Another page may have revoked a pending ID since the candidates were displayed.
+      const requestedIds = new Set(itemId ? [itemId] : checkPendingRows(current.candidates).flatMap(candidate =>
         candidate.items.filter(item => !item.dispatching && !item.error).map(item => item.id)));
       for (const item of before) requestedIds.delete(item.id);
+      if (action === 'restore') {
+        if (!requestedIds.size) return;
+        selection = [...requestedIds];
+      }
       unresolvedRestoreRef.current = { owner: current.owner, requestedIds };
     }
     restoringRef.current = true;
     setBusy(true);
     try {
-      const reply = await current.request(action, before, owners, itemId);
+      const reply = await current.request(action, before, owners, itemId, selection);
       if (latest.current.backend.token !== current.token) return;
       if (action !== 'discard') {
         const requestedIds = unresolvedRestoreRef.current?.requestedIds;
@@ -384,7 +401,13 @@ export function useMessageQueue({
   }, [commitQueue]);
 
   /** A steer was injected into the live turn; the row waits for a receipt. */
-  const markSteering = useCallback((id: string) => setStatus(id, 'steering'), [setStatus]);
+  const markSteering = useCallback((id: string) => {
+    const current = latest.current.backend;
+    if (current.ready && peekQueuedMessage(id)) {
+      void current.request('markDispatch', undefined, undefined, id).catch(() => {});
+    }
+    setStatus(id, 'steering');
+  }, [peekQueuedMessage, setStatus]);
 
   /**
    * Delivered: a fold or the turn-end backstop settled it. The CLI has already
@@ -475,8 +498,10 @@ export function useMessageQueue({
 
     const execute = () => {
       restoreQuotes(nextMessage.quotes);
+      if (backend.enabled) setQueuePending(nextMessage.id, false);
       const result = latest.current.onExecute(nextMessage.content, nextMessage.attachments, nextMessage.fileReferences ?? {});
       if (result !== 'started' && result !== 'handled') {
+        if (backend.enabled) setQueuePending(nextMessage.id, true);
         if (result === 'refused') bridgeRefusals.current.add(nextMessage);
         const refusal = directRefusals.current.get(nextMessage);
         if (refusal) {
@@ -534,7 +559,7 @@ export function useMessageQueue({
     shouldEnqueue: () => restoredIdsRef.current.size > 0 || dispatchingRef.current || restoringRef.current
       || queueRef.current.some(item => !directRefusals.current.has(item) && (!item.status || item.status === 'queued')),
     recovery: { status: recoveryScope?.sessionId || backend.status === 'error' ? backend.status : 'unbound',
-      candidates: backend.candidates, paused, busy, unconfirmed: unresolvedRestoreRef.current !== null,
+      candidates: backend.candidates, paused, busy, writeFailed: backend.writeFailed, unconfirmed: unresolvedRestoreRef.current !== null,
       restore: (owner, itemId) => { void recover(itemId ? 'retryItem' : 'restore', owner, itemId); },
       discard: (owner, itemId) => { void recover('discard', owner, itemId); },
       resume: () => {

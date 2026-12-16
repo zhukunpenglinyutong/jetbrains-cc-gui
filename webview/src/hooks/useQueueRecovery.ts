@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { checkPendingRows, pruneQueuePending } from './queueRecoveryPending';
 import { queueRecoveryRequest } from './queueRecoveryBridge';
 import type { QueueBackup, QueueRecoveryReply } from './queueRecoveryBridge';
 import type { QueuedMessage } from './useMessageQueue';
@@ -46,6 +47,7 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
   const lastRef = useRef<Binding | null>(null);
   const [candidates, setCandidates] = useState<QueueBackup[]>([]);
   const [status, setStatus] = useState<'saving' | 'saved' | 'error' | 'unbound'>('unbound');
+  const [writeFailed, setWriteFailed] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [retry, setRetry] = useState(0);
   const provider = scope?.provider;
@@ -53,11 +55,13 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
   const transitioning = scope?.transitioning;
   const token = useMemo(() => ({}), [provider, sessionId, transitioning, retry]);
 
+  useEffect(pruneQueuePending, []);
   useEffect(() => {
     if (!provider || transitioning) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     setCandidates([]);
+    setWriteFailed(false);
     setStatus('saving');
     const bind = async () => {
       try {
@@ -72,7 +76,7 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
         bindingRef.current = { scope: nextScope, owner: reply.owner, revision: reply.revision ?? 0, dispatchRevision: 0,
           chain: Promise.resolve(), valid: true, sentAttachments: new WeakSet(), attachmentHashes: new WeakMap() };
         lastRef.current = bindingRef.current;
-        setCandidates(reply.candidates ?? []);
+        setCandidates(checkPendingRows(reply.candidates ?? []));
         setStatus('saved');
         setGeneration(value => value + 1);
       } catch (error: unknown) {
@@ -97,7 +101,9 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
   }, [provider, sessionId, transitioning, retry]);
 
   const renderBinding = bindingRef.current;
-  const request = useCallback((action: string, items?: QueuedMessage[], sourceOwners?: string[], itemId?: string) => {
+  const request = useCallback((
+    action: string, items?: QueuedMessage[], sourceOwners?: string[], itemId?: string, requestedIds?: string[],
+  ) => {
     const binding = renderBinding;
     if (!binding?.valid) return Promise.reject(new Error('QUEUE_NOT_BOUND'));
     const revision = ++binding.revision;
@@ -132,11 +138,11 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
         // Recover it as uncertain until the user explicitly retries it.
         const { status: deliveryStatus, ...task } = item;
         const needsReview = deliveryStatus === 'steering' || deliveryStatus === 'steered-failed';
-        transportItems.push({ ...task, dispatching: task.dispatching || needsReview || undefined,
+        transportItems.push({ ...task, verifyPending: true, dispatching: task.dispatching || needsReview || undefined,
           attachments: task.attachments ? attachments : undefined });
       }
       const reply = await queueRecoveryRequest({ action, ...binding.scope, owner: binding.owner,
-        revision, items: transportItems, sourceOwners, itemId });
+        revision, items: transportItems, sourceOwners, itemId, requestedIds });
       checkCurrent();
       if ((action === 'restore' || action === 'retryItem' || action === 'list') && !Array.isArray(reply.items)) {
         throw new Error('QUEUE_RESTORE_UNCONFIRMED');
@@ -145,7 +151,7 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
         // The host may delete a blob once the last committed reference is removed.
         binding.sentAttachments = snapshotAttachments;
       }
-      if (reply.candidates) setCandidates(reply.candidates);
+      if (reply.candidates) setCandidates(checkPendingRows(reply.candidates));
       return reply;
     };
     const previous = binding.chain.catch(() => {});
@@ -156,7 +162,10 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
     });
     binding.chain = result;
     return result.then(reply => {
-      if (binding.valid && binding.revision === revision && action !== 'markDispatch') setStatus('saved');
+      if (binding.valid && binding.revision === revision && action !== 'markDispatch') {
+        if (action === 'write') setWriteFailed(false);
+        setStatus('saved');
+      }
       return reply;
     }).catch((error: unknown) => {
       if (binding.valid && revision >= binding.dispatchRevision) {
@@ -164,13 +173,16 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
           binding.valid = false;
           lastRef.current = null;
         }
-        if (!binding.valid || binding.revision === revision) setStatus('error');
+        if (!binding.valid || binding.revision === revision) {
+          if (action === 'write' || action === 'markDispatch') setWriteFailed(true);
+          setStatus('error');
+        }
       }
       throw error;
     });
   }, [renderBinding]);
 
-  return { enabled: !!scope, token, generation, candidates, status, request, owner: renderBinding?.owner,
+  return { enabled: !!scope, token, generation, candidates, status, writeFailed, request, owner: renderBinding?.owner,
     retry: () => setRetry(value => value + 1), ready: !transitioning && bindingRef.current?.valid === true
       && bindingRef.current.scope.sessionId === (sessionId ?? null) && bindingRef.current.scope.provider === provider };
 }

@@ -148,7 +148,8 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
                             request.get("itemId").getAsString());
                     case "restore", "retryItem" -> response.add("items", store.restore(binding.key(), owner,
                             request.get("revision").getAsLong(), request.getAsJsonArray("items"), sources(request),
-                            "retryItem".equals(action) ? request.get("itemId").getAsString() : null));
+                            "retryItem".equals(action) ? request.get("itemId").getAsString() : null,
+                            request.getAsJsonArray("requestedIds")));
                     case "discard" -> store.discard(binding.key(), owner, sources(request), nullable(request, "itemId"));
                     case "list" -> {
                         response.add("items", store.currentItems(binding.key(), owner));
