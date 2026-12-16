@@ -1,4 +1,5 @@
-import { CircleDashed, Layers } from 'lucide-react';
+import DeepSeekColor from '@lobehub/icons/es/DeepSeek/components/Color';
+import { Layers } from 'lucide-react';
 import codex from './logos/codex.svg?inline';
 import claude from './logos/claude-code.svg?inline';
 import antigravity from './logos/antigravity.svg?inline';
@@ -9,7 +10,8 @@ import { type Source } from './data';
 const logos = { Codex: codex, Claude: claude, Antigravity: antigravity, Gemini: gemini, OpenCode: openCode };
 export function Logo({ name }: { name: Source | '' }) {
   if (!name) return <Layers />;
-  return name === 'DSH' ? <CircleDashed /> : <img width="15" height="15" alt="" src={logos[name]} />;
+  if (name === 'DSH') return <DeepSeekColor aria-hidden="true" style={{ width: 15, height: 15 }} />;
+  return <img width="15" height="15" alt="" src={logos[name]} />;
 }
 export function Group({
   labels,
