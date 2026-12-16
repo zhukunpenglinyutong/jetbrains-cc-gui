@@ -76,6 +76,55 @@ function permutations<T>(events: readonly T[]): T[][] {
 describe('session lifecycle through the registered bridge callbacks', () => {
   const attachment = { id: 'queued-file', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' };
 
+  it('keeps the Claude completion title aligned with the header across compact and manual renames', () => {
+    const { result } = renderSessionController();
+    const event = 'sync_completion_title';
+    expect(lastRequest(event)).toEqual({ sessionId: 'old-session', title: result.current.controller.sessionTitle });
+    act(() => window.claudeHistoryPageInfo?.(JSON.stringify({
+      sessionId: 'old-session', sessionTitle: 'Review local changes',
+    })));
+    expect(lastRequest(event)).toEqual({ sessionId: 'old-session', title: 'Review local changes' });
+    vi.mocked(window.sendToJava!).mockClear();
+    act(() => result.current.messages.setMessages([
+      { type: 'user', content: '/compact' },
+      { type: 'user', content: 'Check the menus' },
+      { type: 'assistant', content: 'Done' },
+    ]));
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^sync_completion_title:/));
+    act(() => window.restoreSessionTitle?.('old-session', 'Manual title'));
+    act(() => window.updateSessionTitle?.('old-session', 'Late AI title'));
+    expect(lastRequest(event)).toEqual({ sessionId: 'old-session', title: 'Manual title' });
+  });
+
+  it('publishes an empty title instead of the localized new-session placeholder', () => {
+    renderHook(() => useController('claude'), { wrapper: Providers });
+    act(() => window.setSessionId?.('fresh-session'));
+    expect(lastRequest('sync_completion_title')).toEqual({ sessionId: 'fresh-session', title: '' });
+  });
+
+  it('syncs a compact command as the title when it is the current prompt', () => {
+    const { result } = renderSessionController();
+    act(() => result.current.messages.setMessages([
+      { type: 'user', content: '<task-notification><summary>Task done</summary></task-notification>' },
+      { type: 'user', content: '/compact' },
+    ]));
+    expect(result.current.controller.sessionTitle).toBe('/compact');
+    expect(lastRequest('sync_completion_title')).toEqual({ sessionId: 'old-session', title: '/compact' });
+  });
+
+  it('keeps the active title when a page from a previous session arrives late', () => {
+    const { result } = renderSessionController();
+    act(() => window.updateSessionTitle?.('old-session', 'Active title'));
+    act(() => window.claudeHistoryPageInfo?.(JSON.stringify({ sessionId: 'previous', sessionTitle: 'Stale title' })));
+    expect(result.current.controller.sessionTitle).toBe('Active title');
+    expect(lastRequest('sync_completion_title')).toEqual({ sessionId: 'old-session', title: 'Active title' });
+  });
+
+  it('does not publish Claude completion titles for Codex', () => {
+    renderSessionController('codex');
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^sync_completion_title:/));
+  });
+
   it('interrupts for the selected message and waits for the native Codex turn to finish', () => {
     const { result } = renderSessionController('codex');
     const runtime = (kind: string) => window.dispatchEvent(new CustomEvent('codex-runtime-event', {

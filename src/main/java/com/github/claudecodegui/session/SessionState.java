@@ -170,7 +170,9 @@ public class SessionState {
     // Session metadata — cwd is also written from the daemon event thread
     // (thread/settings/updated) while send() reads it on another thread, so
     // volatile is required; there is no happens-before between those threads.
-    private String summary = null;
+    private volatile String summary = null;
+    private String displayedTitle;
+    private String turnPromptSummary;
     private long lastModifiedTime = System.currentTimeMillis();
     private volatile String cwd = null;
     private volatile boolean codexCwdExplicit;
@@ -262,19 +264,24 @@ public class SessionState {
 
     /** Starts a send before any previous provider process has finished shutting down. */
     public Object beginTurn() {
-        synchronized (messageStateLock) {
-            captureTurnSupplier();
+        return this.beginTurn(null);
+    }
+
+    Object beginTurn(String promptSummary) {
+        synchronized (this.messageStateLock) {
+            this.captureTurnSupplier();
             // Preserve an unfinished predecessor as a detached source, without changing cancellation policy.
-            if (executionState.hasLiveTurn()) {
-                rebindExecution();
+            if (this.executionState.hasLiveTurn()) {
+                this.rebindExecution();
             }
-            turnOwner = new Object();
-            busy = true;
-            loading = true;
-            loadingOwner = null;
-            error = null;
-            executionState.beginTurn();
-            return turnOwner;
+            this.turnPromptSummary = promptSummary;
+            this.turnOwner = new Object();
+            this.busy = true;
+            this.loading = true;
+            this.loadingOwner = null;
+            this.error = null;
+            this.executionState.beginTurn();
+            return this.turnOwner;
         }
     }
 
@@ -382,6 +389,30 @@ public class SessionState {
         return summary;
     }
 
+    /**
+     * Accept the header title only while the originating Claude session is bound.
+     * A blank title clears the stored header title so completion notifications fall back to the turn prompt.
+     */
+    public void syncCompletionTitle(String sessionId, String title) {
+        synchronized (this.messageStateLock) {
+            if ("claude".equals(this.provider) && title != null && sessionId != null && !sessionId.isBlank()
+                    && sessionId.equals(this.sessionId)) {
+                String trimmed = title.strip();
+                this.displayedTitle = trimmed.isEmpty() ? null : trimmed;
+            }
+        }
+    }
+
+    /** Use the current prompt until the Claude webview has supplied its resolved title. */
+    public String getCompletionTitle() {
+        synchronized (this.messageStateLock) {
+            if (!"claude".equals(this.provider)) {
+                return this.summary;
+            }
+            return this.displayedTitle != null ? this.displayedTitle : this.turnPromptSummary;
+        }
+    }
+
     public long getLastModifiedTime() {
         return lastModifiedTime;
     }
@@ -458,6 +489,7 @@ public class SessionState {
                     rebindExecution();
                 }
                 this.sessionId = sessionId;
+                this.displayedTitle = null;
             }
         }
     }
@@ -468,6 +500,7 @@ public class SessionState {
             if (!java.util.Objects.equals(this.sessionId, sessionId)) {
                 rebindExecution();
                 this.sessionId = sessionId;
+                this.displayedTitle = null;
             }
         }
     }
@@ -655,6 +688,7 @@ public class SessionState {
             if (!java.util.Objects.equals(this.provider, provider)) {
                 rebindExecution();
                 this.provider = provider;
+                this.displayedTitle = null;
                 if (!"gemini".equals(provider) && "sandbox".equals(this.permissionMode)) {
                     this.permissionMode = "default";
                 }
@@ -710,6 +744,7 @@ public class SessionState {
      * history owns it. It never notifies the webview; callers that keep the page must do so.
      */
     private void rebindExecution() {
+        this.turnPromptSummary = null;
         executionState = new SessionExecutionState(this::notifyExecutionChanged);
         turnOwner = new Object();
         busy = false;

@@ -1,5 +1,8 @@
 package com.github.claudecodegui.session;
 
+import com.github.claudecodegui.handler.SessionHandler;
+import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
@@ -83,6 +86,62 @@ public class PendingSendTest {
         ApplicationManager.setApplication(previous);
         session.getState().setBusy(false);
         session.getState().getExecutionState().rebind();
+    }
+
+    /** A provider-assigned ID preserves the pending prompt, but a history switch retires both title sources. */
+    @Test
+    public void completionTitleFollowsTheFirstSessionId() throws Exception {
+        String prefix = "a".repeat(44) + "📌";
+        var send = this.session.send(prefix + "details", null, "");
+        this.session.getState().setSessionId("assigned");
+        assertEquals(prefix + "...", ClaudeNotifier.buildTitleFromSession(this.session));
+        this.session.getState().syncCompletionTitle("assigned", "Active title");
+        assertEquals("Active title", ClaudeNotifier.buildTitleFromSession(this.session));
+        this.session.getState().setRestoredSessionId("other");
+        this.context.complete(new JsonObject());
+        send.get(2, TimeUnit.SECONDS);
+        assertEquals(0, this.sends.get());
+        assertNull(ClaudeNotifier.buildTitleFromSession(this.session));
+    }
+
+    /** A command sent after reopening history must not label every subsequent completion. */
+    @Test
+    public void completionUsesTheDisplayedTitleOrTheCurrentPromptAfterCompact() {
+        SessionSendService sender = new SessionSendService(null, this.session.getState(), new SessionCallbackFacade(null),
+                new MessageParser(), new MessageMerger(), new com.google.gson.Gson(), null, null, null, null);
+        this.session.getState().setRestoredSessionId("restored");
+        sender.updateSessionStateForSend(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "/compact"), "/compact");
+        assertEquals("/compact", ClaudeNotifier.buildTitleFromSession(this.session));
+        sender.updateSessionStateForSend(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Check the menus"), "Check the menus");
+        assertEquals("/compact", this.session.getSummary());
+        assertEquals("Check the menus", ClaudeNotifier.buildTitleFromSession(this.session));
+
+        HandlerContext host = new HandlerContext(null, null, null, null, null);
+        host.setSession(this.session);
+        SessionHandler handler = new SessionHandler(host);
+        assertTrue(handler.handle("sync_completion_title", """
+                {"sessionId":"restored","title":"Review local changes"}
+                """));
+        sender.updateSessionStateForSend(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Verify the API"), "Verify the API");
+        assertEquals("Review local changes", ClaudeNotifier.buildTitleFromSession(this.session));
+
+        for (String invalid : List.of("not json", "{\"sessionId\":\"restored\"}",
+                "{\"sessionId\":\"restored\",\"title\":{}}", "{\"sessionId\":\"restored\",\"title\":false}")) {
+            assertTrue(handler.handle("sync_completion_title", invalid));
+            assertEquals("Review local changes", ClaudeNotifier.buildTitleFromSession(this.session));
+        }
+        assertTrue(handler.handle("sync_completion_title", """
+                {"sessionId":"restored","title":"   "}
+                """));
+        assertEquals("Verify the API", ClaudeNotifier.buildTitleFromSession(this.session));
+
+        this.session.getState().setRestoredSessionId("other");
+        handler.handle("sync_completion_title", """
+                {"sessionId":"restored","title":"Delayed rename"}
+                """);
+        assertNull(ClaudeNotifier.buildTitleFromSession(this.session));
+        this.session.setProvider("codex");
+        assertEquals("/compact", ClaudeNotifier.buildTitleFromSession(this.session));
     }
 
     @Test

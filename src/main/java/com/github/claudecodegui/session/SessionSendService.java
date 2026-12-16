@@ -131,32 +131,35 @@ public class SessionSendService {
         contextCollector.setAutoOpenFileEnabled(readAutoOpenFileEnabled());
     }
 
+    /** Publish the new turn with its prompt fallback while keeping the first send as the status summary. */
     public Object updateSessionStateForSend(ClaudeSession.Message userMessage, String normalizedInput) {
+        String prompt = userMessage.content != null && !userMessage.content.isEmpty()
+                ? userMessage.content
+                : (normalizedInput != null ? normalizedInput : "");
+        String reviewSummary = MarkdownReviewPrompt.displaySummary(prompt);
+        String text = reviewSummary != null ? reviewSummary : prompt;
+        String promptSummary = text.codePointCount(0, text.length()) > 45 ? text.substring(0, text.offsetByCodePoints(0, 45)) + "..." : text;
         Object turnOwner;
+        boolean firstSend;
         // Fence previous callbacks before publishing the new question and busy state.
-        synchronized (state.getMessageStateLock()) {
-            turnOwner = state.beginTurn();
-            pending = new PendingSend(turnOwner);
-            state.addMessage(userMessage);
-            callbackFacade.notifyMessageUpdate(state.getMessages());
-        }
-
-        if (state.getSummary() == null) {
-            String baseSummary = (userMessage.content != null && !userMessage.content.isEmpty())
-                    ? userMessage.content
-                    : normalizedInput;
-            String reviewSummary = MarkdownReviewPrompt.displaySummary(baseSummary);
-            if (reviewSummary != null) {
-                baseSummary = reviewSummary;
+        synchronized (this.state.getMessageStateLock()) {
+            turnOwner = this.state.beginTurn(promptSummary);
+            this.pending = new PendingSend(turnOwner);
+            firstSend = this.state.getSummary() == null;
+            if (firstSend) {
+                this.state.setSummary(promptSummary);
             }
-            String newSummary = baseSummary.length() > 45 ? baseSummary.substring(0, 45) + "..." : baseSummary;
-            state.setSummary(newSummary);
-            callbackFacade.notifySummaryReceived(newSummary);
+            this.state.addMessage(userMessage);
+            this.callbackFacade.notifyMessageUpdate(this.state.getMessages());
         }
 
-        state.updateLastModifiedTime();
-        ClaudeNotifier.setWaiting(project);
-        callbackFacade.notifyStateChange(state.isBusy(), state.isLoading(), state.getError());
+        if (firstSend) {
+            this.callbackFacade.notifySummaryReceived(promptSummary);
+        }
+
+        this.state.updateLastModifiedTime();
+        ClaudeNotifier.setWaiting(this.project);
+        this.callbackFacade.notifyStateChange(this.state.isBusy(), this.state.isLoading(), this.state.getError());
         return turnOwner;
     }
 

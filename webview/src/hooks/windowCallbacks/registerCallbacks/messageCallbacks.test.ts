@@ -2,11 +2,10 @@
  * messageCallbacks.test.ts
  *
  * Claude history page info routing:
- * - the CLI-derived title is stored even when the page info arrives before the
- *   webview learns its session id (Java-driven auto-restore), because the entry
- *   is keyed by session and re-validated when read;
- * - the pagination cache and the dispatched event stay scoped to the session on
- *   screen, so a stale page info cannot drive the earlier-page loader.
+ * - a CLI-derived title is stored when the page info arrives before the webview
+ *   learns its session id (Java-driven auto-restore);
+ * - once a session is bound, a page for another session is ignored so it cannot
+ *   evict the active title or drive the earlier-page loader.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
@@ -190,9 +189,18 @@ describe('claudeHistoryPageInfo', () => {
     expect(second).toBe(first);
   });
 
-  it('drops pagination state for a session that is not on screen', () => {
+  it('drops a page for a session that is not on screen without touching the active title', () => {
+    const harness = createHarness('s1');
+    harness.dispatch(pageInfo());
+    harness.dispatch(pageInfo({ sessionId: 'other', sessionTitle: 'Stale title', hasMore: false }));
+    expect(harness.storedTitles.at(-1)).toEqual({ sessionId: 's1', title: 'CLI title' });
+    expect(window.__claudeHistoryPageInfo?.sessionId).toBe('s1');
+  });
+
+  it('drops pagination state and title for a page that does not match the bound session', () => {
     const harness = createHarness('other');
     harness.dispatch(pageInfo({ hasMore: false }));
+    expect(harness.storedTitles).toHaveLength(0);
     expect(window.__claudeHistoryPageInfo).toBeUndefined();
   });
 });

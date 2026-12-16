@@ -206,13 +206,9 @@ export function registerHistoryPageCallbacks({
   window.claudeHistoryPageInfo = (json: string) => {
     try {
       const info = JSON.parse(json) as CodexHistoryPageInfo;
-      // The page's CLI-derived title keeps the session header stable even when
-      // the loaded span does not include the session's first prompt. It is
-      // stored ahead of the session guard because the guard only protects the
-      // on-screen pagination state: during a Java-driven auto-restore the page
-      // info can beat the setSessionId that the ready replay pushes, and a
-      // title dropped here would never be re-sent. The entry is keyed by
-      // session and re-validated at read time, so storing it early is safe.
+      // Auto-restore can deliver the title before setSessionId. Once bound,
+      // a late page must not evict the current title from the shared slot.
+      if (currentSessionIdRef.current && currentSessionIdRef.current !== info.sessionId) return;
       // Same-content no-op keeps the context value stable across earlier-page
       // loads, sparing every SessionContext consumer a re-render.
       const { sessionId, sessionTitle } = info;
