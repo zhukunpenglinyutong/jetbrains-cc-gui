@@ -74,8 +74,11 @@ final class HistoryTurnDirectory {
         String sessionId = getStringProperty(request, "sessionId");
         ClaudeSession session = context.getSession();
         if (requestId == null || !requestId.matches("[a-zA-Z0-9_-]{1,100}") || session == null
-                || sessionId == null || !sessionId.equals(session.getSessionId())
-                || !("claude".equals(provider) || "codex".equals(provider)) || !provider.equals(session.getProvider())) {
+                || sessionId == null || !sessionId.equals(session.getSessionId())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!("claude".equals(provider) || "codex".equals(provider)) || !provider.equals(session.getProvider())) {
+            send(requestId, "null");
             return CompletableFuture.completedFuture(null);
         }
         long owner = generation.get();
@@ -90,9 +93,16 @@ final class HistoryTurnDirectory {
                 && binding == session.getState().getExecutionState() && provider.equals(session.getProvider())
                 && sessionId.equals(session.getSessionId()) && Objects.equals(cwd, session.getCwd())
                 && requestId.equals(turn ? latestTurnRequest : latestIndexRequest);
+        // A dropped read still answers the conversation that asked, so its trigger stops waiting.
+        Runnable decline = () -> {
+            if (session == context.getSession() && sessionId.equals(session.getSessionId())) {
+                send(requestId, "null");
+            }
+        };
         return CompletableFuture.runAsync(() -> {
             try {
                 if (!active.getAsBoolean()) {
+                    decline.run();
                     return;
                 }
                 String payload = "claude".equals(provider)
@@ -100,12 +110,14 @@ final class HistoryTurnDirectory {
                         : readCodex(session, sessionId, turn ? request : null, active);
                 if (active.getAsBoolean()) {
                     send(requestId, payload);
+                } else {
+                    decline.run();
                 }
             } catch (Exception e) {
                 if (active.getAsBoolean()) {
                     LOG.warn("Could not read conversation directory", e);
-                    send(requestId, "null");
                 }
+                decline.run();
             }
         });
     }
@@ -131,8 +143,9 @@ final class HistoryTurnDirectory {
             return GSON.toJson(prompts);
         }
         HistoryPrompt prompt = target(prompts, request);
+        // shortcut: a seek reads every round trip of the prompt, even hundreds; page the preview if that is slow.
         JsonObject page = context.getClaudeSDKBridge().getSessionMessagesPage(sessionId, cwd,
-                prompt.turn() + 1, 1, () -> !active.getAsBoolean());
+                prompt.turn() + prompt.span(), prompt.span(), () -> !active.getAsBoolean());
         if (page == null || page.get("fromTurn").getAsInt() != prompt.turn() || page.get("cursorReset").getAsBoolean()) {
             throw new IllegalStateException("Claude history changed");
         }

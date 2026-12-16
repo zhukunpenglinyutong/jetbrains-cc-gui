@@ -541,10 +541,10 @@ function isTurnStart(message) {
 
 // Preserve text block boundaries for the IDE context filter. Never index
 // image bytes, tool payloads, or the rest of the transcript envelope.
-function directoryPrompt(message, turn) {
+function directoryPrompt(message, turn, span) {
   const content = message.message.content;
   return {
-    turn, id: message.uuid,
+    turn, span, id: message.uuid,
     content: Array.isArray(content) ? content.flatMap(block => {
       if (block?.type === 'text' && typeof block.text === 'string') return [{ type: 'text', text: block.text }];
       return block?.type === 'image' ? [{ type: 'image' }] : [];
@@ -616,12 +616,13 @@ export function extractSessionTitle(rows) {
  * Returns the most recent `limit` turns when `beforeTurn` is omitted, or
  * the `limit` turns ending just before `beforeTurn` when provided. Turn
  * indices are 0-based over the *filtered* message list (interruption
- * markers removed).
+ * markers removed). A turn starts at a prompt or at the reply after a
+ * completed tool round trip, so one long agentic prompt spans several turns.
  *
  * Response shape:
  *   { success, messages, sessionTitle, fromTurn, toTurn, totalTurns, hasMore, cursorReset, directory? }
  * The initial page also indexes earlier prompts in the same conversation chain.
- * A direct seek uses beforeTurn = entry.turn + 1 and limit = 1.
+ * A direct seek uses beforeTurn = entry.turn + entry.span and limit = entry.span.
  *
  * cursorReset=true means the requested beforeTurn exceeds the current
  * history length (e.g. new messages arrived since the client computed its
@@ -665,24 +666,46 @@ export function buildSessionMessagesPagePayload(sessionFile, beforeTurn = null, 
   // Manual compact writes the boundary and summary ahead of the command.
   // Keep that group on one page so the card still has its stats and command.
   // An automatic compact stays with the turn that triggered it.
+  // A new reply after tool results also starts a turn. The API answers only
+  // after every result of its previous call, so a call and its result share a
+  // page. Pages stay near the v0.6.9 size even when one prompt runs hundreds of tools.
   const turns = [];
+  const promptStarts = [];
   let currentTurn = [];
   let started = false;
   let awaitingCompactCommand = false;
+  let afterToolResult = false;
+  let replyId;
   for (const msg of messages) {
     const manualBoundary = msg.type === 'system' && msg.subtype === 'compact_boundary'
       && msg.compactMetadata?.trigger === 'manual';
     const userTurn = isTurnStart(msg);
     const continuingCompact = awaitingCompactCommand && userTurn && isCompactCommandRecord(msg);
-    if (manualBoundary || (userTurn && !continuingCompact)) {
+    const promptStart = manualBoundary || (userTurn && !continuingCompact);
+    // Blocks of one streamed reply can surround a fast tool result; keep them together.
+    const toolRoundTrip = started && afterToolResult && msg.type === 'assistant'
+      && (!msg.message?.id || msg.message.id !== replyId);
+    if (promptStart || toolRoundTrip) {
       if (started) {
         turns.push(currentTurn);
         currentTurn = [];
+      }
+      if (promptStart) {
+        promptStarts.push(turns.length);
       }
       started = true;
     }
     if (manualBoundary || userTurn) {
       awaitingCompactCommand = manualBoundary;
+    }
+    if (msg.type === 'assistant') {
+      afterToolResult = false;
+      replyId = msg.message?.id;
+    } else if (promptStart) {
+      afterToolResult = false;
+    } else if (msg.type === 'user' && Array.isArray(msg.message?.content)
+      && msg.message.content.some(block => block?.type === 'tool_result')) {
+      afterToolResult = true;
     }
     currentTurn.push(msg);
   }
@@ -717,10 +740,10 @@ export function buildSessionMessagesPagePayload(sessionFile, beforeTurn = null, 
   const pageMessages = !started && effectiveBeforeTurn === null ? messages : pageTurns.flat();
   const directory = [];
   if (effectiveBeforeTurn === null) {
-    for (let turn = 0; turn < fromTurn; turn++) {
-      const prompt = turns[turn].find(isTurnStart);
-      if (prompt) directory.push(directoryPrompt(prompt, turn));
-    }
+    promptStarts.forEach((turn, index) => {
+      const prompt = turn < fromTurn && turns[turn].find(isTurnStart);
+      if (prompt) directory.push(directoryPrompt(prompt, turn, (promptStarts[index + 1] ?? totalTurns) - turn));
+    });
   }
 
   return {

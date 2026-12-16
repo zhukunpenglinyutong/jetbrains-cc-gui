@@ -28,7 +28,7 @@ public class HistoryTurnDirectoryTest {
             public JsonObject getSessionMessagesPage(String id, String cwd, Integer before, int limit) {
                 return JsonParser.parseString("""
                         {"success":true,"fromTurn":40,"toTurn":70,"totalTurns":70,"hasMore":true,
-                         "directory":[{"turn":3,"id":"early","content":"same"}],
+                         "directory":[{"turn":3,"span":2,"id":"early","content":"same"}],
                          "messages":[{"type":"user","uuid":"live","message":{"content":"same"}}]}
                         """).getAsJsonObject();
             }
@@ -65,7 +65,8 @@ public class HistoryTurnDirectoryTest {
         directory.read("""
                 {"provider":"claude","sessionId":"fixture","requestId":"seek","turn":3,"id":"early"}
                 """, true).join();
-        assertEquals(List.of("/custom|4|1"), calls);
+        // The prompt's two tool round trips are read as one turn.
+        assertEquals(List.of("/custom|5|2"), calls);
         assertTrue(deliveries.get(1).contains("selected answer"));
         assertEquals(1, session.getState().getMessages().size());
         assertEquals("live", session.getState().getMessages().get(0).raw.get("uuid").getAsString());
@@ -74,6 +75,54 @@ public class HistoryTurnDirectoryTest {
                 """, true).join();
         assertEquals(2, deliveries.size());
         assertEquals(1, calls.size());
+    }
+
+    @Test
+    public void aDroppedReadAnswersTheSameConversationWithNull() {
+        AtomicLong generation = new AtomicLong();
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge() {
+            @Override
+            public JsonObject getSessionMessagesPage(String id, String cwd, Integer before, int limit) {
+                return JsonParser.parseString("""
+                        {"success":true,"fromTurn":1,"toTurn":2,"totalTurns":2,"hasMore":true,
+                         "directory":[{"turn":0,"id":"early","content":"same"}],
+                         "messages":[{"type":"user","uuid":"live","message":{"content":"live"}}]}
+                        """).getAsJsonObject();
+            }
+
+            @Override
+            public JsonObject getSessionMessagesPage(String id, String cwd, Integer before, int limit, BooleanSupplier cancelled) {
+                // A session transition fences the read while it is in flight.
+                generation.incrementAndGet();
+                return JsonParser.parseString("""
+                        {"success":true,"fromTurn":0,"cursorReset":false,"messages":[
+                         {"type":"user","uuid":"early","message":{"content":"same"}}]}
+                        """).getAsJsonObject();
+            }
+        };
+        List<String> deliveries = new ArrayList<>();
+        HandlerContext context = new HandlerContext(null, bridge, null, null, new HandlerContext.JsCallback() {
+            @Override public void callJavaScript(String name, String... args) {
+                deliveries.add(args[0] + "|" + args[3]);
+            }
+            @Override public String escapeJs(String value) { return value; }
+        });
+        ClaudeSession session = new ClaudeSession(null, bridge, null, null);
+        context.setSession(session);
+        session.setProvider("claude");
+        session.setSessionInfo("fixture", "/custom");
+        session.getOrchestrator().loadFromServer().join();
+        var directory = new HistoryTurnDirectory(context, new CodexHistoryPageIndex(), generation);
+        directory.read("""
+                {"provider":"claude","sessionId":"fixture","requestId":"fenced","turn":0,"id":"early"}
+                """, true).join();
+        directory.read("""
+                {"provider":"codex","sessionId":"fixture","requestId":"provider"}
+                """, false).join();
+        directory.read("""
+                {"provider":"claude","sessionId":"other","requestId":"elsewhere"}
+                """, false).join();
+        assertEquals(List.of("fenced|null", "provider|null"), deliveries);
     }
 
     @Test

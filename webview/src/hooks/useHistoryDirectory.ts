@@ -71,13 +71,19 @@ export function useHistoryDirectory(provider: string, sessionId: string | null, 
   const cancelRead = useRef<(() => void) | undefined>(undefined);
   const failedTurn = useRef<Prompt | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // A native index reads every older page of the thread. Build it only after
+  // the directory opens for this conversation.
+  const scope = `${provider}:${sessionId}`;
+  const [opened, setOpened] = useState<string | null>(null);
+  const wanted = page?.info.source !== 'native' || opened === scope;
+  const load = useCallback(() => setOpened(scope), [scope]);
 
   useLayoutEffect(() => {
     failedTurn.current = null;
     setEntries(EMPTY);
     setSelection(null);
     setStatus(null);
-    if (!enabled || !sessionId) return;
+    if (!enabled || !sessionId || !wanted) return;
     setStatus('index');
     cancelRead.current = read(provider, sessionId, null, rows => {
       if (!rows || !rows.every(validPrompt)) return setStatus('failed');
@@ -85,7 +91,7 @@ export function useHistoryDirectory(provider: string, sessionId: string | null, 
       setStatus(null);
     });
     return () => cancelRead.current?.();
-  }, [enabled, provider, sessionId, page?.revision, attempt]);
+  }, [enabled, wanted, provider, sessionId, page?.revision, attempt]);
 
   // Normal prepends replace indexed prompts with real messages. Native pages
   // can overlap, so use their IDs rather than subtracting the page size.
@@ -130,8 +136,8 @@ export function useHistoryDirectory(provider: string, sessionId: string | null, 
     else setAttempt(previous => previous + 1);
   }
   return {
-    earlier, selectedIndex, selection: selectedIndex >= 0 ? selection : null,
-    status, open, cancel, retry, clear,
+    available: !!enabled, earlier, selectedIndex, selection: selectedIndex >= 0 ? selection : null,
+    status, load, open, cancel, retry, clear,
   };
 }
 

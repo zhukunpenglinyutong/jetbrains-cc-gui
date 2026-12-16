@@ -12,10 +12,10 @@ const prompts = [
   { turn: 1, id: 'two', text: 'same' },
 ];
 
-function harness() {
+function harness(initial = page) {
   const sent: { requestId: string; id?: string }[] = [];
   window.sendToJava = line => { sent.push(JSON.parse(line.slice(line.indexOf(':') + 1))); };
-  const hook = renderHook(p => useHistoryDirectory(p.provider, 'chat', p), { initialProps: page });
+  const hook = renderHook(p => useHistoryDirectory(p.provider, 'chat', p), { initialProps: initial });
   const reply = (rows: unknown[], request = sent.at(-1)!) => act(() =>
     window.receiveHistoryDirectory?.(request.requestId, '0', '1', JSON.stringify(rows)));
   return { ...hook, sent, reply };
@@ -83,4 +83,21 @@ it('retires a timed out transfer and removes its handler on unmount', () => {
   unmount();
   expect(window.receiveHistoryDirectory).toBeUndefined();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reads a native thread index only after the directory opens for that conversation', () => {
+  const native: DirectoryPage = { ...page, provider: 'codex', info: { ...page.info, source: 'native' } };
+  const { result, sent, reply, rerender } = harness(native);
+  expect(sent).toHaveLength(0);
+  expect(result.current.status).toBeNull();
+  expect(result.current.available).toBe(true);
+  act(() => result.current.load());
+  expect(result.current.status).toBe('index');
+  reply(prompts);
+  expect(result.current.earlier).toEqual(prompts);
+  rerender({ ...native, revision: 1 });
+  expect(sent).toHaveLength(2);
+  rerender({ ...native, info: { ...native.info, sessionId: 'other' } });
+  rerender(native);
+  expect(sent).toHaveLength(3);
 });

@@ -193,6 +193,11 @@ export const TurnDirectory = memo(function TurnDirectory({
     }
   }
 
+  const { load } = directory;
+  useEffect(() => {
+    if (open) load();
+  }, [open, load]);
+
   useEffect(() => {
     if (!open) return;
     function dismiss(event: Event) {
