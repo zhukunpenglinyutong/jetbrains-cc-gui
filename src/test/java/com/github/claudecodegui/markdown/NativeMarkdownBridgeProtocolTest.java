@@ -1,5 +1,6 @@
 package com.github.claudecodegui.markdown;
 
+import com.github.claudecodegui.session.ClaudeSession;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -7,6 +8,20 @@ import static org.junit.Assert.*;
  * Protocol, boundary limits, and keyed error handling tests for the native review bridge.
  */
 public class NativeMarkdownBridgeProtocolTest {
+
+    /** A new turn may keep the tab binding, but a history switch invalidates the popup. */
+    @Test
+    public void chooserRejectsReboundConversation() {
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        session.getState().setRestoredSessionId("original");
+        var choice = new NativeMarkdownAnnotations.ChatChoice(null, "Chat", session.getState().getExecutionSnapshot().bindingEpoch());
+        session.getState().beginTurn();
+        assertTrue(choice.matches(session));
+        session.getState().setRestoredSessionId("other");
+        assertFalse(choice.matches(session));
+        session.getState().setRestoredSessionId("original");
+        assertFalse(choice.matches(session));
+    }
 
     @Test
     public void testLimitConstantsConsistency() {
