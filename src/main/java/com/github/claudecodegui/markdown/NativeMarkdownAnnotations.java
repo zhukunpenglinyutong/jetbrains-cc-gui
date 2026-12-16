@@ -24,7 +24,6 @@ import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowManager;
 import org.intellij.plugins.markdown.extensions.MarkdownBrowserPreviewExtension;
 import org.intellij.plugins.markdown.ui.preview.BrowserPipe;
-import org.intellij.plugins.markdown.ui.preview.MarkdownHtmlPanel;
 import org.intellij.plugins.markdown.ui.preview.ResourceProvider;
 import org.intellij.plugins.markdown.ui.preview.html.MarkdownUtil;
 import org.jetbrains.annotations.NotNull;
@@ -97,10 +96,10 @@ public final class NativeMarkdownAnnotations implements MarkdownBrowserPreviewEx
         }
     };
 
-    public NativeMarkdownAnnotations(MarkdownHtmlPanel panel) {
-        project = panel.getProject();
-        file = panel.getVirtualFile();
-        pipe = panel.getBrowserPipe();
+    NativeMarkdownAnnotations(NativeMarkdownExtensionProvider.Preview preview) {
+        project = preview.project();
+        file = preview.file();
+        pipe = preview.pipe();
         document = ApplicationManager.getApplication().runReadAction((Computable<Document>) () -> FileDocumentManager.getInstance().getDocument(file));
         service = MarkdownReviewService.getInstance(project);
         pipe.subscribe(REQUEST, handler);

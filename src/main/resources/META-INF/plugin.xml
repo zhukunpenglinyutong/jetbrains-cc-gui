@@ -110,6 +110,11 @@
         <notificationGroup id="CC GUI Notifications" displayType="BALLOON"/>
     </extensions>
 
+    <applicationListeners>
+        <listener class="com.github.claudecodegui.ui.IdeBackground$SettingsListener"
+                  topic="com.intellij.ide.ui.UISettingsListener"/>
+    </applicationListeners>
+
     <actions>
         <!-- Action to send selected code to CC GUI -->
         <action id="ClaudeCodeGUI.SendSelectionToTerminalAction"

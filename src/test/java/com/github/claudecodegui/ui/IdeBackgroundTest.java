@@ -1,15 +1,18 @@
 package com.github.claudecodegui.ui;
 
+import com.intellij.ide.ui.UISettingsListener;
 import com.intellij.ide.util.AppPropertyService;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.mock.MockApplication;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.util.Disposer;
 import org.junit.Test;
+import org.xml.sax.InputSource;
 
 import javax.imageio.ImageIO;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import javax.xml.xpath.XPathFactory;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
@@ -23,6 +26,16 @@ import static org.junit.Assert.assertTrue;
 public class IdeBackgroundTest {
     private static final String OFF = "window.onIdeBackgroundChanged?.(false,'');";
     private static final String ON_WITHOUT_IMAGE = "window.onIdeBackgroundChanged?.(true,'');";
+
+    @Test
+    public void listensForUiChangesWithoutAccessingTheInternalTopic() throws Exception {
+        var xpath = XPathFactory.newInstance().newXPath();
+        String listener = xpath.evaluate(
+                "/idea-plugin/applicationListeners/listener[@topic='" + UISettingsListener.class.getName() + "']/@class",
+                new InputSource("src/main/resources/META-INF/plugin.xml"));
+        assertEquals(IdeBackground.SettingsListener.class.getName(), listener);
+        assertTrue(UISettingsListener.class.isAssignableFrom(IdeBackground.SettingsListener.class));
+    }
 
     @Test
     public void preferenceIsSharedButImagesArePrivateAndExpireOnDisableOrDisposal() throws Exception {
