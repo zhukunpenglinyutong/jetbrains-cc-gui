@@ -390,7 +390,10 @@ export function registerMessageCallbacks(
           prependedCount > 0
             ? [...prev.slice(0, prependedCount), ...replayMessages]
             : replayMessages,
-          { skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : isStreamingRef.current },
+          {
+            skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : isStreamingRef.current,
+            provider: options.currentProviderRef.current,
+          },
         );
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(parsed[findLastAssistantIndex(parsed)])) {
@@ -612,7 +615,7 @@ export function registerMessageCallbacks(
 
         merged = reconstructTurnMetadata(
           merged,
-          { skipTrailingTurn: isStreamingRef.current },
+          { skipTrailingTurn: isStreamingRef.current, provider: options.currentProviderRef.current },
         );
         return finalizeMessageList(prev, merged);
       });

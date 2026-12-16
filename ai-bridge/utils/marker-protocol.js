@@ -69,6 +69,8 @@ export function createToolIds() {
 export function emitToolUseMessage({ id, name, input }) {
   emitMessageMarker({
     type: 'assistant',
+    // A repeated ID updates this tool's input without replaying the surrounding prose.
+    partial: true,
     message: {
       role: 'assistant',
       content: [

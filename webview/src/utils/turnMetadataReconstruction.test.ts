@@ -57,6 +57,18 @@ const getTurnUsage = (message: ClaudeMessage): Record<string, number> | undefine
   (message.raw as Record<string, unknown> | undefined)?.turnUsage as Record<string, number> | undefined;
 
 describe('reconstructTurnMetadata', () => {
+  it('keeps real call counters when a legacy Gemini occupancy snapshot is also present', () => {
+    const messages = [
+      userPrompt('prompt'),
+      assistantMsg({ usage: { input_tokens: 190000, model_context_window: 1048576 } }),
+      assistantMsg({ usage: { input_tokens: 31, output_tokens: 7, model_context_window: 1048576 } }),
+    ];
+    const result = reconstructTurnMetadata(messages, { provider: 'gemini' });
+    expect(getTurnUsage(result[2])).toMatchObject({ input_tokens: 31, output_tokens: 7 });
+    const other = reconstructTurnMetadata(messages, { provider: 'claude' });
+    expect(getTurnUsage(other[2])?.input_tokens).toBe(190031);
+  });
+
   it('combines usage across a folded steer and measures from the original prompt', () => {
     const messages = [
       userPrompt('question', '2026-07-08T10:00:00Z'),
