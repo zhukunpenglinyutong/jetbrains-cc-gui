@@ -217,6 +217,33 @@ it('does not reuse a different steer with the same timestamp and text', () => {
   expect(harness.getMessages().slice(1, 3)).toEqual([steer('first'), steer('second')]);
 });
 
+it.each([
+  { steered: true, steerId: 'attempt' },
+  { uuid: 'saved-row' },
+  { message: { content: [{ type: 'tool_result', tool_use_id: 'call', content: 'finished' }] } },
+])('accepts raw corrections in an unchanged transcript row: %j', raw => {
+  const harness = createHarness('s1');
+  const row: ClaudeMessage = { type: 'user', content: 'continue', timestamp: '2026-12-16T00:00:00Z', raw: { steerId: 'attempt' } };
+  const reply: ClaudeMessage = { type: 'assistant', content: 'OK' };
+  window.updateMessages!(JSON.stringify([row, reply]));
+  const corrected = { ...row, raw: { ...(row.raw as object), ...raw } };
+  window.updateMessages!(JSON.stringify([corrected, reply]));
+  expect(harness.getMessages()[0]).toEqual(corrected);
+  const accepted = harness.getMessages()[0];
+  window.updateMessages!(JSON.stringify([corrected, reply]));
+  expect(harness.getMessages()[0]).toBe(accepted);
+});
+
+it('reuses the unchanged trailing row on an identical snapshot', () => {
+  const harness = createHarness('s1');
+  const row: ClaudeMessage = { type: 'user', content: 'continue', timestamp: '2026-12-16T00:00:00Z' };
+  const reply: ClaudeMessage = { type: 'assistant', content: 'OK', timestamp: '2026-12-16T00:00:01Z' };
+  window.updateMessages!(JSON.stringify([row, reply]));
+  const accepted = harness.getMessages()[1];
+  window.updateMessages!(JSON.stringify([row, reply]));
+  expect(harness.getMessages()[1]).toBe(accepted);
+});
+
 describe('native Codex opaque history pages', () => {
   it('restores the native thread name when the history page commits', () => {
     const harness = createHarness('s1');

@@ -15,6 +15,7 @@ import { isStartupHistoryLoadState } from '../../../types/startupHistory';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { historyForProvider } from '../../../utils/historyProvider';
 import { debugError } from '../../../utils/debug';
+import { deepEqual } from '../../../utils/deepEqual';
 import { advanceTranscriptIdentity, commitPendingSessionTransition, deferSessionTransitionCompletion, flushSessionTransitionCompletion,
   getSessionTransitionPending, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
 import {
@@ -407,12 +408,14 @@ export function registerMessageCallbacks(
               if (typeof oldMsg.durationMs === 'number' && newMsg.type === 'assistant') {
                 newMsg = { ...newMsg, durationMs: oldMsg.durationMs };
               }
-              if (i < parsed.length - 1 && (!originalRows || originalRows.has(oldMsg))) {
+              if (!originalRows || originalRows.has(oldMsg)) {
                 if (
                   oldMsg.timestamp === newMsg.timestamp &&
                   oldMsg.type === newMsg.type &&
                   oldMsg.content === newMsg.content &&
-                  getSteerIdOfMessage(oldMsg) === getSteerIdOfMessage(newMsg)
+                  // Text can stay unchanged while history supplies steer flags,
+                  // tool results or usage. Reuse only a complete snapshot match.
+                  deepEqual(oldMsg, newMsg)
                 ) {
                   return oldMsg;
                 }

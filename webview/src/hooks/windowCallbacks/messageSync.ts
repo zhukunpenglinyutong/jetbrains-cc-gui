@@ -184,8 +184,9 @@ export const sliceBackendPrefix = (
 
 const assistantVisibleText = (message: ClaudeMessage): string => {
   if (typeof message.content === 'string' && message.content) return message.content;
-  if (typeof message.raw !== 'object' || !message.raw) return '';
-  const rawContent = message.raw.message?.content ?? message.raw.content;
+  const raw = parseRawMessage(message.raw) as ClaudeRawMessage | null;
+  if (!raw) return '';
+  const rawContent = raw.message?.content ?? raw.content;
   if (typeof rawContent === 'string') return rawContent;
   return getMessageContentArray(message)
     .map(block => block.type === 'text' ? (block.text ?? '') : '')
@@ -217,14 +218,19 @@ const findSteerInsertIndex = (
 ): number => {
   const bubbleTime = getSteerOrderTimestampMs(bubble);
   if (bubbleTime === undefined) return list.length;
+  const visible = bubble.steerBoundary?.text;
+  let skippedBoundaryRow = false;
   for (let i = 0; i < list.length; i += 1) {
     const rowTime = getSteerOrderTimestampMs(list[i]);
     if (rowTime === undefined || rowTime <= bubbleTime) continue;
     // A delta can be visible before Java creates its first assistant row.
-    // Keep that row available for the split at the captured text boundary.
-    const visible = bubble.steerBoundary?.text;
-    if (visible && list[i].type === 'assistant' && !list[i].__interTurn
-        && assistantVisibleText(list[i]).startsWith(visible)) continue;
+    // Keep that row available for the split at the captured text boundary,
+    // but do not pass background follow-ups or later replies that repeat it.
+    if (visible && !skippedBoundaryRow && list[i].type === 'assistant' && !list[i].__interTurn
+        && assistantVisibleText(list[i]).startsWith(visible)) {
+      skippedBoundaryRow = true;
+      continue;
+    }
     return i;
   }
   return list.length;
@@ -249,8 +255,20 @@ const keepSteerBubbles = (
   let knownSteerIds: Set<string> | undefined;
   let previousTextCounts: Map<string, number> | undefined;
   let nextTextCounts: Map<string, number> | undefined;
+  let previousOrder: Map<string, number> | undefined;
   let kept = nextList;
-  for (const message of prevList) {
+  const orderOf = (steerId: string): number | undefined => {
+    if (!previousOrder) {
+      previousOrder = new Map();
+      for (let i = 0; i < prevList.length; i += 1) {
+        const id = getSteerIdOfMessage(prevList[i]);
+        if (id) previousOrder.set(id, i);
+      }
+    }
+    return previousOrder.get(steerId);
+  };
+  for (let prevIndex = 0; prevIndex < prevList.length; prevIndex += 1) {
+    const message = prevList[prevIndex];
     if (!isWebviewOnlySteerRow(message) && !isSteerPendingMessage(message)) continue;
     if (!knownSteerIds) {
       knownSteerIds = new Set();
@@ -269,8 +287,25 @@ const keepSteerBubbles = (
         if ((nextTextCounts.get(text) ?? 0) >= (previousTextCounts.get(text) ?? 0)) continue;
       }
     }
+    let insertAt = findSteerInsertIndex(kept, message);
+    if (steerId) {
+      // Persisted steers in the snapshot anchor the local bubble's order even
+      // when history rebuilt their row timestamps.
+      let lower = 0;
+      let upper: number | undefined;
+      for (let i = 0; i < kept.length; i += 1) {
+        const otherId = getSteerIdOfMessage(kept[i]);
+        if (!otherId) continue;
+        const otherOrder = orderOf(otherId);
+        if (otherOrder === undefined) continue;
+        if (otherOrder < prevIndex) lower = i + 1;
+        else if (otherOrder > prevIndex && upper === undefined) upper = i;
+      }
+      if (upper !== undefined && insertAt > upper) insertAt = upper;
+      if (insertAt < lower) insertAt = lower;
+    }
     if (kept === nextList) kept = nextList.slice();
-    kept.splice(findSteerInsertIndex(kept, message), 0, message);
+    kept.splice(insertAt, 0, message);
     if (steerId) knownSteerIds.add(steerId);
   }
   return kept;

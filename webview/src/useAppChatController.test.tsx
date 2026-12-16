@@ -1137,6 +1137,70 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     }
   });
 
+  it.each([false, true])('keeps both local cuts when history has only persisted the first steer (continuation=%s)', continuation => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = (text: string) => ({
+      type: 'assistant', content: text, timestamp: Date.now() - 1000,
+      raw: { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+    });
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer('before')]), 1));
+    const first = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId: first, status: 'folded' })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforebetween')]), 1));
+    const second = steer(result, 'Use C');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId: second, status: 'folded' })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforebetweenafter')]), 1));
+    finish();
+    const expected = [question.content, 'before', 'Use B', 'between', 'Use C', 'after'];
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+    const saved = { type: 'user', content: 'Use B', raw: { steered: true, steerId: first } };
+    const snapshot = JSON.stringify([question, answer('before'), saved,
+      ...(continuation ? [answer('betweenafter')] : []),
+    ]);
+    for (let i = 0; i < 2; i++) {
+      act(() => window.updateMessages!(snapshot));
+      expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+    }
+    const savedSecond = { type: 'user', content: 'Use C', raw: { steered: true, steerId: second } };
+    act(() => window.updateMessages!(JSON.stringify([
+      question, answer('before'), saved, answer('between'), savedSecond, answer('after'),
+    ])));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+  });
+
+  it('keeps an earlier local cut when history persisted only a later steer', () => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = (text: string) => ({
+      type: 'assistant', content: text, timestamp: Date.now() - 1000,
+      raw: { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+    });
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer('before')]), 1));
+    const first = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId: first, status: 'folded' })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforebetween')]), 1));
+    const second = steer(result, 'Use C');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId: second, status: 'folded' })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforebetweenafter')]), 1));
+    finish();
+    const expected = [question.content, 'before', 'Use B', 'between', 'Use C', 'after'];
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+    const savedSecond = { type: 'user', content: 'Use C', raw: { steered: true, steerId: second } };
+    const snapshot = JSON.stringify([question, answer('beforebetween'), savedSecond, answer('after')]);
+    for (let i = 0; i < 2; i++) {
+      act(() => window.updateMessages!(snapshot));
+      expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+    }
+    const savedFirst = { type: 'user', content: 'Use B', raw: { steered: true, steerId: first } };
+    act(() => window.updateMessages!(JSON.stringify([
+      question, answer('before'), savedFirst, answer('between'), savedSecond, answer('after'),
+    ])));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+  });
+
   it('aligns an unconfirmed steer bubble when persisted history splits the live reply', () => {
     const { result } = renderSessionController();
     const question = { type: 'user', content: 'old conversation' };
