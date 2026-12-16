@@ -49,7 +49,7 @@ describe('slashCommandProvider', () => {
       { name: '/new', description: 'Start a new session', source: 'builtin' },
     ]));
 
-    expect((await pending).map(item => item.label)).toEqual(['/clear', '/compact']);
+    expect((await pending).map(item => item.label)).toEqual(['/clear', '/btw', '/compact']);
     // The plugin's own /clear still replaces the session-reset aliases for OMP.
     const ompCommands = await ompCommandProvider('', new AbortController().signal);
     expect(ompCommands.map(item => item.label)).toEqual(['/clear', '/todo', '/compact']);

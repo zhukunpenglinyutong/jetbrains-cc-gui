@@ -195,6 +195,8 @@
     "collapse": "Collapse",
     "expand": "Expand",
     "bridgeUnavailable": "Bridge is not available right now",
+    "sideQuestionUsage": "Usage: /btw <your question>",
+    "sideQuestionCommandDescription": "Ask a side question without adding it to the conversation",
     "backToTop": "Back to top",
     "backToBottom": "Back to bottom",
     "refresh": "Refresh",
@@ -3312,5 +3314,12 @@
       "executing": "Executing…",
       "adjust": "Continue adjusting"
     }
+  },
+  "sideQuestion": {
+    "title": "Side question",
+    "subtitle": "Side question · not added to conversation",
+    "thinking": "Thinking…",
+    "followUpPlaceholder": "Ask a follow-up…",
+    "send": "Send"
   }
 }

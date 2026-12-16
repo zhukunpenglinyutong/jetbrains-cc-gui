@@ -193,6 +193,8 @@
     "collapse": "收起",
     "expand": "展开",
     "bridgeUnavailable": "桥接当前不可用",
+    "sideQuestionUsage": "用法：/btw <你的问题>",
+    "sideQuestionCommandDescription": "旁问一个小问题，不会加入主对话上下文",
     "backToTop": "回到顶部",
     "backToBottom": "回到底部",
     "refresh": "刷新",
@@ -3310,5 +3312,12 @@
       "executing": "执行中…",
       "adjust": "继续调整"
     }
+  },
+  "sideQuestion": {
+    "title": "旁问",
+    "subtitle": "旁问 · 不会写入主对话",
+    "thinking": "思考中…",
+    "followUpPlaceholder": "继续追问…",
+    "send": "发送"
   }
 }

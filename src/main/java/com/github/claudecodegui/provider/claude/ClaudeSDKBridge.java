@@ -1,5 +1,6 @@
 package com.github.claudecodegui.provider.claude;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import com.github.claudecodegui.bridge.NodeDetector;
@@ -698,6 +699,128 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
             err.addProperty("error", "getContextUsage timed out after 180 seconds (SDK may be loading)");
             return err;
         });
+    }
+
+    /**
+     * Ask a side question (/btw) about the current conversation.
+     * Calls the daemon's claude.askSideQuestion command (out-of-band bypass, so
+     * it can answer while a turn is still streaming) and returns the answer
+     * envelope: {success, response, synthetic} or {success:false, error}.
+     *
+     * @param question            The side question text
+     * @param history             Previous side-question pairs ({question, response}), or null
+     * @param sessionId           Session whose runtime should answer, or null
+     * @param cwd                 Working directory for the session
+     * @param model               Current model ID (may include the [1m] suffix)
+     * @param runtimeSessionEpoch Optional runtime epoch guard
+     * @return CompletableFuture with the daemon response as JsonObject
+     */
+    public CompletableFuture<JsonObject> askSideQuestion(
+            String question,
+            JsonArray history,
+            String sessionId,
+            String cwd,
+            String model,
+            String runtimeSessionEpoch) {
+        DaemonBridge db = daemonCoordinator.getDaemonBridge();
+        if (db == null) {
+            return CompletableFuture.completedFuture(sideQuestionError(
+                    "daemon_unavailable",
+                    "Daemon not available. Side questions require daemon mode."));
+        }
+
+        ClaudeRequestParamsBuilder.RequestCwd requestCwd = resolveRequestCwd(cwd);
+        JsonObject params = new JsonObject();
+        params.addProperty("question", question);
+        if (history != null && history.size() > 0) {
+            params.add("history", history);
+        }
+        if (sessionId != null && !sessionId.isEmpty()) {
+            params.addProperty("sessionId", sessionId);
+        }
+        String nodeCwd = requestCwd.nodeCwd();
+        if (nodeCwd != null && !nodeCwd.isEmpty()) {
+            params.addProperty("cwd", nodeCwd);
+        }
+        if (model != null && !model.isEmpty()) {
+            params.addProperty("model", model);
+        }
+        if (runtimeSessionEpoch != null && !runtimeSessionEpoch.isEmpty()) {
+            params.addProperty("runtimeSessionEpoch", runtimeSessionEpoch);
+        }
+        params.addProperty("projectTrusted", requestCwd.projectTrusted());
+        this.requestParamsBuilder.addSessionSupplier(params);
+
+        AtomicReference<JsonObject> resultRef = new AtomicReference<>();
+        CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
+
+        DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            @Override
+            public void onLine(String line) {
+                // The out-of-band daemon branch returns its payload in the done
+                // envelope's "result" field, not as a JSON stdout line.
+            }
+            @Override
+            public void onStderr(String text) { }
+            @Override
+            public void onResult(JsonObject response) {
+                if (response == null) {
+                    return;
+                }
+                JsonObject payload = response.has("result") && response.get("result").isJsonObject()
+                        ? response.getAsJsonObject("result")
+                        : response;
+                JsonObject result = payload.deepCopy();
+                if (!result.has("success")) {
+                    result.addProperty("success", true);
+                }
+                resultRef.set(result);
+            }
+            @Override
+            public void onError(String error) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(sideQuestionError("daemon_error", error));
+                }
+            }
+            @Override
+            public void onComplete(boolean success) {
+                if (resultFuture.isDone()) {
+                    return;
+                }
+                JsonObject result = resultRef.get();
+                if (result != null) {
+                    resultFuture.complete(result);
+                } else {
+                    resultFuture.complete(sideQuestionError(
+                            success ? "daemon_no_response" : "daemon_error",
+                            success ? "No response received" : "askSideQuestion command failed"));
+                }
+            }
+        };
+
+        try {
+            db.sendCommand("claude.askSideQuestion", params, callback)
+                    .exceptionally(ex -> {
+                        if (!resultFuture.isDone()) {
+                            resultFuture.complete(sideQuestionError("daemon_error", ex.getMessage()));
+                        }
+                        return false;
+                    });
+        } catch (Exception e) {
+            LOG.error("[ClaudeSDKBridge] askSideQuestion failed: " + e.getMessage(), e);
+            return CompletableFuture.completedFuture(sideQuestionError("daemon_error", e.getMessage()));
+        }
+
+        return resultFuture.orTimeout(180, TimeUnit.SECONDS).exceptionally(ex -> sideQuestionError(
+                "daemon_timeout", "Side question timed out after 180 seconds"));
+    }
+
+    private static JsonObject sideQuestionError(String code, String message) {
+        JsonObject err = new JsonObject();
+        err.addProperty("success", false);
+        err.addProperty("code", code);
+        err.addProperty("error", message != null ? message : "Unknown error");
+        return err;
     }
 
     /**

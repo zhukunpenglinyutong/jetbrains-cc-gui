@@ -4,6 +4,10 @@ import { getSessionTransitionPending } from '../utils/sessionTransitionState';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import type { TFunction } from 'i18next';
 import { sendBridgeEvent } from '../utils/bridge';
+import {
+  parseSideQuestionCommand,
+  submitSideQuestion,
+} from '../utils/sideQuestion';
 import { clearPendingStreamStart, markPendingStreamStart } from '../utils/streamLifecycle';
 import type { ClaudeContentBlock, ClaudeMessage } from '../types';
 import {
@@ -282,6 +286,36 @@ export function useMessageSender({
     }
     return true;
   }, [currentProvider, selectedModel, longContextEnabled, addToast, t, openContextUsageDialog, closeContextUsageDialog]);
+
+  /**
+   * Check for side question command (/btw)
+   * Opens the floating side-question panel without touching the main
+   * conversation transcript or loading state.
+   */
+  const checkSideQuestionCommand = useCallback((text: string): boolean => {
+    const parsed = parseSideQuestionCommand(text);
+    if (!parsed) return false;
+    if (currentProvider !== 'claude') {
+      addToast(t('chat.commandProviderOnly', {
+        command: '/btw',
+        provider: 'Claude',
+        defaultValue: '/btw is only available for Claude provider',
+      }), 'warning');
+      return true;
+    }
+    if (!parsed.question) {
+      addToast(t('chat.sideQuestionUsage', { defaultValue: 'Usage: /btw <your question>' }), 'info');
+      return true;
+    }
+    const sent = submitSideQuestion(
+      parsed.question,
+      apply1MContextSuffix(selectedModel, longContextEnabled ?? false),
+    );
+    if (!sent) {
+      addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
+    }
+    return true;
+  }, [currentProvider, selectedModel, longContextEnabled, addToast, t]);
 
   /**
    * Check for unimplemented slash commands (OMP implements /plugins itself)
@@ -627,12 +661,15 @@ export function useMessageSender({
     // Check context usage command (/context)
     if (checkContextCommand(text)) return 'handled';
 
+    // Check side question command (/btw)
+    if (checkSideQuestionCommand(text)) return 'handled';
+
     // Check for unimplemented commands
     if (checkUnimplementedCommand(text)) return 'handled';
 
     // Execute message
     return executeMessage(content, attachments);
-  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect]);
+  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect]);
 
   /**
    * Interrupt the current session

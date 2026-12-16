@@ -17,6 +17,7 @@ import {
 } from './hooks';
 import type { UseWindowCallbacksOptions, UseMessageSenderOptions } from './hooks';
 import { isLocalContextCommand } from './hooks/useMessageSender';
+import { isLocalSideQuestionCommand } from './utils/sideQuestion';
 import { useCodexQuestionResponses } from './hooks/useCodexQuestionResponses';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from './hooks/codexCommandDispatcher';
 import { isCodexUltraCapabilityUnconfirmed } from './utils/codexReasoningCapabilities';
@@ -465,6 +466,11 @@ export const useAppChatController = ({
       }
       // /context answered by the plugin works even while loading; OMP's own /context is an ordinary message
       if (isLocalContextCommand(text, currentProvider)) {
+        hookHandleSubmit(content, attachments);
+        return;
+      }
+      // /btw side questions also work while the main turn is streaming.
+      if (isLocalSideQuestionCommand(text)) {
         hookHandleSubmit(content, attachments);
         return;
       }

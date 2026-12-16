@@ -1081,6 +1081,91 @@ export async function getContextUsagePersistent(params = {}) {
   });
 }
 
+/**
+ * Normalize the side-question history supplied by the webview into the SDK's
+ * `{ question, response }` pair list. Malformed entries are dropped instead of
+ * failing the whole request; the most recent pairs win when the list is huge.
+ */
+function normalizeSideQuestionHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const pairs = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const question = typeof entry.question === 'string' ? entry.question.trim() : '';
+    const response = typeof entry.response === 'string' ? entry.response : '';
+    if (!question || !response) continue;
+    pairs.push({ question, response });
+  }
+  return pairs.slice(-50);
+}
+
+/**
+ * Ask a side question (/btw) about the current conversation without adding the
+ * question or answer to the main transcript. Uses the SDK's control-protocol
+ * side_question request, which the CLI answers without running tools and
+ * without writing to the session history. Reuses the session's live runtime
+ * when one exists (including during an active turn) and creates one otherwise.
+ * Returns the answer payload instead of printing to stdout so the daemon can
+ * deliver it out of band while another turn owns stdout.
+ *
+ * @param {object} params - { question, history?, sessionId?, cwd?, model?, runtimeSessionEpoch?, supplierId?, projectTrusted? }
+ */
+export async function askSideQuestionPersistent(params = {}) {
+  const safeParams = params || {};
+  const question = typeof safeParams.question === 'string' ? safeParams.question.trim() : '';
+  if (!question) {
+    throw new Error('Side question requires a non-empty question.');
+  }
+  const history = normalizeSideQuestionHistory(safeParams.history);
+
+  const sessionId = typeof safeParams.sessionId === 'string' && safeParams.sessionId.trim()
+    ? safeParams.sessionId.trim()
+    : null;
+  const epoch = typeof safeParams.runtimeSessionEpoch === 'string' && safeParams.runtimeSessionEpoch.trim()
+    ? safeParams.runtimeSessionEpoch.trim()
+    : null;
+
+  let runtime = sessionId ? getRuntimeForSession(sessionId) : null;
+  if (!runtime || runtime.closed) {
+    const active = getActiveTurnRuntime();
+    if (active && !active.closed && (!sessionId || active.sessionId === sessionId)) {
+      runtime = active;
+    }
+  }
+  if (runtime && !runtime.closed && epoch && runtime.runtimeSessionEpoch && runtime.runtimeSessionEpoch !== epoch) {
+    throw new Error('The runtime session changed. Ask again in the current session.');
+  }
+
+  if (!runtime || runtime.closed) {
+    const requestContext = await buildRequestContext(safeParams, false);
+    runtime = await acquireRuntime(requestContext, { registerActiveQueryResult, removeSession });
+  }
+  if (!runtime || runtime.closed) {
+    throw new Error('Failed to establish a runtime for side question');
+  }
+  if (typeof runtime.query?.askSideQuestion !== 'function') {
+    const error = new Error('Side questions (/btw) are not supported by the installed Claude Agent SDK. Update the SDK and try again.');
+    error.code = 'side_question_unsupported';
+    throw error;
+  }
+
+  try {
+    const answer = await runtime.query.askSideQuestion(question, history.length ? { history } : undefined);
+    if (!answer) {
+      return { response: null, synthetic: false };
+    }
+    return {
+      response: typeof answer.response === 'string' ? answer.response : null,
+      synthetic: answer.synthetic === true,
+      ...(answer.refusalFallback ? { refusalFallback: answer.refusalFallback } : {})
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err || 'Side question failed');
+    console.error('[LIFECYCLE] askSideQuestion SDK error:', redactSecrets(message));
+    throw new Error(redactSecrets(message));
+  }
+}
+
 export async function shutdownPersistentRuntimes() {
   const all = getAllRuntimes();
   for (const runtime of all) {

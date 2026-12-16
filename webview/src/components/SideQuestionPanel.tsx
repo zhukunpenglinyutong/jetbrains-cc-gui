@@ -1,0 +1,158 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Check, Copy, Send, X } from 'lucide-react';
+import MarkdownBlock from './MarkdownBlock';
+import { apply1MContextSuffix } from './ChatInputBox/types';
+import { copyToClipboard } from '../utils/copyUtils';
+import { closeSideQuestion, getSideQuestionState, subscribeSideQuestion } from '../utils/sideQuestionStore';
+import { submitSideQuestion } from '../utils/sideQuestion';
+import './SideQuestionPanel.css';
+
+interface SideQuestionPanelProps {
+  selectedModel: string;
+  longContextEnabled?: boolean;
+}
+
+/**
+ * Floating /btw side-question panel. Answers live only inside this panel and
+ * are never appended to the main conversation.
+ */
+const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQuestionPanelProps) => {
+  const { t } = useTranslation();
+  const state = useSyncExternalStore(subscribeSideQuestion, getSideQuestionState, getSideQuestionState);
+  const [draft, setDraft] = useState('');
+  const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(false);
+
+  const pending = state.turns.some((turn) => turn.status === 'pending');
+
+  useEffect(() => {
+    if (state.open && !wasOpenRef.current) {
+      setDraft('');
+      setCopiedTurnId(null);
+      inputRef.current?.focus();
+    }
+    wasOpenRef.current = state.open;
+  }, [state.open]);
+
+  useEffect(() => {
+    if (!state.open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        closeSideQuestion();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [state.open]);
+
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (body) {
+      body.scrollTop = body.scrollHeight;
+    }
+  }, [state.turns]);
+
+  const handleSubmit = useCallback((event: React.FormEvent) => {
+    event.preventDefault();
+    const question = draft.trim();
+    if (!question || pending) return;
+    const model = apply1MContextSuffix(selectedModel, longContextEnabled);
+    submitSideQuestion(question, model);
+    setDraft('');
+  }, [draft, pending, selectedModel, longContextEnabled]);
+
+  const handleCopy = useCallback(async (turnId: string, answer: string) => {
+    const ok = await copyToClipboard(answer);
+    if (!ok) return;
+    setCopiedTurnId(turnId);
+    window.setTimeout(() => {
+      setCopiedTurnId((current) => (current === turnId ? null : current));
+    }, 1500);
+  }, []);
+
+  if (!state.open) return null;
+
+  return (
+    <aside
+      className="side-question-panel"
+      role="dialog"
+      aria-label={t('sideQuestion.title', { defaultValue: 'Side question' })}
+    >
+      <header className="side-question-header">
+        <div className="side-question-heading">
+          <span className="side-question-title">/btw</span>
+          <span className="side-question-subtitle">
+            {t('sideQuestion.subtitle', { defaultValue: 'Side question · not added to conversation' })}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="side-question-close"
+          onClick={() => closeSideQuestion()}
+          aria-label={t('common.close', { defaultValue: 'Close' })}
+          title={t('common.close', { defaultValue: 'Close' })}
+        >
+          <X size={16} />
+        </button>
+      </header>
+
+      <div className="side-question-body" ref={bodyRef}>
+        {state.turns.map((turn) => (
+          <div key={turn.id} className="side-question-turn">
+            <div className="side-question-question">{turn.question}</div>
+            {turn.status === 'pending' ? (
+              <div className="side-question-pending" role="status">
+                <span className="side-question-spinner" aria-hidden="true" />
+                <span>{t('sideQuestion.thinking', { defaultValue: 'Thinking…' })}</span>
+              </div>
+            ) : turn.status === 'error' ? (
+              <div className="side-question-error" role="alert">{turn.error}</div>
+            ) : (
+              <div className="side-question-answer">
+                <MarkdownBlock content={turn.answer ?? ''} />
+                <div className="side-question-answer-actions">
+                  <button
+                    type="button"
+                    className="side-question-copy"
+                    onClick={() => handleCopy(turn.id, turn.answer ?? '')}
+                    aria-label={t('common.copy', { defaultValue: 'Copy' })}
+                    title={t('common.copy', { defaultValue: 'Copy' })}
+                  >
+                    {copiedTurnId === turn.id ? <Check size={13} /> : <Copy size={13} />}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <form className="side-question-form" onSubmit={handleSubmit}>
+        <input
+          ref={inputRef}
+          className="side-question-input"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          placeholder={t('sideQuestion.followUpPlaceholder', { defaultValue: 'Ask a follow-up…' })}
+          aria-label={t('sideQuestion.followUpPlaceholder', { defaultValue: 'Ask a follow-up…' })}
+          disabled={pending}
+        />
+        <button
+          type="submit"
+          className="side-question-send"
+          disabled={pending || !draft.trim()}
+          aria-label={t('sideQuestion.send', { defaultValue: 'Send' })}
+          title={t('sideQuestion.send', { defaultValue: 'Send' })}
+        >
+          <Send size={14} />
+        </button>
+      </form>
+    </aside>
+  );
+};
+
+export default SideQuestionPanel;

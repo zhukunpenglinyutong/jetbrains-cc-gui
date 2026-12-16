@@ -42,6 +42,7 @@ import {
   validateClaudeStopTarget,
   resetRuntimePersistent,
   getContextUsagePersistent,
+  askSideQuestionPersistent,
   getSnapshot as getClaudeRuntimeSnapshot,
   setPermissionModePersistent
 } from './services/claude/persistent-query-service.js';
@@ -1083,6 +1084,24 @@ async function runDaemonMain() {
           success: false,
           code: error?.code,
           error: error?.message || String(error),
+        }));
+      return;
+    }
+
+    // Side questions (/btw) bypass the long-operation FIFO: they must be
+    // answerable while the main turn is still streaming, and they never touch
+    // the active request identity. The answer travels in the done envelope.
+    if (request.method === 'claude.askSideQuestion') {
+      const askId = request.id || '0';
+      Promise.resolve()
+        .then(() => askSideQuestionPersistent(request.params || {}))
+        .then((result) => writeRawLine({ id: askId, done: true, success: true, result }))
+        .catch((error) => writeRawLine({
+          id: askId,
+          done: true,
+          success: false,
+          error: error?.message || String(error),
+          ...(typeof error?.code === 'string' ? { code: error.code } : {}),
         }));
       return;
     }

@@ -12,6 +12,7 @@ import { DialogProvider } from './contexts/DialogContext';
 import { updateCodexReasoningCapabilities } from './utils/codexReasoningCapabilities';
 import { finishSessionTransition, getSessionTransitionPending, getSessionTransitionToken } from './utils/sessionTransitionState';
 import { clearPendingStreamStart } from './utils/streamLifecycle';
+import { getSideQuestionState, resetSideQuestionState } from './utils/sideQuestionStore';
 
 const t = ((key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key) as TFunction;
 vi.mock('react-i18next', async importOriginal => ({
@@ -45,6 +46,7 @@ beforeEach(() => {
   window.__minAcceptedUpdateSequence = 0;
   window.__deferredTransitionUpdateMessages = null;
   window.sendToJava = vi.fn();
+  resetSideQuestionState();
   updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]);
 });
 
@@ -716,4 +718,23 @@ it.each(['/plan', '/compact', '/review', '/plugins', '/context', '/diff', '/appr
   if (command === '/approvals') expect(result.current.ui.currentView).toBe('settings');
   if (command === '/plugins') expect(result.current.controller.mergedMessages).toHaveLength(2);
   if (command === '/plan' || command === '/context') expect(result.current.ui.toasts).toHaveLength(1);
+});
+
+it('answers /btw while the main Claude turn is streaming without queueing or adding main messages', () => {
+  const { result } = renderSessionController('claude');
+  act(() => window.showLoading?.('true'));
+  act(() => result.current.controller.handleSubmit('/btw what is foo?'));
+
+  expect(result.current.controller.messageQueue).toHaveLength(0);
+  expect(sentTurns()).toHaveLength(0);
+  expect(result.current.controller.mergedMessages.some(message => message.isOptimistic)).toBe(false);
+  expect(getSideQuestionState()).toMatchObject({
+    open: true,
+    turns: [{ question: 'what is foo?', status: 'pending' }],
+  });
+  const ask = vi.mocked(window.sendToJava!).mock.calls.find(([line]) => line.startsWith('ask_side_question:'));
+  expect(ask).toBeDefined();
+  expect(JSON.parse(ask![0].slice('ask_side_question:'.length))).toMatchObject({
+    question: 'what is foo?', history: [], model: 'claude-opus-5[1m]',
+  });
 });

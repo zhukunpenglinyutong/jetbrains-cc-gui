@@ -38,6 +38,8 @@ import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstructi
 import { isToolResultOnlyUserMessage } from '../../../utils/turnScope';
 import { collectUnresolvedToolUseIds } from './streamingCallbacks';
 import { setClaudeFollowUpSession } from '../../useClaudeFollowUpActivity';
+import { handleSideQuestionResult } from '../../../utils/sideQuestion';
+import { closeSideQuestion } from '../../../utils/sideQuestionStore';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
 
@@ -1079,6 +1081,7 @@ export function registerMessageCallbacks(
     deferredInterTurnOutput.length = 0;
     if (!committedTransition) resetTransientUiState();
     closeContextUsageDialog();
+    closeSideQuestion();
     setMessages([]);
     flushSessionTransitionCompletion();
   };
@@ -1110,6 +1113,10 @@ export function registerMessageCallbacks(
     if (closeContextUsageDialog(requestId)) {
       addToast(message, 'error');
     }
+  };
+
+  window.onSideQuestionResult = (json: string) => {
+    handleSideQuestionResult(json);
   };
 
   window.beginCodexHistoryPage = (json: string) => {
