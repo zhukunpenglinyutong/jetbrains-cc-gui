@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { lazy, Suspense, memo, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { ChevronDown, ChevronUp, Info, Maximize2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -16,7 +16,9 @@ import {
 import { Group, Logo } from './common';
 import { periods } from './timeRange';
 import { Trend, Heatmap } from './Charts';
-import { Breakdown, Details, ShareSheet } from './Details';
+import { Breakdown, Details } from './Details';
+
+const ShareSheet = lazy(() => import('./share/ShareSheet'));
 
 interface Props {
   report: Report;
@@ -249,7 +251,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
       </div>
       <dialog
         ref={dialog}
-        className="sheet"
+        className={popup === 'share' ? 'usageShare' : 'sheet'}
         aria-labelledby="usage-title"
         onCancel={() => show(null)}
         onClick={(e) => {
@@ -260,19 +262,23 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
           }
         }}
       >
-        <div className="row between">
-          <h3 id="usage-title">
-            {typeof popup === 'string' ? t(popup) : focus?.label || t('unknown')}
-            {popup === 'estimate' && ' ' + money(info.usd)}
-          </h3>
-          <button className="iconBtn" aria-label={t('close')} onClick={() => show(null)}>
-            <X />
-          </button>
-        </div>
         {popup === 'share' ? (
-          <ShareSheet report={report} caption={caption} />
+          <Suspense fallback={<h3 id="usage-title">{t('share')}</h3>}>
+            <ShareSheet report={report} caption={caption} close={() => show(null)} />
+          </Suspense>
         ) : (
-          <p className="dim">{caption}</p>
+          <>
+            <div className="row between">
+              <h3 id="usage-title">
+                {typeof popup === 'string' ? t(popup) : focus?.label || t('unknown')}
+                {popup === 'estimate' && ' ' + money(info.usd)}
+              </h3>
+              <button className="iconBtn" aria-label={t('close')} onClick={() => show(null)}>
+                <X />
+              </button>
+            </div>
+            <p className="dim">{caption}</p>
+          </>
         )}
         {popup === 'sources' && (
           <>

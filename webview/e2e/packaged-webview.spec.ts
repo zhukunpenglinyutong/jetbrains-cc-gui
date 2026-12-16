@@ -1,4 +1,4 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
@@ -357,10 +357,74 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await root.locator('.detailPanel .iconBtn').hover();
           await checkTip('Export CSV');
           await click('Export CSV');
-          await expect(root.locator('dialog')).not.toContainText('private-project');
-          await root.locator('dialog').getByRole('button',{name:'Export CSV'}).click();
-          expect(await page.evaluate(() => (window as PackagedWindow).__packagedBridgeEvents
-            .find(s => s.startsWith('usage_export:')))).not.toContain('private-project');
+          const share = root.locator('dialog.usageShare');
+          const preview = share.locator('.posterPreview img');
+          await expect(preview).toBeVisible();
+          await expect(share.getByRole('switch')).toHaveCount(0);
+          await expect(share.getByRole('checkbox')).toHaveCount(0);
+          await expect(preview).toHaveAttribute('alt', /89,938,432 Token · 640 chats/);
+          await expect(preview).not.toHaveAttribute('alt', /private-project/);
+          await expect(share).not.toContainText('private-project');
+          await page.screenshot({path: testInfo.outputPath('usage-share.png')});
+          await share.locator('.posterMore').click();
+          await share.getByRole('button', {name:'Export CSV'}).click();
+          const lastExport = () => page.evaluate(() => {
+            const event = (window as PackagedWindow).__packagedBridgeEvents.filter(s => s.startsWith('usage_export:')).at(-1)!;
+            return JSON.parse(event.slice('usage_export:'.length));
+          });
+          const csv = await lastExport();
+          expect(csv.csv).not.toContain('private-project');
+          await page.evaluate(id => window.onUsageExport?.(id, null), csv.id);
+          const warm = await preview.getAttribute('src');
+          const box = (await preview.boundingBox())!;
+          await page.mouse.move(box.x + box.width * .75, box.y + 75);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width * .25, box.y + 75, {steps: 4});
+          await page.mouse.up();
+          await expect(share.getByRole('button', {name: 'Light', exact: true})).toHaveAttribute('aria-pressed', 'true');
+          await expect(share.locator('.posterViewer')).toBeHidden();
+          await click('Dark');
+          await expect.poll(() => preview.getAttribute('src')).not.toBe(warm);
+          await preview.click();
+          await expect(share.locator('.posterViewer')).toBeVisible();
+          await page.keyboard.press('Escape');
+          await expect(share.locator('.posterViewer')).toBeHidden();
+          await expect(share).toBeVisible();
+          for (const action of ['copy', 'save']) {
+            await click(action === 'copy' ? 'Copy image' : 'Save image');
+            const out = await lastExport();
+            expect(out.action).toBe(action);
+            expect(Object.keys(out).sort()).toEqual(['action', 'id', 'png']);
+            expect('data:image/png;base64,' + out.png === await preview.getAttribute('src')).toBe(true);
+            const png = Buffer.from(out.png, 'base64');
+            expect(png.readUInt32BE(16)).toBe(1260);
+            expect(png.readUInt32BE(20)).toBe(1944);
+            if (action === 'save') await writeFile(testInfo.outputPath('usage-export.png'), png);
+            await page.evaluate(() => window.onUsageExport?.('stale-id', true));
+            await expect(share.locator('.posterActions button').first()).toBeDisabled();
+            await page.evaluate(id => window.onUsageExport?.(id, true), out.id);
+          }
+          await page.keyboard.press('Escape');
+          await page.getByRole('button', {name:'Share image', exact:true}).click();
+          await expect(preview).toBeVisible();
+          await page.evaluate(() => window.applyIdeaLanguageConfig?.({language:'zh'}));
+          await expect(share.getByRole('heading')).toHaveText('分享图片');
+          await page.setViewportSize({width:320,height:568});
+          await expect(share.getByRole('button', {name:'复制图片'})).toBeInViewport({ratio:1});
+          await page.screenshot({path: testInfo.outputPath('usage-share-zh.png')});
+          await share.locator('.posterFit').click();
+          await expect(share.locator('.posterScroll[data-fit=true] img')).toBeInViewport({ratio:.99});
+          await share.locator('.posterViewer button').first().click();
+          await expect(share.locator('.posterViewer')).toBeHidden();
+          await page.setViewportSize({width:1280,height:900});
+          await expect.poll(() => share.evaluate(el => {
+            const preview = el.querySelector('.posterPreview')!.getBoundingClientRect();
+            const controls = el.querySelector('.posterControls')!.getBoundingClientRect();
+            return preview.right <= controls.left + 1;
+          })).toBe(true);
+          await page.screenshot({path: testInfo.outputPath('usage-share-wide.png')});
+          await page.evaluate(() => window.applyIdeaLanguageConfig?.({language:'en'}));
+          await page.setViewportSize({width:320,height:900});
           await page.keyboard.press('Escape');
         } else {
           await expect(root.getByRole('button', {name: 'Day', exact: true})).toHaveAttribute('aria-pressed', 'true');

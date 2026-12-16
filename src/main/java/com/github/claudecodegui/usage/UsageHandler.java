@@ -8,6 +8,7 @@ import com.google.gson.JsonParser;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.fileChooser.FileChooserFactory;
+import com.intellij.openapi.ide.CopyPasteManager;
 import com.intellij.openapi.fileChooser.FileSaverDescriptor;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.util.concurrency.AppExecutorUtil;
@@ -54,7 +55,12 @@ public final class UsageHandler {
         var sender = context.captureJavaScriptExecutor();
         if (type.equals("usage_export")) {
             if (args.has("csv") && args.get("csv").isJsonPrimitive()) {
-                export(args.get("csv").getAsString(), sender, id);
+                exportCsv(args.get("csv").getAsString(), sender, id);
+            } else if (args.has("png") && args.get("png").isJsonPrimitive()
+                    && args.has("action") && args.get("action").isJsonPrimitive()) {
+                exportImage(args.get("png").getAsString(), args.get("action").getAsString(), sender, id);
+            } else {
+                result(sender, id, false);
             }
             return;
         }
@@ -98,33 +104,84 @@ public final class UsageHandler {
         return value != null && Path.of(value).isAbsolute() ? Path.of(value) : fallback;
     }
 
-    private void export(String csv, HandlerContext.JsSender sender, String id) {
-        if (csv.length()>1_000_000 || !csv.lines().allMatch(line ->
-                line.matches("\\d{4}-\\d\\d-\\d\\d,(All|Codex|Claude|Antigravity|DSH|Gemini|OpenCode)(,\\d*){5},[0-9.]*,\\d*"))) {
+    private static void result(HandlerContext.JsSender sender, String id, Boolean ok) {
+        sender.send("window.onUsageExport?.('" + id + "'," + ok + ");");
+    }
+
+    private void exportImage(String png, String action, HandlerContext.JsSender sender, String id) {
+        if (!action.equals("copy") && !action.equals("save")) {
+            result(sender, id, false);
             return;
         }
+        AppExecutorUtil.getAppExecutorService().execute(() -> {
+            try {
+                UsageImage image = UsageImage.decode(png);
+                if (action.equals("save")) {
+                    save("png", image::save, sender, id);
+                } else {
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        if (context.isDisposed()) {
+                            return;
+                        }
+                        try {
+                            CopyPasteManager.getInstance().setContents(image);
+                            result(sender, id, true);
+                        } catch (RuntimeException ignored) {
+                            result(sender, id, false);
+                        }
+                    });
+                }
+            } catch (Exception ignored) {
+                result(sender, id, false);
+            }
+        });
+    }
+
+    private void exportCsv(String csv, HandlerContext.JsSender sender, String id) {
+        if (csv.length()>1_000_000 || !csv.lines().allMatch(line ->
+                line.matches("\\d{4}-\\d\\d-\\d\\d,(All|Codex|Claude|Antigravity|DSH|Gemini|OpenCode)(,\\d*){5},[0-9.]*,\\d*"))) {
+            result(sender, id, false);
+            return;
+        }
+        save("csv", target -> Files.writeString(target,
+                "\uFEFFDate,Source,Tokens,Input,Output,Cache,Reasoning,USD,Chats\r\n" + csv,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS), sender, id);
+    }
+
+    @FunctionalInterface
+    private interface Writer {
+        void write(Path target) throws java.io.IOException;
+    }
+
+    private void save(String extension, Writer writer, HandlerContext.JsSender sender, String id) {
         ApplicationManager.getApplication().invokeLater(() -> {
             if (context.isDisposed()) {
                 return;
             }
-            var dialog = new FileSaverDescriptor("CC GUI · CSV", "", "csv");
-            var file = FileChooserFactory.getInstance().createSaveFileDialog(dialog, context.getProject())
-                    .save((VirtualFile)null,"ccgui-usage.csv");
-            if (file == null) {
-                return;
-            }
-            AppExecutorUtil.getAppExecutorService().execute(() -> {
-                boolean saved = false;
-                try {
-                    Path target = file.getFile().toPath();
-                    if (target.toString().endsWith(".csv")) {
-                        Files.writeString(target,"\uFEFFDate,Source,Tokens,Input,Output,Cache,Reasoning,USD,Chats\r\n" + csv,
-                                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
-                        saved = true;
+            try {
+                var dialog = new FileSaverDescriptor("CC GUI · " + extension.toUpperCase(java.util.Locale.ROOT), "", extension);
+                var file = FileChooserFactory.getInstance().createSaveFileDialog(dialog, context.getProject())
+                        .save((VirtualFile) null, "ccgui-usage." + extension);
+                if (file == null) {
+                    result(sender, id, null);
+                    return;
+                }
+                Path target = file.getFile().toPath();
+                AppExecutorUtil.getAppExecutorService().execute(() -> {
+                    try {
+                        if (!target.toString().endsWith("." + extension)) {
+                            result(sender, id, false);
+                            return;
+                        }
+                        writer.write(target);
+                        result(sender, id, true);
+                    } catch (Exception ignored) {
+                        result(sender, id, false);
                     }
-                } catch (Exception ignored) { }
-                sender.send("window.onUsageExport?.('" + id + "'," + saved + ");");
-            });
+                });
+            } catch (RuntimeException ignored) {
+                result(sender, id, false);
+            }
         });
     }
 }

@@ -177,10 +177,6 @@
 .usageRoot .sheet p{line-height:1.7;margin:12px 0}
 .usageRoot .sheet .listItem{font-size:12px}
 .usageRoot .sheet .plot{height:185px}
-.usageRoot .sheet pre{white-space:pre-wrap;font:inherit;padding:15px;background:var(--soft);border-radius:9px;line-height:1.85}
-.usageRoot .sheet .primary,.usageRoot .sheet .secondary{flex:1;background:#2766dc;color:white;border-radius:8px;height:37px;font-weight:500}
-.usageRoot .sheet .primary:hover{background:#2457bc}
-.usageRoot .sheet .secondary{background:var(--soft);color:var(--fg)}
 @container (max-width:440px){.usageRoot .content{padding-inline:10px}.usageRoot .panel{padding:12px}
   .usageRoot .group button{padding:0 8px}.usageRoot .status .row{gap:5px}
   .usageRoot .action svg{display:none}.usageRoot .listItem{gap:7px}
@@ -323,7 +319,6 @@
 .usageRoot dialog::backdrop {background:#0007}
 .usageRoot .sheet button {white-space:normal;height:auto;min-height:32px}
 .usageRoot .sheet .listItem .title {overflow-wrap:anywhere}
-.usageRoot .sheet pre {user-select:text;overflow-wrap:anywhere}
 .usageRoot th button,.usageRoot td {white-space:normal;overflow-wrap:anywhere}
 .usageRoot th button {gap:0;max-width:100%;text-align:right}
 .usageRoot .sheet .group button {min-height:21px}

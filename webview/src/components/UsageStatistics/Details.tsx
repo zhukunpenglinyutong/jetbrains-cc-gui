@@ -1,8 +1,6 @@
-import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronUp, Copy, Download } from 'lucide-react';
+import { useState } from 'react';
+import { ChevronDown, ChevronRight, ChevronUp, Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { sendToJava } from '../../utils/bridge';
-import { copyToClipboard } from '../../utils/copyUtils';
 import {
   amount,
   money,
@@ -10,7 +8,6 @@ import {
   colors,
   parts,
   chats,
-  csv,
   usageSummary,
   type Report,
   type Totals,
@@ -159,50 +156,5 @@ export function Details({
         </>
       )}
     </section>
-  );
-}
-
-export function ShareSheet({ report, caption }: { report: Report; caption: string }) {
-  const { t } = useTranslation(undefined, { keyPrefix: 'usage' });
-  const [feedback, set] = useState('');
-  const { info } = report;
-  const summary = [
-    'CC GUI · ' + t('title'),
-    caption,
-    info.n.toLocaleString() + ' Token · ' + t('chatCount', { n: chats(info) }),
-    t('estimate') + ' ' + money(info.usd),
-  ].join('\n');
-  useEffect(
-    () => () => {
-      delete window.onUsageExport;
-    },
-    [],
-  );
-  function download() {
-    const id = crypto.randomUUID();
-    window.onUsageExport = (request, ok) => {
-      if (request === id) set(ok ? 'saved' : 'exportError');
-    };
-    sendToJava('usage_export', { id, csv: csv(report) });
-  }
-  return (
-    <>
-      <pre>{summary}</pre>
-      <p className="dim">{t('privacy')}</p>
-      <div className="row">
-        <button
-          className="primary"
-          onClick={async () => set((await copyToClipboard(summary)) ? 'copied' : 'copyError')}
-        >
-          <Copy />
-          {t('copy')}
-        </button>
-        <button className="secondary" onClick={download}>
-          <Download />
-          {t('export')}
-        </button>
-      </div>
-      {feedback && <p role="status">{t(feedback)}</p>}
-    </>
   );
 }

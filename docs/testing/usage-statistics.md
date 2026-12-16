@@ -19,6 +19,14 @@ The cache lives under the IDE system directory in `ccgui-usage/<profile hash>`. 
 
 The model prices in `src/main/resources/usage/prices.json` are an offline subset of TokenTracker's curated unit prices plus selected unit prices from its LiteLLM seed snapshot. Units are USD per million uncached input, output, cache read and cache write tokens, respectively. Missing rates propagate as unavailable. Rates do not model every service tier, subscription, negotiated discount or cache lifetime. The [TokenTracker MIT notice](../../src/main/resources/usage/TokenTracker-LICENSE.txt) ships inside the plugin.
 
+## Sharing usage
+
+The share dialog freezes the selected report while it is open. All three color schemes include estimated cost, source distribution, the CC GUI logo and a static QR code for [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/29342-cc-gui-claude-or-codex-). The preview uses the same 3× PNG sent to the IDE. No upload is involved.
+
+`usage_export` accepts the existing `{id, csv}` request or `{id, action, png}` with action `copy` or `save` and base64 PNG bytes. The IDE decodes the bounded image before passing it to the clipboard or writing it through the save dialog. The callback `onUsageExport(id, success)` receives `null` for a cancelled save.
+
+For a manual IDE check, use a 320 px panel, select a source and open Share image. Swipe between colors, zoom and pan, then copy into an image editor. Save the PNG, compare it with the pasted image and scan the code. Cancel a second save and verify the actions become available again. The overflow menu retains Copy summary and Export CSV.
+
 ## Repeatable checks
 
 - Run `USAGE_TEST_NODE="$(command -v node)" ./gradlew test --tests '*UsageScanTest'` with Node supporting Zstd to include the compressed fixture.
