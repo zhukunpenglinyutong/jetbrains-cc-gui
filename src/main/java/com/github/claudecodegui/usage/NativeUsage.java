@@ -8,8 +8,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.sql.*;
-import java.util.Map;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 
 import static com.github.claudecodegui.usage.UsageParser.*;
 
@@ -33,13 +34,15 @@ final class NativeUsage {
         try (Connection db = DriverManager.getConnection(url); Statement st = db.createStatement()) {
             st.execute("PRAGMA query_only=ON");
             st.execute("PRAGMA busy_timeout=100");
+            Set<String> tables = new HashSet<>();
+            try (ResultSet list = st.executeQuery("SELECT name FROM sqlite_master WHERE type='table'")) {
+                while (list.next()) {
+                    tables.add(list.getString(1));
+                }
+            }
             if (source == Source.OpenCode) {
                 UsageParser parser = new UsageParser();
-                String sql = """
-                    SELECT id, time_created, json_object('role',data->>'role','modelID',data->>'modelID',
-                      'tokens',data->'tokens','cwd',data->>'$.path.cwd') FROM message
-                    """;
-                try (ResultSet rows = st.executeQuery(sql)) {
+                try (ResultSet rows = st.executeQuery(openCodeQuery(tables))) {
                     while (rows.next()) {
                         check.run();
                         Map<String, String> m = fields(new JsonReader(new StringReader(rows.getString(3))));
@@ -50,20 +53,30 @@ final class NativeUsage {
                     }
                 }
             } else {
-                readGenerations(path, db, st, check, sink);
+                readGenerations(path, db, st, tables, check, sink);
             }
         }
     }
 
-    // Field numbers adapted from TokenTracker antigravity-usage.js and antigravity-native.js.
-    private static void readGenerations(Path path, Connection db, Statement st, Runnable check, Sink sink)
-            throws SQLException, IOException {
-        var tables = new HashSet<String>();
-        try (ResultSet list = st.executeQuery("SELECT name FROM sqlite_master WHERE type='table'")) {
-            while (list.next()) {
-                tables.add(list.getString(1));
-            }
+    private static String openCodeQuery(Set<String> tables) {
+        if (tables.contains("session_message")) {
+            boolean sessions = tables.contains("session_v2");
+            return """
+                    SELECT m.id, m.time_created, json_object('role',m.type,'modelID',m.data->>'$.model.id',
+                      'tokens',m.data->'tokens','cwd',%s)
+                    FROM session_message m %s WHERE m.type IN ('user','assistant')
+                    """.formatted(sessions ? "s.directory" : "m.data->>'$.path.cwd'",
+                    sessions ? "LEFT JOIN session_v2 s ON s.id=m.session_id" : "");
         }
+        return """
+                SELECT id, time_created, json_object('role',data->>'role','modelID',data->>'modelID',
+                  'tokens',data->'tokens','cwd',data->>'$.path.cwd') FROM message
+                """;
+    }
+
+    // Field numbers adapted from TokenTracker antigravity-usage.js and antigravity-native.js.
+    private static void readGenerations(Path path, Connection db, Statement st, Set<String> tables, Runnable check, Sink sink)
+            throws SQLException, IOException {
         boolean steps = tables.contains("steps");
         boolean generations = tables.contains("gen_metadata");
         if (!steps && !generations) {
@@ -73,7 +86,7 @@ final class NativeUsage {
         if (tables.contains("trajectory_metadata_blob")) {
             try (ResultSet rs = st.executeQuery("SELECT data FROM trajectory_metadata_blob WHERE length(data)<=1048576 LIMIT 1")) {
                 if (rs.next()) {
-                    String uri = string(bytes(ByteBuffer.wrap(rs.getBytes(1)), 1), 1);
+                    String uri = Proto.wrap(rs.getBytes(1)).field(1).field(1).text();
                     if (uri.startsWith("file:")) {
                         project = project(java.net.URI.create(uri).getPath());
                     }
@@ -93,13 +106,13 @@ final class NativeUsage {
             try (ResultSet rows = st.executeQuery(query)) {
                 while (rows.next()) {
                     check.run();
-                    ByteBuffer metadata = ByteBuffer.wrap(rows.getBytes(2));
                     String role = rows.getString(3);
                     boolean user = "14".equals(role) || "user".equals(role);
                     if (!user && generations) {
                         continue;
                     }
-                    Tokens t = user ? Tokens.ZERO : tokens(bytes(metadata, 9));
+                    Proto metadata = Proto.wrap(rows.getBytes(2));
+                    Tokens t = user ? Tokens.ZERO : tokens(metadata.field(9));
                     if (!user && t.total() == 0) {
                         continue;
                     }
@@ -116,61 +129,74 @@ final class NativeUsage {
             return;
         }
         try (PreparedStatement step = steps ? db.prepareStatement("SELECT metadata FROM steps WHERE idx=? AND length(metadata)<=8388608") : null;
-             ResultSet rows = st.executeQuery("SELECT idx, CASE WHEN length(data)<=8388608 THEN data END FROM gen_metadata")) {
+             PreparedStatement chunk = db.prepareStatement("SELECT substr(data,?,?) FROM gen_metadata WHERE idx=?");
+             ResultSet rows = st.executeQuery("SELECT idx,length(data),substr(data,1," + WINDOW_SIZE + ") FROM gen_metadata")) {
             while (rows.next()) {
                 check.run();
-                byte[] raw = rows.getBytes(2);
-                if (raw == null) {
+                long index = rows.getLong(1);
+                byte[] first = rows.getBytes(3);
+                if (first == null) {
                     throw new IOException();
                 }
-                ByteBuffer chat = bytes(ByteBuffer.wrap(raw), 1);
-                ByteBuffer stats = bytes(chat, 4);
-                if (!stats.hasRemaining()) {
+                chunk.setLong(3, index);
+                Proto chat = new Proto(new Window(first, chunk, check), 0, 0, rows.getInt(2)).field(1);
+                // Walk the chat once so each lookup does not reread the entire prompt.
+                Proto stats = null;
+                Proto timing = null;
+                Proto modelId = null;
+                String lastStep = null;
+                for (int pos = chat.start; pos < chat.end; ) {
+                    Proto field = chat.next(pos);
+                    pos = field.end;
+                    switch (field.key) {
+                        case 4 -> stats = field;
+                        case 9 -> timing = field;
+                        case 19 -> modelId = field;
+                        case 20 -> {
+                            if (step != null && "last_step_index".equals(field.field(1).text())) {
+                                lastStep = field.field(2).text();
+                            }
+                        }
+                    }
+                }
+                if (stats == null) {
                     continue;
                 }
                 Tokens tokens = tokens(stats);
                 if (tokens.total() == 0) {
                     continue;
                 }
-                long seconds = number(bytes(bytes(chat, 9), 4), 1);
+                long seconds = timing == null ? 0 : timing.field(4).number(1);
                 if (seconds == 0 && step != null) {
-                    long index = rows.getLong(1);
-                    ByteBuffer fields = chat.duplicate();
-                    while (fields.hasRemaining()) {
-                        ByteBuffer pair = find(fields, 20);
-                        if (pair == null) {
-                            break;
-                        }
-                        if ("last_step_index".equals(string(pair, 1))) {
-                            index = Long.parseLong(string(pair, 2)) + 1;
-                        }
+                    if (lastStep != null) {
+                        index = Long.parseLong(lastStep) + 1;
                     }
                     step.setLong(1, index);
                     try (ResultSet result = step.executeQuery()) {
                         if (result.next()) {
-                            ByteBuffer metadata = ByteBuffer.wrap(result.getBytes(1));
-                            seconds = stepTime(metadata);
+                            seconds = stepTime(Proto.wrap(result.getBytes(1)));
                         }
                     }
                 }
-                String id = string(stats, 11);
+                String id = stats.field(11).text();
                 if (id.isEmpty()) {
                     id = path.getFileName() + ":" + rows.getLong(1);
                 }
-                sink.accept(new Entry(hash("Antigravity:" + id), seconds*1000, model(string(chat, 19)), project, tokens, false, tokens.reasoning()>0 || number(stats, 10)>0));
+                String model = modelId == null ? "" : model(modelId.text());
+                sink.accept(new Entry(hash("Antigravity:" + id), seconds*1000, model, project, tokens, false, tokens.reasoning()>0 || stats.number(10)>0));
             }
         }
     }
 
-    private static long stepTime(ByteBuffer metadata) throws IOException {
-        long seconds = number(bytes(metadata, 1), 1);
-        return seconds == 0 ? number(bytes(metadata, 32), 1) : seconds;
+    private static long stepTime(Proto metadata) throws IOException, SQLException {
+        long seconds = metadata.field(1).number(1);
+        return seconds == 0 ? metadata.field(32).number(1) : seconds;
     }
 
-    private static Tokens tokens(ByteBuffer stats) throws IOException {
-        long reasoning = number(stats, 9);
-        long output = Math.max(number(stats, 3), number(stats, 10) + reasoning);
-        return new Tokens(number(stats, 2), output-reasoning, number(stats, 5), number(stats, 4), reasoning);
+    private static Tokens tokens(Proto stats) throws IOException, SQLException {
+        long reasoning = stats.number(9);
+        long output = Math.max(stats.number(3), stats.number(10) + reasoning);
+        return new Tokens(stats.number(2), output-reasoning, stats.number(5), stats.number(4), reasoning);
     }
 
     private static long varint(ByteBuffer b) throws IOException {
@@ -185,40 +211,99 @@ final class NativeUsage {
         throw new IOException();
     }
 
-    private static ByteBuffer find(ByteBuffer b, int key) throws IOException {
-        while (b.hasRemaining()) {
-            long tag = varint(b);
-            int start = b.position();
-            switch ((int)(tag & 7)) {
-                case 0 -> varint(b);
-                case 1 -> b.position(start + 8);
-                case 5 -> b.position(start + 4);
-                case 2 -> {
-                    int size = Math.toIntExact(varint(b));
-                    start = b.position();
-                    if (size < 0 || size > b.remaining()) {
+    // The JDBC driver materializes BLOBs even for getBinaryStream. Fetch only the
+    // windows containing protobuf headers and usage fields, skipping chat content.
+    private static final int WINDOW_SIZE = 1024 * 1024;
+
+    private static final class Window {
+        private final PreparedStatement chunk;
+        private final Runnable check;
+        private ByteBuffer buffer;
+        private int offset;
+
+        Window(byte[] first, PreparedStatement chunk, Runnable check) {
+            this.buffer = ByteBuffer.wrap(first);
+            this.chunk = chunk;
+            this.check = check;
+        }
+
+        ByteBuffer read(int start, int count) throws SQLException, IOException {
+            if (start < offset || start - offset + count > buffer.limit()) {
+                if (chunk == null) {
+                    throw new IOException();
+                }
+                check.run();
+                chunk.setInt(1, start + 1); // SQLite substr uses one-based offsets.
+                chunk.setInt(2, WINDOW_SIZE);
+                try (ResultSet result = chunk.executeQuery()) {
+                    if (!result.next()) {
                         throw new IOException();
                     }
-                    b.position(start + size);
+                    byte[] bytes = result.getBytes(1);
+                    if (bytes == null || bytes.length < count) {
+                        throw new IOException();
+                    }
+                    buffer = ByteBuffer.wrap(bytes);
+                    offset = start;
+                }
+            }
+            return buffer.slice(start - offset, count);
+        }
+    }
+
+    // Keep absolute byte ranges so a nested message can span multiple windows.
+    private record Proto(Window data, int key, int start, int end) {
+        static Proto wrap(byte[] raw) {
+            return new Proto(new Window(raw, null, null), 0, 0, raw.length);
+        }
+
+        Proto field(int fieldNumber) throws IOException, SQLException {
+            for (int pos = start; pos < end; ) {
+                Proto field = next(pos);
+                if (field.key == fieldNumber) {
+                    return field;
+                }
+                pos = field.end;
+            }
+            return new Proto(data, fieldNumber, end, end);
+        }
+
+        Proto next(int pos) throws IOException, SQLException {
+            // At most two varints (tag and length or value) are needed to skip a field.
+            ByteBuffer header = data.read(pos, Math.min(20, end - pos));
+            long tag = varint(header);
+            int value = pos + header.position();
+            switch ((int)(tag & 7)) {
+                case 0 -> {
+                    varint(header);
+                    pos += header.position();
+                }
+                case 1 -> pos = value + 8;
+                case 5 -> pos = value + 4;
+                case 2 -> {
+                    long size = varint(header);
+                    value = pos + header.position();
+                    if (size < 0 || size > end - value) {
+                        throw new IOException();
+                    }
+                    pos = value + (int)size;
                 }
                 default -> throw new IOException();
             }
-            if ((tag >>> 3) == key) {
-                return b.slice(start, b.position()-start);
+            if (pos > end) {
+                throw new IOException();
             }
+            return new Proto(data, (int)(tag >>> 3), value, pos);
         }
-        return null;
-    }
-    private static ByteBuffer bytes(ByteBuffer b, int key) throws IOException {
-        ByteBuffer value = find(b.duplicate(), key);
-        return value == null ? ByteBuffer.allocate(0) : value;
-    }
-    private static String string(ByteBuffer b, int key) throws IOException {
-        ByteBuffer value = bytes(b, key);
-        return value.remaining() > 256 ? "" : StandardCharsets.UTF_8.decode(value).toString();
-    }
-    private static long number(ByteBuffer b, int key) throws IOException {
-        ByteBuffer value = bytes(b, key);
-        return value.hasRemaining() ? Math.max(0, varint(value)) : 0;
+
+        String text() throws IOException, SQLException {
+            int length = end - start;
+            return length == 0 || length > 256 ? "" : StandardCharsets.UTF_8.decode(data.read(start, length)).toString();
+        }
+
+        long number(int key) throws IOException, SQLException {
+            Proto value = field(key);
+            return value.start == value.end ? 0 : Math.max(0, varint(data.read(value.start, Math.min(10, value.end - value.start))));
+        }
     }
 }

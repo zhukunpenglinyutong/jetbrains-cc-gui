@@ -8,10 +8,10 @@ Opening Settings → Usage mounts the lazy Webview module. It starts a report wo
 | --- | --- | --- |
 | Codex | `CODEX_HOME/{sessions,archived_sessions}/rollout-*.jsonl`, including year/month/day folders | Turn model, token_count snapshots, last usage or cumulative delta, up to 32 stream heads |
 | Claude Code | Active Claude profile under `projects`, including subagents | Assistant message IDs, separate cache creation and reads, user text turns excluding tool results and subagents |
-| Antigravity | `.gemini/antigravity{,-cli,-ide,-insiders,-acp}/conversations/*.db` or brain transcripts | Native generation metadata, step metadata when the generation table is absent, explicit usage on planner responses. No estimates from text |
+| Antigravity | `.gemini/antigravity{,-cli,-ide,-insiders,-acp}/conversations/*.db` or brain transcripts | Reads `gen_metadata` in 1 MiB windows, skipping chat content. Uses step metadata when the generation table is absent and explicit usage on planner responses in transcripts |
 | DSH | `DSH_HOME/sessions/<project>/<session>/session[.vN].jsonl[.zstd]` | Newest artifact per session, assistant message IDs, seed boundaries, disjoint counts. Compressed files require a native Node executable with built-in Zstd. Only these files start a temporary decoder |
 | Gemini CLI | `.gemini/tmp/<project>/chats/session-*.json[l]` | Cumulative counters and resets |
-| OpenCode | `XDG_DATA_HOME/opencode/opencode.db` or legacy `storage/message/*/msg_*.json` | Message snapshots and cache counters |
+| OpenCode | `XDG_DATA_HOME/opencode/opencode.db` or legacy `storage/message/*/msg_*.json` | Reads message snapshots and cache counters from `session_message` when present, otherwise from `message`. Uses `session_v2.directory` for project labels when available |
 
 The default homes are the same local CLI homes used by CC GUI. No CLI installation, config changes, hooks, ports or network requests are needed. Source databases are opened read-only. Changing a database or a compressed or structured JSON file causes that file to be read again. JSONL append checks use file identity, size, modification time and samples at both ends of the prior prefix. An in-place edit preserving the metadata or both samples during growth may escape detection.
 

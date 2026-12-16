@@ -190,6 +190,73 @@ public class UsageScanTest {
         assertFalse(Files.exists(Path.of(db+"-wal")));
     }
 
+    @Test public void antigravityReadsUsageAfterLargeChatContent() throws Exception {
+        Path db = file("gm/antigravity/conversations/large.db","");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:"+db); var sql = conn.createStatement()) {
+            sql.execute("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB)");
+            // Chat field 2 contains 9 MiB of content before the usage and timestamp.
+            sql.execute("""
+                    INSERT INTO gen_metadata VALUES
+                      (1,x'0A16220A100518072802480350044A08220608808BD2BB06'),
+                      (2,CAST(x'0A9B80C004128080C004' || zeroblob(9*1024*1024) ||
+                         x'220A100518072802480350044A08220608808BD2BB06' AS BLOB))
+                    """);
+        }
+        scan(Source.Antigravity);
+        assertTrue(phases.contains("done"));
+        assertEquals(28,total(Source.Antigravity));
+        assertEquals(0,scan(Source.Antigravity).parsed);
+    }
+
+    @Test public void antigravityReadsSplitModelTagAndFallsBackToStepTime() throws Exception {
+        Path db = file("gm/antigravity/conversations/split.db","");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:"+db); var sql = conn.createStatement()) {
+            sql.execute("CREATE TABLE steps(idx INTEGER,metadata BLOB)");
+            sql.execute("INSERT INTO steps VALUES(4,x'0A0608808BD2BB06')");
+            sql.execute("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB)");
+            // Field 19 straddles the 1 MiB boundary. Field 20 maps last_step_index to 3.
+            sql.execute("""
+                    INSERT INTO gen_metadata VALUES(1,CAST(x'0AA8804012F7FF3F' || zeroblob(1048567) ||
+                      x'9A01076770742D352E34220A10051807280248035004A201140A0F6C6173745F737465705F696E646578120133' AS BLOB))
+                    """);
+        }
+        scan(Source.Antigravity);
+        assertTrue(phases.contains("done"));
+        assertEquals(14,total(Source.Antigravity));
+        assertEquals("gpt-5.4",data.get(0).getAsJsonArray().get(2).getAsString());
+    }
+
+    @Test public void openCodeSessionMessagesUseTypeNestedModelAndSessionDirectory() throws Exception {
+        Path db = file("oc/opencode.db","");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:"+db); var sql = conn.createStatement()) {
+            sql.execute("CREATE TABLE session_v2(id TEXT PRIMARY KEY,directory TEXT)");
+            sql.execute("INSERT INTO session_v2 VALUES('s','/work/sample')");
+            sql.execute("CREATE TABLE session_message(id TEXT,session_id TEXT,type TEXT,time_created INTEGER,data TEXT)");
+            sql.execute("""
+                    INSERT INTO session_message VALUES
+                    ('u','s','user',1770000000000,'{}'),
+                    ('a','s','assistant',1770000000001,'{"model":{"id":"gpt-5.4"},"tokens":{"input":1,"output":2,"reasoning":3,"cache":{"read":4,"write":5}}}'),
+                    ('i','s','idle',1770000000002,'{"tokens":{"input":200}}')
+                    """);
+        }
+        scan(Source.OpenCode);
+        assertTrue(phases.contains("done"));
+        assertEquals(15,total(Source.OpenCode));
+        int chats = 0;
+        for (var element : data) {
+            var row = element.getAsJsonArray();
+            assertEquals("sample",row.get(3).getAsString());
+            chats += row.get(9).getAsInt();
+            if (row.get(4).getAsInt() > 0) {
+                assertEquals("gpt-5.4",row.get(2).getAsString());
+                assertEquals(9,row.get(6).getAsInt());
+                assertEquals(3,row.get(7).getAsInt());
+            }
+        }
+        assertEquals(1,chats);
+        assertEquals(0,scan(Source.OpenCode).parsed);
+    }
+
     @Test public void anotherWindowDoesNotReadLogsOrWriteCache() throws Exception {
         file("profile/projects/p/log.jsonl",claude("1"));
         Files.createDirectories(roots().directory());
