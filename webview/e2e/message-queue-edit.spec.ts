@@ -171,6 +171,47 @@ test('a mid-turn steer leaves the queue and splits the live assistant before str
   expect(await sentMessages(page)).toEqual([]);
 });
 
+test('serialized assistant snapshots render the reply instead of the JSON envelope', async ({ page }) => {
+  const rows = page.locator('.message .message-content');
+  await page.evaluate(() => {
+    window.setSessionId!('serialized');
+    window.updateMessages!(JSON.stringify([
+      { type: 'user', content: 'Question' },
+      { type: 'assistant', content: '', raw: JSON.stringify({ message: { content: [{ type: 'text', text: 'First' }] } }) },
+    ]));
+  });
+  await expect(rows).toHaveText(['Question', 'First']);
+  await page.evaluate(() => window.updateMessageTail!(JSON.stringify([{
+    type: 'assistant', content: '', raw: JSON.stringify({ content: [{ type: 'text', text: 'Updated' }] }),
+  }]), 1));
+  await expect(rows).toHaveText(['Question', 'Updated']);
+});
+
+test('repeated prompts retain their own attachment labels after a full refresh', async ({ page }) => {
+  await page.evaluate(() => window.setSessionId!('files'));
+  const send = async (name: string, count: number) => {
+    await page.locator('input.hidden-file-input').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(name) });
+    await expect(page.locator('.attachment-item')).toHaveCount(1);
+    await editable(page).fill('read');
+    await editable(page).press('Enter');
+    await expect.poll(() => sentMessages(page)).toHaveLength(count);
+    return { type: 'user', content: 'read', timestamp: Date.now(),
+      raw: { message: { content: [{ type: 'text', text: 'read' }] } } };
+  };
+  const first = await send('A.txt', 1);
+  await page.evaluate(first => window.updateMessages!(JSON.stringify([first])), first);
+  const labels = page.locator('.message-attachment-chip-name');
+  await expect(labels).toHaveText(['A.txt']);
+  await page.evaluate(() => { window.onStreamStart!(); window.onContentDelta!('OK'); });
+  await expect(page.locator('.message .message-content').last()).toHaveText('OK');
+  await page.evaluate(() => { window.onStreamEnd!(); window.showLoading!('false'); });
+  const second = await send('B.txt', 2);
+  await page.evaluate(rows => window.updateMessages!(JSON.stringify(rows)),
+    [first, { type: 'assistant', content: 'OK' }, second, { type: 'assistant', content: 'Done' }]);
+  await expect(page.locator('.message .message-content').last()).toHaveText('Done');
+  await expect(labels).toHaveText(['A.txt', 'B.txt']);
+});
+
 test('a session switch during deferred submit never sends the old draft into the new chat', async ({ page }) => {
   await editable(page).fill('for the outgoing chat');
   const token = 'backend:deferred-switch';

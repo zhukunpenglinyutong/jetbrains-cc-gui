@@ -13,6 +13,18 @@ const steer = (id: string, rows: ClaudeMessage[]): ClaudeMessage => ({
 const blocks = (row: ClaudeMessage) => typeof row.raw === 'object' && row.raw?.message?.content;
 
 describe('steer transcript projection', () => {
+  it('splits serialized assistant blocks and keeps the original metadata on the continuation', () => {
+    const serialized = (value: string): ClaudeMessage => ({
+      type: 'assistant', content: '', raw: JSON.stringify(assistant(value, [text(value)]).raw),
+    });
+    const fold = steer('use B', [serialized('before')]);
+    const rows = projectSteerTranscript([serialized('beforeafter'), fold]);
+    expect(rows.map(m => m.content)).toEqual(['before', 'use B', 'after']);
+    expect(blocks(rows[0])).toEqual([text('before')]);
+    expect(rows[2].raw).toMatchObject({ uuid: 'assistant', message: { content: [text('after')] } });
+    expect(captureSteerBoundary([{ type: 'assistant', raw: 'plain text' }]).text).toBe('plain text');
+  });
+
   it('preserves tools, thinking, and the final footer across successive corrections', () => {
     const tool = { type: 'tool_use' as const, id: 'read', name: 'Read' };
     const thinking = { type: 'thinking' as const, thinking: 'plan' };

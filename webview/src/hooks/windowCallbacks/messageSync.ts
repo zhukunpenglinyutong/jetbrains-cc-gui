@@ -8,11 +8,11 @@
 
 import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
+import { parseRawMessage } from '../../utils/rawMessage';
 import { findLatestConversationTurnStart, findStreamingAssistantIndex, isSteeredUserMessage, isToolResultOnlyUserMessage } from '../../utils/turnScope';
 import {
   getRawBlocks,
   mergeRawBlocksDuringStreaming,
-  parseRawMessage,
   setRawBlocks,
   structuralBlockKey,
 } from './rawMessageBlocks';
@@ -218,7 +218,7 @@ const findSteerInsertIndex = (
 ): number => {
   const bubbleTime = getSteerOrderTimestampMs(bubble);
   if (bubbleTime === undefined) return list.length;
-  const visible = bubble.steerBoundary?.text;
+  const boundary = bubble.steerBoundary;
   let skippedBoundaryRow = false;
   for (let i = 0; i < list.length; i += 1) {
     const rowTime = getSteerOrderTimestampMs(list[i]);
@@ -226,8 +226,10 @@ const findSteerInsertIndex = (
     // A delta can be visible before Java creates its first assistant row.
     // Keep that row available for the split at the captured text boundary,
     // but do not pass background follow-ups or later replies that repeat it.
-    if (visible && !skippedBoundaryRow && list[i].type === 'assistant' && !list[i].__interTurn
-        && assistantVisibleText(list[i]).startsWith(visible)) {
+    // A tool may be the first block, with no visible text at dispatch.
+    if (boundary && !skippedBoundaryRow && list[i].type === 'assistant' && !list[i].__interTurn
+        && (boundary.text ? assistantVisibleText(list[i]).startsWith(boundary.text)
+          : bubble.steerPending || boundary.blockCount > 0)) {
       skippedBoundaryRow = true;
       continue;
     }
@@ -328,7 +330,7 @@ export const appendOptimisticMessageIfMissing = (
   // snapshot that has not folded them yet can never drop them — not even when
   // the tail is a non-optimistic row (the early return below).
   const lastPrev = prevList[prevList.length - 1];
-  const withSteers = keepSteerBubbles(prevList, nextList);
+  const withSteers = preserveConfirmedAttachments(prevList, keepSteerBubbles(prevList, nextList));
   if (!lastPrev?.isOptimistic || isSteerPendingMessage(lastPrev)) return withSteers;
   return appendLastOptimisticMessage(prevList, withSteers);
 };
@@ -373,26 +375,83 @@ const appendLastOptimisticMessage = (
   const raw = parseRawMessage(confirmed.raw);
   // A replay of an earlier send cannot confirm the pending one, even if
   // the provider doesn't echo clientMessageId on this path.
-  if (sameUserIdentity(pendingRaw, raw) === undefined && (raw?.uuid || raw?.clientMessageId)
-      && prevList.some(m => m !== pending && m.type === 'user' && sameUserIdentity(parseRawMessage(m.raw), raw))) {
-    return [...nextList, pending];
+  if (sameUserIdentity(pendingRaw, raw) === undefined) {
+    const previous = prevList[matchedIndex];
+    if ((previous && !previous.isOptimistic && sameConfirmedPrompt(previous, confirmed))
+        || ((raw?.uuid || raw?.clientMessageId)
+          && prevList.some(m => m !== pending && m.type === 'user' && sameUserIdentity(parseRawMessage(m.raw), raw)))) {
+      return [...nextList, pending];
+    }
   }
 
-  const attachments = getRawBlocks(pendingRaw).filter(block =>
-    block && typeof block === 'object' && 'type' in block && block.type === 'attachment');
-  if (attachments.length === 0) return nextList;
+  const merged = withAttachments(confirmed, fileAttachments(pendingRaw));
+  if (merged === confirmed) return nextList;
+  const result = [...nextList];
+  result[matchedIndex] = merged;
+  return result;
+};
 
+const fileAttachments = (raw: Record<string, unknown> | null) => getRawBlocks(raw).filter(block =>
+  block && typeof block === 'object' && 'type' in block && block.type === 'attachment');
+
+const withAttachments = (confirmed: ClaudeMessage, attachments: unknown[]): ClaudeMessage => {
+  if (!attachments.length) return confirmed;
+  const raw = parseRawMessage(confirmed.raw);
   const content = getRawBlocks(raw);
   const existing = new Set(content.map(structuralBlockKey));
   const missing = attachments.filter(block => {
     const key = structuralBlockKey(block);
     return !key || !existing.has(key);
   });
-  if (missing.length === 0) return nextList;
+  if (missing.length === 0) return confirmed;
   const shape = raw && Array.isArray(raw.content) ? raw : { message: {}, ...raw };
   const merged = setRawBlocks(shape, [...missing, ...content]);
-  const result = [...nextList];
-  result[matchedIndex] = { ...confirmed, raw: merged };
+  return { ...confirmed, raw: merged };
+};
+
+/** Some Claude snapshots have no IDs. Only match those at the same position and timestamp. */
+const sameConfirmedPrompt = (previous: ClaudeMessage, next: ClaudeMessage): boolean => {
+  if (previous.type !== 'user' || next.type !== 'user') return false;
+  const identity = sameUserIdentity(parseRawMessage(previous.raw), parseRawMessage(next.raw));
+  if (identity !== undefined) return identity;
+  const timestamp = getMessageTimestampMs(previous);
+  return timestamp !== undefined && timestamp === getMessageTimestampMs(next)
+    && getUserMessageComparableContent(previous) === getUserMessageComparableContent(next);
+};
+
+function indexUserMessages(messages: ClaudeMessage[]): Map<string, number> {
+  const positions = new Map<string, number>();
+  for (const [i, row] of messages.entries()) {
+    if (row.type !== 'user') continue;
+    const raw = parseRawMessage(row.raw);
+    if (raw?.clientMessageId) positions.set(`client:${raw.clientMessageId}`, i);
+    if (raw?.uuid) positions.set(`uuid:${raw.uuid}`, i);
+  }
+  return positions;
+}
+
+/** Keep local filenames on their own row when the backend repeats a text-only snapshot. */
+const preserveConfirmedAttachments = (previous: ClaudeMessage[], next: ClaudeMessage[]): ClaudeMessage[] => {
+  let result = next;
+  let positions: Map<string, number> | undefined;
+  for (const [index, row] of previous.entries()) {
+    if (row === next[index] || row.type !== 'user' || row.isOptimistic || getSteerIdOfMessage(row)) continue;
+    const raw = parseRawMessage(row.raw);
+    const files = fileAttachments(raw);
+    if (!files.length) continue;
+    let target = index;
+    if (!next[index] || !sameConfirmedPrompt(row, next[index])) {
+      if (!raw?.clientMessageId && !raw?.uuid) continue;
+      positions ??= indexUserMessages(next);
+      target = positions.get(`client:${raw.clientMessageId}`) ?? positions.get(`uuid:${raw.uuid}`) ?? -1;
+      if (target < 0 || !sameUserIdentity(raw, parseRawMessage(next[target].raw))) continue;
+    }
+    const confirmed = next[target];
+    if (getSteerIdOfMessage(confirmed) || isToolResultOnlyUserMessage(confirmed)
+        || fileAttachments(parseRawMessage(confirmed.raw)).length) continue;
+    if (result === next) result = [...next];
+    result[target] = withAttachments(confirmed, files);
+  }
   return result;
 };
 

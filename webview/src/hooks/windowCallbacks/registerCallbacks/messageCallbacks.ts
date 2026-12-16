@@ -16,6 +16,7 @@ import { sendBridgeEvent } from '../../../utils/bridge';
 import { historyForProvider } from '../../../utils/historyProvider';
 import { debugError } from '../../../utils/debug';
 import { deepEqual } from '../../../utils/deepEqual';
+import { assistantRaw } from '../../../utils/rawMessage';
 import { advanceTranscriptIdentity, commitPendingSessionTransition, deferSessionTransitionCompletion, flushSessionTransitionCompletion,
   getSessionTransitionPending, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
 import {
@@ -46,6 +47,17 @@ import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { createStreamingAssistantMessage } from '../../useStreamingMessages';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
+
+function parseMessageSnapshot(json: string): ClaudeMessage[] | null {
+  const rows = JSON.parse(json) as ClaudeMessage[];
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows) {
+    if (row?.type === 'assistant' && typeof row.raw === 'string' && row.raw !== row.content) {
+      row.raw = assistantRaw(row.raw);
+    }
+  }
+  return rows;
+}
 
 export function registerMessageCallbacks(
   options: UseWindowCallbacksOptions,
@@ -331,9 +343,8 @@ export function registerMessageCallbacks(
       // settled turns in the snapshot — the persisted transcript carries
       // neither field, so reloaded sessions lost the duration/token footer.
       // The trailing turn is skipped while streaming: live stamping owns it.
-      const raw = JSON.parse(json) as unknown;
-      if (!Array.isArray(raw)) return;
-      const backendMessages = raw as ClaudeMessage[];
+      const backendMessages = parseMessageSnapshot(json);
+      if (!backendMessages) return;
       if (sequence != null) {
         window.__minAcceptedUpdateSequence = sequence;
       }
@@ -518,8 +529,8 @@ export function registerMessageCallbacks(
     if (!Number.isSafeInteger(baseIndex) || baseIndex < 0) return;
 
     try {
-      const tail = JSON.parse(json) as ClaudeMessage[];
-      if (!Array.isArray(tail)) return;
+      const tail = parseMessageSnapshot(json);
+      if (!tail) return;
       if (sequence != null) {
         window.__minAcceptedUpdateSequence = sequence;
       }

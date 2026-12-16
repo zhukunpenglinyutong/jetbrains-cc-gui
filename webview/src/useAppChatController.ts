@@ -334,7 +334,7 @@ export const useAppChatController = ({
   // ── Message processing ──
   const {
     getMessageText, getContentBlocks,
-    mergedMessages, sentAttachmentsRef,
+    mergedMessages,
   } = useMessageProcessing({ messages, currentSessionId, t });
 
   // ── Message sender ──
@@ -358,7 +358,7 @@ export const useAppChatController = ({
     codexCollaborationMode, codexApprovalPreset, codexSandboxSelection,
     codexNativeAutoReviewAvailable, dshPreset, ompApprovalMode,
     sdkStatusLoading, currentSdkInstalled,
-    sentAttachmentsRef, chatInputRef, messagesContainerRef,
+    chatInputRef, messagesContainerRef,
     isUserAtBottomRef, userPausedRef, isStreamingRef,
     setMessages, setLoading, setLoadingStartTime, setStreamingActive,
     setSettingsInitialTab, setCurrentView,

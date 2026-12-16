@@ -1,3 +1,5 @@
+import { parseRawMessage } from '../../utils/rawMessage';
+
 // Raw block identity, shape and ordering for live and final message snapshots.
 const isTextLikeBlock = (block: unknown): block is Record<string, unknown> => {
   if (!block || typeof block !== 'object') return false;
@@ -98,23 +100,6 @@ export const structuralBlockKey = (block: unknown): string | null => {
     return `image:${candidate.src}`;
   }
   return null;
-};
-
-/**
- * Normalize a raw message that may arrive as an object or as a JSON string.
- * Returns null when it is neither, or when the string does not parse to an object.
- */
-export const parseRawMessage = (value: unknown): Record<string, unknown> | null => {
-  if (!value || (typeof value !== 'object' && typeof value !== 'string')) return null;
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value) as unknown;
-      return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
-    } catch {
-      return null;
-    }
-  }
-  return value as Record<string, unknown>;
 };
 
 /**

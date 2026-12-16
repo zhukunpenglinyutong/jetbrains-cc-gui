@@ -1,4 +1,5 @@
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../types';
+import { assistantRaw } from './rawMessage';
 import { isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
 
 type Boundary = NonNullable<ClaudeMessage['steerBoundary']>;
@@ -15,8 +16,7 @@ function precedingAssistant(messages: ClaudeMessage[], end: number): number {
   return -1;
 }
 
-function blocksOf(message: ClaudeMessage): ClaudeContentOrResultBlock[] {
-  const raw = message.raw;
+function blocksOf(message: ClaudeMessage, raw = assistantRaw(message.raw)): ClaudeContentOrResultBlock[] {
   const content = typeof raw === 'string' ? raw : raw?.message?.content ?? raw?.content;
   if (Array.isArray(content)) return content;
   return content ? [{ type: 'text', text: content }] : [];
@@ -67,7 +67,8 @@ function textSeparator(content: string, blocks: ClaudeContentOrResultBlock[]): s
  * leaving tool calls intact and turn metadata on the final segment only.
  */
 export function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
-  const blocks = blocksOf(row);
+  const source = assistantRaw(row.raw);
+  const blocks = blocksOf(row, source);
   const content = textOf(row, blocks);
   if (!content.startsWith(boundary.text)) return null;
   const separator = textSeparator(content, blocks);
@@ -93,7 +94,7 @@ export function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeM
   }
   if (content.length === boundary.text.length && !after.length) return null;
 
-  const raw: ClaudeRawMessage = typeof row.raw === 'object' && row.raw ? { ...row.raw } : {};
+  const raw: ClaudeRawMessage = typeof source === 'object' && source ? { ...source } : {};
   if (raw.message) raw.message = { ...raw.message, content: after };
   if (!raw.message || raw.content !== undefined) raw.content = after;
   return [
