@@ -879,6 +879,44 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     }
   });
 
+  it.each(['before', 'after'])('keeps a saved tool call out of the restored continuation (call %s the fold)', when => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const read = { type: 'tool_use', id: 'toolu_read', name: 'Read', input: { file_path: '/a' } };
+    const text = (value: string) => ({ type: 'text', text: value });
+    const reply = (blocks: Array<{ type: string; text?: string }>, uuid = 'live') => ({
+      type: 'assistant', content: blocks.map(block => block.text ?? '').join(''), timestamp: Date.now() - 2000,
+      raw: { uuid, message: { content: blocks } },
+    });
+    const rows = () => result.current.controller.mergedMessages.map(m => m.content);
+    const reads = () => result.current.controller.mergedMessages.flatMap(m => {
+      const content = typeof m.raw === 'object' ? m.raw?.message?.content : undefined;
+      return Array.isArray(content) ? content.filter(block => block.type === 'tool_use') : [];
+    }).length;
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([reply([text('Let me read.')])]), 1));
+    const steerId = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    // The call can start after the click and still precede the fold.
+    const live = when === 'before'
+      ? [text('Let me read.'), read, text('Done.')]
+      : [text('Let me read.'), text('Checking'), read, text(' done.')];
+    act(() => window.updateMessageTail!(JSON.stringify([reply(live)]), 1));
+    finish();
+    const expected = when === 'before'
+      ? [question.content, 'Let me read.', 'Use B', 'Done.']
+      : [question.content, 'Let me read.', 'Use B', 'Checking', ' done.'];
+    // History already saved the call, but not the rest of the reply.
+    const history = when === 'before'
+      ? [question, reply([text('Let me read.'), read], 'a'), savedSteer(steerId)]
+      : [question, reply([text('Let me read.')], 'a'), savedSteer(steerId), reply([text('Checking'), read], 'b')];
+    for (let replay = 0; replay < 2; replay++) {
+      act(() => window.updateMessages!(JSON.stringify(history)));
+      expect(rows()).toEqual(expected);
+      expect(reads()).toBe(1);
+    }
+  });
+
   it('ignores late capabilities from a different session', () => {
     const { result } = renderSessionController();
     start();

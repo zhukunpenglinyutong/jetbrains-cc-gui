@@ -41,6 +41,22 @@ export function assistantBoundary(assistant: ClaudeMessage): Boundary {
 }
 
 /**
+ * A call the history already saved before a cut stays in the first segment,
+ * even when it started after the visible boundary was captured.
+ */
+export function savedBlockCount(live: ClaudeMessage, saved: ClaudeMessage[], blockCount: number): number {
+  const ids = new Set<string>();
+  for (const row of saved) {
+    for (const block of blocksOf(row)) if (block.type === 'tool_use' && block.id) ids.add(block.id);
+  }
+  let count = blockCount;
+  blocksOf(live).forEach((block, index) => {
+    if (block.type === 'tool_use' && block.id && ids.has(block.id)) count = Math.max(count, index + 1);
+  });
+  return count;
+}
+
+/**
  * Separator between text blocks in `content`. Streaming rows concatenate the
  * deltas; with streaming off Java joins text blocks with "\n"
  * (MessageParser.extractFromArrayContent).

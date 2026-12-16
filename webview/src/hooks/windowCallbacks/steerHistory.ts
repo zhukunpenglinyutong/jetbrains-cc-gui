@@ -1,25 +1,27 @@
 import type { ClaudeMessage } from '../../types';
 import { isSteeredUserMessage, isToolResultOnlyUserMessage } from '../../utils/turnScope';
-import { assistantBoundary, splitAssistant } from '../../utils/steerTranscript';
+import { assistantBoundary, savedBlockCount, splitAssistant } from '../../utils/steerTranscript';
 import { getSteerIdOfMessage, isWebviewOnlySteerRow } from './messageSync';
 
 type Boundary = NonNullable<ClaudeMessage['steerBoundary']>;
 
 // One live assistant can span several saved rows and several local steers.
 // Never count text from another prompt or an already persisted segment.
-function savedPrefix(history: ClaudeMessage[], end: number, localIds: Map<string, number>): string {
-  const parts: string[] = [];
+function savedReplies(history: ClaudeMessage[], end: number, localIds: Map<string, number>): ClaudeMessage[] {
+  const rows: ClaudeMessage[] = [];
   for (let i = end - 1; i >= 0; i--) {
     const row = history[i];
     if (row.type === 'assistant') {
-      parts.push(assistantBoundary(row).text);
+      rows.push(row);
     } else if (row.type === 'user' && !isToolResultOnlyUserMessage(row)
       && !(isSteeredUserMessage(row) && localIds.has(getSteerIdOfMessage(row) ?? ''))) {
       break;
     }
   }
-  return parts.reverse().join('');
+  return rows.reverse();
 }
+
+const savedText = (rows: ClaudeMessage[]): string => rows.map(row => assistantBoundary(row).text).join('');
 
 /** Later cuts on the same live row are now relative to its remaining text. */
 function rebaseBubbles(previous: ClaudeMessage[], index: number, cut: Boundary): ClaudeMessage[] {
@@ -74,9 +76,10 @@ function alignLocalBubbles(previous: ClaudeMessage[], incoming: ClaudeMessage[])
     if (!live) return { previousRows: prefix.concat(tail), localRows: previous };
 
     // More text can arrive between the click and actual command consumption.
-    const saved = savedPrefix(incoming, i, local);
+    const replies = savedReplies(incoming, i, local);
+    const saved = savedText(replies);
     const cut = saved.startsWith(sent.text) && assistantBoundary(live).text.startsWith(saved)
-      ? { ...sent, text: saved } : sent;
+      ? { text: saved, blockCount: savedBlockCount(live, replies, sent.blockCount) } : sent;
     const rest = splitAssistant(live, cut)?.[1];
     if (rest) {
       prefix.push(rest);
@@ -101,7 +104,8 @@ function alignContinuation(previous: ClaudeMessage[], incoming: ClaudeMessage[])
   const id = getSteerIdOfMessage(incoming[start - 1]);
   if (!id || id !== getSteerIdOfMessage(previous[start - 1]) || !isSteeredUserMessage(incoming[start - 1])) return previous;
 
-  const saved = incoming.slice(start).map(row => assistantBoundary(row).text).join('');
+  const replies = incoming.slice(start);
+  const saved = savedText(replies);
   if (!saved) return previous;
   let offset = 0;
   for (let i = start; i < previous.length; i++) {
@@ -112,7 +116,7 @@ function alignContinuation(previous: ClaudeMessage[], incoming: ClaudeMessage[])
     const remaining = saved.slice(offset);
     if (text.startsWith(remaining)) {
       if (text === remaining && i + 1 === incoming.length) return previous;
-      const rest = splitAssistant(row, { text: remaining, blockCount: 0 })?.[1];
+      const rest = splitAssistant(row, { text: remaining, blockCount: savedBlockCount(row, replies, 0) })?.[1];
       return [...incoming, ...(rest ? [rest] : []), ...previous.slice(i + 1)];
     }
     if (!remaining.startsWith(text)) break;
