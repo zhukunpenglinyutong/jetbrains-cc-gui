@@ -295,11 +295,12 @@ public class EnvironmentConfigurator {
             CLAUDE_SESSION_ID_ENV,
             CLAUDE_PERMISSION_SAFETY_NET_ENV,
             CODEX_INHERIT_PROXY_ENV,
+            "DEVIN_USE_STDIN",
             ClaudeConfigDir.ENV_VAR
     };
 
     /** Appends the propagated keys to WSLENV so they reach the daemon inside WSL. */
-    private static void propagateWslEnv(Map<String, String> env, boolean isWsl) {
+    static void propagateWslEnv(Map<String, String> env, boolean isWsl) {
         if (!isWsl) {
             return;
         }

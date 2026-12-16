@@ -15,6 +15,22 @@ import static org.junit.Assert.assertTrue;
 public class DevinHistoryReaderTest {
 
     @Test
+    public void wslTranslatesProjectPathsWithoutChangingFollowUpIdentity() {
+        for (String cwd : new String[]{"D:\\project", "\\\\wsl.localhost\\Ubuntu\\mnt\\d\\project"}) {
+            JsonObject input = new JsonObject();
+            input.addProperty("cwd", cwd);
+            input.addProperty("permissionMode", "plan");
+            input.addProperty("sessionId", "existing");
+            DevinCliBridge.prepareStdin(input, false);
+            assertEquals(cwd, input.get("cwd").getAsString());
+            DevinCliBridge.prepareStdin(input, true);
+            assertEquals("/mnt/d/project", input.get("cwd").getAsString());
+            assertEquals("plan", input.get("permissionMode").getAsString());
+            assertEquals("existing", input.get("sessionId").getAsString());
+        }
+    }
+
+    @Test
     public void failedSelectionIsNotReportedAsAnEmptyChat() {
         JsonObject response = new JsonObject();
         DevinHistoryReader reader = new DevinHistoryReader() {

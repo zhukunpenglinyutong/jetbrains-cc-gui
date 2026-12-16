@@ -49,6 +49,7 @@ public class PermissionModeHandler {
         if ("auto".equals(normalized)
                 && !"claude".equals(provider)
                 && !"codex".equals(provider)
+                && !"devin".equals(provider)
                 && !"gemini".equals(provider)) {
             return "default";
         }
@@ -122,15 +123,17 @@ public class PermissionModeHandler {
                     session.setPermissionMode(effectiveMode);
                 }
 
-                if (gemini) {
-                    // The shared default seeds other providers, so Gemini saves its mode with the tab.
+                if (gemini || "devin".equals(session.getProvider())) {
+                    // Provider-specific modes belong to the tab, not the shared default.
                     context.sessionPreferencesChanged();
                 } else {
                     PropertiesComponent props = PropertiesComponent.getInstance();
                     props.setValue(PERMISSION_MODE_PROPERTY_KEY, effectiveMode);
                     LOG.info("Saved permission mode to settings: " + effectiveMode);
                 }
-                com.github.claudecodegui.notifications.ClaudeNotifier.setMode(this.context.getProject(), effectiveMode);
+                if (context.getProject() != null) {
+                    com.github.claudecodegui.notifications.ClaudeNotifier.setMode(context.getProject(), effectiveMode);
+                }
 
                 // Push the new mode to the live runtime so it takes effect on the
                 // next tool call in the current turn, mirroring the TUI's instant

@@ -161,6 +161,7 @@ public class DevinHistoryReader {
         pb.directory(bridgeDir);
         pb.environment().put("DEVIN_USE_STDIN", "true");
         envConfigurator.updateProcessEnvironment(pb, node);
+        DevinCliBridge.prepareStdin(stdinPayload, NodeDetector.isWslPath(node));
         LOG.info("[DevinHistoryReader] Running: " + String.join(" ", cmd));
         return runProcess(pb, command, stdinPayload, cancellation);
     }

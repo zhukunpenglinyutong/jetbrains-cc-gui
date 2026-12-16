@@ -3,6 +3,8 @@ package com.github.claudecodegui.handler;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.session.SessionExecutionState;
+import com.github.claudecodegui.session.SessionSendService;
+import com.github.claudecodegui.settings.TabStateService;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -34,6 +36,28 @@ public class PermissionModeHandlerTest {
         context.setCurrentProvider("gemini");
         session.setProvider("gemini");
         session.setPermissionMode("plan");
+    }
+
+    @Test
+    public void devinSmartSurvivesTabReloadAndSendWithoutAnExplicitMode() {
+        session.setProvider("devin");
+        context.setCurrentProvider("devin");
+        TabStateService tabs = new TabStateService();
+        context.setSessionPreferencesChanged(() -> {
+            var snapshot = new TabStateService.TabSessionState();
+            snapshot.provider = session.getProvider();
+            snapshot.permissionMode = session.getPermissionMode();
+            tabs.saveTabSessionState(0, snapshot);
+        });
+        handler.handleSetMode("auto");
+        TabStateService reloaded = new TabStateService();
+        reloaded.loadState(tabs.getState());
+        var saved = reloaded.getTabSessionState(0);
+        ClaudeSession restored = new ClaudeSession(null, null, null, null);
+        restored.setProvider(saved.provider);
+        restored.setPermissionMode(saved.permissionMode);
+        assertEquals("auto", SessionSendService.resolveEffectivePermissionMode(
+                restored.getProvider(), null, restored.getPermissionMode()));
     }
 
     @Test
