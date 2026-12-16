@@ -5,10 +5,9 @@ import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.util.IgnoreRuleMatcher;
 import com.google.gson.JsonObject;
-import com.intellij.openapi.editor.CaretModel;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.editor.SelectionModel;
+import com.intellij.openapi.editor.RangeMarker;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import org.junit.After;
@@ -16,6 +15,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
 import java.util.concurrent.CompletableFuture;
@@ -169,7 +169,7 @@ public class PendingSendTest {
     }
 
     @Test
-    public void changedPathOrSelectionCannotBecomeQuickFixFallback() {
+    public void changedPathOrTextCannotBecomeQuickFixFallback() {
         QuickFixTarget target = target();
         var collector = new EditorContextCollector(null, target);
         collector.collectActiveFile(target.editor(), target.path(), matcher);
@@ -177,10 +177,30 @@ public class PendingSendTest {
         assertEquals(0, collector.collectActiveFile(target.editor(), "/project/Renamed.java", matcher).size());
         assertNull(collector.contextForDispatch(new JsonObject()));
 
-        var oldSelection = new QuickFixTarget(target.editor(), target.path(), target.stamp(), 1, 4, 4);
-        collector = new EditorContextCollector(null, oldSelection);
-        assertEquals(0, collector.collectActiveFile(target.editor(), target.path(), matcher).size());
+        var editedText = target("old");
+        collector = new EditorContextCollector(null, editedText);
+        assertEquals(0, collector.collectActiveFile(editedText.editor(), editedText.path(), matcher).size());
         assertNull(collector.contextForDispatch(new JsonObject()));
+    }
+
+    @Test
+    public void restartedReadKeepsTheQuickFixSnapshotUntilItsReplacementIsReady() {
+        QuickFixTarget target = target();
+        var collector = new EditorContextCollector(null, target);
+        collector.collectActiveFile(target.editor(), target.path(), matcher);
+        List<JsonObject> duringRestart = new ArrayList<>();
+        IgnoreRuleMatcher observing = new IgnoreRuleMatcher("/project") {
+            @Override
+            public boolean isFileIgnored(String absoluteFilePath) {
+                // A send timeout can read the fallback while a restarted read action rebuilds it.
+                duringRestart.add(collector.contextForDispatch(new JsonObject()));
+                return false;
+            }
+        };
+        collector.collectActiveFile(target.editor(), target.path(), observing);
+        assertEquals(1, duringRestart.size());
+        assertNotNull(duringRestart.get(0));
+        assertNotNull(collector.contextForDispatch(new JsonObject()));
     }
 
     @Test
@@ -201,27 +221,29 @@ public class PendingSendTest {
     }
 
     private static QuickFixTarget target() {
-        SelectionModel selection = stub(SelectionModel.class, (name, args) -> switch (name) {
-            case "hasSelection" -> true;
-            case "getSelectedText" -> "code";
-            case "getSelectionStart" -> 0;
-            case "getSelectionEnd" -> 4;
-            default -> throw new AssertionError(name);
-        });
+        return target("code");
+    }
+
+    /** A selection whose document range currently holds "code". */
+    private static QuickFixTarget target(String capturedText) {
         Document document = stub(Document.class, (name, args) -> switch (name) {
-            case "getModificationStamp" -> 7L;
+            case "getCharsSequence" -> "code";
             case "getLineNumber" -> 0;
             default -> throw new AssertionError(name);
         });
-        CaretModel caret = stub(CaretModel.class, (name, args) -> 4);
+        RangeMarker range = stub(RangeMarker.class, (name, args) -> switch (name) {
+            case "isValid" -> true;
+            case "getDocument" -> document;
+            case "getStartOffset" -> 0;
+            case "getEndOffset" -> 4;
+            default -> throw new AssertionError(name);
+        });
         Editor editor = stub(Editor.class, (name, args) -> switch (name) {
             case "isDisposed" -> false;
             case "getDocument" -> document;
-            case "getCaretModel" -> caret;
-            case "getSelectionModel" -> selection;
             default -> throw new AssertionError(name);
         });
-        return new QuickFixTarget(editor, "/project/Main.java", 7L, 0, 4, 4);
+        return new QuickFixTarget(editor, "/project/Main.java", range, capturedText, true);
     }
 
     private static <T> T stub(Class<T> type, BiFunction<String, Object[], Object> handler) {

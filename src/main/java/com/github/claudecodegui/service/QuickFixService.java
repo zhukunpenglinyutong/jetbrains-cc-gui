@@ -11,7 +11,6 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
-import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.fileTypes.FileTypeManager;
@@ -31,10 +30,10 @@ public class QuickFixService {
     private static final int MAX_RESPONSE_SIZE = 1024 * 1024;
 
     public static void handleAIResponse(Project project, QuickFixTarget target, String response) {
-        Editor editor = target.editor();
         // Guard against extremely large responses that could cause regex performance issues
         if (response == null || response.isEmpty()) {
             LOG.warn("Quick Fix: Empty response received");
+            target.dispose();
             return;
         }
 
@@ -54,25 +53,9 @@ public class QuickFixService {
         Matcher matcher = pattern.matcher(processedResponse);
 
         if (matcher.find()) {
-            final com.intellij.openapi.editor.SelectionModel selectionModel = editor.getSelectionModel();
-
-            final String oldCode;
-            final int startOffset;
-            final int endOffset;
-
-            if (selectionModel.hasSelection()) {
-                oldCode = selectionModel.getSelectedText();
-                startOffset = selectionModel.getSelectionStart();
-                endOffset = selectionModel.getSelectionEnd();
-                LOG.info("Quick Fix: Using selection for diff (lines " +
-                    (editor.getDocument().getLineNumber(startOffset)+1) + "-" +
-                    (editor.getDocument().getLineNumber(endOffset)+1) + ")");
-            } else {
-                oldCode = editor.getDocument().getText();
-                startOffset = 0;
-                endOffset = editor.getDocument().getTextLength();
-                LOG.info("Quick Fix: Using full file for diff");
-            }
+            // The captured range, not the live selection: the caret may have moved while the AI answered.
+            final String oldCode = target.text();
+            LOG.info("Quick Fix: Using " + (target.selection() ? "selection" : "full file") + " for diff");
 
             final String newCode = replacementText(matcher.group(1), oldCode);
             ApplicationManager.getApplication().invokeLater(() -> {
@@ -81,9 +64,10 @@ public class QuickFixService {
                     ClaudeNotifier.showWarning(project,
                         "Response was truncated due to size limit. The suggested code may be incomplete.");
                 }
-                showDiffAndApply(project, target, oldCode, newCode, startOffset, endOffset);
+                showDiffAndApply(project, target, oldCode, newCode);
             });
         } else {
+            target.dispose();
             // No code block found
             if (wasTruncated) {
                 // If truncated and no code block found, the code block was likely cut off
@@ -108,22 +92,31 @@ public class QuickFixService {
         return text.endsWith("\n") ? text.substring(0, text.length() - 1) : text;
     }
 
-    private static void showDiffAndApply(Project project, QuickFixTarget target, String oldCode, String newCode, int startOffset, int endOffset) {
-        if (project.isDisposed() || target.editor().isDisposed()) { return; }
+    private static void showDiffAndApply(Project project, QuickFixTarget target, String oldCode, String newCode) {
+        if (project.isDisposed() || target.editor().isDisposed()) {
+            target.dispose();
+            return;
+        }
         Document document = target.editor().getDocument();
         VirtualFile file = FileDocumentManager.getInstance().getFile(document);
-        if (file == null) { return; }
+        if (file == null) {
+            target.dispose();
+            return;
+        }
         
         String fileName = file.getName();
         FileType fileType = FileTypeManager.getInstance().getFileTypeByFileName(fileName);
 
         // Sanity check: If we are replacing the whole file with a very short snippet, warn the user
-        if (startOffset == 0 && endOffset == document.getTextLength() && newCode.length() < oldCode.length() * 0.3) {
+        if (!target.selection() && newCode.length() < oldCode.length() * 0.3) {
             String message = "The suggestion seems to be a snippet rather than the full file.\n" +
                              "Applying this will replace your entire file with just this snippet.\n\n" +
                              "Do you want to continue?";
             int answer = Messages.showYesNoDialog(project, message, "Warning: Possible Partial Response", Messages.getWarningIcon());
-            if (answer != Messages.YES) { return; }
+            if (answer != Messages.YES) {
+                target.dispose();
+                return;
+            }
         }
 
         // Create Diff contents
@@ -147,7 +140,7 @@ public class QuickFixService {
             int result = Messages.showOkCancelDialog(
                 project,
                 "Would you like to apply the proposed changes " + 
-                (startOffset == 0 && endOffset == document.getTextLength() ? "to " + fileName : "to the selection") + "?",
+                (target.selection() ? "to the selection" : "to " + fileName) + "?",
                 "Apply Quick Fix",
                 "Apply",
                 "Cancel",
@@ -156,14 +149,13 @@ public class QuickFixService {
             
             if (result == Messages.OK) {
                 WriteCommandAction.runWriteCommandAction(project, "Apply Claude Quick Fix", null, () -> {
-                    // The diff and confirmation dialogs can outlive the original selection.
-                    if (!target.isCurrent()) {
+                    // The diff and confirmation dialogs can outlive the original text.
+                    if (!target.apply(newCode)) {
                         ClaudeNotifier.showError(project, ClaudeCodeGuiBundle.message("quickfix.targetUnavailable"));
-                        return;
                     }
-                    document.replaceString(startOffset, endOffset, newCode);
                 });
             }
+            target.dispose();
         });
     }
 }

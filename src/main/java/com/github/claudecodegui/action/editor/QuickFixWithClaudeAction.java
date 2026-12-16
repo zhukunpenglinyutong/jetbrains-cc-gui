@@ -267,6 +267,7 @@ public class QuickFixWithClaudeAction extends AnAction implements DumbAware {
 
             @Override
             public void onError(String error) {
+                target.dispose();
                 ApplicationManager.getApplication().invokeLater(() -> {
                     ClaudeNotifier.showError(project, ClaudeCodeGuiBundle.message("quickfix.failed", error));
                     ClaudeNotifier.clearStatus(project);
