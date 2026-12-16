@@ -179,6 +179,30 @@ public final class QueueRecoveryStore {
         return result;
     }
 
+    /**
+     * Mark only the last committed copy, even if another row cannot be uploaded.
+     * Advance the revision even for a missing ID so a delayed snapshot cannot reintroduce it.
+     */
+    public synchronized void markDispatch(String key, String owner, long revision, String itemId) throws IOException {
+        requireLease(owner, key);
+        JsonObject document = read(key);
+        JsonObject record = record(document, owner);
+        if (revision <= record.get("revision").getAsLong()) {
+            throw failure("STALE_REVISION");
+        }
+        for (JsonElement value : record.getAsJsonArray("items")) {
+            JsonObject item = value.getAsJsonObject();
+            if (string(item, "id").equals(itemId)) {
+                item.addProperty("dispatching", true);
+                break;
+            }
+        }
+        record.addProperty("revision", revision);
+        record.addProperty("savedAt", clock.millis());
+        requireLease(owner, key);
+        save(key, document);
+    }
+
     public synchronized void write(String key, String owner, long revision, JsonArray items) throws IOException {
         requireLease(owner, key);
         JsonObject document = read(key);

@@ -44,12 +44,87 @@ beforeEach(() => {
       return { blobHash };
     }
     if (value.action === 'write') stored = materialize(value.items);
+    if (value.action === 'markDispatch') {
+      stored = stored.map(item => item.id === value.itemId ? { ...item, dispatching: true } : item);
+    }
     if (value.action === 'restore') {
       stored = [...materialize(value.items), ...candidates.flatMap(candidate => candidate.items.filter(item => !item.dispatching))];
       candidates = candidates.map(candidate => ({ ...candidate, items: candidate.items.filter(item => item.dispatching) }));
     }
     return { items: stored, candidates };
   });
+});
+
+it('protects the saved head even if a later attachment prevents every subsequent snapshot', async () => {
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async value => {
+    if (value.action === 'putAttachment') throw new Error('QUEUE_QUOTA_EXCEEDED');
+    return original(value);
+  });
+  const execute = vi.fn(() => 'started' as const);
+  const page = renderHook(({ loading }) => useMessageQueue({ isLoading: loading, onExecute: execute, recoveryScope: scope }),
+    { initialProps: { loading: true } });
+  await waitFor(() => expect(page.result.current.recovery.status).toBe('saved'));
+  act(() => page.result.current.enqueue('first'));
+  await waitFor(() => expect(stored).toHaveLength(1));
+  act(() => page.result.current.enqueue('too big', [file]));
+  await waitFor(() => expect(page.result.current.recovery.status).toBe('error'));
+  page.rerender({ loading: false });
+  await waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  await waitFor(() => expect(page.result.current.recovery.status).toBe('error'));
+  expect(page.result.current.queue.map(item => item.content)).toEqual(['too big']);
+  page.unmount();
+  candidates = [{ owner: 'closed', revision: 3, items: structuredClone(stored) }];
+  const next = renderHook(() => useMessageQueue({ isLoading: false, onExecute: execute, recoveryScope: scope }));
+  await waitFor(() => expect(next.result.current.recovery.candidates[0]?.items[0]).toMatchObject({
+    content: 'first', dispatching: true,
+  }));
+  await act(async () => next.result.current.recovery.restore());
+  expect(next.result.current.queue).toEqual([]);
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it.each(['restore', 'discard'] as const)('releases ordinary saves and dispatch after a rejected %s', async action => {
+  const execute = vi.fn(() => 'started' as const);
+  const { result, rerender } = renderHook(({ loading }) => useMessageQueue({
+    isLoading: loading, onExecute: execute, recoveryScope: scope,
+  }), { initialProps: { loading: true } });
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  request.mockRejectedValueOnce(new Error('QUEUE_QUOTA_EXCEEDED'));
+  act(() => result.current.recovery[action]());
+  await waitFor(() => expect(result.current.recovery.status).toBe('error'));
+  act(() => result.current.enqueue('new work'));
+  await waitFor(() => expect(stored[0]?.content).toBe('new work'));
+  rerender({ loading: false });
+  await waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith('new work', undefined, {}));
+});
+
+it.each([true, false])('reconciles a committed restore before saving after a refused switch (live row: %s)', async live => {
+  const original = request.getMockImplementation()!;
+  let finishRestore: (() => void) | undefined;
+  request.mockImplementation(async value => {
+    const reply = await original(value);
+    if (value.action === 'restore') await new Promise<void>(resolve => { finishRestore = resolve; });
+    return reply;
+  });
+  const execute = vi.fn(() => 'started' as const);
+  const { result, rerender } = renderHook(({ loading, transitioning }) => useMessageQueue({
+    isLoading: loading, onExecute: execute, recoveryScope: { ...scope, transitioning },
+  }), { initialProps: { loading: true, transitioning: false } });
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  if (live) act(() => result.current.enqueue('current'));
+  act(() => result.current.recovery.restore());
+  await waitFor(() => expect(finishRestore).toBeDefined());
+  const mergedIds = stored.map(item => item.id);
+  expect(mergedIds).toHaveLength(live ? 3 : 2);
+  rerender({ loading: true, transitioning: true });
+  await act(async () => finishRestore?.());
+  rerender({ loading: false, transitioning: false });
+  await waitFor(() => expect(result.current.queue.map(item => item.id)).toEqual(mergedIds));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  expect(stored.map(item => item.id)).toEqual(mergedIds);
+  expect(result.current.recovery.paused).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
 });
 
 it.each(['putAttachment', 'write', 'bind'])('sends the attachment and later text in order when %s keeps failing', async failure => {
@@ -202,7 +277,7 @@ it('does not send an item edited away while its dispatch marker is being written
   let finishMarker: (() => void) | undefined;
   const original = request.getMockImplementation()!;
   request.mockImplementation(async value => {
-    if (value.action === 'write' && (value.items?.[0] as QueuedMessage)?.dispatching) {
+    if (value.action === 'markDispatch') {
       await new Promise<void>(resolve => { finishMarker = resolve; });
     }
     return original(value);
@@ -220,11 +295,43 @@ it('does not send an item edited away while its dispatch marker is being written
   await waitFor(() => expect(stored).toEqual([]));
 });
 
+it('does not let a stalled upload rewrite the queue after dispatch overtakes it', async () => {
+  const original = request.getMockImplementation()!;
+  let finishUpload: (() => void) | undefined;
+  request.mockImplementation(async value => {
+    if (value.action === 'putAttachment' && !finishUpload) {
+      await new Promise<void>(resolve => { finishUpload = resolve; });
+    }
+    return original(value);
+  });
+  const execute = vi.fn(() => 'started' as const);
+  const { result, rerender } = renderHook(({ loading }) => useMessageQueue({
+    isLoading: loading, onExecute: execute, recoveryScope: scope,
+  }), { initialProps: { loading: true } });
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  act(() => result.current.enqueue('first'));
+  await waitFor(() => expect(stored).toHaveLength(1));
+  act(() => result.current.enqueue('waiting for upload', [file]));
+  await waitFor(() => expect(finishUpload).toBeDefined());
+  vi.useFakeTimers();
+  try {
+    rerender({ loading: false });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(execute).toHaveBeenCalledExactlyOnceWith('first', undefined, {});
+    expect(stored.map(item => item.content)).toEqual(['waiting for upload']);
+    await act(async () => finishUpload?.());
+    expect(stored.map(item => item.content)).toEqual(['waiting for upload']);
+    expect(result.current.recovery.status).toBe('saved');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('resynchronizes after a lost restore reply without overwriting the host merge', async () => {
   const original = request.getMockImplementation()!;
   request.mockImplementation(async value => {
     const reply = await original(value);
-    if (value.action === 'restore') throw new Error('lost reply');
+    if (value.action === 'restore') throw new Error('QUEUE_RESTORE_UNCONFIRMED');
     return reply;
   });
   const { result } = renderHook(() => useMessageQueue({ isLoading: true, onExecute: () => 'started', recoveryScope: scope }));
@@ -232,15 +339,22 @@ it('resynchronizes after a lost restore reply without overwriting the host merge
   act(() => result.current.recovery.restore());
   await waitFor(() => expect(result.current.recovery.status).toBe('error'));
   expect(stored).toHaveLength(2);
+  request.mockRejectedValueOnce(new Error('QUEUE_BACKUP_TIMEOUT'));
+  await act(async () => result.current.recovery.retry());
+  expect(result.current.recovery.unconfirmed).toBe(true);
+  act(() => result.current.enqueue('new work while offline'));
+  expect(stored).toHaveLength(2);
   act(() => result.current.recovery.retry());
-  await waitFor(() => expect(result.current.queue).toHaveLength(2));
+  await waitFor(() => expect(result.current.queue).toHaveLength(3));
+  expect(result.current.queue[0].content).toBe('new work while offline');
+  expect(result.current.recovery.unconfirmed).toBe(false);
   expect(result.current.recovery.paused).toBe(true);
 });
 
 it('never invokes the old executor after a scope change overtakes disk I/O', async () => {
   let marker: ((reply: QueueRecoveryReply) => void) | undefined;
   const original = request.getMockImplementation()!;
-  request.mockImplementation(value => value.action === 'write' && (value.items?.[0] as QueuedMessage)?.dispatching
+  request.mockImplementation(value => value.action === 'markDispatch'
     ? new Promise(resolve => { marker = resolve; }) : original(value));
   const execute = vi.fn(() => 'started' as const);
   const { result, rerender } = renderHook(({ loading, transitioning }) => useMessageQueue({ isLoading: loading,
@@ -287,7 +401,7 @@ it('keeps newly submitted work behind a queue head waiting for its durable dispa
   let markerReply: (() => void) | undefined;
   let heldFirstMarker = false;
   request.mockImplementation(async value => {
-    if (value.action === 'write' && (value.items?.[0] as QueuedMessage)?.dispatching && !heldFirstMarker) {
+    if (value.action === 'markDispatch' && !heldFirstMarker) {
       heldFirstMarker = true;
       await new Promise<void>(resolve => { markerReply = resolve; });
     }
@@ -496,7 +610,7 @@ it('rebinds without the provisional owner after the host rejects it for a replac
   expect(request.mock.calls.some(([value]) => value.action === 'write' && value.owner === 'history-owner')).toBe(true);
 });
 
-it('keeps an in-flight steer out of ordinary recovery until explicitly retried', async () => {
+it.each(['steering', 'steered-failed'])('keeps a %s row out of ordinary recovery until explicitly retried', async status => {
   const { result } = renderHook(() => useMessageQueue({
     isLoading: true, onExecute: () => 'started', recoveryScope: { ...scope, provider: 'claude' },
   }));
@@ -504,7 +618,9 @@ it('keeps an in-flight steer out of ordinary recovery until explicitly retried',
   act(() => {
     const id = result.current.enqueue('follow-up');
     result.current.markSteering(id);
+    if (status === 'steered-failed') result.current.markSteeredFailed(id);
   });
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
   await waitFor(() => expect(stored[0]).toMatchObject({ content: 'follow-up', dispatching: true }));
   expect(stored[0]).not.toHaveProperty('status');
   act(() => result.current.markSteered(result.current.queue[0].id));

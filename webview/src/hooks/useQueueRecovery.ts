@@ -14,10 +14,29 @@ interface Binding {
   scope: QueueRecoveryScope;
   owner: string;
   revision: number;
+  dispatchRevision: number;
   chain: Promise<unknown>;
   valid: boolean;
   sentAttachments: WeakSet<Attachment>;
   attachmentHashes: WeakMap<Attachment, string>;
+}
+
+// Give queued writes a chance to commit before marking the saved row. A silent
+// upload must not make dispatch wait for the entire backlog of 30s timeouts.
+async function waitForWrites(binding: Binding, writes: Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<void>(resolve => {
+      timer = setTimeout(() => {
+        // An unacknowledged removal may already have deleted a blob.
+        binding.sentAttachments = new WeakSet();
+        resolve();
+      }, 750);
+    });
+    await Promise.race([writes, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** A binding is captured by every write so a late response cannot mutate a replacement chat. */
@@ -25,7 +44,6 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
   const bindingRef = useRef<Binding | null>(null);
   const previousRef = useRef<Binding | null>(null);
   const lastRef = useRef<Binding | null>(null);
-  const pendingRef = useRef(0);
   const [candidates, setCandidates] = useState<QueueBackup[]>([]);
   const [status, setStatus] = useState<'saving' | 'saved' | 'error' | 'unbound'>('unbound');
   const [generation, setGeneration] = useState(0);
@@ -49,11 +67,11 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
         const reusable = previousBinding?.scope.provider === provider
           && (previousBinding.scope.sessionId === nextScope.sessionId || previousBinding.scope.sessionId === null);
         const reply = await queueRecoveryRequest({ action: 'bind', ...nextScope, owner: reusable ? previousBinding.owner : undefined });
-        if (cancelled || !reply.owner) return;
-        bindingRef.current = { scope: nextScope, owner: reply.owner, revision: reply.revision ?? 0,
+        if (cancelled) return;
+        if (!reply.owner) throw new Error('INVALID_BINDING');
+        bindingRef.current = { scope: nextScope, owner: reply.owner, revision: reply.revision ?? 0, dispatchRevision: 0,
           chain: Promise.resolve(), valid: true, sentAttachments: new WeakSet(), attachmentHashes: new WeakMap() };
         lastRef.current = bindingRef.current;
-        pendingRef.current = 0;
         setCandidates(reply.candidates ?? []);
         setStatus('saved');
         setGeneration(value => value + 1);
@@ -82,10 +100,16 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
   const request = useCallback((action: string, items?: QueuedMessage[], sourceOwners?: string[], itemId?: string) => {
     const binding = renderBinding;
     if (!binding?.valid) return Promise.reject(new Error('QUEUE_NOT_BOUND'));
-    pendingRef.current++;
+    const revision = ++binding.revision;
     setStatus('saving');
-    const run = async (): Promise<QueueRecoveryReply> => {
+    const checkCurrent = () => {
       if (!binding.valid) throw new Error('STALE_BINDING');
+      if (revision < binding.dispatchRevision) throw new Error('STALE_REVISION');
+    };
+    const run = async (): Promise<QueueRecoveryReply> => {
+      checkCurrent();
+      // Fence writes overtaken by this marker, including uploads still awaiting a hash.
+      if (action === 'markDispatch') binding.dispatchRevision = revision;
       const transportItems: unknown[] = [];
       const writesSnapshot = action === 'write' || action === 'restore' || action === 'retryItem';
       const snapshotAttachments = new WeakSet<Attachment>();
@@ -96,6 +120,7 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
           if (!blobHash || (!binding.sentAttachments.has(attachment) && !snapshotAttachments.has(attachment))) {
             const uploaded = await queueRecoveryRequest({ action: 'putAttachment', ...binding.scope,
               owner: binding.owner, attachment });
+            checkCurrent();
             if (!uploaded.blobHash) throw new Error('INVALID_ATTACHMENT');
             blobHash = uploaded.blobHash;
             binding.attachmentHashes.set(attachment, blobHash);
@@ -106,12 +131,16 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
         // A steer can already belong to the live turn when the IDE closes.
         // Recover it as uncertain until the user explicitly retries it.
         const { status: deliveryStatus, ...task } = item;
-        transportItems.push({ ...task, dispatching: task.dispatching || deliveryStatus === 'steering' || undefined,
+        const needsReview = deliveryStatus === 'steering' || deliveryStatus === 'steered-failed';
+        transportItems.push({ ...task, dispatching: task.dispatching || needsReview || undefined,
           attachments: task.attachments ? attachments : undefined });
       }
       const reply = await queueRecoveryRequest({ action, ...binding.scope, owner: binding.owner,
-        revision: ++binding.revision, items: transportItems, sourceOwners, itemId });
-      if (!binding.valid) throw new Error('STALE_BINDING');
+        revision, items: transportItems, sourceOwners, itemId });
+      checkCurrent();
+      if ((action === 'restore' || action === 'retryItem' || action === 'list') && !Array.isArray(reply.items)) {
+        throw new Error('QUEUE_RESTORE_UNCONFIRMED');
+      }
       if (writesSnapshot) {
         // The host may delete a blob once the last committed reference is removed.
         binding.sentAttachments = snapshotAttachments;
@@ -119,28 +148,29 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
       if (reply.candidates) setCandidates(reply.candidates);
       return reply;
     };
-    const result = binding.chain.catch(() => {}).then(run).catch((error: unknown) => {
-      binding.sentAttachments = new WeakSet();
+    const previous = binding.chain.catch(() => {});
+    const ready = action === 'markDispatch' ? waitForWrites(binding, previous) : previous;
+    const result = ready.then(run).catch((error: unknown) => {
+      if (revision >= binding.dispatchRevision) binding.sentAttachments = new WeakSet();
       throw error;
     });
     binding.chain = result;
     return result.then(reply => {
-      if (binding.valid && --pendingRef.current === 0) setStatus('saved');
+      if (binding.valid && binding.revision === revision && action !== 'markDispatch') setStatus('saved');
       return reply;
     }).catch((error: unknown) => {
-      if (binding.valid) {
-        pendingRef.current--;
+      if (binding.valid && revision >= binding.dispatchRevision) {
         if (error instanceof Error && error.message === 'STALE_BINDING') {
           binding.valid = false;
           lastRef.current = null;
         }
-        setStatus('error');
+        if (!binding.valid || binding.revision === revision) setStatus('error');
       }
       throw error;
     });
   }, [renderBinding]);
 
-  return { enabled: !!scope, token, generation, candidates, status, request,
+  return { enabled: !!scope, token, generation, candidates, status, request, owner: renderBinding?.owner,
     retry: () => setRetry(value => value + 1), ready: !transitioning && bindingRef.current?.valid === true
       && bindingRef.current.scope.sessionId === (sessionId ?? null) && bindingRef.current.scope.provider === provider };
 }

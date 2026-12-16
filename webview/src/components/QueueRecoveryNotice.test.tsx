@@ -25,6 +25,13 @@ it('does not show a queue backup error for an empty new chat without a session I
   expect(container.firstChild).toBeNull();
 });
 
+it('keeps retry available after rebinding when the host consumed the last candidate', () => {
+  const retry = vi.fn();
+  render(<QueueRecoveryNotice queue={[]} recovery={recovery({ status: 'error', unconfirmed: true, retry })} />);
+  fireEvent.click(screen.getByRole('button', { name: 'chat.queueRecovery.retry' }));
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 it('offers retry for a lost restore reply while the visible queue is still empty', async () => {
   let stored: QueuedMessage[] = [];
   let candidates = [{ owner: 'closed', revision: 1, items: [item] }];
@@ -33,7 +40,7 @@ it('offers retry for a lost restore reply while the visible queue is still empty
     if (value.action === 'restore') {
       stored = [item];
       candidates = [];
-      throw new Error('reply disconnected after the host commit');
+      throw new Error('QUEUE_RESTORE_UNCONFIRMED');
     }
     if (value.action === 'write') stored = value.items as QueuedMessage[];
     return { items: stored, candidates };

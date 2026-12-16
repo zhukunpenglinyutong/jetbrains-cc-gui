@@ -15,7 +15,9 @@ export function QueueRecoveryNotice({ recovery, queue }: Props) {
   const needsReview = recovery.candidates.flatMap(candidate => candidate.items.filter(item => item.dispatching || item.error)
     .map(item => ({ owner: candidate.owner, item })));
   needsReview.push(...queue.filter(item => item.dispatching).map(item => ({ owner: '', item })));
-  if (!hasQueue && !pending.length && !needsReview.length && !(recovery.status === 'error' && hasCandidates)) return null;
+  // A committed restore can consume the last candidate before its reply reaches this page.
+  const canRetry = recovery.status === 'error' && (hasQueue || hasCandidates || recovery.unconfirmed);
+  if (!hasQueue && !pending.length && !needsReview.length && !canRetry) return null;
   const compact = !hasCandidates && !needsReview.length && !recovery.paused && recovery.status !== 'error';
   const statusIcon = recovery.status === 'error' ? 'warning'
     : recovery.status === 'saving' || recovery.busy ? 'loading'
@@ -35,7 +37,7 @@ export function QueueRecoveryNotice({ recovery, queue }: Props) {
         </div>
       </div>
       <div className="queue-recovery-actions">
-        {recovery.status === 'error' && (hasQueue || hasCandidates)
+        {canRetry
           && <button type="button" className="btn-small queue-recovery-button" onClick={recovery.retry}>
             <span className="codicon codicon-refresh" aria-hidden="true" />{t('chat.queueRecovery.retry')}
           </button>}

@@ -28,6 +28,10 @@ interface Request {
   attachment?: Attachment;
 }
 
+// Ordinary sends wait on these two operations. Large uploads and restores can take longer.
+const DISPATCH_TIMEOUT_MS = 1000;
+const BACKUP_TIMEOUT_MS = 30000;
+
 /** Each request listens before dispatch; late replies belong only to its originating page. */
 export function queueRecoveryRequest(request: Request): Promise<QueueRecoveryReply> {
   return new Promise((resolve, reject) => {
@@ -45,7 +49,10 @@ export function queueRecoveryRequest(request: Request): Promise<QueueRecoveryRep
       if (reply.requestId !== requestId) return;
       finish(reply.ok ? undefined : reply.error ?? 'QUEUE_BACKUP_FAILED', reply);
     };
-    const timer = setTimeout(() => finish('QUEUE_BACKUP_TIMEOUT'), 30000);
+    const timeout = request.action === 'bind' || request.action === 'markDispatch'
+      ? DISPATCH_TIMEOUT_MS : BACKUP_TIMEOUT_MS;
+    const canConsumeBackup = request.action === 'restore' || request.action === 'retryItem';
+    const timer = setTimeout(() => finish(canConsumeBackup ? 'QUEUE_RESTORE_UNCONFIRMED' : 'QUEUE_BACKUP_TIMEOUT'), timeout);
     window.addEventListener('queue-recovery-response', receive);
     if (!sendBridgeEvent('queue_recovery', JSON.stringify({ ...request, requestId }))) finish('QUEUE_BRIDGE_UNAVAILABLE');
   });

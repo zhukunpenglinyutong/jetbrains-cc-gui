@@ -144,6 +144,8 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
                     case "putAttachment" -> response.addProperty("blobHash",
                             store.putAttachment(binding.key(), owner, request.getAsJsonObject("attachment")));
                     case "write" -> store.write(binding.key(), owner, request.get("revision").getAsLong(), request.getAsJsonArray("items"));
+                    case "markDispatch" -> store.markDispatch(binding.key(), owner, request.get("revision").getAsLong(),
+                            request.get("itemId").getAsString());
                     case "restore", "retryItem" -> response.add("items", store.restore(binding.key(), owner,
                             request.get("revision").getAsLong(), request.getAsJsonArray("items"), sources(request),
                             "retryItem".equals(action) ? request.get("itemId").getAsString() : null));
@@ -155,7 +157,14 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
                     default -> throw new IllegalStateException("INVALID_REQUEST");
                 }
             }
-            response.add("candidates", store.candidates(bindings.get(owner).key(), owner));
+            try {
+                response.add("candidates", store.candidates(bindings.get(owner).key(), owner));
+            } catch (java.io.IOException error) {
+                // A failed refresh cannot undo an already committed restore.
+                if (!response.has("items")) {
+                    throw error;
+                }
+            }
             response.addProperty("ok", true);
         } catch (Exception error) {
             response.addProperty("ok", false);

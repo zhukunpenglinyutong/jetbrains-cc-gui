@@ -113,6 +113,45 @@ public class QueueRecoveryHandlerTest {
     }
 
     @Test
+    public void dispatchMarkerUpdatesOnlyTheSavedRowEvenAfterAnUnwritableSnapshot() {
+        Fixture fixture = fixture("native-thread");
+        String owner = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", owner);
+        write.addProperty("revision", 1);
+        JsonArray saved = items();
+        JsonObject other = saved.get(0).getAsJsonObject().deepCopy();
+        other.addProperty("id", "other");
+        saved.add(other);
+        write.add("items", saved);
+        assertTrue(fixture.send(write).get("ok").getAsBoolean());
+
+        write.addProperty("revision", 2);
+        write.add("items", JsonNull.INSTANCE);
+        assertFalse(fixture.send(write).get("ok").getAsBoolean());
+        JsonObject marker = fixture.request("markDispatch", owner);
+        marker.addProperty("revision", 3);
+        marker.addProperty("itemId", "task");
+        assertTrue(fixture.send(marker).get("ok").getAsBoolean());
+        write.add("items", saved);
+        assertEquals("STALE_REVISION", fixture.send(write).get("error").getAsString());
+        assertEquals("STALE_REVISION", fixture.send(marker).get("error").getAsString());
+
+        fixture.page.incrementAndGet();
+        JsonObject reopened = fixture.bind(null);
+        JsonObject candidate = reopened.getAsJsonArray("candidates").get(0).getAsJsonObject();
+        assertTrue(candidate.getAsJsonArray("items").get(0).getAsJsonObject().get("dispatching").getAsBoolean());
+        JsonObject restore = fixture.request("restore", reopened.get("owner").getAsString());
+        JsonArray sources = new JsonArray();
+        sources.add(owner);
+        restore.add("sourceOwners", sources);
+        restore.add("items", new JsonArray());
+        restore.addProperty("revision", 1);
+        JsonArray restored = fixture.send(restore).getAsJsonArray("items");
+        assertEquals(1, restored.size());
+        assertEquals(other, restored.get(0));
+    }
+
+    @Test
     public void invalidSnapshotsReturnCorrelatedErrorsAndDisposalIsIdempotent() {
         Fixture fixture = fixture("native-thread");
         String owner = fixture.bind(null).get("owner").getAsString();
