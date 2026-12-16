@@ -68,4 +68,15 @@ describe('steer transcript projection', () => {
       [reply, { type: 'user', content: 'new question' }, fold],
     ]) expect(projectSteerTranscript(rows)).toBe(rows);
   });
+
+  it('finds the assistant before a persisted folded steer as the split point', () => {
+    const combined = assistant('ABC', [text('A'), text('BC')]);
+    const persisted = { type: 'user', content: 'one', raw: { steered: true, steerId: 'one' } };
+    const local: ClaudeMessage = {
+      type: 'user', content: 'two', steerId: 'two', steered: true,
+      steerBoundary: { text: 'AB', blockCount: 1 },
+    };
+    expect(projectSteerTranscript([combined, persisted, local]).map(m => m.content))
+      .toEqual(['AB', 'one', 'two', 'C']);
+  });
 });

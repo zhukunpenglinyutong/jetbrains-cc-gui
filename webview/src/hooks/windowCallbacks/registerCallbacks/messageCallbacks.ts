@@ -14,6 +14,7 @@ import type { ContextUsageData } from '../../../components/ContextUsageDialog';
 import { isStartupHistoryLoadState } from '../../../types/startupHistory';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { historyForProvider } from '../../../utils/historyProvider';
+import { projectSteerTranscript } from '../../../utils/steerTranscript';
 import { debugError } from '../../../utils/debug';
 import { advanceTranscriptIdentity, commitPendingSessionTransition, deferSessionTransitionCompletion, flushSessionTransitionCompletion,
   getSessionTransitionPending, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
@@ -41,10 +42,46 @@ import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstructi
 import { hasStreamingStructureChanged } from '../streamingStructure';
 import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { registerClaudeFollowUpCallbacks } from './claudeFollowUpCallbacks';
-import { findStreamingAssistantIndex } from '../../../utils/turnScope';
+import { findStreamingAssistantIndex, isSteeredUserMessage } from '../../../utils/turnScope';
 import { createStreamingAssistantMessage } from '../../useStreamingMessages';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
+
+/**
+ * History stores separate replies around a fold. Reuse the visible split for
+ * matching so an extra history row cannot consume the next local prompt.
+ * Unmatched bubbles still belong to the live row and are reinserted later.
+ */
+const alignSteerRows = (previous: ClaudeMessage[], incoming: ClaudeMessage[]): ClaudeMessage[] => {
+  if (!previous.some(isWebviewOnlySteerRow)) return previous;
+  const persistedById = new Map<string, ClaudeMessage>();
+  for (const row of incoming) {
+    const steerId = getSteerIdOfMessage(row);
+    if (steerId) persistedById.set(steerId, row);
+  }
+  let hasPersistedBubble = false;
+  const aligned: ClaudeMessage[] = [];
+  for (const row of previous) {
+    if (!isWebviewOnlySteerRow(row)) {
+      aligned.push(row);
+      continue;
+    }
+    const persisted = persistedById.get(row.steerId);
+    if (!persisted) continue;
+    hasPersistedBubble = true;
+    // Normalize settled state so a pending/unconfirmed local bubble still splits
+    // its preceding assistant row once the backend confirms it in history.
+    const isFolded = persisted.steered === true || isSteeredUserMessage(persisted);
+    aligned.push(
+      row.steered === isFolded && !row.steerPending && !row.steerUnconfirmed
+        ? row
+        : { ...row, steered: isFolded, steerPending: false, steerUnconfirmed: false },
+    );
+  }
+  if (!hasPersistedBubble) return aligned;
+  return projectSteerTranscript(aligned).map(row =>
+    isWebviewOnlySteerRow(row) ? persistedById.get(row.steerId) ?? row : row);
+};
 
 export function registerMessageCallbacks(
   options: UseWindowCallbacksOptions,
@@ -395,10 +432,10 @@ export function registerMessageCallbacks(
         }
         // Non-streaming case (or streaming hasn't started yet)
         if (!isStreamingRef.current) {
-          // Java has no rows for local steers. Counting them here shifts the
-          // identity matches and can make a new answer look like a shrink,
-          // restoring the steer as a trailing send before it can be ordered.
-          const previousRows = prev.some(isWebviewOnlySteerRow) ? prev.filter(row => !isWebviewOnlySteerRow(row)) : prev;
+          const previousRows = alignSteerRows(prev, parsed);
+          // Synthetic rows created by alignSteerRows lack persisted raw metadata
+          // (uuid, usage), so never let smartMerged return them instead of newMsg.
+          const originalRows = previousRows === prev ? null : new Set(prev);
           // Smart merge: reuse old message objects for performance
           let smartMerged = parsed.map((newMsg, i) => {
             if (i < previousRows.length) {
@@ -407,11 +444,12 @@ export function registerMessageCallbacks(
               if (typeof oldMsg.durationMs === 'number' && newMsg.type === 'assistant') {
                 newMsg = { ...newMsg, durationMs: oldMsg.durationMs };
               }
-              if (i < parsed.length - 1) {
+              if (i < parsed.length - 1 && (!originalRows || originalRows.has(oldMsg))) {
                 if (
                   oldMsg.timestamp === newMsg.timestamp &&
                   oldMsg.type === newMsg.type &&
-                  oldMsg.content === newMsg.content
+                  oldMsg.content === newMsg.content &&
+                  getSteerIdOfMessage(oldMsg) === getSteerIdOfMessage(newMsg)
                 ) {
                   return oldMsg;
                 }
@@ -421,7 +459,11 @@ export function registerMessageCallbacks(
           });
 
           if (streamingAtDispatch) smartMerged = stampPendingAssistant(smartMerged, turnAtDispatch);
-          smartMerged = preserveLastAssistantIdentity(previousRows, smartMerged, findLastAssistantIndex);
+          const previousAssistantIdx = findLastAssistantIndex(previousRows);
+          const previousAssistant = previousAssistantIdx >= 0 ? previousRows[previousAssistantIdx] : undefined;
+          if (!originalRows || !previousAssistant || originalRows.has(previousAssistant)) {
+            smartMerged = preserveLastAssistantIdentity(previousRows, smartMerged, findLastAssistantIndex);
+          }
           smartMerged = preserveLatestMessagesOnShrink(previousRows, smartMerged, options.currentProviderRef.current);
           return finalizeMessageList(prev, appendOptimisticMessageIfMissing(prev, smartMerged));
         }
@@ -527,32 +569,20 @@ export function registerMessageCallbacks(
         const currentBaseIndex = typeof storedBaseIndex === 'number' && Number.isSafeInteger(storedBaseIndex)
           ? Math.max(0, storedBaseIndex)
           : 0;
-        // Webview-only steer bubbles are not in Java's list, so they must not
-        // consume an index: slicing at baseIndex counted them and dropped the
-        // user's next message after a steer (review round 2, blocker 1).
-        const backendMessageCount = prev
-          .slice(prependedCount)
-          .filter((row) => !isWebviewOnlySteerRow(row)).length;
-        // A tail cannot bridge a missing prefix in an existing full transcript.
-        // Retain it until a complete snapshot arrives; empty pages can start a window.
-        const hasFullPrefix = currentBaseIndex === 0 && baseIndex <= backendMessageCount;
-        const startsTailWindow = baseIndex > 0
-          && (currentBaseIndex > 0 || prev.length === 0);
-        if (!hasFullPrefix && !startsTailWindow && baseIndex > 0) {
-          return prev;
-        }
-        // Translate Java's index into a webview index: local steer bubbles are kept
-        // but consume no backend slot.
-        const prefix = hasFullPrefix
-          ? sliceBackendPrefix(prev, prependedCount, baseIndex)
-          : prev.slice(0, prependedCount);
+        // Count backend slots while locating the splice. Only an empty page
+        // or an existing tail window may start without the full prefix.
+        const fullPrefix = currentBaseIndex === 0
+          ? sliceBackendPrefix(prev, prependedCount, baseIndex, tail)
+          : undefined;
+        if (!fullPrefix && currentBaseIndex === 0 && prev.length > 0) return prev;
+        const prefix = fullPrefix ?? prev.slice(0, prependedCount);
         const prefixLength = prefix.length;
-        window.__messageBaseIndex = hasFullPrefix ? 0 : baseIndex;
+        window.__messageBaseIndex = fullPrefix ? 0 : baseIndex;
 
         // A nonempty reply cannot be a duplicate tool-only tail. Leave
         // optimistic sends, structural changes and deferred end updates to
         // the full reconciliation path.
-        if (options.currentProviderRef.current === 'codex' && hasFullPrefix
+        if (options.currentProviderRef.current === 'codex' && fullPrefix
           && tail.length === 1 && prefixLength === prev.length - 1
           && streamingAtDispatch && isStreamingRef.current && turnAtDispatch > 0
           && streamingTurnIdRef.current === turnAtDispatch) {
@@ -566,23 +596,7 @@ export function registerMessageCallbacks(
           }
         }
 
-        // A persisted steer can be the very first row after the splice.
-        // Only its backend copy should survive and count toward future tails.
-        let merged = prefix;
-        if (prefix.some(isWebviewOnlySteerRow)) {
-          const persistedIds = new Set<string>();
-          for (const row of tail) {
-            const id = getSteerIdOfMessage(row);
-            if (id) persistedIds.add(id);
-          }
-          if (persistedIds.size) {
-            merged = prefix.filter(row => {
-              const steerId = isWebviewOnlySteerRow(row) ? row.steerId : undefined;
-              return !steerId || !persistedIds.has(steerId);
-            });
-          }
-        }
-        merged = merged.concat(tail);
+        let merged = prefix.concat(tail);
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(merged[findLastAssistantIndex(merged)])) {
           return acceptNativeSnapshots(prev, merged, streamingAtDispatch, turnAtDispatch);

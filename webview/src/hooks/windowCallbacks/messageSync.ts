@@ -8,7 +8,7 @@
 
 import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
-import { findLatestConversationTurnStart, findStreamingAssistantIndex, isToolResultOnlyUserMessage } from '../../utils/turnScope';
+import { findLatestConversationTurnStart, findStreamingAssistantIndex, isSteeredUserMessage, isToolResultOnlyUserMessage } from '../../utils/turnScope';
 import {
   getRawBlocks,
   mergeRawBlocksDuringStreaming,
@@ -130,7 +130,7 @@ export const isSteerPendingMessage = (message: ClaudeMessage): boolean =>
 
 // Local bubbles carry a top-level attempt ID. Persisted rows carry it in
 // raw only, and consume a real Java index even when they replace a bubble.
-export const isWebviewOnlySteerRow = (message: ClaudeMessage): boolean =>
+export const isWebviewOnlySteerRow = (message: ClaudeMessage): message is ClaudeMessage & { steerId: string } =>
   message.type === 'user' && !!message.steerId;
 
 /**
@@ -148,25 +148,48 @@ export const isWebviewOnlySteerRow = (message: ClaudeMessage): boolean =>
  * @param list          the current webview transcript (prepended history included)
  * @param prependedCount rows prepended from paged history, which Java does not know
  * @param backendIndex  index into Java's message list
- * @returns prepended rows plus the rows Java knows about up to `backendIndex`
+ * @param tail          incoming rows that may replace a bubble by attempt ID
+ * @returns the retained prefix, or undefined when Java's baseline is missing
  */
 export const sliceBackendPrefix = (
   list: ClaudeMessage[],
   prependedCount: number,
   backendIndex: number,
-): ClaudeMessage[] => {
+  tail?: ClaudeMessage[],
+): ClaudeMessage[] | undefined => {
   let remaining = backendIndex;
   let cut = prependedCount;
+  let hasBubbles = false;
   for (let i = prependedCount; i < list.length; i += 1) {
     const row = list[i];
     // A webview-only steer row consumes no backend index but is still kept.
-    if (!isWebviewOnlySteerRow(row)) {
+    if (isWebviewOnlySteerRow(row)) {
+      hasBubbles = true;
+    } else {
       if (remaining === 0) break;
       remaining -= 1;
     }
     cut = i + 1;
   }
-  return list.slice(0, cut);
+  if (remaining > 0) return undefined;
+  const prefix = list.slice(0, cut);
+  if (!hasBubbles || !tail?.length) return prefix;
+  const persisted = new Set<string>();
+  for (const row of tail) {
+    const id = getSteerIdOfMessage(row);
+    if (id) persisted.add(id);
+  }
+  return persisted.size ? prefix.filter(row => !isWebviewOnlySteerRow(row) || !persisted.has(row.steerId)) : prefix;
+};
+
+const assistantVisibleText = (message: ClaudeMessage): string => {
+  if (typeof message.content === 'string' && message.content) return message.content;
+  if (typeof message.raw !== 'object' || !message.raw) return '';
+  const rawContent = message.raw.message?.content ?? message.raw.content;
+  if (typeof rawContent === 'string') return rawContent;
+  return getMessageContentArray(message)
+    .map(block => block.type === 'text' ? (block.text ?? '') : '')
+    .join('');
 };
 
 /**
@@ -196,7 +219,12 @@ const findSteerInsertIndex = (
   if (bubbleTime === undefined) return list.length;
   for (let i = 0; i < list.length; i += 1) {
     const rowTime = getSteerOrderTimestampMs(list[i]);
-    if (rowTime !== undefined && rowTime > bubbleTime) return i;
+    if (rowTime === undefined || rowTime <= bubbleTime) continue;
+    // A delta can be visible before Java creates its first assistant row.
+    // Keep that row available for the split at the captured text boundary.
+    const visible = bubble.steerBoundary?.text;
+    if (visible && list[i].type === 'assistant' && assistantVisibleText(list[i]).startsWith(visible)) continue;
+    return i;
   }
   return list.length;
 };
@@ -776,6 +804,12 @@ export const preserveLatestMessagesOnShrink = (
   );
   for (let i = 0; i < nextList.length; i++) {
     const msg = nextList[i];
+    // A repeated answer after a steer is a separate visible segment even
+    // though both segments share the same conversation turn.
+    if (getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
+      nextListAssistantTexts.clear();
+      nextListAssistantTurnIds.clear();
+    }
     if (i > promptIndex) {
       for (const key of getMessageToolEventKeys(msg)) toolEvents.set(key, i + result.length - nextList.length);
     }
@@ -821,6 +855,9 @@ export const preserveLatestMessagesOnShrink = (
       if (!isToolResultOnlyUserMessage(msg)) {
         nextListAssistantTexts.clear();
         toolEvents.clear();
+        if (getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
+          nextListAssistantTurnIds.clear();
+        }
       }
       return true;
     }

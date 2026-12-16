@@ -5,6 +5,7 @@ import {
   steerMessagePersistent,
   tryFoldSteerFromAttachment,
   tryFoldSteerFromCommandLifecycle,
+  observeSteer,
   observeInterTurnSteer,
   settleSteersOnResult,
   dumpPendingSteersAsUndeliveredOnAbort,
@@ -434,6 +435,22 @@ test('non-attachment and non-string source_uuid are ignored', () => {
 
 function lifecycleMessage(state, commandUuid) {
   return { type: 'command_lifecycle', state, command_uuid: commandUuid };
+}
+
+for (const type of ['assistant', 'stream_event']) {
+  test(`a foreground ${type} confirms consumed steers without swallowing the reply`, () => {
+    const runtime = foldRuntime();
+    const reply = { type, user_message_uuids: ['prompt', 'uuid-own'] };
+    const { lines } = captureStdout(() => {
+      observeSteer(runtime, { ...reply, parent_tool_use_id: 'subagent' }, true);
+      observeSteer(runtime, { ...reply, origin: { kind: 'task-notification' } }, true);
+      assert.equal(runtime.pendingSteers.size, 1);
+      assert.equal(observeSteer(runtime, reply, true), false);
+      observeSteer(runtime, lifecycleMessage('cancelled', 'uuid-own'), true);
+    });
+    assert.deepEqual(lines.map(line => JSON.parse(line).status), ['folded']);
+    assert.equal(JSON.parse(lines[0]).atResult, false);
+  });
 }
 
 test('command_lifecycle started folds a pending steer without waiting for the result', () => {

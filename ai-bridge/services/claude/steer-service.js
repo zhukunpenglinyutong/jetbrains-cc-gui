@@ -344,7 +344,7 @@ export function tryFoldSteerFromCommandLifecycle(runtime, msg) {
   if (!record) return false;
 
   // Stop owns the aborted receipt. EOF alone is not a cancellation.
-  if (runtime.abortRequested) return true;
+  if (runtime.abortRequested || runtime.abortPromise) return true;
   if (msg.state === 'started' || msg.state === 'completed') {
     emitFolded(runtime, uuid, record, false);
   } else if (LIFECYCLE_UNDELIVERED_STATES.has(msg.state)) {
@@ -390,17 +390,17 @@ function emitFolded(runtime, uuid, record, atResult, rowUuid = record.rowUuid) {
 export const STEER_CANCEL_TIMEOUT_MS = 5_000;
 
 /**
- * Uuids the CLI reports as folded into this turn's result.
+ * UUIDs consumed by the time the CLI produced this reply or result.
  *
  * Use the plural list to confirm foreground folds. The singular field alone
  * can identify a turn's initiating command, including a separate follow-up.
  *
- * @param {object|null} resultMsg - The SDK result message.
+ * @param {object|null} msg - The SDK reply or result.
  * @returns {Set<string>} Steer-relevant uuids folded into this turn.
  */
-function foldedUuidsFromResult(resultMsg) {
+function consumedUuids(msg) {
   const uuids = new Set();
-  const list = resultMsg?.user_message_uuids;
+  const list = msg?.user_message_uuids;
   if (Array.isArray(list)) {
     for (const value of list) {
       if (typeof value === 'string' && value) uuids.add(value);
@@ -410,20 +410,26 @@ function foldedUuidsFromResult(resultMsg) {
 }
 
 /** Resolve all listed UUIDs before any later lifecycle frame or asynchronous cancellation. */
-function confirmResultSteers(runtime, msg) {
-  if (!runtime.pendingSteers?.size || runtime.abortRequested || runtime.abortPromise) return;
-  for (const uuid of foldedUuidsFromResult(msg)) {
+function confirmConsumedSteers(runtime, msg, atResult) {
+  if (!runtime?.pendingSteers?.size || runtime.abortRequested || runtime.abortPromise) return;
+  if (!Array.isArray(msg?.user_message_uuids)) return;
+  for (const uuid of consumedUuids(msg)) {
     const record = runtime.pendingSteers.get(uuid);
-    if (record) emitFolded(runtime, uuid, record, true);
+    if (record) emitFolded(runtime, uuid, record, atResult);
   }
 }
 
 /** Consume only steer-specific frames. The foreground result must still reach executeTurn. */
 export function observeSteer(runtime, msg, foreground) {
+  if (msg?.parent_tool_use_id) return false;
   if (!foreground) return observeInterTurnSteer(runtime, msg);
   if (msg?.type === 'command_lifecycle') return tryFoldSteerFromCommandLifecycle(runtime, msg);
   if (msg?.type === 'attachment') return tryFoldSteerFromAttachment(runtime, msg);
-  if (msg?.type === 'result' && msg.origin?.kind !== 'task-notification') confirmResultSteers(runtime, msg);
+  // A reply can be the only evidence of consumption if the turn later fails.
+  if ((msg?.type === 'result' || msg?.type === 'assistant' || msg?.type === 'stream_event')
+      && msg.origin?.kind !== 'task-notification') {
+    confirmConsumedSteers(runtime, msg, msg.type === 'result');
+  }
   return false;
 }
 
@@ -434,7 +440,7 @@ export function observeSteer(runtime, msg, foreground) {
  * reserved until its own result, even across unrelated background results.
  */
 export function observeInterTurnSteer(runtime, msg) {
-  if (runtime.abortRequested || msg?.parent_tool_use_id) return false;
+  if (runtime.abortRequested || runtime.abortPromise || msg?.parent_tool_use_id) return false;
   if (msg?.type === 'attachment') return tryFoldSteerFromAttachment(runtime, msg);
   if (!runtime.pendingSteers?.size && !runtime.followUpSteers?.size) return false;
 
@@ -450,7 +456,7 @@ export function observeInterTurnSteer(runtime, msg) {
 
   const started = msg?.type === 'command_lifecycle' && msg.state === 'started';
   if (!started && msg?.type !== 'result') return false;
-  const ids = started ? new Set([msg.command_uuid]) : foldedUuidsFromResult(msg);
+  const ids = started ? new Set([msg.command_uuid]) : consumedUuids(msg);
   if (!started && msg.user_message_uuid) ids.add(msg.user_message_uuid);
   for (const uuid of ids) {
     const record = runtime.pendingSteers?.get(uuid) ?? runtime.followUpSteers?.get(uuid);
@@ -485,7 +491,7 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
     return outcome;
   }
 
-  confirmResultSteers(runtime, resultMsg);
+  confirmConsumedSteers(runtime, resultMsg, true);
 
   for (const [uuid, record] of [...runtime.pendingSteers.entries()]) {
     if (hasSettledSteer(runtime, uuid)) continue;

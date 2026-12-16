@@ -879,6 +879,149 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual([...expected, 'Use B']);
   });
 
+  it.each([true, false])('keeps later prompts and replies when a saved steer replaces its bubble (repeat=%s)', repeat => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = {
+      type: 'assistant', content: 'A1', timestamp: new Date(Date.now() - 2000).toISOString(),
+      raw: { type: 'assistant', message: { content: [{ type: 'text', text: 'A1' }] } },
+    };
+    const rows = () => result.current.controller.mergedMessages.map(message => message.content);
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer]), 1));
+    const steerId = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    finish();
+    const next = {
+      type: 'user', content: repeat ? 'Use B' : 'Q2',
+      timestamp: new Date(Date.now() + 1000).toISOString(),
+    };
+    act(() => window.updateMessageTail!(JSON.stringify([next]), 2));
+    const reply = {
+      type: 'assistant', content: 'A2',
+      timestamp: new Date(Date.now() + 2000).toISOString(),
+      raw: { type: 'assistant', message: { content: [{ type: 'text', text: 'A2' }] } },
+    };
+    act(() => window.updateMessageTail!(JSON.stringify([reply]), 3));
+    expect(rows()).toEqual([question.content, 'A1', 'Use B', next.content, 'A2']);
+
+    const saved = { type: 'user', content: 'Use B', raw: { uuid: 'row-b', steered: true, steerId } };
+    const snapshot = JSON.stringify([question, answer, saved]);
+    act(() => window.updateMessages!(snapshot));
+    expect(rows()).toEqual([question.content, 'A1', 'Use B', next.content, 'A2']);
+    act(() => window.updateMessages!(snapshot));
+    expect(rows()).toEqual([question.content, 'A1', 'Use B', next.content, 'A2']);
+  });
+
+  it.each([true, false])('keeps the next turn when history splits a live reply (complete=%s)', complete => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = (text: string, uuid?: string) => ({
+      type: 'assistant', content: text, timestamp: Date.now() - 1000,
+      raw: { type: 'assistant', ...(uuid ? { uuid } : {}), message: { content: [{ type: 'text', text }] } },
+    });
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer('before')]), 1));
+    const steerId = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforeafter')]), 1));
+    finish();
+    const next = { type: 'user', content: 'Use B', timestamp: Date.now() + 1000, raw: { uuid: 'next' } };
+    act(() => window.updateMessageTail!(JSON.stringify([next, answer('A2')]), 2));
+    const expected = [question.content, 'before', 'Use B', 'after', next.content, 'A2'];
+    const rows = () => result.current.controller.mergedMessages.map(m => m.content);
+    expect(rows()).toEqual(expected);
+    const saved = { type: 'user', content: 'Use B', raw: { uuid: 'saved', steered: true, steerId } };
+    const snapshot = JSON.stringify([question, answer('before', 'persisted-before'), saved, ...(complete ? [answer('after')] : [])]);
+    for (let i = 0; i < 2; i++) {
+      act(() => window.updateMessages!(snapshot));
+      expect(rows()).toEqual(expected);
+      expect(result.current.messages.messages[1].raw).toMatchObject({ uuid: 'persisted-before' });
+      expect(result.current.messages.messages[4].raw).toMatchObject({ uuid: 'next' });
+    }
+  });
+
+  it('aligns an unconfirmed steer bubble when persisted history splits the live reply', () => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = (text: string, uuid?: string) => ({
+      type: 'assistant', content: text, timestamp: Date.now() - 1000,
+      raw: { type: 'assistant', ...(uuid ? { uuid } : {}), message: { content: [{ type: 'text', text }] } },
+    });
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer('before')]), 1));
+    const steerId = steer(result, 'Use B');
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforeafter')]), 1));
+    // Stream ends before any steer receipt arrives, leaving the bubble unconfirmed.
+    finish();
+    const next = { type: 'user', content: 'Use B', timestamp: Date.now() + 1000, raw: { uuid: 'next' } };
+    act(() => window.updateMessageTail!(JSON.stringify([next, answer('A2')]), 2));
+    const saved = { type: 'user', content: 'Use B', raw: { uuid: 'saved', steered: true, steerId } };
+    act(() => window.updateMessages!(JSON.stringify([question, answer('before', 'persisted-before'), saved, answer('after')])));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual([
+      question.content, 'before', 'Use B', 'after', next.content, 'A2',
+    ]);
+    expect(result.current.messages.messages[1].raw).toMatchObject({ uuid: 'persisted-before' });
+    expect(result.current.messages.messages[4].raw).toMatchObject({ uuid: 'next' });
+  });
+
+  it('keeps persisted uuids for both segments when history is the only turn replacement', () => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = (text: string, uuid?: string) => ({
+      type: 'assistant', content: text, timestamp: Date.now() - 1000,
+      raw: { type: 'assistant', ...(uuid ? { uuid } : {}), message: { content: [{ type: 'text', text }] } },
+    });
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer('before')]), 1));
+    const steerId = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforeafter')]), 1));
+    finish();
+    const saved = { type: 'user', content: 'Use B', raw: { uuid: 'saved', steered: true, steerId } };
+    act(() => window.updateMessages!(JSON.stringify([
+      question, answer('before', 'persisted-before'), saved, answer('after', 'persisted-after'),
+    ])));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual([
+      question.content, 'before', 'Use B', 'after',
+    ]);
+    expect(result.current.messages.messages[1].raw).toMatchObject({ uuid: 'persisted-before' });
+    expect(result.current.messages.messages[3].raw).toMatchObject({ uuid: 'persisted-after' });
+  });
+
+  it('keeps a live inter-turn reply when a saved steer replaces its bubble', () => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = {
+      type: 'assistant', content: 'A1', timestamp: new Date(Date.now() - 2000).toISOString(),
+      raw: { type: 'assistant', message: { content: [{ type: 'text', text: 'A1' }] } },
+    };
+    const rows = () => result.current.controller.mergedMessages.map(message => message.content);
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer]), 1));
+    const steerId = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    finish();
+    act(() => window.onInterTurnMessage!(JSON.stringify({
+      sessionId: 'old-session',
+      message: {
+        type: 'assistant', uuid: 'inter-turn-1', timestamp: new Date(Date.now() + 2000).toISOString(),
+        message: {
+          id: 'inter-turn-message', stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Background report' }],
+        },
+      },
+    })));
+    expect(rows()).toEqual([question.content, 'A1', 'Use B', 'Background report']);
+
+    const saved = { type: 'user', content: 'Use B', raw: { uuid: 'row-b', steered: true, steerId } };
+    const snapshot = JSON.stringify([question, answer, saved]);
+    act(() => window.updateMessages!(snapshot));
+    expect(rows()).toEqual([question.content, 'A1', 'Use B', 'Background report']);
+    act(() => window.updateMessages!(snapshot));
+    expect(rows()).toEqual([question.content, 'A1', 'Use B', 'Background report']);
+  });
+
   it('replaces a local steer at the tail splice with its persisted row exactly once', () => {
     const { result } = renderSessionController();
     start();

@@ -1,5 +1,5 @@
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../types';
-import { isToolResultOnlyUserMessage } from './turnScope';
+import { isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
 
 type Boundary = NonNullable<ClaudeMessage['steerBoundary']>;
 
@@ -7,7 +7,10 @@ function precedingAssistant(messages: ClaudeMessage[], end: number): number {
   for (let i = end - 1; i >= 0; i--) {
     const row = messages[i];
     if (row.type === 'assistant') return i;
-    if (row.type === 'user' && (!row.steerId || row.steerDeferred) && !isToolResultOnlyUserMessage(row)) break;
+    if (row.type !== 'user') continue;
+    const continuesTurn = isToolResultOnlyUserMessage(row)
+      || (!row.steerDeferred && (!!row.steerId || isSteeredUserMessage(row)));
+    if (!continuesTurn) break;
   }
   return -1;
 }
