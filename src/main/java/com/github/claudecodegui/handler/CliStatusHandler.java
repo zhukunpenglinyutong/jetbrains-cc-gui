@@ -133,7 +133,7 @@ public class CliStatusHandler extends BaseMessageHandler {
             return;
         }
         CompletableFuture.supplyAsync(() -> UPDATES.installCodex(offer, this::codexBusy,
-                        () -> sendProgress(request, "verifying", null)), AppExecutorUtil.getAppExecutorService())
+                        phase -> sendProgress(request, phase, null)), AppExecutorUtil.getAppExecutorService())
                 .whenComplete((result, error) -> {
                     if (error != null) {
                         LOG.debug("[CliStatusHandler] CLI upgrade failed", error);

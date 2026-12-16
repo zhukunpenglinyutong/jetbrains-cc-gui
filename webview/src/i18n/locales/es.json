@@ -1125,8 +1125,15 @@
         "restore": "Restaurar avisos",
         "queued": "Actualización en cola",
         "wait": "Se iniciará al terminar la respuesta",
-        "installing": "Actualizando {{name}}",
-        "verifying": "Verificando la nueva versión",
+        "checking": "Comprobando {{name}}",
+        "installing": "Instalando {{name}}",
+        "steps": {
+          "checking": "Comprobar origen y versión",
+          "installing": "Descargar e instalar Codex CLI",
+          "verifying": "Verificar la nueva versión"
+        },
+        "updateFailed": "Homebrew no pudo completar la actualización. Reintenta o consulta los detalles.",
+        "verifying": "Verificando {{name}}",
         "updated": "{{name}} se ha actualizado",
         "nextLaunch": "v{{version}} · En el próximo inicio de la CLI",
         "installFailed": "Error al actualizar {{name}}",

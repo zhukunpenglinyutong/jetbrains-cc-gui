@@ -14,11 +14,20 @@ export const commands: Partial<Record<CliToolId, string | null>> = {
   minimax: null,
 };
 
-interface Job {
-  status: 'queued' | 'installing' | 'verifying' | 'updated' | 'busy' | 'failed' | 'changed';
+export const phases = ['checking', 'installing', 'verifying'] as const;
+type Phase = typeof phases[number];
+interface Step {
+  phase: Phase;
+  started: number;
+}
+
+export interface Job {
+  status: 'queued' | Phase | 'updated' | 'busy' | 'failed' | 'changed';
   offer: CliUpdate;
   sessionId?: string | null;
   version?: string;
+  steps?: Step[];
+  finished?: number;
 }
 
 interface Props {
@@ -44,6 +53,7 @@ function useController({ provider, sessionId, busy, chat }: Props) {
   const install = useCallback((offer: CliUpdate) => {
     if (!offer.homebrew || !offer.updateAvailable || pending.current) return;
     const requestId = crypto.randomUUID();
+    let steps: Step[] = [{ phase: 'checking', started: Date.now() }];
     const timeout = setTimeout(() => finish('failed'), 240_000);
     function clear() {
       clearTimeout(timeout);
@@ -52,14 +62,16 @@ function useController({ provider, sessionId, busy, chat }: Props) {
     }
     function finish(status: Job['status'], version?: string) {
       clear();
-      setJob({ offer, status, version });
+      setJob({ offer, status, version, steps, finished: Date.now() });
     }
     function receive(json: string) {
       try {
         const reply = JSON.parse(json);
-        if (reply.id !== 'codex' || reply.requestId !== requestId) return;
-        if (reply.status === 'verifying') {
-          setJob({ offer, status: 'verifying' });
+        if (pending.current !== clear || reply.id !== 'codex' || reply.requestId !== requestId) return;
+        if (reply.status === 'installing' || reply.status === 'verifying') {
+          if (phases.indexOf(reply.status) <= phases.indexOf(steps.at(-1)!.phase)) return;
+          steps = [...steps, { phase: reply.status, started: Date.now() }];
+          setJob({ offer, status: reply.status, steps });
         } else if (reply.status === 'updated' && typeof reply.version === 'string') {
           finish('updated', reply.version);
         } else if (['failed', 'busy', 'changed'].includes(reply.status)) {
@@ -70,7 +82,7 @@ function useController({ provider, sessionId, busy, chat }: Props) {
       }
     }
     pending.current = clear;
-    setJob({ offer, status: 'installing' });
+    setJob({ offer, status: 'checking', steps });
     window.onCliUpdateInstall = receive;
     const { currentVersion, latestVersion } = offer;
     if (!sendBridgeEvent('install_cli_update', JSON.stringify({ id: 'codex', requestId, currentVersion, latestVersion }))) {

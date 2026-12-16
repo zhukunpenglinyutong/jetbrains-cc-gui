@@ -1118,8 +1118,15 @@
         "restore": "通知を再開",
         "queued": "更新を予約しました",
         "wait": "回答終了後に開始します",
-        "installing": "{{name}} を更新中",
-        "verifying": "新しいバージョンを確認中",
+        "checking": "{{name}} を確認中",
+        "installing": "{{name}} をインストール中",
+        "steps": {
+          "checking": "インストール元とバージョンを確認",
+          "installing": "Codex CLI をダウンロードしてインストール",
+          "verifying": "新しいバージョンを検証"
+        },
+        "updateFailed": "Homebrew の更新が完了しませんでした。再試行するか、詳細をご確認ください。",
+        "verifying": "{{name}} を検証中",
         "updated": "{{name}} を更新しました",
         "nextLaunch": "v{{version}} · 次回 CLI 起動時に有効",
         "installFailed": "{{name}} の更新に失敗",

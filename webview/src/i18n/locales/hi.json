@@ -1125,8 +1125,15 @@
         "restore": "रिमाइंडर बहाल करें",
         "queued": "अपडेट कतार में है",
         "wait": "जवाब पूरा होते ही शुरू होगा",
-        "installing": "{{name}} अपडेट हो रहा है",
-        "verifying": "नए संस्करण की जाँच हो रही है",
+        "checking": "{{name}} की जाँच जारी है",
+        "installing": "{{name}} इंस्टॉल हो रहा है",
+        "steps": {
+          "checking": "स्रोत और संस्करण की जाँच",
+          "installing": "Codex CLI डाउनलोड और इंस्टॉल करना",
+          "verifying": "नए संस्करण की पुष्टि"
+        },
+        "updateFailed": "Homebrew अपडेट पूरा नहीं कर सका। दोबारा कोशिश करें या विवरण देखें।",
+        "verifying": "{{name}} के नए संस्करण की पुष्टि",
         "updated": "{{name}} अपडेट हो गया",
         "nextLaunch": "v{{version}} · अगली बार CLI शुरू होने पर लागू होगा",
         "installFailed": "{{name}} अपडेट नहीं हुआ",

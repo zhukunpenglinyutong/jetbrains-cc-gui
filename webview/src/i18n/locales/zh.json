@@ -889,8 +889,15 @@
         "restore": "恢复提醒",
         "queued": "已安排更新",
         "wait": "回答结束后自动开始",
-        "installing": "正在更新 {{name}}",
-        "verifying": "正在验证新版本",
+        "checking": "{{name}} 正在检查",
+        "installing": "{{name}} 正在安装",
+        "steps": {
+          "checking": "检查安装来源和版本",
+          "installing": "下载并安装 Codex CLI",
+          "verifying": "验证新版本"
+        },
+        "updateFailed": "Homebrew 未能完成更新，请重试或查看详情。",
+        "verifying": "{{name}} 正在验证",
         "updated": "{{name}} 已更新",
         "nextLaunch": "v{{version}} · 下次启动 CLI 时生效",
         "installFailed": "{{name}} 更新失败",

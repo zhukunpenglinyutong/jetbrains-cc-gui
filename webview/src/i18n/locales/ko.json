@@ -1224,8 +1224,15 @@
         "restore": "알림 복원",
         "queued": "업데이트 예약됨",
         "wait": "답변이 끝나면 시작합니다",
-        "installing": "{{name}} 업데이트 중",
-        "verifying": "새 버전 확인 중",
+        "checking": "{{name}} 확인 중",
+        "installing": "{{name}} 설치 중",
+        "steps": {
+          "checking": "설치 경로와 버전 확인",
+          "installing": "Codex CLI 다운로드 및 설치",
+          "verifying": "새 버전 확인"
+        },
+        "updateFailed": "Homebrew에서 업데이트를 완료하지 못했습니다. 다시 시도하거나 세부 정보를 확인하세요.",
+        "verifying": "{{name}} 새 버전 확인 중",
         "updated": "{{name}} 업데이트 완료",
         "nextLaunch": "v{{version}} · 다음 CLI 실행 시 적용",
         "installFailed": "{{name}} 업데이트 실패",

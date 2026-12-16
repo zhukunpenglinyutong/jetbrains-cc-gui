@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -105,7 +106,7 @@ public final class CliUpdateChecker {
     }
 
     /** Run on the shared checker to serialize upgrades across IDE windows. */
-    public Outcome installCodex(Result offer, BooleanSupplier busy, Runnable verifying) {
+    public Outcome installCodex(Result offer, BooleanSupplier busy, Consumer<String> progress) {
         if (offer == null || !offer.homebrew() || !offer.updateAvailable()) {
             return new Outcome("changed", null);
         }
@@ -133,8 +134,9 @@ public final class CliUpdateChecker {
                 return new Outcome("busy", null);
             }
             try {
+                progress.accept("installing");
                 homebrew.upgrade(prefix);
-                verifying.run();
+                progress.accept("verifying");
                 CliToolStatus after = detect.apply(CliToolId.CODEX);
                 if (prefix.equals(homebrew.findPrefix(after)) && DependencyManager.compareVersions(after.getVersion(), latest) >= 0) {
                     return new Outcome("updated", after.getVersion());

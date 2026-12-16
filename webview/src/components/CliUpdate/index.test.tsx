@@ -5,7 +5,7 @@ import { CliUpdateProvider } from './CliUpdateProvider';
 import { CliUpdateControl, CliUpdateNotice } from './index';
 import { setAutoChecks } from './useCliUpdate';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key === 'common.seconds' ? 's' : key }) }));
 
 const send = vi.fn();
 const check = () => {
@@ -178,14 +178,44 @@ describe('CLI updates', () => {
       ...installs()[0], status, id, version: '0.177.4',
     })));
     notify('updated', 'pi');
+    notify('installing', 'pi');
+    expect(screen.getByText('settings.cli.update.checking')).toBeTruthy();
+    notify('installing');
     expect(screen.getByText('settings.cli.update.installing')).toBeTruthy();
     notify('verifying');
+    notify('installing');
     expect(screen.getByText('settings.cli.update.verifying')).toBeTruthy();
     notify('updated');
     expect(screen.getByText('settings.cli.update.updated')).toBeTruthy();
     fireEvent.click(screen.getByLabelText('common.close'));
     expect(screen.queryByRole('complementary')).toBeNull();
     expect(installs()).toHaveLength(1);
+  });
+
+  it('times actual stages, freezes a failed attempt and starts retry from zero', () => {
+    render(<Notice provider="codex" busy={false} />);
+    reply(check());
+    fireEvent.click(screen.getByText('settings.cli.update.now'));
+    const notify = (status: string) => act(() => window.onCliUpdateInstall?.(JSON.stringify({ ...installs()[0], status })));
+    act(() => vi.advanceTimersByTime(2000));
+    notify('installing');
+    act(() => vi.advanceTimersByTime(3000));
+    notify('installing');
+    fireEvent.click(screen.getByText('settings.cli.update.installing'));
+    const panel = screen.getByRole('dialog');
+    expect(panel.textContent).toContain('2s');
+    expect(panel.textContent).toContain('3s');
+    expect(screen.getByText('5s')).toBeTruthy();
+    notify('failed');
+    act(() => vi.advanceTimersByTime(5000));
+    expect(panel.textContent).toContain('3s');
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    fireEvent.click(screen.getByText('settings.cli.retry'));
+    notify('verifying');
+    expect(screen.getByText('settings.cli.update.checking')).toBeTruthy();
+    expect(screen.queryByText('5s')).toBeNull();
+    expect(screen.getByText('0s', { selector: 'button > span' })).toBeTruthy();
+    expect(installs()).toHaveLength(2);
   });
 
   it('requires an explicit retry and rechecks changed installations', () => {
@@ -224,7 +254,7 @@ describe('CLI updates', () => {
     reply(check());
     fireEvent.click(screen.getByText('settings.cli.update.now'));
     act(() => vi.advanceTimersByTime(240_000));
-    expect(screen.getByText('settings.cli.update.verifyFailed')).toBeTruthy();
+    expect(screen.getByText('settings.cli.update.updateFailed')).toBeTruthy();
     expect(installs()).toHaveLength(1);
     fireEvent.click(screen.getByText('settings.cli.retry'));
     act(() => window.onCliUpdateInstall?.(JSON.stringify({ ...installs()[1], status: 'updated', version: '0.177.4' })));

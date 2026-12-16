@@ -135,7 +135,7 @@ public class CliUpdateCheckerTest {
         assertEquals(release, offer.latestVersion());
         Files.delete(link);
         Files.createSymbolicLink(link, Files.createFile(bin.resolve("other")));
-        assertEquals("changed", checker.installCodex(offer, () -> false, () -> {}).status());
+        assertEquals("changed", checker.installCodex(offer, () -> false, phase -> {}).status());
         assertEquals(1, commands.size());
         assertFalse(checker.check(CODEX, false).homebrew());
         assertEquals("0.177.9", checker.check(CODEX, false).latestVersion());
@@ -146,12 +146,14 @@ public class CliUpdateCheckerTest {
         CliUpdateChecker checker = fakeHomebrew();
         var offer = checker.check(CODEX, false);
         AtomicInteger probes = new AtomicInteger();
-        assertEquals("busy", checker.installCodex(offer, () -> probes.incrementAndGet() == 2, () -> {}).status());
+        List<String> phases = new ArrayList<>();
+        assertEquals("busy", checker.installCodex(offer, () -> probes.incrementAndGet() == 2, phases::add).status());
+        assertTrue(phases.isEmpty());
         release = "0.177.5";
-        assertEquals("changed", checker.installCodex(offer, () -> false, () -> {}).status());
+        assertEquals("changed", checker.installCodex(offer, () -> false, phase -> {}).status());
         tap = "custom/cask";
         assertNull(checker.check(CODEX, true));
-        assertEquals("failed", checker.installCodex(offer, () -> false, () -> {}).status());
+        assertEquals("failed", checker.installCodex(offer, () -> false, phase -> {}).status());
         assertTrue(commands.stream().allMatch(cmd -> "info".equals(cmd.get(1))));
     }
 
@@ -162,15 +164,19 @@ public class CliUpdateCheckerTest {
         assertEquals(1, commands.size());
         assertEquals(List.of(bin.resolve("brew").toString(), "info", "--json=v2", "--cask", "codex"), commands.get(0));
         upgradeWorks = false;
-        assertEquals("failed", checker.installCodex(offer, () -> false, () -> {}).status());
+        assertEquals("failed", checker.installCodex(offer, () -> false, phase -> {}).status());
         upgradeWorks = true;
-        var result = checker.installCodex(offer, () -> false, () ->
-                assertEquals("busy", checker.installCodex(offer, () -> false, () -> {}).status()));
+        List<String> phases = new ArrayList<>();
+        var result = checker.installCodex(offer, () -> false, phase -> {
+            phases.add(phase + ":" + commands.get(commands.size() - 1).get(1));
+            assertEquals("busy", checker.installCodex(offer, () -> false, ignored -> {}).status());
+        });
+        assertEquals(List.of("installing:info", "verifying:upgrade"), phases);
         assertEquals("updated", result.status());
         assertEquals(release, result.version());
         assertEquals(List.of(bin.resolve("brew").toString(), "upgrade", "--cask", "codex"), commands.get(commands.size() - 1));
         assertFalse(checker.check(CODEX, false).updateAvailable());
-        assertEquals("changed", checker.installCodex(offer, () -> false, () -> {}).status());
+        assertEquals("changed", checker.installCodex(offer, () -> false, phase -> {}).status());
     }
 
     @Test
