@@ -157,9 +157,14 @@ function frontmatterGrants(source, budget) {
   if (source.length > MAX_FRONTMATTER_PARSE_CHARS) return true;
   budget.parseRemaining -= source.length;
   if (budget.parseRemaining < 0) return true;
+  // Copied definitions still count towards the limit. Only reuse an exact
+  // match proven harmless during this scan, never a file path across scans.
+  const nonGranting = budget.nonGranting ??= new Set();
+  if (nonGranting.has(source)) return false;
   const doc = YAML.parseDocument(source, { merge: false, uniqueKeys: false });
-  if (doc.errors.length > 0) return true;
-  return mappingGrants(doc.contents, doc, 0);
+  if (doc.errors.length > 0 || mappingGrants(doc.contents, doc, 0)) return true;
+  nonGranting.add(source);
+  return false;
 }
 
 const INCOMPLETE = Symbol('incomplete');

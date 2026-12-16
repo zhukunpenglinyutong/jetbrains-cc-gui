@@ -1,5 +1,5 @@
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../types';
-import { isToolResultOnlyUserMessage } from './turnScope';
+import { isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
 
 type Boundary = NonNullable<ClaudeMessage['steerBoundary']>;
 
@@ -7,7 +7,10 @@ function precedingAssistant(messages: ClaudeMessage[], end: number): number {
   for (let i = end - 1; i >= 0; i--) {
     const row = messages[i];
     if (row.type === 'assistant') return i;
-    if (row.type === 'user' && (!row.steerId || row.steerDeferred) && !isToolResultOnlyUserMessage(row)) break;
+    if (row.type !== 'user') continue;
+    const continuesTurn = isToolResultOnlyUserMessage(row)
+      || (!row.steerDeferred && (!!row.steerId || isSteeredUserMessage(row)));
+    if (!continuesTurn) break;
   }
   return -1;
 }
@@ -24,9 +27,15 @@ function textOf(row: ClaudeMessage, blocks: ClaudeContentOrResultBlock[]): strin
 }
 
 /** Save the visible position at dispatch. The result receipt can arrive after all the text. */
-export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary | undefined {
+export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary {
   const assistant = messages[precedingAssistant(messages, messages.length)];
-  if (!assistant) return undefined;
+  // An early steer still has a known position. A missing boundary is
+  // reserved for legacy bubbles reconciled by text instead of attempt ID.
+  if (!assistant) return { text: '', blockCount: 0 };
+  return assistantBoundary(assistant);
+}
+
+export function assistantBoundary(assistant: ClaudeMessage): Boundary {
   const blocks = blocksOf(assistant);
   return { text: textOf(assistant, blocks), blockCount: blocks.length };
 }
@@ -53,7 +62,7 @@ function textSeparator(content: string, blocks: ClaudeContentOrResultBlock[]): s
  * extend the same text block. Split both representations at the same position,
  * leaving tool calls intact and turn metadata on the final segment only.
  */
-function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
+export function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
   const blocks = blocksOf(row);
   const content = textOf(row, blocks);
   if (!content.startsWith(boundary.text)) return null;

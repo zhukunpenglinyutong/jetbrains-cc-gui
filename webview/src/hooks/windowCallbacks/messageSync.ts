@@ -8,7 +8,7 @@
 
 import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
-import { findLatestConversationTurnStart, findStreamingAssistantIndex, isToolResultOnlyUserMessage } from '../../utils/turnScope';
+import { findLatestConversationTurnStart, findStreamingAssistantIndex, isSteeredUserMessage, isToolResultOnlyUserMessage } from '../../utils/turnScope';
 import {
   getRawBlocks,
   mergeRawBlocksDuringStreaming,
@@ -130,7 +130,7 @@ export const isSteerPendingMessage = (message: ClaudeMessage): boolean =>
 
 // Local bubbles carry a top-level attempt ID. Persisted rows carry it in
 // raw only, and consume a real Java index even when they replace a bubble.
-export const isWebviewOnlySteerRow = (message: ClaudeMessage): boolean =>
+export const isWebviewOnlySteerRow = (message: ClaudeMessage): message is ClaudeMessage & { steerId: string } =>
   message.type === 'user' && !!message.steerId;
 
 /**
@@ -148,25 +148,48 @@ export const isWebviewOnlySteerRow = (message: ClaudeMessage): boolean =>
  * @param list          the current webview transcript (prepended history included)
  * @param prependedCount rows prepended from paged history, which Java does not know
  * @param backendIndex  index into Java's message list
- * @returns prepended rows plus the rows Java knows about up to `backendIndex`
+ * @param tail          incoming rows that may replace a bubble by attempt ID
+ * @returns the retained prefix, or undefined when Java's baseline is missing
  */
 export const sliceBackendPrefix = (
   list: ClaudeMessage[],
   prependedCount: number,
   backendIndex: number,
-): ClaudeMessage[] => {
+  tail?: ClaudeMessage[],
+): ClaudeMessage[] | undefined => {
   let remaining = backendIndex;
   let cut = prependedCount;
+  let hasBubbles = false;
   for (let i = prependedCount; i < list.length; i += 1) {
     const row = list[i];
     // A webview-only steer row consumes no backend index but is still kept.
-    if (!isWebviewOnlySteerRow(row)) {
+    if (isWebviewOnlySteerRow(row)) {
+      hasBubbles = true;
+    } else {
       if (remaining === 0) break;
       remaining -= 1;
     }
     cut = i + 1;
   }
-  return list.slice(0, cut);
+  if (remaining > 0) return undefined;
+  const prefix = list.slice(0, cut);
+  if (!hasBubbles || !tail?.length) return prefix;
+  const persisted = new Set<string>();
+  for (const row of tail) {
+    const id = getSteerIdOfMessage(row);
+    if (id) persisted.add(id);
+  }
+  return persisted.size ? prefix.filter(row => !isWebviewOnlySteerRow(row) || !persisted.has(row.steerId)) : prefix;
+};
+
+const assistantVisibleText = (message: ClaudeMessage): string => {
+  if (typeof message.content === 'string' && message.content) return message.content;
+  if (typeof message.raw !== 'object' || !message.raw) return '';
+  const rawContent = message.raw.message?.content ?? message.raw.content;
+  if (typeof rawContent === 'string') return rawContent;
+  return getMessageContentArray(message)
+    .map(block => block.type === 'text' ? (block.text ?? '') : '')
+    .join('');
 };
 
 /**
@@ -182,22 +205,29 @@ export const sliceBackendPrefix = (
  * carries the moment it happened, so the bubble is inserted before the first
  * row that is newer than it. Rows without a usable timestamp carry no opinion
  * and never move the bubble.
+ *
+ * Rows are ordered by their stable timestamp (see getSteerOrderTimestampMs):
+ * a live streaming assistant row merges the whole turn, and its raw.timestamp
+ * is the newest block's finish time, so using it would move the bubble above
+ * the assistant row it is supposed to split at its steerBoundary.
  */
-const insertSteerBubbleByTime = (
+const findSteerInsertIndex = (
   list: ClaudeMessage[],
   bubble: ClaudeMessage,
-): ClaudeMessage[] => {
-  const bubbleTime = getMessageTimestampMs(bubble);
-  if (bubbleTime === undefined) return [...list, bubble];
-  let insertAt = list.length;
+): number => {
+  const bubbleTime = getSteerOrderTimestampMs(bubble);
+  if (bubbleTime === undefined) return list.length;
   for (let i = 0; i < list.length; i += 1) {
-    const rowTime = getMessageTimestampMs(list[i]);
-    if (rowTime !== undefined && rowTime > bubbleTime) {
-      insertAt = i;
-      break;
-    }
+    const rowTime = getSteerOrderTimestampMs(list[i]);
+    if (rowTime === undefined || rowTime <= bubbleTime) continue;
+    // A delta can be visible before Java creates its first assistant row.
+    // Keep that row available for the split at the captured text boundary.
+    const visible = bubble.steerBoundary?.text;
+    if (visible && list[i].type === 'assistant' && !list[i].__interTurn
+        && assistantVisibleText(list[i]).startsWith(visible)) continue;
+    return i;
   }
-  return [...list.slice(0, insertAt), bubble, ...list.slice(insertAt)];
+  return list.length;
 };
 
 /**
@@ -209,56 +239,41 @@ const insertSteerBubbleByTime = (
  * after the fold. Pending bubbles are matched by `steerId` only (never by text,
  * since two steers can repeat the same words).
  *
- * A folded bubble has been persisted as a plain user row, so it is dropped once
- * the snapshot carries one more user row with the same text than the previous
- * list had besides the bubble itself. Counting (not mere presence) keeps a
- * steer whose words repeat an earlier message from vanishing on the next
- * snapshot before its own copy lands.
+ * Only legacy folds need text counts. A current steer, even before the first
+ * delta, is replaced only by the persisted row carrying its attempt ID.
  */
 const keepSteerBubbles = (
   prevList: ClaudeMessage[],
   nextList: ClaudeMessage[],
-  skip: ReadonlySet<ClaudeMessage> = new Set(),
 ): ClaudeMessage[] => {
-  if (prevList.length === 0) return nextList;
-  const knownSteerIds = new Set<string>();
-  const nextTextCounts = new Map<string, number>();
-  for (const message of nextList) {
-    const steerId = getSteerIdOfMessage(message);
-    if (steerId) knownSteerIds.add(steerId);
-    if (message.type === 'user') {
-      const text = getUserMessageComparableContent(message);
-      if (text) nextTextCounts.set(text, (nextTextCounts.get(text) ?? 0) + 1);
-    }
-  }
-  const countText = (list: ClaudeMessage[], text: string, exclude?: ClaudeMessage): number =>
-    list.reduce((count, message) => (
-      message !== exclude && message.type === 'user'
-        && getUserMessageComparableContent(message) === text
-        ? count + 1
-        : count
-    ), 0);
-  let kept: ClaudeMessage[] | null = null;
+  let knownSteerIds: Set<string> | undefined;
+  let previousTextCounts: Map<string, number> | undefined;
+  let nextTextCounts: Map<string, number> | undefined;
+  let kept = nextList;
   for (const message of prevList) {
-    if (message.type !== 'user' || skip.has(message)) continue;
-    const steerId = getSteerIdOfMessage(message);
-    // Only rows this module created or the CLI folded are candidates.
     if (!isWebviewOnlySteerRow(message) && !isSteerPendingMessage(message)) continue;
-    if (steerId && knownSteerIds.has(steerId)) continue;
-    if (!isSteerPendingMessage(message) && !message.steerBoundary) {
-      // Legacy bubbles without a dispatch boundary may lack a persisted ID.
-      // Current folds must survive a subsequent question with identical text.
-      const text = getUserMessageComparableContent(message);
-      if (text) {
-        const previousOtherCopies = countText(prevList, text, message);
-        if ((nextTextCounts.get(text) ?? 0) > previousOtherCopies) continue;
+    if (!knownSteerIds) {
+      knownSteerIds = new Set();
+      for (const row of nextList) {
+        const id = getSteerIdOfMessage(row);
+        if (id) knownSteerIds.add(id);
       }
     }
-    if (!kept) kept = [...nextList];
-    kept = insertSteerBubbleByTime(kept, message);
+    const steerId = getSteerIdOfMessage(message);
+    if (steerId ? knownSteerIds.has(steerId) : kept.includes(message)) continue;
+    if (!message.steerBoundary && !isSteerPendingMessage(message)) {
+      const text = getUserMessageComparableContent(message);
+      if (text) {
+        previousTextCounts ??= countUserTexts(prevList);
+        nextTextCounts ??= countUserTexts(nextList);
+        if ((nextTextCounts.get(text) ?? 0) >= (previousTextCounts.get(text) ?? 0)) continue;
+      }
+    }
+    if (kept === nextList) kept = nextList.slice();
+    kept.splice(findSteerInsertIndex(kept, message), 0, message);
     if (steerId) knownSteerIds.add(steerId);
   }
-  return kept ?? nextList;
+  return kept;
 };
 
 /**
@@ -278,15 +293,8 @@ export const appendOptimisticMessageIfMissing = (
   // snapshot that has not folded them yet can never drop them — not even when
   // the tail is a non-optimistic row (the early return below).
   const lastPrev = prevList[prevList.length - 1];
-  const isOptimisticTail = lastPrev?.isOptimistic === true;
-  // A pending-steer tail is matched by steerId in appendLastOptimisticMessage;
-  // only the other steers are re-inserted here.
-  const withSteers = keepSteerBubbles(
-    prevList,
-    nextList,
-    isOptimisticTail && isSteerPendingMessage(lastPrev) ? new Set([lastPrev]) : undefined,
-  );
-  if (!isOptimisticTail) return withSteers;
+  const withSteers = keepSteerBubbles(prevList, nextList);
+  if (!lastPrev?.isOptimistic || isSteerPendingMessage(lastPrev)) return withSteers;
   return appendLastOptimisticMessage(prevList, withSteers);
 };
 
@@ -298,14 +306,6 @@ const appendLastOptimisticMessage = (
   const pending = prevList.at(-1);
   // keepSteerBubbles may already have re-inserted this exact row.
   if (!pending?.isOptimistic || nextList.includes(pending)) return nextList;
-  if (isSteerPendingMessage(pending)) {
-    // A pending steer is matched only by its own steerId, never by text: two
-    // identical steers sent a second apart are distinct attempts (R3).
-    const steerId = getSteerIdOfMessage(pending);
-    if (steerId && nextList.some(m => getSteerIdOfMessage(m) === steerId)) return nextList;
-    // It belongs where it was dispatched, not below later backend rows.
-    return insertSteerBubbleByTime(nextList, pending);
-  }
 
   const pendingRaw = parseRawMessage(pending.raw);
   const text = getUserMessageComparableContent(pending);
@@ -407,6 +407,18 @@ const getAssistantComparableContent = (message: ClaudeMessage): string => {
 };
 
 /**
+ * Parse a timestamp value as milliseconds since epoch.
+ */
+const parseTimestampMs = (value: unknown): number | undefined => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = new Date(value).getTime();
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+};
+
+/**
  * Extract timestamp from a message, handling both formats:
  * - Java Message.timestamp: number (milliseconds)
  * - SDK message.raw.timestamp: string (ISO format)
@@ -415,29 +427,25 @@ const getAssistantComparableContent = (message: ClaudeMessage): string => {
  */
 export const getMessageTimestampMs = (message: ClaudeMessage): number | undefined => {
   // First check the raw.timestamp field (SDK source, ISO string format)
-  const rawTimestamp = (message.raw as any)?.timestamp;
-  if (rawTimestamp != null) {
-    if (typeof rawTimestamp === 'string') {
-      const parsed = new Date(rawTimestamp).getTime();
-      if (Number.isFinite(parsed)) return parsed;
-    } else if (typeof rawTimestamp === 'number' && Number.isFinite(rawTimestamp)) {
-      // Raw timestamp might already be milliseconds (numeric)
-      return rawTimestamp;
-    }
-  }
+  const rawTimestamp = typeof message.raw === 'object' ? parseTimestampMs(message.raw?.timestamp) : undefined;
+  if (rawTimestamp !== undefined) return rawTimestamp;
 
   // Fall back to message.timestamp field (may be number from Java or string from frontend)
-  const timestamp = message.timestamp;
-  if (timestamp != null) {
-    if (typeof timestamp === 'number' && Number.isFinite(timestamp)) {
-      return timestamp;
-    } else if (typeof timestamp === 'string') {
-      const parsed = new Date(timestamp).getTime();
-      if (Number.isFinite(parsed)) return parsed;
-    }
-  }
+  return parseTimestampMs(message.timestamp);
+};
 
-  return undefined;
+/**
+ * Timestamp used to place a steer bubble among transcript rows.
+ *
+ * A live Java row predates its latest SDK block. On history reload Java
+ * creates the row again, so the SDK timestamp is then the earlier one.
+ */
+const getSteerOrderTimestampMs = (message: ClaudeMessage): number | undefined => {
+  if (message.type !== 'assistant') return getMessageTimestampMs(message);
+  const created = parseTimestampMs(message.timestamp);
+  const block = typeof message.raw === 'object' ? parseTimestampMs(message.raw?.timestamp) : undefined;
+  if (created === undefined || block === undefined) return created ?? block;
+  return Math.min(created, block);
 };
 
 /**
@@ -459,6 +467,12 @@ export const preserveLastAssistantIdentity = (
   // Block when either side has __turnId and they differ
   if ((prevAssistant.__turnId !== undefined || nextAssistant.__turnId !== undefined) &&
       prevAssistant.__turnId !== nextAssistant.__turnId) {
+    return nextList;
+  }
+  // Without a turn ID only stabilize an in-place update. A new question
+  // can arrive with its answer in the same snapshot or one snapshot earlier.
+  if (prevAssistant.__turnId === undefined && (prevAssistantIdx !== nextAssistantIdx
+      || findLatestConversationTurnStart(prevList) > prevAssistantIdx)) {
     return nextList;
   }
   const stabilized = preserveMessageIdentity(prevAssistant, nextAssistant);
@@ -717,6 +731,17 @@ const restorePreviousToolResults = (
     : snapshot;
 };
 
+// Follow the same identity rules as onInterTurnMessage. One SDK message can
+// span several records, and separate replies can have identical text.
+function assistantRecordKeys(row: ClaudeMessage): string[] {
+  const raw = parseRawMessage(row.raw);
+  const id = (raw?.message as { id?: unknown } | undefined)?.id;
+  const keys: string[] = [];
+  if (typeof raw?.uuid === 'string' && raw.uuid) keys.push(`uuid:${raw.uuid}`);
+  if (typeof id === 'string' && id) keys.push(`message:${id}`);
+  return keys;
+}
+
 /**
  * When backend snapshots briefly shrink (e.g., Codex compaction or Claude
  * conversation summarization), preserve the newest in-memory turn locally
@@ -780,6 +805,7 @@ export const preserveLatestMessagesOnShrink = (
   const prevUserTextCounts = countUserTexts(prevList);
   const nextListAssistantTurnIds = new Set<number>();
   const nextListAssistantTexts = new Set<string>();
+  const records = preservedTail.some(msg => msg.__interTurn) ? new Set<string>() : undefined;
   const toolEvents = new Map<string, number>();
   // Assistant text is a weak identity — two distinct turns can share short text like "Done." or
   // "ok". Only treat a text match as a duplicate within a recency window at the END of nextList,
@@ -791,10 +817,17 @@ export const preserveLatestMessagesOnShrink = (
   );
   for (let i = 0; i < nextList.length; i++) {
     const msg = nextList[i];
+    // A repeated answer after a steer is a separate visible segment even
+    // though both segments share the same conversation turn.
+    if (getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
+      nextListAssistantTexts.clear();
+      nextListAssistantTurnIds.clear();
+    }
     if (i > promptIndex) {
       for (const key of getMessageToolEventKeys(msg)) toolEvents.set(key, i + result.length - nextList.length);
     }
     if (msg.type === 'assistant') {
+      if (records) for (const key of assistantRecordKeys(msg)) records.add(key);
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0) {
         nextListAssistantTurnIds.add(msg.__turnId);
       }
@@ -836,6 +869,9 @@ export const preserveLatestMessagesOnShrink = (
       if (!isToolResultOnlyUserMessage(msg)) {
         nextListAssistantTexts.clear();
         toolEvents.clear();
+        if (getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
+          nextListAssistantTurnIds.clear();
+        }
       }
       return true;
     }
@@ -846,6 +882,10 @@ export const preserveLatestMessagesOnShrink = (
     // the answer twice, and the __turnId merge-guard then refuses to collapse the
     // two — so drop it here, matched by turn id or by identical text.
     if (msg.type === 'assistant') {
+      if (msg.__interTurn && records?.size) {
+        const ids = assistantRecordKeys(msg);
+        if (ids.length) return !ids.some(id => records.has(id));
+      }
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0
           && nextListAssistantTurnIds.has(msg.__turnId)) {
         return false;

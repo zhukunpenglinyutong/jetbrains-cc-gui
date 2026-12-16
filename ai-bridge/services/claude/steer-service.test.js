@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { registerRuntimeSession } from './runtime-lifecycle.js';
 import {
   steerMessagePersistent,
   tryFoldSteerFromAttachment,
+  tryFoldSteerFromCommandLifecycle,
+  observeSteer,
   observeInterTurnSteer,
   settleSteersOnResult,
   dumpPendingSteersAsUndeliveredOnAbort,
@@ -373,7 +376,7 @@ test('fold matches only the owned source_uuid; same text with a different uuid d
   assert.equal(runtime.settledSteerUuids.has('uuid-own'), true, 'uuid marked settled');
 
   const again = captureStdout(() => tryFoldSteerFromAttachment(runtime, foldMessage('uuid-own')));
-  assert.equal(again.value, false, 'a repeated fold is a no-op');
+  assert.equal(again.value, true, 'a repeated attachment is still a steer, not a transcript row');
   assert.equal(again.lines.length, 0);
 });
 
@@ -424,6 +427,271 @@ test('non-attachment and non-string source_uuid are ignored', () => {
     assert.equal(lines.length, 0);
   }
   assert.equal(runtime.pendingSteers.size, 1);
+});
+
+// ============================================================================
+// D5b — command_lifecycle fold recognition (mid-turn absorption)
+// ============================================================================
+
+function lifecycleMessage(state, commandUuid) {
+  return { type: 'command_lifecycle', state, command_uuid: commandUuid };
+}
+
+for (const type of ['assistant', 'stream_event']) {
+  test(`a foreground ${type} confirms consumed steers without swallowing the reply`, () => {
+    const runtime = foldRuntime();
+    const reply = { type, user_message_uuids: ['prompt', 'uuid-own'] };
+    const { lines } = captureStdout(() => {
+      observeSteer(runtime, { ...reply, parent_tool_use_id: 'subagent' }, true);
+      observeSteer(runtime, { ...reply, origin: { kind: 'task-notification' } }, true);
+      assert.equal(runtime.pendingSteers.size, 1);
+      assert.equal(observeSteer(runtime, reply, true), false);
+      observeSteer(runtime, lifecycleMessage('cancelled', 'uuid-own'), true);
+    });
+    assert.deepEqual(lines.map(line => JSON.parse(line).status), ['folded']);
+    assert.equal(JSON.parse(lines[0]).atResult, false);
+  });
+}
+
+test('command_lifecycle started folds a pending steer without waiting for the result', () => {
+  const runtime = foldRuntime();
+  const { value, lines } = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('started', 'uuid-own'),
+  ));
+
+  assert.equal(value, true, 'started confirms absorption');
+  assert.equal(runtime.pendingSteers.size, 0, 'pending steer removed after fold');
+  assert.equal(runtime.settledSteerUuids.has('uuid-own'), true, 'uuid marked settled');
+  assert.equal(lines.length, 1, 'exactly one receipt');
+  const payload = JSON.parse(lines[0].trim());
+  assert.equal(payload.type, 'daemon');
+  assert.equal(payload.event, 'steer_result');
+  assert.equal(payload.id, undefined, 'must not carry activeRequestId');
+  assert.equal(payload.sessionId, 'session-1');
+  assert.equal(payload.runtimeSessionEpoch, 'epoch-1');
+  assert.equal(payload.steerId, 'attempt-own');
+  assert.equal(payload.steerUuid, 'uuid-own');
+  assert.equal(payload.status, 'folded');
+  assert.equal(payload.atResult, false);
+});
+
+test('command_lifecycle queued and non-matching frames do not fold', () => {
+  const runtime = foldRuntime();
+  const queued = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('queued', 'uuid-own'),
+  ));
+  assert.equal(queued.value, true, 'the queued frame belongs to our steer command and is consumed');
+  assert.equal(queued.lines.length, 0, 'queued is not a delivery confirmation');
+  assert.equal(runtime.pendingSteers.size, 1);
+  assert.equal(runtime.settledSteerUuids.size, 0);
+
+  for (const msg of [
+    lifecycleMessage('started', 'uuid-foreign'),
+    lifecycleMessage('completed', 'uuid-foreign'),
+    { type: 'command_lifecycle', state: 'started' },
+    { type: 'assistant', message: { content: [] } },
+    null,
+  ]) {
+    const { value, lines } = captureStdout(() => tryFoldSteerFromCommandLifecycle(runtime, msg));
+    assert.equal(value, false, `must not consume or fold: ${JSON.stringify(msg)}`);
+    assert.equal(lines.length, 0);
+  }
+  assert.equal(runtime.pendingSteers.size, 1);
+});
+
+test('command_lifecycle completed alone folds a pending steer', () => {
+  const runtime = foldRuntime();
+  const { value, lines } = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('completed', 'uuid-own'),
+  ));
+
+  assert.equal(value, true, 'completed still proves the command was consumed');
+  assert.equal(runtime.pendingSteers.size, 0);
+  assert.equal(runtime.settledSteerUuids.has('uuid-own'), true);
+  assert.equal(lines.length, 1);
+  const payload = JSON.parse(lines[0].trim());
+  assert.equal(payload.status, 'folded');
+  assert.equal(payload.atResult, false);
+});
+
+test('command_lifecycle folds once; later completed and result settlement are no-ops', async () => {
+  const runtime = foldRuntime();
+  const started = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('started', 'uuid-own'),
+  ));
+  assert.equal(started.value, true);
+  assert.equal(started.lines.length, 1);
+
+  const completed = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('completed', 'uuid-own'),
+  ));
+  assert.equal(completed.value, true, 'the settled command frame is consumed');
+  assert.equal(completed.lines.length, 0, 'completed must not emit a second receipt');
+
+  const { events } = await captureEventsAsync(() => settleSteersOnResult(runtime, {
+    type: 'result', user_message_uuids: ['uuid-own'],
+  }));
+  assert.equal(events.length, 0, 'the result must not settle an already folded steer again');
+  assert.equal(runtime.pendingSteers.size, 0);
+});
+
+for (const state of ['started', 'completed', 'refused']) {
+  test(`an anonymous ${state} receipt waits for session publication and survives an unlisted result`, async () => {
+    const runtime = foldRuntime();
+    runtime.sessionId = null;
+    runtime.turnSink = { resultQueued: false };
+    runtime.query = { cancelAsyncMessage: async () => false };
+    const { value, lines } = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+      runtime, lifecycleMessage(state, 'uuid-own'),
+    ));
+    assert.equal(value, true);
+    assert.equal(lines.length, 0, 'Java cannot route receipts before the session ID');
+    try {
+      const { events } = await captureEventsAsync(async () => {
+        registerRuntimeSession(runtime, 'new-session', {});
+        await settleSteersOnResult(runtime, { type: 'result' });
+        registerRuntimeSession(runtime, 'new-session', {});
+      });
+      assert.equal(events.length, 1);
+      assert.equal(events[0].sessionId, 'new-session');
+      assert.equal(events[0].steerId, 'attempt-own');
+      assert.equal(events[0].status, state === 'refused' ? 'undelivered' : 'folded');
+      assert.equal(runtime.followUpSteers.size, 0, 'a known outcome must not delay the next send');
+    } finally {
+      resetRegistryState();
+    }
+  });
+}
+
+test('command_lifecycle cancelled settles a pending steer as undelivered', () => {
+  const runtime = foldRuntime();
+  const { value, lines } = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('cancelled', 'uuid-own'),
+  ));
+
+  assert.equal(value, true, 'the cancelled frame is consumed');
+  assert.equal(runtime.pendingSteers.size, 0, 'cancelled steer leaves pending');
+  assert.equal(runtime.settledSteerUuids.has('uuid-own'), true, 'uuid marked settled');
+  assert.equal(lines.length, 1, 'exactly one terminal receipt');
+  const payload = JSON.parse(lines[0].trim());
+  assert.equal(payload.event, 'steer_result');
+  assert.equal(payload.steerId, 'attempt-own');
+  assert.equal(payload.steerUuid, 'uuid-own');
+  assert.equal(payload.status, 'undelivered');
+  assert.equal(payload.reason, 'cancelled');
+
+  const completed = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('completed', 'uuid-own'),
+  ));
+  assert.equal(completed.value, true, 'later frames for the settled uuid are consumed');
+  assert.equal(completed.lines.length, 0, 'settled uuid is not reported twice');
+});
+
+test('command_lifecycle cancelled after a fold emits no undelivered receipt', () => {
+  const runtime = foldRuntime();
+  captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('started', 'uuid-own'),
+  ));
+  const cancelled = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('cancelled', 'uuid-own'),
+  ));
+  assert.equal(cancelled.value, true);
+  assert.equal(cancelled.lines.length, 0, 'a folded steer is never downgraded to undelivered');
+  assert.equal(runtime.pendingSteers.size, 0);
+});
+
+test('command_lifecycle discarded and refused settle pending steers with their state as reason', () => {
+  for (const state of ['discarded', 'refused']) {
+    const runtime = foldRuntime();
+    const { value, lines } = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+      runtime,
+      lifecycleMessage(state, 'uuid-own'),
+    ));
+
+    assert.equal(value, true, `${state} frame is consumed`);
+    assert.equal(runtime.pendingSteers.size, 0, `${state} steer leaves pending`);
+    assert.equal(runtime.settledSteerUuids.has('uuid-own'), true);
+    assert.equal(lines.length, 1, `${state} emits one terminal receipt`);
+    const payload = JSON.parse(lines[0].trim());
+    assert.equal(payload.status, 'undelivered');
+    assert.equal(payload.reason, state);
+  }
+});
+
+test('a discarded frame queued before EOF still settles the steer after the reader closes', async () => {
+  const runtime = foldRuntime();
+  runtime.closed = true;
+  const { events, value } = await captureEventsAsync(() => {
+    tryFoldSteerFromCommandLifecycle(runtime, lifecycleMessage('discarded', 'uuid-own'));
+    return settleSteersOnResult(runtime, { type: 'result' });
+  });
+  assert.equal(value.deferredToAbort, false);
+  assert.deepEqual(events.map(e => e.reason), ['discarded']);
+});
+
+test('command_lifecycle cancelled during Stop defers to the abort settlement', () => {
+  const runtime = foldRuntime();
+  runtime.abortRequested = true;
+  const { value, lines } = captureStdout(() => tryFoldSteerFromCommandLifecycle(
+    runtime,
+    lifecycleMessage('cancelled', 'uuid-own'),
+  ));
+  assert.equal(value, true, 'the frame is consumed');
+  assert.equal(lines.length, 0, 'Stop owns the aborted receipt');
+  assert.equal(runtime.pendingSteers.size, 1, 'pending stays for the abort sweep');
+  assert.equal(runtime.settledSteerUuids.size, 0);
+});
+
+for (const state of ['cancelled', 'discarded', 'refused']) {
+  test(`inter-turn command_lifecycle ${state} settles a reserved follow-up as undelivered`, () => {
+    const runtime = {
+      sessionId: 'session-1',
+      runtimeSessionEpoch: 'epoch-1',
+      pendingSteers: new Map(),
+      followUpSteers: new Map([['uuid-b', { steerId: 'attempt-b', steerUuid: 'uuid-b', reservedAt: 1 }]]),
+      settledSteerUuids: new Set(),
+    };
+    const { value, lines } = captureStdout(() => observeInterTurnSteer(
+      runtime,
+      lifecycleMessage(state, 'uuid-b'),
+    ));
+
+    assert.equal(value, false, 'the frame still flows through the inter-turn consumer');
+    assert.equal(runtime.followUpSteers.size, 0, 'reservation is released');
+    assert.equal(runtime.settledSteerUuids.has('uuid-b'), true);
+    assert.equal(lines.length, 1);
+    const payload = JSON.parse(lines[0].trim());
+    assert.equal(payload.status, 'undelivered');
+    assert.equal(payload.reason, state);
+    assert.equal(payload.steerId, 'attempt-b');
+  });
+}
+
+test('inter-turn cancellation of a started follow-up keeps its result reservation', () => {
+  const runtime = {
+    sessionId: 'session-1',
+    runtimeSessionEpoch: 'epoch-1',
+    pendingSteers: new Map(),
+    followUpSteers: new Map([['uuid-b', { steerId: 'attempt-b', steerUuid: 'uuid-b', started: true }]]),
+    settledSteerUuids: new Set(['uuid-b']),
+  };
+  const { value, lines } = captureStdout(() => observeInterTurnSteer(
+    runtime,
+    lifecycleMessage('cancelled', 'uuid-b'),
+  ));
+
+  assert.equal(value, false);
+  assert.equal(lines.length, 0, 'a started follow-up is not downgraded to undelivered');
+  assert.equal(runtime.followUpSteers.has('uuid-b'), true, 'the reservation still owns its result');
 });
 
 // ============================================================================
@@ -500,6 +768,30 @@ test('B2: a steer uuid listed in result.user_message_uuids is folded into THIS t
   const folded = events.filter(e => e.event === 'steer_result' && e.status === 'folded');
   assert.deepEqual(folded.map(event => event.steerUuid), ['uuid-a']);
   assert.deepEqual([...runtime.followUpSteers.keys()], ['uuid-b']);
+});
+
+test('a foreground result confirms every listed steer before awaiting cancellation of another', async () => {
+  const { runtime, calls } = resultRuntime({ cancelImpl: async () => {
+    observeInterTurnSteer(runtime, lifecycleMessage('cancelled', 'uuid-b'));
+    return true;
+  } });
+  const { events } = await captureEventsAsync(() => settleSteersOnResult(
+    runtime, { type: 'result', user_message_uuids: ['uuid-b'] },
+  ));
+  assert.deepEqual(calls, ['uuid-a']);
+  assert.deepEqual(events.map(e => [e.steerUuid, e.status]), [
+    ['uuid-b', 'folded'], ['uuid-a', 'undelivered'],
+  ]);
+});
+
+test('a foreground result queued before EOF still confirms a listed steer', async () => {
+  const { runtime, calls } = resultRuntime({ extra: { closed: true } });
+  const { events, value } = await captureEventsAsync(() => settleSteersOnResult(
+    runtime, { type: 'result', user_message_uuids: ['uuid-a', 'uuid-b'] },
+  ));
+  assert.equal(value.deferredToAbort, false);
+  assert.deepEqual(events.map(e => e.status), ['folded', 'folded']);
+  assert.deepEqual(calls, []);
 });
 
 for (const count of [0, 1, undefined]) {

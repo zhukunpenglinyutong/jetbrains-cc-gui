@@ -51,6 +51,13 @@ describe('steer transcript projection', () => {
     expect(projectSteerTranscript([answer, early]).map(m => m.content)).toEqual(['first', 'answer']);
   });
 
+  it('places a steer dispatched before any assistant row ahead of the answer', () => {
+    expect(captureSteerBoundary([])).toEqual({ text: '', blockCount: 0 });
+    const early = steer('first', []);
+    const answer = assistant('answer', [text('answer')]);
+    expect(projectSteerTranscript([answer, early]).map(m => m.content)).toEqual(['first', 'answer']);
+  });
+
   it('keeps corrected snapshots, deferred turns and ordinary questions intact', () => {
     const fold = steer('change', [assistant('old', [text('old')])]);
     const reply = assistant('old answer', [text('old answer')]);
@@ -60,5 +67,16 @@ describe('steer transcript projection', () => {
       [reply, { ...fold, steerUnconfirmed: true }],
       [reply, { type: 'user', content: 'new question' }, fold],
     ]) expect(projectSteerTranscript(rows)).toBe(rows);
+  });
+
+  it('finds the assistant before a persisted folded steer as the split point', () => {
+    const combined = assistant('ABC', [text('A'), text('BC')]);
+    const persisted = { type: 'user', content: 'one', raw: { steered: true, steerId: 'one' } };
+    const local: ClaudeMessage = {
+      type: 'user', content: 'two', steerId: 'two', steered: true,
+      steerBoundary: { text: 'AB', blockCount: 1 },
+    };
+    expect(projectSteerTranscript([combined, persisted, local]).map(m => m.content))
+      .toEqual(['AB', 'one', 'two', 'C']);
   });
 });

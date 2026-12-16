@@ -9,6 +9,37 @@ import {
 const answer = (content: string): ClaudeMessage => ({ type: 'assistant', content });
 
 describe('transcript invariants', () => {
+  it.each([
+    ['a', 'first', true],
+    ['b', 'first', false],
+    ['a', 'second', false],
+  ] as const)('matches a background reply by record or SDK message ID (%s, %s)', (uuid, id, distinct) => {
+    const raw = (uuid: string, id: string) => ({ uuid, message: { id, content: 'OK' } });
+    const snapshot = [{ ...answer('OK'), raw: raw(uuid, id) }];
+    const followUp = { ...answer('OK'), __turnId: 2, __interTurn: true, raw: raw('b', 'second') };
+    const local = [answer('OK'), followUp];
+    expect(preserveLatestMessagesOnShrink(local, snapshot, 'claude'))
+      .toEqual(distinct ? [...snapshot, followUp] : snapshot);
+  });
+
+  it.each(['s', undefined])('keeps identical replies on opposite sides of a persisted steer (steerId=%s)', steerId => {
+    const prompt: ClaudeMessage = { type: 'user', content: 'question' };
+    const steer: ClaudeMessage = { type: 'user', content: 'continue', raw: { steered: true, ...(steerId ? { steerId } : {}) } };
+    const local = [prompt, answer('OK'), steer, answer('OK')];
+    const snapshot = structuredClone(local.slice(0, 3));
+    expect(preserveLatestMessagesOnShrink(local, snapshot, 'claude')).toEqual(local);
+  });
+
+  it.each([true, false])('keeps a repeated answer with the same turn id across a steer (steer visible=%s)', steerVisible => {
+    const prompt: ClaudeMessage = { type: 'user', content: 'question' };
+    const first: ClaudeMessage = { ...answer('OK'), __turnId: 3 };
+    const steer: ClaudeMessage = { type: 'user', content: 'continue', raw: { steered: true, steerId: 's' } };
+    const second: ClaudeMessage = { ...answer('OK'), __turnId: 3 };
+    const local = [prompt, first, steer, second];
+    const snapshot = structuredClone(steerVisible ? local.slice(0, 3) : local.slice(0, 2));
+    expect(preserveLatestMessagesOnShrink(local, snapshot, 'claude')).toEqual(local);
+  });
+
   // Generate two views of one conversation from the same ordered sends. The
   // backend coalesces the first reply and may stop at any later turn boundary.
   it.each(['uuid', 'clientMessageId', 'text'])('preserves the missing suffix on every replay (%s)', identity => {
