@@ -42,6 +42,14 @@ const CONFIG_OPTIONS = [
 
 const update = (sessionUpdate, fields = {}) => ({ sessionUpdate, ...fields });
 
+function confirmChanges(initial = CONFIG_OPTIONS) {
+  let configOptions = initial;
+  return ({ configId, value }) => {
+    configOptions = configOptions.map(o => o.id === configId ? { ...o, currentValue: value } : o);
+    return { configOptions };
+  };
+}
+
 /**
  * Fake `devin acp`: answers requests from `responses` (method → result or
  * function), and lets `session/prompt` play scripted notifications / requests.
@@ -123,7 +131,7 @@ test('a new session streams text, thinking, tools, todos and usage', async () =>
     responses: {
       initialize: { agentCapabilities: { loadSession: true } },
       'session/new': { sessionId: 'brave-otter', configOptions: CONFIG_OPTIONS },
-      'session/set_config_option': (params) => ({ configOptions: CONFIG_OPTIONS.map((o) => (o.id === params.configId ? { ...o, currentValue: params.value } : o)) }),
+      'session/set_config_option': confirmChanges(),
     },
     promptScript: async ({ send }) => {
       send(update('agent_thought_chunk', { content: { type: 'text', text: 'Thinking.' } }));
@@ -226,13 +234,63 @@ test('a missing session or unavailable resume never sends the follow-up in a new
 
 test('a resumed session cannot keep bypass permissions when switching to Plan fails', async () => {
   const configOptions = CONFIG_OPTIONS.map(o => o.id === 'mode' ? { ...o, currentValue: 'bypass' } : o);
-  for (const reply of [new Error('Mode change rejected'), { configOptions }]) {
+  for (const reply of [new Error('Mode change rejected'), { configOptions }, {}, () => null, { configOptions: [] }]) {
     const fake = fakeDevin({ responses: {
       'session/load': { configOptions },
       'session/set_config_option': reply,
     } });
     await assert.rejects(runTurn(fake, { sessionId: 'existing', permissionMode: 'plan' }), /mode/i);
     assert.equal(fake.received.some(r => r.method === 'session/prompt'), false);
+  }
+});
+
+test('setup errors do not publish provisional IDs, fork retries or lose real resume IDs', async () => {
+  for (const sessionId of ['', 'existing']) {
+    for (const reply of [{}, () => null, { configOptions: CONFIG_OPTIONS }, { configOptions: [] }]) {
+      const ids = [];
+      const fake = fakeDevin({ responses: {
+        'session/new': { sessionId: 'provisional', configOptions: CONFIG_OPTIONS },
+        'session/load': { configOptions: CONFIG_OPTIONS },
+        'session/set_config_option': reply,
+      } });
+      await assert.rejects(runTurn(fake, {
+        sessionId, model: 'swe-2-1-medium', emit: { sessionId: id => ids.push(id) },
+      }), /model/);
+      assert.deepEqual(ids, sessionId ? [sessionId] : []);
+      assert.equal(fake.received.some(r => r.method === 'session/prompt'), false);
+      assert.equal(fake.received.some(r => r.method === 'session/new'), !sessionId);
+    }
+  }
+});
+
+test('an unavailable model leaves retry free to start a fresh session', async () => {
+  const ids = [];
+  const fake = fakeDevin({ responses: {
+    'session/new': { sessionId: 'new', configOptions: CONFIG_OPTIONS },
+  } });
+  await assert.rejects(runTurn(fake, {
+    model: 'missing', emit: { sessionId: id => ids.push(id) },
+  }), /model/);
+  assert.deepEqual(ids, []);
+  assert.equal(fake.received.some(r => r.method === 'session/prompt'), false);
+});
+
+test('a later config reply may reflect a supported effort variant but not another model', async () => {
+  for (const uid of ['swe-2-1-high', 'swe-2-1-xhigh', 'claude-opus-5-5-high', null]) {
+    const change = confirmChanges();
+    const fake = fakeDevin({ responses: {
+      'session/load': { configOptions: CONFIG_OPTIONS },
+      'session/set_config_option': params => {
+        const result = change(params);
+        if (params.configId !== 'mode') return result;
+        return change({ configId: 'model', value: uid });
+      },
+    } });
+    const turn = runTurn(fake, { sessionId: 'old', model: 'swe-2-1-medium', reasoningEffort: 'high', permissionMode: 'auto' });
+    const valid = uid === 'swe-2-1-high';
+    if (valid) assert.equal((await turn).result.status, 'completed');
+    else await assert.rejects(turn, /model/);
+    assert.equal(fake.received.some(r => r.method === 'session/prompt'), valid);
   }
 });
 
@@ -299,12 +357,13 @@ test('permission requests go through the plugin dialog and pick the matching opt
   ]);
 });
 
-test('exit_plan_mode goes through the plan dialog and applies the chosen posture', async () => {
+async function verifyPlanApproval(targetMode, expected) {
   let answer;
   const fake = fakeDevin({
     responses: {
       initialize: {},
       'session/new': { sessionId: 'p1', configOptions: CONFIG_OPTIONS },
+      'session/set_config_option': confirmChanges(),
     },
     promptScript: async ({ send, ask }) => {
       send(update('tool_call', { toolCallId: 'x1', title: 'Exit plan mode', rawInput: { plan: 'Do one thing' }, _meta: { 'cognition.ai/inferenceToolName': 'exit_plan_mode' } }));
@@ -313,7 +372,6 @@ test('exit_plan_mode goes through the plan dialog and applies the chosen posture
         toolCall: { toolCallId: 'x1' },
         options: [{ optionId: 'approve', kind: 'allow_once' }, { optionId: 'keep', kind: 'reject_once' }],
       });
-      await new Promise((resolve) => setTimeout(resolve, 5));
       return { stopReason: 'end_turn' };
     },
   });
@@ -321,16 +379,23 @@ test('exit_plan_mode goes through the plan dialog and applies the chosen posture
   await runTurn(fake, {
     permissionMode: 'plan',
     requestPermission: async () => { throw new Error('generic dialog must not open'); },
-    requestPlanApproval: async (input) => {
-      plans.push(input);
-      return { approved: true, targetMode: 'bypassPermissions' };
+    requestPlanApproval: async (input, options) => {
+      plans.push({ ...input, ...options });
+      return { approved: targetMode !== 'reject', targetMode };
     },
   });
-  assert.deepEqual(plans, [{ plan: 'Do one thing' }]);
-  assert.deepEqual(answer, { outcome: { outcome: 'selected', optionId: 'approve' } });
+  assert.deepEqual(plans, [{ plan: 'Do one thing', devinModes: ['default', 'auto', 'bypassPermissions'] }]);
+  assert.deepEqual(answer, { outcome: { outcome: 'selected', optionId: expected ? 'approve' : 'keep' } });
   const modeCalls = fake.received.filter((r) => r.method === 'session/set_config_option' && r.params.configId === 'mode').map((r) => r.params.value);
-  assert.deepEqual(modeCalls, ['plan', 'bypass']);
-});
+  assert.deepEqual(modeCalls, expected ? ['plan', expected] : ['plan']);
+}
+
+for (const [targetMode, expected] of [
+  ['default', 'accept-edits'], ['auto', 'smart'], ['bypassPermissions', 'bypass'],
+  ['acceptEdits', null], ['reject', null],
+]) {
+  test(`exit_plan_mode: ${targetMode} only grants a supported posture`, () => verifyPlanApproval(targetMode, expected));
+}
 
 test('stopping a turn cancels the prompt and any open dialog', async () => {
   const controller = new AbortController();
@@ -444,6 +509,7 @@ test('Fusion pairings are hidden from the catalog and never selected', async () 
           sessionId: 'calm-heron',
           configOptions: FUSION_OPTIONS.map((o) => (o.id === 'model' ? { ...o, currentValue: sessionModel } : o)),
         },
+        'session/set_config_option': confirmChanges(FUSION_OPTIONS),
       },
     });
     await runTurn(fake, { model });
@@ -493,6 +559,42 @@ test('history keeps consecutive prompts distinct without splitting chunks from o
   assert.deepEqual(replay.map(row => row.message.content[0].text), ['foobar', 'foobar']);
   assert.notEqual(replay[0].uuid, replay[1].uuid);
   assert.deepEqual(buildHistoryMessages(input, 'thread'), replay);
+});
+
+test('replay and export prefer ACP message IDs and retain image-only turns', () => {
+  const chunk = (messageId, text, eventId) => update('user_message_chunk', {
+    messageId, content: { type: 'text', text }, _meta: { 'cognition.ai/eventId': eventId },
+  });
+  const chunks = [
+    chunk(1, 'hel'), chunk(1, 'lo'), chunk(2, 'world'),
+    update('user_message_chunk', { messageId: 3, content: { type: 'image', data: 'not exported' } }),
+    chunk(4, 'same', 20), chunk(4, ' prompt', 21), chunk(5, 'next', 21),
+    update('agent_message_chunk', { messageId: 'a', content: { type: 'text', text: 'first' } }),
+    update('agent_message_chunk', { messageId: 'b', content: { type: 'text', text: 'second' } }),
+  ];
+  const rows = buildHistoryMessages(chunks, 'session');
+  assert.deepEqual(rows.map(row => row.message.content[0].text),
+    ['hello', 'world', '[Image attachment]', 'same prompt', 'next', 'first', 'second']);
+  assert.equal(new Set(rows.map(row => row.uuid)).size, rows.length);
+  assert.deepEqual(buildHistoryMessages(chunks, 'session'), rows);
+});
+
+test('history exhausts 21 pages and rejects cursor cycles instead of returning partial success', async () => {
+  const fake = fakeDevin({ responses: {
+    'session/list': ({ cursor }) => {
+      const page = Number(cursor || 1);
+      return { sessions: [{ sessionId: `s${page}` }], nextCursor: page < 21 ? String(page + 1) : null };
+    },
+  } });
+  const result = await listSessions('/project', fake.createClient);
+  assert.equal(result.sessionCount, 21);
+  assert.ok(result.sessions.some(row => row.sessionId === 's21'));
+  const cycle = fakeDevin({ responses: {
+    'session/list': ({ cursor }) => ({ sessions: [], nextCursor: cursor === 'a' ? 'b' : 'a' }),
+  } });
+  await assert.rejects(listSessions('/project', cycle.createClient), /repeated.*cursor/);
+  assert.equal(cycle.received.filter(r => r.method === 'session/list').length, 3);
+  assert.ok(cycle.client.closed);
 });
 
 test('failed history queries are not successful empty lists, including a failed next page', async () => {

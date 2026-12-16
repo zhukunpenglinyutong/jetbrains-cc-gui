@@ -35,15 +35,14 @@ import {
   endStream,
   isNonEmptySessionId,
 } from '../../utils/marker-protocol.js';
-import {
-  GROK_IMAGE_ONLY_FALLBACK_TEXT as IMAGE_ONLY_PROMPT,
-  buildGrokImageBlocks as buildImageBlocks,
-} from '../../utils/cli-image-input.js';
+import { GROK_IMAGE_ONLY_FALLBACK_TEXT as IMAGE_ONLY_PROMPT } from '../../utils/cli-image-input.js';
 import { reformatFileLineReferences } from '../../utils/file-line-references.js';
 import { DevinAcpClient, initializeDevin } from './acp-client.js';
+import { devinImageBlock } from './attachments.js';
 import {
   configOptionChoices,
   configOptionValue,
+  confirmsModel,
   contentBlockText,
   findConfigOption,
   fusionLeadModel,
@@ -62,7 +61,6 @@ import {
 } from './devin-utils.js';
 
 const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // The plugin force-kills this bridge 3 s after asking it to stop; Devin gets
 // part of that window to wind the turn down after `session/cancel`.
 const CANCEL_GRACE_MS = 1_500;
@@ -125,26 +123,31 @@ function nonFusionModel(configOptions, model) {
  * Effort is optional, but never run a turn under a different permission mode
  * or silently keep a previous model when a selection fails.
  */
-async function applySessionConfig(client, sessionId, configOptions, { model, effort, mode }, log) {
+async function applySessionConfig(client, sessionId, configOptions, { model, effort, mode }) {
   let options = configOptions;
+  const target = nonFusionModel(options, model);
   const apply = async (configId, value) => {
     const option = findConfigOption(options, configId);
-    if (!value || configOptionValue(option) === value) return;
+    if (!value || configOptionValue(option) === value || (configId === 'model' && confirmsModel(options, value))) return;
     if (!option || !configOptionChoices(option).some((choice) => choice.value === value)) {
       if (configId === 'thought_level') return;
       throw new Error(`Devin does not offer ${configId}=${value} for this session.`);
     }
     const result = await client.request('session/set_config_option', { sessionId, configId, value });
-    if (Array.isArray(result?.configOptions)) {
-      options = result.configOptions;
-      if (configId === 'mode' && configOptionValue(findConfigOption(options, 'mode')) !== value) {
-        throw new Error(`Devin did not switch to ${value} mode.`);
-      }
+    options = result?.configOptions;
+    if (!Array.isArray(options) || (configId !== 'model' && configOptionValue(findConfigOption(options, configId)) !== value)) {
+      throw new Error(`Devin did not confirm ${configId}=${value}.`);
+    }
+    if (!confirmsModel(options, target)) {
+      throw new Error(`Devin did not confirm model=${target || 'default'}.`);
     }
   };
-  await apply('model', nonFusionModel(options, model));
-  await apply('thought_level', effort).catch((error) => log('Could not set thought level:', error.message));
+  await apply('model', target);
+  await apply('thought_level', effort);
   await apply('mode', mode);
+  if (configOptionValue(findConfigOption(options, 'mode')) !== mode || !confirmsModel(options, target)) {
+    throw new Error('Devin did not confirm the requested mode and model.');
+  }
   return options;
 }
 
@@ -183,8 +186,16 @@ export async function runDevinTurn({
   abortSignal,
   log = () => {},
 }) {
+  if (typeof message !== 'string' || (!message.trim() && !images.length)) {
+    throw new Error('A Devin prompt requires text or a valid image.');
+  }
+  if (sessionId !== '' && !isNonEmptySessionId(sessionId)) {
+    throw new Error('Invalid Devin session ID.');
+  }
   const calls = new Map();
   let activeSessionId = '';
+  let planModes = [];
+  let modeSwitch;
   let streaming = false;
   let aborted = false;
   let planSeq = 0;
@@ -294,10 +305,12 @@ export async function runDevinTurn({
     const rejectOption = pickOption(options, ['reject_once']);
     let decision;
     let planTargetMode = null;
-    if (name === 'ExitPlanMode' && requestPlanApproval) {
-      decision = requestPlanApproval({ plan: input.plan || call.title || '' }).then((result) => {
-        planTargetMode = typeof result?.targetMode === 'string' ? result.targetMode : null;
-        return result?.approved === true;
+    if (name === 'ExitPlanMode') {
+      if (!requestPlanApproval || !planModes.length || !allowOption) return { outcome: { outcome: 'cancelled' } };
+      decision = requestPlanApproval({ plan: input.plan || call.title || '' }, { devinModes: planModes }).then((result) => {
+        if (result?.approved !== true || !planModes.includes(result.targetMode)) return false;
+        planTargetMode = resolveDevinMode(result.targetMode);
+        return true;
       });
     } else {
       decision = requestPermission(name, input, { signal: abortSignal, cwd });
@@ -306,14 +319,23 @@ export async function runDevinTurn({
     if (aborted || allowed === 'aborted') return { outcome: { outcome: 'cancelled' } };
     const chosen = allowed === true ? allowOption : rejectOption;
     if (!chosen) return { outcome: { outcome: 'cancelled' } };
-    // Leaving plan mode puts Devin in Code mode; a stronger posture picked in
-    // the approval dialog (e.g. Full Auto) is applied once the answer is out.
-    const nextMode = allowed === true && planTargetMode ? resolveDevinMode(planTargetMode) : null;
-    if (nextMode && nextMode !== 'accept-edits' && nextMode !== 'plan' && activeSessionId) {
-      setTimeout(() => {
-        client.request('session/set_config_option', { sessionId: activeSessionId, configId: 'mode', value: nextMode })
-          .catch((error) => log('set mode after plan approval failed:', error?.message || error));
-      }, 0);
+    // ACP leaves Plan in Code mode on approval. Send the selected mode after
+    // the permission reply, not before Devin processes the exit.
+    if (planTargetMode) {
+      modeSwitch = new Promise(resolve => setImmediate(resolve)).then(async () => {
+        if (aborted || !streaming) return;
+        const reply = await client.request('session/set_config_option', {
+          sessionId: activeSessionId, configId: 'mode', value: planTargetMode,
+        });
+        if (configOptionValue(findConfigOption(reply?.configOptions, 'mode')) !== planTargetMode) {
+          throw new Error(`Devin did not confirm ${planTargetMode} mode after plan approval.`);
+        }
+      }).catch(error => {
+        if (!aborted && streaming) {
+          emit.notice?.(error.message);
+          client.notify('session/cancel', { sessionId: activeSessionId });
+        }
+      });
     }
     return { outcome: { outcome: 'selected', optionId: chosen.optionId } };
   };
@@ -374,23 +396,25 @@ export async function runDevinTurn({
       activeSessionId = typeof session?.sessionId === 'string' ? session.sessionId : '';
       if (!activeSessionId) throw new Error('Devin did not return a session id');
     }
-    emit.sessionId(activeSessionId);
+    if (resumeId) emit.sessionId(resumeId);
     if (aborted) return { status: 'cancelled', sessionId: activeSessionId };
 
-    await applySessionConfig(client, activeSessionId, session?.configOptions, {
+    const options = await applySessionConfig(client, activeSessionId, session?.configOptions, {
       model: resolveDevinModel(model),
       effort: resolveDevinEffort(reasoningEffort),
       mode: resolveDevinMode(permissionMode),
-    }, log);
+    });
     if (aborted) return { status: 'cancelled', sessionId: activeSessionId };
+    const choices = configOptionChoices(findConfigOption(options, 'mode'));
+    planModes = ['default', 'auto', 'bypassPermissions'].filter(id =>
+      choices.some(choice => choice.value === resolveDevinMode(id)));
 
-    const prompt = [];
-    if (message) prompt.push({ type: 'text', text: message });
-    prompt.push(...images);
-    if (prompt.length === 0) prompt.push({ type: 'text', text: IMAGE_ONLY_PROMPT });
+    const prompt = [{ type: 'text', text: message.trim() ? message : IMAGE_ONLY_PROMPT }, ...images];
 
+    if (!resumeId) emit.sessionId(activeSessionId);
     streaming = true;
     const result = await client.request('session/prompt', { sessionId: activeSessionId, prompt }, { timeoutMs: 0 });
+    await modeSwitch;
     stopReason = typeof result?.stopReason === 'string' ? result.stopReason : 'end_turn';
     log('stopReason', stopReason);
     const notice = STOP_REASON_NOTICES[stopReason];
@@ -447,15 +471,17 @@ export async function sendMessage({
   permissionMode = '',
   attachments = [],
 }) {
+  const images = attachments.map(devinImageBlock);
+  const invalid = images.findIndex(image => !image);
+  if (invalid !== -1) {
+    emitSendError(`Invalid or unsupported Devin image (10 MiB max): ${attachments[invalid]?.fileName || 'attachment'}`, 'Devin');
+    return;
+  }
   beginStream();
   // Imported lazily: the module logs its IPC setup to stderr on load.
   const { requestPermissionFromJava, requestPlanApproval } = await import('../../permission-ipc.js');
 
-  const { blocks: images, errors: imageErrors } = buildImageBlocks(attachments, { maxBytes: MAX_IMAGE_BYTES });
-  for (const error of imageErrors) {
-    console.error('[Devin] image attachment skipped:', error);
-  }
-  const promptText = reformatFileLineReferences(message || '') || (images.length > 0 ? IMAGE_ONLY_PROMPT : '');
+  const promptText = reformatFileLineReferences(message);
   const workCwd = cwd && cwd !== 'undefined' && cwd !== 'null' ? cwd : process.cwd();
 
   let announced = '';
@@ -476,10 +502,10 @@ export async function sendMessage({
 
   // Plan approval does not support AbortSignal. A late dialog must not keep the turn alive.
   let openPlans = 0;
-  const askPlan = async (input) => {
+  const askPlan = async (input, options) => {
     openPlans += 1;
     try {
-      return await requestPlanApproval(input);
+      return await requestPlanApproval(input, options);
     } finally {
       openPlans -= 1;
     }

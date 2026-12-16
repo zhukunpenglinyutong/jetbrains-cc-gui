@@ -4,6 +4,8 @@
  * (Agent Client Protocol over stdio) child.
  */
 import { sendMessage as devinSendMessage } from '../services/devin/message-service.js';
+import { emitSendError, isNonEmptySessionId } from '../utils/marker-protocol.js';
+import { isDevinMode } from '../services/devin/devin-utils.js';
 import { listModels as devinListModels } from '../services/devin/models-service.js';
 import {
   deleteSession as devinDeleteSession,
@@ -18,20 +20,28 @@ import {
  * @param {object|null} stdinData
  */
 export async function handleDevinCommand(command, args, stdinData) {
+  if (['listSessions', 'getSessionMessages', 'deleteSession'].includes(command)) {
+    if (typeof stdinData?.cwd !== 'string' || !stdinData.cwd.trim()) {
+      throw new Error(`Devin ${command} requires the project directory on stdin.`);
+    }
+    if (command !== 'listSessions' && !isNonEmptySessionId(stdinData.sessionId)) {
+      throw new Error(`Devin ${command} requires a valid sessionId.`);
+    }
+  }
   switch (command) {
     case 'send': {
-      const input = stdinData && stdinData.message !== undefined
-        ? stdinData
-        : { message: args[0], sessionId: args[1], cwd: args[2], model: args[3], reasoningEffort: args[4] };
-      await devinSendMessage({
-        message: input.message ?? '',
-        sessionId: input.sessionId || '',
-        cwd: input.cwd || '',
-        model: input.model || '',
-        reasoningEffort: input.reasoningEffort || '',
-        permissionMode: input.permissionMode || '',
-        attachments: input.attachments || [],
-      });
+      // The IDE sends a complete envelope. Never reconstruct a lost follow-up
+      // from empty positional arguments or silently default its permissions.
+      if (!['message', 'sessionId', 'cwd', 'permissionMode'].every(key => typeof stdinData?.[key] === 'string')
+          || !stdinData.cwd.trim() || !isDevinMode(stdinData.permissionMode)
+          || (!stdinData.message.trim() && !stdinData.attachments?.length)
+          || (stdinData.sessionId !== '' && !isNonEmptySessionId(stdinData.sessionId))
+          || ['model', 'reasoningEffort'].some(key => key in stdinData && typeof stdinData[key] !== 'string')
+          || ('attachments' in stdinData && !Array.isArray(stdinData.attachments))) {
+        emitSendError('Missing or invalid Devin chat input on stdin.', 'Devin');
+        return;
+      }
+      await devinSendMessage(stdinData);
       break;
     }
 
@@ -40,24 +50,18 @@ export async function handleDevinCommand(command, args, stdinData) {
       break;
 
     case 'listSessions': {
-      const cwd = stdinData?.cwd || args[0] || process.cwd();
-      console.log(JSON.stringify(await devinListSessions(cwd)));
+      console.log(JSON.stringify(await devinListSessions(stdinData.cwd)));
       break;
     }
 
     case 'getSessionMessages': {
-      const sessionId = stdinData?.sessionId || args[0] || '';
-      const cwd = stdinData?.cwd || args[1] || process.cwd();
-      if (!sessionId) throw new Error('getSessionMessages requires sessionId');
-      const messages = await devinGetSessionMessages(sessionId, cwd);
+      const messages = await devinGetSessionMessages(stdinData.sessionId, stdinData.cwd);
       console.log(JSON.stringify({ success: true, messages }));
       break;
     }
 
     case 'deleteSession': {
-      const sessionId = stdinData?.sessionId || args[0] || '';
-      if (!sessionId) throw new Error('deleteSession requires sessionId');
-      console.log(JSON.stringify(await devinDeleteSession(sessionId, stdinData?.cwd || args[1] || '')));
+      console.log(JSON.stringify(await devinDeleteSession(stdinData.sessionId, stdinData.cwd)));
       break;
     }
 

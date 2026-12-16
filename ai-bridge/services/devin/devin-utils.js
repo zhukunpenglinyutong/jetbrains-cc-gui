@@ -50,9 +50,13 @@ export function resolveDevinModel(model) {
   return isFusionModel(trimmed) ? fusionLeadModel(trimmed) : trimmed;
 }
 
+export function isDevinMode(permissionMode) {
+  return typeof permissionMode === 'string' && Object.hasOwn(PERMISSION_MODE_TO_DEVIN, permissionMode.trim());
+}
+
 export function resolveDevinMode(permissionMode) {
   const key = typeof permissionMode === 'string' ? permissionMode.trim() : '';
-  return PERMISSION_MODE_TO_DEVIN[key] || PERMISSION_MODE_TO_DEVIN.default;
+  return isDevinMode(key) ? PERMISSION_MODE_TO_DEVIN[key] : PERMISSION_MODE_TO_DEVIN.default;
 }
 
 export function resolveDevinEffort(reasoningEffort) {
@@ -88,6 +92,19 @@ export function configOptionValue(option) {
   if (typeof current === 'string') return current;
   if (current && typeof current === 'object' && typeof current.value === 'string') return current.value;
   return null;
+}
+
+// ACP may encode the effective thought level in the model UID rather than
+// returning the representative UID from the model picker.
+export function confirmsModel(options, requested) {
+  const current = configOptionValue(findConfigOption(options, 'model'));
+  if (!requested) return !isFusionModel(current);
+  if (current === requested) return true;
+  const variant = current?.match(EFFORT_SUFFIX);
+  if (!variant || variant[1] !== requested.match(EFFORT_SUFFIX)?.[1]) return false;
+  const thought = findConfigOption(options, 'thought_level');
+  return configOptionValue(thought) === variant[2]
+    && configOptionChoices(thought).some(choice => choice.value === variant[2]);
 }
 
 /**

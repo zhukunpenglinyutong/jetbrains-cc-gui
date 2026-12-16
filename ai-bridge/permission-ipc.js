@@ -216,7 +216,7 @@ export async function requestAskUserQuestionAnswers(input) {
  * @param {Object} input - ExitPlanMode tool parameters (contains allowedPrompts)
  * @returns {Promise<Object>} - { approved: boolean, targetMode: string, message?: string }
  */
-export async function requestPlanApproval(input) {
+export async function requestPlanApproval(input, { devinModes } = {}) {
   const requestStartTime = Date.now();
   debugLog('PLAN_APPROVAL_START', 'Requesting plan approval', describeInputForLog(input));
 
@@ -239,6 +239,7 @@ export async function requestPlanApproval(input) {
       toolName: 'ExitPlanMode',
       plan,
       allowedPrompts,
+      ...(devinModes ? { devinModes } : {}),
       timestamp: new Date().toISOString(),
       cwd: process.cwd()
     };

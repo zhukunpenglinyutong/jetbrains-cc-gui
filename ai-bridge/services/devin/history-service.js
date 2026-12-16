@@ -20,7 +20,6 @@ import {
 } from './devin-utils.js';
 
 const REQUEST_TIMEOUT_MS = 60_000;
-const MAX_LIST_PAGES = 20;
 const MAX_TOOL_RESULT_CHARS = 20_000;
 
 function devinEnv() {
@@ -79,7 +78,8 @@ export async function listSessions(cwd, createClient = openClient) {
     let listed = false;
     for (const variant of cwdVariants(cwd)) {
       let cursor;
-      for (let page = 0; page < MAX_LIST_PAGES; page++) {
+      const seen = new Set();
+      while (true) {
         const params = { cwd: variant };
         if (cursor) params.cursor = cursor;
         let result;
@@ -97,8 +97,12 @@ export async function listSessions(cwd, createClient = openClient) {
             byId.set(session.sessionId, session);
           }
         }
-        cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined;
-        if (!cursor) break;
+        cursor = result.nextCursor;
+        if (cursor == null || cursor === '') break;
+        if (typeof cursor !== 'string' || seen.has(cursor)) {
+          throw new Error('Invalid or repeated Devin history cursor.');
+        }
+        seen.add(cursor);
       }
     }
     if (!listed && listError) throw listError;
@@ -121,6 +125,17 @@ function truncate(text, max) {
   return text.length > max ? `${text.slice(0, max)}\n… (truncated)` : text;
 }
 
+function messageId(update) {
+  return update.messageId ?? update._meta?.['cognition.ai/eventId'];
+}
+
+// Keep image-only turns visible in both the transcript and text exports
+// without embedding unbounded base64 data in a history response.
+function replayText(content) {
+  if (Array.isArray(content)) return content.map(replayText).join('');
+  return content?.type === 'image' ? '[Image attachment]' : contentBlockText(content);
+}
+
 /**
  * Convert replayed `session/update` payloads into Claude-shaped history
  * messages (`{ type, uuid, timestamp, message: { role, content } }`).
@@ -135,9 +150,9 @@ export function buildHistoryMessages(updates, sessionId = 'devin') {
   let open = null;
   let counter = 0;
 
-  const nextUuid = (meta, kind) => {
+  const nextUuid = (update, kind) => {
     counter += 1;
-    const eventId = meta?.['cognition.ai/eventId'];
+    const eventId = messageId(update);
     return `devin-${sessionId}-${eventId != null ? `${eventId}-` : ''}${kind}-${counter}`;
   };
   const timestampOf = (update) => {
@@ -147,7 +162,7 @@ export function buildHistoryMessages(updates, sessionId = 'devin') {
   const push = (type, role, block, update, kind) => {
     const message = {
       type,
-      uuid: nextUuid(update?._meta, kind),
+      uuid: nextUuid(update, kind),
       message: { role, content: [block] },
     };
     const timestamp = timestampOf(update);
@@ -159,37 +174,21 @@ export function buildHistoryMessages(updates, sessionId = 'devin') {
   for (const update of Array.isArray(updates) ? updates : []) {
     if (!update || typeof update !== 'object') continue;
     switch (update.sessionUpdate) {
-      case 'user_message_chunk': {
-        const text = contentBlockText(update.content);
-        if (!text) break;
-        const eventId = update._meta?.['cognition.ai/eventId'];
-        if (open?.kind === 'user' && open.eventId === eventId) {
-          open.block.text += text;
-        } else {
-          const message = push('user', 'user', { type: 'text', text }, update, 'user');
-          open = { kind: 'user', eventId, block: message.message.content[0] };
-        }
-        break;
-      }
-      case 'agent_message_chunk': {
-        const text = contentBlockText(update.content);
-        if (!text) break;
-        if (open?.kind === 'text') {
-          open.block.text += text;
-        } else {
-          const message = push('assistant', 'assistant', { type: 'text', text }, update, 'text');
-          open = { kind: 'text', block: message.message.content[0] };
-        }
-        break;
-      }
+      case 'user_message_chunk':
+      case 'agent_message_chunk':
       case 'agent_thought_chunk': {
-        const text = contentBlockText(update.content);
+        const text = replayText(update.content);
         if (!text) break;
-        if (open?.kind === 'thinking') {
-          open.block.thinking += text;
+        const role = update.sessionUpdate === 'user_message_chunk' ? 'user' : 'assistant';
+        const type = update.sessionUpdate === 'agent_thought_chunk' ? 'thinking' : 'text';
+        const kind = role === 'user' ? 'user' : type;
+        const id = messageId(update);
+        if (open?.kind === kind && open.id === id) {
+          open.block[type] += text;
         } else {
-          const message = push('assistant', 'assistant', { type: 'thinking', thinking: text }, update, 'thinking');
-          open = { kind: 'thinking', block: message.message.content[0] };
+          const block = { type, [type]: text };
+          push(role, role, block, update, kind);
+          open = { kind, id, block };
         }
         break;
       }
