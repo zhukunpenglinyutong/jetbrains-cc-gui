@@ -21,7 +21,9 @@ The model prices in `src/main/resources/usage/prices.json` are an offline subset
 
 ## Sharing usage
 
-The share dialog freezes the selected report while it is open. All three color schemes include estimated cost, source distribution, the CC GUI logo and a static QR code for [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/29342-cc-gui-claude-or-codex-). The preview uses the same 3× PNG sent to the IDE. No upload is involved.
+The share dialog keeps the selected source and a snapshot of the usage data. Day, Week, Month and Total update the preview, copied summary and CSV without changing the dashboard filter or the selected color scheme. Opening from a custom range also lets you return to those dates in the dialog.
+
+All three color schemes include estimated cost, source distribution, the CC GUI logo and a static QR code for [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/29342-cc-gui-claude-or-codex-). The preview uses the same 3× PNG sent to the IDE. No upload is involved.
 
 `usage_export` accepts the existing `{id, csv}` request or `{id, action, png}` with action `copy` or `save` and base64 PNG bytes. The IDE decodes the bounded image before passing it to the clipboard or writing it through the save dialog. The callback `onUsageExport(id, success)` receives `null` for a cancelled save.
 

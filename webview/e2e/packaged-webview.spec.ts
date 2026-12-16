@@ -208,6 +208,11 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
         const click = (name: string) => root.getByRole('button', {name, exact: true}).first().click();
         const showSync = page.getByRole('button', { name: 'Show sync panel', exact: true });
         const syncPanel = root.locator('.syncSlot');
+        const openShare = () => page.getByRole('button', { name: 'Share image', exact: true }).click();
+        const share = root.locator('dialog.usageShare');
+        const preview = share.locator('.posterPreview img');
+        const ranges = share.locator('.posterPeriods');
+        const selectRange = (name: string) => ranges.getByRole('button', {name, exact: true}).click();
         const tip = root.getByRole('tooltip');
         const checkTip = async (value: string) => {
           await expect(tip).toContainText(value);
@@ -283,6 +288,11 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await root.locator('.plot button').last().hover();
           await checkTip('479.37K Token');
           await expect(tip).not.toContainText('Antigravity');
+          await openShare();
+          await selectRange('Week');
+          await expect(preview).toHaveAttribute('alt', / · Codex\n5,948,152 Token · 70 chats/);
+          await page.keyboard.press('Escape');
+          await expect(root.locator('.filter')).toContainText('Codex');
           await root.locator('.legend button').first().click();
           await expect(root.locator('.filter')).toContainText('All sources');
           await root.locator('.chartHead .group button').last().click();
@@ -357,14 +367,23 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await root.locator('.detailPanel .iconBtn').hover();
           await checkTip('Export CSV');
           await click('Export CSV');
-          const share = root.locator('dialog.usageShare');
-          const preview = share.locator('.posterPreview img');
           await expect(preview).toBeVisible();
           await expect(share.getByRole('switch')).toHaveCount(0);
           await expect(share.getByRole('checkbox')).toHaveCount(0);
           await expect(preview).toHaveAttribute('alt', /89,938,432 Token · 640 chats/);
           await expect(preview).not.toHaveAttribute('alt', /private-project/);
           await expect(share).not.toContainText('private-project');
+          await expect(ranges.getByRole('button')).toHaveText(['Day', 'Week', 'Month', 'Total']);
+          await expect(ranges.getByText('Total')).toHaveAttribute('aria-pressed', 'true');
+          const total = await preview.getAttribute('src');
+          await selectRange('Day');
+          await expect(preview).toHaveAttribute('alt', /1,917,472 Token · 40 chats/);
+          expect(await preview.getAttribute('src') !== total).toBe(true);
+          await selectRange('Month');
+          const dayOfMonth = await page.evaluate(() => new Date().getDate());
+          await expect(preview).toHaveAttribute('alt', new RegExp(' · ' + 40 * Math.min(dayOfMonth, 16) + ' chats'));
+          await selectRange('Week');
+          await expect(preview).toHaveAttribute('alt', /23,792,608 Token · 280 chats/);
           await page.screenshot({path: testInfo.outputPath('usage-share.png')});
           await share.locator('.posterMore').click();
           await share.getByRole('button', {name:'Export CSV'}).click();
@@ -374,6 +393,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           });
           const csv = await lastExport();
           expect(csv.csv).not.toContain('private-project');
+          expect(csv.csv.split('\r\n')).toHaveLength(7);
           await page.evaluate(id => window.onUsageExport?.(id, null), csv.id);
           const warm = await preview.getAttribute('src');
           const box = (await preview.boundingBox())!;
@@ -384,6 +404,9 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await expect(share.getByRole('button', {name: 'Light', exact: true})).toHaveAttribute('aria-pressed', 'true');
           await expect(share.locator('.posterViewer')).toBeHidden();
           await click('Dark');
+          await selectRange('Total');
+          await expect(preview).toHaveAttribute('alt', /89,938,432 Token · 640 chats/);
+          await expect(share.getByRole('button', {name:'Dark'})).toHaveAttribute('aria-pressed', 'true');
           await expect.poll(() => preview.getAttribute('src')).not.toBe(warm);
           await preview.click();
           await expect(share.locator('.posterViewer')).toBeVisible();
@@ -405,11 +428,16 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
             await page.evaluate(id => window.onUsageExport?.(id, true), out.id);
           }
           await page.keyboard.press('Escape');
-          await page.getByRole('button', {name:'Share image', exact:true}).click();
+          await openShare();
           await expect(preview).toBeVisible();
           await page.evaluate(() => window.applyIdeaLanguageConfig?.({language:'zh'}));
           await expect(share.getByRole('heading')).toHaveText('分享图片');
+          await page.setViewportSize({width:400,height:928});
+          await selectRange('日');
+          await expect(preview).toHaveAttribute('alt', /1,917,472 Token · 40 次对话/);
+          await page.screenshot({path: testInfo.outputPath('usage-share-day-zh.png')});
           await page.setViewportSize({width:320,height:568});
+          await expect(ranges.getByText('总计')).toBeInViewport({ratio:1});
           await expect(share.getByRole('button', {name:'复制图片'})).toBeInViewport({ratio:1});
           await page.screenshot({path: testInfo.outputPath('usage-share-zh.png')});
           await share.locator('.posterFit').click();
@@ -426,6 +454,8 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await page.evaluate(() => window.applyIdeaLanguageConfig?.({language:'en'}));
           await page.setViewportSize({width:320,height:900});
           await page.keyboard.press('Escape');
+          await expect(root.locator('.topline').getByText('Total')).toHaveAttribute('aria-pressed','true');
+          expect(await page.evaluate(() => localStorage.getItem('ccgui.usage.timeRange'))).toBe('{"period":"total"}');
         } else {
           await expect(root.getByRole('button', {name: 'Day', exact: true})).toHaveAttribute('aria-pressed', 'true');
           await expect(root.locator('.plot button')).toHaveCount(24);
@@ -435,6 +465,14 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await click('Custom');
           await root.getByLabel('Start date').fill('2025-02-03');
           await root.getByLabel('End date').fill('2025-02-09');
+          await expect(root.locator('.date.dim')).toContainText('2025-02-03 – 2025-02-09');
+          await openShare();
+          await expect(ranges.getByText('Custom')).toHaveAttribute('aria-pressed','true');
+          await selectRange('Day');
+          await expect(preview).toHaveAttribute('alt', /1,917,472 Token · 40 chats/);
+          await selectRange('Custom');
+          await expect(preview).toHaveAttribute('alt', /2025-02-03 – 2025-02-09/);
+          await page.keyboard.press('Escape');
           await back.click();
           await expect(page.getByRole('heading', { name: 'Basic Configuration' })).toBeVisible();
           await page.setViewportSize({ width: 1280, height: 900 });

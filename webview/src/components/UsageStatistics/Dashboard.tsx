@@ -25,10 +25,11 @@ interface Props {
   filter: Filter;
   setFilter: Dispatch<SetStateAction<Filter>>;
   share: number;
+  openShare: () => MessagePort;
 }
 
 type Popup = 'sources' | 'estimate' | 'share' | 'trend' | Totals;
-export const Dashboard = memo(function Dashboard({ report, filter, setFilter, share }: Props) {
+export const Dashboard = memo(function Dashboard({ report, filter, setFilter, share, openShare }: Props) {
   const { t } = useTranslation(undefined, { keyPrefix: 'usage' });
   const [cost, setCost] = useState(0);
   const [metric, setMetric] = useState(0);
@@ -264,7 +265,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
       >
         {popup === 'share' ? (
           <Suspense fallback={<h3 id="usage-title">{t('share')}</h3>}>
-            <ShareSheet report={report} caption={caption} close={() => show(null)} />
+            <ShareSheet report={report} openShare={openShare} close={() => show(null)} />
           </Suspense>
         ) : (
           <>

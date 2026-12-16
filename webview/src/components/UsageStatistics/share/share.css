@@ -41,19 +41,64 @@
 .usageShare .posterMore {grid-column: 3}
 .usageShare .posterPreview {
   display: grid;
-  place-items: center;
-  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  grid-template-rows: auto minmax(0,1fr);
   min-height: 0;
-  padding: clamp(8px,2.4cqh,22px) clamp(12px,4cqw,22px);
+  min-width: 0;
+  padding: 4px clamp(10px,3.5cqw,22px) clamp(8px,2cqh,18px);
   background: #f2f2f4;
+}
+.usageShare .posterPeriods {
+  display: flex;
+  align-items: stretch;
+  justify-self: end;
+  max-width: 100%;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  position: relative;
+}
+.usageShare .posterPeriods::before {
+  content: "";
+  position: absolute;
+  inset: 5px 0;
+  background: #e5e5e9;
+  border-radius: inherit;
+}
+.usageShare .posterPeriods button {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 auto;
+  min-width: 44px;
+  padding: 0 10px;
+  color: #62636b;
+  font-size: 13px;
+  font-weight: 500;
+}
+.usageShare .posterPeriods button[aria-pressed=true] {color: #202023; font-weight: 600}
+.usageShare .posterPeriods button[aria-pressed=true]::before {
+  content: "";
+  position: absolute;
+  inset: 8px 3px;
+  z-index: -1;
+  background: white;
+  border-radius: 7px;
+  box-shadow: 0 1px 3px #0002;
+}
+.usageShare .posterCanvas {
+  display: grid;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  place-items: center;
   touch-action: pan-y pinch-zoom;
 }
-.usageShare .poster .posterPreview button {
+.usageShare .poster .posterCanvas button {
   height: 100%;
   width: 100%;
   min-height: 0;
   touch-action: pan-y pinch-zoom;
   cursor: zoom-in;
+}
+.usageShare .poster .posterCanvas button:disabled {
+  cursor: progress;
+  transition: opacity .12s ease-out .12s;
 }
 .usageShare .posterPreview img {
   display: block;
@@ -121,7 +166,7 @@
 .usageShare .posterScroll[data-fit=true] img {max-width: 100%; max-height: 100%; width: auto; height: auto; cursor: zoom-in}
 .usageShare .posterToast {
   position: absolute;
-  top: 62px;
+  top: 106px;
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
@@ -144,6 +189,7 @@
   .usageShare .posterStyles button,.usageShare .posterActions button {font-size: 13px; gap: 4px}
 }
 @container share (max-height: 550px) {
+  .usageShare .posterPeriods {margin-bottom: 0}
   .usageShare .posterControls {gap: 8px; padding-block: 8px}
   .usageShare .posterHeading {padding-block: 0}
 }

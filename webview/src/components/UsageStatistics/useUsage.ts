@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { sendBridgeEvent, sendToJava } from '../../utils/bridge';
 import ReportWorker from './report.worker?worker&inline';
 import { iso, type Report, type Source, type Update } from './data';
@@ -14,6 +14,12 @@ export function useUsage() {
   const request = useRef('');
   const scope = useRef<Source | undefined>(undefined);
   const published = useRef(false);
+
+  const openShare = useCallback(() => {
+    const { port1, port2 } = new MessageChannel();
+    worker.current!.postMessage({ share: port2 }, [port2]);
+    return port1;
+  }, []);
 
   function stop() {
     if (request.current) sendToJava('usage_stop', { id: request.current });
@@ -107,5 +113,5 @@ export function useUsage() {
       worker.current = null;
     };
   }, []);
-  return { status, report, filter, setFilter, sync, pause, retry };
+  return { status, report, filter, setFilter, sync, pause, retry, openShare };
 }

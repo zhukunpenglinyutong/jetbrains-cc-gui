@@ -160,6 +160,7 @@ export function aggregate(rows: Row[], filter: Filter) {
     trend.push(group);
   }
   return {
+    filter,
     from,
     to,
     first,
@@ -180,7 +181,9 @@ export function aggregate(rows: Row[], filter: Filter) {
   };
 }
 
-export function csv(report: Report) {
+export type ShareReport = Pick<Report, 'filter' | 'from' | 'to' | 'source' | 'info' | 'providers' | 'trend' | 'daily'>;
+
+export function csv(report: ShareReport) {
   return report.daily
     .map((v) =>
       [

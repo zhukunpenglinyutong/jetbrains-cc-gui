@@ -1,5 +1,5 @@
 import brand from './cc-gui.svg?inline';
-import { amount, chats, color, money, pct, type Report } from '../data';
+import { amount, chats, color, money, pct, type ShareReport } from '../data';
 import warm from './warm.png?inline';
 import plain from './plain.png?inline';
 import dark from './dark.png?inline';
@@ -13,7 +13,7 @@ export const styles = [
 ] as const;
 
 // Only expose aggregate values to the renderer. The unfiltered stacks can include other sources.
-export function posterData({ info, from, to, source, providers, trend }: Report) {
+export function posterData({ info, from, to, source, providers, trend }: ShareReport) {
   const rows = providers.flatMap(({ name }) => {
     const entry = info.stacks[name];
     return entry ? [{ name, tokens: amount(entry.n), share: pct(entry.n, info.n), ratio: info.n ? entry.n / info.n : 0 }] : [];

@@ -1,29 +1,34 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Copy, Download, Ellipsis, Maximize2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { copyToClipboard } from '../../../utils/copyUtils';
 import { Logo } from '../common';
-import { csv, iso, type Report } from '../data';
+import { csv, iso, type ShareReport } from '../data';
+import { periods } from '../timeRange';
 import { drawPoster, loadArtwork, posterData, styles } from './poster';
 import './share.css';
 
 interface Props {
-  report: Report;
-  caption: string;
+  report: ShareReport;
+  openShare: () => MessagePort;
   close: () => void;
 }
 
 type Action = 'copy' | 'save' | 'csv';
 type Position = { x: number; y: number };
 
-export default function ShareSheet({ report, caption, close }: Props) {
+export default function ShareSheet({ report: initial, openShare, close }: Props) {
   const { t } = useTranslation(undefined, { keyPrefix: 'usage' });
-  // A background sync must not change the report between preview and export.
-  const [snapshot] = useState(() => ({ report, caption, data: posterData(report) }));
-  const { data } = snapshot;
+  const [{ period, report }, setRange] = useState(() => ({ period: initial.filter.period, report: initial }));
+  const channel = useRef<MessagePort | null>(null);
+  const waiting = period !== report.filter.period;
+  const data = useMemo(() => posterData(report), [report]);
+  const range = report.from === report.to ? report.from : report.from + ' – ' + report.to;
+  // Only offer the original custom range when the user entered from a custom report.
+  const [choices] = useState(() => periods[initial.filter.period] === 'custom' ? periods : periods.slice(0, -1));
   const [style, setStyle] = useState(0);
-  const [image, setImage] = useState('');
+  const [poster, setPoster] = useState<{ report: ShareReport; style: number; src: string; summary: string }>();
   const [failed, setFailed] = useState(false);
   const [more, setMore] = useState(false);
   const [viewer, setViewer] = useState<Position | 'fit' | null>(null);
@@ -38,32 +43,59 @@ export default function ShareSheet({ report, caption, close }: Props) {
   const dragged = useRef(false);
   const summary = [
     'CC GUI · ' + t('title'),
-    snapshot.caption,
-    snapshot.report.info.n.toLocaleString() + ' Token · ' + t('chatCount', { n: data.chats }),
+    range + ' · ' + (report.source || t('all')),
+    report.info.n.toLocaleString() + ' Token · ' + t('chatCount', { n: data.chats }),
     t('estimate') + ' ' + data.cost,
   ].join('\n');
+  // Keep the last preview on screen during a redraw, but only export the selected range and style.
+  const image = !waiting && poster?.report === report && poster.style === style && poster.summary === summary
+    ? poster.src : '';
+
+  useEffect(() => {
+    const port = openShare();
+    channel.current = port;
+    port.onmessage = ({ data: result }: MessageEvent<ShareReport>) => {
+      setRange(current => current.period === result.filter.period ? { period: current.period, report: result } : current);
+    };
+    return () => {
+      port.postMessage(null);
+      port.close();
+      channel.current = null;
+    };
+  }, [openShare]);
+
+  function changePeriod(next: number) {
+    if (next === period) return;
+    setFeedback('');
+    setRange({ period: next, report });
+    if (next !== report.filter.period) channel.current?.postMessage({ ...report.filter, period: next });
+  }
+
+  // The provider list and its order can change when the date range changes.
+  useEffect(() => {
+    artwork.current = loadArtwork(icons.current!);
+  }, [data]);
 
   useEffect(() => {
     let active = true;
-    artwork.current ??= loadArtwork(icons.current!);
-    artwork.current.then(images => {
+    artwork.current!.then(images => {
       if (!active) return;
       const png = drawPoster(data, {
-        title: snapshot.report.from === iso(new Date()) && snapshot.report.from === snapshot.report.to
+        title: report.from === iso(new Date()) && report.from === report.to
           ? t('todayUsage') : t('title'),
         summary: t('chatCount', { n: data.chats }) + '   ·   ' + t('estimate') + ' ' + data.cost,
         trend: t('trend'), peak: t('peak'), sources: t('sourceMix'), empty: t('empty'), scan: t('scanPlugin'),
       }, style, images);
       setFailed(false);
-      setImage(png);
+      setPoster({ report, style, src: png, summary });
     }).catch(() => {
       if (active) {
-        setImage('');
+        setPoster(undefined);
         setFailed(true);
       }
     });
     return () => { active = false; };
-  }, [snapshot, data, style, t]);
+  }, [report, data, style, summary, t]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -75,8 +107,9 @@ export default function ShareSheet({ report, caption, close }: Props) {
 
   function exportUsage(action: Action) {
     if (more) dismiss();
+    if (waiting || (action !== 'csv' && !image)) return;
     const id = crypto.randomUUID();
-    const payload = action === 'csv' ? { id, csv: csv(snapshot.report) } :
+    const payload = action === 'csv' ? { id, csv: csv(report) } :
       { id, action, png: image.slice(image.indexOf(',') + 1) };
     setBusy(true);
     setFeedback('');
@@ -128,31 +161,40 @@ export default function ShareSheet({ report, caption, close }: Props) {
           <button className="posterFit" aria-label={t('fitImage')} disabled={!image} onClick={() => setViewer('fit')}><Maximize2 /></button>
           <button className="posterMore" ref={menuButton} aria-label={t('more')} aria-expanded={more} onClick={() => setMore(true)}><Ellipsis /></button>
         </div>
-        <div className="posterPreview"
-          onPointerDown={e => {
-            swipe.current = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
-            dragged.current = false;
-          }}
-          onPointerCancel={() => { swipe.current = null; }}
-          onPointerUp={e => {
-            const start = swipe.current;
-            swipe.current = null;
-            if (!start) return;
-            const dx = e.clientX - start.x;
-            if (Math.abs(dx) < 42 || Math.abs(dx) < Math.abs(e.clientY - start.y) * 1.6) return;
-            dragged.current = true;
-            setStyle(i => (i + (dx < 0 ? 1 : -1) + styles.length) % styles.length);
-          }}
-        >
-          {failed ? <span role="alert">{t('exportError')}</span> : image ? (
-            <button onClick={e => {
-              if (e.detail && (dragged.current || e.target !== preview.current)) return;
-              const r = preview.current!.getBoundingClientRect();
-              setViewer(e.detail ? { x: (e.clientX - r.x) / r.width, y: (e.clientY - r.y) / r.height } : 'fit');
-            }}>
-              <img ref={preview} src={image} alt={summary} draggable={false} />
-            </button>
-          ) : <span role="status">…</span>}
+        <div className="posterPreview">
+          <div className="posterPeriods" role="group" aria-label={t('date')}>
+            {choices.map((key, index) => (
+              <button key={key} aria-pressed={period === index} onClick={() => changePeriod(index)}>
+                {t(key)}
+              </button>
+            ))}
+          </div>
+          <div className="posterCanvas" aria-busy={!image && !failed}
+            onPointerDown={e => {
+              swipe.current = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+              dragged.current = false;
+            }}
+            onPointerCancel={() => { swipe.current = null; }}
+            onPointerUp={e => {
+              const start = swipe.current;
+              swipe.current = null;
+              if (!start) return;
+              const dx = e.clientX - start.x;
+              if (Math.abs(dx) < 42 || Math.abs(dx) < Math.abs(e.clientY - start.y) * 1.6) return;
+              dragged.current = true;
+              setStyle(i => (i + (dx < 0 ? 1 : -1) + styles.length) % styles.length);
+            }}
+          >
+            {failed ? <span role="alert">{t('exportError')}</span> : poster ? (
+              <button disabled={!image} onClick={e => {
+                if (e.detail && (dragged.current || e.target !== preview.current)) return;
+                const r = preview.current!.getBoundingClientRect();
+                setViewer(e.detail ? { x: (e.clientX - r.x) / r.width, y: (e.clientY - r.y) / r.height } : 'fit');
+              }}>
+                <img ref={preview} src={poster.src} alt={poster.summary} draggable={false} />
+              </button>
+            ) : <span role="status">…</span>}
+          </div>
         </div>
         <div className="posterControls">
           <div className="posterStyles">
@@ -168,21 +210,21 @@ export default function ShareSheet({ report, caption, close }: Props) {
           </div>
           <div className="posterWide">
             <p>{t('privacy')}</p>
-            <button onClick={copySummary}>{t('copy')}</button>
-            <button disabled={busy} onClick={() => exportUsage('csv')}>{t('export')}</button>
+            <button disabled={waiting} onClick={copySummary}>{t('copy')}</button>
+            <button disabled={busy || waiting} onClick={() => exportUsage('csv')}>{t('export')}</button>
           </div>
         </div>
       </div>
       {more && (
         <div className="posterOverlay" onClick={e => { if (e.target === e.currentTarget) dismiss(); }}>
           <div className="posterMenu">
-            <button autoFocus onClick={copySummary}><Copy />{t('copy')}</button>
-            <button disabled={busy} onClick={() => exportUsage('csv')}><Download />{t('export')}</button>
+            <button autoFocus disabled={waiting} onClick={copySummary}><Copy />{t('copy')}</button>
+            <button disabled={busy || waiting} onClick={() => exportUsage('csv')}><Download />{t('export')}</button>
             <p>{t('privacy')}</p>
           </div>
         </div>
       )}
-      {viewer && (
+      {viewer && poster && (
         <div className="posterViewer">
           <div className="row between">
             <button autoFocus aria-label={t('close')} onClick={dismiss}><ArrowLeft /></button>
@@ -207,7 +249,7 @@ export default function ShareSheet({ report, caption, close }: Props) {
               setViewer(viewer !== 'fit' ? 'fit' : { x: (e.clientX - r.x) / r.width, y: (e.clientY - r.y) / r.height });
             }}
           >
-            <img src={image} alt={summary} draggable={false} />
+            <img src={poster.src} alt={poster.summary} draggable={false} />
           </div>
         </div>
       )}

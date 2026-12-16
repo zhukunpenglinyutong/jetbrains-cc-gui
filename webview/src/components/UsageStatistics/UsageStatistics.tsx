@@ -251,7 +251,13 @@ export default function UsageStatistics() {
             </div>
           </div>
           {report ? (
-            <Dashboard report={report} filter={usage.filter} setFilter={usage.setFilter} share={share} />
+            <Dashboard
+              report={report}
+              filter={usage.filter}
+              setFilter={usage.setFilter}
+              share={share}
+              openShare={usage.openShare}
+            />
           ) : (
             <section className="panel">
               <div className="empty">
