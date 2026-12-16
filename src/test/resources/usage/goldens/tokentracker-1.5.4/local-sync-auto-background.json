@@ -1,0 +1,17 @@
+{
+  "id": "local-sync-auto-background",
+  "request": {
+    "method": "POST",
+    "path": "/functions/tokentracker-local-sync",
+    "query": {},
+    "body": {
+      "auto": true,
+      "background": true,
+      "allLocalSources": true
+    }
+  },
+  "status": 200,
+  "body": {
+    "ok": true
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "id": "summary-utc-narrow",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-usage-summary",
+    "query": {
+      "from": "2026-03-11",
+      "to": "2026-03-16",
+      "tz": "UTC",
+      "tz_offset_minutes": "0",
+      "rolling": "1"
+    }
+  },
+  "status": 200,
+  "body": {
+    "from": "2026-03-11",
+    "to": "2026-03-16",
+    "days": 3,
+    "scope": "all",
+    "excluded_sources": [],
+    "totals": {
+      "total_tokens": 14670,
+      "billable_total_tokens": 14670,
+      "total_cost_usd": "0.023400",
+      "input_tokens": 1820,
+      "output_tokens": 1350,
+      "cached_input_tokens": 10300,
+      "cache_creation_input_tokens": 1200,
+      "reasoning_output_tokens": 0,
+      "conversation_count": 3
+    },
+    "rolling": {
+      "last_7d": {
+        "from": "2026-03-14",
+        "to": "2026-03-20",
+        "active_days": 3,
+        "totals": {
+          "billable_total_tokens": 17380,
+          "conversation_count": 3
+        }
+      },
+      "last_30d": {
+        "from": "2026-02-19",
+        "to": "2026-03-20",
+        "active_days": 6,
+        "totals": {
+          "billable_total_tokens": 40306,
+          "conversation_count": 7
+        },
+        "avg_per_active_day": 6718
+      }
+    }
+  }
+}

@@ -1,0 +1,2696 @@
+{
+  "id": "heatmap-kolkata",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-usage-heatmap",
+    "query": {
+      "weeks": "52",
+      "to": "2026-03-20",
+      "week_starts_on": "sun",
+      "tz": "Asia/Kolkata",
+      "tz_offset_minutes": "330"
+    }
+  },
+  "status": 200,
+  "body": {
+    "from": "2025-03-22",
+    "to": "2026-03-20",
+    "scope": "all",
+    "excluded_sources": [],
+    "week_starts_on": "sun",
+    "active_days": 7,
+    "streak_days": 0,
+    "weeks": [
+      [
+        {
+          "day": "2025-03-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-03-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-03-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-03-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-03-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-03-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-03-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-03-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-03-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-03-31",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-04-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-04-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-04-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-04-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-04-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-05-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-05-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-05-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-05-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-05-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-05-31",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-06-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-06-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-06-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-06-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-06-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-07-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-07-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-07-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-07-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-07-31",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-08-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-08-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-08-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-08-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-08-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-08-31",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-09-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-09-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-09-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-09-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-09-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-10-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-10-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-10-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-10-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-10-31",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-11-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-11-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-11-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-11-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-11-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-11-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-12-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-12-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-12-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2025-12-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2025-12-31",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-01-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-01-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-01-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-01-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-29",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-01-30",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-01-31",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-01",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-02-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-10",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-11",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-12",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-02-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-15",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-16",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-20",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-02-21",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-22",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-23",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-24",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-25",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-26",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-02-27",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-02-28",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-01",
+          "total_tokens": 261,
+          "billable_total_tokens": 261,
+          "level": 1,
+          "models": {
+            "claude-haiku-4-5-20251001": 261
+          }
+        },
+        {
+          "day": "2026-03-02",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-03",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-04",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-05",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-06",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-03-07",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-08",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-09",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-10",
+          "total_tokens": 10440,
+          "billable_total_tokens": 10440,
+          "level": 4,
+          "models": {
+            "claude-sonnet-4-5-20250929": 8360,
+            "claude-haiku-4-5-20251001": 2080
+          }
+        },
+        {
+          "day": "2026-03-11",
+          "total_tokens": 5505,
+          "billable_total_tokens": 5505,
+          "level": 3,
+          "models": {
+            "claude-sonnet-4-5-20250929": 5505
+          }
+        },
+        {
+          "day": "2026-03-12",
+          "total_tokens": 6720,
+          "billable_total_tokens": 6720,
+          "level": 3,
+          "models": {
+            "unknown": 0,
+            "claude-sonnet-4-5-20250929": 6720
+          }
+        },
+        {
+          "day": "2026-03-13",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        }
+      ],
+      [
+        {
+          "day": "2026-03-14",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-15",
+          "total_tokens": 4400,
+          "billable_total_tokens": 4400,
+          "level": 2,
+          "models": {
+            "claude-haiku-4-5-20251001": 4400
+          }
+        },
+        {
+          "day": "2026-03-16",
+          "total_tokens": 3550,
+          "billable_total_tokens": 3550,
+          "level": 2,
+          "models": {
+            "unknown": 0,
+            "claude-sonnet-4-5-20250929": 3550
+          }
+        },
+        {
+          "day": "2026-03-17",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-18",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-19",
+          "total_tokens": 0,
+          "billable_total_tokens": 0,
+          "level": 0,
+          "models": null
+        },
+        {
+          "day": "2026-03-20",
+          "total_tokens": 9430,
+          "billable_total_tokens": 9430,
+          "level": 4,
+          "models": {
+            "claude-sonnet-4-5-20250929": 9430
+          }
+        }
+      ]
+    ],
+    "total_cost_usd": 0.0642656
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "local-sync-manual",
+  "request": {
+    "method": "POST",
+    "path": "/functions/tokentracker-local-sync",
+    "query": {},
+    "body": {}
+  },
+  "status": 200,
+  "body": {
+    "ok": true
+  }
+}

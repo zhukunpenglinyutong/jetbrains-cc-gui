@@ -1,0 +1,676 @@
+{
+  "schemaVersion": 1,
+  "spec": "docs/feat/usage-tracking.md",
+  "now": "2026-03-20T12:00:00Z",
+  "corpus": {
+    "dir": "corpus",
+    "roots": [
+      { "dir": "claude", "provider": "claude", "profile": "default" },
+      { "dir": "claude-work", "provider": "claude", "profile": "work" }
+    ],
+    "workspacePrefix": "/fixture/workspace/",
+    "projects": {
+      "alpha": { "cwd": "/fixture/workspace/alpha", "remote": "https://github.com/fixture-org/alpha.git" },
+      "beta": { "cwd": "/fixture/workspace/beta", "remote": "https://github.com/fixture-org/beta.git" }
+    }
+  },
+  "ledger": [
+    { "key": "msg_fixture_A1:req_fixture_A1", "timestamp": "2026-03-10T09:00:05.000Z", "model": "claude-sonnet-4-5-20250929", "project": "alpha", "profile": "default", "input": 100, "output": 200, "cacheCreation": 1000, "cacheRead": 3000, "total": 4300 },
+    { "key": "msg_fixture_A2:req_fixture_A2", "timestamp": "2026-03-10T09:30:10.000Z", "model": "claude-sonnet-4-5-20250929", "project": "alpha", "profile": "default", "input": 10, "output": 50, "cacheCreation": 0, "cacheRead": 4000, "total": 4060 },
+    { "key": "msg_fixture_A3:req_fixture_A3", "timestamp": "2026-03-10T18:45:00.000Z", "model": "claude-sonnet-4-5-20250929", "project": "alpha", "profile": "default", "input": 5, "output": 300, "cacheCreation": 200, "cacheRead": 5000, "total": 5505 },
+    { "key": "msg_fixture_S1:req_fixture_S1", "timestamp": "2026-03-10T09:15:00.000Z", "model": "claude-haiku-4-5-20251001", "project": "alpha", "profile": "default", "input": 400, "output": 100, "cacheCreation": 600, "cacheRead": 0, "total": 1100 },
+    { "key": "msg_fixture_S2:req_fixture_S2", "timestamp": "2026-03-10T09:16:00.000Z", "model": "claude-haiku-4-5-20251001", "project": "alpha", "profile": "default", "input": 300, "output": 80, "cacheCreation": 0, "cacheRead": 600, "total": 980 },
+    { "key": "msg_fixture_F1:req_fixture_F1", "timestamp": "2026-03-12T14:00:00.000Z", "model": "claude-sonnet-4-5-20250929", "project": "alpha", "profile": "default", "input": 20, "output": 400, "cacheCreation": 300, "cacheRead": 6000, "total": 6720 },
+    { "key": "msg_fixture_B1:req_fixture_B1", "timestamp": "2026-02-28T20:10:00.000Z", "model": "claude-haiku-4-5-20251001", "project": "beta", "profile": "default", "input": 50, "output": 60, "cacheCreation": 70, "cacheRead": 81, "total": 261 },
+    { "key": "msg_fixture_B2:req_fixture_B2", "timestamp": "2026-03-15T03:20:00.000Z", "model": "claude-haiku-4-5-20251001", "project": "beta", "profile": "default", "input": 1200, "output": 700, "cacheCreation": 0, "cacheRead": 2500, "total": 4400 },
+    { "key": "msg_fixture_B3:req_fixture_B3", "timestamp": "2026-03-19T22:10:00.000Z", "model": "claude-sonnet-4-5-20250929", "project": "beta", "profile": "default", "input": 30, "output": 900, "cacheCreation": 1500, "cacheRead": 7000, "total": 9430 },
+    { "key": "msg_fixture_W1:req_fixture_W1", "timestamp": "2026-03-16T10:00:00.000Z", "model": "claude-sonnet-4-5-20250929", "project": "beta", "profile": "work", "input": 600, "output": 250, "cacheCreation": 900, "cacheRead": 1800, "total": 3550 }
+  ],
+  "ignored": [
+    { "key": "msg_fixture_Z1:req_fixture_Z1", "reason": "all-zero usage (model <synthetic>)" },
+    { "key": "msg_fixture_N1:req_fixture_N1", "reason": "assistant line without usage" },
+    { "key": "msg_fixture_A1:req_fixture_A1", "reason": "second streamed line in the session, and both streamed lines copied into the fork" },
+    { "key": "msg_fixture_A2:req_fixture_A2", "reason": "forked copy of an already counted message" },
+    { "key": "msg_fixture_B2:req_fixture_B2", "reason": "copy in the work profile of a message already counted in the default profile" },
+    { "key": "msg_fixture_B3:req_fixture_B3", "reason": "second and third streamed lines of an already counted message" }
+  ],
+  "fields": {
+    "/api/local-auth": {
+      "token": "string"
+    },
+    "tokentracker-usage-summary": {
+      "totals": "object",
+      "totals.total_tokens": "numeric",
+      "totals.billable_total_tokens": "numeric",
+      "totals.total_cost_usd": "numeric",
+      "totals.conversation_count": "numeric",
+      "rolling": "object",
+      "rolling.last_7d.totals.billable_total_tokens": "numeric",
+      "rolling.last_30d.totals.billable_total_tokens": "numeric",
+      "rolling.last_30d.avg_per_active_day": "numeric"
+    },
+    "tokentracker-usage-daily": {
+      "from": "date?",
+      "to": "date?",
+      "data": "array",
+      "data[].day": "date",
+      "data[].total_tokens": "numeric",
+      "data[].billable_total_tokens": "numeric",
+      "data[].input_tokens": "numeric",
+      "data[].output_tokens": "numeric",
+      "data[].cached_input_tokens": "numeric",
+      "data[].cache_creation_input_tokens": "numeric",
+      "data[].reasoning_output_tokens": "numeric",
+      "data[].conversation_count": "numeric",
+      "data[].total_cost_usd": "numeric?",
+      "data[].models": "object?"
+    },
+    "tokentracker-usage-hourly": {
+      "day": "date?",
+      "data": "array",
+      "data[].hour": "hour",
+      "data[].total_tokens": "numeric",
+      "data[].billable_total_tokens": "numeric",
+      "data[].input_tokens": "numeric",
+      "data[].output_tokens": "numeric",
+      "data[].cached_input_tokens": "numeric",
+      "data[].cache_creation_input_tokens": "numeric",
+      "data[].reasoning_output_tokens": "numeric",
+      "data[].conversation_count": "numeric",
+      "data[].total_cost_usd": "numeric?",
+      "data[].models": "object?"
+    },
+    "tokentracker-usage-monthly": {
+      "from": "string?",
+      "to": "date?",
+      "data": "array",
+      "data[].month": "month",
+      "data[].total_tokens": "numeric",
+      "data[].billable_total_tokens": "numeric",
+      "data[].input_tokens": "numeric",
+      "data[].output_tokens": "numeric",
+      "data[].cached_input_tokens": "numeric",
+      "data[].cache_creation_input_tokens": "numeric",
+      "data[].reasoning_output_tokens": "numeric",
+      "data[].conversation_count": "numeric",
+      "data[].total_cost_usd": "numeric?",
+      "data[].models": "object?"
+    },
+    "tokentracker-usage-heatmap": {
+      "to": "date",
+      "active_days": "numeric",
+      "weeks": "array",
+      "weeks[]": "array",
+      "weeks[][]": "object|null",
+      "weeks[][].day": "date",
+      "weeks[][].total_tokens": "numeric",
+      "weeks[][].billable_total_tokens": "numeric",
+      "weeks[][].level": "numeric",
+      "weeks[][].models": "object|null?"
+    },
+    "tokentracker-usage-model-breakdown": {
+      "sources": "array",
+      "sources[].source": "string",
+      "sources[].totals.total_tokens": "numeric",
+      "sources[].totals.billable_total_tokens": "numeric",
+      "sources[].totals.total_cost_usd": "numeric",
+      "sources[].totals.input_tokens": "numeric",
+      "sources[].totals.cached_input_tokens": "numeric",
+      "sources[].totals.cache_creation_input_tokens": "numeric",
+      "sources[].models": "array",
+      "sources[].models[].model": "string",
+      "sources[].models[].model_id": "string",
+      "sources[].models[].totals.total_tokens": "numeric",
+      "sources[].models[].totals.billable_total_tokens": "numeric",
+      "sources[].models[].totals.total_cost_usd": "numeric"
+    },
+    "tokentracker-project-usage-summary": {
+      "entries": "array",
+      "entries[].project_key": "string",
+      "entries[].project_ref": "string",
+      "entries[].total_tokens": "numeric",
+      "entries[].billable_total_tokens": "numeric",
+      "entries[].sources": "array",
+      "entries[].sources[].source": "string"
+    },
+    "tokentracker-project-usage-detail": {
+      "from": "date",
+      "to": "date",
+      "totals.total_tokens": "numeric",
+      "totals.billable_total_tokens": "numeric",
+      "totals.input_tokens": "numeric",
+      "totals.output_tokens": "numeric",
+      "totals.cached_input_tokens": "numeric",
+      "totals.cache_creation_input_tokens": "numeric",
+      "totals.reasoning_output_tokens": "numeric",
+      "days_active": "numeric",
+      "range_total_tokens": "numeric",
+      "daily": "array",
+      "daily[].day": "date",
+      "daily[].total_tokens": "numeric",
+      "daily[].billable_total_tokens": "numeric",
+      "daily[].models": "object?",
+      "sources": "array",
+      "sources[].source": "string",
+      "sources[].total_tokens": "numeric",
+      "sources[].conversation_count": "numeric",
+      "sources[].days_active": "numeric"
+    },
+    "tokentracker-user-status": {
+      "subscriptions": "object?",
+      "subscriptions.items": "array?",
+      "subscriptions.items[].tool": "string?",
+      "subscriptions.items[].plan_type": "string?",
+      "subscriptions.items[].provider": "string?",
+      "subscriptions.items[].product": "string?",
+      "subscriptions.items[].rate_limit_tier": "string?"
+    },
+    "tokentracker-local-sync": {
+      "ok": "boolean"
+    }
+  },
+  "cases": [
+    {
+      "id": "local-auth",
+      "method": "GET",
+      "path": "/api/local-auth"
+    },
+    {
+      "id": "local-sync-manual",
+      "method": "POST",
+      "path": "/functions/tokentracker-local-sync",
+      "auth": true,
+      "body": {},
+      "expect": { "values": { "ok": true } }
+    },
+    {
+      "id": "local-sync-auto-background",
+      "method": "POST",
+      "path": "/functions/tokentracker-local-sync",
+      "auth": true,
+      "body": { "auto": true, "background": true, "allLocalSources": true },
+      "expect": { "values": { "ok": true } }
+    },
+    {
+      "id": "user-status",
+      "method": "GET",
+      "path": "/functions/tokentracker-user-status"
+    },
+    {
+      "id": "summary-utc",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-summary",
+      "query": { "from": "2026-02-01", "to": "2026-03-31", "tz": "UTC", "tz_offset_minutes": "0", "rolling": "1" },
+      "expect": {
+        "values": {
+          "totals.total_tokens": 40306,
+          "totals.billable_total_tokens": 40306,
+          "totals.input_tokens": 2715,
+          "totals.output_tokens": 3040,
+          "totals.cache_creation_input_tokens": 4570,
+          "totals.cached_input_tokens": 29981,
+          "totals.reasoning_output_tokens": 0,
+          "rolling.last_7d.totals.billable_total_tokens": 17380,
+          "rolling.last_30d.totals.billable_total_tokens": 40306,
+          "rolling.last_30d.avg_per_active_day": 6718
+        }
+      }
+    },
+    {
+      "id": "summary-kolkata",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-summary",
+      "query": { "from": "2026-02-01", "to": "2026-03-31", "tz": "Asia/Kolkata", "tz_offset_minutes": "330", "rolling": "1" },
+      "expect": {
+        "values": {
+          "totals.total_tokens": 40306,
+          "totals.billable_total_tokens": 40306,
+          "totals.input_tokens": 2715,
+          "totals.output_tokens": 3040,
+          "totals.cache_creation_input_tokens": 4570,
+          "totals.cached_input_tokens": 29981,
+          "rolling.last_7d.totals.billable_total_tokens": 17380,
+          "rolling.last_30d.totals.billable_total_tokens": 40306,
+          "rolling.last_30d.avg_per_active_day": 5758
+        }
+      }
+    },
+    {
+      "id": "summary-utc-narrow",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-summary",
+      "query": { "from": "2026-03-11", "to": "2026-03-16", "tz": "UTC", "tz_offset_minutes": "0", "rolling": "1" },
+      "expect": {
+        "values": {
+          "totals.total_tokens": 14670,
+          "totals.billable_total_tokens": 14670,
+          "totals.input_tokens": 1820,
+          "totals.output_tokens": 1350,
+          "totals.cache_creation_input_tokens": 1200,
+          "totals.cached_input_tokens": 10300
+        }
+      }
+    },
+    {
+      "id": "daily-utc",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-daily",
+      "query": { "from": "2026-02-01", "to": "2026-03-31", "tz": "UTC", "tz_offset_minutes": "0" },
+      "expect": {
+        "rows": [
+          {
+            "array": "data[]",
+            "key": "day",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-02-28": { "total_tokens": 261, "billable_total_tokens": 261 },
+              "2026-03-10": { "total_tokens": 15945, "billable_total_tokens": 15945, "input_tokens": 815, "output_tokens": 730, "cache_creation_input_tokens": 1800, "cached_input_tokens": 12600 },
+              "2026-03-12": { "total_tokens": 6720 },
+              "2026-03-15": { "total_tokens": 4400 },
+              "2026-03-16": { "total_tokens": 3550 },
+              "2026-03-19": { "total_tokens": 9430 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "daily-kolkata",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-daily",
+      "query": { "from": "2026-02-01", "to": "2026-03-31", "tz": "Asia/Kolkata", "tz_offset_minutes": "330" },
+      "expect": {
+        "rows": [
+          {
+            "array": "data[]",
+            "key": "day",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-03-01": { "total_tokens": 261 },
+              "2026-03-10": { "total_tokens": 10440, "billable_total_tokens": 10440, "input_tokens": 810, "output_tokens": 430, "cache_creation_input_tokens": 1600, "cached_input_tokens": 7600 },
+              "2026-03-11": { "total_tokens": 5505 },
+              "2026-03-12": { "total_tokens": 6720 },
+              "2026-03-15": { "total_tokens": 4400 },
+              "2026-03-16": { "total_tokens": 3550 },
+              "2026-03-20": { "total_tokens": 9430 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "hourly-utc-2026-03-10",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-hourly",
+      "query": { "day": "2026-03-10", "tz": "UTC", "tz_offset_minutes": "0" },
+      "expect": {
+        "rows": [
+          {
+            "array": "data[]",
+            "key": "hour",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-03-10T09:00:00": { "total_tokens": 10440, "billable_total_tokens": 10440 },
+              "2026-03-10T18:00:00": { "total_tokens": 5505 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "hourly-kolkata-2026-03-10",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-hourly",
+      "query": { "day": "2026-03-10", "tz": "Asia/Kolkata", "tz_offset_minutes": "330" },
+      "expect": {
+        "rows": [
+          {
+            "array": "data[]",
+            "key": "hour",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-03-10T14:00:00": { "total_tokens": 6380 },
+              "2026-03-10T15:00:00": { "total_tokens": 4060 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "hourly-kolkata-2026-03-11",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-hourly",
+      "query": { "day": "2026-03-11", "tz": "Asia/Kolkata", "tz_offset_minutes": "330" },
+      "expect": {
+        "rows": [
+          {
+            "array": "data[]",
+            "key": "hour",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-03-11T00:00:00": { "total_tokens": 5505 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "monthly-utc",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-monthly",
+      "query": { "months": "24", "to": "2026-03-20", "tz": "UTC", "tz_offset_minutes": "0" },
+      "expect": {
+        "rows": [
+          {
+            "array": "data[]",
+            "key": "month",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-02": { "total_tokens": 261 },
+              "2026-03": { "total_tokens": 40045, "billable_total_tokens": 40045 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "monthly-kolkata",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-monthly",
+      "query": { "months": "24", "to": "2026-03-20", "tz": "Asia/Kolkata", "tz_offset_minutes": "330" },
+      "expect": {
+        "rows": [
+          {
+            "array": "data[]",
+            "key": "month",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-03": { "total_tokens": 40306, "billable_total_tokens": 40306 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "heatmap-utc",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-heatmap",
+      "query": { "weeks": "52", "to": "2026-03-20", "week_starts_on": "sun", "tz": "UTC", "tz_offset_minutes": "0" },
+      "expect": {
+        "values": { "to": "2026-03-20", "active_days": 6 },
+        "rows": [
+          {
+            "array": "weeks[][]",
+            "key": "day",
+            "measure": "billable_total_tokens",
+            "rows": {
+              "2026-02-28": { "billable_total_tokens": 261, "total_tokens": 261 },
+              "2026-03-10": { "billable_total_tokens": 15945 },
+              "2026-03-12": { "billable_total_tokens": 6720 },
+              "2026-03-15": { "billable_total_tokens": 4400 },
+              "2026-03-16": { "billable_total_tokens": 3550 },
+              "2026-03-19": { "billable_total_tokens": 9430 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "heatmap-kolkata",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-heatmap",
+      "query": { "weeks": "52", "to": "2026-03-20", "week_starts_on": "sun", "tz": "Asia/Kolkata", "tz_offset_minutes": "330" },
+      "expect": {
+        "values": { "to": "2026-03-20", "active_days": 7 },
+        "rows": [
+          {
+            "array": "weeks[][]",
+            "key": "day",
+            "measure": "billable_total_tokens",
+            "rows": {
+              "2026-03-01": { "billable_total_tokens": 261 },
+              "2026-03-10": { "billable_total_tokens": 10440 },
+              "2026-03-11": { "billable_total_tokens": 5505 },
+              "2026-03-12": { "billable_total_tokens": 6720 },
+              "2026-03-15": { "billable_total_tokens": 4400 },
+              "2026-03-16": { "billable_total_tokens": 3550 },
+              "2026-03-20": { "billable_total_tokens": 9430 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "model-breakdown-utc",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-model-breakdown",
+      "query": { "from": "2026-02-01", "to": "2026-03-31", "tz": "UTC", "tz_offset_minutes": "0" },
+      "expect": {
+        "rows": [
+          {
+            "array": "sources[]",
+            "key": "source",
+            "measure": "totals.total_tokens",
+            "rows": {
+              "claude": {
+                "totals.total_tokens": 40306,
+                "totals.billable_total_tokens": 40306,
+                "totals.input_tokens": 2715,
+                "totals.cached_input_tokens": 29981,
+                "totals.cache_creation_input_tokens": 4570
+              }
+            }
+          },
+          {
+            "array": "sources[].models[]",
+            "key": "model",
+            "measure": "totals.total_tokens",
+            "rows": {
+              "claude-sonnet-4-5-20250929": {
+                "totals.total_tokens": 33565,
+                "totals.billable_total_tokens": 33565,
+                "totals.input_tokens": 765,
+                "totals.output_tokens": 2100,
+                "totals.cache_creation_input_tokens": 3900,
+                "totals.cached_input_tokens": 26800
+              },
+              "claude-haiku-4-5-20251001": {
+                "totals.total_tokens": 6741,
+                "totals.billable_total_tokens": 6741,
+                "totals.input_tokens": 1950,
+                "totals.output_tokens": 940,
+                "totals.cache_creation_input_tokens": 670,
+                "totals.cached_input_tokens": 3181
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "model-breakdown-utc-narrow",
+      "method": "GET",
+      "path": "/functions/tokentracker-usage-model-breakdown",
+      "query": { "from": "2026-03-11", "to": "2026-03-16", "tz": "UTC", "tz_offset_minutes": "0" },
+      "expect": {
+        "rows": [
+          {
+            "array": "sources[].models[]",
+            "key": "model",
+            "measure": "totals.total_tokens",
+            "rows": {
+              "claude-sonnet-4-5-20250929": { "totals.total_tokens": 10270 },
+              "claude-haiku-4-5-20251001": { "totals.total_tokens": 4400 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "projects-utc",
+      "method": "GET",
+      "path": "/functions/tokentracker-project-usage-summary",
+      "query": { "from": "2026-02-01", "to": "2026-03-31", "tz": "UTC", "tz_offset_minutes": "0", "limit": "10" },
+      "expect": {
+        "rows": [
+          {
+            "array": "entries[]",
+            "key": "project_key",
+            "measure": "billable_total_tokens",
+            "rows": {
+              "{project:alpha}": { "total_tokens": 22665, "billable_total_tokens": 22665 },
+              "{project:beta}": { "total_tokens": 17641, "billable_total_tokens": 17641 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "projects-utc-narrow",
+      "method": "GET",
+      "path": "/functions/tokentracker-project-usage-summary",
+      "query": { "from": "2026-03-11", "to": "2026-03-16", "tz": "UTC", "tz_offset_minutes": "0", "limit": "10" },
+      "expect": {
+        "rows": [
+          {
+            "array": "entries[]",
+            "key": "project_key",
+            "measure": "billable_total_tokens",
+            "rows": {
+              "{project:alpha}": { "billable_total_tokens": 6720 },
+              "{project:beta}": { "billable_total_tokens": 7950 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "project-detail-utc-alpha",
+      "method": "GET",
+      "path": "/functions/tokentracker-project-usage-detail",
+      "query": { "project_key": "{project:alpha}", "tz": "UTC", "tz_offset_minutes": "0", "from": "2026-02-01", "to": "2026-03-31" },
+      "expect": {
+        "values": {
+          "totals.total_tokens": 22665,
+          "totals.billable_total_tokens": 22665,
+          "totals.input_tokens": 835,
+          "totals.output_tokens": 1130,
+          "totals.cache_creation_input_tokens": 2100,
+          "totals.cached_input_tokens": 18600,
+          "totals.reasoning_output_tokens": 0,
+          "days_active": 2,
+          "range_total_tokens": 40306
+        },
+        "rows": [
+          {
+            "array": "daily[]",
+            "key": "day",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-03-10": { "total_tokens": 15945 },
+              "2026-03-12": { "total_tokens": 6720 }
+            }
+          },
+          {
+            "array": "sources[]",
+            "key": "source",
+            "measure": "total_tokens",
+            "rows": {
+              "claude": { "total_tokens": 22665, "days_active": 2 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "project-detail-utc-beta",
+      "method": "GET",
+      "path": "/functions/tokentracker-project-usage-detail",
+      "query": { "project_key": "{project:beta}", "tz": "UTC", "tz_offset_minutes": "0", "from": "2026-02-01", "to": "2026-03-31" },
+      "expect": {
+        "values": {
+          "totals.total_tokens": 17641,
+          "totals.billable_total_tokens": 17641,
+          "totals.input_tokens": 1880,
+          "totals.output_tokens": 1910,
+          "totals.cache_creation_input_tokens": 2470,
+          "totals.cached_input_tokens": 11381,
+          "days_active": 4,
+          "range_total_tokens": 40306
+        },
+        "rows": [
+          {
+            "array": "daily[]",
+            "key": "day",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-02-28": { "total_tokens": 261 },
+              "2026-03-15": { "total_tokens": 4400 },
+              "2026-03-16": { "total_tokens": 3550 },
+              "2026-03-19": { "total_tokens": 9430 }
+            }
+          },
+          {
+            "array": "sources[]",
+            "key": "source",
+            "measure": "total_tokens",
+            "rows": {
+              "claude": { "total_tokens": 17641, "days_active": 4 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "project-detail-kolkata-alpha",
+      "method": "GET",
+      "path": "/functions/tokentracker-project-usage-detail",
+      "query": { "project_key": "{project:alpha}", "tz": "Asia/Kolkata", "tz_offset_minutes": "330", "from": "2026-02-01", "to": "2026-03-31" },
+      "expect": {
+        "values": {
+          "totals.total_tokens": 22665,
+          "days_active": 3,
+          "range_total_tokens": 40306
+        },
+        "rows": [
+          {
+            "array": "daily[]",
+            "key": "day",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-03-10": { "total_tokens": 10440 },
+              "2026-03-11": { "total_tokens": 5505 },
+              "2026-03-12": { "total_tokens": 6720 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "project-detail-kolkata-beta",
+      "method": "GET",
+      "path": "/functions/tokentracker-project-usage-detail",
+      "query": { "project_key": "{project:beta}", "tz": "Asia/Kolkata", "tz_offset_minutes": "330", "from": "2026-02-01", "to": "2026-03-31" },
+      "expect": {
+        "values": {
+          "totals.total_tokens": 17641,
+          "days_active": 4,
+          "range_total_tokens": 40306
+        },
+        "rows": [
+          {
+            "array": "daily[]",
+            "key": "day",
+            "measure": "total_tokens",
+            "rows": {
+              "2026-03-01": { "total_tokens": 261 },
+              "2026-03-15": { "total_tokens": 4400 },
+              "2026-03-16": { "total_tokens": 3550 },
+              "2026-03-20": { "total_tokens": 9430 }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

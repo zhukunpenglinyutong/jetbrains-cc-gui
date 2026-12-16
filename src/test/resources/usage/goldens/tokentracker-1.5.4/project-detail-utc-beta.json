@@ -1,0 +1,100 @@
+{
+  "id": "project-detail-utc-beta",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-project-usage-detail",
+    "query": {
+      "project_key": "fixture-org/beta",
+      "tz": "UTC",
+      "tz_offset_minutes": "0",
+      "from": "2026-02-01",
+      "to": "2026-03-31"
+    }
+  },
+  "status": 200,
+  "body": {
+    "generated_at": "<timestamp>",
+    "from": "2026-02-01",
+    "to": "2026-03-31",
+    "project_key": "fixture-org/beta",
+    "project_ref": "https://github.com/fixture-org/beta",
+    "totals": {
+      "total_tokens": 17641,
+      "billable_total_tokens": 17641,
+      "input_tokens": 1880,
+      "output_tokens": 1910,
+      "cached_input_tokens": 11381,
+      "cache_creation_input_tokens": 2470,
+      "reasoning_output_tokens": 0,
+      "conversation_count": 0
+    },
+    "days_active": 4,
+    "range_total_tokens": 40306,
+    "daily": [
+      {
+        "day": "2026-02-28",
+        "total_tokens": 261,
+        "billable_total_tokens": 261,
+        "input_tokens": 50,
+        "output_tokens": 60,
+        "cached_input_tokens": 81,
+        "cache_creation_input_tokens": 70,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "models": {
+          "claude": 261
+        }
+      },
+      {
+        "day": "2026-03-15",
+        "total_tokens": 4400,
+        "billable_total_tokens": 4400,
+        "input_tokens": 1200,
+        "output_tokens": 700,
+        "cached_input_tokens": 2500,
+        "cache_creation_input_tokens": 0,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "models": {
+          "claude": 4400
+        }
+      },
+      {
+        "day": "2026-03-16",
+        "total_tokens": 3550,
+        "billable_total_tokens": 3550,
+        "input_tokens": 600,
+        "output_tokens": 250,
+        "cached_input_tokens": 1800,
+        "cache_creation_input_tokens": 900,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "models": {
+          "claude": 3550
+        }
+      },
+      {
+        "day": "2026-03-19",
+        "total_tokens": 9430,
+        "billable_total_tokens": 9430,
+        "input_tokens": 30,
+        "output_tokens": 900,
+        "cached_input_tokens": 7000,
+        "cache_creation_input_tokens": 1500,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "models": {
+          "claude": 9430
+        }
+      }
+    ],
+    "sources": [
+      {
+        "source": "claude",
+        "total_tokens": 17641,
+        "conversation_count": 0,
+        "days_active": 4
+      }
+    ]
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "id": "monthly-kolkata",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-usage-monthly",
+    "query": {
+      "months": "24",
+      "to": "2026-03-20",
+      "tz": "Asia/Kolkata",
+      "tz_offset_minutes": "330"
+    }
+  },
+  "status": 200,
+  "body": {
+    "from": "",
+    "to": "2026-03-20",
+    "scope": "all",
+    "excluded_sources": [],
+    "data": [
+      {
+        "month": "2026-03",
+        "total_tokens": 40306,
+        "billable_total_tokens": 40306,
+        "input_tokens": 2715,
+        "output_tokens": 3040,
+        "cached_input_tokens": 29981,
+        "cache_creation_input_tokens": 4570,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 7,
+        "models": {
+          "claude-sonnet-4-5-20250929": 33565,
+          "claude-haiku-4-5-20251001": 6741,
+          "unknown": 0
+        }
+      }
+    ]
+  }
+}

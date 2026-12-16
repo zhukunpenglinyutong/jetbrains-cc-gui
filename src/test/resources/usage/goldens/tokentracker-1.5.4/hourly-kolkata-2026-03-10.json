@@ -1,0 +1,49 @@
+{
+  "id": "hourly-kolkata-2026-03-10",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-usage-hourly",
+    "query": {
+      "day": "2026-03-10",
+      "tz": "Asia/Kolkata",
+      "tz_offset_minutes": "330"
+    }
+  },
+  "status": 200,
+  "body": {
+    "day": "2026-03-10",
+    "scope": "all",
+    "excluded_sources": [],
+    "data": [
+      {
+        "hour": "2026-03-10T14:00:00",
+        "total_tokens": 6380,
+        "billable_total_tokens": 6380,
+        "input_tokens": 800,
+        "output_tokens": 380,
+        "cached_input_tokens": 3600,
+        "cache_creation_input_tokens": 1600,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 1,
+        "models": {
+          "claude-sonnet-4-5-20250929": 4300,
+          "claude-haiku-4-5-20251001": 2080
+        }
+      },
+      {
+        "hour": "2026-03-10T15:00:00",
+        "total_tokens": 4060,
+        "billable_total_tokens": 4060,
+        "input_tokens": 10,
+        "output_tokens": 50,
+        "cached_input_tokens": 4000,
+        "cache_creation_input_tokens": 0,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "models": {
+          "claude-sonnet-4-5-20250929": 4060
+        }
+      }
+    ]
+  }
+}

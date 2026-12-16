@@ -1,0 +1,56 @@
+{
+  "id": "projects-utc-narrow",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-project-usage-summary",
+    "query": {
+      "from": "2026-03-11",
+      "to": "2026-03-16",
+      "tz": "UTC",
+      "tz_offset_minutes": "0",
+      "limit": "10"
+    }
+  },
+  "status": 200,
+  "body": {
+    "generated_at": "<timestamp>",
+    "entries": [
+      {
+        "project_key": "fixture-org/beta",
+        "project_ref": "https://github.com/fixture-org/beta",
+        "total_tokens": "7950",
+        "billable_total_tokens": "7950",
+        "input_tokens": 1800,
+        "output_tokens": 950,
+        "cached_input_tokens": 4300,
+        "cache_creation_input_tokens": 900,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "sources": [
+          {
+            "source": "claude",
+            "total_tokens": 7950
+          }
+        ]
+      },
+      {
+        "project_key": "fixture-org/alpha",
+        "project_ref": "https://github.com/fixture-org/alpha",
+        "total_tokens": "6720",
+        "billable_total_tokens": "6720",
+        "input_tokens": 20,
+        "output_tokens": 400,
+        "cached_input_tokens": 6000,
+        "cache_creation_input_tokens": 300,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "sources": [
+          {
+            "source": "claude",
+            "total_tokens": 6720
+          }
+        ]
+      }
+    ]
+  }
+}

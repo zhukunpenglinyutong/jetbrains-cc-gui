@@ -1,0 +1,154 @@
+{
+  "id": "model-breakdown-utc-narrow",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-usage-model-breakdown",
+    "query": {
+      "from": "2026-03-11",
+      "to": "2026-03-16",
+      "tz": "UTC",
+      "tz_offset_minutes": "0"
+    }
+  },
+  "status": 200,
+  "body": {
+    "from": "2026-03-11",
+    "to": "2026-03-16",
+    "days": 0,
+    "scope": "all",
+    "excluded_sources": [],
+    "sources": [
+      {
+        "source": "claude",
+        "source_scope": "local",
+        "totals": {
+          "total_tokens": 14670,
+          "billable_total_tokens": 14670,
+          "input_tokens": 1820,
+          "output_tokens": 1350,
+          "cached_input_tokens": 10300,
+          "cache_creation_input_tokens": 1200,
+          "reasoning_output_tokens": 0,
+          "conversation_count": 3,
+          "total_cost_usd": "0.023400"
+        },
+        "models": [
+          {
+            "model": "claude-sonnet-4-5-20250929",
+            "model_id": "claude-sonnet-4-5-20250929",
+            "pricing": {
+              "status": "priced",
+              "source": "litellm:exact",
+              "input": 3,
+              "output": 15,
+              "cache_read": 0.3,
+              "cache_write": 3.75
+            },
+            "totals": {
+              "total_tokens": 10270,
+              "billable_total_tokens": 10270,
+              "input_tokens": 620,
+              "output_tokens": 650,
+              "cached_input_tokens": 7800,
+              "cache_creation_input_tokens": 1200,
+              "reasoning_output_tokens": 0,
+              "conversation_count": 0,
+              "total_cost_usd": "0.018450",
+              "priority_cost_usd": "0.000000",
+              "ultrafast_cost_usd": "0.000000",
+              "priority_input_tokens": 0,
+              "priority_cached_input_tokens": 0,
+              "priority_cache_creation_input_tokens": 0,
+              "priority_output_tokens": 0,
+              "priority_reasoning_output_tokens": 0,
+              "ultrafast_input_tokens": 0,
+              "ultrafast_cached_input_tokens": 0,
+              "ultrafast_cache_creation_input_tokens": 0,
+              "ultrafast_output_tokens": 0,
+              "ultrafast_reasoning_output_tokens": 0
+            },
+            "cost_source": "model_pricing"
+          },
+          {
+            "model": "claude-haiku-4-5-20251001",
+            "model_id": "claude-haiku-4-5-20251001",
+            "pricing": {
+              "status": "priced",
+              "source": "litellm:exact",
+              "input": 1,
+              "output": 5,
+              "cache_read": 0.1,
+              "cache_write": 1.25
+            },
+            "totals": {
+              "total_tokens": 4400,
+              "billable_total_tokens": 4400,
+              "input_tokens": 1200,
+              "output_tokens": 700,
+              "cached_input_tokens": 2500,
+              "cache_creation_input_tokens": 0,
+              "reasoning_output_tokens": 0,
+              "conversation_count": 1,
+              "total_cost_usd": "0.004950",
+              "priority_cost_usd": "0.000000",
+              "ultrafast_cost_usd": "0.000000",
+              "priority_input_tokens": 0,
+              "priority_cached_input_tokens": 0,
+              "priority_cache_creation_input_tokens": 0,
+              "priority_output_tokens": 0,
+              "priority_reasoning_output_tokens": 0,
+              "ultrafast_input_tokens": 0,
+              "ultrafast_cached_input_tokens": 0,
+              "ultrafast_cache_creation_input_tokens": 0,
+              "ultrafast_output_tokens": 0,
+              "ultrafast_reasoning_output_tokens": 0
+            },
+            "cost_source": "model_pricing"
+          },
+          {
+            "model": "unknown",
+            "model_id": "unknown",
+            "pricing": {
+              "status": "unpriced",
+              "source": null,
+              "input": 0,
+              "output": 0,
+              "cache_read": 0,
+              "cache_write": 0
+            },
+            "totals": {
+              "total_tokens": 0,
+              "billable_total_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "cached_input_tokens": 0,
+              "cache_creation_input_tokens": 0,
+              "reasoning_output_tokens": 0,
+              "conversation_count": 2,
+              "total_cost_usd": "0.000000",
+              "priority_cost_usd": "0.000000",
+              "ultrafast_cost_usd": "0.000000",
+              "priority_input_tokens": 0,
+              "priority_cached_input_tokens": 0,
+              "priority_cache_creation_input_tokens": 0,
+              "priority_output_tokens": 0,
+              "priority_reasoning_output_tokens": 0,
+              "ultrafast_input_tokens": 0,
+              "ultrafast_cached_input_tokens": 0,
+              "ultrafast_cache_creation_input_tokens": 0,
+              "ultrafast_output_tokens": 0,
+              "ultrafast_reasoning_output_tokens": 0
+            },
+            "cost_source": "model_pricing"
+          }
+        ]
+      }
+    ],
+    "pricing": {
+      "model": "per-model",
+      "pricing_mode": "per_token_type",
+      "source": "litellm",
+      "effective_from": "2026-03-20"
+    }
+  }
+}

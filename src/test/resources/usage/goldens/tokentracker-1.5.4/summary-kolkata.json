@@ -1,0 +1,54 @@
+{
+  "id": "summary-kolkata",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-usage-summary",
+    "query": {
+      "from": "2026-02-01",
+      "to": "2026-03-31",
+      "tz": "Asia/Kolkata",
+      "tz_offset_minutes": "330",
+      "rolling": "1"
+    }
+  },
+  "status": 200,
+  "body": {
+    "from": "2026-02-01",
+    "to": "2026-03-31",
+    "days": 7,
+    "scope": "all",
+    "excluded_sources": [],
+    "totals": {
+      "total_tokens": 40306,
+      "billable_total_tokens": 40306,
+      "total_cost_usd": "0.064266",
+      "input_tokens": 2715,
+      "output_tokens": 3040,
+      "cached_input_tokens": 29981,
+      "cache_creation_input_tokens": 4570,
+      "reasoning_output_tokens": 0,
+      "conversation_count": 7
+    },
+    "rolling": {
+      "last_7d": {
+        "from": "2026-03-14",
+        "to": "2026-03-20",
+        "active_days": 3,
+        "totals": {
+          "billable_total_tokens": 17380,
+          "conversation_count": 3
+        }
+      },
+      "last_30d": {
+        "from": "2026-02-19",
+        "to": "2026-03-20",
+        "active_days": 7,
+        "totals": {
+          "billable_total_tokens": 40306,
+          "conversation_count": 7
+        },
+        "avg_per_active_day": 5758
+      }
+    }
+  }
+}

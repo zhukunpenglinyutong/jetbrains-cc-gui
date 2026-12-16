@@ -1,0 +1,30 @@
+{
+  "id": "user-status",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-user-status",
+    "query": {}
+  },
+  "status": 200,
+  "body": {
+    "user_id": "local-user",
+    "email": "local@localhost",
+    "name": "Local User",
+    "is_public": false,
+    "created_at": "<timestamp>",
+    "pro": {
+      "active": true,
+      "sources": [
+        "local"
+      ],
+      "expires_at": null,
+      "partial": false,
+      "as_of": "<timestamp>"
+    },
+    "account": {
+      "available": false,
+      "cloud_sync_enabled": false,
+      "account_view": false
+    }
+  }
+}

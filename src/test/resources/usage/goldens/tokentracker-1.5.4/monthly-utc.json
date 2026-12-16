@@ -1,0 +1,52 @@
+{
+  "id": "monthly-utc",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-usage-monthly",
+    "query": {
+      "months": "24",
+      "to": "2026-03-20",
+      "tz": "UTC",
+      "tz_offset_minutes": "0"
+    }
+  },
+  "status": 200,
+  "body": {
+    "from": "",
+    "to": "2026-03-20",
+    "scope": "all",
+    "excluded_sources": [],
+    "data": [
+      {
+        "month": "2026-02",
+        "total_tokens": 261,
+        "billable_total_tokens": 261,
+        "input_tokens": 50,
+        "output_tokens": 60,
+        "cached_input_tokens": 81,
+        "cache_creation_input_tokens": 70,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 1,
+        "models": {
+          "claude-haiku-4-5-20251001": 261
+        }
+      },
+      {
+        "month": "2026-03",
+        "total_tokens": 40045,
+        "billable_total_tokens": 40045,
+        "input_tokens": 2665,
+        "output_tokens": 2980,
+        "cached_input_tokens": 29900,
+        "cache_creation_input_tokens": 4500,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 6,
+        "models": {
+          "claude-sonnet-4-5-20250929": 33565,
+          "claude-haiku-4-5-20251001": 6480,
+          "unknown": 0
+        }
+      }
+    ]
+  }
+}

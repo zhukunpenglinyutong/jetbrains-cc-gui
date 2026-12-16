@@ -1,0 +1,86 @@
+{
+  "id": "project-detail-kolkata-alpha",
+  "request": {
+    "method": "GET",
+    "path": "/functions/tokentracker-project-usage-detail",
+    "query": {
+      "project_key": "fixture-org/alpha",
+      "tz": "Asia/Kolkata",
+      "tz_offset_minutes": "330",
+      "from": "2026-02-01",
+      "to": "2026-03-31"
+    }
+  },
+  "status": 200,
+  "body": {
+    "generated_at": "<timestamp>",
+    "from": "2026-02-01",
+    "to": "2026-03-31",
+    "project_key": "fixture-org/alpha",
+    "project_ref": "https://github.com/fixture-org/alpha",
+    "totals": {
+      "total_tokens": 22665,
+      "billable_total_tokens": 22665,
+      "input_tokens": 835,
+      "output_tokens": 1130,
+      "cached_input_tokens": 18600,
+      "cache_creation_input_tokens": 2100,
+      "reasoning_output_tokens": 0,
+      "conversation_count": 0
+    },
+    "days_active": 3,
+    "range_total_tokens": 40306,
+    "daily": [
+      {
+        "day": "2026-03-10",
+        "total_tokens": 10440,
+        "billable_total_tokens": 10440,
+        "input_tokens": 810,
+        "output_tokens": 430,
+        "cached_input_tokens": 7600,
+        "cache_creation_input_tokens": 1600,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "models": {
+          "claude": 10440
+        }
+      },
+      {
+        "day": "2026-03-11",
+        "total_tokens": 5505,
+        "billable_total_tokens": 5505,
+        "input_tokens": 5,
+        "output_tokens": 300,
+        "cached_input_tokens": 5000,
+        "cache_creation_input_tokens": 200,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "models": {
+          "claude": 5505
+        }
+      },
+      {
+        "day": "2026-03-12",
+        "total_tokens": 6720,
+        "billable_total_tokens": 6720,
+        "input_tokens": 20,
+        "output_tokens": 400,
+        "cached_input_tokens": 6000,
+        "cache_creation_input_tokens": 300,
+        "reasoning_output_tokens": 0,
+        "conversation_count": 0,
+        "models": {
+          "claude": 6720
+        }
+      }
+    ],
+    "sources": [
+      {
+        "source": "claude",
+        "total_tokens": 22665,
+        "conversation_count": 0,
+        "days_active": 3
+      }
+    ]
+  }
+}

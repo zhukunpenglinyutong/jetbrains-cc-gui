@@ -1,0 +1,8 @@
+{
+  "package": "tokentracker-cli@1.5.4",
+  "now": "2026-03-20T12:00:00Z",
+  "projects": {
+    "alpha": "fixture-org/alpha",
+    "beta": "fixture-org/beta"
+  }
+}

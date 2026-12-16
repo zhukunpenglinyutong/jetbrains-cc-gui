@@ -1,0 +1,13 @@
+{
+  "id": "local-auth",
+  "request": {
+    "method": "GET",
+    "path": "/api/local-auth",
+    "query": {}
+  },
+  "status": 200,
+  "body": {
+    "token": "<token>",
+    "serverVersion": "1.5.4"
+  }
+}
