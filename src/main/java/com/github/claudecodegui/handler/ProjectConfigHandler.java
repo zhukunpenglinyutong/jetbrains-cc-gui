@@ -23,8 +23,8 @@ import com.intellij.ui.jcef.JBCefBrowser;
 import org.cef.browser.CefBrowser;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.BiFunction;
 import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
 
@@ -828,10 +828,7 @@ public class ProjectConfigHandler {
                 JBCefBrowser browser = this.context.getBrowser();
                 CefBrowser cefBrowser = browser == null || browser.isDisposed() ? null : browser.getCefBrowser();
                 if (cefBrowser != null) {
-                    var client = cefBrowser.getDevToolsClient();
-                    if (client != null) {
-                        resetPinchZoom(client::executeDevToolsMethod);
-                    }
+                    resetPinchZoom(CefBrowser.class, cefBrowser);
                 }
             } catch (RuntimeException | LinkageError e) {
                 // Older or remote JCEF implementations may not expose the DevTools client.
@@ -840,13 +837,29 @@ public class ProjectConfigHandler {
         });
     }
 
-    static void resetPinchZoom(BiFunction<String, String, CompletableFuture<String>> execute) {
-        // Only this fixed command is exposed. Never wait for Chromium on the EDT.
-        execute.apply("Emulation.setPageScaleFactor", "{\"pageScaleFactor\":1}")
-                .exceptionally(error -> {
+    // Build 233 lacks both the getter and its return type. Resolve against the public
+    // API because the concrete JCEF browser implementation can be package-private.
+    static <T> void resetPinchZoom(Class<T> browserApi, T browser) {
+        try {
+            Method getter = browserApi.getMethod("getDevToolsClient");
+            Object client = getter.invoke(browser);
+            if (client == null) {
+                return;
+            }
+            Method execute = getter.getReturnType().getMethod("executeDevToolsMethod", String.class, String.class);
+            // Only this fixed command is exposed. Never wait for Chromium on the EDT.
+            Object result = execute.invoke(client, "Emulation.setPageScaleFactor", "{\"pageScaleFactor\":1}");
+            if (result instanceof CompletableFuture<?> pending) {
+                pending.exceptionally(error -> {
                     LOG.debug("Could not restore the visual viewport scale", error);
                     return null;
                 });
+            }
+        } catch (NoSuchMethodException ignored) {
+            // The webview still handles the gesture on runtimes without DevTools.
+        } catch (ReflectiveOperationException e) {
+            LOG.debug("Could not invoke the JCEF DevTools client", e);
+        }
     }
 
     /** Returns the zoom level the page had before, or 0 when it was already at 100%. */

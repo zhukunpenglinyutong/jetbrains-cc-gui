@@ -1,6 +1,7 @@
 package com.github.claudecodegui.ui;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.intellij.ide.ui.UISettings;
 import com.intellij.ide.ui.UISettingsListener;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.application.ApplicationManager;
@@ -32,6 +33,7 @@ public final class IdeBackground extends ComponentAdapter implements HierarchyBo
     private static final Logger LOG = Logger.getInstance(IdeBackground.class);
     private static final String KEY = "ccgui.followIdeBackground";
     private static final Topic<Runnable> PREFERENCE_CHANGED = Topic.create("CC GUI background", Runnable.class);
+    private static final Topic<Runnable> UI_SETTINGS_CHANGED = Topic.create("CC GUI background refresh", Runnable.class);
     private static final int MAX_PIXELS = 2_000_000;
 
     private final Project project;
@@ -46,6 +48,14 @@ public final class IdeBackground extends ComponentAdapter implements HierarchyBo
     private volatile Image image;
 
     private record Image(String url, byte[] png) {}
+
+    /** Listen declaratively because UISettingsListener.TOPIC is internal in IDEA 2024.2. */
+    public static final class SettingsListener implements UISettingsListener {
+        @Override
+        public void uiSettingsChanged(UISettings settings) {
+            ApplicationManager.getApplication().getMessageBus().syncPublisher(UI_SETTINGS_CHANGED).run();
+        }
+    }
 
     public IdeBackground(Project project, JComponent component) {
         this.project = project;
@@ -64,7 +74,7 @@ public final class IdeBackground extends ComponentAdapter implements HierarchyBo
             if (connection == null) {
                 connection = bus.connect();
                 connection.subscribe(PREFERENCE_CHANGED, this::applyPreference);
-                connection.subscribe(UISettingsListener.TOPIC, settings -> schedule());
+                connection.subscribe(UI_SETTINGS_CHANGED, this::schedule);
             }
             if (choice == null) {
                 applyPreference();
