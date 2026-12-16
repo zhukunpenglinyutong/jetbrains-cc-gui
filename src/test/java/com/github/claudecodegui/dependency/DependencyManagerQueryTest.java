@@ -40,6 +40,18 @@ public class DependencyManagerQueryTest {
         Exception error = assertThrows(java.io.IOException.class,
                 () -> DependencyManager.runNpmQuery(peer("fail", "unused"), 10_000));
         assertEquals("NPM_QUERY_EXIT_1: EACCES", error.getMessage());
+        assertTrue(error.getCause().getMessage().endsWith("npm error code EACCES\nUnrelated diagnostic body"));
+    }
+
+    @Test public void aStepThatMustNotBeCutShortKeepsRunningAfterTheDeadline() throws Exception {
+        Path marker = temporary.getRoot().toPath().resolve("finished");
+        Exception error = assertThrows(IOException.class,
+                () -> DependencyManager.runProcess(peer("finish", marker.toString()), 300, "BREW_CODEX", false));
+        assertEquals("BREW_CODEX_TIMEOUT", error.getMessage());
+        for (int i = 0; i < 100 && !Files.exists(marker); i++) {
+            Thread.sleep(100);
+        }
+        assertTrue("the process must finish on its own, including its final output", Files.exists(marker));
     }
 
     @Test public void cachePermissionFailureRetriesOnceWithoutChangingRegistryOrProxy() throws Exception {
@@ -112,7 +124,11 @@ public class DependencyManagerQueryTest {
                     System.exit(1);
                 }
             }
-            if ("hang".equals(args[0])) {
+            if ("finish".equals(args[0])) {
+                Thread.sleep(1500);
+                System.out.println("w".repeat(256 * 1024));
+                Files.writeString(Path.of(args[1]), "done");
+            } else if ("hang".equals(args[0])) {
                 Files.writeString(Path.of(args[1]), Long.toString(ProcessHandle.current().pid()));
                 Thread.sleep(60_000);
             } else if ("fail".equals(args[0])) {

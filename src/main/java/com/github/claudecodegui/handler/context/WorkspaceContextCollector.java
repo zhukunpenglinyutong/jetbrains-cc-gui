@@ -93,9 +93,14 @@ public class WorkspaceContextCollector {
      * @return JsonObject containing workspace information including subprojects.
      */
     public static @NotNull JsonObject collectWorkspaceContext(@Nullable Project project) {
+        return collectWorkspaceContext(project, ContextCollector.computeDeadlineNanos(2000));
+    }
+
+    /** Collect modules and subprojects within the same deadline as the editor read. */
+    public static @NotNull JsonObject collectWorkspaceContext(@Nullable Project project, long deadlineNanos) {
         JsonObject workspaceData = new JsonObject();
 
-        if (project == null) {
+        if (project == null || ContextCollector.isDeadlineExceeded(deadlineNanos)) {
             return workspaceData;
         }
 
@@ -106,12 +111,12 @@ public class WorkspaceContextCollector {
 
             if (!isWorkspace) {
                 // If not a workspace, still collect module info for single project
-                collectModuleInfo(project, workspaceData);
+                collectModuleInfo(project, workspaceData, deadlineNanos);
                 return workspaceData;
             }
 
             // 2. Collect subprojects from workspace plugin
-            JsonArray subprojects = collectSubprojects(project);
+            JsonArray subprojects = collectSubprojects(project, deadlineNanos);
             workspaceData.add("subprojects", subprojects);
             if (subprojects.size() > 0) {
                 LOG.debug("Collected " + subprojects.size() + " subprojects from workspace");
@@ -120,7 +125,9 @@ public class WorkspaceContextCollector {
             }
 
             // 3. Collect module information (may overlap with subprojects but provides more details)
-            collectModuleInfo(project, workspaceData);
+            collectModuleInfo(project, workspaceData, deadlineNanos);
+
+            if (ContextCollector.shouldStop(deadlineNanos)) { return workspaceData; }
 
             // 4. Determine which subproject the active file belongs to
             String projectBasePath = project.getBasePath();
@@ -135,6 +142,7 @@ public class WorkspaceContextCollector {
             }
 
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.warn("Failed to collect workspace context: " + t.getMessage(), t);
         }
 
@@ -164,6 +172,7 @@ public class WorkspaceContextCollector {
                 return Boolean.TRUE.equals(isWorkspaceMethod.invoke(settings));
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to check isWorkspace: " + e.getMessage());
         }
 
@@ -173,11 +182,11 @@ public class WorkspaceContextCollector {
     /**
      * Collect subprojects from workspace plugin using reflection.
      */
-    private static @NotNull JsonArray collectSubprojects(@NotNull Project project) {
+    private static @NotNull JsonArray collectSubprojects(@NotNull Project project, long deadlineNanos) {
         JsonArray subprojectsArray = new JsonArray();
 
-        if (!WORKSPACE_PLUGIN_AVAILABLE || getSubprojectManagerMethod == null
-                || getAllSubprojectsMethod == null || subprojectClass == null) {
+        if (!WORKSPACE_PLUGIN_AVAILABLE || ContextCollector.shouldStop(deadlineNanos)
+                || getSubprojectManagerMethod == null || getAllSubprojectsMethod == null || subprojectClass == null) {
             return subprojectsArray;
         }
 
@@ -193,6 +202,7 @@ public class WorkspaceContextCollector {
             }
 
             for (Object subproject : (Collection<?>) subprojectsCollection) {
+                if (ContextCollector.shouldStop(deadlineNanos)) { break; }
                 if (subprojectClass.isInstance(subproject)) {
                     JsonObject subprojectJson = new JsonObject();
 
@@ -216,6 +226,7 @@ public class WorkspaceContextCollector {
                 }
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.warn("Failed to collect subprojects: " + e.getMessage());
         }
 
@@ -245,6 +256,7 @@ public class WorkspaceContextCollector {
                 return handlerClassName.replace("SubprojectHandler", "");
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to get handler type: " + e.getMessage());
         }
         return null;
@@ -273,6 +285,7 @@ public class WorkspaceContextCollector {
                 return Boolean.TRUE.equals(isLoadedMethod.invoke(handler, subproject));
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to check subproject loaded status: " + e.getMessage());
         }
         return false;
@@ -282,12 +295,14 @@ public class WorkspaceContextCollector {
      * Collect module information from the project.
      * This works even without workspace plugin.
      */
-    private static void collectModuleInfo(@NotNull Project project, @NotNull JsonObject workspaceData) {
+    private static void collectModuleInfo(@NotNull Project project, @NotNull JsonObject workspaceData, long deadlineNanos) {
+        if (ContextCollector.shouldStop(deadlineNanos)) { return; }
         try {
             Module[] modules = ModuleManager.getInstance(project).getModules();
             JsonArray modulesArray = new JsonArray();
 
             for (Module module : modules) {
+                if (ContextCollector.shouldStop(deadlineNanos)) { break; }
                 JsonObject moduleJson = new JsonObject();
                 moduleJson.addProperty("name", module.getName());
 
@@ -295,6 +310,7 @@ public class WorkspaceContextCollector {
                 if (contentRoots.length > 0) {
                     JsonArray rootsArray = new JsonArray();
                     for (VirtualFile root : contentRoots) {
+                        if (ContextCollector.shouldStop(deadlineNanos)) { break; }
                         rootsArray.add(root.getPath());
                     }
                     moduleJson.add("contentRoots", rootsArray);
@@ -313,6 +329,7 @@ public class WorkspaceContextCollector {
                 LOG.debug("Collected " + modulesArray.size() + " modules");
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.warn("Failed to collect module info: " + e.getMessage());
         }
     }
@@ -381,6 +398,7 @@ public class WorkspaceContextCollector {
                 return (String) getSubprojectNameMethod.invoke(subproject);
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to get subproject name by path: " + e.getMessage());
         }
         return null;
@@ -407,6 +425,7 @@ public class WorkspaceContextCollector {
         } catch (ClassNotFoundException e) {
             LOG.debug("SubprojectInfoProvider not available: " + e.getMessage());
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to get subproject path from provider: " + e.getMessage());
         }
         return null;
@@ -444,6 +463,7 @@ public class WorkspaceContextCollector {
                 }
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.debug("Failed to get module for file: " + e.getMessage());
         }
         return null;

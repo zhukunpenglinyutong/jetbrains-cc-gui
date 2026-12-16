@@ -10,10 +10,6 @@
     /* Bundler mode */
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
-    // The vendored tokentracker-dashboard tree is plain JS/JSX: resolve its
-    // modules without type-checking them.
-    "allowJs": true,
-    "checkJs": false,
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",
     "jsx": "react-jsx",

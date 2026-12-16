@@ -10,6 +10,7 @@ import com.intellij.openapi.editor.SelectionModel;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.fileEditor.TextEditor;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -84,6 +85,8 @@ public class EditorFileUtils {
                     openedFiles.add(file.getPath());
                 }
             }
+        } catch (ProcessCanceledException e) {
+            throw e;
         } catch (Exception e) {
             // Catch exceptions to avoid disrupting the main flow
             LOG.error("[EditorFileUtils] Error getting opened files: " + e.getMessage());
@@ -126,6 +129,8 @@ public class EditorFileUtils {
             if (selectedFiles.length > 0 && selectedFiles[0] != null) {
                 return selectedFiles[0].getPath();
             }
+        } catch (ProcessCanceledException e) {
+            throw e;
         } catch (Exception e) {
             LOG.error("[EditorFileUtils] Error getting active file: " + e.getMessage());
         }
@@ -174,33 +179,44 @@ public class EditorFileUtils {
             FileEditor selectedEditor = fileEditorManager.getSelectedEditor();
             if (selectedEditor instanceof TextEditor) {
                 Editor editor = ((TextEditor) selectedEditor).getEditor();
-                SelectionModel selectionModel = editor.getSelectionModel();
-
-                // Check if any text is selected
-                if (selectionModel.hasSelection()) {
-                    String selectedText = selectionModel.getSelectedText();
-                    if (selectedText != null && !selectedText.trim().isEmpty()) {
-                        int startOffset = selectionModel.getSelectionStart();
-                        int endOffset = selectionModel.getSelectionEnd();
-
-                        // Convert to line numbers (1-based)
-                        int startLine = editor.getDocument().getLineNumber(startOffset) + 1;
-                        int endLine = editor.getDocument().getLineNumber(endOffset) + 1;
-
-                        Map<String, Object> selectionInfo = new HashMap<>();
-                        selectionInfo.put("startLine", startLine);
-                        selectionInfo.put("endLine", endLine);
-                        selectionInfo.put("selectedText", selectedText);
-
-                        LOG.info("[EditorFileUtils] Selection detected: lines " + startLine + "-" + endLine);
-                        return selectionInfo;
-                    }
-                }
+                return getEditorSelection(editor);
             }
+        } catch (ProcessCanceledException e) {
+            throw e;
         } catch (Exception e) {
             LOG.error("[EditorFileUtils] Error getting selected code: " + e.getMessage());
         }
 
+        return null;
+    }
+
+    /** Reads the selection from the same editor whose file passed context filtering. */
+    public static Map<String, Object> getEditorSelection(Editor editor) {
+        if (editor == null) {
+            return null;
+        }
+        SelectionModel selectionModel = editor.getSelectionModel();
+
+        // Check if any text is selected
+        if (selectionModel.hasSelection()) {
+            String selectedText = selectionModel.getSelectedText();
+            if (selectedText != null && !selectedText.trim().isEmpty()) {
+                int startOffset = selectionModel.getSelectionStart();
+                int endOffset = selectionModel.getSelectionEnd();
+
+                // Convert to line numbers (1-based)
+                int startLine = editor.getDocument().getLineNumber(startOffset) + 1;
+                int endLine = editor.getDocument().getLineNumber(endOffset) + 1;
+
+                Map<String, Object> selectionInfo = new HashMap<>();
+                selectionInfo.put("startLine", startLine);
+                selectionInfo.put("endLine", endLine);
+                selectionInfo.put("selectedText", selectedText);
+
+                LOG.info("[EditorFileUtils] Selection detected: lines " + startLine + "-" + endLine);
+                return selectionInfo;
+            }
+        }
         return null;
     }
 

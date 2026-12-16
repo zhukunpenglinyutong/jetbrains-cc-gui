@@ -33,12 +33,13 @@
   background: var(--bg-hover);
 }
 
-.claude-bg-pill .codicon {
+/* Scoped to beat the codicon font shorthand in codicon.css (same specificity otherwise). */
+.claude-background-tasks .claude-bg-pill .codicon {
   font-size: 12px;
   transition: transform 0.15s;
 }
 
-.claude-bg-pill.open .codicon {
+.claude-background-tasks .claude-bg-pill.open .codicon {
   transform: rotate(180deg);
 }
 
@@ -113,8 +114,14 @@
   background: color-mix(in srgb, var(--color-error) 28%, transparent);
 }
 
+.claude-background-tasks .claude-bg-stop .codicon {
+  font-size: 12px;
+}
+
 .claude-bg-icon-btn {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
   padding: 2px;
   border: 0;
@@ -122,6 +129,10 @@
   background: none;
   color: var(--text-secondary);
   cursor: pointer;
+}
+
+.claude-background-tasks .claude-bg-icon-btn .codicon {
+  font-size: 14px;
 }
 
 .claude-bg-icon-btn:hover {
@@ -172,14 +183,21 @@
   background: var(--bg-hover);
 }
 
+.claude-background-tasks .claude-bg-row .claude-bg-chevron {
+  font-size: 12px;
+}
+
 .claude-bg-chevron {
   color: var(--text-secondary);
-  font-size: 12px;
   transition: transform 0.15s;
 }
 
 .claude-bg-task.expanded .claude-bg-chevron {
   transform: rotate(90deg);
+}
+
+.claude-background-tasks .claude-bg-row .claude-bg-type-icon {
+  font-size: 14px;
 }
 
 .claude-bg-type-icon {
@@ -225,6 +243,8 @@
 .claude-bg-detail dl {
   display: grid;
   grid-template-columns: auto 1fr;
+  /* The copy button makes the value column taller than the label text; center both. */
+  align-items: center;
   gap: 2px 12px;
   margin: 0;
 }

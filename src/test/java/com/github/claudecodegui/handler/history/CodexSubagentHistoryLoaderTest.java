@@ -2,6 +2,7 @@ package com.github.claudecodegui.handler.history;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -20,6 +21,41 @@ public class CodexSubagentHistoryLoaderTest {
 
     @Rule
     public final TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    @Test public void invalidParentActivityDoesNotPoisonOtherChildren() throws Exception {
+        Path dir = temporaryFolder.newFolder().toPath();
+        writeRollout(dir.resolve("rollout-parent.jsonl"),
+                event("sub_agent_activity", "event_id", "bad", "agent_thread_id", "../bad"),
+                event("sub_agent_activity", "event_id", "ok", "agent_thread_id", "child"));
+        writeRollout(dir.resolve("rollout-child.jsonl"), sessionMeta("child", "parent", "/root/ok"),
+                event("task_started", "turn_id", "turn"), turnContext("turn"), event("task_complete", "turn_id", "turn"));
+        var rows = new CodexSubagentHistoryLoader(dir).loadStatuses("parent", List.of(
+                new CodexSubagentHistoryLoader.StatusRequest("bad", null, null),
+                new CodexSubagentHistoryLoader.StatusRequest("ok", null, null)));
+        assertEquals("error", rows.get(0).status());
+        assertEquals("completed", rows.get(1).status());
+    }
+
+    @Test public void failedScanDoesNotFailCachedChildren() throws Exception {
+        Path dir = temporaryFolder.newFolder().toPath();
+        writeRollout(dir.resolve("rollout-parent.jsonl"), event("noop"));
+        writeRollout(dir.resolve("rollout-child.jsonl"), sessionMeta("child", "parent", "/root/ok"),
+                event("task_started", "turn_id", "turn"), turnContext("turn"), event("task_complete", "turn_id", "turn"));
+        var loader = new CodexSubagentHistoryLoader(dir);
+        var cached = new CodexSubagentHistoryLoader.StatusRequest(null, null, "child");
+        assertEquals("completed", loader.loadStatuses("parent", List.of(cached)).get(0).status());
+
+        Path locked = Files.createDirectory(dir.resolve("locked"));
+        Assume.assumeTrue(locked.toFile().setReadable(false) && !Files.isReadable(locked));
+        try {
+            var rows = loader.loadStatuses("parent", List.of(
+                    cached, new CodexSubagentHistoryLoader.StatusRequest(null, null, "other")));
+            assertEquals("completed", rows.get(0).status());
+            assertEquals("error", rows.get(1).status());
+        } finally {
+            locked.toFile().setReadable(true);
+        }
+    }
 
     @Test
     public void loadsChildByParentActivityAndSkipsForkedParentTurn() throws Exception {

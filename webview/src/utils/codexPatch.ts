@@ -41,7 +41,8 @@ function readDiff(lines: string[], unified: boolean): DiffResult {
       diff.deletions++;
     } else if (line.startsWith(' ')) {
       diff.lines.push({ type: 'unchanged', content: line.slice(1) });
-    } else if (line !== '*** End of File' && line !== '\\ No newline at end of file') {
+    } else if (line !== '*** End of File') {
+      // Keep the EOF marker next to its side so an otherwise identical pair is legible.
       diff.lines.push({ type: 'unchanged', content: line });
     }
   }

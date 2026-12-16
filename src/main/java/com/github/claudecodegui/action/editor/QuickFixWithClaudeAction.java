@@ -1,5 +1,6 @@
 package com.github.claudecodegui.action.editor;
 
+import com.github.claudecodegui.session.QuickFixTarget;
 import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.provider.common.MessageCallback;
@@ -243,7 +244,7 @@ public class QuickFixWithClaudeAction extends AnAction implements DumbAware {
             return;
         }
 
-        // Show progress in status bar
+        QuickFixTarget target = QuickFixTarget.capture(editor);
         ClaudeNotifier.setWaiting(project);
 
         // 1. Create a new "Secondary" chat window specifically for this Quick Fix
@@ -260,12 +261,13 @@ public class QuickFixWithClaudeAction extends AnAction implements DumbAware {
         toolWindow.show(null);
 
         // 3. Send message and handle response for Diff View
-        quickFixWindow.sendQuickFixMessage(userPrompt, true, new MessageCallback() {
+        quickFixWindow.sendQuickFixMessage(userPrompt, target, new MessageCallback() {
             @Override
             public void onMessage(String type, String content) {}
 
             @Override
             public void onError(String error) {
+                target.dispose();
                 ApplicationManager.getApplication().invokeLater(() -> {
                     ClaudeNotifier.showError(project, ClaudeCodeGuiBundle.message("quickfix.failed", error));
                     ClaudeNotifier.clearStatus(project);
@@ -274,7 +276,7 @@ public class QuickFixWithClaudeAction extends AnAction implements DumbAware {
 
             @Override
             public void onComplete(SDKResult result) {
-                com.github.claudecodegui.service.QuickFixService.handleAIResponse(project, editor, result.finalResult);
+                com.github.claudecodegui.service.QuickFixService.handleAIResponse(project, target, result.finalResult);
             }
         });
     }

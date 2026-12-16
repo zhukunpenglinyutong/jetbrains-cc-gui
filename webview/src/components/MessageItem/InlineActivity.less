@@ -21,7 +21,9 @@
     background: transparent;
     cursor: pointer;
     text-align: start;
-    line-height: 1.55;
+    // A length, not a number: every child inherits one line-box height instead of
+    // scaling it to its own font size, so mixed text sizes share a center line.
+    line-height: 1.55em;
     transition: background-color .15s, color .15s;
     &:hover, &:focus-visible {
       background-color: color-mix(in srgb, var(--text-primary) 6%, transparent);
@@ -62,7 +64,7 @@
     font-size: .93em;
     gap: 9px;
     .codicon, time { color: var(--activity-quiet); }
-    time { font: 11px/16px var(--idea-editor-font-family, monospace); font-variant-numeric: tabular-nums; }
+    time { font-family: var(--idea-editor-font-family, monospace); font-size: 11px; font-variant-numeric: tabular-nums; }
     &[aria-expanded=true] { background: color-mix(in srgb, currentColor 6%, transparent); color: var(--text-primary); }
   }
   .activity-row.error { .activity-toggle, .codicon-error, .activity-output-label { color: color-mix(in srgb, var(--color-error) 78%, var(--text-primary)); } }
@@ -83,6 +85,7 @@
     background: var(--bg-secondary);
     color: var(--text-secondary);
     font-size: .9em;
+    line-height: 1.55;
     padding: 8px 10px;
     pre {
       margin: 0;
@@ -106,13 +109,25 @@
       overflow-wrap: anywhere;
       white-space: normal;
     }
-    .activity-input, .activity-output-label {
+    .activity-input, .activity-command-label, .activity-output-label {
       display: flex;
       justify-content: space-between;
       gap: 6px;
       margin-block: 4px;
-      align-items: flex-start;
     }
+    .activity-command-label, .activity-command-label ~ .activity-output-label {
+      align-items: center;
+      font-weight: 600;
+    }
+    .activity-command-label { margin-block-start: 0; }
+    .activity-command-label ~ .activity-output-label {
+      margin-block-start: 10px;
+      border-block-start: 1px solid color-mix(in srgb, var(--text-primary) 28%, transparent);
+      padding-block-start: 8px;
+    }
+    .activity-input > pre { flex: 1; }
+    .activity-input { align-items: flex-start; }
+    .activity-output-label { align-items: center; }
     .bash-group-copy { opacity: .8; }
     .message-image-block img { max-height: 176px; object-fit: contain; }
   }

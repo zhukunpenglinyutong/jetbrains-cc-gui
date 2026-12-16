@@ -2670,6 +2670,33 @@ public class SessionMessageOrchestratorTest {
     }
 
     @Test
+    public void directoryUsesOnlyCommittedClaudePromptsAndStripsPrivateContext() {
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session-directory");
+        state.setCwd("/workspace");
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        access.messagesPage = createHistoryPage(List.of(createProviderMessage("user", "new", "new-id")),
+                2, 3, 3, true, false);
+        JsonArray prompts = JsonParser.parseString("""
+                [{"turn":0,"id":"older","content":[{"type":"text","text":"context"},{"type":"text","text":"hello"}]},
+                 {"turn":1,"id":"image","content":[{"type":"image"}]}]
+                """).getAsJsonArray();
+        prompts.get(0).getAsJsonObject().getAsJsonArray("content").get(0).getAsJsonObject()
+                .addProperty("text", com.github.claudecodegui.util.PluginIdeContext.PREFIX + "private\n</system-reminder>");
+        access.messagesPage.add("directory", prompts);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(state, new MessageParser(),
+                new SessionCallbackFacade(null), access, (used, max) -> { }, 0, 0);
+        orchestrator.loadFromServer().join();
+        assertEquals(List.of(new HistoryPrompt(0, "older", "hello"), new HistoryPrompt(1, "image", "")),
+                orchestrator.earlierClaudePrompts("session-directory", "/workspace"));
+        assertEquals(1, state.getMessages().size());
+        assertTrue(orchestrator.earlierClaudePrompts("other", "/workspace").isEmpty());
+        state.setCwd("/other");
+        assertTrue(orchestrator.earlierClaudePrompts("session-directory", "/other").isEmpty());
+    }
+
+    @Test
     public void loadEarlierClaudeHistoryPagePrependsOlderTurns() {
         SessionState state = new SessionState();
         state.setProvider("claude");

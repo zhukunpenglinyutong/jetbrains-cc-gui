@@ -12,6 +12,7 @@ import { indexToolCalls } from '../utils/displayToolResults';
 import { normalizeToolInput } from '../utils/toolInputNormalization';
 import { readPatchFiles, readPatchOutcome } from '../utils/codexPatch';
 import {
+  isDryRun,
   isMcpToolCall,
   patchFileInProject,
   readPathInProject,
@@ -245,9 +246,7 @@ function collectCreatedFile(params: FileToolInput, input: Record<string, unknown
 }
 
 function collectPatchOps(params: FileToolInput, input: Record<string, unknown>, out: LedgerOp[]): void {
-  const { sourceId, toolUseId, agentId, result } = params;
-  const outcome = readPatchOutcome(input, result);
-  if (!outcome.isCompleted || outcome.isError || outcome.isUnknown) return;
+  const { sourceId, toolUseId, agentId } = params;
   for (const file of readPatchFiles(input)) {
     out.push(...collectPatchLedger(patchFileInProject(file, input.projectPath), { sourceId, toolUseId, agentId }));
   }
@@ -356,29 +355,30 @@ function refuseRelativeMcpUndo(op: LedgerOp): LedgerOp {
 
 function collectMcpOps(params: FileToolInput, out: LedgerOp[]): void {
   const { toolName, result } = params;
+  // Flat and wrapped MCP arguments can contain a status field. Only the receipt proves success.
+  if (!isSuccessfulResult(result)) return;
   const input = unwrapMcpArguments(params.input);
-  if (input.dryRun === true) return;
   const ops: LedgerOp[] = [];
   if (isToolName(toolName, PATCH_TOOL_NAMES)) {
     collectPatchOps(params, input, ops);
-  } else if (isSuccessfulResult(result)) {
-    if (normalizeToolName(toolName) === 'create_new_file') {
-      collectCreatedFile(params, input, ops);
-    } else {
-      const edits: LedgerOp[] = [];
-      collectEditOps(params, input, isWriteTool(toolName), edits);
-      ops.push(...edits.map(op => toMcpEditOp(op, input)));
-    }
+  } else if (toolName === 'create_new_file') {
+    collectCreatedFile(params, input, ops);
+  } else {
+    const edits: LedgerOp[] = [];
+    collectEditOps(params, input, isWriteTool(toolName), edits);
+    ops.push(...edits.map(op => toMcpEditOp(op, input)));
   }
   out.push(...ops.map(refuseRelativeMcpUndo));
 }
 
 function collectLedgerOpsFromToolUse(params: FileToolInput, out: LedgerOp[], isClaude: boolean): void {
   const { toolName, rawName, input, result } = params;
-  if (!isToolName(toolName, FILE_MODIFY_TOOL_NAMES)) return;
+  if (!isToolName(toolName, FILE_MODIFY_TOOL_NAMES) || isDryRun(input)) return;
   if (isMcpToolCall(rawName ?? toolName, input)) {
     collectMcpOps(params, out);
   } else if (isToolName(toolName, PATCH_TOOL_NAMES)) {
+    const outcome = readPatchOutcome(input, result);
+    if (!outcome.isCompleted || outcome.isError || outcome.isUnknown) return;
     collectPatchOps(params, input, out);
   } else if (isSuccessfulResult(result)) {
     collectEditOps(params, input, false, out, isClaude);

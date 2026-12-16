@@ -48,7 +48,9 @@
     min-width: 0;
     gap: 9px;
     font-size: .96em;
-    line-height: 1.55;
+    // Length rather than a number: children inherit one line box height, not
+    // one scaled by their own font size, so stats and file names share a center.
+    line-height: 1.55em;
     background: transparent;
     color: var(--quiet);
     .codicon { flex: none; font-size: 14px; }
@@ -69,7 +71,6 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      padding-bottom: 1px;
     }
     .edit-origin, .edit-verb { max-width: 30%; }
   }
@@ -77,7 +78,9 @@
     display: inline-flex;
     gap: 7px;
     color: var(--diff-added-accent);
-    font: .94em/1.55 var(--idea-editor-font-family, monospace);
+    font-family: var(--idea-editor-font-family, monospace);
+    font-size: .94em;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
     .deleted { color: var(--diff-deleted-accent); }
   }
@@ -149,7 +152,7 @@
     background: transparent;
     font: inherit;
     font-size: .96em;
-    line-height: 1.55;
+    line-height: 1.55em;
     &:hover, &:focus-visible { background: var(--rollover); color: var(--text-secondary); }
     .task-title-section { flex: 0 1 auto; gap: 7px; }
     .tool-title-text, .tool-title-summary { font: inherit; overflow: hidden; text-overflow: ellipsis; margin: 0; }

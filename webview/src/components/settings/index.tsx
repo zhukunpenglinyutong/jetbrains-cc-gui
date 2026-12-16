@@ -46,6 +46,7 @@ interface SettingsViewProps {
   onPermissionDialogTimeoutChange?: (seconds: number) => void;
   // Codex access scope owned by the chat state (passed from App.tsx so the
   // permissions panel shows what the next turn will actually send)
+  codexPermissionMode?: string;
   codexSandboxSelection?: 'read-only' | 'workspace-write' | 'danger-full-access';
   codexSandboxSource?: string;
   codexSandboxEffective?: 'read-only' | 'workspace-write' | 'danger-full-access' | null;
@@ -65,6 +66,7 @@ const SettingsView = ({
   onAutoOpenFileEnabledChange: onAutoOpenFileEnabledChangeProp,
   permissionDialogTimeoutSeconds: permissionDialogTimeoutSecondsProp,
   onPermissionDialogTimeoutChange: onPermissionDialogTimeoutChangeProp,
+  codexPermissionMode: codexPermissionModeProp,
   codexSandboxSelection: codexSandboxSelectionProp,
   codexSandboxSource: codexSandboxSourceProp,
   codexSandboxEffective: codexSandboxEffectiveProp,
@@ -81,6 +83,7 @@ const SettingsView = ({
 
   // Page state: tabs, toasts, sidebar collapse, alert dialog
   const pageState = useSettingsPageState({ initialTab, isCodexMode, disabledTabs });
+  const isUsage = pageState.currentTab === 'usage';
 
   // Theme sync: theme preference, IDE theme, font size, chat colors
   const themeSync = useSettingsThemeSync();
@@ -95,6 +98,7 @@ const SettingsView = ({
     onAutoOpenFileEnabledChangeProp,
     permissionDialogTimeoutSecondsProp,
     onPermissionDialogTimeoutChangeProp,
+    codexPermissionModeProp,
     codexSandboxSelectionProp,
     codexSandboxSourceProp,
     codexSandboxEffectiveProp,
@@ -165,7 +169,10 @@ const SettingsView = ({
   return (
     <div className={styles.settingsPage}>
       {/* Top header bar */}
-      <SettingsHeader onClose={onClose} />
+      <SettingsHeader
+        usage={isUsage}
+        onClose={isUsage ? () => pageState.handleTabChange(pageState.usageReturnTab) : onClose}
+      />
 
       {/* Main content */}
       <div className={styles.settingsMain}>
@@ -173,7 +180,7 @@ const SettingsView = ({
         <SettingsSidebar
           currentTab={pageState.currentTab}
           onTabChange={pageState.handleTabChange}
-          isCollapsed={pageState.isCollapsed}
+          isCollapsed={isUsage || pageState.isCollapsed}
           onToggleCollapse={pageState.toggleManualCollapse}
           disabledTabs={disabledTabs}
           onDisabledTabClick={() => pageState.addToast(t('settings.codexFeatureUnavailable'), 'warning')}

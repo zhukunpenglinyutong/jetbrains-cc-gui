@@ -6,6 +6,7 @@ import { openFile } from '../../utils/bridge';
 import { presentCommand } from '../../utils/commandPresentation';
 import { getFileIcon, getFolderIcon } from '../../utils/fileIcons';
 import { normalizeFileNavigationTarget } from '../../utils/linkify';
+import { resolveInProject, unwrapMcpArguments } from '../../utils/mcpFileToolInput';
 import { stripAnsi } from '../../utils/stripAnsi';
 import { extractToolDetailText } from '../../utils/subagentResult';
 import { normalizeToolName } from '../../utils/toolConstants';
@@ -46,11 +47,11 @@ function timeLabel(timestamp: ToolBlock['timestamp']) {
 }
 
 function describe(block: ToolBlock, kind: ActivityKind, t: TFunction) {
-  const input = normalizeToolInput(block.name, block.input) ?? {};
+  const input = normalizeToolInput(block.name, unwrapMcpArguments(block.input ?? {})) ?? {};
   const file = kind === 'read' || kind === 'image';
-  const path = firstText(input.path, input.Path, input.AbsolutePath, input.file_path, input.filePath,
-    input.image_path, input.imagePath, Array.isArray(input.paths) && input.paths[0]);
-  const target = file ? resolveToolTarget(path ? { ...input, path } : input, block.name) : undefined;
+  const path = firstText(input.file_path, input.filePath, input.path, input.Path, input.AbsolutePath,
+    input.image_path, input.imagePath, Array.isArray(input.paths) && input.paths[0], input.pathInProject);
+  const target = file ? resolveToolTarget(path ? { ...input, file_path: resolveInProject(path, input.projectPath) } : input, block.name) : undefined;
   const lines = getToolLineInfo(input, target);
   const fileName = target?.cleanFileName;
   const svg = fileName && (target.isDirectory ? getFolderIcon(fileName)
@@ -59,7 +60,7 @@ function describe(block: ToolBlock, kind: ActivityKind, t: TFunction) {
   const command = cmd && firstText(cmd.command, input.code, input.script, input.patch, input.CommandLine,
     Array.isArray(input.command) && input.command.join(' '));
   const action = input.action as Record<string, unknown> | undefined;
-  const query = kind === 'search' && firstText(input.pattern, input.query, input.regex, input.Query, input.search_term,
+  const query = kind === 'search' && firstText(input.pattern, input.query, input.q, input.regex, input.Query, input.search_term,
     input.url, action?.query, Array.isArray(action?.queries) && action.queries.join(' · '), path);
   const title = firstText(cmd?.description, command, query, target?.fileName, input.description,
     input.summary, input.title, block.name) || t('tools.unknownTool');
@@ -84,17 +85,23 @@ function ActivityDetail({ info, result, status, t }: {
   const params = target ? Object.fromEntries(Object.entries(input).filter(([key, value]) =>
     value !== target.rawPath || !/^(file_?path|path|absolute_?path|target_?file|image_?path)$/i.test(key))) : input;
   const body = command || (Object.keys(params).length ? JSON.stringify(params, null, 2) : '');
+  const outputLabel = previewPath && !output ? t('chat.imagePreview') : t('tools.bashGroupOutput');
   const label = status === 'pending' ? t('tools.bashGroupRunning') : status === 'error' ? t('tools.bashGroupOutputFailed')
-    : status === 'unknown' ? t('tools.activity.unknown') : t('tools.bashGroupOutput');
+    : status === 'unknown' ? t('tools.activity.unknown') : outputLabel;
   return <div className="activity-detail">
     {target && <button type="button" className="tool-file-link" {...tooltip}
       onClick={() => openFile(target.openPath, lines.start, lines.end)}>{pathLabel}</button>}
     {justification && <div>{t('tools.commandApprovalReason')} · {justification}</div>}
+    {command && <div className="activity-command-label">
+      {t('chat.backgroundTaskTypes.local_bash')}
+      <BashGroupCopyButton text={command} label={t('tools.bashGroupCopyCommand')} />
+    </div>}
     {body && <div className="activity-input">
       <pre className="code-font-surface">{body}</pre>
-      <BashGroupCopyButton text={body} label={t(command ? 'tools.bashGroupCopyCommand' : 'markdown.copyCode')} />
+      {!command && <BashGroupCopyButton text={body} label={t('markdown.copyCode')} />}
     </div>}
-    <div className="activity-output-label">{previewPath && !output ? t('chat.imagePreview') : label}
+    <div className="activity-output-label">
+      {command && status === 'error' ? `${outputLabel} · ${label}` : label}
       {output && <BashGroupCopyButton text={output} label={t('tools.bashGroupCopyOutput')} />}
     </div>
     {output && <pre className="activity-output code-font-surface">{output}</pre>}

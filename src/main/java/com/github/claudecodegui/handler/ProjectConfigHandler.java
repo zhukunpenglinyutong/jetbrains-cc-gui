@@ -23,6 +23,8 @@ import com.intellij.ui.jcef.JBCefBrowser;
 import org.cef.browser.CefBrowser;
 
 import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiFunction;
 import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
 
@@ -817,6 +819,34 @@ public class ProjectConfigHandler {
             payload.addProperty("previousZoomLevel", previousZoomLevel);
             this.pushJson("window.onPageZoomReset", payload);
         });
+    }
+
+    /** A trackpad pinch changes the visual viewport independently of CEF's page zoom level. */
+    public void handleResetPinchZoom() {
+        this.uiDispatcher.accept(() -> {
+            try {
+                JBCefBrowser browser = this.context.getBrowser();
+                CefBrowser cefBrowser = browser == null || browser.isDisposed() ? null : browser.getCefBrowser();
+                if (cefBrowser != null) {
+                    var client = cefBrowser.getDevToolsClient();
+                    if (client != null) {
+                        resetPinchZoom(client::executeDevToolsMethod);
+                    }
+                }
+            } catch (RuntimeException | LinkageError e) {
+                // Older or remote JCEF implementations may not expose the DevTools client.
+                LOG.debug("Cannot reset the visual viewport in this JCEF runtime", e);
+            }
+        });
+    }
+
+    static void resetPinchZoom(BiFunction<String, String, CompletableFuture<String>> execute) {
+        // Only this fixed command is exposed. Never wait for Chromium on the EDT.
+        execute.apply("Emulation.setPageScaleFactor", "{\"pageScaleFactor\":1}")
+                .exceptionally(error -> {
+                    LOG.debug("Could not restore the visual viewport scale", error);
+                    return null;
+                });
     }
 
     /** Returns the zoom level the page had before, or 0 when it was already at 100%. */

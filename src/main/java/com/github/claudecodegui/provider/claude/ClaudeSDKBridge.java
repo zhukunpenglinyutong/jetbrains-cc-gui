@@ -1,9 +1,11 @@
 package com.github.claudecodegui.provider.claude;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.SteerReceiptMapper;
 import com.github.claudecodegui.model.NodeDetectionResult;
 import com.github.claudecodegui.provider.common.BaseSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
@@ -884,6 +886,281 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
             err.addProperty("error", "setPermissionMode timed out after 10 seconds");
             return err;
         });
+    }
+
+    // ============================================================================
+    // Live steer
+    // ============================================================================
+
+    /**
+     * Inject a queued message into the live foreground turn of the session.
+     *
+     * <p>The {@code done} line only says whether the daemon accepted the
+     * injection; it is not a delivery confirmation. A later out-of-band
+     * {@code steer_result} event settles the steer as folded or undelivered.
+     *
+     * <p>Uses the non-spawning accessor like {@link #setPermissionModeLive}:
+     * {@link DaemonBridge#sendCommand} calls {@code ensureRunning()} first, which
+     * would start a daemon and block the JCEF message thread. A freshly started
+     * daemon has no live runtime, so a steer against it could never be accepted.
+     *
+     * @param steerId             webview attempt id, echoed back unchanged
+     * @param text                user text, already quote-expanded by the webview
+     * @param attachments         optional attachments
+     * @param sessionId           session whose runtime should receive the steer
+     * @param runtimeSessionEpoch runtime epoch the webview steered under
+     * @return daemon {@code done} result, or a local reject when no daemon is live
+     */
+    static final long STEER_REPLY_TIMEOUT_MS = 10_000;
+
+    public CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionId,
+            String runtimeSessionEpoch
+    ) {
+        return steerLive(steerId, text, attachments, sessionId, runtimeSessionEpoch, STEER_REPLY_TIMEOUT_MS);
+    }
+
+    /** Test seam: the reply timeout is injectable so a late rejection can be exercised. */
+    CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionId,
+            String runtimeSessionEpoch,
+            long replyTimeoutMs
+    ) {
+        DaemonBridge db = this.daemonCoordinator.getCurrentDaemonBridge();
+        if (db == null || !db.isAlive()) {
+            return CompletableFuture.completedFuture(steerReject(steerId, "no_active_turn"));
+        }
+
+        JsonObject params = new JsonObject();
+        params.addProperty("steerId", steerId != null ? steerId : "");
+        params.addProperty("message", text != null ? text : "");
+        params.addProperty("sessionId", sessionId != null ? sessionId : "");
+        params.addProperty("runtimeSessionEpoch", runtimeSessionEpoch != null ? runtimeSessionEpoch : "");
+        JsonArray serialized = serializeSteerAttachments(attachments);
+        if (serialized != null) {
+            params.add("attachments", serialized);
+        }
+
+        CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
+        // Once the 10 s future has timed out the daemon reply can still arrive
+        // (attachment processing may take longer). A late explicit reject is
+        // authoritative — the CLI never took the message — so forward it as a
+        // process-level steer_result event that settles the webview row even
+        // though the original future is already done (review item R1).
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final Consumer<JsonObject> lateReceiptSink = receipt -> {
+            JsonObject event = new JsonObject();
+            event.addProperty("type", "daemon");
+            event.addProperty("event", "steer_result");
+            event.addProperty("sessionId", sessionId != null ? sessionId : "");
+            event.addProperty("runtimeSessionEpoch", runtimeSessionEpoch != null ? runtimeSessionEpoch : "");
+            for (String key : new String[] {"steerId", "status", "reason", "steerUuid"}) {
+                if (receipt.has(key) && receipt.get(key).isJsonPrimitive()) {
+                    event.add(key, receipt.get(key));
+                }
+            }
+            db.dispatchSyntheticDaemonEvent("steer_result", event);
+        };
+        DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            private void settle(JsonObject result) {
+                // Exactly one terminal resolution: the first reply (onResult,
+                // onError or onComplete) wins. A late reply after the timeout
+                // is still forwarded so the webview can restore the row.
+                if (!settled.compareAndSet(false, true)) {
+                    return;
+                }
+                // complete() is the authority, not isCompletedExceptionally():
+                // the timeout can fire between that check and complete(), and
+                // complete() then returns false while the reply is lost. Always
+                // forward when the future did not take this result (R8).
+                if (resultFuture.complete(result)) {
+                    return;
+                }
+                SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
+                JsonObject receipt = new JsonObject();
+                receipt.addProperty("steerId", steerId != null ? steerId : "");
+                receipt.addProperty("sessionId", sessionId != null ? sessionId : "");
+                receipt.addProperty("status", outcome.getStatus());
+                if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
+                    receipt.addProperty("reason", outcome.getReason());
+                }
+                lateReceiptSink.accept(receipt);
+            }
+            @Override
+            public void onLine(String line) {
+                // The steer command emits no streaming lines; its answer is the
+                // done line delivered through onResult.
+            }
+            @Override
+            public void onStderr(String text) { }
+            @Override
+            public void onResult(JsonObject response) {
+                JsonObject result = response != null && response.has("result")
+                        && response.get("result").isJsonObject()
+                        ? response.getAsJsonObject("result")
+                        : null;
+                settle(result != null ? result : steerReject(steerId, "no_active_turn"));
+            }
+            @Override
+            public void onError(String error) {
+                settle(steerReject(steerId, "runtime_closed"));
+            }
+            @Override
+            public void onComplete(boolean success) {
+                // Completed without a result object: the daemon never answered
+                // with an acceptance decision.
+                settle(steerReject(steerId, "no_active_turn"));
+            }
+        };
+
+        try {
+            CompletableFuture<Boolean> commandFuture = db.sendCommandToRunning("claude.steer", params, callback);
+            commandFuture.exceptionally(ex -> {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(steerReject(steerId, "runtime_closed"));
+                }
+                return false;
+            });
+        } catch (Exception e) {
+            LOG.error("[ClaudeSDKBridge] steerLive failed: " + e.getMessage(), e);
+            return CompletableFuture.completedFuture(steerReject(steerId, "runtime_closed"));
+        }
+
+        // Java stops waiting after 10 s, but the daemon request is not
+        // cancelled: the callback above keeps listening and forwards a late
+        // explicit reject as a process-level steer_result receipt (R1).
+        resultFuture.orTimeout(replyTimeoutMs, TimeUnit.MILLISECONDS);
+        // A timeout is not a reject: SteerReceiptMapper turns the null result
+        // into an unconfirmed accept so the webview keeps the row steering.
+        return resultFuture.exceptionally(ex -> null);
+    }
+
+    /**
+     * Probe whether the live runtime can accept a steer.
+     *
+     * <p>This is the single source of truth for the webview's
+     * {@code capabilities.steer}. Nothing is cached here: the daemon owns the
+     * gate, and a stale copy would look like a permission check nobody enforces.
+     *
+     * @param sessionId session to probe, or null for the active turn
+     * @return the daemon result {@code {steer:boolean}}, never null
+     */
+    public CompletableFuture<JsonObject> getCapabilities(String sessionId) {
+        DaemonBridge db = this.daemonCoordinator.getCurrentDaemonBridge();
+        if (db == null || !db.isAlive()) {
+            return CompletableFuture.completedFuture(capabilities(false));
+        }
+
+        JsonObject params = new JsonObject();
+        if (sessionId != null && !sessionId.isEmpty()) {
+            params.addProperty("sessionId", sessionId);
+        }
+
+        CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
+        DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            @Override
+            public void onLine(String line) {
+                // The capability probe answers on its done line only.
+            }
+            @Override
+            public void onStderr(String text) { }
+            @Override
+            public void onResult(JsonObject response) {
+                if (resultFuture.isDone()) {
+                    return;
+                }
+                JsonObject result = response != null && response.has("result")
+                        && response.get("result").isJsonObject()
+                        ? response.getAsJsonObject("result")
+                        : null;
+                resultFuture.complete(capabilities(readSteerCapability(result)));
+            }
+            @Override
+            public void onError(String error) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(capabilities(false));
+                }
+            }
+            @Override
+            public void onComplete(boolean success) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(capabilities(false));
+                }
+            }
+        };
+
+        try {
+            CompletableFuture<Boolean> commandFuture = db.sendCommandToRunning("claude.getCapabilities", params, callback);
+            commandFuture.exceptionally(ex -> {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(capabilities(false));
+                }
+                return false;
+            });
+        } catch (Exception e) {
+            LOG.error("[ClaudeSDKBridge] getCapabilities failed: " + e.getMessage(), e);
+            return CompletableFuture.completedFuture(capabilities(false));
+        }
+
+        // Timeout and failure both mean "not known to be steerable": the gate
+        // stays closed rather than advertising a capability nobody verified.
+        return resultFuture.orTimeout(10, TimeUnit.SECONDS)
+                .exceptionally(ex -> capabilities(false));
+    }
+
+    private static boolean readSteerCapability(JsonObject result) {
+        return result != null
+                && result.has("steer")
+                && !result.get("steer").isJsonNull()
+                && result.get("steer").isJsonPrimitive()
+                && result.get("steer").getAsJsonPrimitive().isBoolean()
+                && result.get("steer").getAsBoolean();
+    }
+
+    private static JsonObject capabilities(boolean steer) {
+        JsonObject caps = new JsonObject();
+        caps.addProperty("steer", steer);
+        return caps;
+    }
+
+    /**
+     * Build a local reject in the daemon's own {@code done} result shape so
+     * {@link SteerReceiptMapper} classifies it exactly like a daemon answer.
+     */
+    private static JsonObject steerReject(String steerId, String reason) {
+        JsonObject reject = new JsonObject();
+        reject.addProperty("accepted", false);
+        reject.addProperty("steerId", steerId != null ? steerId : "");
+        reject.addProperty("reason", reason);
+        return reject;
+    }
+
+    /**
+     * Serialize attachments in the shape the daemon's {@code loadAttachments}
+     * accepts (fileName/mediaType/data), or null when there are none.
+     */
+    private static JsonArray serializeSteerAttachments(List<ClaudeSession.Attachment> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return null;
+        }
+        JsonArray array = new JsonArray();
+        for (ClaudeSession.Attachment attachment : attachments) {
+            if (attachment == null) {
+                continue;
+            }
+            JsonObject entry = new JsonObject();
+            entry.addProperty("fileName", attachment.fileName);
+            entry.addProperty("mediaType", attachment.mediaType);
+            entry.addProperty("data", attachment.data);
+            array.add(entry);
+        }
+        return array.isEmpty() ? null : array;
     }
 
     // ============================================================================

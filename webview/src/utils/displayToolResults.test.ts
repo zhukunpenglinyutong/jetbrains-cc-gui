@@ -52,3 +52,25 @@ it('keeps one lookup identity across streaming ticks until a visible receipt cha
   expect(changed.lookup('shared', 1, blocks(done.visible[1])[0])?.content).toBe('second');
   expect(keepDisplayedLookup(changed, done.find, () => null, ids, done.visible, blocks).lookup).not.toBe(changed.lookup);
 });
+
+it.each([100, 1000])('does not reread historical blocks on repeated queries across %i calls', size => {
+  const history = Array.from({ length: size }, (_, i) =>
+    use({ type: 'tool_use', id: i < 2 ? 'shared' : String(i), name: 'bash' }));
+  const raw = history.flatMap((message, i) => [message, {
+    type: 'user', raw: { content: [{ type: 'tool_result', tool_use_id: i < 2 ? 'shared' : String(i), content: String(i) }] },
+  } as ClaudeMessage]);
+  let reads = 0;
+  const read = (message: ClaudeMessage) => {
+    reads++;
+    return blocks(message);
+  };
+  const ids = new Set(['shared']);
+  const lookup = displayToolResults(ids, raw, history, read, fallback);
+  const kept = keepDisplayedLookup(null, lookup, fallback, ids, history, read);
+  reads = 0;
+  for (let i = 0; i < 30; i++) {
+    expect(kept.lookup('shared', 0)?.content).toBe('0');
+    expect(kept.lookup('shared', 1)?.content).toBe('1');
+  }
+  expect(reads).toBe(0);
+});

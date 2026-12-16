@@ -54,6 +54,16 @@ describe('Codex native snapshots at stream end', () => {
     if (window.__stallWatchdogInterval != null) clearInterval(window.__stallWatchdogInterval);
     vi.useRealTimers();
   });
+  it('replaces the stream placeholder when the only native item is a compaction', () => {
+    const state = harness();
+    const item = snapshot('', 'compact');
+    const compact = { ...item, raw: { ...(typeof item.raw === 'object' && item.raw), isCompactSummary: true } };
+    window.updateMessages!(JSON.stringify([user, compact]), 1);
+    vi.advanceTimersByTime(16);
+    window.onStreamEnd!(1);
+    expect(state.getMessages()).toMatchObject([user, { ...compact, isStreaming: false }]);
+  });
+
   it('reuses 1,000 settled turns across 30 revisions of the last native item', () => {
     const state = harness();
     const history = Array.from({ length: 1000 }, (_, i) => [

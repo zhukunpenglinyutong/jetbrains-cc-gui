@@ -12,11 +12,6 @@
       <br>
       <b>WeChat</b>
     </td>
-    <td align="center">
-      <img src="./docs/images/paypal.png" width="200" alt="PayPal">
-      <br>
-      <b>PayPal</b>
-    </td>
   </tr>
 </table>
 

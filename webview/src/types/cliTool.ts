@@ -1,6 +1,6 @@
 /**
  * Headless CLI tools shown under Settings → Provider Management → CLI.
- * Detection only — the plugin never auto-installs these binaries.
+ * Missing tools require manual installation. Updates require an explicit user action.
  */
 
 export type CliToolId = 'codex' | 'grok' | 'kimi' | 'opencode' | 'pi' | 'dsh' | 'omp' | 'minimax' | 'gemini' | 'zcode';

@@ -36,6 +36,9 @@ export function ChatInputBoxHeader({
   onSendFromQueue,
   onEditFromQueue,
   onReorderQueue,
+  onRequeue,
+  onSteer,
+  canSteer = false,
   showOpenSourceBanner,
   onDismissOpenSourceBanner,
   autoOpenFileEnabled,
@@ -70,6 +73,9 @@ export function ChatInputBoxHeader({
   onSendFromQueue?: (id: string) => void;
   onEditFromQueue?: (id: string) => void;
   onReorderQueue?: (orderedIds: string[]) => void;
+  onRequeue?: (id: string) => void;
+  onSteer?: (id: string) => void;
+  canSteer?: boolean;
   showOpenSourceBanner?: boolean;
   onDismissOpenSourceBanner?: () => void;
   autoOpenFileEnabled?: boolean;
@@ -103,6 +109,9 @@ export function ChatInputBoxHeader({
           onSendNow={onSendFromQueue}
           onEdit={onEditFromQueue}
           onReorder={onReorderQueue}
+          onRequeue={onRequeue ?? (() => {})}
+          onSteer={onSteer}
+          canSteer={canSteer}
           t={t}
         />
       )}

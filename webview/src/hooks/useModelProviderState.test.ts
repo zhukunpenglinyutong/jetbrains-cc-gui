@@ -296,4 +296,54 @@ describe('Codex native auto availability', () => {
     expect(result.current.codexSandboxSelection).toBe('workspace-write');
     expect(result.current.codexSandboxSource).toBe('user');
   });
+
+  it('carries permissionMode through Suggest -> Plan -> Suggest updates and confirms readOnly in Suggest Mode', () => {
+    const { result } = renderHook(() => useModelProviderState(options));
+    act(() => result.current.handleProviderSelect('codex'));
+
+    // Switch to Plan Mode: carries permissionMode 'plan' and confirms workspaceWrite.
+    act(() => result.current.handleModeSelect('plan'));
+    expect(latestSettingsRequest().settings).toMatchObject({
+      collaborationMode: 'plan',
+      approvalPreset: 'request',
+      sandboxSelection: 'workspace-write',
+      permissionMode: 'plan',
+    });
+
+    // Switch back to Suggest Mode: carries permissionMode 'default' even though saved sandbox is workspace-write.
+    act(() => result.current.handleModeSelect('default'));
+    expect(latestSettingsRequest().settings).toMatchObject({
+      collaborationMode: 'default',
+      approvalPreset: 'request',
+      sandboxSelection: 'workspace-write',
+      permissionMode: 'default',
+    });
+    expect(result.current.codexSettingsPending).toBe(true);
+
+    // Runtime confirms readOnly (effective Suggest Mode sandbox) — UI must settle, not wait for workspaceWrite.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('codex-runtime-event', {
+        detail: {
+          kind: 'thread/settings/updated',
+          payload: {
+            collaborationMode: { mode: 'default' },
+            approvalPolicy: 'on-request',
+            approvalsReviewer: 'user',
+            sandboxPolicy: { type: 'readOnly' },
+          },
+        },
+      }));
+    });
+
+    expect(result.current.codexSettingsPending).toBe(false);
+    expect(result.current.codexEffectiveSandbox).toBe('read-only');
+
+    // Updating sandbox in Settings while in Suggest Mode still carries permissionMode 'default'.
+    act(() => result.current.handleCodexSandboxSelectionChange('danger-full-access'));
+    expect(latestSettingsRequest().settings).toMatchObject({
+      sandboxSelection: 'danger-full-access',
+      sandboxSource: 'user',
+      permissionMode: 'default',
+    });
+  });
 });

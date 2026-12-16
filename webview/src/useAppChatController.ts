@@ -16,6 +16,11 @@ import {
   useChatComputations,
 } from './hooks';
 import type { UseWindowCallbacksOptions, UseMessageSenderOptions } from './hooks';
+import type {
+  SteerCallbacksApi,
+  SteerQueueApi,
+  SteerSenderApi,
+} from './hooks/useWindowCallbacks';
 import { isLocalContextCommand } from './hooks/useMessageSender';
 import { useCodexQuestionResponses } from './hooks/useCodexQuestionResponses';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from './hooks/codexCommandDispatcher';
@@ -34,6 +39,7 @@ import type { ApplyHistoryModel } from './applyHistoryModel';
 import { startupHistoryStateForSession, type StartupHistoryLoadState } from './types/startupHistory';
 import { useCodexPlanState } from './hooks/useCodexPlanState';
 import { useFileUndo } from './hooks/useFileUndo';
+import { sendBridgeEvent } from './utils/bridge';
 
 /**
  * Subset of useModelProviderState's return consumed by this controller.
@@ -200,6 +206,7 @@ export const useAppChatController = ({
   } = useCodexPlanState({
     provider: currentProvider,
     threadId: currentSessionId,
+    permissionMode,
     turnActive: loading || codexTurnActive || codexCompactionPending,
   });
 
@@ -216,8 +223,10 @@ export const useAppChatController = ({
     lastContentUpdateRef, lastThinkingUpdateRef, autoExpandedThinkingKeysRef,
     streamingTurnIdRef, turnIdCounterRef, recordStreamingBlockReset,
     clearStreamingBlockResets,
+    replaySnapshotStateRef, seedReplayStreamingBaseline,
     findLastAssistantIndex, extractRawBlocks,
     getOrCreateStreamingAssistantIndex, patchAssistantForStreaming,
+    captureStreamingAssistantPatch,
   } = useStreamingMessages();
 
   // Ref indirection breaks a hook-ordering cycle: useSessionManagement wants the
@@ -232,6 +241,17 @@ export const useAppChatController = ({
   const clearQueuedMessages = useCallback(() => {
     clearMessageQueueRef.current();
   }, []);
+
+  // ── Steer wiring ──
+  // The callback layer registers once on mount, before the queue and sender
+  // hooks exist, so both reach it through refs (filled in below).
+  const steerQueueRef = useRef<SteerQueueApi | null>(null);
+  const steerSenderRef = useRef<SteerSenderApi | null>(null);
+  const steerCallbacksRef = useRef<SteerCallbacksApi | null>(null);
+  // Live steer capability advertised by the daemon (`onSteerCapabilities`).
+  // It gates the steer action only; a stale copy would be a permission nobody
+  // enforces, so nothing is cached beyond the current turn.
+  const [steerCapabilities, setSteerCapabilities] = useState<{ steer: boolean }>({ steer: false });
 
   // ── Session management ──
   const {
@@ -282,10 +302,12 @@ export const useAppChatController = ({
     streamingMessageIndexRef,
     streamingTurnIdRef, turnIdCounterRef, recordStreamingBlockReset,
     clearStreamingBlockResets,
+    replaySnapshotStateRef, seedReplayStreamingBaseline,
     lastContentUpdateRef, contentUpdateTimeoutRef,
     lastThinkingUpdateRef, thinkingUpdateTimeoutRef,
     findLastAssistantIndex, extractRawBlocks,
     getOrCreateStreamingAssistantIndex, patchAssistantForStreaming,
+    captureStreamingAssistantPatch,
     syncActiveProviderModelMapping,
     openPermissionDialog, openAskUserQuestionDialog, openPlanApprovalDialog,
     forceClosePermissionDialog, forceCloseAskUserQuestionDialog, forceClosePlanApprovalDialog,
@@ -298,12 +320,21 @@ export const useAppChatController = ({
     setPermissionDialogTimeoutSeconds,
     setStartupHistoryLoadState,
     clearQueuedMessages,
+    // Steer: the callback layer owns receipts; the queue/sender APIs arrive
+    // through refs once their hooks below have been created.
+    steerQueueRef,
+    steerSenderRef,
+    steerCallbacksRef,
+    applySteerCapabilities: setSteerCapabilities,
+    // A session/provider switch invalidates the previous runtime's answer; the
+    // next turn's probe must advertise support again before the button renders.
+    resetSteerCapabilities: () => setSteerCapabilities({ steer: false }),
   });
 
   // ── Message processing ──
   const {
     getMessageText, getContentBlocks,
-    mergedMessages, sentAttachmentsRef,
+    mergedMessages,
   } = useMessageProcessing({ messages, currentSessionId, t });
 
   // ── Message sender ──
@@ -317,6 +348,7 @@ export const useAppChatController = ({
 
   const {
     handleSubmit: hookHandleSubmit,
+    steerMessage: hookSteerMessage,
     interruptSession,
     reasoningCapabilitiesUnconfirmed,
     queueRetryKey,
@@ -326,7 +358,7 @@ export const useAppChatController = ({
     codexCollaborationMode, codexApprovalPreset, codexSandboxSelection,
     codexNativeAutoReviewAvailable, dshPreset, ompApprovalMode,
     sdkStatusLoading, currentSdkInstalled,
-    sentAttachmentsRef, chatInputRef, messagesContainerRef,
+    chatInputRef, messagesContainerRef,
     isUserAtBottomRef, userPausedRef, isStreamingRef,
     setMessages, setLoading, setLoadingStartTime, setStreamingActive,
     setSettingsInitialTab, setCurrentView,
@@ -351,10 +383,44 @@ export const useAppChatController = ({
     peekQueuedMessage,
     clearQueue,
     reorder: reorderMessageQueue,
+    requeue: requeueMessageQueue,
+    markSteering: markQueuedSteering,
+    markSteered: markQueuedSteered,
+    markSteeredFailed: markQueuedSteeredFailed,
+    restore: restoreQueuedMessage,
+    isSteering: isQueuedRowSteering,
     prioritizeForSend,
     noteDirectSend,
-  } = useMessageQueue({ isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending,
+  } = useMessageQueue({
+    // Grace while a steer is still waiting for its receipt: the next queued row
+    // must not dispatch into the turn that steer belongs to. Only `steering`
+    // counts — `steered` / `steered-failed` are settled (design §3.1).
+    // The value is read per render; every attempt transition commits queue
+    // state, which re-renders this component.
+    isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending
+      || (steerCallbacksRef.current?.hasUnsettledSteers() ?? false),
     onExecute: hookHandleSubmit, retryKey: queueRetryKey });
+
+  // Hand the queue and sender APIs to the callback layer through its refs
+  // (registerWindowCallbacks runs once, before these hooks exist).
+  steerQueueRef.current = {
+    peekQueuedMessage,
+    markSteering: markQueuedSteering,
+    markSteered: markQueuedSteered,
+    markSteeredFailed: markQueuedSteeredFailed,
+    restore: restoreQueuedMessage,
+    isSteering: isQueuedRowSteering,
+  };
+  steerSenderRef.current = { steerMessage: hookSteerMessage };
+
+  // The steer action is only offered during a live turn the runtime can accept
+  // it into (design §2.1: the daemon owns the capability, nothing is cached).
+  const canSteer = currentProvider === 'claude' && loading && !claudeFollowUpActive
+    && !sessionTransitionPending && steerCapabilities.steer;
+  const handleSteerFromQueue = useCallback(
+    (id: string) => canSteer ? steerCallbacksRef.current?.handleSteerFromQueue(id) ?? 'blocked' : 'blocked',
+    [canSteer],
+  );
 
   const interruptPending = useRef(false);
   useEffect(() => {
@@ -365,7 +431,9 @@ export const useAppChatController = ({
   }, [currentProvider, currentSessionId]);
 
   const handleSendQueuedMessage = useCallback((id: string) => {
-    if (getSessionTransitionPending() || !peekQueuedMessage(id)) return;
+    const item = peekQueuedMessage(id);
+    // Only a waiting row may stop the turn: a steering or settled row is already in it.
+    if (getSessionTransitionPending() || !item || (item.status !== undefined && item.status !== 'queued')) return;
     if (turnBlocksSend && !interruptPending.current) {
       if (!interruptSession()) return;
       interruptPending.current = true;
@@ -495,13 +563,22 @@ export const useAppChatController = ({
   const {
     findToolResult, getToolResultRaw,
     fileChangeMgmt,
-    filteredFileChanges, subagents, allSubagents, globalTodos, rewindableMessages, sessionTitle,
+    filteredFileChanges, subagents, allSubagents, globalTodos, rewindableMessages, sessionTitle, resolvedSessionTitle,
   } = useChatComputations({
     t, messages, mergedMessages, subagentHistories, customSessionTitle, restoredSessionTitle,
     streamingActive, currentProvider,
     currentSessionId, currentSessionIdRef, currentProviderRef,
     getMessageText, getContentBlocks,
   });
+
+  // Only the header knows the winning title. An empty title lets the IDE use
+  // the current prompt instead of the localized new-session placeholder.
+  useEffect(() => {
+    if (currentProvider !== 'claude' || !currentSessionId || sessionTransitionPending) return;
+    sendBridgeEvent('sync_completion_title', JSON.stringify({
+      sessionId: currentSessionId, title: resolvedSessionTitle,
+    }));
+  }, [currentProvider, currentSessionId, sessionTransitionPending, resolvedSessionTitle]);
 
   const { handleKeepAll } = fileChangeMgmt;
   const fileUndo = useFileUndo({
@@ -548,9 +625,12 @@ export const useAppChatController = ({
     startupHistoryLoadState,
     // Refs
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef, isUserAtBottomRef,
+    cliUpdateBusy: turnBlocksSend || streamingActive || sessionTransitionPending
+      || messageQueue.some(row => !row.status || row.status === 'queued' || row.status === 'steering'),
     // Message actions
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    requeueMessageQueue, canSteer, handleSteerFromQueue,
     handleSendQueuedMessage: sessionTransitionPending || reasoningCapabilitiesUnconfirmed ? undefined : handleSendQueuedMessage,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     codexPlan, codexPlanExecutionPending,

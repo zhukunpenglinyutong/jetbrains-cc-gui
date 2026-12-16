@@ -70,11 +70,17 @@ test('quotes directly, keeps edits during a native patch, and restores its overl
   const textarea = page.getByRole('textbox');
   await textarea.fill('保留正在编辑的批注');
   await page.evaluate(() => {
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelectorAll('p')[1]);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
     document.querySelector('#ccgui-markdown-review')!.remove();
     const native = window as unknown as { IncrementalDOM: { notifications: { afterPatchListeners: (() => void)[] } } };
     native.IncrementalDOM.notifications.afterPatchListeners.forEach(callback => callback());
   });
   await expect(textarea).toHaveValue('保留正在编辑的批注');
+  await expect(page.locator('.ccgui-md-popup blockquote')).toHaveText('bold text');
   await expect(page.locator('#ccgui-markdown-review')).toHaveCount(1);
   await textarea.press('Escape');
   await expect(textarea).not.toBeVisible();
@@ -204,6 +210,22 @@ test('keeps sentence markers separate and only lists all comments from the summa
     native.__response(JSON.stringify(native.__state));
   });
   await expect(page.locator('.ccgui-md-marker')).toHaveCount(2);
+  await page.evaluate(() => {
+    const native = window as unknown as { __state: { annotations: unknown[]; documentVersion: number }; __response: (raw: string) => void };
+    native.__state.annotations.reverse();
+    native.__state.documentVersion++;
+    native.__response(JSON.stringify(native.__state));
+  });
+  const markers = page.locator('.ccgui-md-marker');
+  await expect(markers.first()).toHaveAttribute('title', 'Other sentence review');
+  await expect(markers.last()).toHaveAttribute('title', 'First sentence review');
+  const positions = await markers.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
+  expect(Math.abs(positions[0] - positions[1])).toBeGreaterThanOrEqual(30);
+  await page.getByRole('button', { name: 'Add to CC GUI', exact: true }).click();
+  const transfers = await page.evaluate(() => (window as unknown as { __requests: { action: string }[] })
+    .__requests.filter(request => request.action === 'transfer'));
+  expect(transfers).toMatchObject([{ documentVersion: 2, annotationIds: ['b', 'a'] }]);
+
   await page.getByRole('button', { name: 'First sentence review', exact: true }).click();
   await expect(page.locator('.ccgui-md-popup')).toContainText('First sentence review');
   await expect(page.locator('.ccgui-md-popup')).not.toContainText('Other sentence review');
@@ -214,8 +236,8 @@ test('keeps sentence markers separate and only lists all comments from the summa
   await page.getByRole('button', { name: '2 comments', exact: true }).click();
   await expect(page.locator('.ccgui-md-popup')).toContainText('Other sentence review');
   await expect(page.locator('.ccgui-md-comment-list > li')).toHaveCount(2);
-  await expect(page.locator('.ccgui-md-list-quote')).toHaveText(['Second', 'selection']);
-  await expect(page.locator('.ccgui-md-list-comment')).toHaveText(['First sentence review', 'Other sentence review']);
+  await expect(page.locator('.ccgui-md-list-quote')).toHaveText(['selection', 'Second']);
+  await expect(page.locator('.ccgui-md-list-comment')).toHaveText(['Other sentence review', 'First sentence review']);
   await expect(page.locator('.ccgui-md-summary .ccgui-md-list-actions')).toHaveCount(2);
   const controls = await page.locator('.ccgui-md-controls').boundingBox();
   expect(controls!.height).toBeLessThanOrEqual(34);

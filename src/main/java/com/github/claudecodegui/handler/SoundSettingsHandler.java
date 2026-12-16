@@ -3,6 +3,7 @@ package com.github.claudecodegui.handler;
 import com.github.claudecodegui.handler.core.HandlerContext;
 
 import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.settings.CodemossSettingsService.SoundNotificationConfig;
 import com.github.claudecodegui.util.SoundNotificationService;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -15,6 +16,9 @@ import com.intellij.openapi.diagnostic.Logger;
 public class SoundSettingsHandler {
 
     private static final Logger LOG = Logger.getInstance(SoundSettingsHandler.class);
+
+    private static final SoundNotificationConfig DEFAULT_SOUND_CONFIG =
+            new SoundNotificationConfig(false, false, "default", "");
 
     private final HandlerContext context;
     private final CodemossSettingsService settingsService;
@@ -30,29 +34,10 @@ public class SoundSettingsHandler {
      */
     public void handleGetSoundNotificationConfig() {
         try {
-            boolean enabled = settingsService.getSoundNotificationEnabled();
-            boolean onlyWhenUnfocused = settingsService.getSoundOnlyWhenUnfocused();
-            String selectedSound = settingsService.getSelectedSound();
-            String customPath = settingsService.getCustomSoundPath();
-
-            ApplicationManager.getApplication().invokeLater(() -> {
-                JsonObject response = new JsonObject();
-                response.addProperty("enabled", enabled);
-                response.addProperty("onlyWhenUnfocused", onlyWhenUnfocused);
-                response.addProperty("selectedSound", selectedSound);
-                response.addProperty("customSoundPath", customPath != null ? customPath : "");
-                context.callJavaScript("window.updateSoundNotificationConfig", context.escapeJs(gson.toJson(response)));
-            });
+            sendSoundConfig(settingsService.getSoundNotificationConfig());
         } catch (Exception e) {
             LOG.error("[SoundSettingsHandler] Failed to get sound notification config: " + e.getMessage(), e);
-            ApplicationManager.getApplication().invokeLater(() -> {
-                JsonObject response = new JsonObject();
-                response.addProperty("enabled", false);
-                response.addProperty("onlyWhenUnfocused", false);
-                response.addProperty("selectedSound", "default");
-                response.addProperty("customSoundPath", "");
-                context.callJavaScript("window.updateSoundNotificationConfig", context.escapeJs(gson.toJson(response)));
-            });
+            sendSoundConfig(DEFAULT_SOUND_CONFIG);
         }
     }
 
@@ -234,41 +219,22 @@ public class SoundSettingsHandler {
         });
     }
 
-    /**
-     * Reads all sound config fields from settingsService, builds a JsonObject,
-     * and dispatches it to the frontend via window.updateSoundNotificationConfig.
-     * Must be called on a non-EDT thread; scheduling onto EDT is handled internally.
-     */
     private void dispatchSoundConfigUpdate() {
-        boolean enabled;
-        boolean onlyWhenUnfocused;
-        String selectedSound;
-        String customPath;
-
+        SoundNotificationConfig config;
         try {
-            enabled = settingsService.getSoundNotificationEnabled();
-            onlyWhenUnfocused = settingsService.getSoundOnlyWhenUnfocused();
-            selectedSound = settingsService.getSelectedSound();
-            customPath = settingsService.getCustomSoundPath();
+            config = settingsService.getSoundNotificationConfig();
         } catch (Exception e) {
-            enabled = false;
-            onlyWhenUnfocused = false;
-            selectedSound = "default";
-            customPath = null;
+            config = DEFAULT_SOUND_CONFIG;
         }
+        sendSoundConfig(config);
+    }
 
-        final boolean finalEnabled = enabled;
-        final boolean finalOnlyWhenUnfocused = onlyWhenUnfocused;
-        final String finalSelectedSound = selectedSound;
-        final String finalCustomPath = customPath != null ? customPath : "";
+    private void sendSoundConfig(SoundNotificationConfig config) {
+        scheduleSoundUpdate(() -> context.callJavaScript("window.updateSoundNotificationConfig",
+                context.escapeJs(gson.toJson(config))));
+    }
 
-        ApplicationManager.getApplication().invokeLater(() -> {
-            JsonObject response = new JsonObject();
-            response.addProperty("enabled", finalEnabled);
-            response.addProperty("onlyWhenUnfocused", finalOnlyWhenUnfocused);
-            response.addProperty("selectedSound", finalSelectedSound);
-            response.addProperty("customSoundPath", finalCustomPath);
-            context.callJavaScript("window.updateSoundNotificationConfig", context.escapeJs(gson.toJson(response)));
-        });
+    void scheduleSoundUpdate(Runnable update) {
+        ApplicationManager.getApplication().invokeLater(update);
     }
 }

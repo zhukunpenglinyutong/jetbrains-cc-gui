@@ -1,17 +1,7 @@
-import { useTranslation } from 'react-i18next';
-import { UsageDashboardSection } from '../../UsageStatistics/UsageDashboardSection';
-import styles from './style.module.less';
+import { lazy, Suspense } from 'react';
 
-const UsageSection = () => {
-  const { t } = useTranslation();
+const UsageDashboard = lazy(() => import('../../UsageStatistics/UsageStatistics'));
 
-  return (
-    <div className={styles.configSection}>
-      <h3 className={styles.sectionTitle}>{t('settings.usage')}</h3>
-      <p className={styles.sectionDesc}>{t('settings.usageDesc')}</p>
-      <UsageDashboardSection />
-    </div>
-  );
-};
-
-export default UsageSection;
+export default function UsageSection() {
+  return <Suspense fallback={null}><UsageDashboard /></Suspense>;
+}

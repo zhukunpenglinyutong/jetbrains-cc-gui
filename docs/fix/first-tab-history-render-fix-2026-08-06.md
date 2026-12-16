@@ -2,7 +2,7 @@
 
 > 首次记录：2026-08-06
 >
-> 更新：2026-08-07
+> 2026-12-13 补充了共享内存合帧处理，见 §4.3。下方 R18 实机验证记录仅覆盖原首屏修复。
 >
 > 关联问题：#1592
 >
@@ -32,9 +32,9 @@ Chromium style/layout/compositor
     ↓
 CefRenderHandler.OnPaint / onPaintWithSharedMem
     ↓
-JetBrains 默认 OSR handler 更新 backing image
+JetBrains 默认 OSR handler 同步复制像素或保存最新的共享内存帧
     ↓
-Swing JBCefOsrComponent.paintComponent()
+Swing JBCefOsrComponent.paintComponent() 读取待绘制的画面
 ```
 
 几个容易混淆的操作：
@@ -110,9 +110,11 @@ Remote JCEF 的 `CefNativeRenderHandler` 不是所有支持版本都有。实现
 - 接口不存在时，代理只实现经典 `CefRenderHandler`；
 - 代码没有对 `CefNativeRenderHandler` 的静态类型引用，旧 IDE 可以加载同一插件二进制。
 
-最终 Remote frame 调用默认 handler 时，把非 popup 的 `dirtyRectsCount` 改为 `0`，要求 JetBrains 从共享内存复制整幅 raster。经典 OSR 则将 dirty rect 替换为 `(0, 0, width, height)` 的整幅矩形。
+进程外 JCEF 的 `JBCefNativeOsrHandler.onPaintWithSharedMem` 只保留最新的主画面，等 Swing 绘制时才复制像素。假设输入文字清除了占位符，接着拖动改变了工具栏位置，最后光标闪烁。如果这三帧在一次 Swing 绘制前到达，最后一帧的脏矩形可能只覆盖光标，旧提示和旧工具栏就会留在屏幕上。
 
-Popup paint 和没有 active request 的普通 frame 完全透传。
+`SurfaceFrameFence` 对每个共享内存主画面都传入 `dirtyRectsCount = 0`，让 IDE 在实际绘制时[复制整幅最新画面](https://jetbrains.github.io/JetBrainsRuntimeApi/jetbrains.runtime.api/com/jetbrains/NativeRasterLoader.html)。即使没有历史加载请求也执行这条规则。小范围更新时的复制量会增加，帧数和发布时序保持不变。回归测试 `coalescedSharedMemoryPaintRetainsInputAndToolbarChanges` 模拟上述三帧只绘制最后一帧的情况。
+
+Popup 和经典 OSR 的 `onPaint` 同步复制像素，保留原有脏矩形。经典 OSR 仅在发布最终帧时改用整幅矩形 `(0, 0, width, height)`。
 
 ### 4.4 serial、pending 与 active attempt
 
@@ -137,7 +139,7 @@ PENDING
 WAITING_PHASE_A_APPLIED
   ↓ 前端确认精确 token 的 phase-A mutation 已执行
 DRAINING_FIRST_FRAME
-  ↓ 第一个真实非 popup OnPaint（正常透传）
+  ↓ 第一个真实非 popup OnPaint（仅 drain）
 WAITING_PHASE_B
   ↓ Java 请求 phase B，但 final gate 继续关闭
 WAITING_PHASE_B_APPLIED
@@ -160,11 +162,11 @@ A 的迟到 frame 只能推进 A；B 在 pending 中等待。A 完成时只消�
 
 ### 4.5 第一帧 drain 与最终帧发布
 
-页面真正可见后 arm 当前 request，但 paint gate 保持关闭。Java 随即调用前端 phase A。前端在 React `#app` 外创建固定定位、2 CSS px、`pointer-events:none`、`contain:strict` 的 sentinel，并写入低透明度但非零的真实背景色。sentinel 不改变字体、布局、滚动位置，也不读取 `#app.offsetHeight`。前端确认样式 mutation 后通过 generation-gated bridge 返回精确 `token + phase + applied` ACK；只有 ACK 被当前 attempt 接受后，fence 才进入 `DRAINING_FIRST_FRAME`。ACK 前到达的自然 frame 全部透传。
+页面真正可见后 arm 当前 request，但 paint gate 保持关闭。Java 随即调用前端 phase A。前端在 React `#app` 外创建固定定位、2 CSS px、`pointer-events:none`、`contain:strict` 的 sentinel，并写入低透明度但非零的真实背景色。sentinel 不改变字体、布局、滚动位置，也不读取 `#app.offsetHeight`。前端确认样式 mutation 后通过 generation-gated bridge 返回精确 `token + phase + applied` ACK；只有 ACK 被当前 attempt 接受后，fence 才进入 `DRAINING_FIRST_FRAME`。ACK 前到达的自然帧不能推进状态。
 
-第一个匹配的 `OnPaint` 只作为 drain frame，仍按原 dirty rect 交给默认 handler。fence 先进入 `WAITING_PHASE_B`。Java 重新检查 browser、generation、ready epoch、serial、attempt、showing 和尺寸后进入 `WAITING_PHASE_B_APPLIED`，再调用前端 phase B 把 sentinel 恢复为 transparent。`executeJavaScript()` 只代表脚本已提交，因此不会开放 final gate；只有前端确认 Phase B mutation 已实际执行后才进入 `WAITING_FINAL_FRAME`。Phase B ACK 前的自然 frame 仍只能透传。
+第一个匹配的 `OnPaint` 只作为 drain frame，按 §4.3 的规则交给默认 handler。fence 先进入 `WAITING_PHASE_B`。Java 重新检查 browser、generation、ready epoch、serial、attempt、showing 和尺寸后进入 `WAITING_PHASE_B_APPLIED`，再调用前端 phase B 把 sentinel 恢复为 transparent。`executeJavaScript()` 只代表脚本已提交，因此不会开放 final gate；只有前端确认 Phase B mutation 已实际执行后才进入 `WAITING_FINAL_FRAME`。Phase B ACK 前的自然帧不能完成发布。
 
-第二个匹配 frame 才强制 full-frame 并交给默认 handler。之后在 EDT：
+第二个匹配帧作为完整画面交给默认 handler。随后 EDT 执行以下步骤。
 
 1. 再次验证 request 身份和 native component；
 2. `markCompletelyDirty()`；
@@ -241,14 +243,14 @@ Remote/经典 OSR 的普通 Tab 激活不再调用 generic zoom，只呈现 cach
 测试必须长期锁定：
 
 - 第一帧只 drain，第二帧才允许完成；
-- Phase A/B ACK 前的自然 frame 只能透传；
+- Phase A/B ACK 前的自然帧不能推进状态。
 - 重复、乱序或错误 token 的 phase ACK 不能推进状态；
 - phase A/B 从不修改 `#app.style.zoom`，只改变 `#app` 外的 sentinel；
 - phase A 使用非零透明 raster，phase B 恢复 transparent，finish/cancel 后无残留节点；
 - replacement 的新 sentinel variant 必须与旧 Phase A 不同；
-- Remote 最终非 popup frame 的 dirty count 为 `0`；
+- 所有共享内存非 popup 帧的 dirty count 为 `0`，包括没有 pending request 时。
 - 经典最终 frame 使用整幅矩形；
-- popup 与非 pending frame 完全透传；
+- popup 与经典 OSR 的普通帧保留原有脏矩形。
 - `disposeNativeResources()` 等方法仍委托默认 handler；
 - final callback 到达前不能完成 request；
 - release/timeout 保留 pending，同一 A 不循环、更新的 B 会自动接棒；

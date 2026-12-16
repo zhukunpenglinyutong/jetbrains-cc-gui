@@ -41,6 +41,39 @@ describe('session tool result snapshots', () => {
     type: 'assistant', content, raw: { message: { content: [{ type: 'text', text: content }] } },
   });
 
+  it.each([
+    ['claude', 100, true], ['claude', 1000, true], ['codex', 100, true], ['codex', 1000, true],
+    ['claude', 100, false], ['claude', 1000, false],
+  ] as const)('avoids streaming history reads for %s, %i turns, collision=%s', (provider, size, collision) => {
+    const history = Array.from({ length: size }, (_, i) => {
+      const id = collision && i < 2 ? 'shared' : String(i);
+      return [user(String(i)), { type: 'assistant', raw: { content: [toolUse(id, 'Read', {})] } } as ClaudeMessage,
+        resultMessage(id, String(i))];
+    }).flat();
+    history.push(user('current'));
+    const historical = new Set(history);
+    const visible = history.filter((_, index) => index % 3 !== 2);
+    let reads = 0;
+    const read = (message: ClaudeMessage) => {
+      if (historical.has(message)) reads++;
+      return blocks(message);
+    };
+    const { result, rerender } = renderHook((tail: ClaudeMessage) => useChatComputations({
+      t: translate, messages: [...history, tail], mergedMessages: [...visible, tail], subagentHistories: histories,
+      customSessionTitle: null, restoredSessionTitle: null, streamingActive: true,
+      currentProvider: provider, currentSessionId: 'session-a', currentSessionIdRef: sessionRef,
+      getMessageText: text, getContentBlocks: read,
+    }), { initialProps: reply('') });
+    const find = result.current.findToolResult;
+    reads = 0;
+    for (let i = 1; i <= 30; i++) {
+      rerender(reply('x'.repeat(i)));
+      expect(result.current.findToolResult).toBe(find);
+    }
+    expect(find(collision ? 'shared' : '1', 3)?.content).toBe('1');
+    expect(reads).toBe(0);
+  });
+
   it.each(['claude', 'codex'])('skips historical block reads for 30 streaming %s text revisions', (provider) => {
     const history = [user('earlier'), reply('done'), user('current')];
     let reads = 0;
@@ -106,6 +139,42 @@ describe('session tool result snapshots', () => {
   const write = (filePath: string): ClaudeMessage => ({
     type: 'assistant',
     raw: { content: [toolUse('tool-1', 'Write', { file_path: filePath, content: 'same content' })] },
+  });
+
+  it('invalidates the repeated lookup for corrections, filtering, prepends, clear and session changes', () => {
+    const a = write('/a'), b = write('/b'), prompt = user('next');
+    const tail = reply('stream');
+    const first = resultMessage('tool-1', 'first');
+    const second = resultMessage('tool-1', 'second');
+    const raw = [a, first, prompt, b, tail];
+    const visible = [a, prompt, b, tail];
+    const { result, rerender } = renderHook(({ messages, merged, session }) => useChatComputations({
+      t: translate, messages, mergedMessages: merged, subagentHistories: histories, customSessionTitle: null,
+      restoredSessionTitle: null, streamingActive: true, currentProvider: 'claude', currentSessionId: session,
+      currentSessionIdRef: sessionRef, getMessageText: text, getContentBlocks: blocks,
+    }), { initialProps: { messages: raw, merged: visible, session: 'a' } });
+    const find = (row: number) => result.current.findToolResult('tool-1', row)?.content;
+    expect(find(0)).toBe('first');
+    expect(find(2)).toBeUndefined();
+    const pending = result.current.findToolResult;
+    const done = [a, first, prompt, b, second, tail];
+    rerender({ messages: done, merged: visible, session: 'a' });
+    expect(result.current.findToolResult).not.toBe(pending);
+    expect(find(2)).toBe('second');
+    const corrected = [a, resultMessage('tool-1', 'fixed'), prompt, b, second, tail];
+    rerender({ messages: corrected, merged: visible, session: 'a' });
+    expect(find(0)).toBe('fixed');
+    rerender({ messages: corrected, merged: [prompt, b, tail], session: 'a' });
+    expect(find(1)).toBeUndefined();
+    const earlier = user('earlier');
+    rerender({ messages: [earlier, ...corrected], merged: [earlier, ...visible], session: 'a' });
+    expect(find(1)).toBe('fixed');
+    expect(find(3)).toBe('second');
+    rerender({ messages: [], merged: [], session: 'b' });
+    expect(find(1)).toBeUndefined();
+    rerender({ messages: raw, merged: visible, session: 'b' });
+    expect(find(0)).toBe('first');
+    expect(find(2)).toBeUndefined();
   });
 
   it.each([true, false])('isolates pending, failed and successful writes with reused ids (new turn=%s)', newTurn => {
@@ -647,5 +716,69 @@ describe('deriveSessionTitle', () => {
 
   it('truncates a long prompt to the header budget', () => {
     expect(derive({ messages: [user('abcdefghijklmnopqrstuvwxyz')] })).toBe('abcdefghijklmno...');
+    expect(derive({ messages: [user('abcdefghijklmn📌more')] })).toBe('abcdefghijklmn📌...');
+  });
+
+  it('keeps a compact command when it is the session prompt', () => {
+    expect(derive({ messages: [user('/compact')] })).toBe('/compact');
+  });
+});
+
+describe('rewind anchors skip steered rows', () => {
+  afterEach(cleanup);
+  const translate = ((key: string) => key) as TFunction;
+  const text = (message: ClaudeMessage) => message.content ?? '';
+  const blocks = (message: ClaudeMessage): ClaudeContentBlock[] =>
+    (message as TestMessage).__blocks ?? [];
+  const editTool = (id: string): ClaudeContentBlock =>
+    ({ type: 'tool_use', id, name: 'edit_file', input: { Path: '/a.ts' } });
+  const steered = (content: string, steerId = 'steer-1'): ClaudeMessage =>
+    ({ type: 'user', content, raw: { steered: true, steerId } } as ClaudeMessage);
+  const mount = (messages: ClaudeMessage[]) => renderHook(() => useChatComputations({
+    t: translate, messages, mergedMessages: messages,
+    subagentHistories: {}, customSessionTitle: null, restoredSessionTitle: null,
+    streamingActive: false, currentProvider: 'claude', currentSessionId: 'session-a',
+    currentSessionIdRef: { current: 'session-a' }, getMessageText: text, getContentBlocks: blocks,
+  }));
+
+  it('keeps the original question as the only rewind anchor', () => {
+    // question, edit tool_use, steered insert, edit tool_use, assistant
+    const messages: ClaudeMessage[] = [
+      user('original question'),
+      assistant([editTool('t1')]),
+      steered('use the other file'),
+      assistant([editTool('t2')]),
+      assistant([]),
+    ];
+    const { result } = mount(messages);
+
+    const anchors = result.current.rewindableMessages.map(entry => entry.messageIndex);
+    // Only the original question is offered; the steered row is an insert.
+    expect(anchors).toEqual([0]);
+  });
+
+  it('still scans past a steered row for a later file-modifying tool', () => {
+    // The tool call after the insert belongs to the same turn, so the question
+    // stays rewindable even though the insert sits between them.
+    const messages: ClaudeMessage[] = [
+      user('original question'),
+      steered('insert'),
+      assistant([editTool('t1')]),
+      assistant([]),
+    ];
+    const { result } = mount(messages);
+
+    expect(result.current.rewindableMessages.map(entry => entry.messageIndex)).toEqual([0]);
+  });
+
+  it('offers no anchor for a steered row even when a tool follows it', () => {
+    const messages: ClaudeMessage[] = [
+      steered('insert'),
+      assistant([editTool('t1')]),
+      assistant([]),
+    ];
+    const { result } = mount(messages);
+
+    expect(result.current.rewindableMessages).toEqual([]);
   });
 });

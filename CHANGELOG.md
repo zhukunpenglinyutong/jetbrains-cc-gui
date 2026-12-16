@@ -1,3 +1,65 @@
+##### **2026年12月16日（v0.7）**
+
+English:
+
+✨ Features
+- **View usage statistics locally** in Settings → Usage. CC GUI reads logs from Claude Code, Codex, Antigravity, DSH, Gemini CLI and OpenCode without a separate TokenTracker installation. Pause and resume a scan or retry a single source. Filter token usage by date and source, compare models and projects, and export daily totals as CSV. Cost estimates use offline reference prices; when some models have no price, the total shows the priced part as a lower bound (≥). Usage stays in the statistics after the CLI deletes old logs. The CSV excludes project names, file paths and chat content. History from the previous TokenTracker dashboard isn't imported, and CC GUI no longer uses a globally installed `tokentracker-cli` (by @zhukunpenglinyutong)
+- **Add instructions while Claude is working** (#2155, #2186). On supported Claude CLI versions, choose “Insert into the running turn” on a queued message to correct or clarify your request without stopping the reply. A badge shows whether Claude took the message in this turn, started a new turn or has yet to confirm delivery. The message keeps its place in the conversation after a reload (by @57ggfk, @saligia3173, @zhukunpenglinyutong)
+- **Search earlier questions across pages** in long Claude and Codex conversations. The Question directory finds prompts even on pages you haven’t loaded. Open a result to see the reply and its tool output, then use “Back to latest messages” to return to the conversation (by @zhukunpenglinyutong)
+- **Get CLI update reminders in chat**. Skip a version or snooze the reminder for 24 hours. If you installed Codex through Homebrew, you can update it now or after the current reply. The notice shows the update stage and elapsed time, and checks the installed version before reporting success (by @zhukunpenglinyutong)
+- **Show your IDEA background image in chat**. Turn on “Use IDEA background image” to follow the IDE wallpaper and its opacity as you resize the panel. If no image is available, the chat uses your saved background color (by @zhukunpenglinyutong)
+
+🔧 Improvements
+- **Send messages sooner in large projects** (#2172). The IDE limits how long it waits for editor context. If you press Stop while it’s still gathering context, the message stays unsent. Quick Fix checks that the original code still matches before applying an edit (by @saligia3173, @zhukunpenglinyutong)
+- **Claude spends less time waiting for MCP servers** (#2154). By default, Claude waits up to one second at startup and lets slower servers finish connecting in the background. An explicit `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` setting still takes precedence (by @saligia3173, @zhukunpenglinyutong)
+- **Scroll more smoothly during replies**. The chat handles regular scrolling separately from Ctrl+wheel zoom and keeps tool rows in place as new text arrives (by @zhukunpenglinyutong)
+- **Read long commands and their output more easily** (#2179). Commands scroll across the full available width and appear separately from their output. Text, icons and copy buttons line up in file edits and background tasks (by @saligia3173, @zhukunpenglinyutong)
+- **Save chat history directly from the IDE**. Choose where to save the formatted JSON file without passing the entire conversation through the chat view. DSH exports now read the selected DSH session even if Claude has a session with the same ID (by @zhukunpenglinyutong)
+- **Choose a chat for Markdown review comments** from a popup when several tabs are open (#2186). If the selected tab switches conversations while the popup is open, the plugin stops the transfer to keep comments out of the wrong chat (by @saligia3173)
+- **Codex checks multiple subagent statuses together**. If a session scan fails, subagents with cached results keep their status (by @zhukunpenglinyutong)
+
+🐛 Fixes
+- **Codex asks before editing files in Suggest Mode** (#2166), including when executing an approved plan. Restoring settings or retrying a plan keeps the approval requirement. Read-only commands can run directly, and the sandbox may block some shell writes outright (by @Weirdo-W, @zhukunpenglinyutong)
+- **Codex counts only confirmed MCP file edits** (#2175). Failed edits and dry runs stay out of file totals and undo history. Changes to the final newline now appear correctly in previews and can be undone (by @saligia3173, @zhukunpenglinyutong)
+- **Reloading chat mid-reply preserves thinking and text** (#2154). Claude and ZCode keep the order of thinking, tool calls and reply text. New text continues in the right reply, and Stop remains available (by @saligia3173)
+- **Claude keeps repeated text while streaming** (#2182). A fragment that starts like the previous one no longer loses its opening words. Replayed copies of the full text no longer duplicate parts of a reply or thinking block (by @xqnode, @zhukunpenglinyutong)
+- **Claude subscription usage appears again** (#2176). The five-hour and seven-day windows reset independently. Switching to an API key or a third-party provider no longer shows the previous Claude subscription’s quota (by @Zulfiddinovich, @zhukunpenglinyutong)
+- **DSH 0.3.0-rc.2 can list and open sessions again** (#2181). The plugin recognizes the new model catalog endpoint and still supports DSH 0.2.x (by @hesixian, @zhukunpenglinyutong)
+- **File links preserve plus signs** (#2183). Clicking a chat link to a path such as `C++/main.cpp` now opens the correct file (by @xqnode)
+- **Temporary directory checks respect folder boundaries** (#2187). A path such as `/tmp-project` no longer gets rewritten as if it were inside `/tmp` (by @751836594, @zhukunpenglinyutong)
+- **Typing and resizing no longer leave stale text on screen** when the IDE combines several chat redraws into one (by @zhukunpenglinyutong)
+
+中文：
+
+✨ 新功能
+- **在本机查看使用统计**。打开“设置 → 使用统计”，无需另装 TokenTracker，即可汇总 Claude Code、Codex、Antigravity、DSH、Gemini CLI 和 OpenCode 的本地日志。同步可暂停、继续，也可单独重试某个来源。可按日期和来源筛选 Token 用量，对比各模型和项目，或将每日汇总导出为 CSV。费用按离线参考价估算，部分模型缺少单价时，总额只计已知部分并标为下限（≥）。CLI 删除旧日志后，已统计的用量仍会保留。CSV 不含项目名、文件路径或对话内容。原 TokenTracker 面板的历史数据不会导入，CC GUI 也不再使用全局安装的 `tokentracker-cli`（by @zhukunpenglinyutong）
+- **在 Claude 回复期间补充指令**（#2155、#2186）。使用支持此功能的 Claude CLI 时，在排队消息旁点击“插入当前回合”，无需停止回复就能补充要求或纠正方向。消息标记会显示指令已插入本回合、已另开一轮处理，或尚未确认送达。重新加载后，消息仍留在插入时的位置（by @57ggfk、@saligia3173、@zhukunpenglinyutong）
+- **跨页搜索之前的提问**。在 Claude 和 Codex 的长对话中，“提问目录”也能搜到尚未加载的历史页。点击结果即可查看当时的回复和工具输出，再点“返回最新消息”回到对话末尾（by @zhukunpenglinyutong）
+- **在聊天中接收 CLI 更新提醒**。可跳过当前版本或选择 24 小时后再提醒。通过 Homebrew 安装的 Codex 支持一键更新，可立即开始或等本轮回复结束后再更新。提醒栏会显示更新阶段和耗时，核对安装版本后再提示成功（by @zhukunpenglinyutong）
+- **聊天区支持跟随 IDEA 背景图**。开启“跟随 IDEA 背景图”后，调整面板大小时，背景图仍与 IDE 对齐并保持原有透明度。没有可用图片时，聊天区使用已保存的背景色（by @zhukunpenglinyutong）
+
+🔧 优化
+- **缩短大型项目中发送消息的等待时间**（#2172）。IDE 会限制收集编辑器上下文的等待时间，收集期间点击停止即可取消发送。快速修复在应用修改前会核对原选区的代码是否仍然匹配（by @saligia3173、@zhukunpenglinyutong）
+- **减少 Claude 首条消息等待 MCP 服务启动的时间**（#2154）。默认最多等待 1 秒，连接较慢的服务会在后台继续连接。如果已设置 `CLAUDE_CODE_MCP_STARTUP_WAIT_MS`，仍以该设置为准（by @saligia3173、@zhukunpenglinyutong）
+- **流式回复时滚动更流畅**。普通滚动与 Ctrl+滚轮缩放分开处理。回复文字更新时，无需重复绘制已有的工具记录（by @zhukunpenglinyutong）
+- **长命令和输出更易阅读**（#2179）。命令可在整行宽度内横向滚动，并与输出分开显示。文件编辑和后台任务中的文字、图标及复制按钮也已对齐（by @saligia3173、@zhukunpenglinyutong）
+- **直接通过 IDE 保存对话记录**。选择保存位置后，IDE 会直接写入排版好的 JSON 文件，无需将整段对话传到聊天页面。导出 DSH 会话时，即使 Claude 有同 ID 的会话，也会读取选中的 DSH 记录（by @zhukunpenglinyutong）
+- **通过弹出列表选择接收 Markdown 评审批注的对话**（#2186）。打开多个标签页时，如果所选标签页在选择期间切换了会话，插件会取消本次发送，避免将批注发到其他对话（by @saligia3173）
+- **批量查询 Codex 子代理状态**。即使扫描会话失败，已有缓存的子代理仍会保留各自的状态（by @zhukunpenglinyutong）
+
+🐛 修复
+- **Codex 建议模式在修改文件前请求确认**（#2166）。执行已批准的计划、恢复设置或重试计划时，仍会保留文件修改审批。只读命令可直接执行，部分 Shell 写入可能被沙箱直接拒绝（by @Weirdo-W、@zhukunpenglinyutong）
+- **Codex 只统计已确认成功的 MCP 文件修改**（#2175）。失败的编辑和仅预演的操作不会计入文件变更统计或撤销记录。文件末尾换行符的变化也能正确预览和撤销（by @saligia3173、@zhukunpenglinyutong）
+- **回复中途重新加载聊天页面后保留思考过程和正文**（#2154）。Claude 和 ZCode 的思考、工具调用与正文保持原有顺序，后续文字会接在正确的回复中，停止按钮仍可使用（by @saligia3173）
+- **修复 Claude 流式输出重复或漏字的问题**（#2182）。相邻片段开头相同时，不再误删后一个片段的开头。重复收到完整内容时，也不会在回复或思考过程中重复显示同一段文字（by @xqnode、@zhukunpenglinyutong）
+- **恢复 Claude 订阅额度显示**（#2176）。5 小时和 7 天的额度按各自周期重置。切换到 API 密钥或第三方供应商后，不再显示之前的 Claude 订阅额度（by @Zulfiddinovich、@zhukunpenglinyutong）
+- **使用 DSH 0.3.0-rc.2 时可以正常查看和打开历史会话**（#2181）。插件已适配新版模型目录接口，同时兼容 DSH 0.2.x（by @hesixian、@zhukunpenglinyutong）
+- **文件链接保留路径中的加号**（#2183）。点击聊天中的 `C++/main.cpp` 等链接时，可以打开正确的文件（by @xqnode）
+- **临时目录按完整目录名匹配**（#2187）。例如，工具不会再把 `/tmp-project` 误当成 `/tmp` 的子目录并改写路径（by @751836594、@zhukunpenglinyutong）
+- **修复输入文字或调整面板大小时的残影**。IDE 合并多次界面刷新时，聊天区也能显示最新内容（by @zhukunpenglinyutong）
+
+---
+
 ##### **2026年12月11日（v0.6.9）**
 
 English:

@@ -56,7 +56,7 @@ function identityOf(item, fallbackIndex) {
 }
 
 /** Reads one history operation without loading a writer or mixing transcript sources. */
-export async function readNativeHistoryPage(read, { threadId, cursor = null, limit = 30, readMode = 'paged' } = {}) {
+export async function readNativeHistoryPage(read, { threadId, cursor = null, limit = 30, readMode = 'paged', promptsOnly = false } = {}) {
   if (!threadId) throw new Error('A native history read requires a thread id');
   const metadata = await read('thread/read', { threadId, includeTurns: readMode === 'full', excludeTurns: readMode !== 'full' });
   const thread = metadata.thread;
@@ -119,6 +119,8 @@ export async function readNativeHistoryPage(read, { threadId, cursor = null, lim
     }
     for (const entry of entries) {
       const item = entry.item ?? entry;
+      const itemType = item.type ?? item.itemType;
+      if (promptsOnly && itemType !== 'userMessage' && itemType !== 'user_message') continue;
       const turnId = entry.turnId ?? turn.id;
       // Native abort records close the turn while retaining started tool snapshots.
       // Legacy ImageGenerationBegin materializes an empty status until its end event.
@@ -130,6 +132,13 @@ export async function readNativeHistoryPage(read, { threadId, cursor = null, lim
         ? { ...item, status: turn.status } : legacyImageStarted ? { ...item, status: 'in_progress' } : item;
       for (const raw of projectCodexItemMessages(displayItem, { threadId, turnId, authoritative: true })) {
         raw.historySource = 'native';
+        if (promptsOnly) {
+          // Keep image-only turns without copying image data or reading local paths.
+          raw.message.content = raw.message.content.flatMap(block => {
+            if (['image', 'input_image', 'localImage', 'local_image'].includes(block?.type)) return [{ type: 'image' }];
+            return typeof block?.text === 'string' ? [{ type: block.type, text: block.text }] : [];
+          });
+        }
         const blocks = raw.message?.content ?? [];
         const itemTime = entry.completedAtMs ?? entry.startedAtMs ?? item.completedAtMs ?? item.startedAtMs;
         const turnTime = typeof turn.startedAt === 'number' ? turn.startedAt * 1000 : null;
@@ -146,7 +155,7 @@ export async function readNativeHistoryPage(read, { threadId, cursor = null, lim
       }
     }
   }
-  return { thread, messages, cursor: normalized.cursor, partial: normalized.partial,
+  return { thread: promptsOnly ? { id: thread.id } : thread, messages, cursor: normalized.cursor, partial: normalized.partial,
     complete: normalized.complete, readMode, turnCount: turns.length,
     latestTurnStatus: orderedTurns.at(-1)?.status ?? null, latestTurnId: orderedTurns.at(-1)?.id ?? null };
 }

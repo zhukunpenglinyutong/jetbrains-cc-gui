@@ -3,6 +3,15 @@ import type { Attachment } from '../components/ChatInputBox/types';
 import { restoreQuotes, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import type { QuoteSnapshot } from '../components/ChatInputBox/utils/quoteRegistry';
 
+/**
+ * Delivery state of a queued row.
+ * - `queued` waits for the idle dispatcher (absent means `queued`).
+ * - `steering` is already injected into the live turn and waits for a receipt.
+ * - `steered` was settled as delivered by a fold or the turn-end backstop.
+ * - `steered-failed` was authoritatively not delivered; it never auto-sends.
+ */
+export type QueuedMessageStatus = 'queued' | 'steering' | 'steered' | 'steered-failed';
+
 export interface QueuedMessage {
   id: string;
   content: string;
@@ -13,6 +22,11 @@ export interface QueuedMessage {
    */
   quotes?: QuoteSnapshot;
   queuedAt: number;
+  /**
+   * Absent means `queued`, so rows created before steering existed stay valid.
+   * Only `queued` (and absent) rows are handed to the idle dispatcher.
+   */
+  status?: QueuedMessageStatus;
 }
 
 /** Readiness can unblock a send. A bridge refusal needs an explicit retry. */
@@ -47,6 +61,24 @@ export interface UseMessageQueueReturn {
   clearQueue: (keep?: (item: QueuedMessage) => boolean) => void;
   /** Reorder the queue by an ordered list of ids (index 0 executes first) */
   reorder: (orderedIds: string[]) => void;
+  /** Mark a row as injected into the live turn and waiting for a receipt */
+  markSteering: (id: string) => void;
+  /** Settle a row as delivered (fold or turn-end backstop); it never auto-sends */
+  markSteered: (id: string) => void;
+  /** Settle a row as authoritatively not delivered; it never auto-sends */
+  markSteeredFailed: (id: string) => void;
+  /**
+   * Turn a `steered-failed` row back into `queued` in place (same id, quotes
+   * and attachments). Any other status is left untouched.
+   */
+  requeue: (id: string) => void;
+  /**
+   * Put a rejected item back as `queued`. An existing row with the same id is
+   * cleared in place; a missing row is re-inserted at the head.
+   */
+  restore: (item: QueuedMessage) => void;
+  /** Whether the row is still mid-steer (injected, no terminal receipt yet) */
+  isSteering: (id: string) => boolean;
   /** Request an explicit send on the next idle cycle. False if the row is gone. */
   prioritizeForSend: (id: string) => boolean;
   /** A direct send started; earlier refused direct sends now wait for an edit instead of overtaking it later. */
@@ -55,24 +87,58 @@ export interface UseMessageQueueReturn {
   hasQueuedMessages: boolean;
 }
 
+/** Copy of the item with no `status`, i.e. back to the default `queued` state. */
+function withoutStatus(item: QueuedMessage): QueuedMessage {
+  const next = { ...item };
+  delete next.status;
+  return next;
+}
+
 /**
  * Rebuild the queue in the order of `orderedIds` (index 0 executes next).
  * Kept out of the hook so the ordering rules read on their own; the hook still
  * has to move the queue mirror with the result.
+ *
+ * `fixedIds` are rows that cannot be dragged (steering / steered / failed).
+ * They keep the exact index they had in `queue`; `orderedIds` fills the other
+ * slots in order, and anything left over (e.g. enqueued mid-drag) follows in
+ * its original order. With an empty `fixedIds` this is identical to the plain
+ * "ordered ids first, remainder appended" ordering.
  */
-function applyQueueOrder(queue: QueuedMessage[], orderedIds: string[]): QueuedMessage[] {
+function applyQueueOrder(
+  queue: QueuedMessage[],
+  orderedIds: string[],
+  fixedIds: Set<string> = new Set(),
+): QueuedMessage[] {
   const byId = new Map(queue.map(item => [item.id, item]));
+  const placed: Array<QueuedMessage | undefined> = new Array(queue.length).fill(undefined);
   const seen = new Set<string>();
-  const ordered: QueuedMessage[] = [];
+  // 1. Fixed rows hold their original slot.
+  queue.forEach((item, index) => {
+    if (fixedIds.has(item.id)) {
+      placed[index] = item;
+      seen.add(item.id);
+    }
+  });
+  const nextFreeSlot = () => placed.findIndex(item => item === undefined);
+  // 2. Ordered ids fill the remaining slots, in order.
   for (const id of orderedIds) {
     const item = byId.get(id);
-    if (item && !seen.has(id)) {
-      ordered.push(item);
-      seen.add(id);
-    }
+    if (!item || seen.has(id)) continue;
+    const slot = nextFreeSlot();
+    if (slot === -1) break;
+    placed[slot] = item;
+    seen.add(id);
   }
-  const remaining = queue.filter(item => !seen.has(item.id));
-  return [...ordered, ...remaining];
+  // 3. Everything else fills what is left, in its original order.
+  for (const item of queue) {
+    if (seen.has(item.id)) continue;
+    const slot = nextFreeSlot();
+    if (slot === -1) break;
+    placed[slot] = item;
+    seen.add(item.id);
+  }
+  return placed.filter((item): item is QueuedMessage => item !== undefined);
 }
 
 /**
@@ -169,16 +235,89 @@ export function useMessageQueue({
   /**
    * Reorder the queue by the given id sequence (orderedIds[0] executes next).
    * - Ids not present in the current queue are ignored.
+   * - Rows that cannot be dragged (any non-queued status) keep their original
+   *   index, so a hidden-in-place steer row does not jump to the tail.
    * - Items missing from orderedIds (e.g. enqueued mid-drag) are appended in
    *   their original order so no message is ever dropped.
    */
   const reorder = useCallback((orderedIds: string[]) => {
-    commitQueue(applyQueueOrder(queueRef.current, orderedIds));
+    const fixedIds = new Set(
+      queueRef.current
+        .filter(item => item.status !== undefined && item.status !== 'queued')
+        .map(item => item.id),
+    );
+    commitQueue(applyQueueOrder(queueRef.current, orderedIds, fixedIds));
   }, [commitQueue]);
+
+  /** Change one row's status in place, leaving the rest of the queue untouched. */
+  const setStatus = useCallback((id: string, status: QueuedMessageStatus) => {
+    let changed = false;
+    const next = queueRef.current.map(item => {
+      if (item.id !== id) return item;
+      changed = true;
+      return { ...item, status };
+    });
+    if (changed) commitQueue(next);
+  }, [commitQueue]);
+
+  /** A steer was injected into the live turn; the row waits for a receipt. */
+  const markSteering = useCallback((id: string) => setStatus(id, 'steering'), [setStatus]);
+
+  /**
+   * Delivered: a fold or the turn-end backstop settled it. The CLI has already
+   * consumed the message and it lives in the conversation, so drop the queue
+   * row entirely — a dead "steered" row is just clutter. The steer layer keeps
+   * its own backup for a late authoritative `undelivered`, which can re-insert
+   * the row if delivery turns out to have failed after all.
+   */
+  const markSteered = useCallback((id: string) => {
+    commitQueue(queueRef.current.filter(item => item.id !== id));
+  }, [commitQueue]);
+
+  /** Authoritatively not delivered: visible, never auto-sends, user may requeue. */
+  const markSteeredFailed = useCallback((id: string) => setStatus(id, 'steered-failed'), [setStatus]);
+
+  /**
+   * Turn a `steered-failed` row back into `queued` in place. The id, quotes and
+   * attachments are kept and the row is not re-enqueued (so it cannot move to
+   * the tail). Rows in any other status are ignored.
+   */
+  const requeue = useCallback((id: string) => {
+    let changed = false;
+    const next = queueRef.current.map(item => {
+      if (item.id !== id || item.status !== 'steered-failed') return item;
+      changed = true;
+      return withoutStatus(item);
+    });
+    if (changed) commitQueue(next);
+  }, [commitQueue]);
+
+  /**
+   * Put a rejected item back as `queued`. When the row is still in the queue it
+   * is cleared in place; when it is gone (the receipt outlived it, e.g. a
+   * session transition cleared the queue) the copy is re-inserted at the head
+   * so the message is never lost.
+   */
+  const restore = useCallback((item: QueuedMessage) => {
+    if (queueRef.current.some(existing => existing.id === item.id)) {
+      commitQueue(queueRef.current.map(existing => (
+        existing.id === item.id ? withoutStatus(existing) : existing
+      )));
+      return;
+    }
+    commitQueue([withoutStatus(item), ...queueRef.current]);
+  }, [commitQueue]);
+
+  /** Whether the row has an unsettled steer in flight. */
+  const isSteering = useCallback(
+    (id: string) => queueRef.current.some(item => item.id === id && item.status === 'steering'),
+    [],
+  );
 
   const prioritizeForSend = useCallback((id: string) => {
     const item = peekQueuedMessage(id);
-    if (!item) return false;
+    // A steering or settled row is no longer a pending send.
+    if (!item || (item.status !== undefined && item.status !== 'queued')) return false;
     // A click explicitly retries this row, even if readiness hasn't changed.
     // Leave dispatch and removal to the same single-flight drain as usual.
     bridgeRefusals.current.delete(item);
@@ -202,6 +341,8 @@ export function useMessageQueue({
     if (dispatchedAtRef.current !== null) return;
     const pending = queueRef.current;
     for (const item of pending) {
+      // `steering` is in the live turn; `steered` / `steered-failed` are settled.
+      if (item.status !== undefined && item.status !== 'queued') continue;
       // A refused direct send stays editable without blocking later work.
       // A normal queued send holds its place at the head of the queue.
       const refusal = directRefusals.current.get(item);
@@ -243,6 +384,12 @@ export function useMessageQueue({
     peekQueuedMessage,
     clearQueue,
     reorder,
+    markSteering,
+    markSteered,
+    markSteeredFailed,
+    requeue,
+    restore,
+    isSteering,
     prioritizeForSend,
     noteDirectSend,
     hasQueuedMessages: queue.length > 0,
