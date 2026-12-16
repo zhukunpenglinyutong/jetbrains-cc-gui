@@ -223,7 +223,8 @@ const findSteerInsertIndex = (
     // A delta can be visible before Java creates its first assistant row.
     // Keep that row available for the split at the captured text boundary.
     const visible = bubble.steerBoundary?.text;
-    if (visible && list[i].type === 'assistant' && assistantVisibleText(list[i]).startsWith(visible)) continue;
+    if (visible && list[i].type === 'assistant' && !list[i].__interTurn
+        && assistantVisibleText(list[i]).startsWith(visible)) continue;
     return i;
   }
   return list.length;
@@ -730,6 +731,17 @@ const restorePreviousToolResults = (
     : snapshot;
 };
 
+// Follow the same identity rules as onInterTurnMessage. One SDK message can
+// span several records, and separate replies can have identical text.
+function assistantRecordKeys(row: ClaudeMessage): string[] {
+  const raw = parseRawMessage(row.raw);
+  const id = (raw?.message as { id?: unknown } | undefined)?.id;
+  const keys: string[] = [];
+  if (typeof raw?.uuid === 'string' && raw.uuid) keys.push(`uuid:${raw.uuid}`);
+  if (typeof id === 'string' && id) keys.push(`message:${id}`);
+  return keys;
+}
+
 /**
  * When backend snapshots briefly shrink (e.g., Codex compaction or Claude
  * conversation summarization), preserve the newest in-memory turn locally
@@ -793,6 +805,7 @@ export const preserveLatestMessagesOnShrink = (
   const prevUserTextCounts = countUserTexts(prevList);
   const nextListAssistantTurnIds = new Set<number>();
   const nextListAssistantTexts = new Set<string>();
+  const records = preservedTail.some(msg => msg.__interTurn) ? new Set<string>() : undefined;
   const toolEvents = new Map<string, number>();
   // Assistant text is a weak identity — two distinct turns can share short text like "Done." or
   // "ok". Only treat a text match as a duplicate within a recency window at the END of nextList,
@@ -814,6 +827,7 @@ export const preserveLatestMessagesOnShrink = (
       for (const key of getMessageToolEventKeys(msg)) toolEvents.set(key, i + result.length - nextList.length);
     }
     if (msg.type === 'assistant') {
+      if (records) for (const key of assistantRecordKeys(msg)) records.add(key);
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0) {
         nextListAssistantTurnIds.add(msg.__turnId);
       }
@@ -868,6 +882,10 @@ export const preserveLatestMessagesOnShrink = (
     // the answer twice, and the __turnId merge-guard then refuses to collapse the
     // two — so drop it here, matched by turn id or by identical text.
     if (msg.type === 'assistant') {
+      if (msg.__interTurn && records?.size) {
+        const ids = assistantRecordKeys(msg);
+        if (ids.length) return !ids.some(id => records.has(id));
+      }
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0
           && nextListAssistantTurnIds.has(msg.__turnId)) {
         return false;

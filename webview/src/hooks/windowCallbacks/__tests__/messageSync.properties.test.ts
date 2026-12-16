@@ -9,6 +9,19 @@ import {
 const answer = (content: string): ClaudeMessage => ({ type: 'assistant', content });
 
 describe('transcript invariants', () => {
+  it.each([
+    ['a', 'first', true],
+    ['b', 'first', false],
+    ['a', 'second', false],
+  ] as const)('matches a background reply by record or SDK message ID (%s, %s)', (uuid, id, distinct) => {
+    const raw = (uuid: string, id: string) => ({ uuid, message: { id, content: 'OK' } });
+    const snapshot = [{ ...answer('OK'), raw: raw(uuid, id) }];
+    const followUp = { ...answer('OK'), __turnId: 2, __interTurn: true, raw: raw('b', 'second') };
+    const local = [answer('OK'), followUp];
+    expect(preserveLatestMessagesOnShrink(local, snapshot, 'claude'))
+      .toEqual(distinct ? [...snapshot, followUp] : snapshot);
+  });
+
   it.each(['s', undefined])('keeps identical replies on opposite sides of a persisted steer (steerId=%s)', steerId => {
     const prompt: ClaudeMessage = { type: 'user', content: 'question' };
     const steer: ClaudeMessage = { type: 'user', content: 'continue', raw: { steered: true, ...(steerId ? { steerId } : {}) } };

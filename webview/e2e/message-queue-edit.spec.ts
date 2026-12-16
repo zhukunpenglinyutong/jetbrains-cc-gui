@@ -157,6 +157,17 @@ test('a mid-turn steer leaves the queue and splits the live assistant before str
   await page.evaluate(() => window.onStreamEnd!());
   await endTurn(page);
   await expect(rows).toHaveText(expected);
+  // The CLI consumed the instruction later than the click. The saved
+  // prefix already includes part of the projected continuation.
+  await page.evaluate(() => {
+    const { steerId } = (window as QueueTestWindow).__steer!;
+    window.updateMessages!(JSON.stringify([
+      { type: 'user', content: 'Question' },
+      { type: 'assistant', content: 'Preparing. Answer', raw: { uuid: 'before' } },
+      { type: 'user', content: 'Use B', raw: { uuid: 'steer', steered: true, steerId } },
+    ]));
+  });
+  await expect(rows).toHaveText(['Question', 'Preparing. Answer', 'Use B', 'to B.']);
   expect(await sentMessages(page)).toEqual([]);
 });
 

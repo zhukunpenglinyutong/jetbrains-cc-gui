@@ -32,6 +32,10 @@ export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary {
   // An early steer still has a known position. A missing boundary is
   // reserved for legacy bubbles reconciled by text instead of attempt ID.
   if (!assistant) return { text: '', blockCount: 0 };
+  return assistantBoundary(assistant);
+}
+
+export function assistantBoundary(assistant: ClaudeMessage): Boundary {
   const blocks = blocksOf(assistant);
   return { text: textOf(assistant, blocks), blockCount: blocks.length };
 }
@@ -58,7 +62,7 @@ function textSeparator(content: string, blocks: ClaudeContentOrResultBlock[]): s
  * extend the same text block. Split both representations at the same position,
  * leaving tool calls intact and turn metadata on the final segment only.
  */
-function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
+export function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
   const blocks = blocksOf(row);
   const content = textOf(row, blocks);
   if (!content.startsWith(boundary.text)) return null;

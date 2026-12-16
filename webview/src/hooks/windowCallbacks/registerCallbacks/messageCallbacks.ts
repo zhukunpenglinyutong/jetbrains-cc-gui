@@ -14,7 +14,6 @@ import type { ContextUsageData } from '../../../components/ContextUsageDialog';
 import { isStartupHistoryLoadState } from '../../../types/startupHistory';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { historyForProvider } from '../../../utils/historyProvider';
-import { projectSteerTranscript } from '../../../utils/steerTranscript';
 import { debugError } from '../../../utils/debug';
 import { advanceTranscriptIdentity, commitPendingSessionTransition, deferSessionTransitionCompletion, flushSessionTransitionCompletion,
   getSessionTransitionPending, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
@@ -29,7 +28,6 @@ import {
   getRawUuid,
   getSteerIdOfMessage,
   isCodexMessageSnapshot,
-  isWebviewOnlySteerRow,
   preserveLastAssistantIdentity,
   preserveLatestMessagesOnShrink,
   preserveStreamingAssistantContent,
@@ -37,51 +35,16 @@ import {
   stripDuplicateTrailingToolMessages,
 } from '../messageSync';
 import { clearDeferredTransitionUpdateMessages, releaseSessionTransition } from '../sessionTransition';
+import { alignSteerRows } from '../steerHistory';
 import { isOlderSequence, parseSequence } from '../parseSequence';
 import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstruction';
 import { hasStreamingStructureChanged } from '../streamingStructure';
 import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { registerClaudeFollowUpCallbacks } from './claudeFollowUpCallbacks';
-import { findStreamingAssistantIndex, isSteeredUserMessage } from '../../../utils/turnScope';
+import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { createStreamingAssistantMessage } from '../../useStreamingMessages';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
-
-/**
- * History stores separate replies around a fold. Reuse the visible split for
- * matching so an extra history row cannot consume the next local prompt.
- * Unmatched bubbles still belong to the live row and are reinserted later.
- */
-const alignSteerRows = (previous: ClaudeMessage[], incoming: ClaudeMessage[]): ClaudeMessage[] => {
-  if (!previous.some(isWebviewOnlySteerRow)) return previous;
-  const persistedById = new Map<string, ClaudeMessage>();
-  for (const row of incoming) {
-    const steerId = getSteerIdOfMessage(row);
-    if (steerId) persistedById.set(steerId, row);
-  }
-  let hasPersistedBubble = false;
-  const aligned: ClaudeMessage[] = [];
-  for (const row of previous) {
-    if (!isWebviewOnlySteerRow(row)) {
-      aligned.push(row);
-      continue;
-    }
-    const persisted = persistedById.get(row.steerId);
-    if (!persisted) continue;
-    hasPersistedBubble = true;
-    // Normalize settled state so a pending/unconfirmed local bubble still splits
-    // its preceding assistant row once the backend confirms it in history.
-    const isFolded = persisted.steered === true || isSteeredUserMessage(persisted);
-    aligned.push(
-      row.steered === isFolded && !row.steerPending && !row.steerUnconfirmed
-        ? row
-        : { ...row, steered: isFolded, steerPending: false, steerUnconfirmed: false },
-    );
-  }
-  if (!hasPersistedBubble) return aligned;
-  return projectSteerTranscript(aligned).map(row =>
-    isWebviewOnlySteerRow(row) ? persistedById.get(row.steerId) ?? row : row);
-};
 
 export function registerMessageCallbacks(
   options: UseWindowCallbacksOptions,
@@ -432,7 +395,7 @@ export function registerMessageCallbacks(
         }
         // Non-streaming case (or streaming hasn't started yet)
         if (!isStreamingRef.current) {
-          const previousRows = alignSteerRows(prev, parsed);
+          const { previousRows, localRows } = alignSteerRows(prev, parsed);
           // Synthetic rows created by alignSteerRows lack persisted raw metadata
           // (uuid, usage), so never let smartMerged return them instead of newMsg.
           const originalRows = previousRows === prev ? null : new Set(prev);
@@ -465,7 +428,7 @@ export function registerMessageCallbacks(
             smartMerged = preserveLastAssistantIdentity(previousRows, smartMerged, findLastAssistantIndex);
           }
           smartMerged = preserveLatestMessagesOnShrink(previousRows, smartMerged, options.currentProviderRef.current);
-          return finalizeMessageList(prev, appendOptimisticMessageIfMissing(prev, smartMerged));
+          return finalizeMessageList(prev, appendOptimisticMessageIfMissing(localRows, smartMerged));
         }
 
         if (findStreamingAssistantIndex(parsed) < 0) {
@@ -602,7 +565,10 @@ export function registerMessageCallbacks(
           return acceptNativeSnapshots(prev, merged, streamingAtDispatch, turnAtDispatch);
         }
 
-        merged = appendOptimisticMessageIfMissing(prev, merged);
+        // A tail can persist just the first of several cuts on the same row.
+        const localRows = tail.some(row => getSteerIdOfMessage(row))
+          ? alignSteerRows(prev, merged).localRows : prev;
+        merged = appendOptimisticMessageIfMissing(localRows, merged);
         if (streamingAtDispatch && !isStreamingRef.current) {
           merged = stampPendingAssistant(merged, turnAtDispatch);
         }
