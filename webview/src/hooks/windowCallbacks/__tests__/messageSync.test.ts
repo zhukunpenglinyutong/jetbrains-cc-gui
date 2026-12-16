@@ -1016,6 +1016,54 @@ describe('appendOptimisticMessageIfMissing steer bubble ordering', () => {
     expect(actual).toEqual([question, combined, steer]);
   });
 
+  it('reads the visible prefix from raw JSON strings when the content string is empty', () => {
+    const question = makeUserMsg('new question', { timestamp: '2026-04-26T10:00:00Z' });
+    const partial = makeAssistantMsg('before', { timestamp: '2026-04-26T10:00:01Z' });
+    const steer = {
+      ...makeSettledSteer('use B', 's', '2026-04-26T10:00:02Z'),
+      steerBoundary: { text: 'before', blockCount: 1 },
+    };
+    const combined = makeAssistantMsg('', {
+      timestamp: '2026-04-26T10:00:03Z',
+      raw: JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'beforeafter' }] } }),
+    });
+    const actual = appendOptimisticMessageIfMissing([question, partial, steer], [question, combined]);
+    expect(actual).toEqual([question, combined, steer]);
+  });
+
+  it('does not pass a later reply that repeats the steered prefix', () => {
+    const question = makeUserMsg('new question', { timestamp: '2026-04-26T10:00:00Z' });
+    const partial = makeAssistantMsg('before', { timestamp: '2026-04-26T10:00:01Z' });
+    const steer = {
+      ...makeSettledSteer('use B', 's', '2026-04-26T10:00:02Z'),
+      steerBoundary: { text: 'before', blockCount: 1 },
+    };
+    const combined = makeAssistantMsg('beforeafter', { timestamp: '2026-04-26T10:00:03Z' });
+    const repeated = makeAssistantMsg('beforeafter', { timestamp: '2026-04-26T10:00:04Z' });
+    const actual = appendOptimisticMessageIfMissing(
+      [question, partial, steer],
+      [question, combined, repeated],
+    );
+    expect(actual).toEqual([question, combined, steer, repeated]);
+  });
+
+  it('keeps an earlier local cut before a later persisted steer row', () => {
+    const question = makeUserMsg('new question', { timestamp: '2026-04-26T10:00:00Z' });
+    const answer = makeAssistantMsg('beforebetween', { timestamp: '2026-04-26T10:00:00Z' });
+    const first = makeSettledSteer('use B', 'first', '2026-04-26T10:00:02Z');
+    const second = makeSettledSteer('use C', 'second', '2026-04-26T10:00:03Z');
+    const persistedSecond = makeUserMsg('use C', {
+      timestamp: '2026-04-26T10:00:00Z',
+      raw: { steered: true, steerId: 'second' } as any,
+    });
+    const after = makeAssistantMsg('after', { timestamp: '2026-04-26T10:00:00Z' });
+    const actual = appendOptimisticMessageIfMissing(
+      [question, answer, first, second],
+      [question, answer, persistedSecond, after],
+    );
+    expect(actual.map(m => m.content)).toEqual(['new question', 'beforebetween', 'use B', 'use C', 'after']);
+  });
+
   it('keeps a pending steer tail above a row the backend added after it', () => {
     // The steer bubble is the optimistic tail: the normal merge path owns it.
     // It must still land above the later row instead of sinking to the bottom.

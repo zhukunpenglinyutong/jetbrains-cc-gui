@@ -13,6 +13,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.fileEditor.FileEditorManager;
@@ -53,7 +54,8 @@ public class SessionHandler extends BaseMessageHandler {
             "steerCapabilitiesRequest",
             "interrupt_session",
             "restart_session",
-            "sync_loading_state"
+            "sync_loading_state",
+            "sync_completion_title"
             // Note: create_new_session should not be handled here; it should be handled by ClaudeSDKToolWindow.createNewSession()
     };
 
@@ -162,6 +164,9 @@ public class SessionHandler extends BaseMessageHandler {
                 return true;
             case "sync_loading_state":
                 handleSyncLoadingState();
+                return true;
+            case "sync_completion_title":
+                this.handleSyncCompletionTitle(content);
                 return true;
             default:
                 return false;
@@ -688,6 +693,29 @@ public class SessionHandler extends BaseMessageHandler {
             return;
         }
         callJavaScript("onSteerReceipt", escapeJs(receipt.toString()));
+    }
+
+    private void handleSyncCompletionTitle(String content) {
+        ClaudeSession session = this.context.getSession();
+        if (session == null) {
+            return;
+        }
+        JsonObject payload;
+        try {
+            payload = new Gson().fromJson(content, JsonObject.class);
+        } catch (JsonParseException e) {
+            LOG.warn("[SessionHandler] Invalid sync_completion_title payload");
+            return;
+        }
+        // Only an explicit blank string may clear a previously synchronized title.
+        if (payload == null || !isString(payload.get("sessionId")) || !isString(payload.get("title"))) {
+            return;
+        }
+        session.getState().syncCompletionTitle(payload.get("sessionId").getAsString(), payload.get("title").getAsString());
+    }
+
+    private static boolean isString(JsonElement value) {
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString();
     }
 
     private static String stringOrEmpty(JsonObject object, String name) {

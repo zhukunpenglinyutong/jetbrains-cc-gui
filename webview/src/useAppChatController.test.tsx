@@ -76,6 +76,80 @@ function permutations<T>(events: readonly T[]): T[][] {
 describe('session lifecycle through the registered bridge callbacks', () => {
   const attachment = { id: 'queued-file', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' };
 
+  it('keeps the Claude completion title aligned with the header across compact and manual renames', () => {
+    const { result } = renderSessionController();
+    const event = 'sync_completion_title';
+    expect(lastRequest(event)).toEqual({ sessionId: 'old-session', title: result.current.controller.sessionTitle });
+    act(() => window.claudeHistoryPageInfo?.(JSON.stringify({
+      sessionId: 'old-session', sessionTitle: 'Review local changes',
+    })));
+    expect(lastRequest(event)).toEqual({ sessionId: 'old-session', title: 'Review local changes' });
+    vi.mocked(window.sendToJava!).mockClear();
+    act(() => result.current.messages.setMessages([
+      { type: 'user', content: '/compact' },
+      { type: 'user', content: 'Check the menus' },
+      { type: 'assistant', content: 'Done' },
+    ]));
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^sync_completion_title:/));
+    act(() => window.restoreSessionTitle?.('old-session', 'Manual title'));
+    act(() => window.updateSessionTitle?.('old-session', 'Late AI title'));
+    expect(lastRequest(event)).toEqual({ sessionId: 'old-session', title: 'Manual title' });
+  });
+
+  it('publishes an empty title instead of the localized new-session placeholder', () => {
+    renderHook(() => useController('claude'), { wrapper: Providers });
+    act(() => window.setSessionId?.('fresh-session'));
+    expect(lastRequest('sync_completion_title')).toEqual({ sessionId: 'fresh-session', title: '' });
+  });
+
+  it('syncs a compact command as the title when it is the current prompt', () => {
+    const { result } = renderSessionController();
+    act(() => result.current.messages.setMessages([
+      { type: 'user', content: '<task-notification><summary>Task done</summary></task-notification>' },
+      { type: 'user', content: '/compact' },
+    ]));
+    expect(result.current.controller.sessionTitle).toBe('/compact');
+    expect(lastRequest('sync_completion_title')).toEqual({ sessionId: 'old-session', title: '/compact' });
+  });
+
+  it('keeps the active title when a page from a previous session arrives late', () => {
+    const { result } = renderSessionController();
+    act(() => window.updateSessionTitle?.('old-session', 'Active title'));
+    act(() => window.claudeHistoryPageInfo?.(JSON.stringify({ sessionId: 'previous', sessionTitle: 'Stale title' })));
+    expect(result.current.controller.sessionTitle).toBe('Active title');
+    expect(lastRequest('sync_completion_title')).toEqual({ sessionId: 'old-session', title: 'Active title' });
+  });
+
+  it('does not publish Claude completion titles for Codex', () => {
+    renderSessionController('codex');
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^sync_completion_title:/));
+  });
+
+  it('holds an incoming title until the matching switch is accepted and discards it on failure', () => {
+    const { result } = renderSessionController();
+    act(() => window.updateSessionTitle!('old-session', 'Original'));
+    const begin = (token: string, title?: string) => act(() => {
+      window.sessionTransitionStarted!('next', '', token);
+      if (title) window.claudeHistoryPageInfo!(JSON.stringify({ sessionId: 'next', sessionTitle: title }));
+    });
+    begin('backend:failed', 'Discarded');
+    expect(result.current.controller.sessionTitle).toBe('Original');
+    act(() => window.sessionTransitionFailed!('', 'backend:failed'));
+    expect(result.current.controller.sessionTitle).toBe('Original');
+    const token = 'backend:accepted';
+    begin(token, 'Check menus');
+    act(() => {
+      window.claudeHistoryPageInfo!(JSON.stringify({ sessionId: 'next', fromTurn: 1 }));
+      window.claudeHistoryPageInfo!(JSON.stringify({ sessionId: 'other', sessionTitle: 'Unrelated' }));
+      window.clearMessages!(100, token);
+      window.setSessionId!('next', token);
+      window.updateMessages!(JSON.stringify([{ type: 'user', content: '/compact' }]), 101);
+      window.historyLoadComplete!(1, token);
+    });
+    expect(result.current.controller.sessionTitle).toBe('Check menus');
+    expect(lastRequest('sync_completion_title')).toEqual({ sessionId: 'next', title: 'Check menus' });
+  });
+
   it('interrupts for the selected message and waits for the native Codex turn to finish', () => {
     const { result } = renderSessionController('codex');
     const runtime = (kind: string) => window.dispatchEvent(new CustomEvent('codex-runtime-event', {
@@ -781,13 +855,14 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     start();
     act(() => window.updateMessageTail!(JSON.stringify([answer('I will')]), 1, 102));
     const steerId = steer(result, 'Use B');
-    // The previous reply continues between dispatch and command consumption.
+    // The previous reply finishes between dispatch and command consumption;
+    // the fold receipt re-anchors the bubble after it.
     act(() => window.updateMessageTail!(JSON.stringify([answer('I will check.')]), 1, 103));
     act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
     act(() => vi.advanceTimersByTime(1500));
     finish();
     act(() => vi.advanceTimersByTime(100));
-    expect(rows()).toEqual([question.content, 'I will', 'Use B', ' check.']);
+    expect(rows()).toEqual([question.content, 'I will check.', 'Use B']);
     expect(result.current.messages.messages[1].durationMs).toBe(1500);
     const saved = { type: 'user', content: 'Use B', timestamp: Date.now(), raw: { uuid: 's', steered: true, steerId } };
     const snapshot = JSON.stringify([question, answer('I will check.'), saved]);
@@ -798,12 +873,102 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     }
   });
 
+  it('puts a live folded steer after the tool round that carried it', () => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const text = (value: string) => ({ type: 'text', text: value });
+    const tool = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: id } });
+    const assistant = (content: string, contentBlocks: unknown[]) => ({
+      type: 'assistant', content, timestamp: Date.now() - 2000,
+      raw: { type: 'assistant', message: { content: contentBlocks } },
+    });
+    const rows = () => result.current.controller.mergedMessages.map(m => m.content);
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([assistant('先查找。', [text('先查找。')])]), 1));
+    const steerId = steer(result, 'Use B');
+    // The running assistant emits text and a tool round before the CLI consumes
+    // the steer; the fold arrives with that round's tool result.
+    const delivered = [text('先查找。'), text('核对框架 API 和现有用法。'), tool('t1'), tool('t2')];
+    act(() => window.updateMessageTail!(
+      JSON.stringify([assistant('先查找。核对框架 API 和现有用法。', delivered)]), 1,
+    ));
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    const continued = [...delivered, text('继续处理。')];
+    act(() => window.updateMessageTail!(
+      JSON.stringify([assistant('先查找。核对框架 API 和现有用法。继续处理。', continued)]), 1,
+    ));
+    finish();
+    expect(rows()).toEqual([
+      question.content,
+      '先查找。核对框架 API 和现有用法。',
+      'Use B',
+      '继续处理。',
+    ]);
+  });
+
   const steerAnswer = (text: string, uuid = 'live') => ({
     type: 'assistant', content: text, timestamp: Date.now() - 2000,
     raw: { uuid, message: { content: [{ type: 'text', text }] } },
   });
   const savedSteer = (steerId: string, content = 'Use B') => ({
     type: 'user', content, raw: { uuid: 'saved-' + steerId, steered: true, steerId },
+  });
+
+  it('ignores the next turn when a late confirmation shares its text prefix', () => {
+    const { result } = renderSessionController();
+    start();
+    act(() => { window.onContentDelta!('A'); vi.advanceTimersByTime(60); });
+    const steerId = steer(result, 'Use B');
+    act(() => { window.onContentDelta!('BC'); vi.advanceTimersByTime(60); });
+    finish();
+    act(() => window.updateMessageTail!(JSON.stringify([{ type: 'user', content: 'next' }]), 2));
+    start();
+    act(() => { window.onContentDelta!('AB'); vi.advanceTimersByTime(60); });
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    expect(result.current.controller.mergedMessages.map(m => m.content))
+      .toEqual(['old conversation', 'A', 'Use B', 'BC', 'next', 'AB']);
+    finish();
+  });
+
+  it('includes a deferred text delta at a live fold before the next render', () => {
+    const { result } = renderSessionController();
+    start();
+    const timestamp = Date.now() - 1000;
+    const answer = (text: string) => ({
+      type: 'assistant', content: text, timestamp, raw: { message: { content: [{ type: 'text', text }] } },
+    });
+    act(() => window.updateMessageTail!(JSON.stringify([answer('A')]), 1));
+    act(() => { window.onContentDelta!('A'); vi.advanceTimersByTime(50); });
+    const steerId = steer(result, 'Use B');
+    act(() => window.updateMessages!(JSON.stringify([{ type: 'user', content: 'old conversation' }, answer('AB')])));
+    act(() => window.onContentDelta!('B'));
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    act(() => vi.advanceTimersByTime(100));
+    const rows = () => result.current.controller.mergedMessages.map(m => m.content);
+    expect(rows()).toEqual(['old conversation', 'AB', 'Use B']);
+    act(() => { window.onContentDelta!('C'); vi.advanceTimersByTime(60); });
+    finish();
+    expect(rows()).toEqual(['old conversation', 'AB', 'Use B', 'C']);
+  });
+
+  it('keeps the first tool before an early live steer even when the Java row arrives after dispatch', () => {
+    const { result } = renderSessionController();
+    start();
+    const steerId = steer(result, 'Use B');
+    act(() => vi.advanceTimersByTime(100));
+    const tool = { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'a.txt' } };
+    const update = (text: string) => act(() => window.updateMessageTail!(JSON.stringify([{
+      type: 'assistant', timestamp: Date.now(), content: text,
+      raw: { message: { content: text ? [tool, { type: 'text', text }] : [tool] } },
+    }]), 1));
+    update('');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(['old conversation', '', 'Use B']);
+    update('answer');
+    finish();
+    const rows = result.current.controller.mergedMessages;
+    expect(rows.map(m => m.content)).toEqual(['old conversation', '', 'Use B', 'answer']);
+    expect(rows[1].raw).toMatchObject({ message: { content: [tool] } });
   });
 
   it.each(['before', 'after', 'early', 'staged'])('keeps a later prompt across history splits (%s)', split => {
@@ -1124,6 +1289,70 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
       expect(result.current.messages.messages[1].raw).toMatchObject({ uuid: 'persisted-before' });
       expect(result.current.messages.messages[4].raw).toMatchObject({ uuid: 'next' });
     }
+  });
+
+  it.each([false, true])('keeps both local cuts when history has only persisted the first steer (continuation=%s)', continuation => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = (text: string) => ({
+      type: 'assistant', content: text, timestamp: Date.now() - 1000,
+      raw: { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+    });
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer('before')]), 1));
+    const first = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId: first, status: 'folded' })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforebetween')]), 1));
+    const second = steer(result, 'Use C');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId: second, status: 'folded' })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforebetweenafter')]), 1));
+    finish();
+    const expected = [question.content, 'before', 'Use B', 'between', 'Use C', 'after'];
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+    const saved = { type: 'user', content: 'Use B', raw: { steered: true, steerId: first } };
+    const snapshot = JSON.stringify([question, answer('before'), saved,
+      ...(continuation ? [answer('betweenafter')] : []),
+    ]);
+    for (let i = 0; i < 2; i++) {
+      act(() => window.updateMessages!(snapshot));
+      expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+    }
+    const savedSecond = { type: 'user', content: 'Use C', raw: { steered: true, steerId: second } };
+    act(() => window.updateMessages!(JSON.stringify([
+      question, answer('before'), saved, answer('between'), savedSecond, answer('after'),
+    ])));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+  });
+
+  it('keeps an earlier local cut when history persisted only a later steer', () => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const answer = (text: string) => ({
+      type: 'assistant', content: text, timestamp: Date.now() - 1000,
+      raw: { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+    });
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([answer('before')]), 1));
+    const first = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId: first, status: 'folded' })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforebetween')]), 1));
+    const second = steer(result, 'Use C');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId: second, status: 'folded' })));
+    act(() => window.updateMessageTail!(JSON.stringify([answer('beforebetweenafter')]), 1));
+    finish();
+    const expected = [question.content, 'before', 'Use B', 'between', 'Use C', 'after'];
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+    const savedSecond = { type: 'user', content: 'Use C', raw: { steered: true, steerId: second } };
+    const snapshot = JSON.stringify([question, answer('beforebetween'), savedSecond, answer('after')]);
+    for (let i = 0; i < 2; i++) {
+      act(() => window.updateMessages!(snapshot));
+      expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
+    }
+    const savedFirst = { type: 'user', content: 'Use B', raw: { steered: true, steerId: first } };
+    act(() => window.updateMessages!(JSON.stringify([
+      question, answer('before'), savedFirst, answer('between'), savedSecond, answer('after'),
+    ])));
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual(expected);
   });
 
   it('aligns an unconfirmed steer bubble when persisted history splits the live reply', () => {

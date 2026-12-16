@@ -9,6 +9,36 @@ import {
 const answer = (content: string): ClaudeMessage => ({ type: 'assistant', content });
 
 describe('transcript invariants', () => {
+  it.each(['clientMessageId', 'uuid', 'timestamp'])('retains confirmed files on repeated snapshots by %s', key => {
+    const user = (id: string, file?: string): ClaudeMessage => ({
+      type: 'user', content: 'read', timestamp: id,
+      raw: {
+        ...(key === 'timestamp' ? {} : { [key]: id }),
+        message: { content: [
+          ...(file ? [{ type: 'attachment' as const, fileName: file, mediaType: 'text/plain' }] : []),
+          { type: 'text', text: 'read' },
+        ] },
+      },
+    });
+    const first = user('2026-01-01T00:00:01Z', 'a.txt');
+    const second = user('2026-01-01T00:00:02Z', 'b.txt');
+    const snapshot = [user(first.timestamp!), answer('OK'), user(second.timestamp!)];
+    const local = [first, answer('OK'), second];
+    const refreshed = appendOptimisticMessageIfMissing(local, snapshot);
+    expect(refreshed).toEqual(local);
+    expect(appendOptimisticMessageIfMissing(refreshed, snapshot)).toEqual(local);
+    if (key !== 'timestamp') {
+      expect(appendOptimisticMessageIfMissing(local, [answer('older'), ...snapshot])).toEqual([answer('older'), ...local]);
+    }
+    const pending = { ...second, isOptimistic: true };
+    expect(appendOptimisticMessageIfMissing([first, pending], snapshot.slice(0, 1))).toEqual([first, pending]);
+    const different = user('2026-01-01T00:00:03Z');
+    if (key !== 'timestamp') different.timestamp = first.timestamp;
+    expect(appendOptimisticMessageIfMissing(local, [different])).toEqual([different]);
+    const corrected = user(first.timestamp!, 'corrected.txt');
+    expect(appendOptimisticMessageIfMissing(local, [corrected])).toEqual([corrected]);
+  });
+
   it.each([
     ['a', 'first', true],
     ['b', 'first', false],
