@@ -245,7 +245,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await click('Retry OpenCode');
           await expect(root.locator('.status')).toContainText('Synced');
           await root.locator('.amount').hover();
-          await checkTip('Token');
+          await checkTip((await root.locator('.amount').innerText()) + ' Token');
           await root.locator('.legend button').first().hover();
           await checkTip('Codex');
           await root.locator('.chartHead .iconBtn').hover();
@@ -255,8 +255,9 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           const noon = root.locator('.plot button').nth(12);
           await noon.hover();
           await checkTip('12:00');
-          await expect(tip).toContainText('1,917,472');
+          await expect(tip).toContainText('1.92M Token');
           await expect(tip).toContainText('Codex');
+          await expect(tip.locator('b')).toHaveText(Array(4).fill('479.37K'));
           await expect(tip).toContainText('$50.12');
           await page.screenshot({path: testInfo.outputPath('usage-tip-hour.png')});
           await root.locator('.plot button').first().hover();
@@ -280,7 +281,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await root.locator('.legend button').first().click();
           await expect(root.locator('.filter')).toContainText('Codex');
           await root.locator('.plot button').last().hover();
-          await checkTip('479,368');
+          await checkTip('479.37K Token');
           await expect(tip).not.toContainText('Antigravity');
           await root.locator('.legend button').first().click();
           await expect(root.locator('.filter')).toContainText('All sources');
@@ -310,7 +311,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
                 await root.locator('.sideStack .listItem').first().hover();
                 await checkTip('gpt-5.4');
                 await root.locator('.plot button').last().hover();
-                await checkTip('1,917,472');
+                await checkTip('1.92M Token');
                 await root.locator('.chartHead h3').hover();
               }
             }
@@ -325,7 +326,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await page.screenshot({path:testInfo.outputPath('usage-zh.png')});
           const day = root.locator('.heat button:enabled').last();
           await day.hover();
-          await checkTip('1,917,472');
+          await checkTip('1.92M Token');
           await expect(tip).toContainText('40 次对话');
           await page.screenshot({path:testInfo.outputPath('usage-tip-heat.png')});
           await root.locator('.viewport').evaluate(el => el.scrollBy(0, -50));
@@ -337,7 +338,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await expect(root.locator('.heat3d')).toBeVisible();
           const block = root.locator('.heat3d [role=button]').last();
           await block.locator('path').last().hover();
-          await checkTip('1,917,472');
+          await checkTip('1.92M Token');
           await page.screenshot({path:testInfo.outputPath('usage-tip-3d.png')});
           await block.focus();
           await page.keyboard.press('Enter');
@@ -352,6 +353,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await click('Analysis');
           await root.locator('.analysis .listItem').first().hover();
           await checkTip('Input');
+          await expect(tip).toContainText('67.16M Token');
           await root.locator('.detailPanel .iconBtn').hover();
           await checkTip('Export CSV');
           await click('Export CSV');

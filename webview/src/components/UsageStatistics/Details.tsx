@@ -22,7 +22,7 @@ export function Breakdown({ entry, days }: { entry: Totals; days?: number }) {
   const partTip = (key: (typeof parts)[number]) =>
     t(key) +
     ' · ' +
-    (key === 'reasoning' && !entry.known ? t('unknown') : entry[key].toLocaleString() + ' Token');
+    (key === 'reasoning' && !entry.known ? t('unknown') : amount(entry[key]) + ' Token');
   return (
     <div className="analysis">
       <div className="split">

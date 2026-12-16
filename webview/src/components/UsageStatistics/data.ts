@@ -68,7 +68,7 @@ function empty(label = '') {
 }
 export type Totals = ReturnType<typeof empty>;
 export function usageSummary(title: string, entry: Totals, chatCount?: string) {
-  const summary = entry.n.toLocaleString() + ' Token · ' + money(entry.usd);
+  const summary = amount(entry.n) + ' Token · ' + money(entry.usd);
   return title + '\n' + summary + (chatCount ? ' · ' + chatCount : '');
 }
 function add(a: Totals, b: Totals) {

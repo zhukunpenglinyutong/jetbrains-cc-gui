@@ -7,7 +7,14 @@ const rows: Row[] = [
   ['DSH', '2026-12-16T7', 'deepseek-v4-pro', 'secret', 1, 2, 3, 4, null, 0],
 ];
 describe('usage reports', () => {
-  it('shows exact counts and distinguishes unpriced activity from a zero-usage slot', () => {
+  it('abbreviates large token totals while keeping the cost and chat count in tooltips', () => {
+    const { info } = aggregate([
+      ['Codex', '2026-12-16T12', 'gpt-5.4', 'private', 4_567_890_123, 0, 0, 0, 12.53, 547],
+    ], filter);
+    expect(usageSummary('Codex', info, '547 chats')).toBe('Codex\n4.57B Token · $12.53 · 547 chats');
+  });
+
+  it('keeps small counts exact and distinguishes unpriced activity from a zero-usage slot', () => {
     const { trend } = aggregate(rows, { ...filter, period: 0 });
     expect(usageSummary('07:00', trend[7])).toBe('07:00\n10 Token · —');
     expect(usageSummary('08:00', trend[8])).toBe('08:00\n0 Token · $0.00');

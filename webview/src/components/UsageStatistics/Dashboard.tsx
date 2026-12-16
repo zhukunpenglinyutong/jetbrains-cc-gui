@@ -86,10 +86,12 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
       );
     });
   const focus = popup && typeof popup === 'object' ? popup : null;
+  const tokens = amount(info.n);
+  const tokenKpi = (value: string) => [value, value + ' Token'];
   const kpis = [
-    [amount(week.n), week.n.toLocaleString() + ' Token'],
-    [amount(month.n), month.n.toLocaleString() + ' Token'],
-    [amount(month.n / 30), Math.round(month.n / 30).toLocaleString() + ' Token'],
+    tokenKpi(amount(week.n)),
+    tokenKpi(amount(month.n)),
+    tokenKpi(amount(month.n / 30)),
     [chats(month), t('chatCount', { n: chats(month) })],
   ];
   return (
@@ -133,8 +135,8 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
           <div className="numbers">
             <div>
               <div className="dim">{t('tokens')}</div>
-              <div className="amount" data-tip={info.n.toLocaleString() + ' Token'}>
-                {amount(info.n)}
+              <div className="amount" data-tip={tokens + ' Token'}>
+                {tokens}
               </div>
             </div>
             <div className="price">
@@ -297,7 +299,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
         {popup === 'trend' && (
           <>
             <div className="row between listHead">
-              <span>{cost ? money(info.usd) : amount(info.n)}</span>
+              <span>{cost ? money(info.usd) : tokens}</span>
               {switcher}
             </div>
             {chart}

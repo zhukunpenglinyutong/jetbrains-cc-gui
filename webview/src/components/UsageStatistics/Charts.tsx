@@ -50,7 +50,7 @@ export function Trend({
                       <i
                         key={source}
                         data-series={source}
-                        data-value={cost ? money(v.usd) : v.n.toLocaleString()}
+                        data-value={cost ? money(v.usd) : amount(v.n)}
                         style={{ background: color(source), height: (value(v) / sum) * 100 + '%' }}
                       />
                     ) : null;
@@ -91,9 +91,7 @@ export function Heatmap({
     const min = i ? limit(i - 1) + 1 : 0;
     const max = limit(i);
     if (min > max) return undefined;
-    return (
-      (min === max ? min.toLocaleString() : min.toLocaleString() + ' – ' + max.toLocaleString()) + ' Token'
-    );
+    return (min === max ? amount(min) : amount(min) + ' – ' + amount(max)) + ' Token';
   };
   const weekday = new Intl.DateTimeFormat(i18n.language, { timeZone: 'UTC', weekday: 'short' });
   const items = days.map((day, i) => ({
