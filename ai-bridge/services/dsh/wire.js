@@ -74,6 +74,15 @@ const MODERN_ALIASES = {
   'llm.discoverModels': 'llm/discoverModels',
 };
 
+/**
+ * Older modern spellings of endpoints that were renamed again. The current
+ * name is tried first; `wireMethodCandidatesFor` appends these so a host that
+ * only serves the old spelling can be reached after a 404.
+ */
+const MODERN_LEGACY_NAMES = {
+  'models/catalog': ['session/modelCatalog'],
+};
+
 /** Normalize a configured `DSH_WIRE` value; unknown values mean "negotiate". */
 export function normalizeDialectId(value) {
   const trimmed = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -128,6 +137,22 @@ export function wireMethodFor(id, logicalMethod) {
 }
 
 /**
+ * Wire names for one logical endpoint, in the order they should be tried.
+ * Modern endpoints that were renamed list the current spelling first and the
+ * older spellings after it; legacy endpoints have exactly one spelling.
+ */
+export function wireMethodCandidatesFor(id, logicalMethod) {
+  const primary = wireMethodFor(id, logicalMethod);
+  if (primary === null) {
+    return [];
+  }
+  if (id !== MODERN_DIALECT) {
+    return [primary];
+  }
+  return [primary, ...(MODERN_LEGACY_NAMES[primary] || [])];
+}
+
+/**
  * Modern endpoints whose single business argument is not named `request`, or
  * that take no argument at all. The gateway validates the `args` object
  * against the descriptor's parameter names, so these must match exactly.
@@ -135,6 +160,8 @@ export function wireMethodFor(id, logicalMethod) {
 const MODERN_ARG_NAMES = {
   'session/list': '_request',
   'models/catalog': null,
+  // DSH 0.2.x served the same no-argument catalog below the session namespace.
+  'session/modelCatalog': null,
 };
 
 /**

@@ -17,6 +17,7 @@ import {
   rpcPayloadFor,
   signSessionCookie,
   signingSecretFromCredentials,
+  wireMethodCandidatesFor,
   wireMethodFor,
 } from './wire.js';
 
@@ -46,9 +47,22 @@ test('wireMethodFor maps the endpoints modern hosts renamed or removed', () => {
   assert.equal(wireMethodFor(LEGACY_DIALECT, 'host.describe'), 'host.describe');
 });
 
+test('wireMethodCandidatesFor offers the older catalog spelling after the current one', () => {
+  assert.deepEqual(wireMethodCandidatesFor(MODERN_DIALECT, 'llm.models'), [
+    'models/catalog',
+    'session/modelCatalog',
+  ]);
+  // Endpoints that were not renamed again have a single modern spelling.
+  assert.deepEqual(wireMethodCandidatesFor(MODERN_DIALECT, 'session.list'), ['session/list']);
+  assert.deepEqual(wireMethodCandidatesFor(MODERN_DIALECT, 'host.describe'), []);
+  assert.deepEqual(wireMethodCandidatesFor(LEGACY_DIALECT, 'llm.models'), ['llm.models']);
+});
+
 test('modernPayloadFor uses each endpoint\'s descriptor argument name', () => {
   assert.deepEqual(modernPayloadFor('session/list', {}), { _request: {} });
   assert.deepEqual(modernPayloadFor('models/catalog', {}), {});
+  // DSH 0.2.x's catalog route takes no argument either.
+  assert.deepEqual(modernPayloadFor('session/modelCatalog', {}), {});
   assert.deepEqual(modernPayloadFor('session/prompt', { a: 1 }), { request: { a: 1 } });
   assert.deepEqual(modernPayloadFor('workspace/archiveSession', { sessionId: 's' }), {
     request: { sessionId: 's' },
@@ -61,6 +75,7 @@ test('rpcPayloadFor wraps only the modern dialect', () => {
     args: { _request: { a: 1 } },
   });
   assert.deepEqual(rpcPayloadFor(MODERN_DIALECT, 'models/catalog', {}), { args: {} });
+  assert.deepEqual(rpcPayloadFor(MODERN_DIALECT, 'session/modelCatalog', {}), { args: {} });
 });
 
 test('normalizeDialectId accepts only the known pins', () => {

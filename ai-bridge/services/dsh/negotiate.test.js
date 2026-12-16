@@ -12,7 +12,7 @@ import {
   cookieMatchesAuthority,
   negotiateWire,
 } from './negotiate.js';
-import { DshTransportError } from './host.js';
+import { DshHttpError, DshTimeoutError, DshTransportError } from './host.js';
 import { authorityFromOrigin, cookieNameForAuthority } from './wire.js';
 
 /** 32-byte base64url secret, the shape the host stores. */
@@ -74,9 +74,23 @@ async function stubHost(mode, options = {}) {
         res.end();
         return;
       }
-      if (options.describeHangs && url.pathname === '/api/host.describe') {
-        // The host accepted the probe but never answered it (still booting).
-        return;
+      // The legacy probe is unauthenticated, so its failure overrides run before
+      // the auth fence.
+      if (url.pathname === '/api/host.describe') {
+        if (options.describeHangs) {
+          // The host accepted the probe but never answered it (still booting).
+          return;
+        }
+        if (options.probeStatus) {
+          res.writeHead(options.probeStatus, { 'content-type': 'text/plain' });
+          res.end('probe failed');
+          return;
+        }
+        if (options.probeMalformed) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('not json');
+          return;
+        }
       }
       if (mode === 'modern' && !String(req.headers.cookie || '').startsWith('dsh-auth-')) {
         res.writeHead(401, { 'content-type': 'text/plain' });
@@ -102,7 +116,31 @@ async function stubHost(mode, options = {}) {
         res.end('not found');
         return;
       }
-      if (url.pathname === '/api/models/catalog') {
+      const isCatalog = url.pathname === '/api/models/catalog'
+        || url.pathname === '/api/session/modelCatalog';
+      if (isCatalog) {
+        if (options.catalogHangs) {
+          return;
+        }
+        if (
+          options.fallbackCatalogHangs
+          && url.pathname === '/api/session/modelCatalog'
+        ) {
+          return;
+        }
+        if (options.catalogStatus) {
+          res.writeHead(options.catalogStatus, { 'content-type': 'text/plain' });
+          res.end('catalog failed');
+          return;
+        }
+        if (
+          options.catalogRoute === 'session/modelCatalog'
+          && url.pathname === '/api/models/catalog'
+        ) {
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+          return;
+        }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(rpc({
           default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' },
@@ -156,11 +194,19 @@ test('a 401 on host.describe marks the modern wire and mints a cookie', async ()
     assert.equal(client.muxUrl(), `ws://127.0.0.1:${new URL(host.origin).port}/api/remote.mux`);
     // The unauthenticated legacy probe is what discovered the dialect; every
     // request after it must carry the minted cookie.
+    assert.deepEqual(
+      host.requests.map((entry) => entry.path),
+      ['/api/host.describe', '/api/models/catalog']
+    );
     const afterProbe = host.requests.slice(1);
     assert.ok(afterProbe.length >= 1);
     assert.ok(
       afterProbe.every((entry) => entry.cookie.startsWith('dsh-auth-')),
       `expected every post-probe request to be authenticated, got ${JSON.stringify(afterProbe)}`
+    );
+    assert.deepEqual(
+      afterProbe.map((entry) => JSON.parse(entry.body).payload),
+      [{ args: {} }]
     );
   } finally {
     await host.close();
@@ -212,7 +258,172 @@ test('an unanswered host.describe is inconclusive and falls through to the moder
   }
 });
 
-test('a host that answers neither wire surfaces the probe error', async () => {
+test('a modern host that still serves session/modelCatalog negotiates and reads models', async () => {
+  const host = await stubHost('modern', { catalogRoute: 'session/modelCatalog' });
+  const dshHome = tempDshHome();
+  try {
+    const { client, dialect, describe } = await negotiateWire({ origin: host.origin, dshHome });
+    assert.equal(dialect, 'modern');
+    assert.equal(describe.model, 'deepseek-flash');
+    assert.deepEqual(
+      host.requests.map((entry) => entry.path),
+      ['/api/host.describe', '/api/models/catalog', '/api/session/modelCatalog']
+    );
+    const catalogRequests = host.requests.slice(1);
+    assert.ok(catalogRequests.every((entry) => entry.cookie.startsWith('dsh-auth-')));
+    // Both catalog routes are no-argument on the modern payload.
+    assert.deepEqual(
+      catalogRequests.map((entry) => JSON.parse(entry.body).payload),
+      [{ args: {} }, { args: {} }]
+    );
+    // Later model reads share the same fallback path as negotiation.
+    const catalog = await client.call('llm.models', {});
+    assert.equal(catalog.default.model, 'deepseek-flash');
+    assert.deepEqual(
+      host.requests.slice(3).map((entry) => entry.path),
+      ['/api/models/catalog', '/api/session/modelCatalog']
+    );
+    assert.deepEqual(
+      host.requests.slice(3).map((entry) => JSON.parse(entry.body).payload),
+      [{ args: {} }, { args: {} }]
+    );
+  } finally {
+    await host.close();
+  }
+});
+
+test('a 403 or 500 on host.describe is fatal and never retries with a cookie', async () => {
+  for (const status of [403, 500]) {
+    const host = await stubHost('modern', { probeStatus: status });
+    const dshHome = tempDshHome();
+    try {
+      await assert.rejects(
+        () => negotiateWire({ origin: host.origin, dshHome }),
+        (error) => {
+          assert.ok(error instanceof DshHttpError);
+          assert.equal(error.status, status);
+          return true;
+        }
+      );
+      assert.deepEqual(host.requests.map((entry) => entry.path), ['/api/host.describe']);
+      assert.equal(host.requests[0].cookie, '');
+    } finally {
+      await host.close();
+    }
+  }
+});
+
+test('a malformed host.describe reply is fatal and never retries with a cookie', async () => {
+  const host = await stubHost('modern', { probeMalformed: true });
+  const dshHome = tempDshHome();
+  try {
+    await assert.rejects(
+      () => negotiateWire({ origin: host.origin, dshHome }),
+      (error) => {
+        assert.ok(error instanceof DshTransportError);
+        assert.ok(!(error instanceof DshTimeoutError));
+        assert.match(error.message, /host\.describe envelope/);
+        return true;
+      }
+    );
+    assert.deepEqual(host.requests.map((entry) => entry.path), ['/api/host.describe']);
+    assert.equal(host.requests[0].cookie, '');
+  } finally {
+    await host.close();
+  }
+});
+
+test('a probe timeout followed by 401 surfaces the cookie hint, not the timeout', async () => {
+  const host = await stubHost('modern', { describeHangs: true, rejectCookie: true });
+  const dshHome = tempDshHome();
+  try {
+    await assert.rejects(
+      () => negotiateWire({ origin: host.origin, dshHome }),
+      (error) => {
+        assert.ok(!(error instanceof DshTimeoutError));
+        assert.match(error.message, /rejected the minted browser-session cookie/);
+        assert.match(error.message, /DSH_HOME/);
+        return true;
+      }
+    );
+    assert.deepEqual(
+      host.requests.map((entry) => entry.path),
+      ['/api/host.describe', '/api/models/catalog']
+    );
+  } finally {
+    await host.close();
+  }
+});
+
+test('a probe timeout followed by 503 surfaces the 503, not the timeout', async () => {
+  const host = await stubHost('modern', { describeHangs: true, catalogStatus: 503 });
+  const dshHome = tempDshHome();
+  try {
+    await assert.rejects(
+      () => negotiateWire({ origin: host.origin, dshHome }),
+      (error) => {
+        assert.ok(error instanceof DshHttpError);
+        assert.equal(error.status, 503);
+        assert.match(error.message, /dsh HTTP 503/);
+        return true;
+      }
+    );
+    assert.deepEqual(
+      host.requests.map((entry) => entry.path),
+      ['/api/host.describe', '/api/models/catalog']
+    );
+  } finally {
+    await host.close();
+  }
+});
+
+test('a probe timeout followed by another timeout restores the probe timeout', async () => {
+  const host = await stubHost('modern', { describeHangs: true, catalogHangs: true });
+  const dshHome = tempDshHome();
+  try {
+    await assert.rejects(
+      () => negotiateWire({ origin: host.origin, dshHome }),
+      (error) => {
+        assert.ok(error instanceof DshTimeoutError);
+        assert.equal(error.message, 'dsh host.describe timed out');
+        return true;
+      }
+    );
+    assert.deepEqual(
+      host.requests.map((entry) => entry.path),
+      ['/api/host.describe', '/api/models/catalog']
+    );
+  } finally {
+    await host.close();
+  }
+});
+
+test('a catalog timeout after a 404 reply surfaces the catalog timeout', async () => {
+  const host = await stubHost('modern', {
+    describeHangs: true,
+    catalogRoute: 'session/modelCatalog',
+    fallbackCatalogHangs: true,
+  });
+  const dshHome = tempDshHome();
+  try {
+    await assert.rejects(
+      () => negotiateWire({ origin: host.origin, dshHome }),
+      (error) => {
+        assert.ok(error instanceof DshTimeoutError);
+        assert.equal(error.message, 'dsh session/modelCatalog timed out');
+        return true;
+      }
+    );
+    assert.deepEqual(
+      host.requests.map((entry) => entry.path),
+      ['/api/host.describe', '/api/models/catalog', '/api/session/modelCatalog']
+    );
+  } finally {
+    await host.close();
+  }
+});
+
+test('a closed host surfaces the probe\'s transport failure', async () => {
   const host = await stubHost('modern');
   const origin = host.origin;
   const dshHome = tempDshHome();
@@ -221,8 +432,9 @@ test('a host that answers neither wire surfaces the probe error', async () => {
     () => negotiateWire({ origin, dshHome }),
     (error) => {
       assert.ok(error instanceof DshTransportError);
-      // A dead host must not be reported as a missing cookie.
-      assert.doesNotMatch(error.message, /requires browser-session authentication/);
+      // A dead socket is neither a timeout nor a missing cookie.
+      assert.ok(!(error instanceof DshTimeoutError));
+      assert.match(error.message, /^dsh transport: /);
       return true;
     }
   );

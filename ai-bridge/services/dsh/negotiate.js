@@ -12,7 +12,8 @@
  * Neither line reports a version over the wire and an adopted host was not
  * started by us, so the dialect is *observed*: `host.describe` answering 200
  * means legacy, 401 means a modern host's auth fence, and 404 means the
- * endpoint is gone (modern, or something newer still). `DSH_WIRE` pins the
+ * endpoint is gone (modern, or something newer still). A timeout says nothing
+ * about the dialect, so the modern verification decides. `DSH_WIRE` pins the
  * answer when observation is not enough.
  */
 
@@ -30,7 +31,7 @@ import {
   resolveDshHome,
   signSessionCookie,
 } from './wire.js';
-import { DshHostClient, DshHttpError, DshTransportError } from './host.js';
+import { DshHostClient, DshHttpError, DshTimeoutError, DshTransportError } from './host.js';
 
 /** How long a freshly spawned host may take to print its launch URL. */
 const LAUNCH_URL_TIMEOUT_MS = 45_000;
@@ -203,13 +204,15 @@ export async function negotiateWire(options) {
   } catch (error) {
     if (error instanceof DshHttpError && (error.status === 401 || error.status === 404)) {
       log(`[dsh] ${origin} answered HTTP ${error.status} to host.describe — assuming the modern wire`);
-    } else if (error instanceof DshTransportError) {
-      // A probe that never answers is inconclusive: a host still booting and
-      // a newer wire that dropped the endpoint look identical from here. Let
+    } else if (error instanceof DshTimeoutError) {
+      // A probe that times out is inconclusive: a host still booting and a
+      // newer wire that dropped the endpoint look identical from here. Let
       // the modern verification decide, and keep this error if it cannot.
       unansweredProbe = error;
       log(`[dsh] ${origin} left host.describe unanswered (${error.message}) — trying the modern wire`);
     } else {
+      // A 403, a 500 or a malformed reply is an answer about this host, not a
+      // reason to mint a cookie and ask again.
       throw error;
     }
   }
@@ -224,8 +227,8 @@ export async function negotiateWire(options) {
     const describe = await client.describe();
     return { client, dialect: MODERN_DIALECT, cookie, describe };
   } catch (error) {
-    if (unansweredProbe && error instanceof DshTransportError) {
-      // Both wires are silent: the original probe failure is the honest one.
+    if (unansweredProbe && error instanceof DshTimeoutError && !error.answeredEarlier) {
+      // Neither request got an answer: the original probe timeout is the honest one.
       throw unansweredProbe;
     }
     if (error instanceof DshHttpError && error.status === 401) {

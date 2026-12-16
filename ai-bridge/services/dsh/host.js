@@ -24,6 +24,7 @@ import {
   requiresBrowserSession,
   respondPathFor,
   rpcPayloadFor,
+  wireMethodCandidatesFor,
   wireMethodFor,
 } from './wire.js';
 
@@ -52,6 +53,19 @@ export class DshHttpError extends DshTransportError {
     super(message);
     this.name = 'DshHttpError';
     this.status = status;
+  }
+}
+
+/**
+ * The request deadline fired before the host answered; unlike a malformed or
+ * refused request, this says nothing about the host's wire.
+ */
+export class DshTimeoutError extends DshTransportError {
+  constructor(message, options = {}) {
+    super(message);
+    this.name = 'DshTimeoutError';
+    /** True when an earlier spelling of the same call got an HTTP reply. */
+    this.answeredEarlier = Boolean(options.answeredEarlier);
   }
 }
 
@@ -127,7 +141,7 @@ async function postJson(url, body, timeoutMs, cookie) {
     });
   } catch (error) {
     if (error && error.name === 'AbortError') {
-      throw new DshTransportError(`dsh ${body.method || 'request'} timed out`);
+      throw new DshTimeoutError(`dsh ${body.method || 'request'} timed out`);
     }
     throw new DshTransportError(`dsh transport: ${error.message}`);
   } finally {
@@ -189,10 +203,30 @@ export class DshHostClient {
   }
 
   async call(method, payload = {}, timeoutMs = RPC_TIMEOUT_MS) {
-    const wireMethod = wireMethodFor(this.#dialect, method);
-    if (wireMethod === null) {
+    const wireMethods = wireMethodCandidatesFor(this.#dialect, method);
+    if (wireMethods.length === 0) {
       throw new DshTransportError(`dsh ${method} is not available on this host`);
     }
+    for (let index = 0; index < wireMethods.length; index += 1) {
+      const wireMethod = wireMethods[index];
+      try {
+        return await this.#callWireMethod(wireMethod, payload, timeoutMs);
+      } catch (error) {
+        // Only a 404 means "try the older spelling"; every other failure is the answer.
+        const hasOlderSpelling = index + 1 < wireMethods.length;
+        if (!hasOlderSpelling || !(error instanceof DshHttpError) || error.status !== 404) {
+          if (error instanceof DshTimeoutError && index > 0) {
+            // The host answered the current spelling, so this timeout is not a
+            // silent host: callers must not replace it with an earlier probe timeout.
+            error.answeredEarlier = true;
+          }
+          throw error;
+        }
+      }
+    }
+  }
+
+  async #callWireMethod(wireMethod, payload, timeoutMs) {
     const rpcId = randomUUID();
     const body = {
       type: 'client-request',
