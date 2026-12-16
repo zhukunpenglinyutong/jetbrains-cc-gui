@@ -3,7 +3,7 @@
 English:
 
 ✨ Features
-- **View usage statistics locally** in Settings → Usage. CC GUI reads logs from Claude Code, Codex, Antigravity, DSH, Gemini CLI and OpenCode without a separate TokenTracker installation. Pause and resume a scan or retry a single source. Filter token usage by date and source, compare models and projects, and export daily totals as CSV. Cost estimates use offline reference prices. The CSV excludes project names, file paths and chat content (by @zhukunpenglinyutong)
+- **View usage statistics locally** in Settings → Usage. CC GUI reads logs from Claude Code, Codex, Antigravity, DSH, Gemini CLI and OpenCode without a separate TokenTracker installation. Pause and resume a scan or retry a single source. Filter token usage by date and source, compare models and projects, and export daily totals as CSV. Cost estimates use offline reference prices; when some models have no price, the total shows the priced part as a lower bound (≥). Usage stays in the statistics after the CLI deletes old logs. The CSV excludes project names, file paths and chat content. History from the previous TokenTracker dashboard isn't imported, and CC GUI no longer uses a globally installed `tokentracker-cli` (by @zhukunpenglinyutong)
 - **Add instructions while Claude is working** (#2155, #2186). On supported Claude CLI versions, choose “Insert into the running turn” on a queued message to correct or clarify your request without stopping the reply. A badge shows whether Claude took the message in this turn, started a new turn or has yet to confirm delivery. The message keeps its place in the conversation after a reload (by @57ggfk, @saligia3173, @zhukunpenglinyutong)
 - **Search earlier questions across pages** in long Claude and Codex conversations. The Question directory finds prompts even on pages you haven’t loaded. Open a result to see the reply and its tool output, then use “Back to latest messages” to return to the conversation (by @zhukunpenglinyutong)
 - **Get CLI update reminders in chat**. Skip a version or snooze the reminder for 24 hours. If you installed Codex through Homebrew, you can update it now or after the current reply. The notice shows the update stage and elapsed time, and checks the installed version before reporting success (by @zhukunpenglinyutong)
@@ -32,7 +32,7 @@ English:
 中文：
 
 ✨ 新功能
-- **在本机查看使用统计**。打开“设置 → 使用统计”，无需另装 TokenTracker，即可汇总 Claude Code、Codex、Antigravity、DSH、Gemini CLI 和 OpenCode 的本地日志。同步可暂停、继续，也可单独重试某个来源。可按日期和来源筛选 Token 用量，对比各模型和项目，或将每日汇总导出为 CSV。费用按离线参考价估算，CSV 不含项目名、文件路径或对话内容（by @zhukunpenglinyutong）
+- **在本机查看使用统计**。打开“设置 → 使用统计”，无需另装 TokenTracker，即可汇总 Claude Code、Codex、Antigravity、DSH、Gemini CLI 和 OpenCode 的本地日志。同步可暂停、继续，也可单独重试某个来源。可按日期和来源筛选 Token 用量，对比各模型和项目，或将每日汇总导出为 CSV。费用按离线参考价估算，部分模型缺少单价时，总额只计已知部分并标为下限（≥）。CLI 删除旧日志后，已统计的用量仍会保留。CSV 不含项目名、文件路径或对话内容。原 TokenTracker 面板的历史数据不会导入，CC GUI 也不再使用全局安装的 `tokentracker-cli`（by @zhukunpenglinyutong）
 - **在 Claude 回复期间补充指令**（#2155、#2186）。使用支持此功能的 Claude CLI 时，在排队消息旁点击“插入当前回合”，无需停止回复就能补充要求或纠正方向。消息标记会显示指令已插入本回合、已另开一轮处理，或尚未确认送达。重新加载后，消息仍留在插入时的位置（by @57ggfk、@saligia3173、@zhukunpenglinyutong）
 - **跨页搜索之前的提问**。在 Claude 和 Codex 的长对话中，“提问目录”也能搜到尚未加载的历史页。点击结果即可查看当时的回复和工具输出，再点“返回最新消息”回到对话末尾（by @zhukunpenglinyutong）
 - **在聊天中接收 CLI 更新提醒**。可跳过当前版本或选择 24 小时后再提醒。通过 Homebrew 安装的 Codex 支持一键更新，可立即开始或等本轮回复结束后再更新。提醒栏会显示更新阶段和耗时，核对安装版本后再提示成功（by @zhukunpenglinyutong）
