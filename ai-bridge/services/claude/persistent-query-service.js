@@ -44,15 +44,14 @@ import {
   emitTaskEvent,
   waitForReaderQuiescent,
   finishForegroundTurn,
-  setInterTurnSteerObserver,
+  setSteerObserver,
 } from './runtime-lifecycle.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
 import { appendSteer } from './steer-ledger.js';
 import {
   steerMessagePersistent,
   resetSteerMaps,
-  tryFoldSteerFromAttachment,
-  observeInterTurnSteer,
+  observeSteer,
   settleSteersOnResult,
   settleResidualPendingSteers,
   dumpPendingSteersAsUndeliveredOnAbort,
@@ -86,7 +85,7 @@ import { withUltracodeSetting } from './ultracode.js';
 
 const SUPPORTED_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
-setInterTurnSteerObserver(observeInterTurnSteer);
+setSteerObserver(observeSteer);
 
 // Individual sends own their cancellation intent. Never keep a session-level
 // tombstone that could accidentally cancel a later message in the same chat.
@@ -481,14 +480,6 @@ _runtimeCleanupTimer.unref();
         continue;
       }
 
-      // A steer consumed by the CLI arrives as a queued_command attachment
-      // whose source_uuid matches one of our pending steers. Settle it and emit
-      // the folded receipt; the raw attachment must never leak into [MESSAGE]
-      // (it would render as an opaque user row and duplicate the steer).
-      if (tryFoldSteerFromAttachment(runtime, msg)) {
-        continue;
-      }
-
       if (msg?.type === 'stream_event' && turnState.streamingEnabled) {
         turnState.hasStreamEvents = true;
         processStreamEvent(msg, turnState);
@@ -510,7 +501,9 @@ _runtimeCleanupTimer.unref();
       emitUsageTag(msg);
       processToolResultMessages(msg);
 
-      if (msg?.type === 'system' && msg.session_id) {
+      // A result-only turn has no init frame. Publish its session before
+      // flushing early steer receipts, without rebinding an existing session.
+      if ((msg?.type === 'system' || (msg?.type === 'result' && !runtime.sessionId)) && msg.session_id) {
         turnState.finalSessionId = msg.session_id;
         if (runtime.lastEmittedSessionId !== msg.session_id) {
           runtime.lastEmittedSessionId = msg.session_id;

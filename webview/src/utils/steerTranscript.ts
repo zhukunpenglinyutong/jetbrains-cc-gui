@@ -1,5 +1,6 @@
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../types';
-import { isToolResultOnlyUserMessage } from './turnScope';
+import { assistantRaw } from './rawMessage';
+import { isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
 
 type Boundary = NonNullable<ClaudeMessage['steerBoundary']>;
 
@@ -7,13 +8,15 @@ function precedingAssistant(messages: ClaudeMessage[], end: number): number {
   for (let i = end - 1; i >= 0; i--) {
     const row = messages[i];
     if (row.type === 'assistant') return i;
-    if (row.type === 'user' && (!row.steerId || row.steerDeferred) && !isToolResultOnlyUserMessage(row)) break;
+    if (row.type !== 'user') continue;
+    const continuesTurn = isToolResultOnlyUserMessage(row)
+      || (!row.steerDeferred && (!!row.steerId || isSteeredUserMessage(row)));
+    if (!continuesTurn) break;
   }
   return -1;
 }
 
-function blocksOf(message: ClaudeMessage): ClaudeContentOrResultBlock[] {
-  const raw = message.raw;
+function blocksOf(message: ClaudeMessage, raw = assistantRaw(message.raw)): ClaudeContentOrResultBlock[] {
   const content = typeof raw === 'string' ? raw : raw?.message?.content ?? raw?.content;
   if (Array.isArray(content)) return content;
   return content ? [{ type: 'text', text: content }] : [];
@@ -23,12 +26,38 @@ function textOf(row: ClaudeMessage, blocks: ClaudeContentOrResultBlock[]): strin
   return row.content || blocks.map(block => block.type === 'text' ? block.text : '').join('');
 }
 
-/** Save the visible position at dispatch. The result receipt can arrive after all the text. */
-export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary | undefined {
+/**
+ * Capture the visible assistant position for a steer. Taken at dispatch and
+ * again when a live fold confirms the CLI carried the message into the next
+ * tool result; the result receipt can arrive after all the text.
+ */
+export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary {
   const assistant = messages[precedingAssistant(messages, messages.length)];
-  if (!assistant) return undefined;
+  // An early steer still has a known position. A missing boundary is
+  // reserved for legacy bubbles reconciled by text instead of attempt ID.
+  if (!assistant) return { text: '', blockCount: 0 };
+  return assistantBoundary(assistant);
+}
+
+export function assistantBoundary(assistant: ClaudeMessage): Boundary {
   const blocks = blocksOf(assistant);
   return { text: textOf(assistant, blocks), blockCount: blocks.length };
+}
+
+/**
+ * A call the history already saved before a cut stays in the first segment,
+ * even when it started after the visible boundary was captured.
+ */
+export function savedBlockCount(live: ClaudeMessage, saved: ClaudeMessage[], blockCount: number): number {
+  const ids = new Set<string>();
+  for (const row of saved) {
+    for (const block of blocksOf(row)) if (block.type === 'tool_use' && block.id) ids.add(block.id);
+  }
+  let count = blockCount;
+  blocksOf(live).forEach((block, index) => {
+    if (block.type === 'tool_use' && block.id && ids.has(block.id)) count = Math.max(count, index + 1);
+  });
+  return count;
 }
 
 /**
@@ -53,8 +82,9 @@ function textSeparator(content: string, blocks: ClaudeContentOrResultBlock[]): s
  * extend the same text block. Split both representations at the same position,
  * leaving tool calls intact and turn metadata on the final segment only.
  */
-function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
-  const blocks = blocksOf(row);
+export function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
+  const source = assistantRaw(row.raw);
+  const blocks = blocksOf(row, source);
   const content = textOf(row, blocks);
   if (!content.startsWith(boundary.text)) return null;
   const separator = textSeparator(content, blocks);
@@ -80,7 +110,7 @@ function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage,
   }
   if (content.length === boundary.text.length && !after.length) return null;
 
-  const raw: ClaudeRawMessage = typeof row.raw === 'object' && row.raw ? { ...row.raw } : {};
+  const raw: ClaudeRawMessage = typeof source === 'object' && source ? { ...source } : {};
   if (raw.message) raw.message = { ...raw.message, content: after };
   if (!raw.message || raw.content !== undefined) raw.content = after;
   return [

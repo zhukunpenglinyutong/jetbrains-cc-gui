@@ -1932,26 +1932,84 @@ public class CodexMessageHandlerTest {
     }
 
     @Test
-    public void nativeOutputTextReplacesAnonymousDraftOnReplay() {
+    public void nativeTextAliasesReplaceAnonymousDraftOnReplay() {
+        assertDraftReplaced("input_text", "fixed", true);
+        assertDraftReplaced("output_text", "fixed", true);
+    }
+
+    @Test
+    public void anonymousFinalCanCorrectShortenOrClearTheDraft() {
+        assertDraftReplaced("text", "fixed", false);
+        assertDraftReplaced("text", "dra", false);
+        assertDraftReplaced("text", "", false);
+        assertDraftReplaced("input_text", "fixed", false);
+    }
+
+    private void assertDraftReplaced(String type, String text, boolean keyed) {
         SessionState state = new SessionState();
         state.setProvider("codex");
         CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
         handler.onMessage("stream_start", "");
         handler.onMessage("content_delta", "draft");
-        String accepted = """
-                {"type":"assistant","codexItemId":"a","codexItemType":"agentMessage","codexSnapshot":true,
-                 "codexAuthoritative":true,"message":{"role":"assistant","content":[{"type":"output_text","text":"fixed"}]}}
-                """;
-        handler.onMessage("assistant", accepted);
-        handler.onMessage("assistant", accepted);
+        JsonObject accepted = JsonParser.parseString("""
+                {"type":"assistant","codexThreadId":"t","codexTurnId":"u","codexItemType":"agentMessage",
+                 "codexSnapshot":true,"codexAuthoritative":true,"message":{"role":"assistant",
+                 "content":[{"type":"%s","text":"%s","annotations":[]}]}}
+                """.formatted(type, text)).getAsJsonObject();
+        if (keyed) {
+            accepted.addProperty("codexItemId", "a");
+        }
+        handler.onMessage("assistant", accepted.toString());
+        assertEquals(text, state.getMessages().get(0).content);
+        handler.onMessage("assistant", accepted.toString());
         handler.onMessage("stream_end", "");
 
         assertEquals(1, state.getMessages().size());
         Message answer = state.getMessages().get(0);
-        assertEquals("fixed", answer.content);
+        assertEquals(text, answer.content);
         assertEquals(JsonParser.parseString("""
-                [{"type":"text","text":"fixed"}]
-                """), answer.raw.getAsJsonObject("message").getAsJsonArray("content"));
+                [{"type":"text","text":"%s","annotations":[]}]
+                """.formatted(text)), answer.raw.getAsJsonObject("message").getAsJsonArray("content"));
+    }
+
+    @Test
+    public void anonymousFinalDoesNotOwnTheNextReply() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        String answer = """
+                {"type":"assistant","codexItemType":"agent_message","codexAuthoritative":true,
+                 "message":{"content":[{"type":"text","text":"%s"}]}}
+                """;
+        handler.onMessage("assistant", answer.formatted("first"));
+        handler.onMessage("assistant", answer.formatted("second"));
+        handler.onMessage("content_delta", "third draft");
+        handler.onMessage("assistant", answer.formatted("third"));
+        handler.onMessage("stream_end", "");
+        assertEquals(List.of("first", "second", "third"), state.getMessages().stream().map(m -> m.content).toList());
+    }
+
+    @Test
+    public void firstToolCanSplitTwoAlreadyStreamedDeltas() {
+        SessionState state = new SessionState();
+        state.setProvider("gemini");
+        CodexMessageHandler handler = new CodexMessageHandler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("content_delta", "before");
+        handler.onMessage("content_delta", "after");
+        String replay = """
+                {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"before"},
+                 {"type":"tool_use","id":"t","name":"read","input":{}},{"type":"text","text":"after"}]}}
+                """;
+        handler.onMessage("assistant", replay);
+        handler.onMessage("assistant", replay);
+        handler.onMessage("stream_end", "");
+
+        assertEquals(1, state.getMessages().size());
+        Message answer = state.getMessages().get(0);
+        assertEquals(JsonParser.parseString(replay), answer.raw);
+        assertEquals("beforeafter", answer.content);
     }
 
     @Test
@@ -1966,15 +2024,18 @@ public class CodexMessageHandlerTest {
                  "codexAuthoritative":false,"isCompactSummary":true,"summarizeMetadata":{"native":true,"status":"inProgress"},
                  "message":{"content":[{"type":"text","text":""}]}}
                 """);
+        handler.onMessage("content_delta", "reply");
         handler.onMessage("assistant", """
                 {"type":"assistant","codexItemId":"c","codexItemType":"contextCompaction","codexSnapshot":true,
                  "codexAuthoritative":true,"isCompactSummary":true,"summarizeMetadata":{"native":true,"status":"completed"},
                  "message":{"content":[{"type":"text","text":"summary"}]}}
                 """);
+        handler.onMessage("content_delta", "!");
         handler.onMessage("stream_end", "");
 
         List<Message> messages = state.getMessages();
-        assertEquals(2, messages.size());
+        assertEquals(3, messages.size());
+        assertEquals("reply!", messages.get(2).content);
         assertEquals("before", messages.get(0).content);
         assertEquals("summary", messages.get(1).content);
         assertTrue(messages.get(1).raw.get("isCompactSummary").getAsBoolean());

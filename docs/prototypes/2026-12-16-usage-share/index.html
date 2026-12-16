@@ -1,0 +1,1009 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>分享使用统计 · CC GUI 交互设计稿</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#202023;--soft:#74757d;--edge:#e9e9eb;--accent:#c66f4f}
+html{-webkit-text-size-adjust:100%;overscroll-behavior:none}
+body,h1,h2,p{margin:0}
+button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+.controls{display:contents}
+body{background:#1d1e20;white-space:nowrap}
+body>div,main{white-space:normal}
+#panel:focus{outline:none}
+button{appearance:none;cursor:pointer;border:0;background:none;color:inherit;font:inherit;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:background-color .15s ease-out,transform .15s ease-out,color .15s ease-out}
+button:active{transform:scale(.98)}
+button:focus-visible,[tabindex="0"]:focus-visible{outline:2px solid #6397ef;outline-offset:2px}
+svg{width:18px;height:18px;display:block;flex:none}
+[hidden]{display:none!important}
+.row{display:flex;align-items:center;gap:8px}
+.between{justify-content:space-between}
+#usage{color:#f4f5f7;max-width:1260px;margin:auto;padding:18px 22px 100px;font-variant-numeric:tabular-nums}
+#usage header{height:56px;padding:0 16px;background:#252527;border:1px solid #343538;border-radius:12px 12px 0 0;margin-bottom:12px;font-size:15px}
+#usage header img{width:22px}
+#usage header span{color:#aaa;border-left:1px solid #49494b;padding-left:14px;margin-left:6px}
+#open{margin-left:auto;color:#eee;width:34px;height:34px;border-radius:7px;background:#3a3d43}
+.grid{display:grid;grid-template-columns:1.25fr 1fr;gap:12px}
+.block{padding:22px;border-radius:14px;background:#151618;border:1px solid #323438}
+.block h2{font-size:15px;font-weight:560;margin-bottom:20px}
+.block small{display:block;color:#a4a7af;font-size:13px}
+.amount{font-size:42px;letter-spacing:-1.5px}
+.money{color:#34c596;font-size:24px}
+.bars{display:flex;align-items:end;gap:1.7%;height:122px;margin:36px 0 8px}
+.bars i{flex:1;border-radius:3px 3px 0 0;background:#548cdf}
+.rank{padding:15px 0;border-top:1px solid #2c2e33;font-size:13px}
+.rank img{width:20px;height:20px}
+.rank strong{margin-left:auto}
+.rank small{width:56px;text-align:right}
+.heat{display:grid;grid-template-columns:repeat(26,1fr);gap:4px}
+.heat i{aspect-ratio:1;border-radius:2px;background:#34c596}
+#veil{position:fixed;inset:0;display:grid;place-items:center;height:100dvh;overscroll-behavior:contain;padding:62px 20px 76px;background:rgba(13,14,16,.64);backdrop-filter:blur(5px)}
+#panel{width:min(926px,100%);height:100%;max-height:704px;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 320px;overflow:hidden;background:#fff;border-radius:20px;box-shadow:0 25px 85px #0004,0 2px 14px #0001;position:relative}
+#veil.enter #panel{animation:arrive .2s cubic-bezier(.23,1,.32,1)}
+@keyframes arrive{from{opacity:.3;transform:translateY(6px) scale(.99)}}
+#preview{background:#f1f1f3;position:relative;min-width:0;min-height:0;display:flex;flex-direction:column;padding:28px 24px 18px}
+#stage{min-height:0;min-width:0;flex:auto;display:grid;place-items:center;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+#stage button{max-width:100%;max-height:100%;cursor:zoom-in;border-radius:15px}
+#stage img{display:block;width:100%;height:auto;border-radius:inherit;box-shadow:0 0 0 1px #1d1c2410,0 3px 6px -3px #15121c14,0 14px 32px -9px #28232f33}
+.meta{color:#74767c;font-size:12px;display:flex;align-items:center;justify-content:center;gap:9px;margin-top:17px;font-variant-numeric:tabular-nums}
+.meta i{background:#c3c3c9;width:3px;height:3px;border-radius:9px}
+.meta svg{width:14px;height:14px}
+.meta button{padding:4px;border-radius:4px}
+aside{padding:26px 26px 22px;display:flex;flex-direction:column;min-height:0;overflow:auto;border-left:1px solid var(--edge);scrollbar-width:thin}
+h1{font-size:20px;line-height:30px;font-weight:650;letter-spacing:.2px}
+#close{width:30px;height:30px;border-radius:7px;color:#6f7075;margin-right:-7px}
+#close svg{width:20px;height:20px}
+section h2{font-size:13px;font-weight:550;line-height:20px;margin:28px 0 11px;color:#64656a}
+.tones{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.tones button{font-size:13px;flex-direction:column;gap:6px;color:#62636a;border-radius:9px}
+.tones button[aria-pressed=true]{color:#202023;font-weight:560}
+.tones span{display:block;width:100%;height:53px;border-radius:9px;position:relative;background:var(--swatch) right bottom/cover;box-shadow:inset 0 0 0 1px #1b172014}
+.tones span::after{content:"";inset:-3px;position:absolute;border-radius:12px;border:2px solid transparent}
+.tones button[aria-pressed=true] span::after{border-color:var(--accent)}
+.tones svg{position:absolute;left:4px;bottom:4px;background:white;border-radius:50%;width:16px;height:16px;padding:2px;color:#b75833;display:none}
+.tones [aria-pressed=true] svg{display:block}
+.note{font-size:12px;color:var(--soft);margin-top:14px;line-height:1.65;display:flex;gap:6px;align-items:start;border-top:1px solid var(--edge);padding-top:16px}
+.note svg{width:14px;height:14px;margin-top:2px}
+.actions{margin-top:auto;padding-top:27px}
+.actions>button{height:44px;width:100%;border-radius:24px;font-size:15px;font-weight:520}
+#copy{background:#1d1d1f;color:white}
+#save{margin-top:10px;background:#f1f1f3}
+.extra{display:flex;align-items:center;justify-content:center;gap:18px;margin-top:15px;color:#6f7076;font-size:12px}
+.extra button{padding:4px}
+.extra i{height:12px;width:1px;background:#dedee0}
+#toast{position:fixed;bottom:88px;left:50%;transform:translateX(-50%);color:white;background:#242427;border-radius:12px;padding:10px 16px;font-size:13px;box-shadow:0 2px 10px #0003;max-width:90%;width:max-content;z-index:5}
+@media(max-height:740px) and (min-width:721px){
+  aside{padding:18px 23px 15px}
+  section h2{margin:16px 0 8px}
+  .actions{padding-top:16px}
+  .extra{margin-top:9px}
+  #preview{padding:18px 16px 11px}
+  .meta{margin-top:10px}
+}
+@media(max-width:900px){#panel{grid-template-columns:minmax(0,1fr) 294px}.grid{grid-template-columns:1fr}}
+@media(hover:hover) and (pointer:fine){
+#open:hover{background:#51535a}
+.meta button:hover,#close:hover{background:#0000000c;color:#111}
+.tones button:hover span::after{border-color:#d0d0d2}
+#copy:hover{background:#343438}
+#save:hover{background:#e9e9ec}
+.extra button:hover{color:#111}
+}
+/* This frame lets the same dialog respond to the IDE pane or a simulated width. */
+#frame{position:relative;width:100%;height:100%;display:grid;place-items:center;container:frame / size;min-height:0;min-width:0}
+#frame:not([data-width=wide]){max-width:var(--pane,390px);max-height:844px}
+#widths{position:absolute;top:10px;display:flex;align-items:center;padding:3px;border-radius:10px;background:#323236;color:#c3c4ca;font-size:13px;font-variant-numeric:tabular-nums}
+#widths button{height:32px;min-width:74px;border-radius:8px;padding:0 11px}
+#widths [aria-pressed=true]{background:#53545a;color:#fff;box-shadow:0 1px 4px #0003}
+#overview,#more,.compact,.mobile-only{display:none}
+#toast{pointer-events:none}
+#extras{display:contents;overscroll-behavior:contain}
+#preview{touch-action:pan-y pinch-zoom}
+#stage button{touch-action:pan-y pinch-zoom}
+#stage img{pointer-events:auto;-webkit-user-drag:none}
+#zoom{position:absolute;inset:0;z-index:2;padding:0;overflow:hidden;cursor:auto;background:#151517;display:flex;flex-direction:column;overscroll-behavior:contain}
+#zoom header{padding:0 6px;min-height:52px;color:white;display:flex;align-items:center;justify-content:space-between;font-size:13px}
+#zoom button{position:static;height:48px;min-width:56px;padding:0 10px;width:auto;border-radius:10px;background:none;font-size:14px}
+#zoomView{flex:1;overflow:auto;overscroll-behavior:contain;display:flex;align-items:safe center;justify-content:safe center;touch-action:pan-x pan-y pinch-zoom}
+#zoomView img{user-select:none;flex:none;cursor:zoom-out;max-width:none;width:var(--zoom-width);margin:0;border-radius:0;-webkit-user-drag:none}
+#zoomView.fit img{cursor:zoom-in}
+#zoomView.panning img{cursor:grabbing}
+#zoomHint{color:#bbb;text-align:center;font-size:12px;padding:10px 0 12px}
+@media (hover:hover) and (pointer:fine){
+  #widths button:hover:not([aria-pressed=true]),#zoom button:hover{background:#ffffff12;color:white}
+  #more:hover,#extras button:hover{background:#00000008;color:#222}
+}
+@media(max-width:720px), (max-height:520px) and (orientation:landscape){
+  #usage{padding:8px 8px 85px}
+  #veil{padding:env(safe-area-inset-top) env(safe-area-inset-right) max(72px,calc(44px + env(safe-area-inset-bottom))) env(safe-area-inset-left);background:#17171a}
+  #widths{display:none}
+  #frame,#frame:not([data-width=wide]){max-width:720px;max-height:none}
+  .amount{font-size:30px}
+  .money{font-size:18px}
+  .block{padding:14px}
+  #usage header{font-size:13px;padding:0 12px}
+  #open{width:44px;height:44px}
+  #toast{bottom:auto;top:calc(env(safe-area-inset-top) + 60px);text-align:center}
+}
+/* Keep the poster and the export controls in separate rows on a narrow screen. */
+@container frame (max-width:720px){
+  #panel{--pad:clamp(12px,4cqw,22px);display:grid;grid-template-columns:100%;grid-template-rows:52px minmax(0,1fr) auto;max-height:none;border-radius:18px;background:#f2f2f4}
+  #preview{grid-row:2;min-height:0;padding:clamp(10px,2.5cqh,22px) var(--pad);background:transparent}
+  #stage button{border-radius:12px}
+  #stage img{box-shadow:0 0 0 1px #2623340c,0 6px 20px -4px #2e233420}
+  .meta,.look h2,.tones svg,.tones button[aria-pressed=true] svg,.note,.extra i{display:none}
+  .compact,.mobile-only{display:block}
+  aside{display:contents}
+  .heading{grid-row:1;display:grid;grid-template-columns:48px 1fr 48px;align-items:center;background:white;padding:0 4px;border-bottom:1px solid #0000000a}
+  h1{font-size:17px;text-align:center;grid-column:2;grid-row:1}
+  #overview,#close,#more{width:46px;height:46px;margin:0;border-radius:50%;color:#242429;display:flex;grid-row:1}
+  #close{grid-column:1}
+  #overview{grid-column:2;justify-self:end;margin-right:-6px}
+  #overview svg{width:17px;height:17px}
+  #more{grid-column:3}
+  #more svg{width:22px;height:22px}
+  #extras{position:absolute;inset:0;z-index:1;display:none;background:#12131630;padding:48px 10px 6px;overflow:auto}
+  #extras.open{display:block}
+  .extra{display:flex;flex-direction:column;gap:0;align-items:stretch;padding:6px;width:min(268px,100%);margin:0 0 0 auto;border-radius:16px;background:#fff;box-shadow:0 5px 26px #0e101528;border:1px solid #0000000a;color:#262629;font-size:14px;animation:arrive .16s ease-out;transform-origin:top right}
+  .extra button{justify-content:flex-start;padding:0 12px;height:46px;border-radius:10px;gap:11px}
+  .extra button svg{width:17px}
+  .extra button:active{background:#f2f2f4}
+  #details{padding:11px 12px;color:var(--soft);font-size:12px;border-top:1px solid var(--edge);line-height:1.7}
+  #details b{display:block;color:#424248;font-weight:560}
+  .controls{display:block;grid-row:3;padding:12px var(--pad) 14px;background:#fff;border-top:1px solid #e8e8eb}
+  .tones{gap:8px}
+  .tones button{height:46px;flex-direction:row;gap:7px;font-size:14px;color:#44454b;font-weight:500;border-radius:12px;background:#f4f4f6;border:1.5px solid transparent}
+  .tones button[aria-pressed=true]{color:#a34f30;background:#fff6ef;border-color:var(--accent)}
+  .tones span{width:clamp(28px,9cqw,40px);height:28px;border-radius:6px;background-position:85% 86%}
+  .tones span::after{display:none}
+  .actions{display:grid;grid-template-columns:1fr 1fr;padding-top:14px;gap:10px}
+  .actions>button{height:48px;font-size:15px;font-weight:560;gap:7px;border-radius:15px}
+  #save{margin-top:0}
+  #copy{order:2}
+}
+@media(max-width:720px), (max-height:520px) and (orientation:landscape){
+  #frame #panel{border-radius:0}
+  #veil:has(#zoom:not([hidden])){padding-bottom:env(safe-area-inset-bottom)}
+}
+@container frame (max-height:616px) and (max-width:720px){
+  #panel{grid-template-rows:46px minmax(0,1fr) auto}
+  #preview{padding:8px}
+  .controls{padding:8px var(--pad)}
+  .tones button,.actions>button{height:44px}
+}
+@container frame (max-width:720px) and (min-width:484px) and (max-height:475px){
+  #panel{grid-template-columns:1fr clamp(276px,47cqw,318px);grid-template-rows:46px 1fr}
+  .heading{grid-column:1/-1}
+  .controls{grid-column:2;grid-row:2;align-self:stretch;display:flex;flex-direction:column;justify-content:center;padding:12px}
+  .tones button{font-size:13px;gap:5px}
+  .tones span{width:24px;height:24px}
+  .actions{margin-top:0}
+}
+@container frame (max-height:360px) and (max-width:483px){
+  #preview{overflow:auto;overscroll-behavior:contain}
+  #stage{min-height:245px}
+}
+@media(prefers-reduced-motion:reduce){#veil *,#usage *{animation:none!important;transition:none!important}}
+.proto-picker {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.82);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
+    0 8px 24px rgba(0, 0, 0, 0.24),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.proto-picker-highlight {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* The slide is enabled only after first paint (data-ready), so load doesn't animate. */
+.proto-picker[data-ready] .proto-picker-highlight {
+  transition:
+    transform 250ms cubic-bezier(0.23, 1, 0.32, 1),
+    width 250ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-picker[data-ready] .proto-picker-highlight { transition: none; }
+}
+
+.proto-picker-item {
+  position: relative; /* sits above the highlight */
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color 150ms ease-out,
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .proto-picker-item:hover {
+    color: rgba(255, 255, 255, 0.85);
+  }
+}
+
+.proto-picker-item:active {
+  transform: scale(0.97);
+}
+
+.proto-picker-item:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: 2px;
+}
+
+.proto-picker-item[data-active] {
+  color: #fff;
+}
+
+.proto-picker-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.proto-picker-replay {
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+.proto-picker[data-position="top"] {
+  bottom: auto;
+  top: 24px;
+}
+
+</style>
+</head>
+<body>
+<main id="usage" inert></main>
+<div id="veil">
+<div id="widths" role="group" aria-label="模拟面板宽度">
+  <button data-width="320">320 px</button>
+  <button data-width="390">390 px</button>
+  <button data-width="430">430 px</button>
+  <button data-width="wide">宽屏</button>
+</div>
+<div id="frame">
+<div id="panel" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="title">
+<div id="preview" aria-label="轻点放大，左右滑动切换配色">
+  <div id="stage"></div>
+  <div class="meta">PNG<i></i><span id="size"></span><i></i><button id="expand" title="放大预览" aria-label="放大预览" data-icon="expand"></button></div>
+</div>
+<aside>
+  <div class="row between heading"><h1 id="title">分享图片</h1><button id="close" aria-label="关闭" title="关闭 (Esc)" data-icon="close"></button>
+    <button id="overview" aria-label="全图预览" title="全图预览" data-icon="expand"></button>
+    <button id="more" aria-expanded="false" aria-controls="extras" aria-label="更多操作" data-icon="more"></button>
+  </div>
+  <div class="controls">
+  <section class="look">
+    <h2>图片风格</h2>
+    <div class="tones" role="group" aria-label="图片风格"></div>
+  </section>
+  <p class="note" data-icon="shield">仅含汇总数据，不含项目名、路径或对话。</p>
+  <div class="actions">
+    <button id="copy" data-icon="copy">复制图片</button>
+    <button id="save" data-icon="download">保存图片</button>
+    <div id="extras">
+      <div class="extra">
+        <button id="summary"><span class="mobile-only" data-icon="copy"></span>复制摘要</button><i></i>
+        <button id="csv"><span class="mobile-only" data-icon="download"></span>导出 CSV</button>
+        <div class="mobile-only" id="details"><b></b>仅含汇总数据，不含项目名、路径或对话。</div>
+      </div>
+    </div>
+  </div>
+  </div>
+</aside>
+</div>
+<div id="zoom" hidden role="dialog" aria-label="查看大图">
+  <header><button id="zoomBack" aria-label="返回分享图片" data-icon="back">返回</button><span id="zoomSize"></span><button id="zoomScale">全图</button></header>
+  <div id="zoomView" tabindex="0"><img alt="放大的统计图片" draggable="false"></div>
+  <p id="zoomHint"></p>
+</div>
+</div>
+</div>
+<div id="toast" role="status" hidden></div>
+<nav class="proto-picker" aria-label="Prototype variants">
+  <span class="proto-picker-highlight" aria-hidden="true"></span>
+  <button class="proto-picker-item" data-active aria-current="true">日落海报</button>
+  <button class="proto-picker-item">数据简报</button>
+  <button class="proto-picker-item">极简票根</button>
+</nav>
+<script type="module">
+const $ = selector => document.querySelector(selector);
+const paths = {
+  back:'M15 5l-7 7 7 7',
+  more:'M4 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M18 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
+  close:'M6 6l12 12M18 6L6 18',
+  download:'M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3',
+  copy:'M9 9h11v11H9z M5 15H3V3h12v2',
+  share:'M12 15V2m-4 4 4-4 4 4M4 12v8q0 2 2 2h12q2 0 2-2v-8',
+  check:'M5 12l4 4L19 6',
+  shield:'M12 2 4 5v6q0 7 8 11 8-4 8-11V5z M8.7 12l2.3 2.3 4.6-5',
+  expand:'M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7'
+};
+function icon(name) {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${name==='check'?2.8:1.75}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+}
+document.querySelectorAll('[data-icon]').forEach(el=>el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon)));
+const icons = [
+  "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDk3IiBoZWlnaHQ9IjQ5NyIgdmlld0JveD0iMCAwIDQ5NyA0OTciIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8zMzFfMzQwKSI+CjxyZWN0IHdpZHRoPSI0OTYuNDY4IiBoZWlnaHQ9IjQ5Ni40NjgiIGZpbGw9IiNDNjZGNEYiLz4KPHBhdGggZD0iTTIyNC4yMTcgMTk1LjcxNEwyNTUuOTYgMjUwLjg1NEgxMzAuMTdMOTkuMDY1NCAxOTUuNzE0SDIyNC4yMTdaIiBmaWxsPSIjRThDNUI5Ii8+CjxwYXRoIGQ9Ik0zODIuMTMzIDE0MS4yODFMMzUwLjcyNyAxOTUuNzE0SDI4Ny44MTJMMzE5LjIxOCAxNDEuMjgxSDM4Mi4xMzNaIiBmaWxsPSIjOUQ0QzJGIi8+CjxwYXRoIGQ9Ik00MTMuODk2IDMwNS45OTNIMjg3LjgxMkwzMTkuNjI2IDI1MC44NTRINDQ0Ljk5OUw0MTMuODk2IDMwNS45OTNaIiBmaWxsPSIjOUQ0QzJGIi8+CjxwYXRoIGQ9Ik0zMTguNzc5IDM2MC40MjVMMjg3LjMyMiA0MTQuODU4TDI1Ni4wMDEgMzYwLjQ1MUwyODcuNDMzIDMwNS45NzRMMzE4Ljc3OSAzNjAuNDI1WiIgZmlsbD0id2hpdGUiLz4KPHBhdGggZD0iTTI4Ny41OCAzMDUuOTkySDI4Ny41NTlMMjI0LjU0MyA0MTUuMjExSDE2MS42MjhMMjI0LjY0NCAzMDUuOTkySDk5LjA2NTRMMTMwLjE3IDI1MC44NTRIMjU1LjgzOEwyODcuNTggMzA1Ljk5MloiIGZpbGw9IiM5RDRDMkYiLz4KPHBhdGggZD0iTTIyNC4wOTYgMTk1LjcxNEgxNjEuMzAyTDEzMC4xNyAxNDEuNjM1TDE2MS42MjggODcuMjAyNkwyMjQuMDk2IDE5NS43MTRaIiBmaWxsPSJ3aGl0ZSIvPgo8cGF0aCBkPSJNMzE5LjkzIDE0MS4yODFMMjU2LjcxIDI1MC44NTNIMTkzLjA4NUwyODguMTE5IDg2LjE0MjFMMzE5LjkzIDE0MS4yODFaIiBmaWxsPSJ3aGl0ZSIvPgo8cGF0aCBkPSJNMjI0Ljg5NiA4Ny4yMDI2TDI1Ni4wMTIgMTQxLjI1NEwyMjQuNTIgMTk1LjgzN0wxNjEuOTggODcuMjAyNkgyMjQuODk2WiIgZmlsbD0iI0U4QzVCOSIvPgo8cGF0aCBkPSJNMTYxLjk4MSA0MTUuMjFMMTMwLjE3IDM2MC4wNzJMMTYxLjM3MyAzMDUuOTkySDIyNC45OTdMMTYxLjk4MSA0MTUuMjFaIiBmaWxsPSJ3aGl0ZSIvPgo8cGF0aCBkPSJNNDEzLjQ5NiAxOTUuNzE0TDQ0NC42MDEgMjUwLjg1M0gzMTguNjA2TDM4MS42ODYgMzYwLjQyNUgzMTguNzdMMjU2LjAwMSAyNTEuMzkyTDI4OC4xMjYgMTk1LjcxNEg0MTMuNDk2WiIgZmlsbD0iI0U4QzVCOSIvPgo8cGF0aCBkPSJNMjg3LjgxMiA4Ni4xNDIxSDM1MC43MjdMMzgyLjUzOCAxNDEuMjgxSDMxOS42MjNMMjg3LjgxMiA4Ni4xNDIxWiIgZmlsbD0iI0U4QzVCOSIvPgo8cGF0aCBkPSJNMzgxLjgzMiAzNjAuNDI1SDMxOC45MTdMMjg3LjEwNSA0MTUuNTY1SDM1MC4wMjFMMzgxLjgzMiAzNjAuNDI1WiIgZmlsbD0iIzlENEMyRiIvPgo8cGF0aCBkPSJNOTkuMDY1NCAxOTUuNzE0TDY3LjYwNzcgMjUwLjJMOTkuNDU0MiAzMDUuMzE5TDEzMC45MTIgMjUwLjgzM0w5OS4wNjU0IDE5NS43MTRaIiBmaWxsPSJ3aGl0ZSIvPgo8L2c+CjxkZWZzPgo8Y2xpcFBhdGggaWQ9ImNsaXAwXzMzMV8zNDAiPgo8cmVjdCB3aWR0aD0iNDk2LjQ2OCIgaGVpZ2h0PSI0OTYuNDY4IiByeD0iODAiIGZpbGw9IndoaXRlIi8+CjwvY2xpcFBhdGg+CjwvZGVmcz4KPC9zdmc+Cg==",
+  "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiB2aWV3Qm94PSIwIDAgNTYgNTYiIGZpbGw9Im5vbmUiPgo8ZyBjbGlwLXBhdGg9InVybCgjY2xpcDBfMTcwMzk5XzE3MTU0KSI+CjxwYXRoIGQ9Ik0xOC44NjU2IDEuMDY5MzNDMjEuMTEzNiAwLjE0NDQxNiAyMy41NjA5IC0wLjE4OTc1MSAyNS45NzQ2IDAuMDk4NjQxMUMyOS4wODU4IDAuNDU2NDIxIDMxLjg1NzggMS43Nzg2NyAzNC4yOTA4IDQuMDY1NDJDMzQuMzIxOSA0LjA5NjQ5IDM0LjM2NTUgNC4xMTgyMiAzNC40MDU5IDQuMTMwNzZDMzQuNDQ5NyA0LjE0MTU2IDM0LjQ5NTcgNC4xNDE1NiAzNC41Mzk2IDQuMTMwNzZDMzcuNzAyNiAzLjMxMzkgNDEuMDUwOCAzLjYxNjE3IDQ0LjAxNjMgNC45ODYyNEw0NC4xNjI0IDUuMDU0NzdMNDQuNTIzNCA1LjIzMjExQzQ3LjYyNzYgNi44MDU0NyA1MC4wNDkgOS40NjAxOSA1MS4zMzA2IDEyLjY5NTdDNTEuOTgwOSAxNC4yODI0IDUyLjMwNDUgMTUuOTM0NCA1Mi4zMTA2IDE3LjY1ODFDNTIuMzU3NCAxOC45NCA1Mi4yMTcgMjAuMjIxNyA1MS44OTM4IDIxLjQ2MzFDNTEuODc3OCAyMS41MjU3IDUxLjg3ODEgMjEuNTkxNCA1MS44OTQzIDIxLjY1MzlDNTEuOTEwNiAyMS43MTY2IDUxLjk0MjYgMjEuNzczOSA1MS45ODcxIDIxLjgyMDhDNTMuODM1MiAyMy43MDkzIDU1LjA2MDkgMjUuOTU4NiA1NS42Njc2IDI4LjU3MkM1Ni41NjY3IDMzLjAwNTQgNTUuNjQ1OSAzNy4wMDM0IDUyLjkwNzkgNDAuNTYyNUw1Mi40ODQ5IDQxLjA3ODlDNTAuNjcxNiA0My4xNTQ2IDQ4LjI5MTYgNDQuNjU1NSA0NS42MzcxIDQ1LjM5NzNDNDUuNTc5NSA0NS40MTQyIDQ1LjUyNjcgNDUuNDQ0MyA0NS40ODMgNDUuNDg1NEM0NS40MzkxIDQ1LjUyNjUgNDUuNDA1NyA0NS41NzczIDQ1LjM4NTEgNDUuNjMzN0M0NC43OTEgNDcuMzQ4IDQ0LjE5MzYgNDguODE2NCA0My4wODMgNTAuMjgxOEM0MC4yODI5IDUzLjk3NDggMzYuMTY5OSA1Ni4wMjUxIDMxLjUzNzQgNTYuMDAwMUMyNy44NDQ0IDU1Ljk4MTUgMjQuNTcxNCA1NC42MzEyIDIxLjcxNTQgNTEuOTQ5NEMyMS42NzI0IDUxLjkwOTEgMjEuNjE5NSA1MS44ODExIDIxLjU2MjIgNTEuODY3OUMyMS41MDQ3IDUxLjg1NDggMjEuNDQ0OSA1MS44NTcxIDIxLjM4ODcgNTEuODc0N0MyMC4xODE2IDUyLjI2MzcgMTguOTYyIDUyLjMxOTcgMTcuNjQyOSA1Mi4zMDQxQzE1LjU0MTggNTIuMjg3MSAxMy40NzIzIDUxLjc5MTQgMTEuNTkxNyA1MC44NTQzQzkuNjIxOCA0OS44NzgxIDcuOTA2NjkgNDguNDU2IDYuNTgyNjcgNDYuNzAwOUM2LjEwOTczIDQ2LjA3MjMgNS42Mzk5OSA0NS40ODEzIDUuMjk0NjUgNDQuNzgxMkM0LjgyMzE3IDQzLjgyMDcgNC40Mzc5NiA0Mi44MjAxIDQuMTQzNTYgNDEuNzkxNUMzLjUyMTg5IDM5LjQ1MDYgMy41MDY5MSAzNi45OTAyIDQuMDk5OTYgMzQuNjQyQzQuMTE5NDIgMzQuNTg2MSA0LjEyNTgyIDM0LjUyNjUgNC4xMTg2MiAzNC40Njc3QzQuMTA3OTYgMzQuNDEgNC4wNzgzNiAzNC4zNTc1IDQuMDM0NjIgMzQuMzE4NEMyLjU5NzQ2IDMyLjg2MzcgMS40OTkwMyAzMS4xMDk4IDAuODE3NjU2IDI5LjE4MTlDMC4zNjQ1MjcgMjcuOTk0MyAwLjEwMTAwMiAyNi43NDI4IDAuMDM2NzYxMSAyNS40NzMzQy0wLjA3NjI2NzcgMjMuODAxNCAwLjA3MTczNTEgMjIuMTIxOSAwLjQ3NTQzNiAyMC40OTU1QzEuNTIzOSAxNy4wMzU4IDMuNTMwNiAxNC4zMTk3IDYuNDg5MzQgMTIuMzUwNEM3LjE0ODk1IDExLjkxMTcgNy43NzQyOSAxMS41Njk2IDguMzU5MSAxMS4zMjM3QzkuMDI4MDUgMTEuMDQ2OSA5LjY5Njk5IDEwLjgxMzUgMTAuMzY5IDEwLjYxNzVDMTAuNDE3IDEwLjYwMjYgMTAuNDYwNiAxMC41NzYxIDEwLjQ5NTggMTAuNTQwMkMxMC41MzExIDEwLjUwNDMgMTAuNTU3IDEwLjQ2MDUgMTAuNTcxMSAxMC40MTIyQzExLjA4MTQgOC41Nzk3NyAxMS45NTg5IDYuODcwNDEgMTMuMTUwNCA1LjM4NzU4QzE0LjY1MjIgMy40ODA1IDE2LjYyMDcgMS45OTMxMyAxOC44NjU2IDEuMDY5MzNaTTI5LjY5ODcgMzMuOTM4OEMyOS4xOTMxIDMzLjk2NzIgMjguNzE3NSAzNC4xODggMjguMzY5NiAzNC41NTZDMjguMDIxNyAzNC45MjQgMjcuODI3OSAzNS40MTExIDI3LjgyNzkgMzUuOTE3NUMyNy44Mjc5IDM2LjQyMzkgMjguMDIxNyAzNi45MTExIDI4LjM2OTYgMzcuMjc5MUMyOC43MTc1IDM3LjY0NyAyOS4xOTMxIDM3Ljg2NzkgMjkuNjk4NyAzNy44OTYySDQxLjAxMDlDNDEuMjggMzcuOTExNCA0MS41NDk1IDM3Ljg3MTQgNDEuODAyNyAzNy43Nzg3QzQyLjA1NTkgMzcuNjg2MiA0Mi4yODc1IDM3LjU0MjggNDIuNDgzMyAzNy4zNTc2QzQyLjY3OTMgMzcuMTcyMyA0Mi44MzU0IDM2Ljk0OTEgNDIuOTQyIDM2LjcwMTVDNDMuMDQ4NyAzNi40NTM5IDQzLjEwMzYgMzYuMTg3MSA0My4xMDM2IDM1LjkxNzVDNDMuMTAzNiAzNS42NDc5IDQzLjA0ODcgMzUuMzgxMiA0Mi45NDIgMzUuMTMzNkM0Mi44MzU0IDM0Ljg4NiA0Mi42NzkzIDM0LjY2MjcgNDIuNDgzMyAzNC40Nzc1QzQyLjI4NzUgMzQuMjkyMyA0Mi4wNTU5IDM0LjE0ODkgNDEuODAyNyAzNC4wNTY0QzQxLjU0OTUgMzMuOTYzNyA0MS4yOCAzMy45MjM3IDQxLjAxMDkgMzMuOTM4OEgyOS42OTg3Wk0xNi45OTI2IDE5LjM4MTdDMTYuNzIzNCAxOC45NDMyIDE2LjI5NDIgMTguNjI2NSAxNS43OTU2IDE4LjQ5ODhDMTUuMjk3MiAxOC4zNzEgMTQuNzY4NiAxOC40NDIyIDE0LjMyMTYgMTguNjk3M0MxMy44NzQ3IDE4Ljk1MjIgMTMuNTQ0NCAxOS4zNzEgMTMuNDAwOCAxOS44NjUyQzEzLjI1NzEgMjAuMzU5MyAxMy4zMTEyIDIwLjg4OTkgMTMuNTUxNyAyMS4zNDQ4TDE3LjUwOTEgMjguMjY0TDEzLjU3MDQgMzQuOTA5NUMxMy40Mzc3IDM1LjEzMzIgMTMuMzUwNSAzNS4zODA4IDEzLjMxMzYgMzUuNjM4MUMxMy4yNzY4IDM1Ljg5NTYgMTMuMjkwOSAzNi4xNTc4IDEzLjM1NTMgMzYuNDA5NkMxMy40MTk3IDM2LjY2MTYgMTMuNTMzMiAzNi44OTgzIDEzLjY4OTEgMzcuMTA2NEMxMy44NDUxIDM3LjMxNDYgMTQuMDQwNCAzNy40ODk5IDE0LjI2NDEgMzcuNjIyNUMxNC40ODc5IDM3Ljc1NSAxNC43MzU1IDM3Ljg0MjIgMTQuOTkyOCAzNy44NzkxQzE1LjI1MDIgMzcuOTE2MSAxNS41MTI0IDM3LjkwMTggMTUuNzY0MyAzNy44Mzc0QzE2LjAxNjIgMzcuNzczIDE2LjI1MyAzNy42NTk3IDE2LjQ2MTEgMzcuNTAzNkMxNi42NjkxIDM3LjM0NzggMTYuODQ0NSAzNy4xNTIzIDE2Ljk3NzEgMzYuOTI4N0wyMS41MDA3IDI5LjI5MDdDMjEuNjc5MSAyOC45ODk5IDIxLjc3NDQgMjguNjQ3MSAyMS43NzcyIDI4LjI5NzJDMjEuNzc5OSAyNy45NDc1IDIxLjY4OTkgMjcuNjAzMiAyMS41MTYzIDI3LjI5OTZMMTYuOTkyNiAxOS4zODE3WiIgZmlsbD0idXJsKCNwYWludDBfbGluZWFyXzE3MDM5OV8xNzE1NCkiLz4KPC9nPgo8ZGVmcz4KPGxpbmVhckdyYWRpZW50IGlkPSJwYWludDBfbGluZWFyXzE3MDM5OV8xNzE1NCIgeDE9IjI4IiB5MT0iLTAuMDAwOTIwNzE2IiB4Mj0iMjgiIHkyPSI1Ni4wMDAxIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CjxzdG9wIHN0b3AtY29sb3I9IiNCMUE3RkYiIHN0eWxlPSJzdG9wLWNvbG9yOiNCMUE3RkY7c3RvcC1jb2xvcjpjb2xvcihkaXNwbGF5LXAzIDAuNjk0MSAwLjY1NDkgMS4wMDAwKTtzdG9wLW9wYWNpdHk6MTsiLz4KPHN0b3Agb2Zmc2V0PSIwLjUiIHN0b3AtY29sb3I9IiM3QTlERkYiIHN0eWxlPSJzdG9wLWNvbG9yOiM3QTlERkY7c3RvcC1jb2xvcjpjb2xvcihkaXNwbGF5LXAzIDAuNDc4NCAwLjYxNTcgMS4wMDAwKTtzdG9wLW9wYWNpdHk6MTsiLz4KPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMzk0MUZGIiBzdHlsZT0ic3RvcC1jb2xvcjojMzk0MUZGO3N0b3AtY29sb3I6Y29sb3IoZGlzcGxheS1wMyAwLjIyMzUgMC4yNTQ5IDEuMDAwMCk7c3RvcC1vcGFjaXR5OjE7Ii8+CjwvbGluZWFyR3JhZGllbnQ+CjxjbGlwUGF0aCBpZD0iY2xpcDBfMTcwMzk5XzE3MTU0Ij4KPHJlY3Qgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiBmaWxsPSJ3aGl0ZSIgc3R5bGU9ImZpbGw6d2hpdGU7ZmlsbC1vcGFjaXR5OjE7Ii8+CjwvY2xpcFBhdGg+CjwvZGVmcz4KPC9zdmc+Cg==",
+  "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiPjx0aXRsZT5DbGF1ZGU8L3RpdGxlPjxwYXRoIGQ9Ik00LjcwOSAxNS45NTVsNC43Mi0yLjY0Ny4wOC0uMjMtLjA4LS4xMjhIOS4ybC0uNzktLjA0OC0yLjY5OC0uMDczLTIuMzM5LS4wOTctMi4yNjYtLjEyMi0uNTcxLS4xMjFMMCAxMS43ODRsLjA1NS0uMzUyLjQ4LS4zMjEuNjg2LjA2IDEuNTIuMTAzIDIuMjc4LjE1OCAxLjY1Mi4wOTcgMi40NDkuMjU1aC4zODlsLjA1NS0uMTU3LS4xMzQtLjA5OC0uMTAzLS4wOTctMi4zNTgtMS41OTYtMi41NTItMS42ODgtMS4zMzYtLjk3Mi0uNzI0LS40OTEtLjM2NC0uNDYyLS4xNTgtMS4wMDguNjU2LS43MjIuODgxLjA2LjIyNS4wNjEuODkzLjY4NiAxLjkwOCAxLjQ3NiAyLjQ5MSAxLjgzMy4zNjUuMzA0LjE0NS0uMTAzLjAxOS0uMDczLS4xNjQtLjI3NC0xLjM1NS0yLjQ0Ni0xLjQ0Ni0yLjQ5LS42NDQtMS4wMzItLjE3LS42MTlhMi45NyAyLjk3IDAgMDEtLjEwNC0uNzI5TDYuMjgzLjEzNCA2LjY5NiAwbC45OTYuMTM0LjQyLjM2NC42MiAxLjQxNCAxLjAwMiAyLjIyOSAxLjU1NSAzLjAzLjQ1Ni44OTguMjQzLjgzMi4wOTEuMjU1aC4xNThWOS4wMWwuMTI4LTEuNzA2LjIzNy0yLjA5NS4yMy0yLjY5NS4wOC0uNzYuMzc2LS45MS43NDctLjQ5Mi41ODQuMjguNDguNjg1LS4wNjcuNDQ0LS4yODYgMS44NTEtLjU1OSAyLjkwMy0uMzY0IDEuOTQyaC4yMTJsLjI0My0uMjQyLjk4NS0xLjMwNiAxLjY1Mi0yLjA2NC43My0uODIuODUtLjkwNC41NDctLjQzMWgxLjAzM2wuNzYgMS4xMjktLjM0IDEuMTY2LTEuMDY0IDEuMzQ3LS44ODEgMS4xNDItMS4yNjQgMS43LS43OSAxLjM2LjA3My4xMS4xODgtLjAyIDIuODU2LS42MDYgMS41NDMtLjI4IDEuODQxLS4zMTUuODMzLjM4OC4wOTEuMzk1LS4zMjguODA3LTEuOTY5LjQ4Ni0yLjMwOS40NjItMy40MzkuODEzLS4wNDIuMDMuMDQ5LjA2MSAxLjU0OS4xNDYuNjYyLjAzNmgxLjYyMmwzLjAyLjIyNS43OS41MjIuNDc0LjYzOC0uMDc5LjQ4NS0xLjIxNS42Mi0xLjY0LS4zODktMy44MjktLjkxLTEuMzEyLS4zMjloLS4xODJ2LjExbDEuMDkzIDEuMDY4IDIuMDA2IDEuODEgMi41MDkgMi4zMy4xMjcuNTc4LS4zMjIuNDU1LS4zNC0uMDQ5LTIuMjA1LTEuNjU3LS44NTEtLjc0Ny0xLjkyNi0xLjYyaC0uMTI4di4xN2wuNDQ0LjY0OSAyLjM0NSAzLjUyMS4xMjIgMS4wOC0uMTcuMzUzLS42MDguMjEzLS42NjgtLjEyMi0xLjM3NC0xLjkyNS0xLjQxNS0yLjE2Ny0xLjE0My0xLjk0My0uMTQuMDgtLjY3NCA3LjI1NC0uMzE2LjM3LS43MjkuMjgtLjYwNy0uNDYxLS4zMjItLjc0Ny4zMjItMS40NzYuMzg5LTEuOTI0LjMxNS0xLjUzLjI4Ni0xLjkuMTctLjYzMi0uMDEyLS4wNDItLjE0LjAxOC0xLjQzNCAxLjk2Ny0yLjE4IDIuOTQ1LTEuNzI2IDEuODQ1LS40MTQuMTY0LS43MTctLjM3LjA2Ny0uNjYyLjQwMS0uNTg5IDIuMzg4LTMuMDM2IDEuNDQtMS44ODIuOTMtMS4wODYtLjAwNi0uMTU4aC0uMDU1TDQuMTMyIDE4LjU2bC0xLjEzLjE0Ni0uNDg3LS40NTYuMDYxLS43NDYuMjMxLS4yNDMgMS45MDgtMS4zMTItLjAwNi4wMDZ6IiBmaWxsPSIjRDk3NzU3IiBmaWxsLXJ1bGU9Im5vbnplcm8iPjwvcGF0aD48L3N2Zz4=",
+  "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiB2aWV3Qm94PSIwIDAgNjUgNjUiIGZpbGw9Im5vbmUiPjxtYXNrIGlkPSJtYXNrbWUiIHN0eWxlPSJtYXNrLXR5cGU6YWxwaGEiIG1hc2tVbml0cz0idXNlclNwYWNlT25Vc2UiIHg9IjAiIHk9IjAiIHdpZHRoPSI2NSIgaGVpZ2h0PSI2NSI+PHBhdGggZD0iTTMyLjQ0NyAwYy42OCAwIDEuMjczLjQ2NSAxLjQzOSAxLjEyNWEzOC45MDQgMzguOTA0IDAgMDAxLjk5OSA1LjkwNWMyLjE1MiA1IDUuMTA1IDkuMzc2IDguODU0IDEzLjEyNSAzLjc1MSAzLjc1IDguMTI2IDYuNzAzIDEzLjEyNSA4Ljg1NWEzOC45OCAzOC45OCAwIDAwNS45MDYgMS45OTljLjY2LjE2NiAxLjEyNC43NTggMS4xMjQgMS40MzggMCAuNjgtLjQ2NCAxLjI3My0xLjEyNSAxLjQzOWEzOC45MDIgMzguOTAyIDAgMDAtNS45MDUgMS45OTljLTUgMi4xNTItOS4zNzUgNS4xMDUtMTMuMTI1IDguODU0LTMuNzQ5IDMuNzUxLTYuNzAyIDguMTI2LTguODU0IDEzLjEyNWEzOC45NzMgMzguOTczIDAgMDAtMiA1LjkwNiAxLjQ4NSAxLjQ4NSAwIDAxLTEuNDM4IDEuMTI0Yy0uNjggMC0xLjI3Mi0uNDY0LTEuNDM4LTEuMTI1YTM4LjkxMyAzOC45MTMgMCAwMC0yLTUuOTA1Yy0yLjE1MS01LTUuMTAzLTkuMzc1LTguODU0LTEzLjEyNS0zLjc1LTMuNzQ5LTguMTI1LTYuNzAyLTEzLjEyNS04Ljg1NGEzOC45NzMgMzguOTczIDAgMDAtNS45MDUtMkExLjQ4NSAxLjQ4NSAwIDAxMCAzMi40NDhjMC0uNjguNDY1LTEuMjcyIDEuMTI1LTEuNDM4YTM4LjkwMyAzOC45MDMgMCAwMDUuOTA1LTJjNS0yLjE1MSA5LjM3Ni01LjEwNCAxMy4xMjUtOC44NTQgMy43NS0zLjc0OSA2LjcwMy04LjEyNSA4Ljg1NS0xMy4xMjVhMzguOTcyIDM4Ljk3MiAwIDAwMS45OTktNS45MDVBMS40ODUgMS40ODUgMCAwMTMyLjQ0NyAweiIgZmlsbD0iIzAwMCIvPjxwYXRoIGQ9Ik0zMi40NDcgMGMuNjggMCAxLjI3My40NjUgMS40MzkgMS4xMjVhMzguOTA0IDM4LjkwNCAwIDAwMS45OTkgNS45MDVjMi4xNTIgNSA1LjEwNSA5LjM3NiA4Ljg1NCAxMy4xMjUgMy43NTEgMy43NSA4LjEyNiA2LjcwMyAxMy4xMjUgOC44NTVhMzguOTggMzguOTggMCAwMDUuOTA2IDEuOTk5Yy42Ni4xNjYgMS4xMjQuNzU4IDEuMTI0IDEuNDM4IDAgLjY4LS40NjQgMS4yNzMtMS4xMjUgMS40MzlhMzguOTAyIDM4LjkwMiAwIDAwLTUuOTA1IDEuOTk5Yy01IDIuMTUyLTkuMzc1IDUuMTA1LTEzLjEyNSA4Ljg1NC0zLjc0OSAzLjc1MS02LjcwMiA4LjEyNi04Ljg1NCAxMy4xMjVhMzguOTczIDM4Ljk3MyAwIDAwLTIgNS45MDYgMS40ODUgMS40ODUgMCAwMS0xLjQzOCAxLjEyNGMtLjY4IDAtMS4yNzItLjQ2NC0xLjQzOC0xLjEyNWEzOC45MTMgMzguOTEzIDAgMDAtMi01LjkwNWMtMi4xNTEtNS01LjEwMy05LjM3NS04Ljg1NC0xMy4xMjUtMy43NS0zLjc0OS04LjEyNS02LjcwMi0xMy4xMjUtOC44NTRhMzguOTczIDM4Ljk3MyAwIDAwLTUuOTA1LTJBMS40ODUgMS40ODUgMCAwMTAgMzIuNDQ4YzAtLjY4LjQ2NS0xLjI3MiAxLjEyNS0xLjQzOGEzOC45MDMgMzguOTAzIDAgMDA1LjkwNS0yYzUtMi4xNTEgOS4zNzYtNS4xMDQgMTMuMTI1LTguODU0IDMuNzUtMy43NDkgNi43MDMtOC4xMjUgOC44NTUtMTMuMTI1YTM4Ljk3MiAzOC45NzIgMCAwMDEuOTk5LTUuOTA1QTEuNDg1IDEuNDg1IDAgMDEzMi40NDcgMHoiIGZpbGw9InVybCgjcHJlZml4X19wYWludDBfbGluZWFyXzIwMDFfNjcpIi8+PC9tYXNrPjxnIG1hc2s9InVybCgjbWFza21lKSI+PGcgZmlsdGVyPSJ1cmwoI3ByZWZpeF9fZmlsdGVyMF9mXzIwMDFfNjcpIj48cGF0aCBkPSJNLTUuODU5IDUwLjczNGM3LjQ5OCAyLjY2MyAxNi4xMTYtMi4zMyAxOS4yNDktMTEuMTUyIDMuMTMzLTguODIxLS40MDYtMTguMTMxLTcuOTA0LTIwLjc5NC03LjQ5OC0yLjY2My0xNi4xMTYgMi4zMy0xOS4yNSAxMS4xNTEtMy4xMzIgOC44MjIuNDA3IDE4LjEzMiA3LjkwNSAyMC43OTV6IiBmaWxsPSIjRkZFNDMyIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNwcmVmaXhfX2ZpbHRlcjFfZl8yMDAxXzY3KSI+PHBhdGggZD0iTTI3LjQzMyAyMS42NDljMTAuMyAwIDE4LjY1MS04LjUzNSAxOC42NTEtMTkuMDYyIDAtMTAuNTI4LTguMzUtMTkuMDYyLTE4LjY1MS0xOS4wNjJTOC43OC03Ljk0IDguNzggMi41ODdjMCAxMC41MjcgOC4zNSAxOS4wNjIgMTguNjUyIDE5LjA2MnoiIGZpbGw9IiNGQzQxM0QiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI3ByZWZpeF9fZmlsdGVyMl9mXzIwMDFfNjcpIj48cGF0aCBkPSJNMjAuMTg0IDgyLjYwOGMxMC43NTMtLjUyNSAxOC45MTgtMTIuMjQ0IDE4LjIzNy0yNi4xNzQtLjY4LTEzLjkzLTkuOTUtMjQuNzk3LTIwLjcwMy0yNC4yNzFDNi45NjUgMzIuNjg5LTEuMiA0NC40MDctLjUxOSA1OC4zMzdjLjY4MSAxMy45MyA5Ljk1IDI0Ljc5NyAyMC43MDMgMjQuMjcxeiIgZmlsbD0iIzAwQjk1QyIvPjwvZz48ZyBmaWx0ZXI9InVybCgjcHJlZml4X19maWx0ZXIzX2ZfMjAwMV82NykiPjxwYXRoIGQ9Ik0yMC4xODQgODIuNjA4YzEwLjc1My0uNTI1IDE4LjkxOC0xMi4yNDQgMTguMjM3LTI2LjE3NC0uNjgtMTMuOTMtOS45NS0yNC43OTctMjAuNzAzLTI0LjI3MUM2Ljk2NSAzMi42ODktMS4yIDQ0LjQwNy0uNTE5IDU4LjMzN2MuNjgxIDEzLjkzIDkuOTUgMjQuNzk3IDIwLjcwMyAyNC4yNzF6IiBmaWxsPSIjMDBCOTVDIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNwcmVmaXhfX2ZpbHRlcjRfZl8yMDAxXzY3KSI+PHBhdGggZD0iTTMwLjk1NCA3NC4xODFjOS4wMTQtNS40ODUgMTEuNDI3LTE3Ljk3NiA1LjM4OS0yNy45LTYuMDM4LTkuOTI1LTE4LjI0MS0xMy41MjQtMjcuMjU2LTguMDQtOS4wMTUgNS40ODYtMTEuNDI4IDE3Ljk3Ny01LjM5IDI3LjkwMiA2LjA0IDkuOTI0IDE4LjI0MiAxMy41MjMgMjcuMjU3IDguMDM4eiIgZmlsbD0iIzAwQjk1QyIvPjwvZz48ZyBmaWx0ZXI9InVybCgjcHJlZml4X19maWx0ZXI1X2ZfMjAwMV82NykiPjxwYXRoIGQ9Ik02Ny4zOTEgNDIuOTkzYzEwLjEzMiAwIDE4LjM0Ni03LjkxIDE4LjM0Ni0xNy42NjYgMC05Ljc1Ny04LjIxNC0xNy42NjctMTguMzQ2LTE3LjY2N3MtMTguMzQ2IDcuOTEtMTguMzQ2IDE3LjY2N2MwIDkuNzU3IDguMjE0IDE3LjY2NiAxOC4zNDYgMTcuNjY2eiIgZmlsbD0iIzMxODZGRiIvPjwvZz48ZyBmaWx0ZXI9InVybCgjcHJlZml4X19maWx0ZXI2X2ZfMjAwMV82NykiPjxwYXRoIGQ9Ik0tMTMuMDY1IDQwLjk0NGM5LjMzIDcuMDk0IDIyLjk1OSA0Ljg2OSAzMC40NDItNC45NzIgNy40ODMtOS44NCA1Ljk4Ny0yMy41NjktMy4zNDMtMzAuNjYzQzQuNzA0LTEuNzg2LTguOTI0LjQzOS0xNi40MDggMTAuMjhjLTcuNDgzIDkuODQtNS45ODYgMjMuNTcgMy4zNDMgMzAuNjY0eiIgZmlsbD0iI0ZCQkMwNCIvPjwvZz48ZyBmaWx0ZXI9InVybCgjcHJlZml4X19maWx0ZXI3X2ZfMjAwMV82NykiPjxwYXRoIGQ9Ik0zNC43NCA1MS40M2MxMS4xMzUgNy42NTYgMjUuODk2IDUuNTI0IDMyLjk2OC00Ljc2NCA3LjA3My0xMC4yODcgMy43NzktMjQuODMyLTcuMzU3LTMyLjQ4OEM0OS4yMTUgNi41MiAzNC40NTUgOC42NTQgMjcuMzgyIDE4Ljk0Yy03LjA3MiAxMC4yODgtMy43NzkgMjQuODMzIDcuMzU3IDMyLjQ5eiIgZmlsbD0iIzMxODZGRiIvPjwvZz48ZyBmaWx0ZXI9InVybCgjcHJlZml4X19maWx0ZXI4X2ZfMjAwMV82NykiPjxwYXRoIGQ9Ik01NC45ODQtMi4zMzZjMi44MzMgMy44NTItLjgwOCAxMS4zNC04LjEzMSAxNi43MjctNy4zMjQgNS4zODctMTUuNTU3IDYuNjMxLTE4LjM5IDIuNzgtMi44MzMtMy44NTMuODA3LTExLjM0MiA4LjEzLTE2LjcyOCA3LjMyNC01LjM4NyAxNS41NTgtNi42MzEgMTguMzktMi43OHoiIGZpbGw9IiM3NDlCRkYiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI3ByZWZpeF9fZmlsdGVyOV9mXzIwMDFfNjcpIj48cGF0aCBkPSJNMzEuNzI3IDE2LjEwNEM0My4wNTMgNS41OTggNDYuOTQtOC42MjYgNDAuNDEtMTUuNjY2Yy02LjUzLTcuMDQtMjEuMDA2LTQuMjMyLTMyLjMzMiA2LjI3NHMtMTUuMjE0IDI0LjczLTguNjgzIDMxLjc3YzYuNTMgNy4wNCAyMS4wMDYgNC4yMzIgMzIuMzMyLTYuMjc0eiIgZmlsbD0iI0ZDNDEzRCIvPjwvZz48ZyBmaWx0ZXI9InVybCgjcHJlZml4X19maWx0ZXIxMF9mXzIwMDFfNjcpIj48cGF0aCBkPSJNOC41MSA1My44MzhjNi43MzIgNC44MTggMTQuNDYgNS41NSAxNy4yNjIgMS42MzYgMi44MDItMy45MTUtLjM4NC0xMC45OTQtNy4xMTYtMTUuODEyLTYuNzMxLTQuODE4LTE0LjQ2LTUuNTUtMTcuMjYxLTEuNjM2LTIuODAyIDMuOTE1LjM4MyAxMC45OTQgNy4xMTUgMTUuODEyeiIgZmlsbD0iI0ZGRUU0OCIvPjwvZz48L2c+PGRlZnM+PGZpbHRlciBpZD0icHJlZml4X19maWx0ZXIwX2ZfMjAwMV82NyIgeD0iLTE5LjgyNCIgeT0iMTMuMTUyIiB3aWR0aD0iMzkuMjc0IiBoZWlnaHQ9IjQzLjIxNyIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ii8+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIi8+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMi40NiIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzIwMDFfNjciLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJwcmVmaXhfX2ZpbHRlcjFfZl8yMDAxXzY3IiB4PSItMTUuMDAxIiB5PSItNDAuMjU3IiB3aWR0aD0iODQuODY4IiBoZWlnaHQ9Ijg1LjY4OCIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ii8+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIi8+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMTEuODkxIiByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfMjAwMV82NyIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9InByZWZpeF9fZmlsdGVyMl9mXzIwMDFfNjciIHg9Ii0yMC43NzYiIHk9IjExLjkyNyIgd2lkdGg9Ijc5LjQ1NCIgaGVpZ2h0PSI5MC45MTYiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCIvPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSIvPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjEwLjEwOSIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzIwMDFfNjciLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJwcmVmaXhfX2ZpbHRlcjNfZl8yMDAxXzY3IiB4PSItMjAuNzc2IiB5PSIxMS45MjciIHdpZHRoPSI3OS40NTQiIGhlaWdodD0iOTAuOTE2IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiLz48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiLz48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIxMC4xMDkiIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl8yMDAxXzY3Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0icHJlZml4X19maWx0ZXI0X2ZfMjAwMV82NyIgeD0iLTE5Ljg0NSIgeT0iMTUuNDU5IiB3aWR0aD0iNzkuNzMxIiBoZWlnaHQ9IjgxLjUwNSIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ii8+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIi8+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMTAuMTA5IiByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfMjAwMV82NyIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9InByZWZpeF9fZmlsdGVyNV9mXzIwMDFfNjciIHg9IjI5LjgzMiIgeT0iLTExLjU1MiIgd2lkdGg9Ijc1LjExNyIgaGVpZ2h0PSI3My43NTgiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCIvPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSIvPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjkuNjA2IiByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfMjAwMV82NyIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9InByZWZpeF9fZmlsdGVyNl9mXzIwMDFfNjciIHg9Ii0zOC41ODMiIHk9Ii0xNi4yNTMiIHdpZHRoPSI3OC4xMzUiIGhlaWdodD0iNzguNzU4IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiLz48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiLz48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSI4LjcwNiIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzIwMDFfNjciLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJwcmVmaXhfX2ZpbHRlcjdfZl8yMDAxXzY3IiB4PSI4LjEwNyIgeT0iLTUuOTY2IiB3aWR0aD0iNzguODc3IiBoZWlnaHQ9Ijc3LjUzOSIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ii8+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIi8+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iNy43NzUiIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl8yMDAxXzY3Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0icHJlZml4X19maWx0ZXI4X2ZfMjAwMV82NyIgeD0iMTMuNTg3IiB5PSItMTguNDg4IiB3aWR0aD0iNTYuMjcyIiBoZWlnaHQ9IjUxLjgxIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiLz48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiLz48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSI2Ljk1NyIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzIwMDFfNjciLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJwcmVmaXhfX2ZpbHRlcjlfZl8yMDAxXzY3IiB4PSItMTUuNTI2IiB5PSItMzEuMjk3IiB3aWR0aD0iNzAuODU2IiBoZWlnaHQ9IjY5LjMwNiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ii8+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIi8+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iNS44NzYiIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl8yMDAxXzY3Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0icHJlZml4X19maWx0ZXIxMF9mXzIwMDFfNjciIHg9Ii0xNC4xNjgiIHk9IjIwLjk2NCIgd2lkdGg9IjU1LjUwMSIgaGVpZ2h0PSI1MS41NzEiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCIvPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSIvPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjcuMjczIiByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfMjAwMV82NyIvPjwvZmlsdGVyPjxsaW5lYXJHcmFkaWVudCBpZD0icHJlZml4X19wYWludDBfbGluZWFyXzIwMDFfNjciIHgxPSIxOC40NDciIHkxPSI0My40MiIgeDI9IjUyLjE1MyIgeTI9IjE1LjAwNCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiM0ODkzRkMiLz48c3RvcCBvZmZzZXQ9Ii4yNyIgc3RvcC1jb2xvcj0iIzQ4OTNGQyIvPjxzdG9wIG9mZnNldD0iLjc3NyIgc3RvcC1jb2xvcj0iIzk2OURGRiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI0JEOTlGRSIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjwvc3ZnPg=="
+];
+// JetBrains Marketplace, plugin 29342, error correction M.
+const qr = [
+  "1111111010001100000110000001101111111",
+  "1000001001010011010101011000101000001",
+  "1011101001001011011001001000001011101",
+  "1011101010010000101000101110101011101",
+  "1011101010100010111000010111001011101",
+  "1000001011001000110100001010101000001",
+  "1111111010101010101010101010101111111",
+  "0000000011010100100011001000100000000",
+  "1000101110111011100110011010011111001",
+  "0100100111000010011101101011100010010",
+  "0100011101110011010100011101010110000",
+  "0011010011001101111111111001010001110",
+  "1101011010101110110001111001111000111",
+  "0110110001111001001001010011100011000",
+  "0001001011011001110000011011101111100",
+  "1110000000110001011010110010010110101",
+  "1001111000101110001000111001011101101",
+  "1010110110111010110110011111000011110",
+  "0111001110001010101010110011001100100",
+  "0001000001111100010001010011010110110",
+  "0010001001110111111111111000011100100",
+  "0011010011000001011000010101110110000",
+  "1011011001001101001001111101010111100",
+  "0111010001101010100001010011100110100",
+  "0100001001001000100110000001011101110",
+  "1111100010011100011101110111110111000",
+  "0011101001100111001100011011100100000",
+  "0011000001100101111111011001000010111",
+  "1110101110110110111001101000111111101",
+  "0000000010100101000001010010100010000",
+  "1111111011000011010010010110101010010",
+  "1000001001111101111110100010100011111",
+  "1011101010110111001000101000111111101",
+  "1011101000110100100111010111111101001",
+  "1011101000101000100011010100111000100",
+  "1000001000000010010001011001000010110",
+  "1111111011000101111111000001011100111"
+];
+
+const logos = icons.map(src=>Object.assign(new Image(),{src}));
+const data = {
+  day:'2026-12-16', total:506.41, chats:128, usd:335.84,
+  sources:[['Codex',316.52,'#5391f7'],['Claude Code',156.99,'#e27b50'],['Gemini',32.90,'#48b595']],
+  hours:[6,3,1,0,0,0,2,7,13,26,35,23,12,34,52,65,41,23,28,31,19,38,25,22]
+};
+let tone=0;
+const themes=[
+  {name:'暖橙',bg:'#fffcf8',ink:'#2e211e',soft:'#856e65',line:'#eaded5',accent:'#d86939',bar:'#f39865',foot:'#f9efe6'},
+  {name:'简白',bg:'#ffffff',ink:'#191b20',soft:'#69717c',line:'#e5e7ec',accent:'#252934',bar:'#88919e',foot:'#f6f7f9'},
+  {name:'深色',bg:'#1e2030',ink:'#f7f7fb',soft:'#b2b5cc',line:'#383a4e',accent:'#bdadff',bar:'#9582eb',foot:'#181a28'}
+];
+const $total = data.total.toFixed(2)+'M';
+const $cost = '$'+data.usd.toFixed(2);
+const percent = value=>(value/data.total*100).toFixed(1)+'%';
+const peak = Math.max(...data.hours);
+const peakValue = (peak*data.total/data.hours.reduce((a,b)=>a+b)).toFixed(2)+'M';
+const scale=3, width=420;
+function surface(w,h,s=scale){
+  const canvas=document.createElement('canvas');
+  canvas.width=w*s;canvas.height=h*s;
+  const ctx=canvas.getContext('2d');
+  ctx.scale(s,s);
+  return ctx;
+}
+function rect(c,x,y,w,h,color,r=0){
+  c.fillStyle=color;
+  c.beginPath(); c.roundRect(x,y,w,h,r); c.fill();
+}
+function text(c,value,x,y,size,color,weight=400,align='left',font='-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif',spacing=0){
+  c.fillStyle=color;c.textAlign=align;c.font=weight+' '+size+'px '+font;
+  c.letterSpacing=spacing+'px';
+  c.fillText(value,x,y);
+  return c.measureText(value).width;
+}
+function line(c,x,y,x2,y2,color,w=1,dashes=[]){
+  c.beginPath(); c.moveTo(x,y); c.lineTo(x2,y2); c.strokeStyle=color;c.lineWidth=w;
+  c.setLineDash(dashes); c.stroke();c.setLineDash([]);
+}
+function gradient(c,y,h,...colors){
+  const g=c.createLinearGradient(0,y,0,y+h);
+  colors.forEach((v,i)=>g.addColorStop(i/(colors.length-1),v));
+  return g;
+}
+// Paint the landscape at half resolution to keep the pixels crisp at every export size.
+function landscape(style){
+  const c=surface(210,108,1);
+  const [sky,light,cloud,sun,faces,trees,ground,water]=[
+    [['#ffbe90','#ffdaa1','#ffebbb'],'#fff3d9','#fff1ce','#fffbdc',['#ffb176','#fb925b','#e5683d','#b14431','#752e2e'],'#481e24','#291820','#ffd599'],
+    [['#c3d5df','#edf1f7','#f6f5ec'],'#ffffff','#ffffff','#ffffff',['#b9cbd7','#98afc4','#7992aa','#536c80','#344c61'],'#263645','#1a2531','#d2e2eb'],
+    [['#282453','#805597','#fa9574'],'#282447','#cc87b5','#ffdbaf',['#a35d8d','#814980','#623c77','#433064','#2e264c'],'#201b3a','#141329','#d78bb1']
+  ][style];
+  let seed=143;
+  const rand=()=>((seed=seed*16807%2147483647)/2147483647);
+  const box=(x,y,w,h,color)=>{c.fillStyle=color;c.fillRect(Math.floor(x),Math.floor(y),Math.ceil(w),Math.ceil(h))};
+  box(0,0,210,108,gradient(c,0,92,...sky));
+  const haze=c.createLinearGradient(30,0,162,75);
+  haze.addColorStop(0,light);haze.addColorStop(.44,light+'b8');haze.addColorStop(1,light+'00');
+  box(0,0,210,100,haze);
+  if(style===2){
+    for(let i=0;i<54;i++) box(rand()*210,rand()*53,1,1,'#fff9');
+  }
+  const halo=c.createRadialGradient(164,44,14,164,44,49);
+  halo.addColorStop(0,sun+'a0');halo.addColorStop(1,sun+'00');box(110,0,100,100,halo);
+  for(let dy=-15;dy<=15;dy++){
+    let dx=Math.round(Math.sqrt(15.4**2-dy**2));
+    box(164-dx,44+dy,dx*2+1,1,sun);
+  }
+  function drift(x,y,w){
+    box(x,y,w,1,cloud+'aa');
+    for(let i=0;i<w/3;i++){
+      let k=rand(),h=1+Math.floor(6*rand()*Math.sin(Math.PI*k));
+      box(x+w*k,y-h+1,2+rand()*6,h,cloud+'6b');
+    }
+    box(x-6,y+2,8,1,cloud+'aa');box(x+w*.45,y+3,14,1,cloud+'88');
+  }
+  drift(182,19,36);drift(114,14,22);drift(132,48,23);drift(173,40,30);if(style!==2){drift(59,64,36);drift(7,59,10);}
+  if(style===2){
+    const shade=c.createLinearGradient(90,0,154,0);
+    shade.addColorStop(0,'#28244766');shade.addColorStop(1,'#28244700');
+    box(0,0,154,72,shade);
+  }
+  for(const [x,y] of [[128,23],[137,20],[143,26],[120,28]]){
+    box(x,y,1,1,faces[4]);box(x-2,y-1,2,1,faces[4]);box(x+1,y-1,2,1,faces[4]);
+  }
+  // Interpolate a jagged ridge and reserve the valley for a lake.
+  function ridge(knots,color,rough,forest=0){
+    let j=1,noise=0;
+    for(let x=0;x<210;x++){
+      if(x>knots[j][0])j++;
+      const [a,b]=knots[j-1],[d,e]=knots[j];
+      noise=noise*.76+(rand()-.5)*rough;
+      let y=Math.round(b+(x-a)/(d-a)*(e-b)+noise);
+      box(x,y,1,108-y,color);
+      if(forest && rand()>.38)pine(x,y+2,Math.floor(rand()*forest+2),color);
+    }
+  }
+  function pine(x,y,h,color){
+    box(x,y-h,1,h,color);
+    for(let i=2;i<h-1;i++){
+      const k=Math.floor((.13*i+.65)*(.35+.8*rand()));
+      box(x-k,y-h+i,k*2+1,1,color);
+    }
+  }
+  ridge([[0,68],[30,74],[78,71],[96,66],[110,73],[134,59],[143,60],[152,55],[157,60],[181,47],[187,51],[210,39]],faces[0],2);
+  ridge([[0,73],[42,81],[90,79],[111,75],[128,62],[134,66],[139,64],[153,71],[171,61],[189,55],[198,49],[210,53]],faces[1],2.4);
+  ridge([[0,76],[18,70],[53,80],[83,74],[105,80],[132,72],[137,73],[162,64],[170,68],[210,46]],faces[2],1.8);
+  ridge([[0,72],[30,78],[46,76],[84,84],[102,89],[128,83],[155,79],[195,60],[210,60]],faces[3],1.5,3);
+  box(0,88,210,20,gradient(c,88,20,water,faces[1]));
+  for(let i=0;i<86;i++) box(65+rand()*95,89+rand()*19,1+rand()*12,1,rand()>.5?faces[2]+'88':sun+'cc');
+  ridge([[0,68],[12,72],[45,81],[54,81],[87,91],[109,96],[129,112],[157,91],[190,82],[210,58]],faces[4],1,5);
+  ridge([[0,73],[21,78],[43,91],[70,95],[110,110],[124,114],[161,96],[187,83],[210,71]],trees,1.9,7);
+  for(const [x,h] of [[2,36],[10,28],[19,25],[24,16],[32,21],[39,17],[50,13],[192,23],[199,39],[207,44]])pine(x,x<60?90+x*.2:93,h,trees);
+  ridge([[0,84],[26,92],[54,100],[92,109],[123,110],[137,99],[146,97],[178,97],[190,94],[210,79]],ground,1.7);
+  for(const [x,h] of [[1,32],[7,23],[15,24],[26,18],[33,14],[49,11],[189,21],[196,26],[206,38],[209,49]])pine(x,99,h,ground);
+  for(let x=138;x<190;x++)box(x,97+rand()*2,2,2,ground);
+  // A tabby and an open laptop on the near ledge.
+  const sprite=[
+    '  ##         ##     ',
+    '  #o#       #o#     ',
+    '  #yo#######oy#     ',
+    '  #yyoorrooory#     ',
+    ' #yyyyoorooryyo#    ',
+    ' #y#yooooooooro#    ',
+    '##wyooooooorrrr#    ',
+    '#wwooooooooorro#    ',
+    ' #wwwoooooooor#     ',
+    '  ##wwoooooor#      ',
+    '   #wwooooooo#      ',
+    '   #wyoorrrooo#     ',
+    '  #wwyoorrrooo#     ',
+    '  #wyyoooooooro#    ',
+    '  #wyyoorrrooro#    ',
+    '  #wyooooooooro#  ##',
+    '  #wyooooooorro# #y#',
+    '  #wwoooooorrroo#oo#',
+    ' ##wwwooorrrrrrroo# ',
+    ' #ww#wwrrrrr#####   ',
+    '  ##########        '
+  ];
+  const fur={'#':ground,y:'#ffce76',w:'#fff7db',o:'#f78636',r:'#bf4d25'};
+  sprite.forEach((row,y)=>[...row].forEach((v,x)=>{if(fur[v])box(159+x,77+y,1,1,fur[v])}));
+  box(145,96,19,2,ground);box(146,95,17,1,'#c2bcc3');
+  for(let i=0;i<10;i++){
+    const x=142+Math.floor(i/3);
+    box(x,86+i,14,1,ground);if(i>0)box(x+1,86+i,12,1,'#544a56');
+  }
+  box(149,90,2,2,'#fff1c9');box(150,89,1,1,'#fff1c9');
+  return c.canvas;
+}
+const scenes=themes.map((_,i)=>Object.assign(new Image(),{src:landscape(i).toDataURL()}));
+
+function footer(c,y,t){
+  const h=86;
+  rect(c,0,y,width,h,t.foot);
+  const cy=y+h/2;
+  const unit=4/scale;
+  const offset=24;
+  rect(c,offset,cy-30,60,60,'white',6);
+  qr.forEach((row,i)=>[...row].forEach((bit,j)=>{
+    if(bit==='1')rect(c,offset+(j+4)*unit,cy-30+(i+4)*unit,unit,unit,'#161616');
+  }));
+  text(c,'扫码获取插件',96,cy-3,13,t.ink,600);
+  text(c,'JetBrains Marketplace',96,cy+15,11.5,t.soft);
+  c.drawImage(logos[0],294,cy-14,28,28);
+  text(c,'CC GUI',330,cy+7,19,t.ink,730,'left','Arial,sans-serif',-.55);
+}
+function chart(c,y,t){
+  text(c,'用量趋势',24,y,15,t.ink,620);
+  text(c,'峰值 '+peakValue,396,y,12,t.soft,450,'right');
+  const floor=y+87;
+  [floor-62,floor-31].forEach(b=>line(c,24,b,396,b,t.line,1,[3,4]));
+  data.hours.forEach((v,i)=>{
+    const h=Math.max(2,v/peak*66);
+    rect(c,24+i*15.65,floor-h,11.8,h,v===peak?t.accent:gradient(c,floor-h,h,t.bar,t.bar+'9a'),Math.min(h/2,2.5));
+  });
+  for(let i=0;i<=4;i++)text(c,String(i*6).padStart(2,'0')+':00',24+93*i,floor+19,11,t.soft,400,i===0?'left':i===4?'right':'center');
+}
+function distribution(c,y,t,compact=false){
+  text(c,'来源分布',24,y,15,t.ink,620);
+  if(compact){
+    let x=24;
+    data.sources.forEach(([name,value,color],i)=>{
+      const w=value/data.total*368;
+      rect(c,x,y+17,w,10,color,3);x+=w+2;
+      const dx=[24,151,299][i];
+      c.drawImage(logos[i+1],dx,y+46,16,16);
+      text(c,name,dx+22,y+59,12,t.ink,550);
+      text(c,percent(value),dx,y+87,21,t.ink,600);
+    });
+    return;
+  }
+  data.sources.forEach(([name,value,color],i)=>{
+    const cy=y+28+32*i;
+    c.drawImage(logos[i+1],24,cy-9,18,18);
+    text(c,name,50,cy+5,13.5,t.ink,500);
+    rect(c,152,cy-3,115,6,t.line,3);
+    rect(c,152,cy-3,value/data.total*115,6,tone===1?t.bar:color,3);
+    text(c,value.toFixed(2)+'M',340,cy+5,13,t.ink,550,'right');
+    text(c,percent(value),396,cy+5,12,t.soft,400,'right');
+  });
+}
+function poster(c,t,bottom){
+  c.imageSmoothingEnabled=false;
+  c.drawImage(scenes[tone],0,0,420,216);
+  c.imageSmoothingEnabled=true;
+  const ink=tone===2?'#fff8f3':t.ink;
+  text(c,'今日用量',24,40,18,ink,650);
+  line(c,110,27,110,40,ink+'55');
+  text(c,data.day.replaceAll('-','.'),122,39,13,ink,500);
+  const len=text(c,$total,21,97,53,ink,740,'left','-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',-2.4);
+  text(c,'Token',30+len,96,17,ink,550);
+  text(c,data.chats+' 次对话'+'   ·   预估费用 '+$cost,25,125,14,ink,500);
+  chart(c,250,t);
+  line(c,24,376,396,376,t.line);
+  distribution(c,406,t);
+  footer(c,bottom,t);
+}
+function report(c,t,bottom){
+  text(c,'用量简报',24,41,20,t.ink,650);
+  text(c,data.day.replaceAll('-',' / '),396,40,13,t.soft,500,'right');
+  const cells=[['Token 总数',$total],['对话次数',data.chats],['预估费用',$cost]];
+  cells.forEach(([title,value],i)=>{
+    let x=[24,175,287][i];
+    text(c,title,x,88,13,t.soft);
+    text(c,value,x,122,26,i===2?t.accent:t.ink,640,'left','Arial',-.6);
+  });
+  line(c,24,150,396,150,t.line);
+  text(c,'每小时用量',24,186,15,t.ink,620);
+  text(c,'15:00 达到峰值 '+peakValue,396,186,12,t.soft,450,'right');
+  const floor=327;
+  for(let i=0;i<=3;i++){
+    const y=floor-i*38;
+    line(c,62,y,396,y,t.line,1,[3,4]);text(c,i?20*i+'M':'0',24,y+4,11,t.soft);
+  }
+  const xs=i=>62+i*334/23;
+  c.beginPath();
+  data.hours.forEach((n,i)=>c.lineTo(xs(i),floor-n/peak*parseFloat(peakValue)*1.9));
+  c.strokeStyle=t.accent;c.lineWidth=2.5;c.lineJoin='round';c.stroke();
+  c.lineTo(396,floor);c.lineTo(62,floor);c.closePath();
+  c.fillStyle=gradient(c,209,120,t.accent+'55',t.accent+'04');c.fill();
+  const py=floor-parseFloat(peakValue)*1.9;
+  rect(c,xs(15)-5,py-5,10,10,t.bg,5);rect(c,xs(15)-3,py-3,6,6,t.accent,3);
+  [0,6,12,18,23].forEach(i=>text(c,String(i).padStart(2,'0')+':00',xs(i),349,11,t.soft,400,i===23?'right':'center'));
+  line(c,24,374,396,374,t.line);
+  distribution(c,405,t,true);
+  footer(c,bottom,t);
+}
+function receipt(c,t,bottom){
+  const mono='Menlo,Consolas,monospace';
+  const rule=y=>line(c,22,y,398,y,t.soft,1,[5,5]);
+  text(c,'AI 编程小票',24,43,19,t.ink,650);
+  text(c,'NO. 20261216',396,41,13,t.soft,500,'right',mono);
+  rule(66);
+  text(c,'今日 Token 总数',210,104,14,t.soft,500,'center');
+  text(c,$total,210,167,55,t.ink,700,'center',mono,-2.3);
+  text(c,data.chats+' 次对话'+'   /   预估 '+$cost,210,202,15,t.accent,550,'center');
+  rule(231);
+  data.sources.forEach(([name,value],i)=>{
+    const y=266+i*34;
+    text(c,name,24,y,15,t.ink,500,'left',mono);
+    text(c,percent(value),273,y,14,t.soft,400,'right',mono);
+    text(c,value.toFixed(2)+'M',396,y,15,t.ink,550,'right',mono);
+  });
+  rule(bottom-26);
+  footer(c,bottom,t);
+}
+function render(kind){
+  const bottom=[530,522,386][kind];
+  const c=surface(width,bottom+86);
+  const t=themes[tone];
+  rect(c,0,0,width,bottom,t.bg);
+  [poster,report,receipt][kind](c,t,bottom);
+  return c.canvas;
+}
+
+await Promise.all([...logos,...scenes].map(logo=>logo.decode()));
+$('#usage').innerHTML=`
+  <header class="row"><img alt="" src="${icons[0]}"> <b>CC GUI</b><span>使用统计</span>
+    <button id="open" aria-label="分享图片" title="分享图片">${icon('share')}</button></header>
+  <div class="grid">
+    <div class="block">
+      <h2 class="row between">今日用量<small>${data.day} · 全部来源</small></h2>
+      <div class="row between">
+        <div><small>Token 总数</small><strong class="amount">${$total}</strong></div>
+        <div><small>预估费用</small><strong class="money">${$cost}</strong></div>
+      </div>
+      <div class="bars">${data.hours.map(v=>`<i style="height:${Math.max(1,v/peak*100)}%"></i>`).join('')}</div>
+      <div class="row between">${['00','06','12','18','24'].map(h=>'<small>'+h+':00</small>').join('')}</div>
+    </div>
+    <div class="block"><h2>来源分布</h2>
+      ${data.sources.map(([name,v],i)=>`<div class="row rank"><img src="${icons[i+1]}" alt="">${name}<strong>${v.toFixed(2)}M</strong><small>${percent(v)}</small></div>`).join('')}
+      <div class="row rank">对话次数<strong>${data.chats}</strong></div>
+    </div>
+    <div class="block"><h2>用量热力图</h2><div class="heat">${Array.from({length:182},(_,i)=>`<i style="opacity:${.08+.82*Math.sin(i*i)**4}"></i>`).join('')}</div></div>
+    <div class="block"><h2>模型排行</h2>${['GPT-5.4','Claude Opus 4.6','Gemini 3 Pro'].map((name,i)=>`<div class="row rank"><img src="${icons[i+1]}" alt="">${name}<strong>${data.sources[i][1].toFixed(2)}M</strong></div>`).join('')}</div>
+  </div>`;
+$('.tones').innerHTML=themes.map((t,i)=>`<button aria-pressed="${tone===i}"><span>${icon('check')}</span>${t.name}</button>`).join('');
+// Match the style samples to the layout currently being previewed.
+const swatches=[scenes.map(img=>img.src), ...[1,2].map(kind=>themes.map(t=>{
+  const c=surface(84,53);
+  rect(c,0,0,84,53,t.bg);
+  if(kind===1){
+    rect(c,8,8,25,3,t.ink,1);
+    for(let i=0;i<3;i++)rect(c,8+i*24,16,17,5,t.soft,1);
+    c.beginPath();
+    [40,37,34,37,36,30,34,26,32,36,30,29].forEach((v,i)=>c.lineTo(8+i*6,v));
+    c.strokeStyle=t.accent;c.lineWidth=1.5;c.stroke();
+    c.lineTo(74,44);c.lineTo(8,44);c.closePath();c.fillStyle=t.accent+'30';c.fill();
+  }else{
+    rect(c,23,10,38,7,t.ink,1);
+    line(c,9,23,75,23,t.soft,.8,[2,2]);
+    for(let i=0;i<3;i++){
+      rect(c,10,28+i*7,24-i*3,2,t.soft);
+      rect(c,53,28+i*7,21,2,t.accent);
+    }
+  }
+  return c.canvas.toDataURL();
+}))];
+let canvas;
+const variants=[0,1,2].map(kind=>()=>{
+  canvas=render(kind);
+  document.querySelectorAll('.tones span').forEach((el,i)=>{
+    el.style.setProperty('--swatch','url('+swatches[kind][i]+')');
+  });
+  $('#size').textContent=canvas.width+' × '+canvas.height;
+  $('#details b').textContent='PNG · '+$('#size').textContent;
+  requestAnimationFrame(fit);
+  return `<button aria-label="放大查看${items[kind].textContent}"><img draggable="false" alt="${themes[tone].name}${items[kind].textContent} · 今日用量 ${$total} Token" src="${canvas.toDataURL()}"></button>`;
+});
+function fit(){
+  const btn=$('#stage button');
+  if(!btn || !canvas)return;
+  const box=$('#stage');
+  const w=Math.min(width,box.clientWidth,box.clientHeight*canvas.width/canvas.height);
+  btn.style.width=w+'px';
+}
+new ResizeObserver(fit).observe($('#stage'));
+function refresh(){
+  stage.innerHTML=variants[current]();
+  fit();
+}
+$('.tones').querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{
+  tone=i;
+  $('.tones').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+  refresh();
+});
+let timer;
+function toast(message){
+  clearTimeout(timer);
+  $('#toast').textContent=message;
+  $('#toast').hidden=false;
+  timer=setTimeout(()=>$('#toast').hidden=true,2300);
+}
+const frame=$('#frame');
+const more=$('#more');
+const menu=$('#extras');
+const narrow=()=>getComputedStyle(more).display!=='none';
+const widths=[...document.querySelectorAll('#widths button')];
+function selectWidth(value){
+  const selected=widths.find(b=>b.dataset.width===value) || widths[1];
+  frame.dataset.width=selected.dataset.width;
+  if(selected.dataset.width==='wide')frame.style.removeProperty('--pane');
+  else frame.style.setProperty('--pane',selected.dataset.width+'px');
+  widths.forEach(b=>b.setAttribute('aria-pressed',b===selected));
+  toggleMenu(false);
+}
+widths.forEach(btn=>btn.onclick=()=>{
+  selectWidth(btn.dataset.width);
+  const url=new URL(location.href);
+  url.searchParams.set('view',btn.dataset.width);
+  history.replaceState(null,'',url);
+});
+function toggleMenu(open){
+  more.setAttribute('aria-expanded',open);
+  menu.classList.toggle('open',open);
+  $('#preview').inert=open;
+  $('.heading').inert=open;
+  $('.look').inert=open;
+  $('#copy').inert=$('#save').inert=open;
+  if(open)$('#summary').focus({preventScroll:true});
+  else if(menu.contains(document.activeElement))more.focus({preventScroll:true});
+}
+more.onclick=()=>toggleMenu(true);
+menu.onclick=e=>{
+  if(e.target===menu || e.target.closest('button'))toggleMenu(false);
+};
+new ResizeObserver(()=>{
+  if(!narrow() && menu.classList.contains('open'))toggleMenu(false);
+  if(!$('#zoom').hidden && (viewer.clientWidth!==lastZoomWidth || viewer.classList.contains('fit')))sizeZoom();
+}).observe(frame);
+selectWidth(new URL(location.href).searchParams.get('view'));
+// Preserve vertical scrolling and browser pinch zoom. Only a deliberate horizontal drag changes style.
+let start,swiped=false;
+const preview=$('#preview');
+preview.addEventListener('pointerdown',e=>{
+  swiped=false;
+  start=narrow() && e.isPrimary && !e.button ? {id:e.pointerId,x:e.clientX,y:e.clientY} : null;
+});
+preview.addEventListener('pointercancel',()=>start=null);
+preview.addEventListener('pointerup',e=>{
+  if(!start || start.id!==e.pointerId)return;
+  const dx=e.clientX-start.x,dy=e.clientY-start.y;
+  start=null;
+  if(Math.abs(dx)<42 || Math.abs(dx)<Math.abs(dy)*1.6)return;
+  swiped=true;
+  const next=(tone+(dx<0?1:-1)+themes.length)%themes.length;
+  document.querySelectorAll('.tones button')[next].click();
+});
+function showPanel(visible){
+  toggleMenu(false);
+  $('#veil').hidden=!visible;
+  $('#veil').classList.toggle('enter',visible);
+  $('#usage').inert=visible;
+  $('.proto-picker').hidden=!visible;
+  document.body.style.overflow=visible?'hidden':'auto';
+  if(visible){
+    $('#panel').focus({preventScroll:true});
+    fit();moveHighlight();
+  }else $('#open').focus();
+}
+$('#open').onclick=()=>showPanel(true);
+$('#close').onclick=()=>showPanel(false);
+$('#veil').onclick=e=>{
+  if(e.target===$('#veil') || e.target===frame)showPanel(false);
+};
+const viewer=$('#zoomView');
+const zoomImage=$('#zoomView img');
+let lastZoomWidth;
+function sizeZoom(x=.5,y=.5){
+  lastZoomWidth=viewer.clientWidth;
+  const ratio=canvas.width/canvas.height;
+  const fit=viewer.classList.contains('fit');
+  const w=fit?Math.min(viewer.clientWidth,viewer.clientHeight*ratio):Math.min(canvas.width,Math.max(600,viewer.clientWidth*1.8));
+  viewer.style.setProperty('--zoom-width',w+'px');
+  viewer.scrollLeft=x*w-viewer.clientWidth/2;
+  viewer.scrollTop=y*w/ratio-viewer.clientHeight/2;
+  $('#zoomScale').textContent=fit?'放大':'全图';
+  $('#zoomHint').textContent=fit?'轻点图片查看细节':'拖动查看细节，轻点图片查看全图';
+}
+function zoom(open,e,full=false){
+  $('#toast').hidden=true;
+  $('#zoom').hidden=!open;
+  $('#widths').inert=open;
+  $('#panel').inert=open;
+  $('.proto-picker').hidden=open;
+  if(open){
+    const img=$('#stage img');
+    zoomImage.src=img.src;
+    $('#zoomSize').textContent='PNG · '+$('#size').textContent;
+    viewer.classList.toggle('fit',full);
+    const bounds=img.getBoundingClientRect();
+    if(e?.detail && e.target===img)sizeZoom((e.clientX-bounds.left)/bounds.width,(e.clientY-bounds.top)/bounds.height);
+    else sizeZoom(.5,.25);
+    $('#zoomBack').focus({preventScroll:true});
+  }else{
+    $('#stage button').focus({preventScroll:true});
+    moveHighlight();
+  }
+}
+$('#stage').onclick=e=>{
+  if(e.detail && swiped)return;
+  if(e.target.closest('button'))zoom(true,e);
+};
+$('#overview').onclick=()=>zoom(true,null,true);
+$('#expand').onclick=()=>zoom(true);
+$('#zoomBack').onclick=()=>zoom(false);
+// Touch uses native scrolling. A mouse can also drag a magnified image in the IDE.
+let drag=null,moved=false;
+zoomImage.onpointerdown=e=>{
+  moved=false;
+  if(e.pointerType!=='mouse' || e.button || viewer.classList.contains('fit'))return;
+  drag={x:e.clientX,y:e.clientY,left:viewer.scrollLeft,top:viewer.scrollTop};
+  zoomImage.setPointerCapture(e.pointerId);
+};
+zoomImage.onpointermove=e=>{
+  if(!drag)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(!moved && Math.hypot(dx,dy)<4)return;
+  moved=true;
+  viewer.classList.add('panning');
+  viewer.scrollTo(drag.left-dx,drag.top-dy);
+};
+zoomImage.onlostpointercapture=()=>{
+  drag=null;
+  viewer.classList.remove('panning');
+};
+$('#zoomScale').onclick=zoomImage.onclick=e=>{
+  if(e.target===zoomImage && moved)return;
+  viewer.classList.toggle('fit');
+  const b=zoomImage.getBoundingClientRect();
+  if(e.target===zoomImage)sizeZoom((e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height);
+  else sizeZoom();
+};
+document.addEventListener('keydown',e=>{
+  const expanded=!$('#zoom').hidden;
+  const menuOpen=menu.classList.contains('open');
+  if(e.key==='Escape'){
+    if(expanded)zoom(false);
+    else if(menuOpen)toggleMenu(false);
+    else if(!$('#veil').hidden)showPanel(false);
+  }
+  if(expanded || menuOpen || $('#veil').hidden)e.stopImmediatePropagation();
+});
+function imageBlob(){
+  return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('PNG')),'image/png'));
+}
+function save(blob,extension){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='CC-GUI-'+data.day+'.'+extension;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+$('#copy').onclick=async()=>{
+  try{
+    await navigator.clipboard.write([new ClipboardItem({'image/png':imageBlob()})]);
+    toast('图片已复制，可直接粘贴到微信');
+  }catch{
+    toast('无法访问剪贴板，请选择「保存图片」');
+  }
+};
+$('#save').onclick=async()=>{
+  try{save(await imageBlob(),'png');toast('已发起 PNG 下载')}
+  catch{toast('保存失败，请尝试复制图片')}
+};
+$('#summary').onclick=async()=>{
+  const lines=['CC GUI · 使用统计',data.day+' · 全部来源',data.total*1e6+' Token · '+data.chats+' 次对话'];
+  lines.push('预估费用 '+$cost);
+  data.sources.forEach(([name,v])=>lines.push(name+' '+v.toFixed(2)+'M'));
+  try{await navigator.clipboard.writeText(lines.join('\n'));toast('已复制统计摘要')}
+  catch{toast('无法复制，请允许访问剪贴板')}
+};
+$('#csv').onclick=()=>{
+  const rows=[['日期','Token 总数','对话次数'],[data.day,data.total*1e6,data.chats]];
+  {rows[0].push('预估费用 (USD)');rows[1].push(data.usd)}
+  data.sources.forEach(([name,v])=>{rows[0].push(name);rows[1].push(Math.round(v*1e6))});
+  save(new Blob(['\ufeff'+rows.map(row=>row.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),'csv');
+  toast('已导出汇总 CSV');
+};
+
+// `variants` is an array of render functions, one per variant, in picker order.
+const stage = document.getElementById('stage');
+const picker = document.querySelector('.proto-picker');
+const highlight = picker.querySelector('.proto-picker-highlight');
+const items = [...picker.querySelectorAll('.proto-picker-item:not(.proto-picker-replay)')];
+const replay = picker.querySelector('.proto-picker-replay');
+let current = 0;
+
+function moveHighlight() {
+  const el = items[current];
+  highlight.style.width = el.offsetWidth + 'px';
+  highlight.style.transform = `translateX(${el.offsetLeft}px)`;
+}
+
+function mount(i) {
+  stage.innerHTML = '';
+  // Clear first, render next frame, so entrance animations re-run.
+  requestAnimationFrame(() => { stage.innerHTML = variants[i](); });
+}
+
+function setActive(i) {
+  if (i < 0 || i >= variants.length) return;
+  current = i;
+  items.forEach((el, j) => {
+    el.toggleAttribute('data-active', j === i);
+    if (j === i) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+  });
+  moveHighlight();
+  const url = new URL(location);
+  url.searchParams.set('v', i + 1);
+  history.replaceState(null, '', url);
+  mount(i);
+}
+
+items.forEach((el, i) => el.addEventListener('click', () => setActive(i)));
+replay?.addEventListener('click', () => mount(current));
+window.addEventListener('resize', moveHighlight);
+
+document.addEventListener('keydown', (e) => {
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const num = parseInt(e.key, 10);
+  if (num >= 1 && num <= variants.length) setActive(num - 1);
+  else if (e.key === 'ArrowRight') setActive((current + 1) % variants.length);
+  else if (e.key === 'ArrowLeft') setActive((current - 1 + variants.length) % variants.length);
+  else if (e.key === 'r' || e.key === 'R') mount(current);
+});
+
+const requested = parseInt(new URLSearchParams(location.search).get('v'), 10);
+setActive(requested >= 1 && requested <= variants.length ? requested - 1 : 0);
+// Enable the slide only after first paint, so load doesn't animate.
+requestAnimationFrame(() => requestAnimationFrame(() => picker.setAttribute('data-ready', '')));
+
+showPanel(true);
+</script>
+</body>
+</html>

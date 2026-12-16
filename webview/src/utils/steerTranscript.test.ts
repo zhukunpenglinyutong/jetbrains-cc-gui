@@ -13,6 +13,18 @@ const steer = (id: string, rows: ClaudeMessage[]): ClaudeMessage => ({
 const blocks = (row: ClaudeMessage) => typeof row.raw === 'object' && row.raw?.message?.content;
 
 describe('steer transcript projection', () => {
+  it('splits serialized assistant blocks and keeps the original metadata on the continuation', () => {
+    const serialized = (value: string): ClaudeMessage => ({
+      type: 'assistant', content: '', raw: JSON.stringify(assistant(value, [text(value)]).raw),
+    });
+    const fold = steer('use B', [serialized('before')]);
+    const rows = projectSteerTranscript([serialized('beforeafter'), fold]);
+    expect(rows.map(m => m.content)).toEqual(['before', 'use B', 'after']);
+    expect(blocks(rows[0])).toEqual([text('before')]);
+    expect(rows[2].raw).toMatchObject({ uuid: 'assistant', message: { content: [text('after')] } });
+    expect(captureSteerBoundary([{ type: 'assistant', raw: 'plain text' }]).text).toBe('plain text');
+  });
+
   it('preserves tools, thinking, and the final footer across successive corrections', () => {
     const tool = { type: 'tool_use' as const, id: 'read', name: 'Read' };
     const thinking = { type: 'thinking' as const, thinking: 'plan' };
@@ -51,6 +63,13 @@ describe('steer transcript projection', () => {
     expect(projectSteerTranscript([answer, early]).map(m => m.content)).toEqual(['first', 'answer']);
   });
 
+  it('places a steer dispatched before any assistant row ahead of the answer', () => {
+    expect(captureSteerBoundary([])).toEqual({ text: '', blockCount: 0 });
+    const early = steer('first', []);
+    const answer = assistant('answer', [text('answer')]);
+    expect(projectSteerTranscript([answer, early]).map(m => m.content)).toEqual(['first', 'answer']);
+  });
+
   it('keeps corrected snapshots, deferred turns and ordinary questions intact', () => {
     const fold = steer('change', [assistant('old', [text('old')])]);
     const reply = assistant('old answer', [text('old answer')]);
@@ -60,5 +79,16 @@ describe('steer transcript projection', () => {
       [reply, { ...fold, steerUnconfirmed: true }],
       [reply, { type: 'user', content: 'new question' }, fold],
     ]) expect(projectSteerTranscript(rows)).toBe(rows);
+  });
+
+  it('finds the assistant before a persisted folded steer as the split point', () => {
+    const combined = assistant('ABC', [text('A'), text('BC')]);
+    const persisted = { type: 'user', content: 'one', raw: { steered: true, steerId: 'one' } };
+    const local: ClaudeMessage = {
+      type: 'user', content: 'two', steerId: 'two', steered: true,
+      steerBoundary: { text: 'AB', blockCount: 1 },
+    };
+    expect(projectSteerTranscript([combined, persisted, local]).map(m => m.content))
+      .toEqual(['AB', 'one', 'two', 'C']);
   });
 });

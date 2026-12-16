@@ -110,7 +110,8 @@ public class MessageMerger {
                 }
             }
         }
-        if (!partial && replaysExistingKey && isCompleteReplay(baseContent, incomingContent)) {
+        if (!partial && ((replaysExistingKey && isCompleteReplay(baseContent, incomingContent))
+                || (lastKeyedIdx < 0 && hasIncomingKey && isFirstToolReplay(baseContent, incomingContent)))) {
             targetMessage.add("content", incomingContent.deepCopy());
             return;
         }
@@ -255,6 +256,48 @@ public class MessageMerger {
             }
         }
         return defaultEnd;
+    }
+
+    /**
+     * Before the first tool arrives, deltas can represent just the trailing text or both
+     * sides joined together. Require prose on both sides and an exact match. A tool
+     * followed by a similar new answer alone cannot relocate an earlier draft.
+     */
+    private boolean isFirstToolReplay(JsonArray base, JsonArray incoming) {
+        if (base.isEmpty() || !base.get(base.size() - 1).isJsonObject()) {
+            return false;
+        }
+        JsonObject tail = base.get(base.size() - 1).getAsJsonObject();
+        if (!"text".equals(getContentBlockType(tail)) || tail.size() != 2 || getTextContent(tail).isEmpty()) {
+            return false;
+        }
+        int prefix = base.size() - 1;
+        if (incoming.size() < prefix + 3 || !base.asList().subList(0, prefix).equals(incoming.asList().subList(0, prefix))) {
+            return false;
+        }
+        Set<String> tools = new HashSet<>();
+        StringBuilder joined = new StringBuilder();
+        boolean matchedTail = false;
+        boolean hasClosingText = false;
+        for (int i = prefix; i < incoming.size(); i++) {
+            if (!incoming.get(i).isJsonObject()) {
+                return false;
+            }
+            JsonObject block = incoming.get(i).getAsJsonObject();
+            String key = getContentBlockKey(block);
+            if (key == null && "text".equals(getContentBlockType(block))) {
+                String text = getTextContent(block);
+                joined.append(text);
+                if (!tools.isEmpty() && !text.isEmpty()) {
+                    hasClosingText = true;
+                    matchedTail |= tail.equals(block);
+                }
+            } else if (key == null || !"tool_use".equals(getContentBlockType(block))
+                    || joined.isEmpty() || !tools.add(key)) {
+                return false;
+            }
+        }
+        return matchedTail || (hasClosingText && getTextContent(tail).contentEquals(joined));
     }
 
     /**

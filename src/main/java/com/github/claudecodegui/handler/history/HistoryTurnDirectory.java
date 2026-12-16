@@ -74,8 +74,11 @@ final class HistoryTurnDirectory {
         String sessionId = getStringProperty(request, "sessionId");
         ClaudeSession session = context.getSession();
         if (requestId == null || !requestId.matches("[a-zA-Z0-9_-]{1,100}") || session == null
-                || sessionId == null || !sessionId.equals(session.getSessionId())
-                || !("claude".equals(provider) || "codex".equals(provider)) || !provider.equals(session.getProvider())) {
+                || sessionId == null || !sessionId.equals(session.getSessionId())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!("claude".equals(provider) || "codex".equals(provider)) || !provider.equals(session.getProvider())) {
+            send(requestId, "null");
             return CompletableFuture.completedFuture(null);
         }
         long owner = generation.get();
@@ -90,18 +93,31 @@ final class HistoryTurnDirectory {
                 && binding == session.getState().getExecutionState() && provider.equals(session.getProvider())
                 && sessionId.equals(session.getSessionId()) && Objects.equals(cwd, session.getCwd())
                 && requestId.equals(turn ? latestTurnRequest : latestIndexRequest);
+        // A dropped read still answers the conversation that asked, so its trigger stops waiting.
+        Runnable decline = () -> {
+            if (session == context.getSession() && sessionId.equals(session.getSessionId())) {
+                send(requestId, "null");
+            }
+        };
         return CompletableFuture.runAsync(() -> {
             try {
-                if (!active.getAsBoolean()) return;
+                if (!active.getAsBoolean()) {
+                    decline.run();
+                    return;
+                }
                 String payload = "claude".equals(provider)
                         ? readClaude(session, sessionId, cwd, turn ? request : null, active)
                         : readCodex(session, sessionId, turn ? request : null, active);
-                if (active.getAsBoolean()) send(requestId, payload);
+                if (active.getAsBoolean()) {
+                    send(requestId, payload);
+                } else {
+                    decline.run();
+                }
             } catch (Exception e) {
                 if (active.getAsBoolean()) {
                     LOG.warn("Could not read conversation directory", e);
-                    send(requestId, "null");
                 }
+                decline.run();
             }
         });
     }
@@ -123,10 +139,13 @@ final class HistoryTurnDirectory {
 
     private String readClaude(ClaudeSession session, String sessionId, String cwd, JsonObject request, BooleanSupplier active) {
         List<HistoryPrompt> prompts = session.getOrchestrator().earlierClaudePrompts(sessionId, cwd);
-        if (request == null) return GSON.toJson(prompts);
+        if (request == null) {
+            return GSON.toJson(prompts);
+        }
         HistoryPrompt prompt = target(prompts, request);
+        // shortcut: a seek reads every round trip of the prompt, even hundreds; page the preview if that is slow.
         JsonObject page = context.getClaudeSDKBridge().getSessionMessagesPage(sessionId, cwd,
-                prompt.turn() + 1, 1, () -> !active.getAsBoolean());
+                prompt.turn() + prompt.span(), prompt.span(), () -> !active.getAsBoolean());
         if (page == null || page.get("fromTurn").getAsInt() != prompt.turn() || page.get("cursorReset").getAsBoolean()) {
             throw new IllegalStateException("Claude history changed");
         }
@@ -134,7 +153,9 @@ final class HistoryTurnDirectory {
         List<ClaudeSession.Message> messages = new ArrayList<>();
         for (JsonElement row : page.getAsJsonArray("messages")) {
             ClaudeSession.Message parsed = parser.parseServerMessage(row.getAsJsonObject());
-            if (parsed != null) messages.add(parsed);
+            if (parsed != null) {
+                messages.add(parsed);
+            }
         }
         if (messages.stream().noneMatch(m -> m.type == ClaudeSession.Message.Type.USER
                 && prompt.id().equals(getStringProperty(m.raw, "uuid")))) {
@@ -145,9 +166,13 @@ final class HistoryTurnDirectory {
 
     private String readCodex(ClaudeSession session, String sessionId, JsonObject request, BooleanSupplier active) throws Exception {
         CodexSource source = codex;
-        if (source == null || !sessionId.equals(source.sessionId())) throw new IllegalStateException("Stale Codex directory");
+        if (source == null || !sessionId.equals(source.sessionId())) {
+            throw new IllegalStateException("Stale Codex directory");
+        }
         if (source.firstCursor() == null) {
-            if (request == null) return GSON.toJson(source.prompts());
+            if (request == null) {
+                return GSON.toJson(source.prompts());
+            }
             HistoryPrompt prompt = target(source.prompts(), request);
             var page = pages.read(new CodexHistoryReader(), sessionId, prompt.turn() + 1, 1, active);
             if (page.cursorReset || page.messages.isEmpty() || !prompt.equals(codexPrompt(page.messages.get(0), prompt.turn()))) {
@@ -164,10 +189,14 @@ final class HistoryTurnDirectory {
         if (index == null) {
             index = scanNative(reader, source.firstCursor(), active);
             synchronized (generation) {
-                if (source == codex && active.getAsBoolean()) nativeIndex = index;
+                if (source == codex && active.getAsBoolean()) {
+                    nativeIndex = index;
+                }
             }
         }
-        if (request == null) return GSON.toJson(index.prompts());
+        if (request == null) {
+            return GSON.toJson(index.prompts());
+        }
         HistoryPrompt prompt = target(index.prompts(), request);
         var page = reader.readPage(index.cursors().get(prompt.id()), PAGE_SIZE, () -> !active.getAsBoolean());
         return GSON.toJson(selectNativeTurn(page.messages(), prompt.id()));
@@ -178,15 +207,23 @@ final class HistoryTurnDirectory {
         Map<String, JsonElement> cursors = new HashMap<>();
         ArrayDeque<HistoryPrompt> prompts = new ArrayDeque<>();
         while (true) {
-            if (cursor == null || cursor.isJsonNull() || !seen.add(cursor)) throw new IllegalStateException("Invalid native cursor");
+            if (cursor == null || cursor.isJsonNull() || !seen.add(cursor)) {
+                throw new IllegalStateException("Invalid native cursor");
+            }
             var page = reader.readPrompts(cursor, PAGE_SIZE, () -> !active.getAsBoolean());
             for (int i = page.messages().size() - 1; i >= 0; i--) {
                 JsonObject row = page.messages().get(i);
-                if (!isHumanUserMessage(row)) continue;
+                if (!isHumanUserMessage(row)) {
+                    continue;
+                }
                 HistoryPrompt prompt = codexPrompt(row, prompts.size());
-                if (prompt.id() != null && cursors.putIfAbsent(prompt.id(), cursor) == null) prompts.addFirst(prompt);
+                if (prompt.id() != null && cursors.putIfAbsent(prompt.id(), cursor) == null) {
+                    prompts.addFirst(prompt);
+                }
             }
-            if (!page.partial()) return new NativeIndex(List.copyOf(prompts), Map.copyOf(cursors));
+            if (!page.partial()) {
+                return new NativeIndex(List.copyOf(prompts), Map.copyOf(cursors));
+            }
             cursor = page.cursor();
         }
     }
@@ -195,11 +232,19 @@ final class HistoryTurnDirectory {
         int start = -1;
         for (int i = 0; i < messages.size(); i++) {
             JsonObject row = messages.get(i);
-            if (!isHumanUserMessage(row)) continue;
-            if (start >= 0) return messages.subList(start, i);
-            if (id.equals(getStringProperty(row.getAsJsonObject("raw"), "uuid"))) start = i;
+            if (!isHumanUserMessage(row)) {
+                continue;
+            }
+            if (start >= 0) {
+                return messages.subList(start, i);
+            }
+            if (id.equals(getStringProperty(row.getAsJsonObject("raw"), "uuid"))) {
+                start = i;
+            }
         }
-        if (start < 0) throw new IllegalStateException("Native prompt changed");
+        if (start < 0) {
+            throw new IllegalStateException("Native prompt changed");
+        }
         return messages.subList(start, messages.size());
     }
 }

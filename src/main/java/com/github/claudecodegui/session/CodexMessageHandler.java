@@ -12,6 +12,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.util.HashMap;
@@ -401,19 +402,23 @@ public class CodexMessageHandler implements MessageCallback {
                 return;
             }
             String nativeItemId = nativeItemId(parsed.raw);
+            String itemType = stringProperty(parsed.raw, "codexItemType");
+            boolean summary = MessageParser.isCompactSummaryRaw(parsed.raw);
+            boolean snapshot = isAuthoritativeSnapshot(parsed.raw) && (nativeItemId != null || summary
+                    || "agentMessage".equals(itemType) || "agent_message".equals(itemType));
             JsonElement content = getMessageContentElement(parsed.raw);
-            // Codex can send output_text in array snapshots. Match streamed drafts and render
-            // replays as text without dropping annotations or changing other block types.
-            if (nativeItemId != null && content != null && content.isJsonArray()) {
+            // Use the same text aliases as extractMessageContent, preserving annotations.
+            if ((nativeItemId != null || snapshot) && content != null && content.isJsonArray()) {
                 for (JsonElement block : content.getAsJsonArray()) {
-                    if (block.isJsonObject() && "output_text".equals(stringProperty(block.getAsJsonObject(), "type"))) {
+                    String type = block.isJsonObject() ? stringProperty(block.getAsJsonObject(), "type") : null;
+                    if ("output_text".equals(type) || "input_text".equals(type)) {
                         block.getAsJsonObject().addProperty("type", "text");
                     }
                 }
             }
             if (content != null && content.isJsonPrimitive() && content.getAsJsonPrimitive().isString()) {
                 // A cumulative string has no tool boundaries. Only append its unseen suffix.
-                if (isStreaming && nativeItemId == null && currentAssistantMessage != null
+                if (isStreaming && !snapshot && nativeItemId == null && currentAssistantMessage != null
                         && !assistantContent.isEmpty() && parsed.content.startsWith(assistantContent.toString())) {
                     if (parsed.content.length() > assistantContent.length()) {
                         applyTextDeltaToRaw(parsed.content.substring(assistantContent.length()));
@@ -424,24 +429,27 @@ public class CodexMessageHandler implements MessageCallback {
             }
 
             NativeItem item = nativeItemMessages.get(nativeItemId);
-            boolean snapshot = nativeItemId != null && isAuthoritativeSnapshot(parsed.raw);
             // A compaction summary owns a separate row even when its first block is plain text.
-            if (item == null && snapshot && !MessageParser.isCompactSummaryRaw(parsed.raw)
+            if (item == null && snapshot && !summary
                     && currentAssistantMessage != null && nativeItemId(currentAssistantMessage.raw) == null) {
                 int prefixSize = matchingDraftPrefix(currentAssistantMessage.raw, parsed.raw);
                 if (prefixSize >= 0) {
-                    item = rememberNativeItem(nativeItemId, currentAssistantMessage, prefixSize);
+                    // An anonymous snapshot can only own the current draft, never a shared map entry.
+                    item = nativeItemId == null ? new NativeItem(currentAssistantMessage, prefixSize)
+                            : rememberNativeItem(nativeItemId, currentAssistantMessage, prefixSize);
                 }
             }
             if (item != null) {
-                currentAssistantMessage = item.message();
-                currentAssistantMessage.raw = snapshot
-                        ? replaceNativeSnapshot(item, parsed.raw)
-                        : messageMerger.mergeAssistantMessage(currentAssistantMessage.raw, parsed.raw);
-                currentAssistantMessage.content = item.prefixSize() == 0
-                        ? parsed.content : extractMessageContent(currentAssistantMessage.raw);
-                assistantContent.setLength(0);
-                assistantContent.append(currentAssistantMessage.content);
+                Message target = item.message();
+                target.raw = snapshot ? replaceNativeSnapshot(item, parsed.raw)
+                        : messageMerger.mergeAssistantMessage(target.raw, parsed.raw);
+                target.content = item.prefixSize() == 0 ? parsed.content : extractMessageContent(target.raw);
+                // A late compaction completion must leave a newer reply's accumulator active.
+                if (!summary || currentAssistantMessage == null || currentAssistantMessage == target) {
+                    currentAssistantMessage = target;
+                    assistantContent.setLength(0);
+                    assistantContent.append(target.content);
+                }
             } else if (!snapshot && currentAssistantMessage != null
                     && (nativeItemId == null || nativeItemId(currentAssistantMessage.raw) == null)) {
                 com.google.gson.JsonObject mergedRaw = messageMerger.mergeAssistantMessage(currentAssistantMessage.raw, parsed.raw);
@@ -598,10 +606,31 @@ public class CodexMessageHandler implements MessageCallback {
     }
 
     private static int matchingDraftPrefix(JsonObject draft, JsonObject snapshot) {
+        if (MessageParser.isCompactSummaryRaw(draft)) {
+            return -1;
+        }
+        if (draft == null) {
+            return 0;
+        }
+        for (String field : Set.of("codexThreadId", "codexTurnId")) {
+            String id = stringProperty(draft, field);
+            String incomingId = stringProperty(snapshot, field);
+            if (id != null && incomingId != null && !id.equals(incomingId)) {
+                return -1;
+            }
+        }
         JsonArray previous = MessageStructure.findContentArray(draft);
         JsonArray incoming = MessageStructure.findContentArray(snapshot);
         if (previous == null || previous.isEmpty()) {
             return 0;
+        }
+        // A completed anonymous answer can be replayed, but a different item starts its own row.
+        if (isFinalNativeItem(draft)) {
+            if (!isFinalNativeItem(snapshot) || snapshot.has("codexItemId") || incoming == null || incoming.isEmpty()) {
+                return -1;
+            }
+            int prefix = previous.size() - incoming.size();
+            return prefix >= 0 && previous.asList().subList(prefix, previous.size()).equals(incoming.asList()) ? prefix : -1;
         }
         JsonElement tail = previous.get(previous.size() - 1);
         if (!tail.isJsonObject() || incoming == null || incoming.isEmpty() || !incoming.get(0).isJsonObject()) {
@@ -658,10 +687,13 @@ public class CodexMessageHandler implements MessageCallback {
                 ? raw.get("codexThreadId") + ":" + raw.get("codexTurnId") + ":" + value : value;
     }
 
-    private boolean isAuthoritativeSnapshot(JsonObject raw) {
-        return raw != null && ((raw.has("codexAuthoritative")
-                && raw.get("codexAuthoritative").getAsBoolean())
-                || (raw.has("codexSnapshot") && raw.get("codexSnapshot").getAsBoolean()));
+    private static boolean isFinalNativeItem(JsonObject raw) {
+        return raw != null && raw.get("codexAuthoritative") instanceof JsonPrimitive flag && flag.getAsBoolean();
+    }
+
+    private static boolean isAuthoritativeSnapshot(JsonObject raw) {
+        return isFinalNativeItem(raw)
+                || (raw != null && raw.get("codexSnapshot") instanceof JsonPrimitive flag && flag.getAsBoolean());
     }
 
     /**
@@ -1383,12 +1415,13 @@ public class CodexMessageHandler implements MessageCallback {
 
     private void ensureAssistantForDelta(String type) {
         // An ID-less delta can continue an open native item, but must not edit a preceding tool.
-        if (currentAssistantMessage != null && nativeItemId(currentAssistantMessage.raw) != null) {
-            JsonObject raw = currentAssistantMessage.raw;
+        JsonObject raw = currentAssistantMessage == null ? null : currentAssistantMessage.raw;
+        if (nativeItemId(raw) != null || isAuthoritativeSnapshot(raw)) {
             JsonArray blocks = MessageStructure.findContentArray(raw);
             JsonElement tail = blocks == null || blocks.isEmpty() ? null : blocks.get(blocks.size() - 1);
-            if ((tail != null && tail.isJsonObject() && !type.equals(stringProperty(tail.getAsJsonObject(), "type")))
-                    || (raw.has("codexAuthoritative") && raw.get("codexAuthoritative").getAsBoolean())) {
+            if (MessageParser.isCompactSummaryRaw(raw)
+                    || (tail != null && tail.isJsonObject() && !type.equals(stringProperty(tail.getAsJsonObject(), "type")))
+                    || isFinalNativeItem(raw)) {
                 resetStreamingAccumulator();
             }
         }

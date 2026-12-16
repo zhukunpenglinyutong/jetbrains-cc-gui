@@ -8,6 +8,7 @@ account is required.
 
 | Scenario | Expected outcome | Regression tests |
 | --- | --- | --- |
+| Claude completion titles | The WebView sends the resolved header title through `sync_completion_title` for the active session. An explicit blank title selects the current turn's prompt. A stale page or malformed event cannot replace a valid title. | [Controller](../../webview/src/useAppChatController.test.tsx), [IDE](../../src/test/java/com/github/claudecodegui/session/PendingSendTest.java) |
 | Opening another conversation | Clear and completion can arrive in either order. The newest numbered history wins across all 120 permutations of those callbacks, an outgoing snapshot, a preview and the final snapshot. | [Controller](../../webview/src/useAppChatController.test.tsx) |
 | Retrying a slow switch | If the new request succeeds, only entries queued for its token survive the clear. The regression uses identical prompts with distinct attachments and delivers the earlier request's callbacks late. | [Controller](../../webview/src/useAppChatController.test.tsx) |
 | Switching before a stream starts | An accepted clear cancels the pending send identifier and its loading resync timer. A refused switch leaves both with the original thread. | [Controller](../../webview/src/useAppChatController.test.tsx), [reset](../../webview/src/hooks/windowCallbacks/sessionTransition.ts) |

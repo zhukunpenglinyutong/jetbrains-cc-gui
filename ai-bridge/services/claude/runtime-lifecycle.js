@@ -22,9 +22,9 @@ let cachedQueryFn = null;
 const FOLLOW_UP_ACTIVITY_EVENT = 'claude_follow_up_activity';
 
 // Registered by persistent-query-service to avoid importing steer-service in a cycle.
-let interTurnSteerObserver = null;
-export function setInterTurnSteerObserver(fn) {
-  interTurnSteerObserver = typeof fn === 'function' ? fn : null;
+let steerObserver = null;
+export function setSteerObserver(fn) {
+  steerObserver = typeof fn === 'function' ? fn : null;
 }
 
 import { withExecutionScope } from '../../utils/execution-scope.js';
@@ -107,6 +107,24 @@ export function emitTaskEvent(sessionId, taskMsg, runtimeSessionEpoch = null) {
   emitDaemonEvent('task_event', sessionId, { taskEvent: taskMsg, runtimeSessionEpoch });
 }
 
+/** Java routes receipts by session ID, which can arrive after a command's terminal frame. */
+export function emitSteerResult(runtime, receipt) {
+  const payload = { ...receipt, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
+  if (runtime.sessionId || !runtime.turnSink) {
+    emitDaemonEvent('steer_result', runtime.sessionId, payload);
+  } else {
+    (runtime.pendingSteerReceipts ||= []).push(payload);
+  }
+}
+
+function flushSteerReceipts(runtime) {
+  if (!runtime.pendingSteerReceipts) return;
+  for (const receipt of runtime.pendingSteerReceipts) {
+    emitDaemonEvent('steer_result', runtime.sessionId, receipt);
+  }
+  runtime.pendingSteerReceipts = null;
+}
+
 /** Deliver follow-up events in transcript order, independently of the daemon request ID. */
 function emitInterTurnOutput(runtime, event, payload = {}) {
   const details = { ...payload, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
@@ -125,6 +143,9 @@ function emitInterTurnOutput(runtime, event, payload = {}) {
 /** Release buffered follow-up output after the foreground send's terminal markers. */
 export function finishForegroundTurn(runtime) {
   runtime.turnSink = null;
+  // A failed or stalled turn can end without init. Preserve its terminal
+  // events without attributing them to a session published by a later turn.
+  flushSteerReceipts(runtime);
   const pending = runtime.pendingInterTurnEvents;
   runtime.pendingInterTurnEvents = null;
   if (!runtime.sessionId || !pending) return;
@@ -346,6 +367,7 @@ export function registerRuntimeSession(runtime, sessionId, callbacks) {
     }
   }
   runtime.pendingTaskEvents = [];
+  flushSteerReceipts(runtime);
   const pending = runtime.pendingInterTurnEvents;
   const first = pending?.[0];
   if (first?.event === FOLLOW_UP_ACTIVITY_EVENT && first.details.active) {
@@ -816,14 +838,12 @@ export function startPerpetualReader(runtime, callbacks) {
           continue;
         }
 
-        // Observe even before executeTurn has consumed its queued result.
-        // A separate steer can start well before its first assistant delta.
-        if (!turnSink && interTurnSteerObserver) {
-          if (interTurnSteerObserver(runtime, msg)) continue;
-          if (mainSession && !runtime.abortRequested && msg?.type === 'command_lifecycle'
-              && msg.state === 'started' && runtime.followUpSteers?.has(msg.command_uuid)) {
-            setFollowUpActivity(runtime, true);
-          }
+        // The reader can pass the result before executeTurn consumes a queued
+        // start. Observe both phases here so later frames cannot win that race.
+        if (mainSession && steerObserver?.(runtime, msg, !!turnSink)) continue;
+        if (!turnSink && mainSession && !runtime.abortRequested && msg?.type === 'command_lifecycle'
+            && msg.state === 'started' && runtime.followUpSteers?.has(msg.command_uuid)) {
+          setFollowUpActivity(runtime, true);
         }
 
         // Dual-mode routing: check if we're in an active turn or inter-turn period

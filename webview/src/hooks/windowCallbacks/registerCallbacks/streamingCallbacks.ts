@@ -22,7 +22,7 @@ import { findStreamingAssistantIndex, getStreamingTurnRole } from '../../../util
 import { createStreamingAssistantMessage, THROTTLE_INTERVAL } from '../../useStreamingMessages';
 import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { parseSequence } from '../parseSequence';
-import { replayCoversStreamedText } from '../rawMessageBlocks';
+import { resolveReplayContent } from '../rawMessageBlocks';
 import { chooseEndedStreamingContent, ensureRawTextCovers, getStreamEndHandlingMode, getRawUuid, isCodexMessageSnapshot, mergeRawBlocksForFinalization } from '../messageSync';
 
 export function collectUnresolvedToolUseIds(
@@ -882,11 +882,8 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         // confirmed split supply the answer, otherwise protect the newer local suffix.
         if (!nativeTarget && finalContent) {
           const snapshot = pending?.content ?? visibleContent;
-          if (replayCoversStreamedText(finalRaw, finalContent, snapshot)) {
-            finalContent = snapshot;
-          } else {
-            finalRaw = ensureRawTextCovers(finalRaw, finalContent) as ClaudeMessage['raw'];
-          }
+          finalContent = resolveReplayContent(finalRaw, finalContent, snapshot) ?? finalContent;
+          finalRaw = ensureRawTextCovers(finalRaw, finalContent) as ClaudeMessage['raw'];
         }
         newMessages[idx] = {
           ...newMessages[idx],

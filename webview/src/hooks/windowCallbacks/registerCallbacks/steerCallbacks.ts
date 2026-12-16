@@ -24,6 +24,7 @@ import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeRawMessage } from '../../../types';
 import type { MessageDispatchResult, QueuedMessage } from '../../useMessageQueue';
 import { captureSteerBoundary } from '../../../utils/steerTranscript';
+import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { getSessionTransitionPending } from '../../../utils/sessionTransitionState';
 import { expandQuoteTokens } from '../../../components/ChatInputBox/utils/quoteRegistry';
 
@@ -73,6 +74,8 @@ export interface SteerCallbacksOptions {
   setMessages: Dispatch<SetStateAction<ClaudeMessage[]>>;
   /** Latest session id; a receipt for another session is ignored. */
   currentSessionIdRef: MutableRefObject<string | null>;
+  streamingTurnIdRef?: MutableRefObject<number>;
+  captureStreamingAssistantPatch?: () => (assistant: ClaudeMessage) => ClaudeMessage;
   /** Queue API, resolved through a ref because callbacks register once. */
   steerQueueRef: MutableRefObject<SteerQueueApi | null>;
   /** Sender API, resolved through a ref because callbacks register once. */
@@ -117,6 +120,7 @@ interface SteerAttempt {
   rowId: string;
   /** Session the steer was dispatched under; receipts must name it. */
   sessionId: string;
+  turnId: number;
   timer: ReturnType<typeof setTimeout> | null;
   /** Recovery copy of the queued row; kept until the session switches. */
   backup: QueuedMessage;
@@ -235,14 +239,27 @@ function markSteerUnconfirmed(list: ClaudeMessage[], steerId: string): ClaudeMes
 }
 
 /** A deferred message begins a new turn, including for tool/undo grouping. */
-function confirmSteer(list: ClaudeMessage[], steerId: string, deferred: boolean): ClaudeMessage[] {
+function confirmSteer(
+  list: ClaudeMessage[],
+  steerId: string,
+  deferred: boolean,
+  boundary?: ClaudeMessage['steerBoundary'],
+): ClaudeMessage[] {
   let changed = false;
   const next = list.map(message => {
     if (getSteerIdOf(message) !== steerId) return message;
     if (message.steerPending !== true && message.steerUnconfirmed !== true) return message;
     changed = true;
     const confirmed = { ...message, steerPending: false, steerUnconfirmed: false, isOptimistic: false };
-    if (!deferred) return confirmed;
+    if (!deferred) {
+      // A late snapshot must not move an established cut backwards.
+      const previous = message.steerBoundary;
+      const candidate = boundary && (!previous
+        || (boundary.text.startsWith(previous.text) && boundary.blockCount >= previous.blockCount))
+        ? boundary : previous;
+      if (!candidate?.text && !candidate?.blockCount) return confirmed;
+      return { ...confirmed, steerBoundary: candidate };
+    }
     const raw = typeof message.raw === 'object' ? { ...message.raw, steered: false } : message.raw;
     return { ...confirmed, raw, steered: false, steerDeferred: true };
   });
@@ -349,6 +366,7 @@ export function registerSteerCallbacks(
       steerId,
       rowId: id,
       sessionId,
+      turnId: options.streamingTurnIdRef?.current ?? -1,
       timer: null,
       backup: cloneQueuedMessage(item),
       status: 'steering',
@@ -407,7 +425,27 @@ export function registerSteerCallbacks(
         attempt.status = 'steered';
         queue?.markSteered(attempt.rowId);
       }
-      options.setMessages(prev => confirmSteer(prev, steerId, deferred));
+      // The CLI folds a steer with the next tool result, so the assistant can
+      // grow between dispatch and the fold. Re-anchor the bubble on the text
+      // visible now; a result-only fold arrives after the answer and keeps the
+      // dispatch boundary.
+      const reanchor = !deferred && payload.atResult !== true
+        && attempt.turnId > 0 && attempt.turnId === options.streamingTurnIdRef?.current;
+      if (reanchor) window.__flushPendingUpdateMessages?.();
+      // Capture deltas now: the throttled paint can lag the receipt, or React
+      // can run this updater after another delta has already arrived.
+      const patch = reanchor ? options.captureStreamingAssistantPatch?.() : undefined;
+      options.setMessages(prev => {
+        if (!reanchor) return confirmSteer(prev, steerId, deferred);
+        const index = findStreamingAssistantIndex(prev);
+        const assistant = prev[index];
+        if (assistant?.__turnId !== attempt.turnId || assistant.__interTurn) {
+          return confirmSteer(prev, steerId, deferred);
+        }
+        const rows = patch ? [...prev] : prev;
+        if (patch) rows[index] = patch(assistant);
+        return confirmSteer(rows, steerId, deferred, captureSteerBoundary(rows));
+      });
       if (!deferred) {
         options.onSteerFolded?.({
           steerId,

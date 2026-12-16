@@ -16,7 +16,8 @@ export function isToolResultOnlyUserMessage(message: ClaudeMessage): boolean {
 }
 
 /**
- * A user row the CLI persisted for a steer (`raw.steered === true`).
+ * A user row that continues a running turn instead of starting a new one:
+ * local optimistic bubbles and persisted rows both carry a steered flag.
  *
  * A steered row is an insert into a turn that is already running, not the start
  * of a new one: it must not become a rewind anchor, or rewinding would cut the
@@ -24,6 +25,7 @@ export function isToolResultOnlyUserMessage(message: ClaudeMessage): boolean {
  */
 export function isSteeredUserMessage(message: ClaudeMessage): boolean {
   if (message.type !== 'user') return false;
+  if (message.steered === true) return true;
   const raw = message.raw;
   if (!raw || typeof raw !== 'object') return false;
   return raw.steered === true;

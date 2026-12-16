@@ -171,8 +171,8 @@ export function useScrollBehavior({
 
     // Throttle scroll handler via rAF — fires at most once per frame
     const handleScroll = () => {
-      // Capture automatic scrolling now; its flag may clear before the next frame.
-      if (isAutoScrollingRef.current) return;
+      // A paused chat resumes via wheel-down, so scrolling through history needs no frame here.
+      if (isAutoScrollingRef.current || userPausedRef.current) return;
       if (scrollRafRef.current !== null) return; // already scheduled
       scrollRafRef.current = requestAnimationFrame(() => {
         scrollRafRef.current = null;
@@ -190,18 +190,18 @@ export function useScrollBehavior({
     // user intent to pause or resume auto-scroll.
     let wheelRafId: number | null = null;
     const handleWheel = (e: WheelEvent) => {
-      if (e.deltaY === 0) return;
-      // A newer wheel direction must supersede a queued resume check.
-      if (wheelRafId !== null) {
-        cancelAnimationFrame(wheelRafId);
-        wheelRafId = null;
-      }
+      if (e.deltaY === 0 || e.ctrlKey) return;
       if (e.deltaY < 0) {
         // User is scrolling UP → pause auto-scroll immediately
+        if (wheelRafId !== null) {
+          cancelAnimationFrame(wheelRafId);
+          wheelRafId = null;
+        }
+        if (userPausedRef.current && !isUserAtBottomRef.current) return;
         userPausedRef.current = true;
         isUserAtBottomRef.current = false;
         syncScrollAnchoring();
-      } else if (e.deltaY > 0) {
+      } else if (wheelRafId === null) {
         // User is scrolling DOWN → check if they reached the bottom to unpause
         wheelRafId = requestAnimationFrame(() => {
           wheelRafId = null;

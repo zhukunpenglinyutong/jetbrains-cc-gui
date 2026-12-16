@@ -1,3 +1,5 @@
+import { parseRawMessage } from '../../utils/rawMessage';
+
 // Raw block identity, shape and ordering for live and final message snapshots.
 const isTextLikeBlock = (block: unknown): block is Record<string, unknown> => {
   if (!block || typeof block !== 'object') return false;
@@ -16,56 +18,88 @@ const getTextLikeContent = (block: Record<string, unknown>): string => {
 const isTextBlock = (block: unknown): block is Record<string, unknown> =>
   isTextLikeBlock(block) && block.type === 'text';
 
-/**
- * A full replay can insert earlier segments before the visible tail. Match the old
- * text in order, allowing only the last segment to grow, just as in MessageMerger.
- */
-function coversStreamedSegments(previous: string[], incoming: string[]): boolean {
+const isThinkingBlock = (block: unknown): block is Record<string, unknown> =>
+  isTextLikeBlock(block) && block.type === 'thinking';
+
+/** An empty suffix accepts the split as-is. Undefined keeps per-block matching. */
+function splitSuffix(
+  previous: Record<string, unknown>[],
+  incoming: Record<string, unknown>[],
+  splitAtLastTool = false,
+): string | undefined {
+  if (!previous.length || (incoming.length <= previous.length && !splitAtLastTool)) return;
+  const before = previous.map(getTextLikeContent);
+  const after = incoming.map(getTextLikeContent);
+  const visible = before.join('');
+  const snapshot = after.join('');
+  if (snapshot && (visible.startsWith(snapshot) || snapshot.startsWith(visible))) {
+    // A recorded stream boundary decides which side of a trailing tool owns the suffix.
+    return splitAtLastTool ? '' : visible.slice(snapshot.length);
+  }
+  if (incoming.length <= previous.length) return;
+
+  // Replays can insert earlier segments. Match closed blocks exactly, then
+  // prefer a complete tail over a shorter opening with the same prefix.
   let next = 0;
-  for (const text of incoming) {
-    const segment = previous[next];
-    if (next === previous.length - 1) {
-      if (segment && text.startsWith(segment)) return true;
+  for (const text of after) {
+    const segment = before[next];
+    if (next === before.length - 1) {
+      if (segment && text.startsWith(segment)) return '';
     } else if (text === segment) {
       next++;
     }
   }
-  return false;
+  const last = after.at(-1);
+  if (next === before.length - 1 && last && before[next].startsWith(last)) {
+    return before[next].slice(last.length);
+  }
 }
 
 /**
  * A replay may insert an opening before the streamed text. Trust its flat answer only
  * when the rendered segments agree with the same snapshot and still cover the delta.
  */
-export function replayCoversStreamedText(raw: unknown, streamed: string, snapshot: string): boolean {
-  if (!streamed || snapshot.length <= streamed.length) return false;
+export function resolveReplayContent(raw: unknown, streamed: string, snapshot: string): string | undefined {
+  if (!streamed || !snapshot || streamed.startsWith(snapshot)) return;
   const blocks = getRawBlocks(parseRawMessage(raw));
   const segments = blocks.filter(isTextBlock).map(getTextLikeContent);
-  if (segments.length < 2 || segments.join('') !== snapshot) return false;
+  if (segments.length < 2) return;
+  const joined = segments.join('');
+  // The split may have already restored a local suffix missing from the snapshot.
+  if (!joined.startsWith(snapshot) || !streamed.endsWith(joined.slice(snapshot.length))) return;
 
   // The buffer has lost its boundaries. Each offset is a prefix covered by whole
   // blocks so far. For "ABC" and ["A", "AB", "C!"], the first "A" can be an
   // insertion. Keep both offsets until the next block disambiguates them.
   let offsets = new Set([0]);
-  let remaining = snapshot.length;
+  let remaining = joined.length;
+  // Only a trailing text block can anchor a missing local suffix. Its earliest
+  // occurrence bounds how much of the buffer may still be absent from the replay.
+  const tail = isTextBlock(blocks.at(-1)) ? segments.at(-1) : undefined;
+  const tailStart = tail ? streamed.indexOf(tail) : -1;
+  const maxSuffix = tail && tailStart >= 0 ? streamed.length - tailStart - tail.length : 0;
+  let covered = 0;
   for (const text of segments) {
     if (!text) continue;
     remaining -= text.length;
     const next = new Set<number>();
     for (const offset of offsets) {
       const missing = streamed.length - offset;
-      // Skip this block only if the remaining snapshot can still cover the buffer.
-      if (missing <= remaining) next.add(offset);
+      if (missing <= remaining + maxSuffix) next.add(offset);
       if (missing <= text.length) {
-        if (text.startsWith(streamed.slice(offset))) return true;
+        if (text.startsWith(streamed.slice(offset))) return joined;
       } else if (streamed.startsWith(text, offset)) {
         next.add(offset + text.length);
+        if (remaining === 0 && tail && offset + text.length < joined.length) {
+          // Prefer the longest aligned sequence when the same prefix occurs twice.
+          covered = Math.max(covered, offset + text.length);
+        }
       }
     }
-    if (next.size === 0) return false;
+    if (next.size === 0) return;
     offsets = next;
   }
-  return false;
+  if (covered) return joined + streamed.slice(covered);
 }
 
 /**
@@ -93,34 +127,24 @@ export const mergeRawBlocksDuringStreaming = (
   if (nextBlocks.length === 0) return nextRaw;
 
   const previousText = prevBlocks.filter(isTextBlock);
-  const previousThinking = prevBlocks.filter((block) => isTextLikeBlock(block) && block.type === 'thinking');
-  // A late tool can split a single rendered "beforeafter" into "before", tool, "after".
-  // Pairing by index would copy "after" into the opening a second time. Keep the split
-  // when the joined text agrees, then restore only a newer local suffix at the end.
-  const nextText = nextBlocks.filter(isTextBlock);
-  // An empty suffix means the split already covers all visible text. Undefined keeps per-block matching.
-  let splitSuffix: string | undefined;
-  if (previousText.length > 0 && (nextText.length > previousText.length || splitAtLastTool)) {
-    const previousSegments = previousText.map(getTextLikeContent);
-    const nextSegments = nextText.map(getTextLikeContent);
-    const visible = previousSegments.join('');
-    const snapshot = nextSegments.join('');
-    if (snapshot && (visible.startsWith(snapshot) || snapshot.startsWith(visible))) {
-      // Leave a trailing tool intact for the captured stream patch. Its recorded
-      // block offsets decide which side of the tool owns the missing suffix.
-      splitSuffix = splitAtLastTool ? '' : visible.slice(snapshot.length);
-    } else if (nextText.length > previousText.length && coversStreamedSegments(previousSegments, nextSegments)) {
-      // [t, "A more"] becomes [t, "A", u, "A more!", v]. The old tail is already present after u.
-      splitSuffix = '';
-    }
-  }
+  const previousThinking = prevBlocks.filter(isThinkingBlock);
+  const nextThinking = nextBlocks.filter(isThinkingBlock);
+  // A tool can split either kind of block. Never copy the joined draft into its first half.
+  const textSuffix = splitSuffix(previousText, nextBlocks.filter(isTextBlock), splitAtLastTool);
+  const thinkingSuffix = splitSuffix(previousThinking, nextThinking);
   let textIndex = 0;
   let thinkingIndex = 0;
   let changed = false;
 
   const mergedBlocks = nextBlocks.map((nextBlock) => {
     if (!isTextLikeBlock(nextBlock)) return nextBlock;
-    if (nextBlock.type === 'text' && splitSuffix !== undefined) return nextBlock;
+    if (nextBlock.type === 'text' && textSuffix !== undefined) return nextBlock;
+    if (nextBlock.type === 'thinking' && thinkingSuffix !== undefined) {
+      if (!thinkingSuffix || nextBlock !== nextThinking.at(-1)) return nextBlock;
+      changed = true;
+      const thinking = getTextLikeContent(nextBlock) + thinkingSuffix;
+      return { ...nextBlock, thinking, text: thinking };
+    }
 
     const prevBlock = (nextBlock.type === 'text'
       ? previousText[textIndex++]
@@ -140,8 +164,8 @@ export const mergeRawBlocksDuringStreaming = (
     return { ...nextBlock, text: prevContent };
   });
 
-  if (splitSuffix) {
-    appendTextSuffix(mergedBlocks, splitSuffix);
+  if (textSuffix) {
+    appendTextSuffix(mergedBlocks, textSuffix);
     changed = true;
   }
   return changed ? setRawBlocks(nextObj, mergedBlocks) : nextRaw;
@@ -177,23 +201,6 @@ export const structuralBlockKey = (block: unknown): string | null => {
     return `image:${candidate.src}`;
   }
   return null;
-};
-
-/**
- * Normalize a raw message that may arrive as an object or as a JSON string.
- * Returns null when it is neither, or when the string does not parse to an object.
- */
-export const parseRawMessage = (value: unknown): Record<string, unknown> | null => {
-  if (!value || (typeof value !== 'object' && typeof value !== 'string')) return null;
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value) as unknown;
-      return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
-    } catch {
-      return null;
-    }
-  }
-  return value as Record<string, unknown>;
 };
 
 /**

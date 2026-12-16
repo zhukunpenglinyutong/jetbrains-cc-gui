@@ -317,7 +317,8 @@ export const ChatScreen = ({
   return (
     <>
       <div className="messages-shell">
-        {!searchOpen && (turns.startIndexes.length + directory.earlier.length > 1 || !!directory.status) && (
+        {!searchOpen && (turns.startIndexes.length + directory.earlier.length > 1 || !!directory.status
+          || directory.available) && (
           <TurnDirectory
             key={messageKeySnapshot.scope}
             turns={turns}

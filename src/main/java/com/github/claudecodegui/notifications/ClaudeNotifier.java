@@ -66,21 +66,16 @@ public class ClaudeNotifier {
     }
 
     /**
-     * Build the toast title from a session: prefer the session summary
-     * (the AI-generated session title shown in the UI), otherwise return null
-     * so the toast falls back to the i18n default.
+     * Use the session's completion title or defer to the localized toast default.
+     * The first send after a history restore can be a command such as {@code /compact}.
      */
     @Nullable
     public static String buildTitleFromSession(@Nullable ClaudeSession session) {
         if (session == null) {
             return null;
         }
-        String summary = session.getSummary();
-        if (summary == null) {
-            return null;
-        }
-        String trimmed = summary.trim();
-        return trimmed.isEmpty() ? null : trimmed;
+        String title = session.getState().getCompletionTitle();
+        return title == null || title.isBlank() ? null : title.trim();
     }
 
     /**

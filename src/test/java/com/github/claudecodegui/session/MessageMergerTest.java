@@ -371,6 +371,31 @@ public class MessageMergerTest {
     }
 
     @Test
+    public void firstToolReplayRestoresMissingOpeningWithoutRepeatingTheTail() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject complete = assistantMessage(textBlock("before"), toolUseBlock("t", "read"), textBlock("after"));
+        JsonObject merged = merger.mergeAssistantMessage(assistantMessage(textBlock("after")), complete);
+
+        assertEquals(complete, merged);
+        assertEquals(complete, merger.mergeAssistantMessage(merged, complete));
+    }
+
+    @Test
+    public void firstToolNeedsMoreThanASharedPrefixOrPartialUpdateToMoveProse() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject draft = assistantMessage(textBlock("A more"));
+        JsonObject tool = toolUseBlock("t", "read");
+        JsonObject update = assistantMessage(tool, textBlock("A more!"));
+        assertEquals(assistantMessage(textBlock("A more"), tool, textBlock("A more!")),
+                merger.mergeAssistantMessage(draft, update));
+
+        JsonObject partial = assistantMessage(textBlock("A"), tool, textBlock("A more"));
+        partial.addProperty("partial", true);
+        assertEquals(assistantMessage(textBlock("A more"), tool, textBlock("A more")),
+                merger.mergeAssistantMessage(draft, partial));
+    }
+
+    @Test
     public void replayOfFullSnapshotAfterToolOnlyUpdatePreservesOrderAndSize() {
         MessageMerger merger = new MessageMerger();
         JsonObject initial = assistantMessage(toolUseBlock("t", "run_command"));

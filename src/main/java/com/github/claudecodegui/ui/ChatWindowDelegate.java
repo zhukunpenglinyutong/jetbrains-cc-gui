@@ -950,6 +950,7 @@ public class ChatWindowDelegate {
         ClaudeSession session = request.session();
         MessageCallback callback = request.callback();
         if (host.isDisposed() || host.getSession() != session) {
+            request.target().dispose();
             return;
         }
         host.callJavaScript("addUserMessage", JsUtils.escapeJs(request.prompt()));
@@ -960,6 +961,7 @@ public class ChatWindowDelegate {
         send.whenComplete((ignored, failure) -> uiScheduler.accept(() -> {
             if (host.isDisposed() || host.getSession() != session || !session.getState().isCurrentTurn(owner)
                     || session.isManuallyInterrupted()) {
+                request.target().dispose();
                 return;
             }
             if (failure != null) {
@@ -968,6 +970,7 @@ public class ChatWindowDelegate {
             }
             if (session.getError() != null) {
                 // The session already notified the user about the failure.
+                request.target().dispose();
                 return;
             }
             if (!request.target().isCurrent()) {
@@ -975,11 +978,12 @@ public class ChatWindowDelegate {
                 return;
             }
             List<ClaudeSession.Message> messages = session.getMessages();
-            if (!messages.isEmpty()) {
-                ClaudeSession.Message last = messages.get(messages.size() - 1);
-                if (last.type == ClaudeSession.Message.Type.ASSISTANT && last.content != null) {
-                    callback.onComplete(SDKResult.success(last.content));
-                }
+            ClaudeSession.Message last = messages.isEmpty() ? null : messages.get(messages.size() - 1);
+            if (last != null && last.type == ClaudeSession.Message.Type.ASSISTANT && last.content != null) {
+                // QuickFixService releases the marker once the user applies or cancels.
+                callback.onComplete(SDKResult.success(last.content));
+            } else {
+                request.target().dispose();
             }
         }));
     }

@@ -158,6 +158,8 @@ export function registerWindowCallbacks(
       addToast: options.addToast,
       setMessages: options.setMessages,
       currentSessionIdRef: options.currentSessionIdRef,
+      streamingTurnIdRef: options.streamingTurnIdRef,
+      captureStreamingAssistantPatch: options.captureStreamingAssistantPatch,
       steerQueueRef: options.steerQueueRef,
       steerSenderRef: options.steerSenderRef,
     }, tRef);

@@ -93,7 +93,6 @@ export interface UseMessageSenderOptions {
   selectedAgent: SelectedAgent | null;
   sdkStatusLoading: boolean;
   currentSdkInstalled: boolean;
-  sentAttachmentsRef: RefObject<Map<string, Array<{ fileName: string; mediaType: string }>>>;
   chatInputRef: RefObject<ChatInputBoxHandle | null>;
   messagesContainerRef: RefObject<HTMLDivElement | null>;
   isUserAtBottomRef: RefObject<boolean>;
@@ -137,7 +136,6 @@ export function useMessageSender({
   selectedAgent,
   sdkStatusLoading,
   currentSdkInstalled,
-  sentAttachmentsRef,
   chatInputRef,
   messagesContainerRef,
   isUserAtBottomRef,
@@ -500,24 +498,6 @@ export function useMessageSender({
     // Build user message content blocks
     const userContentBlocks = buildUserContentBlocks(text, attachments);
     if (userContentBlocks.length === 0) return 'handled';
-
-    // Persist non-image attachment metadata
-    const nonImageAttachments = Array.isArray(attachments)
-      ? attachments.filter(a => !a.mediaType?.startsWith('image/'))
-      : [];
-    if (nonImageAttachments.length > 0) {
-      const MAX_ATTACHMENT_CACHE_SIZE = 100;
-      if (sentAttachmentsRef.current.size >= MAX_ATTACHMENT_CACHE_SIZE) {
-        const firstKey = sentAttachmentsRef.current.keys().next().value;
-        if (firstKey !== undefined) {
-          sentAttachmentsRef.current.delete(firstKey);
-        }
-      }
-      sentAttachmentsRef.current.set(text || '', nonImageAttachments.map(a => ({
-        fileName: a.fileName,
-        mediaType: a.mediaType,
-      })));
-    }
 
     // Create and add user message (optimistic update)
     const userMessage: ClaudeMessage = {

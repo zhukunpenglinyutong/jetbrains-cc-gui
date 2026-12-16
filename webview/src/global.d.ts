@@ -581,10 +581,8 @@ interface Window {
    */
   skillToggleResult?: (json: string) => void;
 
-  /**
-   * TokenTracker bridge response callback (correlated by requestId)
-   */
-  onTokenTrackerResponse?: (json: string) => void;
+  onUsageStatistics?: (id: string, update: import('./components/UsageStatistics/data').Update) => void;
+  onUsageExport?: (id: string, success: boolean | null) => void;
 
   /**
    * Update slash commands list (from SDK)

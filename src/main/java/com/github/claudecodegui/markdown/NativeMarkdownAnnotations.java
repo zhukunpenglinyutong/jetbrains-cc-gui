@@ -1,5 +1,6 @@
 package com.github.claudecodegui.markdown;
 
+import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.ui.toolwindow.ClaudeChatWindow;
 import com.github.claudecodegui.ui.toolwindow.ClaudeSDKToolWindow;
 import com.google.gson.Gson;
@@ -13,7 +14,9 @@ import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.ui.popup.JBPopupFactory;
+import com.intellij.openapi.ui.popup.JBPopupListener;
+import com.intellij.openapi.ui.popup.LightweightWindowEvent;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.util.Computable;
@@ -21,7 +24,6 @@ import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowManager;
 import org.intellij.plugins.markdown.extensions.MarkdownBrowserPreviewExtension;
 import org.intellij.plugins.markdown.ui.preview.BrowserPipe;
-import org.intellij.plugins.markdown.ui.preview.MarkdownHtmlPanel;
 import org.intellij.plugins.markdown.ui.preview.ResourceProvider;
 import org.intellij.plugins.markdown.ui.preview.html.MarkdownUtil;
 import org.jetbrains.annotations.NotNull;
@@ -94,10 +96,10 @@ public final class NativeMarkdownAnnotations implements MarkdownBrowserPreviewEx
         }
     };
 
-    public NativeMarkdownAnnotations(MarkdownHtmlPanel panel) {
-        project = panel.getProject();
-        file = panel.getVirtualFile();
-        pipe = panel.getBrowserPipe();
+    NativeMarkdownAnnotations(NativeMarkdownExtensionProvider.Preview preview) {
+        project = preview.project();
+        file = preview.file();
+        pipe = preview.pipe();
         document = ApplicationManager.getApplication().runReadAction((Computable<Document>) () -> FileDocumentManager.getInstance().getDocument(file));
         service = MarkdownReviewService.getInstance(project);
         pipe.subscribe(REQUEST, handler);
@@ -532,7 +534,7 @@ public final class NativeMarkdownAnnotations implements MarkdownBrowserPreviewEx
 
     private void transfer(String requestId, List<Annotation> annotations, String kind, boolean automatic) {
         transfers.add(requestId);
-        // Manual transfers may park on the modal chat chooser; acknowledge the
+        // Manual transfers may wait for the chat chooser; acknowledge the
         // interactive step so the overlay stops counting down its fixed bound.
         if (!automatic) {
             replyProcessing(requestId);
@@ -566,46 +568,101 @@ public final class NativeMarkdownAnnotations implements MarkdownBrowserPreviewEx
             }
             ClaudeChatWindow selected = ClaudeSDKToolWindow.getSelectedChatWindow(project);
             if (!automatic && windows.size() > 1) {
-                String[] labels = windows.stream().map(window -> window.getParentContent().getDisplayName()).toArray(String[]::new);
-                // No non-deprecated chooser overload exists; keep the project-parented
-                // dialog and track the warning as tech debt (R9).
-                int index = Messages.showChooseDialog(project, "Choose the chat for this Markdown review", "CC GUI Markdown Review",
-                        null, labels, selected == null ? labels[0] : selected.getParentContent().getDisplayName());
-                if (index < 0) {
-                    failTransfer(requestId, "chatNotSelected", "Review remains saved. No chat was selected.", false);
-                    return;
-                }
-                selected = windows.get(index);
-            }
-            if (selected == null || selected.isDisposed() || selected.getSession() == null) {
-                failTransfer(requestId, "chatGone", "Target chat is no longer available.", automatic);
+                this.chooseTransferTarget(requestId, snapshot, windows, selected);
                 return;
             }
-            try {
-                ReviewBatch batch = snapshot;
-                if (batch.annotations.isEmpty()) {
-                    throw new ReviewRequestException("empty", "Add at least one comment first.");
-                }
-                batch.targetId = selected.getReviewTargetId();
-                batch.targetEpoch = selected.getSession().getRuntimeSessionEpoch();
-                batch.targetSessionId = selected.getSession().getSessionId();
-                if (GSON.toJson(batch).length() > MarkdownReviewLimits.BATCH_MAX_CHARS) {
-                    throw new ReviewRequestException("transferTooLarge", "Review is too large. Add comments individually from their popup, or reduce the context before sending.");
-                }
-                batch = service.saveBatch(batch);
-                selected.addArtifactReview(batch);
-                JsonObject response = new JsonObject();
-                response.addProperty("requestId", requestId);
-                response.addProperty("status", "ok");
-                response.addProperty("messageKey", "reviewAdded");
-                remember(requestId, response);
-                reply(response);
-            } catch (RuntimeException error) {
-                failTransfer(requestId,
-                        error instanceof ReviewRequestException keyed ? keyed.messageKey : "failed",
-                        error.getMessage(), automatic);
-            }
+            completeTransfer(requestId, snapshot, selected, automatic);
         });
+    }
+
+    record ChatChoice(ClaudeChatWindow window, String label, String bindingEpoch) {
+        // The same tab can open another conversation while the popup is visible.
+        boolean matches(@Nullable ClaudeSession session) {
+            return session != null && session.getState().getExecutionState().isCurrentBinding(this.bindingEpoch);
+        }
+
+        /** Show the tab title in the chooser. */
+        @Override
+        public String toString() {
+            return this.label;
+        }
+    }
+
+    private void chooseTransferTarget(
+            String requestId, ReviewBatch snapshot, List<ClaudeChatWindow> windows,
+            @Nullable ClaudeChatWindow selected) {
+        List<ChatChoice> choices = windows.stream()
+                .map(window -> {
+                    ClaudeSession session = window.getSession();
+                    var content = window.getParentContent();
+                    String label = content != null ? content.getDisplayName() : "Chat";
+                    return new ChatChoice(window, label,
+                            session == null ? null : session.getState().getExecutionSnapshot().bindingEpoch());
+                })
+                .toList();
+        ChatChoice initial = choices.stream()
+                .filter(choice -> choice.window == selected)
+                .findFirst()
+                .orElse(choices.get(0));
+        var popup = JBPopupFactory.getInstance()
+                .createPopupChooserBuilder(choices)
+                .setTitle("Choose the chat for this Markdown review")
+                .setSelectedValue(initial, true)
+                .setItemChosenCallback(choice -> this.completeTransfer(requestId, snapshot,
+                        choice.matches(choice.window().getSession()) ? choice.window() : null, false))
+                .addListener(new JBPopupListener() {
+                    @Override
+                    public void onClosed(@NotNull LightweightWindowEvent event) {
+                        // closeOk also cancels the popup, so the chosen path must
+                        // not report a cancellation before the ok handler runs.
+                        if (!event.isOk() && !NativeMarkdownAnnotations.this.disposed && !NativeMarkdownAnnotations.this.project.isDisposed()) {
+                            failTransfer(requestId, "chatNotSelected",
+                                    "Review remains saved. No chat was selected.", false);
+                        }
+                    }
+                })
+                .createPopup();
+        Disposer.register(this, popup);
+        popup.showCenteredInCurrentWindow(this.project);
+    }
+
+    private void completeTransfer(
+            String requestId, ReviewBatch snapshot, @Nullable ClaudeChatWindow selected, boolean automatic) {
+        if (disposed || project.isDisposed()) {
+            return;
+        }
+        if (!service.getConfig().enabled) {
+            failTransfer(requestId, "disabled", "Markdown annotations were disabled before the transfer completed.", automatic);
+            return;
+        }
+        if (selected == null || selected.isDisposed() || selected.getSession() == null) {
+            failTransfer(requestId, "chatGone", "Target chat is no longer available.", automatic);
+            return;
+        }
+        try {
+            ReviewBatch batch = snapshot;
+            if (batch.annotations.isEmpty()) {
+                throw new ReviewRequestException("empty", "Add at least one comment first.");
+            }
+            batch.targetId = selected.getReviewTargetId();
+            batch.targetEpoch = selected.getSession().getRuntimeSessionEpoch();
+            batch.targetSessionId = selected.getSession().getSessionId();
+            if (GSON.toJson(batch).length() > MarkdownReviewLimits.BATCH_MAX_CHARS) {
+                throw new ReviewRequestException("transferTooLarge", "Review is too large. Add comments individually from their popup, or reduce the context before sending.");
+            }
+            batch = service.saveBatch(batch);
+            selected.addArtifactReview(batch);
+            JsonObject response = new JsonObject();
+            response.addProperty("requestId", requestId);
+            response.addProperty("status", "ok");
+            response.addProperty("messageKey", "reviewAdded");
+            remember(requestId, response);
+            reply(response);
+        } catch (RuntimeException error) {
+            failTransfer(requestId,
+                    error instanceof ReviewRequestException keyed ? keyed.messageKey : "failed",
+                    error.getMessage(), automatic);
+        }
     }
 
     private void failTransfer(String requestId, String reasonKey, String detail, boolean automatic) {

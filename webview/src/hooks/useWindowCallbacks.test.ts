@@ -2687,6 +2687,94 @@ describe('useWindowCallbacks integration', () => {
       });
     }
 
+    function snapshotOf(content: string, blocks: unknown[], metadata: Record<string, unknown> = {}) {
+      return JSON.stringify([question, {
+        type: 'assistant', content, raw: { type: 'assistant', message: { content: blocks }, ...metadata },
+      }]);
+    }
+
+    it.each([
+      { turnUsage: { input_tokens: 73, output_tokens: 16 } },
+      { turnCostUsd: 0.012 },
+    ])('keeps turn metadata arriving without a text change (%j)', metadata => {
+      const messages = startTurn();
+      const blocks = [text('answer')];
+      act(() => {
+        window.onContentDelta!('answer');
+        window.updateMessages!(snapshotOf('answer', blocks), 2);
+        vi.advanceTimersByTime(120);
+      });
+      finishTurn(snapshotOf('answer', blocks, metadata));
+      expect(messages.current[1].raw).toMatchObject(metadata);
+    });
+
+    it('splits streamed thinking around a late tool without repeating the second thought', () => {
+      const messages = startTurn();
+      const thought = (value: string) => ({ type: 'thinking', thinking: value, text: value });
+      act(() => {
+        window.onThinkingDelta!('first');
+        window.updateMessages!(snapshotOf('', [thought('first')]), 2);
+        vi.advanceTimersByTime(120);
+      });
+      act(() => {
+        window.onThinkingDelta!('second');
+        vi.advanceTimersByTime(100);
+      });
+      const blocks = [thought('first'), tool('t'), thought('second'), text('done')];
+      finishTurn(snapshotOf('done', blocks));
+      expect(messages.current[1]).toMatchObject({ content: 'done', raw: { message: { content: blocks } } });
+    });
+
+    it.each([
+      { opening: 'A', tail: 'A more', suffix: '!', delay: 80 },
+      { opening: 'A', tail: 'A more', suffix: ' longer', delay: 0 },
+    ])('keeps the newer suffix "$suffix" after an inserted tool', ({ opening, tail, suffix, delay }) => {
+      const messages = startTurn();
+      act(() => {
+        window.onContentDelta!(tail);
+        window.updateMessages!(snapshotOf(tail, [tool('t'), text(tail)]), 2);
+        vi.advanceTimersByTime(120);
+      });
+      act(() => {
+        window.onContentDelta!(suffix);
+        vi.advanceTimersByTime(delay);
+      });
+      const start = [tool('t'), text(opening), tool('u')];
+      finishTurn(snapshotOf(opening + tail, [...start, text(tail)]));
+      expect(messages.current[1]).toMatchObject({
+        content: opening + tail + suffix,
+        raw: { message: { content: [...start, text(tail + suffix)] } },
+      });
+    });
+
+    it('keeps a buffered suffix after an earlier segment is inserted before two streamed blocks', () => {
+      const messages = startTurn();
+      const initial = [tool('t'), text('first'), tool('u'), text('tail')];
+      act(() => {
+        window.onContentDelta!('firsttail');
+        window.updateMessages!(snapshotOf('firsttail', initial), 2);
+        vi.advanceTimersByTime(120);
+      });
+      act(() => window.onContentDelta!(' longer'));
+      const prefix = [tool('t'), text('X'), tool('v'), text('first'), tool('u')];
+      finishTurn(snapshotOf('Xfirsttail', [...prefix, text('tail')]));
+      expect(messages.current[1]).toMatchObject({
+        content: 'Xfirsttail longer', raw: { message: { content: [...prefix, text('tail longer')] } },
+      });
+    });
+
+    it('keeps a repeated opening and closing segment with a newer local suffix', () => {
+      const messages = startTurn();
+      act(() => {
+        window.onContentDelta!('AA!');
+        vi.advanceTimersByTime(100);
+      });
+      finishTurn(snapshotOf('AA', [text('A'), tool('t'), text('A')]));
+      expect(messages.current[1]).toMatchObject({
+        content: 'AA!', raw: { message: { content: [text('A'), tool('t'), text('A!')] } },
+      });
+    });
+
     it.each(['', 'after', 'after!'])('preserves the late tool boundary with backend suffix "%s"', suffix => {
       const messages = startTurn();
       const opening = text('before');

@@ -187,16 +187,18 @@ public class EditorContextCollector {
 
     /** Publish only an allowed active file and its selection before starting optional analysis. */
     JsonObject collectActiveFile(Editor editor, String activeFile, IgnoreRuleMatcher matcher) {
-        quickFixFallback = null;
         JsonObject files = new JsonObject();
         if (!autoOpenFileEnabled || activeFile == null || activeFile.isBlank()
                 || (matcher != null && matcher.isFileIgnored(activeFile))
                 || (target != null && !target.matches(editor, activeFile))) {
+            quickFixFallback = null;
             return files;
         }
-        Map<String, Object> selection = EditorFileUtils.getEditorSelection(editor);
-        if (target != null && target.start() != target.end() && selection == null) {
+        // Quick Fix keeps its captured range even if the caret or selection moved since.
+        Map<String, Object> selection = target != null ? target.selectionInfo() : EditorFileUtils.getEditorSelection(editor);
+        if (target != null && target.selection() && selection == null) {
             // An unreadable selection must not become a whole-file request.
+            quickFixFallback = null;
             return files;
         }
         files.addProperty("active", activeFile);

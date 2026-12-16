@@ -366,6 +366,30 @@ describe('useScrollBehavior', () => {
     expect(result.current.isUserAtBottomRef.current).toBe(true);
   });
 
+  it('skips scroll-position checks while paused and ignores zoom gestures', () => {
+    const { container } = createScrollableContainer();
+    const { result } = renderChat(container);
+    const zoom = new WheelEvent('wheel', { deltaY: -1 });
+    Object.defineProperty(zoom, 'ctrlKey', { value: true });
+    container.dispatchEvent(zoom);
+    expect(result.current.userPausedRef.current).toBe(false);
+    container.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }));
+    const before = nextFrameId;
+    container.dispatchEvent(new Event('scroll'));
+    expect(nextFrameId).toBe(before);
+  });
+
+  it('queues a single resume check for a burst of downward wheel events', () => {
+    const { container } = createScrollableContainer();
+    const { result } = renderChat(container);
+    container.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }));
+    const before = nextFrameId;
+    for (let i = 0; i < 10; i++) container.dispatchEvent(new WheelEvent('wheel', { deltaY: 1 }));
+    expect(nextFrameId - before).toBe(1);
+    advanceAnimationFrame();
+    expect(result.current.userPausedRef.current).toBe(false);
+  });
+
   it('honors wheel-up intent after a wheel-down check was queued', () => {
     const { container } = createScrollableContainer();
     const { result } = renderChat(container);

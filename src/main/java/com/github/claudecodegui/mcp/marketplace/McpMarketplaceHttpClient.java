@@ -9,6 +9,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -94,8 +95,17 @@ final class McpMarketplaceHttpClient {
         }
     }
 
+    static URL parseUrl(String urlValue) throws IOException {
+        try {
+            return URI.create(urlValue).toURL();
+        } catch (IllegalArgumentException e) {
+            // Keep malformed and relative URLs on the same stale-cache path as other I/O failures.
+            throw new IOException("Invalid MCP marketplace URL", e);
+        }
+    }
+
     private static String httpGet(String urlValue) throws IOException {
-        URL url = new URL(urlValue);
+        URL url = parseUrl(urlValue);
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setRequestMethod("GET");
         // Do not auto-follow redirects: a 3xx Location could point at an internal address (SSRF via

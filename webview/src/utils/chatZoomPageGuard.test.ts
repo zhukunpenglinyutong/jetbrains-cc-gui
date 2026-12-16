@@ -70,6 +70,37 @@ describe('chatZoomPageGuard', () => {
     expect(sendBridgeEvent).not.toHaveBeenCalled();
   });
 
+  it('resets native pinch scale independently of DPR while chat is active', () => {
+    const viewport = Object.assign(new EventTarget(), { scale: 1 });
+    vi.stubGlobal('visualViewport', viewport);
+    try {
+      uninstall();
+      uninstall = guard.installChatZoomPageGuard();
+      viewport.dispatchEvent(new Event('resize'));
+      expect(sendBridgeEvent).not.toHaveBeenCalled();
+      viewport.scale = 1.2;
+      viewport.dispatchEvent(new Event('resize'));
+      expect(sendBridgeEvent).toHaveBeenCalledExactlyOnceWith('reset_pinch_zoom');
+      leaveChat();
+      viewport.dispatchEvent(new Event('resize'));
+      expect(sendBridgeEvent).toHaveBeenCalledTimes(1);
+      expect(stepChatZoom).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('resets native page zoom without replaying an already handled implicit Ctrl+wheel', () => {
+    const wheel = new WheelEvent('wheel', { deltaY: -100 });
+    Object.defineProperty(wheel, 'ctrlKey', { value: true });
+    window.dispatchEvent(wheel);
+    setDpr(1.1);
+    window.dispatchEvent(new Event('resize'));
+    expect(sentIds()).toHaveLength(1);
+    guard.handlePageZoomReset({ requestId: sentIds()[0], previousZoomLevel: 0.5 });
+    expect(stepChatZoom).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it('asks Java to put the page zoom back when the ratio changes', () => {
     setDpr(1.1);
     window.dispatchEvent(new Event('resize'));

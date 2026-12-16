@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,6 +93,46 @@ test('daemon sends keep changing editor context separate without rebuilding the 
   const turns = items.filter(event => event.payload.item.type === 'agentMessage').map(event => JSON.parse(event.payload.item.text));
   assert.deepEqual(turns.map(turn => turn.additionalContext.ide_context.value), ['Active file: App.java', 'Active file: Service.java']);
   assert.ok(items.every(event => event.runtimeGeneration === 1));
+});
+
+test('a package upgrade behind the same CLI path restarts the runtime only between turns', { skip: process.platform === 'win32' }, async () => {
+  // Homebrew links bin/codex to Caskroom/codex/<version>/bin/codex and swaps that target on upgrade.
+  const root = mkdtempSync(join(tmpdir(), 'codex-cask-'));
+  // Each build answers differently, so a turn shows which build served it.
+  for (const [version, scenario] of [['1', 'async-question'], ['2', 'editor-context']]) {
+    mkdirSync(join(root, version));
+    writeFileSync(join(root, version, 'codex'),
+      `#!/bin/sh\nexec "${process.execPath}" "${peerScript}" --scenario ${scenario} "$@"\n`);
+    chmodSync(join(root, version, 'codex'), 0o755);
+  }
+  const link = join(root, 'codex');
+  symlinkSync(join(root, '1', 'codex'), link);
+  const data = { channelId: 'cask-upgrade', cwd: testCwd, codexCommandPrefix: [link],
+    message: 'Ask a question', clientMessageId: 'cask-first' };
+  const dependencies = { titleDependencies: { enabled: async () => false } };
+  const send = codexSendPersistent(data, dependencies);
+  let interaction;
+  for (let i = 0; i < 200 && !interaction; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    interaction = codexEvents().find(event => event.kind === 'interactionRequested' && event.channelId === data.channelId);
+  }
+  assert.ok(interaction, 'the first turn is waiting for an answer');
+  unlinkSync(link);
+  symlinkSync(join(root, '2', 'codex'), link);
+  // A control during the turn sees the new target but must not restart the running runtime.
+  assert.equal((await codexRespondInteractionPersistent({ ...data, rpcId: interaction.payload.rpcId,
+    result: { answers: { 'question-1': { answers: ['B'] } } } })).replied, true);
+  assert.equal((await send).outcome, 'completed');
+  assert.equal(getCodexRuntimeSnapshot().sessions.find(session => session.sessionKey.startsWith(data.channelId)).runtimeGeneration, 1);
+  // The old build would ask its question again and never complete this turn.
+  const second = await Promise.race([codexSendPersistent({ ...data, clientMessageId: 'cask-second' }, dependencies),
+    new Promise(resolve => setTimeout(() => resolve({ outcome: 'still on the old build' }), 10_000))]);
+  assert.equal(second.outcome, 'completed');
+  const generations = codexEvents().filter(event => event.channelId === data.channelId && event.kind === 'itemCompleted')
+    .map(event => event.runtimeGeneration);
+  assert.equal(generations[0], 1);
+  assert.equal(generations.at(-1), 2, 'the next turn starts on the upgraded build');
+  await codexResetRuntimePersistent({ ...data, dispose: true });
 });
 
 // The webview mirrors this mapping when it derives an access scope from the

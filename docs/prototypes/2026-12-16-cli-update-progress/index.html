@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>CLI 更新进度 · CC GUI 交互设计稿</title>
+<style>
+:root {
+  font: 14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --blue:#285ed2; --muted:#626b7b; --line:#dce0e6;
+  color:#1c2028; background:#f5f6f8;
+}
+* {box-sizing:border-box}
+body,h1,p {margin:0}
+body {background:radial-gradient(#7586a11a .75px,transparent .85px) 0 0/16px 16px}
+button,textarea {appearance:none;font:inherit;color:inherit;border:0;background:none;padding:0}
+button,summary {cursor:pointer;user-select:none}
+button {white-space:nowrap;border-radius:6px;justify-content:center;transition:background .15s ease-out,color .15s ease-out}
+button:not(:disabled):active {transform:scale(.98)}
+button:focus-visible,summary:focus-visible {outline:2px solid #679bfc;outline-offset:2px}
+[hidden] {display:none!important}
+svg {display:block;width:16px;height:16px;flex:none;pointer-events:none}
+.row,button {display:flex;align-items:center;gap:8px}
+.end {margin-left:auto}
+main {
+  min-height:100vh;min-height:100dvh;padding:38px 28px 92px;
+  display:grid;grid-template-columns:324px minmax(0,460px);align-items:center;
+  justify-content:center;column-gap:clamp(56px,8vw,116px);
+}
+.brand {font-size:15px;font-weight:650;gap:10px}
+.brand svg {width:26px;height:26px}
+.brand span {font-size:13px;font-weight:450;color:var(--muted);border-left:1px solid #cdd1d9;line-height:16px;padding-left:12px;margin-left:2px}
+h1 {font-size:36px;line-height:1.25;letter-spacing:-1px;font-weight:680;margin:32px 0 16px}
+#name {font-size:16px;font-weight:600}
+.measure {color:var(--blue);font:500 12px/22px var(--mono);background:#e3ecff;border-radius:5px;padding:1px 7px;gap:6px}
+.measure svg {width:13px}
+#description {margin:10px 0 26px;line-height:1.8;color:#555d6a;min-height:3.6em}
+.controls {border-top:1px solid var(--line);padding-top:22px;font-size:13px;font-weight:550}
+.group {display:flex;background:#e6e9ef;padding:3px;border-radius:9px;gap:2px}
+.group button {height:30px;flex:1;font-size:13px;font-weight:450;color:#535c6d}
+.group button:hover {color:var(--blue);background:#ffffff60}
+.group [aria-pressed=true],.group [aria-pressed=true]:hover {background:#fff;color:#202736;box-shadow:0 1px 4px #242d4421;font-weight:600}
+#sizes button {padding:0 12px}
+#states {margin-top:9px}
+#states [aria-pressed=true] {color:var(--blue)}
+.label {margin-top:21px}
+.actions {margin-top:22px;gap:10px}
+.actions button {height:40px;flex:1;background:white;border:1px solid #d2d7e0;box-shadow:0 1px 2px #252e4110;border-radius:9px;font-size:14px}
+.actions button:hover {background:#f1f4fb}
+.actions #play {background:var(--blue);color:white;border-color:#275ac4}
+.actions #play:hover {background:#214eb7}
+.actions #play svg {width:15px;fill:currentColor}
+.actions #compare[aria-pressed=true] {border-color:#98b4f0;background:#e7eeff;color:#2357c3}
+.note {color:var(--muted);font-size:12px;font-weight:400;margin-top:16px}
+#stage {min-width:0;display:grid;justify-items:center}
+#ide {
+  --dim:#a4a6ad;--rule:#393b40;--chat:#1e1e1f;--accent:#90bbff;
+  container-type:inline-size;width:100%;height:clamp(580px,calc(100dvh - 134px),684px);
+  display:flex;flex-direction:column;overflow:hidden;color:#e1e2e5;background:var(--chat);
+  border:1px solid #18191a;border-radius:14px;text-align:left;
+  box-shadow:0 22px 55px -16px #20253842,0 6px 14px -5px #262d402b;
+}
+#ide.narrow {max-width:320px}
+#ide header {background:#28292c;border-bottom:1px solid var(--rule);padding:0 15px;height:46px;flex:none;font-weight:550;font-size:13px}
+header svg {color:#c3c5cc}
+header .end {gap:15px}
+.feed {flex:1;padding:20px 18px 10px;overflow:auto;scrollbar-width:thin;scrollbar-color:#494a4f transparent;font-size:14px;line-height:1.75}
+.question {margin-left:auto;background:#303135;border:1px solid #38393d;border-radius:13px 13px 4px 13px;padding:9px 13px;max-width:88%;width:fit-content;white-space:pre-wrap;overflow-wrap:anywhere}
+.agent {font-weight:600;margin:20px 0 8px;font-size:13px}
+.agent svg {height:18px;width:18px}
+.agent small {font-weight:400;color:var(--dim);font-size:12px}
+.feed details {margin:13px 0;border:1px solid var(--rule);background:#262729;border-radius:9px;overflow:hidden}
+summary {list-style:none;padding:9px 10px;color:#d9dbe1;font:12px var(--mono)}
+summary::-webkit-details-marker {display:none}
+summary:hover {background:#303236}
+summary svg {width:14px;color:#83b8ff}
+summary svg:first-child {color:var(--dim);transition:transform .16s ease-out}
+details[open] summary svg:first-child {transform:rotate(90deg)}
+.diff {font:12px/1.95 var(--mono);border-top:1px solid var(--rule);background:#1a1b1e;padding:6px 0;overflow:auto;white-space:pre}
+.diff div {padding:0 12px;width:max-content;min-width:100%}
+.diff span {color:#9499a3;font-size:11px;margin-right:16px}
+.add {color:#85d59d}.del {color:#f3979b}
+.diff .add {background:#21372b}.diff .del {background:#3b2529}
+.passed {color:var(--dim);font-size:12px;margin-top:12px;gap:6px}
+.passed svg {width:14px;color:#84cd98}
+#extra .question {margin-top:15px}
+.modes {margin:8px 17px;border:1px solid #333436;border-radius:8px;height:34px;background:#252526;color:#919294;font-size:12px;flex:none;gap:0}
+.modes span {justify-content:center;gap:5px;flex:1;line-height:16px}
+.modes span+span {border-left:1px solid #3a3b3c}
+.modes svg {width:14px}
+.composer {position:relative;padding:8px 9px 10px;border-top:1px solid #2d2f33}
+.box {position:relative;border:1px solid #424346;border-radius:12px;background:#222223;overflow:hidden}
+.box:focus-within {border-color:#7697cb}
+.context {white-space:nowrap;padding:0 11px;height:30px;background:#303031;gap:8px;color:#b6b7bc;font-size:11px}
+.context svg {width:14px}
+.context .file {gap:4px;border-left:1px solid #46474a;padding-left:10px}
+.ring {display:block;width:12px;height:12px;border-radius:50%;border:1.5px solid #66676a}
+.usage {gap:5px;font-weight:550;color:#d6d7db}
+.usage .ring {border-color:#77a6ff;border-top-color:#585e68;transform:rotate(-35deg)}
+.usage small {font-size:10px;color:#aaaeb5;font-weight:450;border:1px solid #47484b;border-radius:4px;padding:0 4px}
+textarea {display:block;width:100%;padding:9px 10px;resize:none;outline:none;height:60px;font-size:13px;line-height:1.55;caret-color:#8fbaff}
+textarea::placeholder {color:#929397}
+.toolbar {font-size:12px;padding:2px 9px 9px;gap:6px;color:#c1c2c6}
+.toolbar svg {width:15px}
+.toolbar .row {gap:4px}
+.toolbar .row svg:last-child {width:12px}
+.toolbar .row+.row {margin-left:7px}
+#send {width:26px;height:26px;background:#e3e6ed;color:#23262b;border-radius:50%}
+#send:disabled {background:#414244;color:#85868b;cursor:default}
+#send:hover:not(:disabled) {background:white}
+/* Update surfaces */
+#update {position:relative;--tone:#29354a;--edge:#3b4d69;--fg:#e2eaf9;color:var(--fg);font-size:12px;line-height:1.4}
+#update[data-state="4"]:not(.original) {--tone:#223a32;--edge:#355547;--fg:#ddf8e6;--accent:#8ee1ab}
+#update[data-state="5"]:not(.original) {--tone:#402b2f;--edge:#624045;--fg:#ffe0df;--accent:#ffa9a4}
+.strip {display:flex;align-items:center;gap:4px;padding:0 6px 0 10px;height:32px;position:relative;isolation:isolate}
+.strip:before {content:"";position:absolute;inset:0 0 -12px;border-radius:11px 11px 0 0;background:var(--tone);border:1px solid var(--edge);z-index:-1}
+#toggle {flex:1;justify-content:flex-start;min-width:0;height:100%;gap:7px;text-align:left}
+#toggle:focus-visible {outline-offset:-2px}
+#toggle strong {font-weight:600}
+#toggle .status {color:var(--accent)}
+#toggle .chev {width:14px;transform:rotate(180deg);color:var(--accent);transition:transform .18s ease-out}
+#toggle[aria-expanded=true] .chev {transform:rotate(0)}
+#toggle:hover .chev {color:white}
+.spin {animation:spin 1.1s linear infinite;color:var(--accent);width:14px;height:14px}
+@keyframes spin {to {transform:rotate(360deg)}}
+.time {color:#cad4e4;font:11px var(--mono);font-variant-numeric:tabular-nums;min-width:26px;text-align:right}
+.bars {width:27%;display:flex;gap:4px;margin-left:auto}
+.bars i {flex:1;position:relative;height:3px;background:#536078;border-radius:2px;overflow:hidden}
+.bars .past {background:#83adf6}
+.bars .active:after {content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,#a2cbff,transparent);animation:sweep 1.45s ease-in-out infinite}
+@keyframes sweep {from {transform:translateX(-100%)} to {transform:translateX(100%)}}
+#update .cta,#update .dismiss {color:var(--fg);font-size:12px;height:23px;padding:0 7px}
+#update .cta {background:#ffffff1c;font-weight:550}
+#update .dismiss {padding:0;width:22px}
+#update .dismiss svg {width:14px}
+#update .cta:hover,#update .dismiss:hover {background:#ffffff30}
+#update .symbol {width:15px;height:15px;color:var(--accent);flex:none}
+.steps .strip {height:28px;padding-left:6px;margin-bottom:0}
+.steps .strip:before {display:none}
+.steps #toggle {color:#d9dbdf}
+.path {display:flex;align-items:center;gap:7px;color:#94989f;flex:1;max-width:212px;margin-inline:auto;justify-content:center}
+.path b {height:1px;flex:1;background:#505257;max-width:24px}
+.step {display:flex;align-items:center;gap:4px}
+.step .symbol {width:13px!important}
+.step.active {color:var(--accent);font-weight:550}
+.step.past,.step.past .symbol {color:#9bcfae!important}
+.step.wait:before {content:"";width:8px;height:8px;border-radius:50%;border:1px solid currentColor}
+.inline .file {font-size:0;gap:0}
+.inline .usage small {display:none}
+.inline #slot {margin-left:auto}
+.inline .usage {margin-left:auto}
+.chip {min-width:0}
+.chip .strip {height:23px;border-radius:6px;background:var(--tone);box-shadow:inset 0 0 0 1px var(--edge);gap:1px;padding:0 5px 0 7px}
+.chip .strip:before {display:none}
+.chip #toggle {gap:5px;font-size:11.5px}
+.chip #toggle svg {width:13px;height:13px}
+.chip .time {min-width:auto}
+.chip .cta {font-size:11px!important;height:18px!important;padding:0 4px!important}
+.chip .dismiss {width:16px!important;height:18px!important}
+.original .strip {height:60px;padding-left:12px;gap:12px}
+.original .strip>svg:first-child {width:26px;height:26px}
+.original strong,.original small {display:block;font-size:13px}
+.original small {font-size:12px;opacity:.82;margin-top:3px}
+#panel {
+  position:absolute;bottom:calc(100% - 2px);left:9px;width:min(344px,100% - 18px);
+  padding:14px 15px 13px;background:#2b2d31;border:1px solid #484a4f;border-radius:12px;
+  color:#eceef2;box-shadow:0 10px 28px #0006,0 2px 6px #0003;font-size:13px;
+  animation:rise .18s cubic-bezier(.2,.7,.25,1);transform-origin:bottom left;
+}
+.composer.inline #panel {bottom:calc(100% - 3px)}
+@keyframes rise {from {opacity:0;transform:translateY(5px) scale(.99)}}
+#panel strong {font-weight:600}
+#panel button {height:24px;width:24px;color:#bfc4cf}
+#panel button:hover {background:#ffffff13}
+.source {color:#b8bfcb;font-size:12px;margin-top:4px}
+.source svg {width:13px}
+.source code {font:12px var(--mono)}
+.timeline {margin:13px 0 8px}
+.task {height:32px;position:relative;gap:10px;color:#acb0b8}
+.task+.task:before {content:"";position:absolute;left:7px;bottom:calc(50% + 9px);height:14px;width:1px;background:#52545b}
+.task.wait:after {content:"";order:-1;width:8px;height:8px;margin:0 3px;border-radius:50%;border:1px solid #8b9098}
+.task.past svg {color:#89d4a2}
+.task.active,.task.active svg {color:#9bc4ff}
+.task.error,.task.error svg {color:#ffa6a3}
+.task svg {width:16px;height:16px}
+.task small {font-size:12px;margin-left:auto;font-variant-numeric:tabular-nums}
+#panel footer {padding-top:10px;border-top:1px solid #45474c;color:#c4c8cf;font-size:12px}
+#panel footer.error {color:#ffb5ad}
+#panel footer button {width:auto;margin-left:auto;color:#99c0fc;padding:0 5px}
+@container (max-width:440px) {
+  .inline .context .file {display:none}
+}
+@container (max-width:405px) {
+  .feed {padding:14px 13px 8px;font-size:13px}
+  .context {gap:6px;padding:0 8px}
+  .context .file,.usage small,.wide,.chip .time {display:none}
+  .bars {width:19%}
+  .path {gap:4px;max-width:164px}
+  .path .step.wait:before {display:none}
+  .steps .time {display:none}
+  #toggle {gap:5px}
+  .inline .ring:not(.usage .ring),.inline .context>.count {display:none}
+  .inline .usage {margin-left:auto}
+  .inline .context {gap:4px}
+  .toolbar .row+.row {margin-left:2px}
+  .question {max-width:95%}
+}
+@container (max-width:345px) {
+  .inline .context>svg,.shorten {display:none}
+  .bars {width:20%;gap:3px}
+  .time {margin-left:2px}
+  .path {max-width:150px}
+  .feed {padding-block:10px}
+  .feed details {margin:9px 0}
+  .diff div {font-size:10.5px;padding:0 6px}
+  .diff span {margin-right:6px}
+  .agent {margin-top:13px}
+  .inline .usage .ring {display:none}
+  #toggle {font-size:11.5px}
+  .steps #toggle>svg:first-child {display:none}
+  .chip #toggle {font-size:11px}
+}
+@container (max-width:315px) {
+  .inline .usage svg {display:none}
+  .chip #toggle {gap:3px}
+}
+@media(max-width:830px) {
+  main {display:flex;flex-direction:column;gap:19px;padding:80px 14px 16px}
+  .desk,#stage {width:min(460px,100%)}
+  .brand {font-size:13px}
+  .brand svg {width:21px;height:21px}
+  h1 {font-size:25px;margin:12px 0 7px}
+  #name {font-size:14px}
+  #description {font-size:13px;margin:6px 0 12px;min-height:0}
+  .controls {padding-top:10px}
+  .label {display:none}
+  #states,.actions {margin-top:9px}
+  .actions button {height:35px;font-size:13px}
+  .note {margin-top:8px}
+  #ide {height:560px}
+  #stage {scroll-margin:12px}
+}
+@media (prefers-reduced-motion:reduce) {
+  *,*:before,*:after {animation:none!important;transition:none!important}
+}
+.proto-picker {white-space:nowrap}
+.proto-picker {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.82);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
+    0 8px 24px rgba(0, 0, 0, 0.24),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.proto-picker-highlight {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* The slide is enabled only after first paint (data-ready), so load doesn't animate. */
+.proto-picker[data-ready] .proto-picker-highlight {
+  transition:
+    transform 250ms cubic-bezier(0.23, 1, 0.32, 1),
+    width 250ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-picker[data-ready] .proto-picker-highlight { transition: none; }
+}
+
+.proto-picker-item {
+  position: relative; /* sits above the highlight */
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color 150ms ease-out,
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .proto-picker-item:hover {
+    color: rgba(255, 255, 255, 0.85);
+  }
+}
+
+.proto-picker-item:active {
+  transform: scale(0.97);
+}
+
+.proto-picker-item:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: 2px;
+}
+
+.proto-picker-item[data-active] {
+  color: #fff;
+}
+
+.proto-picker-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.proto-picker-replay {
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+.proto-picker[data-position="top"] {
+  bottom: auto;
+  top: 24px;
+}
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="i-OpenAI" fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></symbol>
+<symbol id="i-Brand" viewBox="0 0 497 497" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#clip0_331_340)">
+<rect width="496.468" height="496.468" fill="#C66F4F"/>
+<path d="M224.217 195.714L255.96 250.854H130.17L99.0654 195.714H224.217Z" fill="#E8C5B9"/>
+<path d="M382.133 141.281L350.727 195.714H287.812L319.218 141.281H382.133Z" fill="#9D4C2F"/>
+<path d="M413.896 305.993H287.812L319.626 250.854H444.999L413.896 305.993Z" fill="#9D4C2F"/>
+<path d="M318.779 360.425L287.322 414.858L256.001 360.451L287.433 305.974L318.779 360.425Z" fill="white"/>
+<path d="M287.58 305.992H287.559L224.543 415.211H161.628L224.644 305.992H99.0654L130.17 250.854H255.838L287.58 305.992Z" fill="#9D4C2F"/>
+<path d="M224.096 195.714H161.302L130.17 141.635L161.628 87.2026L224.096 195.714Z" fill="white"/>
+<path d="M319.93 141.281L256.71 250.853H193.085L288.119 86.1421L319.93 141.281Z" fill="white"/>
+<path d="M224.896 87.2026L256.012 141.254L224.52 195.837L161.98 87.2026H224.896Z" fill="#E8C5B9"/>
+<path d="M161.981 415.21L130.17 360.072L161.373 305.992H224.997L161.981 415.21Z" fill="white"/>
+<path d="M413.496 195.714L444.601 250.853H318.606L381.686 360.425H318.77L256.001 251.392L288.126 195.714H413.496Z" fill="#E8C5B9"/>
+<path d="M287.812 86.1421H350.727L382.538 141.281H319.623L287.812 86.1421Z" fill="#E8C5B9"/>
+<path d="M381.832 360.425H318.917L287.105 415.565H350.021L381.832 360.425Z" fill="#9D4C2F"/>
+<path d="M99.0654 195.714L67.6077 250.2L99.4542 305.319L130.912 250.833L99.0654 195.714Z" fill="white"/>
+</g>
+<defs>
+<clipPath id="clip0_331_340">
+<rect width="496.468" height="496.468" rx="80" fill="white"/>
+</clipPath>
+</defs>
+</symbol>
+<symbol id="i-Play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"></path></symbol>
+<symbol id="i-Pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="3" width="5" height="18" rx="1"></rect><rect x="5" y="3" width="5" height="18" rx="1"></rect></symbol>
+<symbol id="i-Columns2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></symbol>
+<symbol id="i-Check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="i-ChevronDown" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></symbol>
+<symbol id="i-ChevronRight" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></symbol>
+<symbol id="i-X" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></symbol>
+<symbol id="i-ListChecks" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"></path><path d="M13 12h8"></path><path d="M13 19h8"></path><path d="m3 17 2 2 4-4"></path><path d="m3 7 2 2 4-4"></path></symbol>
+<symbol id="i-Bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></symbol>
+<symbol id="i-Pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></symbol>
+<symbol id="i-Paperclip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"></path></symbol>
+<symbol id="i-File" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path></symbol>
+<symbol id="i-FileCode2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.15V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-3.35"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="m5 16-3 3 3 3"></path><path d="m9 22 3-3-3-3"></path></symbol>
+<symbol id="i-ArrowUp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></symbol>
+<symbol id="i-ArrowRight" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+<symbol id="i-CircleCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol id="i-CircleAlert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" x2="12" y1="8" y2="12"></line><line x1="12" x2="12.01" y1="16" y2="16"></line></symbol>
+<symbol id="i-LoaderCircle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></symbol>
+<symbol id="i-MessageSquare" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"></path></symbol>
+<symbol id="i-History" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></symbol>
+<symbol id="i-Plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol>
+<symbol id="i-Settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+</svg>
+<!-- lucide-react
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2025.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+—-
+
+The MIT License (MIT) (for portions derived from Feather)
+
+Copyright (c) 2013-2023 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+ -->
+<!-- @lobehub/icons
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+ -->
+<main>
+  <section class="desk" aria-label="演示控制">
+    <div class="brand row"><svg aria-hidden="true"><use href="#i-Brand"/></svg> CC GUI <span>交互设计稿</span></div>
+    <h1>CLI 更新进度</h1>
+    <div class="row"><strong id="name"></strong><span class="measure row">60 px <svg aria-hidden="true"><use href="#i-ArrowRight"/></svg> <span id="height"></span></span></div>
+    <p id="description"></p>
+    <div class="controls">
+      <div class="row">侧栏宽度
+        <div class="group end" id="sizes" role="group" aria-label="侧栏宽度">
+          <button aria-pressed="true">标准 460</button><button aria-pressed="false">窄栏 320</button>
+        </div>
+      </div>
+      <div class="label">模拟状态</div>
+      <div class="group" id="states" role="group" aria-label="模拟状态">
+        <button>待更新</button><button>检查</button><button>安装</button><button>验证</button><button>成功</button><button>失败</button>
+      </div>
+      <div class="row actions">
+        <button id="play"><svg aria-hidden="true"><use href="#i-Play"/></svg> 播放全过程</button>
+        <button id="compare" aria-pressed="false"><svg aria-hidden="true"><use href="#i-Columns2"/></svg> 对比原版</button>
+      </div>
+      <p class="note">演示使用模拟数据，不会更新本机软件。</p>
+    </div>
+  </section>
+  <section id="stage" aria-label="CC GUI 侧栏预览"></section>
+</main>
+<nav class="proto-picker" aria-label="Prototype variants">
+  <span class="proto-picker-highlight" aria-hidden="true"></span>
+  <button class="proto-picker-item" data-active aria-current="true">单行状态</button>
+  <button class="proto-picker-item">横向步骤</button>
+  <button class="proto-picker-item">工具栏</button>
+  <span class="proto-picker-divider" aria-hidden="true"></span>
+  <button class="proto-picker-item proto-picker-replay" aria-label="Replay animation (R)">↻</button>
+</nav>
+<template id="preview">
+  <article id="ide">
+    <header class="row"><svg aria-hidden="true"><use href="#i-MessageSquare"/></svg> 修复搜索列表闪烁<span class="row end" aria-hidden="true"><svg aria-hidden="true"><use href="#i-Plus"/></svg> <svg aria-hidden="true"><use href="#i-History"/></svg> <svg aria-hidden="true"><use href="#i-Settings"/></svg></span></header>
+    <section class="feed">
+      <div class="question">搜索框快速输入时，列表会闪一下，帮我修一下。</div>
+      <div class="agent row"><svg aria-hidden="true"><use href="#i-OpenAI"/></svg> Codex <small>已用时 18 秒</small></div>
+      <p>每次输入都会先清空列表。新请求返回前，就会短暂显示空白。</p>
+      <details open>
+        <summary class="row"><svg aria-hidden="true"><use href="#i-ChevronRight"/></svg> <svg aria-hidden="true"><use href="#i-FileCode2"/></svg> SearchPanel.tsx <span class="add end">+1</span><span class="del">−1</span></summary>
+        <div class="diff"><div><span>42</span>const query = useQuery({</div><div class="del"><span>43</span>- placeholderData: [],</div><div class="add"><span>43</span>+ placeholderData: keepPreviousData,</div><div><span>44</span>});</div></div>
+      </details>
+      <p>已改为保留上一次的结果，等新数据返回后再替换列表。</p>
+      <div class="passed row"><svg aria-hidden="true"><use href="#i-CircleCheck"/></svg> 6 项测试通过</div>
+      <div id="extra"></div>
+    </section>
+    <div class="modes row" aria-hidden="true"><span class="row"><svg aria-hidden="true"><use href="#i-ListChecks"/></svg>计划</span><span class="row"><svg aria-hidden="true"><use href="#i-Bot"/></svg>子代理</span><span class="row"><svg aria-hidden="true"><use href="#i-Pencil"/></svg>编辑</span></div>
+    <div class="composer">
+      <div id="rail"></div>
+      <div class="box">
+        <div class="context row"><svg aria-hidden="true"><use href="#i-Paperclip"/></svg><i class="ring"></i><span class="count">0%</span>
+          <span class="row file"><svg aria-hidden="true"><use href="#i-File"/></svg> 文件上下文</span><div id="slot"></div>
+          <span class="usage row end"><i class="ring"></i>剩余 90% <small>7d</small><svg aria-hidden="true"><use href="#i-ChevronDown"/></svg></span>
+        </div>
+        <textarea id="draft" aria-label="输入消息" placeholder="@引用文件，#唤起智能体，:插入提示词，Enter 发送"></textarea>
+        <div class="toolbar row">
+          <span class="row"><svg aria-hidden="true"><use href="#i-OpenAI"/></svg> Codex <svg aria-hidden="true"><use href="#i-ChevronDown"/></svg></span>
+          <span class="row">GPT-5.4 <svg aria-hidden="true"><use href="#i-ChevronDown"/></svg></span>
+          <button class="end" id="send" disabled aria-label="模拟发送"><svg aria-hidden="true"><use href="#i-ArrowUp"/></svg></button>
+        </div>
+      </div>
+      <section id="panel" aria-label="更新详情" hidden></section>
+    </div>
+  </article>
+</template>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const icon = (name, cls='') => `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const designs = [
+  ['单行状态条','32 px','把当前阶段和耗时放在一行。点击提示条，查看各阶段用时和安装来源。'],
+  ['横向步骤条','28 px','直接显示检查、安装和验证三个步骤。点击任一步骤，查看各阶段用时。'],
+  ['工具栏按钮','0 px','更新进度放进输入框工具栏，不增加高度。点击 Codex 按钮查看详情。']
+];
+const phases = ['发现新版本','正在检查','正在安装','正在验证','已更新','更新失败'];
+const tasks = ['检查安装来源和版本','下载并安装 Codex CLI','验证新版本'];
+const durations = [2,7,3];
+const starts = [0,0,2,9,12,7];
+let state = 2, elapsed = 5, playing = false, original = false, narrow = false;
+let draft = '', expanded = true, dismissed = false, messages = [];
+let tick, lastTick, paused = false;
+const variants = designs.map((design,i) => () => {
+  $('name').textContent = design[0];
+  $('height').textContent = design[1];
+  $('description').textContent = design[2];
+  queueMicrotask(() => {
+    $('ide').classList.toggle('narrow',narrow);
+    $('draft').value = draft;
+    $('send').disabled = !draft.trim();
+    document.querySelector('.feed details').open = expanded;
+    messages.forEach(appendMessage);
+    draw();
+  });
+  return $('preview').innerHTML;
+});
+// `variants` is an array of render functions, one per variant, in picker order.
+const stage = document.getElementById('stage');
+const picker = document.querySelector('.proto-picker');
+const highlight = picker.querySelector('.proto-picker-highlight');
+const items = [...picker.querySelectorAll('.proto-picker-item:not(.proto-picker-replay)')];
+const replay = picker.querySelector('.proto-picker-replay');
+let current = 0;
+
+function moveHighlight() {
+  const el = items[current];
+  highlight.style.width = el.offsetWidth + 'px';
+  highlight.style.transform = `translateX(${el.offsetLeft}px)`;
+}
+
+function mount(i) {
+  stage.innerHTML = '';
+  // Clear first, render next frame, so entrance animations re-run.
+  requestAnimationFrame(() => { stage.innerHTML = variants[i](); });
+}
+
+function setActive(i) {
+  if (i < 0 || i >= variants.length) return;
+  current = i;
+  items.forEach((el, j) => {
+    el.toggleAttribute('data-active', j === i);
+    if (j === i) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+  });
+  moveHighlight();
+  const url = new URL(location);
+  url.searchParams.set('v', i + 1);
+  history.replaceState(null, '', url);
+  mount(i);
+}
+
+items.forEach((el, i) => el.addEventListener('click', () => setActive(i)));
+replay?.addEventListener('click', () => mount(current));
+window.addEventListener('resize', moveHighlight);
+
+document.addEventListener('keydown', (e) => {
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const num = parseInt(e.key, 10);
+  if (num >= 1 && num <= variants.length) setActive(num - 1);
+  else if (e.key === 'ArrowRight') setActive((current + 1) % variants.length);
+  else if (e.key === 'ArrowLeft') setActive((current - 1 + variants.length) % variants.length);
+  else if (e.key === 'r' || e.key === 'R') mount(current);
+});
+
+const requested = parseInt(new URLSearchParams(location.search).get('v'), 10);
+setActive(requested >= 1 && requested <= variants.length ? requested - 1 : 0);
+// Enable the slide only after first paint, so load doesn't animate.
+requestAnimationFrame(() => requestAnimationFrame(() => picker.setAttribute('data-ready', '')));
+
+function mark(group,index) {
+  [...$(group).children].forEach((button,i) => button.setAttribute('aria-pressed',String(i === index)));
+}
+const running = () => state > 0 && state < 4;
+function phaseClass(n) {
+  if (state === 5) return ['past','error','wait'][n-1];
+  return n < state ? 'past' : n === state ? 'active' : 'wait';
+}
+function statusIcon(cls) {
+  if (cls === 'wait') return '';
+  if (cls === 'active') return icon('LoaderCircle','symbol spin');
+  return icon(cls === 'error' ? 'CircleAlert' : 'CircleCheck','symbol');
+}
+function action() {
+  const label = state === 0 ? (current === 2 && !original ? '更新' : '立即更新') : state === 5 ? '重试' : '';
+  return (label ? '<button class="cta" data-run>'+label+'</button>' : '') +
+    (running() ? '' : '<button class="dismiss" aria-label="关闭提示">'+icon('X')+'</button>');
+}
+function oldRow() {
+  const title = ['Codex CLI 有新版本','正在更新 Codex CLI','正在更新 Codex CLI','正在验证新版本','Codex CLI 已更新','Codex CLI 更新失败'][state];
+  const sub = running() ? 'Homebrew' : state === 4 ? 'v0.121.0 · 下次启动 CLI 时生效'
+    : state === 5 ? '未能确认新版本，请重试' : '0.120.0 → 0.121.0';
+  return icon('OpenAI')+'<div><strong>'+title+'</strong><small>'+sub+'</small></div><span class="end"></span>'+
+    (running() ? icon('LoaderCircle','spin') : action());
+}
+function content(inline) {
+  const logo = icon('OpenAI');
+  const title = '<strong>Codex'+(inline ? '' : '<span class="shorten"> CLI</span>')+'</strong>';
+  const time = '<span class="time">'+elapsed+'s</span>';
+  if (current === 1 && running()) {
+    const steps = ['检查','安装','验证'].map((name,i) => {
+      const cls = phaseClass(i+1);
+      return '<span class="step '+cls+'">'+statusIcon(cls)+name+'</span>';
+    });
+    return logo+title+'<span class="path">'+steps.join('<b></b>')+'</span>'+time;
+  }
+  const label = inline ? ['有更新','检查中','安装中','验证中','已更新','更新失败'][state] : phases[state];
+  const mark = state === 5 ? statusIcon('error') : state === 4 ? statusIcon('past') : inline && running() ? statusIcon('active') : logo;
+  const text = mark+title+'<span class="status">'+label+'</span>';
+  if (!running()) {
+    let extra = '';
+    if (!inline && state === 0) extra = '<span class="wide">v0.121.0</span>';
+    if (!inline && state === 4) extra = '<span class="wide">v0.121.0 · 下次启动 CLI 时生效</span>';
+    return text+extra+'<span class="end"></span>';
+  }
+  const bars = [1,2,3].map(n => '<i class="'+phaseClass(n)+'"></i>').join('');
+  return text+(inline ? '' : '<span class="bars" aria-hidden="true">'+bars+'</span>')+time;
+}
+function draw() {
+  mark('states',dismissed ? -1 : state);
+  $('play').innerHTML = playing ? icon('Pause')+'暂停演示' : icon('Play')+(paused ? '继续播放' : '播放全过程');
+  $('compare').setAttribute('aria-pressed',String(original));
+  $('compare').innerHTML = icon('Columns2')+(original ? '返回新稿' : '对比原版');
+  if (!$('ide')) return;
+  const inline = !original && current === 2 && !dismissed;
+  document.querySelector('.composer').classList.toggle('inline',inline);
+  $('rail').replaceChildren();
+  $('slot').replaceChildren();
+  if (dismissed) {
+    $('panel').hidden = true;
+    return;
+  }
+  const style = original ? 'original' : ['single','steps','chip'][current];
+  const html = original ? oldRow() :
+    '<button id="toggle" aria-controls="panel" aria-expanded="'+!$('panel').hidden+'" aria-label="Codex CLI '+phases[state]+'，更新详情">'+
+      content(inline)+icon('ChevronDown','chev')+'</button>'+action();
+  $(inline ? 'slot' : 'rail').innerHTML = '<div id="update" class="'+style+'" data-state="'+state+'"><div class="strip">'+html+'</div></div>';
+  if (!$('panel').hidden) renderPanel();
+}
+function renderPanel() {
+  const rows = tasks.map((name,i) => {
+    const cls = phaseClass(i+1);
+    const value = cls === 'wait' ? '等待中' : cls === 'past' ? durations[i]+' 秒' : cls === 'error' ? '失败' : (elapsed-starts[state])+' 秒';
+    return '<div class="row task '+cls+'">'+statusIcon(cls)+name+'<small>'+value+'</small></div>';
+  }).join('');
+  const note = state === 5 ? 'Homebrew 下载超时，请检查网络后重试。'
+    : state === 4 ? '更新完成，下次启动 CLI 时生效。'
+    : state === 0 ? '更新会保留当前对话和草稿。' : '已用时 '+elapsed+' 秒 · 可以继续编辑草稿';
+  const button = state === 0 || state === 5 ? '<button data-run>'+(state === 0 ? '立即更新' : '重试')+'</button>' : '';
+  $('panel').innerHTML = '<div class="row">'+icon('OpenAI')+'<strong>Codex CLI 更新详情</strong><button id="close" class="end" aria-label="收起详情">'+icon('X')+'</button></div>'+
+    '<div class="source row"><code>v0.120.0</code>'+icon('ArrowRight')+'<code>v0.121.0</code><span class="end">Homebrew</span></div>'+
+    '<div class="timeline">'+rows+'</div><footer class="row '+(state === 5 ? 'error' : '')+'">'+note+button+'</footer>';
+}
+function showPanel(open,focus=false) {
+  const panel = $('panel');
+  if (!panel || !$('toggle')) return;
+  panel.hidden = !open;
+  $('toggle').setAttribute('aria-expanded',String(open));
+  if (open) renderPanel();
+  if (focus) $(open ? 'close' : 'toggle').focus({preventScroll:true});
+}
+function stop() {
+  clearInterval(tick);
+  playing = false;
+}
+function selectState(n) {
+  stop();
+  paused = false;
+  state = n;
+  elapsed = starts[n]+(n === 2 ? 3 : 0);
+  dismissed = false;
+  draw();
+}
+function play(resume = false) {
+  stop();
+  dismissed = false;
+  playing = true;
+  paused = false;
+  if (!resume) {
+    state = 1;
+    elapsed = 0;
+  }
+  lastTick = performance.now()-elapsed*1000;
+  draw();
+  tick = setInterval(() => {
+    const seconds = Math.min(12, Math.floor((performance.now()-lastTick)/1000));
+    if (seconds === elapsed) return;
+    elapsed = seconds;
+    const next = elapsed < 2 ? 1 : elapsed < 9 ? 2 : elapsed < 12 ? 3 : 4;
+    if (next !== state) {
+      state = next;
+      if (state === 4) stop();
+      const focused = document.activeElement.id;
+      draw();
+      if (focused === 'toggle' || focused === 'close') $(focused)?.focus({preventScroll:true});
+    } else {
+      const clock = document.querySelector('.time');
+      if (clock) clock.textContent = elapsed+'s';
+      if ($('panel') && !$('panel').hidden) {
+        $('panel').querySelector('.active small').textContent = (elapsed-starts[state])+' 秒';
+        $('panel').querySelector('footer').textContent = '已用时 '+elapsed+' 秒 · 可以继续编辑草稿';
+      }
+    }
+  },150);
+}
+$('states').onclick = e => {
+  if (e.target.matches('button')) selectState([...$('states').children].indexOf(e.target));
+};
+$('sizes').onclick = e => {
+  if (!e.target.matches('button')) return;
+  narrow = e.target === $('sizes').lastElementChild;
+  mark('sizes',Number(narrow));
+  $('ide').classList.toggle('narrow',narrow);
+};
+$('compare').onclick = () => {
+  showPanel(false);
+  original = !original;
+  draw();
+};
+$('play').onclick = () => {
+  if (playing) {
+    stop();
+    paused = true;
+    draw();
+    return;
+  }
+  play(paused);
+};
+const compact = matchMedia('(max-width:830px)');
+function positionPicker() {
+  picker.dataset.position = compact.matches ? 'top' : 'bottom';
+}
+compact.addEventListener('change',positionPicker);
+positionPicker();
+function restoreDesign() {
+  original = false;
+  dismissed = false;
+}
+picker.addEventListener('click',e => {
+  restoreDesign();
+  if (e.target.closest('.proto-picker-replay')) play();
+});
+document.addEventListener('keydown',e => {
+  if (e.key === 'Escape' && $('panel') && !$('panel').hidden) showPanel(false,true);
+  if (e.ctrlKey || e.altKey || e.metaKey || e.target.matches('textarea,input,select,[contenteditable]')) return;
+  if (['1','2','3','ArrowRight','ArrowLeft','r','R'].includes(e.key)) restoreDesign();
+  if (e.key.toLowerCase() === 'r') play();
+});
+document.addEventListener('click',e => {
+  if (e.target.isConnected && !e.target.closest('#update,#panel,.desk,.proto-picker')) showPanel(false);
+});
+stage.addEventListener('click',e => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  if (button.id === 'toggle') showPanel($('panel').hidden,e.detail === 0);
+  if (button.id === 'close') showPanel(false,true);
+  if (button.matches('[data-run]')) {
+    const hadPanel = !$('panel').hidden;
+    play();
+    if (hadPanel) $('close').focus({preventScroll:true});
+    else $('toggle')?.focus({preventScroll:true});
+  }
+  if (button.matches('.dismiss')) { dismissed = true; draw(); }
+  if (button.id === 'send') send();
+});
+function appendMessage(text) {
+  const bubble = document.createElement('div');
+  bubble.className = 'question';
+  bubble.textContent = text;
+  $('extra').append(bubble);
+  const feed = document.querySelector('.feed');
+  feed.scrollTop = feed.scrollHeight;
+}
+function send() {
+  if (!draft.trim()) return;
+  messages.push(draft.trim());
+  appendMessage(draft.trim());
+  $('draft').value = draft = '';
+  $('send').disabled = true;
+  $('draft').focus();
+}
+stage.addEventListener('toggle',e => {
+  if (e.target.tagName === 'DETAILS') expanded = e.target.open;
+},true);
+stage.oninput = () => {
+  draft = $('draft').value;
+  $('send').disabled = !draft.trim();
+};
+stage.addEventListener('keydown',e => {
+  if (e.target.id === 'draft' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    send();
+  }
+});
+</script>
+</body>
+</html>
