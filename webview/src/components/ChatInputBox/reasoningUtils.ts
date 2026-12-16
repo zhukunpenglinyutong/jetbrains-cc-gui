@@ -1,5 +1,9 @@
-import { useEffect } from 'react';
-import { readClaudeModelMapping } from '../../utils/claudeModelMapping';
+import { useEffect, useSyncExternalStore } from 'react';
+import {
+  getClaudeModelMappingPending,
+  readClaudeModelMapping,
+  subscribeClaudeModelMappingPending,
+} from '../../utils/claudeModelMapping';
 import { MODEL_ID_TO_MAPPING_KEY } from './modelLabelUtils';
 import {
   EFFORT_SUPPORTED_CLAUDE_MODELS,
@@ -32,73 +36,118 @@ function hasConfiguredClaudeMapping(selectedModel?: string): boolean {
   return !!((key && mapping[key]?.trim()) || mapping.main?.trim());
 }
 
-interface ClaudeCapabilityEntry {
+type ClaudeCapabilityFlag =
+  | 'effort'
+  | 'low_effort'
+  | 'medium_effort'
+  | 'high_effort'
+  | 'xhigh_effort'
+  | 'max_effort';
+
+interface ClaudeCapabilityRule {
   pattern: string;
   prefix: boolean;
-  levels: Set<ReasoningEffort>;
+  flags: Array<{ flag: ClaudeCapabilityFlag; enabled: boolean }>;
 }
 
-const BASE_CAPABILITY_LEVELS: ReasoningEffort[] = ['low', 'medium', 'high'];
-const CAPABILITY_LEVEL_TOKENS: Record<string, ReasoningEffort> = {
-  low: 'low',
-  medium: 'medium',
-  high: 'high',
-  xhigh: 'xhigh',
-  max: 'max',
-  low_effort: 'low',
-  medium_effort: 'medium',
-  high_effort: 'high',
-  xhigh_effort: 'xhigh',
-  max_effort: 'max',
+const CAPABILITY_FLAG_NAMES: Record<string, ClaudeCapabilityFlag> = {
+  effort: 'effort',
+  low: 'low_effort',
+  medium: 'medium_effort',
+  high: 'high_effort',
+  xhigh: 'xhigh_effort',
+  max: 'max_effort',
+  low_effort: 'low_effort',
+  medium_effort: 'medium_effort',
+  high_effort: 'high_effort',
+  xhigh_effort: 'xhigh_effort',
+  max_effort: 'max_effort',
 };
+
+const BASE_CAPABILITY_LEVELS: ReasoningEffort[] = ['low', 'medium', 'high'];
 
 function normalizeClaudeCapabilityModelId(value: string): string {
   return strip1MContextSuffix(value.trim()).toLowerCase();
 }
 
-function parseClaudeModelCapabilities(raw?: string): ClaudeCapabilityEntry[] {
+/**
+ * CLAUDE_CODE_MODEL_CAPABILITIES is a declaration-order list of
+ * `<pattern>=<flags>` rules. A trailing `*` makes the pattern a prefix; a bare
+ * `*` matches every model. A `-` prefix explicitly disables a flag, while an
+ * omitted flag leaves the earlier answer unchanged.
+ */
+function parseClaudeModelCapabilities(raw?: string): ClaudeCapabilityRule[] {
   if (!raw?.trim()) return [];
-  const entries: ClaudeCapabilityEntry[] = [];
+  const rules: ClaudeCapabilityRule[] = [];
   for (const part of raw.split(';')) {
     const separator = part.indexOf('=');
-    if (separator <= 0) continue;
+    if (separator < 0) continue;
     const rawPattern = normalizeClaudeCapabilityModelId(part.slice(0, separator));
+    if (!rawPattern) continue;
     const prefix = rawPattern.endsWith('*');
-    const pattern = (prefix ? rawPattern.slice(0, -1) : rawPattern).trim();
-    if (!pattern) continue;
-    const levels = new Set<ReasoningEffort>();
+    const pattern = prefix && rawPattern !== '*' ? rawPattern.slice(0, -1) : rawPattern;
+    const flags: ClaudeCapabilityRule['flags'] = [];
     for (const token of part.slice(separator + 1).split(',')) {
       const normalized = token.trim().toLowerCase();
       if (!normalized) continue;
-      if (normalized === 'effort') {
-        for (const level of BASE_CAPABILITY_LEVELS) levels.add(level);
-      } else {
-        const level = CAPABILITY_LEVEL_TOKENS[normalized];
-        if (level) levels.add(level);
-      }
+      const disabled = normalized.startsWith('-');
+      const flag = CAPABILITY_FLAG_NAMES[disabled ? normalized.slice(1) : normalized];
+      if (flag) flags.push({ flag, enabled: !disabled });
     }
-    if (levels.size > 0) entries.push({ pattern, prefix, levels });
+    if (flags.length > 0) rules.push({ pattern, prefix, flags });
   }
-  return entries;
+  return rules;
+}
+
+function capabilityRuleMatches(rule: ClaudeCapabilityRule, id: string): boolean {
+  if (rule.pattern === '*') return true;
+  return rule.prefix ? id.startsWith(rule.pattern) : id === rule.pattern;
+}
+
+/** Custom models can be selected directly or through their built-in Claude slot. */
+function capabilityModelIds(selectedModel?: string): string[] {
+  if (!selectedModel?.trim()) return [];
+  const ids = new Set<string>();
+  ids.add(normalizeClaudeCapabilityModelId(selectedModel));
+  ids.add(resolveClaudeEffortModel(selectedModel).id);
+  const mapping = readClaudeModelMapping();
+  const key = MODEL_ID_TO_MAPPING_KEY[normalizeClaudeCapabilityModelId(selectedModel)];
+  const mapped = key ? mapping[key] : mapping.main?.trim();
+  if (mapped && !key) {
+    // `main` is a fallback for built-in aliases, not a rename of custom ids.
+    if (!normalizeClaudeCapabilityModelId(selectedModel).includes('/')) {
+      ids.add(normalizeClaudeCapabilityModelId(mapped));
+    }
+  } else if (mapped) {
+    ids.add(normalizeClaudeCapabilityModelId(mapped));
+  }
+  return [...ids].filter(Boolean);
 }
 
 /** CLAUDE_CODE_MODEL_CAPABILITIES: given by a local gateway for custom model ids. */
 function resolveClaudeCapabilities(selectedModel?: string): Set<ReasoningEffort> | null {
-  if (!selectedModel?.trim()) return null;
-  const entries = parseClaudeModelCapabilities(readClaudeModelMapping().modelCapabilities);
-  if (entries.length === 0) return null;
-  const id = normalizeClaudeCapabilityModelId(selectedModel);
-  const exact = entries.find(entry => !entry.prefix && entry.pattern === id);
-  if (exact) return exact.levels;
-  let matched: Set<ReasoningEffort> | null = null;
-  let matchedLength = -1;
-  for (const entry of entries) {
-    if (entry.prefix && id.startsWith(entry.pattern) && entry.pattern.length > matchedLength) {
-      matched = entry.levels;
-      matchedLength = entry.pattern.length;
-    }
+  const rules = parseClaudeModelCapabilities(readClaudeModelMapping().modelCapabilities);
+  if (rules.length === 0) return null;
+  const ids = capabilityModelIds(selectedModel);
+  if (ids.length === 0) return null;
+  const flags: Partial<Record<ClaudeCapabilityFlag, boolean>> = {};
+  let matched = false;
+  for (const rule of rules) {
+    if (!ids.some(id => capabilityRuleMatches(rule, id))) continue;
+    matched = true;
+    for (const { flag, enabled } of rule.flags) flags[flag] = enabled;
   }
-  return matched;
+  if (!matched || flags.effort === false) return null;
+  const levels = new Set<ReasoningEffort>();
+  if (flags.effort === true) {
+    for (const level of BASE_CAPABILITY_LEVELS) levels.add(level);
+  }
+  if (flags.low_effort === true) levels.add('low');
+  if (flags.medium_effort === true) levels.add('medium');
+  if (flags.high_effort === true) levels.add('high');
+  if (flags.xhigh_effort === true) levels.add('xhigh');
+  if (flags.max_effort === true) levels.add('max');
+  return levels.size > 0 ? levels : null;
 }
 
 export function claudeModelAllowsEffort(selectedModel?: string): boolean {
@@ -240,6 +289,8 @@ export function useReasoningEffortGuard(
   currentLevel: ReasoningInfo | undefined;
 } {
   const isVisible = isReasoningVisible(currentProvider, selectedModel);
+  const mappingPending = useSyncExternalStore(subscribeClaudeModelMappingPending, getClaudeModelMappingPending);
+  const capabilitiesPending = currentProvider === 'claude' && mappingPending;
   // Mapping changes can keep the same Sonnet/Opus alias. Re-evaluate on every
   // render so switching cc-switch modes does not retain an old filtered list.
   const availableLevels = getAvailableReasoningLevels(currentProvider, selectedModel, ompCatalog, supportedReasoningEfforts);
@@ -256,16 +307,21 @@ export function useReasoningEffortGuard(
     ? REASONING_LEVELS.find(level => level.id === value)
     : isOmp
       ? resolveOmpReasoningLevel(value, availableLevels)
-      : resolveCurrentReasoningLevel(value, availableLevels);
+      : capabilitiesPending
+        // Keep the stored effort while the supplier's capabilities are still
+        // loading; a global mapping must not provisionally rewrite it.
+        ? REASONING_LEVELS.find(level => level.id === value) ?? resolveCurrentReasoningLevel(value, availableLevels)
+        : resolveCurrentReasoningLevel(value, availableLevels);
 
   useEffect(() => {
-    if (awaitingUltraCapability || isOmp || !isVisible || availableLevels.some((level) => level.id === value)) {
+    if (awaitingUltraCapability || capabilitiesPending || isOmp || !isVisible
+      || availableLevels.some((level) => level.id === value)) {
       return;
     }
     if (currentLevel) {
       onChange(currentLevel.id);
     }
-  }, [availableLevels, awaitingUltraCapability, currentLevel, isOmp, isVisible, onChange, value]);
+  }, [availableLevels, awaitingUltraCapability, capabilitiesPending, currentLevel, isOmp, isVisible, onChange, value]);
 
   return { isVisible, availableLevels, currentLevel };
 }

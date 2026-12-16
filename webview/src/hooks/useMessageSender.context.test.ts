@@ -3,7 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
 import { isLocalContextCommand, useMessageSender } from './useMessageSender';
 import type { UseMessageSenderOptions } from './useMessageSender';
-import { writeClaudeModelMapping } from '../utils/claudeModelMapping';
+import { setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../utils/claudeModelMapping';
 import { updateCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { useMessageQueue } from './useMessageQueue';
 import {
@@ -127,6 +127,24 @@ describe('useMessageSender - /context command', () => {
     expect(options.setLoading).not.toHaveBeenCalled();
     expect(options.addToast).toHaveBeenCalledWith(expect.stringContaining('Checking Ultra availability'), 'info');
     expect(result.current.reasoningCapabilitiesUnconfirmed).toBe(true);
+  });
+
+  it('defers a Claude send while the supplier capabilities are still loading', () => {
+    act(() => setSessionClaudeModelMappingPending(true));
+    try {
+      const options = createOptions({ reasoningEffort: 'max' });
+      const { result } = renderHook(() => useMessageSender(options));
+      act(() => result.current.handleSubmit('wait for capabilities'));
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(options.setMessages).not.toHaveBeenCalled();
+      expect(options.addToast).toHaveBeenCalledWith(expect.stringContaining('Checking model capabilities'), 'info');
+      expect(result.current.reasoningCapabilitiesUnconfirmed).toBe(true);
+      act(() => setSessionClaudeModelMappingPending(false));
+      act(() => result.current.handleSubmit('ready now'));
+      expect(getBridgePayload('send_message').reasoningEffort).toBe('max');
+    } finally {
+      act(() => setSessionClaudeModelMappingPending(false));
+    }
   });
 
   it('retains queued attachments while Ultra is unconfirmed, then sends after native confirmation', () => {

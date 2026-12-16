@@ -23,6 +23,7 @@ import {
   isCodexUltraCapabilityUnconfirmed,
   subscribeCodexReasoningCapabilities,
 } from '../utils/codexReasoningCapabilities';
+import { getClaudeModelMappingPending, subscribeClaudeModelMappingPending } from '../utils/claudeModelMapping';
 
 /**
  * Command sets for local handling (shared with App.tsx to avoid duplication)
@@ -162,8 +163,11 @@ export function useMessageSender({
   const codexApprovalPreset = codexRequiresManualFileReview(permissionMode) ? 'request' : savedCodexPreset;
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
-  const reasoningCapabilitiesUnconfirmed = currentProvider === 'codex' && reasoningEffort === 'ultra'
-    && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra');
+  const claudeMappingPending = useSyncExternalStore(subscribeClaudeModelMappingPending, getClaudeModelMappingPending);
+  const claudeCapabilitiesPending = currentProvider === 'claude' && claudeMappingPending;
+  const reasoningCapabilitiesUnconfirmed = (currentProvider === 'codex' && reasoningEffort === 'ultra'
+    && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra'))
+    || claudeCapabilitiesPending;
   // Unconfirmed Ultra is already a queue gate. Refreshing its catalog does
   // not restore a refused bridge handoff, even if the snapshot is new.
   const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
@@ -464,6 +468,13 @@ export function useMessageSender({
         defaultValue: getCodexReasoningCapabilities().status === 'unavailable'
           ? 'Could not verify Ultra availability. Retry loading models or choose another effort.'
           : 'Checking Ultra availability. Try sending again when model loading finishes.',
+      }), 'info');
+      return 'blocked';
+    }
+
+    if (claudeCapabilitiesPending) {
+      addToast(t('chat.claudeCapabilitiesLoading', {
+        defaultValue: 'Checking model capabilities. Try sending again when the conversation model finishes loading.',
       }), 'info');
       return 'blocked';
     }

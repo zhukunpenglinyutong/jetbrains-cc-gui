@@ -19,10 +19,29 @@ export interface ClaudeModelMapping {
 }
 
 let sessionModelMapping: ClaudeModelMapping | null = null;
+let sessionMappingPending = false;
+const pendingListeners = new Set<() => void>();
+
+/** A bound supplier's capabilities are provisional until its reply arrives. */
+export function getClaudeModelMappingPending(): boolean {
+  return sessionMappingPending;
+}
+
+export function subscribeClaudeModelMappingPending(listener: () => void): () => void {
+  pendingListeners.add(listener);
+  return () => pendingListeners.delete(listener);
+}
+
+export function setSessionClaudeModelMappingPending(pending: boolean): void {
+  if (sessionMappingPending === pending) return;
+  sessionMappingPending = pending;
+  for (const listener of pendingListeners) listener();
+}
 
 /** The active conversation's display mapping stays local to its webview. */
 export function setSessionClaudeModelMapping(mapping: ClaudeModelMapping | null): void {
   sessionModelMapping = mapping;
+  setSessionClaudeModelMappingPending(false);
   window.dispatchEvent(new CustomEvent('localStorageChange', { detail: { key: STORAGE_KEYS.CLAUDE_MODEL_MAPPING } }));
 }
 

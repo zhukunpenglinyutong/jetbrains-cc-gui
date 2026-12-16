@@ -1,6 +1,6 @@
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { writeClaudeModelMapping } from '../../utils/claudeModelMapping';
+import { setSessionClaudeModelMapping, setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../../utils/claudeModelMapping';
 import {
   claudeModelAllowsEffort,
   getAvailableReasoningLevels,
@@ -107,7 +107,10 @@ describe('cc-switch aggregated model effort', () => {
 });
 
 describe('gateway model capabilities from CLAUDE_CODE_MODEL_CAPABILITIES', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    setSessionClaudeModelMappingPending(false);
+  });
   const capabilities = 'auto/glm-5.3-flash=effort,xhigh_effort,max_effort;auto/basic=effort;team/*=effort,xhigh_effort;star-ai/qwen=effort,low_effort,medium_effort';
 
   it('shows declared gateway models and filters their effort levels', () => {
@@ -131,6 +134,57 @@ describe('gateway model capabilities from CLAUDE_CODE_MODEL_CAPABILITIES', () =>
     expect(isReasoningVisible('claude', 'auto/unknown')).toBe(false);
     expect(claudeModelAllowsEffort('auto/unknown')).toBe(false);
     expect(isReasoningVisible('claude', 'claude-sonnet-5')).toBe(true);
+  });
+
+  it('applies overlapping rules in declaration order and honors explicit disables', () => {
+    writeClaudeModelMapping({ modelCapabilities: '*=effort;auto/glm=-effort;auto/keep=effort,max_effort;auto/keep=-max_effort;auto/extend=xhigh_effort' });
+    expect(isReasoningVisible('claude', 'auto/glm')).toBe(false);
+    expect(getAvailableReasoningLevels('claude', 'auto/keep').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+    expect(getAvailableReasoningLevels('claude', 'auto/extend').map(level => level.id))
+      .toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(getAvailableReasoningLevels('claude', 'claude-haiku-4-5').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+  });
+
+  it('uses the routed model for aliases and direct selection', () => {
+    writeClaudeModelMapping({ sonnet: 'auto/glm', modelCapabilities: 'auto/glm=effort' });
+    expect(getAvailableReasoningLevels('claude', 'claude-sonnet-5').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+    expect(getAvailableReasoningLevels('claude', 'claude-sonnet-5[1M]').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+    expect(getAvailableReasoningLevels('claude', 'auto/glm').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+  });
+
+  it('keeps the stored effort while the supplier mapping is pending', () => {
+    writeClaudeModelMapping({ modelCapabilities: 'ccs-claude-a--glm=effort' });
+    setSessionClaudeModelMappingPending(true);
+    const onChange = vi.fn();
+    const { result, rerender } = renderHook(() =>
+      useReasoningEffortGuard('max', onChange, 'ccs-claude-a--glm', 'claude'));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(result.current.currentLevel?.id).toBe('max');
+    writeClaudeModelMapping({ modelCapabilities: 'ccs-claude-a--glm=effort,xhigh_effort,max_effort' });
+    act(() => setSessionClaudeModelMappingPending(false));
+    rerender();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(result.current.currentLevel?.id).toBe('max');
+  });
+
+  it('corrects a stored effort once the confirmed session mapping disallows it', () => {
+    writeClaudeModelMapping({ modelCapabilities: 'auto/glm=effort,xhigh_effort,max_effort' });
+    setSessionClaudeModelMappingPending(true);
+    const onChange = vi.fn();
+    const { result, rerender } = renderHook(() =>
+      useReasoningEffortGuard('max', onChange, 'auto/glm', 'claude'));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(result.current.currentLevel?.id).toBe('max');
+    writeClaudeModelMapping({ modelCapabilities: 'auto/glm=effort' });
+    act(() => setSessionClaudeModelMappingPending(false));
+    rerender();
+    expect(onChange).toHaveBeenCalledWith('high');
+    expect(result.current.currentLevel?.id).toBe('high');
   });
 });
 

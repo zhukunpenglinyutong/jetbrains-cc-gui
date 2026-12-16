@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '../contexts/SessionContext';
 import { useUIState } from '../contexts/UIStateContext';
 import { sendBridgeEvent } from '../utils/bridge';
-import { parseClaudeModelMappingEnv, setSessionClaudeModelMapping } from '../utils/claudeModelMapping';
+import { parseClaudeModelMappingEnv, setSessionClaudeModelMapping, setSessionClaudeModelMappingPending } from '../utils/claudeModelMapping';
 import { setSessionClaudeModelCatalog, type SessionClaudeModelCatalog } from '../utils/sessionClaudeModelCatalog';
 
 export interface SupplierEntry {
@@ -69,6 +69,10 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const refreshAfterPending = useRef(false);
   const previousBusy = useRef(busy);
   const supported = provider === 'claude' || provider === 'codex';
+
+  useEffect(() => {
+    setSessionClaudeModelMappingPending(provider === 'claude' && pending);
+  }, [provider, pending]);
 
   const finishRequest = useCallback((success: boolean) => {
     window.clearTimeout(responseTimer.current);
