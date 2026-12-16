@@ -40,6 +40,7 @@ import { reformatFileLineReferences } from '../../utils/file-line-references.js'
 import { DevinAcpClient, initializeDevin } from './acp-client.js';
 import { devinImageBlock } from './attachments.js';
 import {
+  completedCommandEdits,
   configOptionChoices,
   configOptionValue,
   confirmsModel,
@@ -224,6 +225,10 @@ export async function runDevinTurn({
       content: toolResultText(call),
       isError: call.status === 'failed',
     });
+    for (const edit of completedCommandEdits(call)) {
+      emit.toolUse(edit);
+      emit.toolResult({ toolUseId: edit.id, content: 'Done' });
+    }
   };
 
   const handleToolUpdate = (update) => {

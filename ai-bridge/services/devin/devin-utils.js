@@ -236,6 +236,11 @@ export function mapDevinToolCall(call) {
   const filePath = str(raw.file_path) || str(raw.path) || str(diff?.path) || location;
 
   switch (tool) {
+    case 'apply_patch': {
+      // ACP can send the whole multi-file patch as a string rather than an object.
+      const patch = str(call.rawInput) || str(raw.patch) || str(raw.input);
+      return { name: 'apply_patch', input: patch ? { patch } : { ...raw } };
+    }
     case 'exec':
     case 'bash':
     case 'shell':
@@ -338,9 +343,33 @@ export function mapDevinToolCall(call) {
 
 /** File tools whose card needs the payload (content / diff) before it is shown. */
 export function needsPayload({ name, input }) {
+  if (name === 'apply_patch') return !input?.patch && !Array.isArray(input?.changes);
   if (name === 'Write') return typeof input?.content !== 'string';
   if (name === 'Edit') return typeof input?.new_string !== 'string';
   return false;
+}
+
+/** Keep the command card and project only file changes actually reported by ACP. */
+export function completedCommandEdits(call) {
+  if (call.status !== 'completed' || !firstDiff(call.content) || mapDevinToolCall(call).name !== 'Bash') return [];
+  const edits = [];
+  for (const item of call.content) {
+    if (item?.type !== 'diff' || !str(item.path)?.trim()) continue;
+    const { path, oldText, newText } = item;
+    const id = `devin-diff-${call.toolCallId}-${edits.length}`;
+    if (item._meta?.['cognition.ai/fileDeleted'] === true) {
+      if (typeof oldText !== 'string') continue;
+      edits.push({ id, name: 'file_change', input: { changes: [{ path, kind: 'delete', diff: oldText }] } });
+    } else if (typeof newText === 'string' && oldText == null) {
+      edits.push({ id, name: 'file_change', input: { changes: [{ path, kind: 'add', diff: newText }] } });
+    } else if (typeof oldText === 'string' && typeof newText === 'string' && oldText !== newText) {
+      // Only Write honors overwrite in the file ledger. An empty existing file is not a creation.
+      edits.push(oldText === ''
+        ? { id, name: 'Write', input: { file_path: path, old_string: '', content: newText, overwrite: true } }
+        : { id, name: 'Edit', input: { file_path: path, old_string: oldText, new_string: newText } });
+    }
+  }
+  return edits;
 }
 
 export function isTerminalStatus(status) {
@@ -362,13 +391,13 @@ export function toolResultText(call) {
 /** Merge a ToolCall / ToolCallUpdate into the accumulated call record. */
 export function mergeToolCall(previous, update) {
   const merged = { ...(previous || {}) };
-  for (const key of ['toolCallId', 'title', 'kind', 'status', 'rawInput', 'rawOutput', 'locations']) {
+  for (const key of ['toolCallId', 'toolName', 'title', 'kind', 'status', 'rawInput', 'rawOutput', 'locations']) {
     if (update[key] !== undefined && update[key] !== null) merged[key] = update[key];
   }
   if (Array.isArray(update.content) && update.content.length > 0) {
-    // Devin re-sends the full content snapshot; keep a diff seen earlier.
-    const diff = firstDiff(update.content) || firstDiff(merged.content);
-    merged.content = diff && !firstDiff(update.content) ? [...update.content, diff] : update.content;
+    // A final output-only snapshot can follow a multi-file diff.
+    const diffs = firstDiff(update.content) ? [] : merged.content?.filter(item => item?.type === 'diff');
+    merged.content = diffs?.length ? [...update.content, ...diffs] : update.content;
   }
   if (update._meta && typeof update._meta === 'object') {
     merged._meta = { ...(merged._meta || {}), ...update._meta };

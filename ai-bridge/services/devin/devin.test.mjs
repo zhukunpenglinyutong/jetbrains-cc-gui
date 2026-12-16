@@ -113,6 +113,104 @@ async function runTurn(fake, options = {}) {
   return { result, events };
 }
 
+async function fileToolFrames(updates) {
+  const fake = fakeDevin({
+    responses: { 'session/new': { sessionId: 'edits', configOptions: CONFIG_OPTIONS } },
+    promptScript: async ({ send }) => {
+      for (const frame of updates) send(frame);
+      return { stopReason: 'end_turn' };
+    },
+  });
+  const { events } = await runTurn(fake);
+  const live = events.flatMap(([kind, value]) => {
+    if (kind === 'toolUse') return [{ type: 'tool_use', ...value }];
+    if (kind === 'toolResult') return [{
+      type: 'tool_result', tool_use_id: value.toolUseId, is_error: !!value.isError, content: value.content,
+    }];
+    return [];
+  });
+  const messages = buildHistoryMessages(updates, 'edits');
+  assert.equal(new Set(messages.map(m => m.uuid)).size, messages.length);
+  assert.deepEqual(messages.flatMap(m => m.message.content), live);
+  return live;
+}
+
+test('Devin string patches retain all files and one result in live chat and replay', async () => {
+  const patch = [
+    '*** Begin Patch', '*** Update File: /p/a.ts', '@@', '-old', '+new',
+    '*** Add File: /p/b.ts', '+created', '*** Delete File: /p/old.ts', '*** End Patch',
+  ].join('\n');
+  const toolCallId = 'patch-1';
+  const frames = await fileToolFrames([
+    update('tool_call', { toolCallId, kind: 'edit', title: 'Edit 3 files', rawInput: patch,
+      _meta: { 'cognition.ai/inferenceToolName': 'apply_patch' } }),
+    update('tool_call_update', { toolCallId, status: 'completed', content: [
+      { type: 'diff', path: '/p/a.ts', oldText: 'old', newText: 'new' },
+      { type: 'diff', path: '/p/b.ts', newText: 'created\n' },
+    ] }),
+  ]);
+  assert.equal(frames.length, 2);
+  assert.deepEqual(frames[0], { type: 'tool_use', id: toolCallId, name: 'apply_patch', input: { patch } });
+  assert.equal(frames[1].tool_use_id, toolCallId);
+  assert.equal(frames[1].is_error, false);
+});
+
+test('Devin exec keeps its command and reports each confirmed ACP file diff once', async () => {
+  const toolCallId = 'exec-1';
+  const frames = await fileToolFrames([
+    update('tool_call', { toolCallId, kind: 'execute', rawInput: { command: 'format' },
+      _meta: { 'cognition.ai/inferenceToolName': 'exec' } }),
+    update('tool_call_update', { toolCallId, status: 'in_progress', content: [
+      { type: 'diff', path: '/p/changed.ts', oldText: 'before', newText: 'after' },
+      { type: 'diff', path: '/p/created.ts', newText: 'body\n' },
+      { type: 'diff', path: '/p/gone.ts', oldText: 'gone\n', newText: '', _meta: { 'cognition.ai/fileDeleted': true } },
+      { type: 'diff', path: '/p/unchanged.ts', oldText: 'same', newText: 'same' },
+      { type: 'diff', path: '/p/missing.ts', oldText: 'incomplete' },
+    ] }),
+    update('tool_call_update', { toolCallId, status: 'completed', content: [
+      { type: 'content', content: { type: 'text', text: 'formatted' } },
+    ] }),
+    update('tool_call_update', { toolCallId, status: 'completed' }),
+  ]);
+  assert.equal(frames[0].name, 'Bash');
+  assert.equal(frames[1].content, 'formatted');
+  assert.equal(frames.length, 8);
+  const ids = new Set();
+  for (let i = 0; i < frames.length; i += 2) {
+    ids.add(frames[i].id);
+    assert.equal(frames[i + 1].tool_use_id, frames[i].id);
+    assert.equal(frames[i + 1].is_error, false);
+  }
+  assert.equal(ids.size, 4);
+  assert.deepEqual(frames[2].input, { file_path: '/p/changed.ts', old_string: 'before', new_string: 'after' });
+  assert.deepEqual(frames[4].input.changes, [{ path: '/p/created.ts', kind: 'add', diff: 'body\n' }]);
+  assert.deepEqual(frames[6].input.changes, [{ path: '/p/gone.ts', kind: 'delete', diff: 'gone\n' }]);
+});
+
+test('failed or unfinished commands and command text alone never imply file edits', async () => {
+  const content = [{ type: 'diff', path: '/p/a', newText: 'pending' }];
+  const frames = await fileToolFrames([
+    update('tool_call', { kind: 'execute', toolCallId: 'failed', status: 'failed', content }),
+    update('tool_call', { kind: 'execute', toolCallId: 'plain', status: 'completed', rawInput: { command: 'echo hi > a' } }),
+    update('tool_call', { kind: 'execute', toolCallId: 'pending', status: 'in_progress', content }),
+  ]);
+  assert.deepEqual(frames.filter(b => b.type === 'tool_use').map(b => b.name), ['Bash', 'Bash', 'Bash']);
+  assert.equal(frames[1].is_error, true);
+});
+
+test('a late patch payload and an edit to an existing empty file are not lost', async () => {
+  const patch = '*** Begin Patch\n*** Add File: /p/added.ts\n+ok\n*** End Patch';
+  const frames = await fileToolFrames([
+    update('tool_call', { toolCallId: 'late', kind: 'edit', toolName: 'apply_patch' }),
+    update('tool_call_update', { toolCallId: 'late', status: 'completed', rawInput: { patch } }),
+    update('tool_call', { toolCallId: 'exec', kind: 'execute', status: 'completed',
+      content: [{ type: 'diff', path: '/p/empty.ts', oldText: '', newText: 'text' }] }),
+  ]);
+  assert.deepEqual(frames[0].input, { patch });
+  assert.equal(frames[4].name, 'Write');
+  assert.equal(frames[4].input.overwrite, true);
+});
+
 test('resolvers map plugin selections onto Devin values', () => {
   assert.equal(resolveDevinModel('auto'), null);
   assert.equal(resolveDevinModel(' swe-2-1-medium '), 'swe-2-1-medium');

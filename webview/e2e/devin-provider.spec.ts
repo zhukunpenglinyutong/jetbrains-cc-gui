@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { APP_VERSION } from '../src/version/version';
 import { buildModelCatalog } from '../../ai-bridge/services/devin/models-service.js';
-import { mapSessionInfo } from '../../ai-bridge/services/devin/history-service.js';
+import { buildHistoryMessages, mapSessionInfo } from '../../ai-bridge/services/devin/history-service.js';
 
 // Shapes recorded from `devin acp` (session/new configOptions) and
 // `devin models list --format json`, trimmed to three models.
@@ -207,6 +207,69 @@ test('Devin quota shares the weekly reading, supports refresh and never sends a 
   const events: string[] = await page.evaluate(() => (window as any).__devinEvents);
   expect(events.filter(event => event.startsWith('get_devin_plan_usage:'))).toHaveLength(5);
   expect(events.some(event => event.startsWith('send_message:'))).toBe(false);
+});
+
+test('Devin edits show inline and in the file list with the correct diff after replay', async ({ page }) => {
+  const updates = [
+    { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Update the sample' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'patch', kind: 'edit', title: 'Edit files',
+      _meta: { 'cognition.ai/inferenceToolName': 'apply_patch' },
+      rawInput: '*** Begin Patch\n*** Update File: /p/main.ts\n@@\n-before\n+after\n*** Add File: /p/new.ts\n+created\n*** End Patch' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'patch', status: 'completed',
+      content: [{ type: 'diff', path: '/p/main.ts', oldText: 'before', newText: 'after' }] },
+    { sessionUpdate: 'tool_call', toolCallId: 'format', kind: 'execute', rawInput: { command: 'format' },
+      _meta: { 'cognition.ai/inferenceToolName': 'exec' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'format', status: 'completed', content: [
+      { type: 'diff', path: '/p/style.css', oldText: 'a{}', newText: 'a {}' },
+      { type: 'diff', path: '/p/empty.ts', oldText: '', newText: 'text' },
+      { type: 'diff', path: '/p/old.ts', oldText: 'gone\n', newText: '', _meta: { 'cognition.ai/fileDeleted': true } },
+    ] },
+    { sessionUpdate: 'tool_call', toolCallId: 'failed', kind: 'edit', status: 'failed',
+      _meta: { 'cognition.ai/inferenceToolName': 'apply_patch' },
+      rawInput: '*** Begin Patch\n*** Add File: /p/rejected.ts\n+failed\n*** End Patch' },
+  ];
+  const transcript = buildHistoryMessages(updates, 'devin-edits')
+    .map(raw => ({ type: raw.type, content: raw.message.content[0].text ?? '', raw }));
+  await page.addInitScript(version => {
+    localStorage.setItem('language', 'en');
+    localStorage.setItem('lastSeenChangelogVersion', version);
+    localStorage.setItem('model-selection-state', JSON.stringify({ provider: 'devin' }));
+    window.sendToJava = message => {
+      if (message.startsWith('show_editable_diff:')) {
+        (window as any).__devinDiff = JSON.parse(message.slice('show_editable_diff:'.length));
+      }
+    };
+  }, APP_VERSION);
+  await page.goto('/');
+  await expect(page.locator('.input-editable')).toBeVisible();
+  await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
+  await page.evaluate(messages => {
+    window.setSessionId?.('devin-edits');
+    window.updateMessages?.(JSON.stringify(messages.slice(0, 2)), 1);
+  }, transcript);
+  await expect(page.locator('.edit-group-header')).toBeVisible();
+  await expect(page.locator('.status-panel-tab .tab-stats')).toHaveCount(0);
+  await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages), 2), transcript);
+  await expect(page.locator('.status-panel-tab .stat-additions')).toHaveText('+4');
+  await expect(page.locator('.status-panel-tab .stat-deletions')).toHaveText('-3');
+  const group = page.locator('.edit-group-header').first();
+  if (await group.getAttribute('aria-expanded') === 'false') await group.click();
+  const main = page.locator('[data-tool-id="patch"]').filter({ hasText: 'main.ts' });
+  await expect(main).toBeVisible();
+  await main.locator('.edit-line-toggle').click();
+  await expect(main.locator('.edit-preview')).toContainText('after');
+  await page.locator('.status-panel-tab').last().click();
+  const files = page.locator('.file-change-item');
+  await expect(files).toHaveCount(5);
+  await expect(files.filter({ hasText: 'new.ts' }).locator('.file-change-status')).toHaveText('A');
+  await expect(files.filter({ hasText: 'style.css' }).locator('.file-change-status')).toHaveText('M');
+  await expect(files.filter({ hasText: 'empty.ts' }).locator('.file-change-status')).toHaveText('M');
+  await expect(files.filter({ hasText: 'old.ts' }).locator('.file-change-status')).toHaveText('D');
+  await expect(files.filter({ hasText: 'rejected.ts' })).toHaveCount(0);
+  await files.filter({ hasText: 'main.ts' }).locator('.diff-btn').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__devinDiff)).toMatchObject({
+    filePath: '/p/main.ts', operations: [{ oldString: 'before', newString: 'after' }],
+  });
 });
 
 test('Devin history: group, search by ID and open a transcript without sending a prompt', async ({ page }) => {

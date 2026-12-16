@@ -12,6 +12,7 @@ import { homedir } from 'os';
 import { commonCliBinDirs, enrichPathWithBinDirs, resolveDevinCliPath } from '../../utils/cli-path.js';
 import { DevinAcpClient, initializeDevin } from './acp-client.js';
 import {
+  completedCommandEdits,
   contentBlockText,
   mapDevinToolCall,
   mergeToolCall,
@@ -212,6 +213,12 @@ export function buildHistoryMessages(updates, sessionId = 'devin') {
             is_error: call.status === 'failed',
             content: '',
           }, update, 'result');
+          for (const edit of completedCommandEdits(call)) {
+            push('assistant', 'assistant', { type: 'tool_use', ...edit }, update, 'edit');
+            push('user', 'user', {
+              type: 'tool_result', tool_use_id: edit.id, content: 'Done', is_error: false,
+            }, update, 'edit-result');
+          }
         }
         break;
       }
