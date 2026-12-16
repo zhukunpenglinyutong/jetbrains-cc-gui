@@ -13,6 +13,8 @@ export interface ClaudeModelMapping {
   haikuName?: string;
   sonnetName?: string;
   opusName?: string;
+  /** Raw CLAUDE_CODE_MODEL_CAPABILITIES env value: `<model>=<caps>;...`. */
+  modelCapabilities?: string;
   [key: string]: string | undefined;
 }
 
@@ -34,6 +36,7 @@ export function parseClaudeModelMappingEnv(raw: unknown): ClaudeModelMapping {
     }
   };
   copy('main', 'ANTHROPIC_MODEL');
+  copy('modelCapabilities', 'CLAUDE_CODE_MODEL_CAPABILITIES');
   for (const role of ['sonnet', 'opus', 'fable', 'haiku']) {
     const envKey = `ANTHROPIC_DEFAULT_${role.toUpperCase()}_MODEL`;
     copy(role, envKey);

@@ -106,6 +106,34 @@ describe('cc-switch aggregated model effort', () => {
   });
 });
 
+describe('gateway model capabilities from CLAUDE_CODE_MODEL_CAPABILITIES', () => {
+  beforeEach(() => localStorage.clear());
+  const capabilities = 'auto/glm-5.3-flash=effort,xhigh_effort,max_effort;auto/basic=effort;team/*=effort,xhigh_effort;star-ai/qwen=effort,low_effort,medium_effort';
+
+  it('shows declared gateway models and filters their effort levels', () => {
+    writeClaudeModelMapping({ modelCapabilities: capabilities });
+    expect(isReasoningVisible('claude', 'auto/glm-5.3-flash')).toBe(true);
+    expect(claudeModelAllowsEffort('auto/glm-5.3-flash')).toBe(true);
+    expect(getAvailableReasoningLevels('claude', 'auto/glm-5.3-flash').map(level => level.id))
+      .toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(getAvailableReasoningLevels('claude', 'auto/glm-5.3-flash[1M]').map(level => level.id))
+      .toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(getAvailableReasoningLevels('claude', 'auto/basic').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+    expect(getAvailableReasoningLevels('claude', 'team/sub-model').map(level => level.id))
+      .toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(getAvailableReasoningLevels('claude', 'star-ai/qwen').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+  });
+
+  it('keeps unlisted models hidden and built-ins unchanged', () => {
+    writeClaudeModelMapping({ modelCapabilities: capabilities });
+    expect(isReasoningVisible('claude', 'auto/unknown')).toBe(false);
+    expect(claudeModelAllowsEffort('auto/unknown')).toBe(false);
+    expect(isReasoningVisible('claude', 'claude-sonnet-5')).toBe(true);
+  });
+});
+
 describe('isReasoningVisible', () => {
   beforeEach(() => localStorage.clear());
 

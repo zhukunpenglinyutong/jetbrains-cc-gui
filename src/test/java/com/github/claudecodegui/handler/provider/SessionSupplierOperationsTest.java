@@ -133,12 +133,14 @@ public class SessionSupplierOperationsTest {
         fixture.settings.providers.add(login);
         fixture.settings.active = login;
         fixture.settings.nativeSettings = JsonParser.parseString("{\"env\":{\"ANTHROPIC_MODEL\":\"native-route\","
+                + "\"CLAUDE_CODE_MODEL_CAPABILITIES\":\"native-route=effort,xhigh_effort\","
                 + "\"ANTHROPIC_AUTH_TOKEN\":\"secret-fixture\"},\"modelPicker\":{\"options\":[{\"model\":\"native-route\"}]},"
                 + "\"alwaysThinkingEnabled\":false}").getAsJsonObject();
         fixture.session.getState().setSupplierId("claude", ProviderManager.CLI_LOGIN_PROVIDER_ID);
         fixture.operations.handle(fixture.request(ProviderManager.CLI_LOGIN_PROVIDER_ID).toString(), false);
         JsonObject reply = fixture.reply.get();
         assertEquals("native-route", reply.getAsJsonObject("modelMappingEnv").get("ANTHROPIC_MODEL").getAsString());
+        assertEquals("native-route=effort,xhigh_effort", reply.getAsJsonObject("modelMappingEnv").get("CLAUDE_CODE_MODEL_CAPABILITIES").getAsString());
         assertEquals("native-route", reply.getAsJsonObject("modelCatalog").get("defaultModel").getAsString());
         assertFalse(reply.get("thinkingEnabled").getAsBoolean());
         assertFalse(reply.toString().contains("secret-fixture"));

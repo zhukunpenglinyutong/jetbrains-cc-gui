@@ -32,11 +32,84 @@ function hasConfiguredClaudeMapping(selectedModel?: string): boolean {
   return !!((key && mapping[key]?.trim()) || mapping.main?.trim());
 }
 
+interface ClaudeCapabilityEntry {
+  pattern: string;
+  prefix: boolean;
+  levels: Set<ReasoningEffort>;
+}
+
+const BASE_CAPABILITY_LEVELS: ReasoningEffort[] = ['low', 'medium', 'high'];
+const CAPABILITY_LEVEL_TOKENS: Record<string, ReasoningEffort> = {
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+  low_effort: 'low',
+  medium_effort: 'medium',
+  high_effort: 'high',
+  xhigh_effort: 'xhigh',
+  max_effort: 'max',
+};
+
+function normalizeClaudeCapabilityModelId(value: string): string {
+  return strip1MContextSuffix(value.trim()).toLowerCase();
+}
+
+function parseClaudeModelCapabilities(raw?: string): ClaudeCapabilityEntry[] {
+  if (!raw?.trim()) return [];
+  const entries: ClaudeCapabilityEntry[] = [];
+  for (const part of raw.split(';')) {
+    const separator = part.indexOf('=');
+    if (separator <= 0) continue;
+    const rawPattern = normalizeClaudeCapabilityModelId(part.slice(0, separator));
+    const prefix = rawPattern.endsWith('*');
+    const pattern = (prefix ? rawPattern.slice(0, -1) : rawPattern).trim();
+    if (!pattern) continue;
+    const levels = new Set<ReasoningEffort>();
+    for (const token of part.slice(separator + 1).split(',')) {
+      const normalized = token.trim().toLowerCase();
+      if (!normalized) continue;
+      if (normalized === 'effort') {
+        for (const level of BASE_CAPABILITY_LEVELS) levels.add(level);
+      } else {
+        const level = CAPABILITY_LEVEL_TOKENS[normalized];
+        if (level) levels.add(level);
+      }
+    }
+    if (levels.size > 0) entries.push({ pattern, prefix, levels });
+  }
+  return entries;
+}
+
+/** CLAUDE_CODE_MODEL_CAPABILITIES: given by a local gateway for custom model ids. */
+function resolveClaudeCapabilities(selectedModel?: string): Set<ReasoningEffort> | null {
+  if (!selectedModel?.trim()) return null;
+  const entries = parseClaudeModelCapabilities(readClaudeModelMapping().modelCapabilities);
+  if (entries.length === 0) return null;
+  const id = normalizeClaudeCapabilityModelId(selectedModel);
+  const exact = entries.find(entry => !entry.prefix && entry.pattern === id);
+  if (exact) return exact.levels;
+  let matched: Set<ReasoningEffort> | null = null;
+  let matchedLength = -1;
+  for (const entry of entries) {
+    if (entry.prefix && id.startsWith(entry.pattern) && entry.pattern.length > matchedLength) {
+      matched = entry.levels;
+      matchedLength = entry.pattern.length;
+    }
+  }
+  return matched;
+}
+
 export function claudeModelAllowsEffort(selectedModel?: string): boolean {
   const { id, gateway } = resolveClaudeEffortModel(selectedModel);
-  // cc-switch routes and configured mappings are user-controlled. Forward the
-  // selected effort rather than infer capabilities from a client-side alias.
-  return gateway || hasConfiguredClaudeMapping(selectedModel) || EFFORT_SUPPORTED_CLAUDE_MODELS.has(id);
+  // cc-switch routes, configured mappings and gateway-declared capabilities are
+  // user-controlled. Forward the selected effort rather than infer capabilities
+  // from a client-side alias.
+  return gateway
+    || hasConfiguredClaudeMapping(selectedModel)
+    || resolveClaudeCapabilities(selectedModel) !== null
+    || EFFORT_SUPPORTED_CLAUDE_MODELS.has(id);
 }
 
 export function isReasoningVisible(currentProvider?: string, selectedModel?: string): boolean {
@@ -86,6 +159,7 @@ export function getAvailableReasoningLevels(
   const ompLevelIds = currentProvider === 'omp' ? resolveOmpLevelIds(selectedModel, ompCatalog) : null;
   const { id: claudeModel, gateway } = resolveClaudeEffortModel(selectedModel);
   const configuredEffort = gateway || (currentProvider === 'claude' && hasConfiguredClaudeMapping(selectedModel));
+  const claudeCapabilities = currentProvider === 'claude' ? resolveClaudeCapabilities(selectedModel) : null;
   return REASONING_LEVELS.filter((level) => {
     // Ultra is a native Codex delegation effort, never a Claude effort alias.
     // The live model catalog is authoritative (even within a model family).
@@ -105,6 +179,9 @@ export function getAvailableReasoningLevels(
     // An omp model the catalog does not describe gets what the other CLI providers get.
     if (currentProvider !== 'claude') {
       return level.id !== 'max';
+    }
+    if (claudeCapabilities) {
+      return claudeCapabilities.has(level.id);
     }
     if (configuredEffort) {
       return true;
