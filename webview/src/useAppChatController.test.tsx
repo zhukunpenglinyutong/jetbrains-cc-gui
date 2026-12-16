@@ -830,13 +830,14 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     start();
     act(() => window.updateMessageTail!(JSON.stringify([answer('I will')]), 1, 102));
     const steerId = steer(result, 'Use B');
-    // The previous reply continues between dispatch and command consumption.
+    // The previous reply finishes between dispatch and command consumption;
+    // the fold receipt re-anchors the bubble after it.
     act(() => window.updateMessageTail!(JSON.stringify([answer('I will check.')]), 1, 103));
     act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
     act(() => vi.advanceTimersByTime(1500));
     finish();
     act(() => vi.advanceTimersByTime(100));
-    expect(rows()).toEqual([question.content, 'I will', 'Use B', ' check.']);
+    expect(rows()).toEqual([question.content, 'I will check.', 'Use B']);
     expect(result.current.messages.messages[1].durationMs).toBe(1500);
     const saved = { type: 'user', content: 'Use B', timestamp: Date.now(), raw: { uuid: 's', steered: true, steerId } };
     const snapshot = JSON.stringify([question, answer('I will check.'), saved]);
@@ -845,6 +846,39 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
       expect(rows()).toEqual([question.content, 'I will check.', 'Use B']);
       expect(result.current.messages.messages[1].durationMs).toBe(1500);
     }
+  });
+
+  it('puts a live folded steer after the tool round that carried it', () => {
+    const { result } = renderSessionController();
+    const question = { type: 'user', content: 'old conversation' };
+    const text = (value: string) => ({ type: 'text', text: value });
+    const tool = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: id } });
+    const assistant = (content: string, contentBlocks: unknown[]) => ({
+      type: 'assistant', content, timestamp: Date.now() - 2000,
+      raw: { type: 'assistant', message: { content: contentBlocks } },
+    });
+    const rows = () => result.current.controller.mergedMessages.map(m => m.content);
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([assistant('先查找。', [text('先查找。')])]), 1));
+    const steerId = steer(result, 'Use B');
+    // The running assistant emits text and a tool round before the CLI consumes
+    // the steer; the fold arrives with that round's tool result.
+    const delivered = [text('先查找。'), text('核对框架 API 和现有用法。'), tool('t1'), tool('t2')];
+    act(() => window.updateMessageTail!(
+      JSON.stringify([assistant('先查找。核对框架 API 和现有用法。', delivered)]), 1,
+    ));
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    const continued = [...delivered, text('继续处理。')];
+    act(() => window.updateMessageTail!(
+      JSON.stringify([assistant('先查找。核对框架 API 和现有用法。继续处理。', continued)]), 1,
+    ));
+    finish();
+    expect(rows()).toEqual([
+      question.content,
+      '先查找。核对框架 API 和现有用法。',
+      'Use B',
+      '继续处理。',
+    ]);
   });
 
   const steerAnswer = (text: string, uuid = 'live') => ({

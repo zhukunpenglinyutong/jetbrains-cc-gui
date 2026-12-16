@@ -26,7 +26,11 @@ function textOf(row: ClaudeMessage, blocks: ClaudeContentOrResultBlock[]): strin
   return row.content || blocks.map(block => block.type === 'text' ? block.text : '').join('');
 }
 
-/** Save the visible position at dispatch. The result receipt can arrive after all the text. */
+/**
+ * Capture the visible assistant position for a steer. Taken at dispatch and
+ * again when a live fold confirms the CLI carried the message into the next
+ * tool result; the result receipt can arrive after all the text.
+ */
 export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary {
   const assistant = messages[precedingAssistant(messages, messages.length)];
   // An early steer still has a known position. A missing boundary is

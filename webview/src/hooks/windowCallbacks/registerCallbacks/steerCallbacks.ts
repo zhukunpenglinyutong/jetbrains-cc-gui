@@ -235,14 +235,27 @@ function markSteerUnconfirmed(list: ClaudeMessage[], steerId: string): ClaudeMes
 }
 
 /** A deferred message begins a new turn, including for tool/undo grouping. */
-function confirmSteer(list: ClaudeMessage[], steerId: string, deferred: boolean): ClaudeMessage[] {
+function confirmSteer(
+  list: ClaudeMessage[],
+  steerId: string,
+  deferred: boolean,
+  boundary?: ClaudeMessage['steerBoundary'],
+): ClaudeMessage[] {
   let changed = false;
   const next = list.map(message => {
     if (getSteerIdOf(message) !== steerId) return message;
     if (message.steerPending !== true && message.steerUnconfirmed !== true) return message;
     changed = true;
     const confirmed = { ...message, steerPending: false, steerUnconfirmed: false, isOptimistic: false };
-    if (!deferred) return confirmed;
+    if (!deferred) {
+      // A late snapshot must not move an established cut backwards.
+      const previous = message.steerBoundary;
+      const candidate = boundary && (!previous
+        || (boundary.text.startsWith(previous.text) && boundary.blockCount >= previous.blockCount))
+        ? boundary : previous;
+      if (!candidate?.text && !candidate?.blockCount) return confirmed;
+      return { ...confirmed, steerBoundary: candidate };
+    }
     const raw = typeof message.raw === 'object' ? { ...message.raw, steered: false } : message.raw;
     return { ...confirmed, raw, steered: false, steerDeferred: true };
   });
@@ -407,7 +420,18 @@ export function registerSteerCallbacks(
         attempt.status = 'steered';
         queue?.markSteered(attempt.rowId);
       }
-      options.setMessages(prev => confirmSteer(prev, steerId, deferred));
+      // The CLI folds a steer with the next tool result, so the assistant can
+      // grow between dispatch and the fold. Re-anchor the bubble on the text
+      // visible now; a result-only fold arrives after the answer and keeps the
+      // dispatch boundary.
+      const reanchor = !deferred && payload.atResult !== true;
+      if (reanchor) window.__flushPendingUpdateMessages?.();
+      options.setMessages(prev => confirmSteer(
+        prev,
+        steerId,
+        deferred,
+        reanchor ? captureSteerBoundary(prev) : undefined,
+      ));
       if (!deferred) {
         options.onSteerFolded?.({
           steerId,
