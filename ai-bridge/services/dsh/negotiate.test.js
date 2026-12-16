@@ -63,6 +63,15 @@ async function stubHost(mode, options = {}) {
     req.on('end', () => {
       const url = new URL(req.url, 'http://127.0.0.1');
       requests.push({ path: url.pathname, cookie: req.headers.cookie || '', body });
+      if (url.pathname === options.partial?.path) {
+        // Send real headers, then close early or leave the body unfinished.
+        res.writeHead(options.partial.status, { 'content-length': 100, connection: 'close' });
+        res.write('partial');
+        if (options.partial.disconnect) {
+          res.end();
+        }
+        return;
+      }
       if (url.pathname === '/') {
         if (options.noLaunchCookie) {
           // A consumed one-shot token: the host answers but issues no cookie.
@@ -156,7 +165,11 @@ async function stubHost(mode, options = {}) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  return { origin, requests, close: () => new Promise((resolve) => server.close(resolve)) };
+  const close = () => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  });
+  return { origin, requests, close };
 }
 
 test('a legacy host is adopted without authentication', async () => {
@@ -291,6 +304,53 @@ test('a modern host that still serves session/modelCatalog negotiates and reads 
     await host.close();
   }
 });
+
+for (const disconnect of [true, false]) {
+  const failure = disconnect ? 'truncated' : 'stalled';
+  test(`a ${failure} 404 body does not delay catalog fallback`, { timeout: 2000 }, async (t) => {
+    const host = await stubHost('modern', {
+      partial: { path: '/api/models/catalog', status: 404, disconnect },
+    });
+    t.after(host.close);
+    const { describe } = await negotiateWire({ origin: host.origin, cookie: 'dsh-auth-test=1' });
+    assert.equal(describe.model, 'deepseek-flash');
+    assert.deepEqual(host.requests.map((entry) => entry.path), [
+      '/api/host.describe', '/api/models/catalog', '/api/session/modelCatalog',
+    ]);
+  });
+}
+
+test('a stalled 200 probe body fails without an authenticated retry', { timeout: 6000 }, async (t) => {
+  const host = await stubHost('modern', {
+    partial: { path: '/api/host.describe', status: 200 },
+  });
+  t.after(host.close);
+  await assert.rejects(
+    () => negotiateWire({ origin: host.origin, cookie: 'dsh-auth-test=1' }),
+    (error) => error instanceof DshTransportError && !(error instanceof DshTimeoutError)
+  );
+  assert.deepEqual(host.requests.map((entry) => entry.path), ['/api/host.describe']);
+  assert.equal(host.requests[0].cookie, '');
+});
+
+for (const status of [401, 503]) {
+  test(`an incomplete HTTP ${status} survives a probe timeout`, { timeout: 10000 }, async (t) => {
+    const host = await stubHost('modern', {
+      describeHangs: true,
+      partial: { path: '/api/models/catalog', status, disconnect: status === 401 },
+    });
+    t.after(host.close);
+    await assert.rejects(
+      () => negotiateWire({ origin: host.origin, cookie: 'dsh-auth-test=1' }),
+      (error) => status === 401
+        ? /HTTP 401.*DSH_HOME/.test(error.message)
+        : error instanceof DshHttpError && error.status === 503
+    );
+    assert.deepEqual(host.requests.map((entry) => entry.path), [
+      '/api/host.describe', '/api/models/catalog',
+    ]);
+  });
+}
 
 test('a 403 or 500 on host.describe is fatal and never retries with a cookie', async () => {
   for (const status of [403, 500]) {

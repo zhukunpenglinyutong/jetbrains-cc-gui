@@ -126,10 +126,11 @@ export function parseServerResponse(text, expectedRpcId, method) {
   );
 }
 
-async function postJson(url, body, timeoutMs, cookie) {
+async function postJson(url, body, timeoutMs, cookie, fallbackOn404 = false) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response;
+  let errorText;
   try {
     response = await fetch(url, {
       method: 'POST',
@@ -139,19 +140,32 @@ async function postJson(url, body, timeoutMs, cookie) {
       body: JSON.stringify(body),
       signal: controller.signal,
     });
+    if (response.ok) {
+      // Keep the deadline active until the entire response has arrived.
+      return await response.text();
+    }
+    if (fallbackOn404 && response.status === 404) {
+      // The status alone selects the next route. Its error body may never end.
+      void response.body?.cancel().catch(() => {});
+      errorText = response.statusText;
+    } else {
+      // A broken error body must not hide an HTTP status we already received.
+      errorText = await response.text().catch(() => 'incomplete response');
+    }
   } catch (error) {
-    if (error && error.name === 'AbortError') {
-      throw new DshTimeoutError(`dsh ${body.method || 'request'} timed out`);
+    if (controller.signal.aborted) {
+      const method = body.method || 'request';
+      if (!response) {
+        throw new DshTimeoutError(`dsh ${method} timed out`);
+      }
+      // An incomplete probe is an answer and must not trigger an authenticated retry.
+      throw new DshTransportError(`dsh ${method} timed out reading the response body`);
     }
     throw new DshTransportError(`dsh transport: ${error.message}`);
   } finally {
     clearTimeout(timer);
   }
-  const text = await response.text();
-  if (!response.ok) {
-    throw new DshHttpError(response.status, `dsh HTTP ${response.status}: ${text.slice(0, 300)}`);
-  }
-  return text;
+  throw new DshHttpError(response.status, `dsh HTTP ${response.status}: ${errorText.slice(0, 300)}`);
 }
 
 /**
@@ -209,11 +223,11 @@ export class DshHostClient {
     }
     for (let index = 0; index < wireMethods.length; index += 1) {
       const wireMethod = wireMethods[index];
+      const hasOlderSpelling = index + 1 < wireMethods.length;
       try {
-        return await this.#callWireMethod(wireMethod, payload, timeoutMs);
+        return await this.#callWireMethod(wireMethod, payload, timeoutMs, hasOlderSpelling);
       } catch (error) {
         // Only a 404 means "try the older spelling"; every other failure is the answer.
-        const hasOlderSpelling = index + 1 < wireMethods.length;
         if (!hasOlderSpelling || !(error instanceof DshHttpError) || error.status !== 404) {
           if (error instanceof DshTimeoutError && index > 0) {
             // The host answered the current spelling, so this timeout is not a
@@ -226,7 +240,7 @@ export class DshHostClient {
     }
   }
 
-  async #callWireMethod(wireMethod, payload, timeoutMs) {
+  async #callWireMethod(wireMethod, payload, timeoutMs, fallbackOn404) {
     const rpcId = randomUUID();
     const body = {
       type: 'client-request',
@@ -238,7 +252,8 @@ export class DshHostClient {
       `${this.origin}/api/${wireMethod}`,
       body,
       timeoutMs,
-      this.#cookie
+      this.#cookie,
+      fallbackOn404
     );
     return parseServerResponse(text, rpcId, wireMethod);
   }
