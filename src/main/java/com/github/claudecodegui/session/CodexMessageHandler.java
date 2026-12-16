@@ -402,6 +402,15 @@ public class CodexMessageHandler implements MessageCallback {
             }
             String nativeItemId = nativeItemId(parsed.raw);
             JsonElement content = getMessageContentElement(parsed.raw);
+            // Codex can send output_text in array snapshots. Match streamed drafts and render
+            // replays as text without dropping annotations or changing other block types.
+            if (nativeItemId != null && content != null && content.isJsonArray()) {
+                for (JsonElement block : content.getAsJsonArray()) {
+                    if (block.isJsonObject() && "output_text".equals(stringProperty(block.getAsJsonObject(), "type"))) {
+                        block.getAsJsonObject().addProperty("type", "text");
+                    }
+                }
+            }
             if (content != null && content.isJsonPrimitive() && content.getAsJsonPrimitive().isString()) {
                 // A cumulative string has no tool boundaries. Only append its unseen suffix.
                 if (isStreaming && nativeItemId == null && currentAssistantMessage != null
@@ -416,8 +425,9 @@ public class CodexMessageHandler implements MessageCallback {
 
             NativeItem item = nativeItemMessages.get(nativeItemId);
             boolean snapshot = nativeItemId != null && isAuthoritativeSnapshot(parsed.raw);
-            if (item == null && snapshot && currentAssistantMessage != null
-                    && nativeItemId(currentAssistantMessage.raw) == null) {
+            // A compaction summary owns a separate row even when its first block is plain text.
+            if (item == null && snapshot && !MessageParser.isCompactSummaryRaw(parsed.raw)
+                    && currentAssistantMessage != null && nativeItemId(currentAssistantMessage.raw) == null) {
                 int prefixSize = matchingDraftPrefix(currentAssistantMessage.raw, parsed.raw);
                 if (prefixSize >= 0) {
                     item = rememberNativeItem(nativeItemId, currentAssistantMessage, prefixSize);
@@ -455,6 +465,8 @@ public class CodexMessageHandler implements MessageCallback {
                     assistantContent.append(parsed.content != null ? parsed.content : "");
                 }
             } else {
+                // The first update creates a row directly, bypassing the merger's scope handling.
+                parsed.raw.remove("partial");
                 state.addMessage(parsed);
                 if (nativeItemId != null) {
                     rememberNativeItem(nativeItemId, parsed, 0);

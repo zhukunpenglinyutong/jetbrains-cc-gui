@@ -408,6 +408,72 @@ public class MessageMergerTest {
     }
 
     @Test
+    public void fullReplayCanExtendTheTailAfterAMissingToolWithAShorterOpening() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A more"));
+        JsonObject complete = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A"),
+                toolUseBlock("u", "run_command"), textBlock("A more!"));
+        JsonObject merged = merger.mergeAssistantMessage(initial, complete);
+        assertEquals(complete, merged);
+        assertEquals(complete, merger.mergeAssistantMessage(merged, complete));
+    }
+
+    @Test
+    public void replayRecognizesTheSameThinkingWithOrWithoutItsTextMirror() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(thinkingBlock("plan"), toolUseBlock("t", "run_command"),
+                textBlock("A more"));
+        JsonObject thought = thinkingBlock("plan");
+        thought.remove("text");
+        JsonObject replay = assistantMessage(thought, toolUseBlock("t", "run_command"), textBlock("A"),
+                toolUseBlock("u", "run_command"), textBlock("A more!"), toolUseBlock("v", "run_command"));
+
+        JsonObject merged = merger.mergeAssistantMessage(initial, replay);
+        assertEquals(replay, merged);
+        assertEquals(replay, merger.mergeAssistantMessage(merged, replay));
+    }
+
+    @Test
+    public void partialReplayOfAnExistingToolDoesNotShortenItsText() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A more"));
+        JsonObject partial = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A"),
+                toolUseBlock("u", "run_command"), textBlock("A more!"));
+        partial.addProperty("partial", true);
+        JsonObject expected = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A more"),
+                toolUseBlock("u", "run_command"), textBlock("A more!"));
+
+        JsonObject merged = merger.mergeAssistantMessage(initial, partial);
+        assertEquals(expected, merged);
+        assertEquals(expected, merger.mergeAssistantMessage(merged, partial));
+    }
+
+    @Test
+    public void partialReplayDoesNotMoveEarlierTextAcrossANewTool() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A more"));
+        JsonObject partial = assistantMessage(toolUseBlock("t", "run_command"),
+                toolUseBlock("u", "run_command"), textBlock("A more!"));
+        partial.addProperty("partial", true);
+        JsonObject expected = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A more"),
+                toolUseBlock("u", "run_command"), textBlock("A more!"));
+
+        assertEquals(expected, merger.mergeAssistantMessage(initial, partial));
+    }
+
+    @Test
+    public void partialSnapshotWithANewToolKeepsTheEarlierTextDespiteASharedPrefix() {
+        MessageMerger merger = new MessageMerger();
+        JsonObject initial = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A more"));
+        JsonObject partial = assistantMessage(toolUseBlock("u", "run_command"), textBlock("A more!"));
+        JsonObject expected = assistantMessage(toolUseBlock("t", "run_command"), textBlock("A more"),
+                toolUseBlock("u", "run_command"), textBlock("A more!"));
+        JsonObject merged = merger.mergeAssistantMessage(initial, partial);
+        assertEquals(expected, merged);
+        assertEquals(expected, merger.mergeAssistantMessage(merged, partial));
+    }
+
+    @Test
     public void replayPreservesEveryOrderedSubsetAcrossThinkingAndRepeatedPrefixes() {
         MessageMerger merger = new MessageMerger();
         JsonObject[] blocks = {thinkingBlock("plan"), textBlock("A more"), toolUseBlock("t", "run_command"),

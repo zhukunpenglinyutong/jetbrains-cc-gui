@@ -3,6 +3,7 @@ package com.github.claudecodegui.session;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -16,7 +17,9 @@ import java.util.Set;
 public class MessageMerger {
 
     /**
-     * Merge streaming assistant messages.
+     * Merge a streaming update into the accumulated assistant message. The top-level
+     * {@code partial} flag describes just this update and must not survive in the result.
+     * Unmarked snapshots can supply the full block order if they cover the previous content.
      */
     public JsonObject mergeAssistantMessage(JsonObject existingRaw, JsonObject newRaw) {
         if (newRaw == null) {
@@ -24,14 +27,17 @@ public class MessageMerger {
         }
 
         if (existingRaw == null) {
-            return newRaw.deepCopy();
+            JsonObject initial = newRaw.deepCopy();
+            initial.remove("partial");
+            return initial;
         }
 
         JsonObject merged = existingRaw.deepCopy();
 
-        // Merge top-level fields (except "message")
+        // Only the incoming envelope determines the scope of this update.
+        boolean partial = new JsonPrimitive(true).equals(newRaw.get("partial"));
         for (Map.Entry<String, JsonElement> entry : newRaw.entrySet()) {
-            if ("message".equals(entry.getKey())) {
+            if ("message".equals(entry.getKey()) || "partial".equals(entry.getKey())) {
                 continue;
             }
             merged.add(entry.getKey(), entry.getValue().deepCopy());
@@ -57,15 +63,16 @@ public class MessageMerger {
             mergedMessage.add(entry.getKey(), entry.getValue().deepCopy());
         }
 
-        mergeAssistantContentArray(mergedMessage, incomingMessage);
+        mergeAssistantContentArray(mergedMessage, incomingMessage, partial);
         merged.add("message", mergedMessage);
         return merged;
     }
 
     /**
-     * Merge the content array of assistant messages.
+     * Match tools by ID and text within the boundaries they establish. A partial update
+     * can repeat an ID to refresh its payload but cannot move older text across a new tool.
      */
-    private void mergeAssistantContentArray(JsonObject targetMessage, JsonObject incomingMessage) {
+    private void mergeAssistantContentArray(JsonObject targetMessage, JsonObject incomingMessage, boolean partial) {
         JsonArray baseContent = targetMessage.has("content") && targetMessage.get("content").isJsonArray()
             ? targetMessage.getAsJsonArray("content")
             : new JsonArray();
@@ -103,11 +110,11 @@ public class MessageMerger {
                 }
             }
         }
-        if (replaysExistingKey && isCompleteReplay(baseContent, incomingContent)) {
+        if (!partial && replaysExistingKey && isCompleteReplay(baseContent, incomingContent)) {
             targetMessage.add("content", incomingContent.deepCopy());
             return;
         }
-        if (!hasIncomingKey && lastKeyedIdx >= 0 && lastKeyedIdx < baseContent.size() - 1
+        if (!partial && !hasIncomingKey && lastKeyedIdx >= 0 && lastKeyedIdx < baseContent.size() - 1
                 && mergeFullSummary(baseContent, incomingContent)) {
             targetMessage.add("content", baseContent);
             return;
@@ -163,11 +170,12 @@ public class MessageMerger {
                     }
                 }
 
-                // A replay may fill a gap before an existing text, thinking or tool block.
-                int insertAt = replaysExistingKey
+                // A partial update can fill a gap before the next known tool. Only a replay
+                // may use a later text match to move the new tool ahead of existing prose.
+                int insertAt = replaysExistingKey && !partial
                         ? findInsertionIndex(baseContent, incomingContent, i + 1,
                                 unkeyedStartIndex, unkeyedEndExclusive, indexByKey, consumedUnkeyedIndexes)
-                        : baseContent.size();
+                        : Math.max(unkeyedStartIndex, unkeyedEndExclusive);
                 if (insertAt < baseContent.size()) {
                     indexByKey.replaceAll((id, index) -> index >= insertAt ? index + 1 : index);
                 }
@@ -249,8 +257,11 @@ public class MessageMerger {
         return defaultEnd;
     }
 
-    // Prefer the snapshot's own order only when every old block is accounted for.
-    // A prefix alone cannot tell which side of a missing tool a text block belongs to.
+    /**
+     * Accept an unmarked replay when all previous blocks occur in order and tool IDs are unique.
+     * Only the previous trailing text may grow. It can be followed by more tools in the replay,
+     * so keep scanning after the match to reject duplicate IDs.
+     */
     private boolean isCompleteReplay(JsonArray base, JsonArray incoming) {
         if (incoming.size() < base.size()) {
             return false;
@@ -270,11 +281,36 @@ public class MessageMerger {
                 continue;
             }
             JsonObject previous = base.get(next).getAsJsonObject();
-            if (key != null ? key.equals(getContentBlockKey(previous)) : block.equals(previous)) {
+            if (key != null ? key.equals(getContentBlockKey(previous))
+                    : matchesReplayBlock(previous, block, next == base.size() - 1)) {
                 next++;
             }
         }
         return next == base.size();
+    }
+
+    /** Keep closed segments exact, allowing only a redundant thinking mirror or growth of the active text. */
+    private boolean matchesReplayBlock(JsonObject previous, JsonObject incoming, boolean tail) {
+        if (previous.equals(incoming)) {
+            return true;
+        }
+        if (getContentBlockKey(previous) != null) {
+            return false;
+        }
+        if ("thinking".equals(getContentBlockType(previous)) && previous.has("text") != incoming.has("text")) {
+            // Streamed thoughts mirror thinking in text. Compare every other field, including signatures.
+            JsonObject mirrored = (previous.has("text") ? previous : incoming).deepCopy();
+            JsonObject plain = previous.has("text") ? incoming : previous;
+            JsonElement mirror = mirrored.remove("text");
+            return mirror.equals(mirrored.get("thinking")) && mirrored.equals(plain);
+        }
+        if (!tail || !"text".equals(getContentBlockType(previous)) || !"text".equals(getContentBlockType(incoming))) {
+            return false;
+        }
+        // In [t, "A", u, "A more!", v], only "A more!" extends the old tail "A more".
+        String prefix = getTextContent(previous);
+        String updated = getTextContent(incoming);
+        return !prefix.isEmpty() && updated.length() > prefix.length() && updated.startsWith(prefix);
     }
 
     // A full unkeyed summary can extend sealed text only if every segment, including the tail, aligns.
