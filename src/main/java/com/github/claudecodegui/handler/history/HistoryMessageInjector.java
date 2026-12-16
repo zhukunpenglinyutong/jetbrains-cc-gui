@@ -980,6 +980,9 @@ public class HistoryMessageInjector {
         private String rootThreadId;
         private String nativeTurnId;
         private final Set<String> questionCalls = new HashSet<>();
+        // Plain function calls awaiting output, and the calls whose MCP receipt already replaced them.
+        private final Map<String, JsonObject> legacyFunctionCalls = new HashMap<>();
+        private final Set<String> recordedMcpCalls = new HashSet<>();
         private final Map<String, CodexKnownExecReplay.Process> processCalls = new java.util.LinkedHashMap<>();
         private final CodexRecordedImageGeneration.Lifecycle generatedImages = new CodexRecordedImageGeneration.Lifecycle();
 
@@ -1204,6 +1207,10 @@ public class HistoryMessageInjector {
                 // The async tool's acknowledgement is not the user's answer.
                 return;
             }
+            if (isToolOutputPayload(recordedPayload) && this.recordedMcpCalls.remove(getStringProperty(recordedPayload, "call_id"))) {
+                // The MCP receipt already supplied this call's result, including its error state.
+                return;
+            }
             List<JsonObject> recordedCommands = CodexKnownExecReplay.readNativeCommand(rawMessage, this.processCalls);
             if (!recordedCommands.isEmpty()) {
                 recordedCommands.forEach(this::acceptConverted);
@@ -1231,7 +1238,20 @@ public class HistoryMessageInjector {
             }
             List<JsonObject> mcp = CodexRecordedMcpToolCall.readMessages(rawMessage);
             if (!mcp.isEmpty()) {
-                mcp.forEach(this::acceptConverted);
+                String id = getStringProperty(mcp.get(0).getAsJsonObject("raw"), "codexItemId");
+                JsonObject legacy = this.legacyFunctionCalls.remove(id);
+                if (legacy == null) {
+                    mcp.forEach(this::acceptConverted);
+                    return;
+                }
+                // A direct call is also recorded as a plain function call without a server or error state.
+                // Replace it where it stands: page collectors keep emitted messages by reference.
+                new ArrayList<>(legacy.keySet()).forEach(legacy::remove);
+                mcp.get(0).entrySet().forEach(entry -> legacy.add(entry.getKey(), entry.getValue()));
+                if (mcp.size() > 1) {
+                    this.recordedMcpCalls.add(id);
+                    this.acceptConverted(mcp.get(1));
+                }
                 return;
             }
             List<JsonObject> dynamic = CodexRecordedDynamicToolCall.readMessages(rawMessage);
@@ -1330,8 +1350,14 @@ public class HistoryMessageInjector {
             }
 
             JsonObject incoming = convertCodexMessageToFrontend(rawMessage);
+            if (callId != null && isToolOutputPayload(payload)) {
+                this.legacyFunctionCalls.remove(callId);
+            }
             if (incoming == null) {
                 return;
+            }
+            if (callId != null && "function_call".equals(payloadType)) {
+                this.legacyFunctionCalls.put(callId, incoming);
             }
             JsonObject raw = incoming.getAsJsonObject("raw");
             if (raw != null) {
