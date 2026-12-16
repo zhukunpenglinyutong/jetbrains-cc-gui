@@ -13,6 +13,8 @@ import { updateCodexReasoningCapabilities } from './utils/codexReasoningCapabili
 import { finishSessionTransition, getSessionTransitionPending, getSessionTransitionToken } from './utils/sessionTransitionState';
 import { clearPendingStreamStart } from './utils/streamLifecycle';
 
+// Persistence timing is covered by useMessageQueue.recovery.test.ts; these tests isolate session transitions.
+vi.mock('./hooks/useQueueRecovery', () => ({ useQueueRecovery: () => ({ enabled: false, ready: false, status: 'unbound', generation: 0, candidates: [], request: vi.fn(), retry: vi.fn() }) }));
 const t = ((key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key) as TFunction;
 vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),

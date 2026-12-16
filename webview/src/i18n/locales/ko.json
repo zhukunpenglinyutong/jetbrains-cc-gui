@@ -87,6 +87,22 @@
     "optional": "선택사항"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "대기열 복구",
+      "saving": "대기열 백업 중…",
+      "saved": "대기열 백업 완료",
+      "unbound": "세션 ID가 할당되면 기록에서 복구할 수 있습니다",
+      "error": "대기열 변경 사항이 백업되지 않았습니다",
+      "retry": "백업 재시도",
+      "available": "복구할 수 있는 대기 중인 작업 {{count}}개",
+      "restore": "대기열로 복원",
+      "discard": "백업 삭제",
+      "resume": "전송 재개",
+      "uncertain": "전송 여부가 불분명합니다. 다시 보내기 전에 기록을 확인하세요",
+      "damaged": "첨부 파일을 사용할 수 없습니다. 백업은 보관되어 있습니다",
+      "requeue": "대기열에 다시 추가",
+      "remove": "제거"
+    },
     "sendMessage": "{{provider}}에게 메시지 보내기",
     "createNewSession": "새 세션 만들기",
     "confirmNewSession": "현재 세션에 메시지가 있습니다. 새 세션을 만드시겠습니까?",

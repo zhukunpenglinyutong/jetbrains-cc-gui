@@ -38,6 +38,7 @@ import com.github.claudecodegui.handler.provider.gemini.GeminiPlanUsageHandler;
 import com.github.claudecodegui.handler.provider.grok.GrokPlanUsageHandler;
 import com.github.claudecodegui.handler.provider.omp.OmpApprovalModeHandler;
 import com.github.claudecodegui.handler.provider.omp.OmpPlanUsageHandler;
+import com.github.claudecodegui.handler.QueueRecoveryHandler;
 import com.github.claudecodegui.handler.RewindHandler;
 import com.github.claudecodegui.handler.SessionHandler;
 import com.github.claudecodegui.handler.SettingsHandler;
@@ -212,6 +213,7 @@ public class ChatWindowDelegate {
     // Reference to the SettingsHandler for clean theme-callback unregistration on dispose.
     private com.github.claudecodegui.handler.SettingsHandler settingsHandler;
     private volatile ClipboardHandler clipboardHandler;
+    private QueueRecoveryHandler queueRecoveryHandler;
 
     public ChatWindowDelegate(DelegateHost host) {
         this(host, runnable -> ApplicationManager.getApplication().invokeLater(runnable));
@@ -687,6 +689,8 @@ public class ChatWindowDelegate {
         messageDispatcher.registerHandler(new SessionHandler(handlerContext,
                 () -> host.getPermissionHandler().clearPendingRequests()));
         messageDispatcher.registerHandler(new ContextHandler(handlerContext));
+        queueRecoveryHandler = new QueueRecoveryHandler(handlerContext);
+        messageDispatcher.registerHandler(queueRecoveryHandler);
         messageDispatcher.registerHandler(new FileExportHandler(handlerContext));
         messageDispatcher.registerHandler(new DiffHandler(handlerContext));
         messageDispatcher.registerHandler(new PromptEnhancerHandler(handlerContext));
@@ -1277,6 +1281,10 @@ public class ChatWindowDelegate {
                 observedExecutionOwner.setExecutionChangeListener(null);
                 observedExecutionOwner = null;
             }
+        }
+        if (queueRecoveryHandler != null) {
+            queueRecoveryHandler.dispose();
+            queueRecoveryHandler = null;
         }
         ClipboardHandler handler = this.clipboardHandler;
         this.clipboardHandler = null;

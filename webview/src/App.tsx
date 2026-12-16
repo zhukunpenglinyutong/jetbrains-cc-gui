@@ -87,7 +87,7 @@ const App = () => {
     startupHistoryLoadState,
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef, isUserAtBottomRef,
     fileUndo, handleKeepAll,
-    handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    handleSubmit, interruptSession, messageQueue, queueRecovery, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
     requeueMessageQueue,
     canSteer, handleSteerFromQueue,
     handleSendQueuedMessage,
@@ -214,6 +214,7 @@ const App = () => {
           onAutoOpenFileEnabledChange={model.handleAutoOpenFileEnabledChange}
           onLongContextChange={model.handleLongContextChange}
           messageQueue={messageQueue}
+          queueRecovery={queueRecovery}
           onRemoveFromQueue={dequeueMessage}
           onSendFromQueue={handleSendQueuedMessage}
           onEditFromQueue={handleEditQueuedMessage}

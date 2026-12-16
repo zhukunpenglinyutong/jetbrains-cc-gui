@@ -412,7 +412,7 @@ describe('steerCallbacks state machine', () => {
     });
     act(() => { hook.result.current.setLoading(false); });
 
-    expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued', undefined);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued', undefined, {});
     // A delivered steer row is removed; only steering / failed rows remain.
     expect(hook.result.current.queue.queue.map(item => item.content)).toEqual(['steering', 'failed']);
   });
