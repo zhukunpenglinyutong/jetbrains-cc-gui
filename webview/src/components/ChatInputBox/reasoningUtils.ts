@@ -32,7 +32,8 @@ function resolveClaudeEffortModel(selectedModel?: string): { id: string; gateway
 
 function hasConfiguredClaudeMapping(selectedModel?: string): boolean {
   const mapping = readClaudeModelMapping();
-  const key = MODEL_ID_TO_MAPPING_KEY[strip1MContextSuffix(selectedModel?.trim()).toLowerCase()];
+  const normalized = strip1MContextSuffix(selectedModel?.trim()).toLowerCase();
+  const key = Object.hasOwn(MODEL_ID_TO_MAPPING_KEY, normalized) ? MODEL_ID_TO_MAPPING_KEY[normalized] : undefined;
   return !!((key && mapping[key]?.trim()) || mapping.main?.trim());
 }
 
@@ -76,8 +77,16 @@ function normalizeClaudeCapabilityModelId(value: string): string {
  * `*` matches every model. A `-` prefix explicitly disables a flag, while an
  * omitted flag leaves the earlier answer unchanged.
  */
+let cachedCapabilitiesRaw: string | undefined;
+let cachedCapabilitiesRules: ClaudeCapabilityRule[] = [];
+
 function parseClaudeModelCapabilities(raw?: string): ClaudeCapabilityRule[] {
-  if (!raw?.trim()) return [];
+  if (raw === cachedCapabilitiesRaw) return cachedCapabilitiesRules;
+  cachedCapabilitiesRaw = raw;
+  if (!raw?.trim()) {
+    cachedCapabilitiesRules = [];
+    return cachedCapabilitiesRules;
+  }
   const rules: ClaudeCapabilityRule[] = [];
   for (const part of raw.split(';')) {
     const separator = part.indexOf('=');
@@ -91,12 +100,14 @@ function parseClaudeModelCapabilities(raw?: string): ClaudeCapabilityRule[] {
       const normalized = token.trim().toLowerCase();
       if (!normalized) continue;
       const disabled = normalized.startsWith('-');
-      const flag = CAPABILITY_FLAG_NAMES[disabled ? normalized.slice(1) : normalized];
+      const name = disabled ? normalized.slice(1) : normalized;
+      const flag = Object.hasOwn(CAPABILITY_FLAG_NAMES, name) ? CAPABILITY_FLAG_NAMES[name] : undefined;
       if (flag) flags.push({ flag, enabled: !disabled });
     }
     if (flags.length > 0) rules.push({ pattern, prefix, flags });
   }
-  return rules;
+  cachedCapabilitiesRules = rules;
+  return cachedCapabilitiesRules;
 }
 
 function capabilityRuleMatches(rule: ClaudeCapabilityRule, id: string): boolean {
@@ -107,15 +118,16 @@ function capabilityRuleMatches(rule: ClaudeCapabilityRule, id: string): boolean 
 /** Custom models can be selected directly or through their built-in Claude slot. */
 function capabilityModelIds(selectedModel?: string): string[] {
   if (!selectedModel?.trim()) return [];
+  const normalized = normalizeClaudeCapabilityModelId(selectedModel);
   const ids = new Set<string>();
-  ids.add(normalizeClaudeCapabilityModelId(selectedModel));
+  ids.add(normalized);
   ids.add(resolveClaudeEffortModel(selectedModel).id);
   const mapping = readClaudeModelMapping();
-  const key = MODEL_ID_TO_MAPPING_KEY[normalizeClaudeCapabilityModelId(selectedModel)];
+  const key = Object.hasOwn(MODEL_ID_TO_MAPPING_KEY, normalized) ? MODEL_ID_TO_MAPPING_KEY[normalized] : undefined;
   const mapped = key ? mapping[key] : mapping.main?.trim();
   if (mapped && !key) {
     // `main` is a fallback for built-in aliases, not a rename of custom ids.
-    if (!normalizeClaudeCapabilityModelId(selectedModel).includes('/')) {
+    if (!normalized.includes('/')) {
       ids.add(normalizeClaudeCapabilityModelId(mapped));
     }
   } else if (mapped) {
