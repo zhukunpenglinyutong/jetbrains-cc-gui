@@ -84,6 +84,7 @@ export const PermissionsPanel = ({ currentProvider, basicActions }: SettingsTabP
       codexSandboxSource={basicActions.codexSandboxSource}
       codexSandboxDesired={basicActions.codexSandboxDesired}
       codexSandboxEffective={basicActions.codexSandboxEffective}
+      codexSuggestModeEnforced={basicActions.codexSuggestModeEnforced}
       codexSandboxConflict={basicActions.codexSandboxConflict}
       onCodexSandboxModeChange={basicActions.handleCodexSandboxModeChange}
     />

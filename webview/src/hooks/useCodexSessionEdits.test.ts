@@ -1,7 +1,8 @@
 import { act, renderHook } from '@testing-library/react';
 import { useCodexSessionEdits } from './useCodexSessionEdits';
+import { useFileChanges } from './useFileChanges';
 import { sendToJava } from '../utils/bridge';
-import type { ClaudeMessage } from '../types';
+import type { ClaudeContentBlock, ClaudeMessage } from '../types';
 
 vi.mock('../utils/bridge', () => ({ sendToJava: vi.fn() }));
 const edit = (id: string, path: string): ClaudeMessage => ({ type: 'assistant', raw: {
@@ -9,6 +10,19 @@ const edit = (id: string, path: string): ClaudeMessage => ({ type: 'assistant', 
     input: { status: 'completed', changes: [{ path, kind: 'add', diff: '+created' }] } }] },
 } });
 const request = () => vi.mocked(sendToJava).mock.calls.at(-1)![1] as { requestId: string };
+const mcp = (turn: string, thread = 'session-a'): ClaudeMessage[] => {
+  const meta = { codexThreadId: thread, codexTurnId: turn, codexItemType: 'mcpToolCall' };
+  return [
+    { type: 'assistant', raw: { ...meta, type: 'assistant', codexItemId: 'shared', message: { content: [
+      { type: 'tool_use', id: 'shared', name: 'apply_patch', input: { server: 'jetbrains', arguments: {
+        projectPath: '/proj', patch: '*** Begin Patch\n*** Add File: ' + turn + '.ts\n+created\n*** End Patch',
+      } } },
+    ] } } },
+    { type: 'user', raw: { ...meta, type: 'user', codexItemId: 'shared:result', message: { content: [
+      { type: 'tool_result', tool_use_id: 'shared', is_error: false, content: '' },
+    ] } } },
+  ];
+};
 const deliver = (requestId: string, threadId: string, messages: ClaudeMessage[]) => act(() => {
   window.dispatchEvent(new CustomEvent('codex-native-data', { detail: { requestType: 'codex_native_read_thread',
     requestId, thread: { id: threadId }, fileChangeMessages: messages.map(message => message.raw) } }));
@@ -16,6 +30,39 @@ const deliver = (requestId: string, threadId: string, messages: ClaudeMessage[])
 
 describe('whole-session Codex edits', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('restores older MCP edits in order, retaining one receipt per turn when the visible page grows', () => {
+    const recent = mcp('recent');
+    const earlier = [edit('first', '/first.ts'), ...mcp('older'), edit('middle', '/middle.ts')];
+    const { result, rerender } = renderHook((visible: ClaudeMessage[]) => {
+      const messages = useCodexSessionEdits('codex', 'session-a', visible, false);
+      const ledger = useFileChanges({ messages, currentProvider: 'codex', getContentBlocks: message =>
+        (typeof message.raw === 'object' ? message.raw.message?.content : []) as ClaudeContentBlock[] });
+      return { messages, ledger };
+    }, { initialProps: recent });
+    deliver(request().requestId, 'session-a', [...mcp('wrong', 'session-b'), ...earlier, ...recent]);
+    expect(result.current.messages).toEqual([...earlier, ...recent]);
+    expect(result.current.ledger.map(file => file.filePath)).toEqual(['/first.ts', '/middle.ts', '/proj/older.ts', '/proj/recent.ts']);
+    rerender([...earlier, ...recent]);
+    expect(result.current.messages).toEqual([...earlier, ...recent]);
+    expect(result.current.ledger.flatMap(file => file.operations)).toHaveLength(4);
+  });
+
+  it('never lends a snapshot receipt to a revised visible MCP call', () => {
+    const visible = mcp('recent').slice(0, 1);
+    const { result } = renderHook(() => useCodexSessionEdits('codex', 'session-a', visible, false));
+    deliver(request().requestId, 'session-a', mcp('recent'));
+    expect(result.current).toEqual(visible);
+  });
+
+  it.each([{ codexItemId: 'other:result' }, { codexThreadId: 'session-b' }, { codexTurnId: 'other' }])(
+    'ignores a receipt from another native item even when the tool id matches (%j)', metadata => {
+      const [call, receipt] = mcp('recent');
+      const { result } = renderHook(() => useCodexSessionEdits('codex', 'session-a', [], false));
+      if (typeof receipt.raw === 'object') Object.assign(receipt.raw, metadata);
+      deliver(request().requestId, 'session-a', [call, receipt]);
+      expect(result.current).toEqual([]);
+    });
 
   it('retains edits before the loaded page, deduplicates live snapshots and refreshes after a turn', () => {
     const recent = edit('recent', '/recent.ts');

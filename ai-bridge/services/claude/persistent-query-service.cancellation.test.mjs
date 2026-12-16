@@ -260,3 +260,72 @@ test('cleanup timeout does not hold either Stop or the original send indefinitel
   assert.equal((await sending).outcome, 'failed');
   closing.resolve();
 });
+
+// ============================================================================
+// D11 — Stop during the result's settleSteersOnResult cancel loop
+// ============================================================================
+
+test('Stop during result settle emits no success:true and exactly one terminal per steer', { timeout: 10000 }, async () => {
+  const logLines = [];
+  const daemonEvents = [];
+  const originalLog = console.log;
+  const originalWrite = process.stdout._originalStdoutWrite;
+  console.log = (...args) => { logLines.push(args); };
+  process.stdout._originalStdoutWrite = (str) => {
+    try { daemonEvents.push(JSON.parse(str)); } catch (_) { /* ignore non-JSON */ }
+    return true;
+  };
+
+  try {
+    const created = deferred();
+    let query;
+    __testing.setQueryFn((args) => {
+      query = createScriptedQuery(args); // no script: pend until we deliver the result
+      Object.assign(query, {
+        interrupt: async () => {},
+        // Stop lands while settleSteersOnResult awaits this cancel.
+        cancelAsyncMessage: async () => { __testing.abortCurrentTurn(); return true; },
+      });
+      created.resolve();
+      return query;
+    });
+    const params = { sessionId: 'd11-session', runtimeSessionEpoch: 'd11-epoch', message: 'go', cwd: process.cwd() };
+    const sending = sendMessagePersistent(params);
+    await created.promise;
+    await query.waitForInput();
+    for (let i = 0; i < 1000 && !__testing.getActiveTurnRuntime()?.steerWindowOpen; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    const runtime = __testing.getActiveTurnRuntime();
+    runtime.pendingSteers = new Map([
+      ['d11-uuid-a', { steerId: 'd11-attempt-a', steerUuid: 'd11-uuid-a' }],
+      ['d11-uuid-b', { steerId: 'd11-attempt-b', steerUuid: 'd11-uuid-b' }],
+    ]);
+    runtime.settledSteerUuids = new Set();
+
+    // Drive a success result; the steer settle path awaits cancel, during which
+    // the mock fires Stop.
+    query.channel.enqueue({ type: 'result', subtype: 'success', is_error: false, result: 'done' });
+    await sending;
+
+    // No success:true anywhere in the streamed output.
+    const successTrue = logLines.some(args => {
+      try { return JSON.parse(args[0]).success === true; } catch (_) { return false; }
+    });
+    assert.equal(successTrue, false, 'a Stop during result settle must not emit success:true');
+
+    const steerEvents = daemonEvents.filter(e => e.event === 'steer_result');
+    assert.equal(steerEvents.length, 2, 'exactly one terminal per steer');
+    for (const uuid of ['d11-uuid-a', 'd11-uuid-b']) {
+      const forUuid = steerEvents.filter(e => e.steerUuid === uuid);
+      assert.equal(forUuid.length, 1, `${uuid} must have exactly one terminal`);
+      assert.equal(forUuid[0].status, 'undelivered');
+      assert.equal(forUuid[0].reason, 'aborted');
+    }
+    assert.deepEqual(steerEvents.map(e => e.steerId).sort(), ['d11-attempt-a', 'd11-attempt-b']);
+  } finally {
+    console.log = originalLog;
+    if (originalWrite === undefined) delete process.stdout._originalStdoutWrite;
+    else process.stdout._originalStdoutWrite = originalWrite;
+  }
+});

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 export function getBlockMap(turnState, key) {
   if (!(turnState[key] instanceof Map)) {
     turnState[key] = new Map();
@@ -34,6 +36,48 @@ function isPrefixRelated(existing, incoming) {
     || incoming.startsWith(existing);
 }
 
+/**
+ * Hold at most one ambiguous live fragment per turn. A strict extension may
+ * repeat a phrase or begin a cumulative stream. Exact repeats never wait.
+ */
+export function deferAmbiguousDelta(turnState, { kind, index, text }) {
+  const blockIndex = getBlockIndex(index);
+  const key = modeKey(kind, blockIndex);
+  const mode = getModeMap(turnState).get(key);
+  if (mode === 'snapshot') return false;
+  const blocks = kind === 'thinking' ? turnState.thinkingBlockContentByIndex : turnState.textBlockContentByIndex;
+  const previous = blocks?.get(blockIndex);
+  if (!previous || text.length <= previous.length || !text.startsWith(previous)) return false;
+  turnState.pendingStreamDelta = { kind, index: blockIndex, text, previous, mode };
+  return true;
+}
+
+/**
+ * Resolve the held fragment before emitting the next event. Only a growing
+ * payload in the same block can switch an incremental stream to cumulative.
+ * At a boundary, keep the established mode or treat a first extension as a snapshot.
+ */
+export function takePendingDelta(turnState, next) {
+  const pending = turnState.pendingStreamDelta;
+  if (!pending) return;
+  turnState.pendingStreamDelta = null;
+  const { kind, index, text, previous, mode } = pending;
+  const sameBlock = next && next.kind === kind && getBlockIndex(next.index) === index;
+  const grows = sameBlock && next.text.length > text.length && next.text.startsWith(text);
+  // Allow a corrective rewrite of a first snapshot that retains the opening.
+  const firstSnapshot = !mode && (!sameBlock || next.text.startsWith(previous));
+  const key = modeKey(kind, index);
+  if (grows || firstSnapshot) {
+    getModeMap(turnState).set(key, 'snapshot');
+    // The SDK concatenates raw live payloads into its assistant message. Keep
+    // a digest only for cumulative blocks, where that copy can be quadratic.
+    getPayloadMap(turnState, 'rawStreamHashes').set(key, createHash('sha256').update(previous, 'utf16le'));
+  } else {
+    getModeMap(turnState).set(key, 'incremental');
+  }
+  return pending;
+}
+
 function computeNovelDelta(previous, incoming, mode, origin) {
   if (!incoming) {
     return { novel: '', next: previous, mode };
@@ -42,8 +86,14 @@ function computeNovelDelta(previous, incoming, mode, origin) {
     return { novel: incoming, next: incoming, mode };
   }
 
-  // Cumulative-snapshot path: incoming is previous + new content. Confirms the
-  // block is in snapshot mode for any subsequent corrective rewrites.
+  // A lone prefix match cannot override an incremental stream. Assistant
+  // snapshots still use the replay and tail-fill path below.
+  if (origin === 'stream' && mode === 'incremental') {
+    return { novel: incoming, next: previous + incoming, mode };
+  }
+
+  // A full assistant message can fill a missing tail without changing the
+  // protocol of a confirmed incremental stream.
   //
   // Special case `incoming === previous` (novel === ''): meaning depends on
   // which path the caller is on, distinguished by `origin`:
@@ -67,12 +117,12 @@ function computeNovelDelta(previous, incoming, mode, origin) {
   if (incoming.startsWith(previous)) {
     const novel = incoming.slice(previous.length);
     if (!novel) {
-      if (origin === 'snapshot' || mode === 'snapshot' || mode === 'incremental') {
+      if (origin === 'snapshot' || mode === 'snapshot') {
         return { novel: '', next: previous, mode };
       }
       return { novel: incoming, next: previous + incoming, mode };
     }
-    return { novel, next: incoming, mode: 'snapshot' };
+    return { novel, next: incoming, mode: mode === 'incremental' ? mode : 'snapshot' };
   }
 
   // Stale replay: incoming is fully contained at the start or end of previous.
@@ -161,6 +211,7 @@ export function normalizeStreamDelta(turnState, kind, index, incoming, origin = 
     : computeNovelDelta(previous, text, mode, origin);
   blockMap.set(blockIndex, result.next);
   if (origin === 'stream' && text) {
+    turnState.rawStreamHashes?.get(mKey)?.update(text, 'utf16le');
     streamPayloads.set(mKey, text);
     // Per-message, not per-block: content_block_start resets the block maps, and
     // Claude Code snapshots number blocks from 0 while stream events do not.
@@ -187,7 +238,7 @@ export function normalizeStreamDelta(turnState, kind, index, incoming, origin = 
  * the substring either mis-slices or silently drops the change. computeNovelDelta
  * absorbs that case in snapshot mode and keeps the block map single-sourced.
  *
- * Returns the novel delta to emit plus `hadPrevious` (whether the block already
+ * Returns the resolved block text, novel delta and `hadPrevious` (whether the block already
  * held streamed content before this snapshot) and `kindStreamed` (whether this
  * kind got any live delta since message_start) — the gates the tail-fill fix
  * depends on. IO and emit-gating stay with the caller so this stays pure.
@@ -196,10 +247,16 @@ export function resolveSnapshotDelta(turnState, kind, index, snapshot) {
   const key = kind === 'thinking' ? 'thinkingBlockContentByIndex' : 'textBlockContentByIndex';
   const blockMap = getBlockMap(turnState, key);
   const blockIndex = getBlockIndex(index);
-  const hadPrevious = (blockMap.get(blockIndex) || '').length > 0;
-  const delta = normalizeStreamDelta(turnState, kind, index, snapshot, 'snapshot');
+  const previous = blockMap.get(blockIndex) || '';
+  const wireHash = turnState.rawStreamHashes?.get(modeKey(kind, blockIndex));
+  // Repeated text can make the raw SDK replay look like a valid extension
+  // (e.g. "a", "aa", "aaa" replayed as "aaaaaa"). Ignore only an exact match.
+  const rawReplay = wireHash && typeof snapshot === 'string' && snapshot.length > previous.length
+    && wireHash.copy().digest().equals(createHash('sha256').update(snapshot, 'utf16le').digest());
+  const text = rawReplay ? previous : snapshot;
+  const delta = normalizeStreamDelta(turnState, kind, index, text, 'snapshot');
   const kindStreamed = turnState.streamedKindsThisMessage?.has(kind) === true;
-  return { delta, hadPrevious, kindStreamed };
+  return { delta, hadPrevious: previous.length > 0, kindStreamed, text };
 }
 
 /**
@@ -281,6 +338,8 @@ export function prepareAssistantSnapshotBlock(turnState, kind, index, incoming, 
  * is owned by the caller's usage bookkeeping.
  */
 export function resetTurnBlockState(turnState) {
+  turnState.pendingStreamDelta = null;
+  turnState.rawStreamHashes = new Map();
   turnState.textBlockContentByIndex = new Map();
   turnState.thinkingBlockContentByIndex = new Map();
   turnState.blockStreamModeByKey = new Map();

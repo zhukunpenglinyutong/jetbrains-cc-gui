@@ -118,7 +118,35 @@
       "reorderHint": "Arraste para reordenar ou use as setas após focar",
       "mergedIntoDraft": "A mensagem na fila foi adicionada ao rascunho atual",
       "attachmentsNotRestored": "Os anexos da mensagem na fila não foram restaurados",
-      "editBlockedAttachments": "Seus anexos não podem ser restaurados aqui, a mensagem permanece na fila"
+      "editBlockedAttachments": "Seus anexos não podem ser restaurados aqui, a mensagem permanece na fila",
+      "steerNow": "Inserir no turno em execução",
+      "steerLabel": "Inserir mensagem {{position}} no turno",
+      "steering": "Inserindo neste turno…",
+      "steered": "Inserido neste turno",
+      "requeueNow": "Colocar de volta na fila",
+      "requeueConfirm": "Esta mensagem pode já ter sido executada. Colocá-la de volta na fila pode executá-la uma segunda vez. Continuar?",
+      "steer": "Inserir no turno em execução",
+      "requeue": "Colocar de volta na fila",
+      "requeueLabel": "Colocar a mensagem {{position}} de volta na fila"
+    },
+    "steer": {
+      "badgeDeferred": "Um turno separado foi iniciado",
+      "badgeUnconfirmed": "Enviado, não confirmado",
+      "badgeSteered": "Inserido neste turno",
+      "badgePending": "Inserindo neste turno…",
+      "undelivered": "A mensagem inserida não foi entregue. Ela permanece na fila para você enviá-la de novo.",
+      "rejected": {
+        "no_active_turn": "Não há nenhum turno em execução para inserir esta mensagem.",
+        "session_mismatch": "A sessão mudou antes que esta mensagem pudesse ser inserida.",
+        "runtime_closed": "O runtime do Claude fechou antes de inserir esta mensagem.",
+        "unsupported_cli_version": "Esta versão da CLI do Claude não insere mensagens em um turno em execução.",
+        "invalid_steer_id": "A solicitação de inserção foi rejeitada por estar malformada.",
+        "invalid_session": "A sessão não estava pronta para esta inserção.",
+        "attachment_limit": "Anexos demais para inserir em um turno em execução (limite 10).",
+        "message_too_large": "Esta mensagem é grande demais para ser inserida em um turno em execução.",
+        "unsupported_provider": "Este provedor não pode inserir mensagens em um turno em execução.",
+        "duplicate_steer_id": "Esta mensagem já foi inserida no turno em execução, não repita."
+      }
     },
     "closePreview": "Fechar visualização",
     "loadingDropdown": "Carregando...",
@@ -178,8 +206,10 @@
     "streamingConnected": "{{provider}} conectado, entendendo sua pergunta",
     "showEarlierMessages": "Mostrar {{count}} mensagens anteriores",
     "directory": {
+      "earlier": "Carregar turnos anteriores",
       "title": "Lista de perguntas",
-      "search": "Buscar perguntas"
+      "search": "Buscar perguntas",
+      "return": "Turno {{number}} · Voltar às mensagens mais recentes"
     },
     "showEarlierTurns": "Mostrar {{count}} turnos anteriores (restam {{remaining}} carregados)",
     "loadEarlierTurns": "Carregar {{count}} turnos anteriores do disco (restam {{remaining}} de {{total}})",
@@ -217,7 +247,6 @@
       "nativeInProgress": "Compactando contexto",
       "nativeFailed": "Falha na compactação",
       "nativeInterrupted": "Compactação interrompida",
-      "writerOccupied": "O bloqueio nativo de escrita desta conversa está ocupado. Ele pode estar retido pelo ambiente de execução deste plugin ou por outro processo do Codex. Verifique se a conversa continua carregada em outra janela ou em segundo plano.",
       "manual": "Manual",
       "auto": "Automática",
       "timeUnknown": "Hora desconhecida",
@@ -498,6 +527,12 @@
         "unit": "segundos",
         "hint": "Defina o tempo limite para os diálogos de perguntas do Claude e os diálogos de solicitação de permissão (30~3600 segundos). Após o tempo limite, o diálogo será fechado automaticamente e o Claude continuará."
       },
+      "ideBackground": {
+        "label": "Usar a imagem de fundo do IDEA",
+        "enabled": "Ativado",
+        "disabled": "Desativado",
+        "hint": "Exibe a imagem de fundo do IDEA no chat. Se nenhuma imagem estiver definida, o chat usa a cor de fundo configurada."
+      },
       "chatBgColor": {
         "label": "Plano de Fundo do Chat",
         "custom": "Personalizado",
@@ -666,7 +701,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "O modo Sugerir usa acesso somente leitura e solicita aprovação antes de editar arquivos. A configuração salva da sandbox ({{mode}}) pode mudar ao trocar de modo."
     },
     "commit": {
       "title": "IA para Commits",
@@ -1221,7 +1257,38 @@
       "idleReapDisabled": "Desativado"
     },
     "cli": {
-      "hint": "These CLIs must be installed and configured in your system terminal. The plugin only detects installation status and version — it will never install them for you. Confirm each CLI works in the terminal before coming back here to use it.",
+      "hint": "Instale e configure as CLIs no terminal. O Codex instalado pelo Homebrew pode ser atualizado com um clique.",
+      "update": {
+        "auto": "Avisar no chat sobre atualizações (a cada 6 h)",
+        "check": "Verificar atualizações",
+        "available": "Atualização da CLI disponível",
+        "how": "Ver como",
+        "skip": "Pular esta versão",
+        "later": "Lembrar em 24 horas",
+        "current": "Nenhuma versão estável mais recente que v{{version}}",
+        "failed": "Não foi possível verificar. Tente novamente mais tarde.",
+        "guide": "As versões vêm do npm. Outros canais podem demorar mais. Quando as tarefas terminarem, atualize no terminal pelo método de instalação original.",
+        "newRelease": "Atualização de {{name}} disponível",
+        "now": "Atualizar",
+        "after": "Após a resposta",
+        "cancelQueue": "Cancelar",
+        "more": "Mais opções de atualização",
+        "details": "Detalhes da atualização",
+        "disable": "Desativar lembretes",
+        "settings": "Configurações da CLI",
+        "restore": "Restaurar lembretes",
+        "queued": "Atualização agendada",
+        "wait": "Começa ao terminar a resposta",
+        "installing": "Atualizando {{name}}",
+        "verifying": "Verificando a nova versão",
+        "updated": "{{name}} atualizado",
+        "nextLaunch": "v{{version}} · Na próxima execução da CLI",
+        "installFailed": "Falha ao atualizar {{name}}",
+        "busy": "Codex ocupado. Tente novamente mais tarde.",
+        "changed": "A instalação mudou. Verifique novamente.",
+        "verifyFailed": "Não foi possível confirmar a versão. Tente novamente ou veja os detalhes.",
+        "brewGuide": "O Homebrew atualizará o Codex. A conversa e o rascunho serão mantidos. A nova versão será usada na próxima execução da CLI."
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1986,6 +2053,7 @@
     "listFiles": "Listar Arquivos",
     "findFile": "Encontrar Arquivo",
     "todoList": "Lista de Tarefas",
+    "previewOnly": "Apenas prévia",
     "editFileTitle": "Editar Arquivo",
     "clickToOpen": "Clique para abrir {{filePath}}",
     "refreshFileInIdea": "Atualizar arquivo no IDEA",
@@ -2408,8 +2476,8 @@
   "codexModes": {
     "default": {
       "label": "Sugerir (aprovação)",
-      "tooltip": "Codex approval_policy=on-request – solicita antes de editar arquivos ou executar comandos shell.",
-      "description": "Opção mais segura. Cada escrita ou comando requer sua aprovação."
+      "tooltip": "Sandbox read-only do Codex + approval_policy=on-request – solicita aprovação antes de editar arquivos; comandos somente leitura podem ser executados sem confirmação e algumas escritas via shell podem ser negadas diretamente.",
+      "description": "Opção mais segura. Solicita aprovação antes de editar arquivos; comandos somente leitura executam sem confirmação e algumas escritas via shell podem ser negadas diretamente."
     },
     "plan": {
       "label": "Modo Plano",

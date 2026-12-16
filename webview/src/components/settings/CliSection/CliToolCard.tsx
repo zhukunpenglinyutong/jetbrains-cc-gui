@@ -6,6 +6,7 @@ import {
   type CliToolStatus,
 } from '../../../types/cliTool';
 import { CliCardDetails } from './CliCardMeta';
+import { CliUpdateControl } from '../../CliUpdate';
 import CliToolMain from './CliToolMain';
 import CliToolActions from './CliToolActions';
 import styles from './style.module.less';
@@ -68,6 +69,7 @@ const CliToolCard = ({
       </div>
       <CliCardDetails id={detailsId} expanded={expanded} description={description} path={path}>
         {extraDetails}
+        {installed && <CliUpdateControl key={status?.version} tool={tool} />}
         <div className={styles.cliLinks}>
           {installed ? (
             <button type="button" className={styles.linkBtn} onClick={() => onOpenInstall(tool.id)}>

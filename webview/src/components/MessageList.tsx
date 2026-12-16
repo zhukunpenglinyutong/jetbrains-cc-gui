@@ -5,6 +5,7 @@ import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResul
 import { sendBridgeEvent } from '../utils/bridge';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import { MessageItem } from './MessageItem';
+import type { DirectoryPage } from '../hooks/useHistoryDirectory';
 import { ActivityChoices, activityTimeline, assistantLayout, type AssistantLayout } from './MessageItem/activityTimeline';
 import WaitingIndicator from './WaitingIndicator';
 import { ContextMenu } from './ContextMenu';
@@ -31,6 +32,7 @@ function isHumanUserMessage(message: ClaudeMessage): boolean {
     typeof nestedMessage === 'object' && nestedMessage !== null ? nestedMessage.content : undefined
   );
 
+  if (message.steered || raw?.steered === true || raw?.isCompactSummary || raw?.isMeta || raw?.toolUseResult) return false;
   if (Array.isArray(rawContent)) {
     return rawContent.some((block) => block
       && typeof block === 'object'
@@ -84,6 +86,7 @@ function getMessageToolResultSignature(
 export interface TurnWindow {
   startIndexes: readonly number[];
   hiddenTurns: number;
+  page?: DirectoryPage;
 }
 
 interface MessageListProps {
@@ -101,6 +104,8 @@ interface MessageListProps {
   extractMarkdownContent: (message: ClaudeMessage) => string;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   onMessageNodeRef?: (id: string, node: HTMLDivElement | null) => void;
+  historyTurn?: React.ReactNode;
+  earlierPromptCount?: number;
   onTurnWindowChange?: (turns: TurnWindow) => void;
   onNavigateToProviderSettings?: () => void;
   onNavigateToDependencySettings?: () => void;
@@ -124,6 +129,8 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   extractMarkdownContent,
   messagesEndRef,
   onMessageNodeRef,
+  historyTurn,
+  earlierPromptCount,
   onTurnWindowChange,
   onNavigateToProviderSettings,
   onNavigateToDependencySettings,
@@ -132,6 +139,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
 }, ref) {
   const [revealedTurnCount, setRevealedTurnCount] = useState(0);
   const [historyPageInfo, setHistoryPageInfo] = useState<CodexHistoryPageInfo | null>(null);
+  const [directoryRevision, setDirectoryRevision] = useState(0);
   const [loadingEarlierHistory, setLoadingEarlierHistory] = useState(false);
   const loadingEarlierHistoryRef = useRef(false);
 
@@ -196,9 +204,21 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
       setLoadingEarlierHistory(false);
       loadingEarlierHistoryRef.current = false;
     };
+    let previous = cached?.sessionId === currentSessionId ? cached : undefined;
+    const clearPages = () => {
+      previous = undefined;
+      setHistoryPageInfo(null);
+      setRevealedTurnCount(0);
+      setDirectoryRevision(value => value + 1);
+      finishPage();
+    };
     const handlePageInfo = (event: Event) => {
       const info = (event as CustomEvent<CodexHistoryPageInfo>).detail;
       if (info?.sessionId !== currentSessionId) return;
+      if (info.cursorReset || info.mode === 'replace' || (previous && info.fromTurn > previous.fromTurn)) {
+        setDirectoryRevision(value => value + 1);
+      }
+      previous = info;
       setHistoryPageInfo(info);
       finishPage();
     };
@@ -208,9 +228,11 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     };
     const infoEvent = `${historyProvider}-history-page-info`;
     const errorEvent = `${historyProvider}-history-page-error`;
+    window.addEventListener('history-pages-cleared', clearPages);
     window.addEventListener(infoEvent, handlePageInfo);
     window.addEventListener(errorEvent, handlePageError);
     return () => {
+      window.removeEventListener('history-pages-cleared', clearPages);
       window.removeEventListener(infoEvent, handlePageInfo);
       window.removeEventListener(errorEvent, handlePageError);
     };
@@ -242,6 +264,8 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
   const nextTurnCount = Math.min(REVEAL_TURN_PAGE_SIZE, hiddenTurnCount);
 
   const canLoadEarlierFromDisk = historyPageInfo?.hasMore === true;
+  const nativePage = historyPageInfo?.source === 'native';
+  const remaining = (nativePage ? earlierPromptCount : undefined) ?? historyPageInfo?.fromTurn ?? 0;
   const handleRevealMore = useCallback(() => {
     if (hiddenTurnCount > 0) {
       setRevealedTurnCount((prev) => prev + REVEAL_TURN_PAGE_SIZE);
@@ -284,10 +308,23 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     },
   }), [collapsedCount, userTurnStartIndexes.length]);
 
+  const directoryPage = useMemo<DirectoryPage | undefined>(() => {
+    if (!historyProvider || !historyPageInfo?.hasMore) return;
+    const loadedIds = historyPageInfo.source === 'native' ? new Set<string>() : undefined;
+    if (loadedIds) {
+      for (const index of userTurnStartIndexes) {
+        const raw = messages[index].raw;
+        if (typeof raw === 'object' && typeof raw?.uuid === 'string') loadedIds.add(raw.uuid);
+      }
+    }
+    return { provider: historyProvider, info: historyPageInfo, loadedIds, revision: directoryRevision };
+    // Stable indexes mean only the final assistant message changed.
+  }, [historyProvider, historyPageInfo, userTurnStartIndexes, directoryRevision]);
+
   // Pagination and the directory must agree on human turns, including image-only prompts.
   useLayoutEffect(() => {
-    onTurnWindowChange?.({ startIndexes: userTurnStartIndexes, hiddenTurns: hiddenTurnCount });
-  }, [userTurnStartIndexes, hiddenTurnCount, onTurnWindowChange]);
+    onTurnWindowChange?.({ startIndexes: userTurnStartIndexes, hiddenTurns: hiddenTurnCount, page: directoryPage });
+  }, [userTurnStartIndexes, hiddenTurnCount, onTurnWindowChange, directoryPage]);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -343,6 +380,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
           ]}
         />
       )}
+      {historyTurn}
       {(shouldCollapse || canLoadEarlierFromDisk) && (
         <div
           className="collapsed-messages-indicator"
@@ -364,10 +402,10 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
                 remaining: hiddenTurnCount,
                 total: historyPageInfo?.totalTurns,
               })
-              : t('chat.loadEarlierTurns', {
-                count: Math.min(HISTORY_DISK_PAGE_SIZE, historyPageInfo?.fromTurn ?? 0),
-                remaining: historyPageInfo?.fromTurn ?? 0,
-                total: historyPageInfo?.totalTurns ?? 0,
+              : remaining === 0 ? t('chat.directory.earlier') : t('chat.loadEarlierTurns', {
+                count: Math.min(HISTORY_DISK_PAGE_SIZE, remaining),
+                remaining,
+                total: nativePage ? remaining + userTurnStartIndexes.length : historyPageInfo?.totalTurns ?? 0,
               })}
         </div>
       )}

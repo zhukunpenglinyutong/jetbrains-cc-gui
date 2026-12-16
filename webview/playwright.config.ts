@@ -25,7 +25,7 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   webServer: {
-    command: `${viteCommand} --host 127.0.0.1 --port ${PORT}`,
+    command: `${viteCommand} --config vite.e2e.config.ts --host 127.0.0.1 --port ${PORT}`,
     cwd: process.cwd(),
     url: baseURL,
     reuseExistingServer: !process.env.CI,

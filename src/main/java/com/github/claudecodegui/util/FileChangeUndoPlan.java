@@ -7,6 +7,7 @@ import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -14,6 +15,21 @@ import java.util.regex.Pattern;
 public record FileChangeUndoPlan(String filePath, String content) {
     private static final Pattern HUNK = Pattern.compile("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@.*");
     private static final String NOT_REVERSIBLE = "This edit cannot be reversed safely from its recorded details";
+
+    /** Freeze every path against the same directory as the reviewed target. */
+    public static JsonArray resolveOperationPaths(JsonArray operations, UnaryOperator<String> resolve) {
+        require(operations != null && !operations.isEmpty(), "No operations to undo");
+        JsonArray frozen = operations.deepCopy();
+        for (JsonElement element : frozen) {
+            JsonObject operation = element.getAsJsonObject();
+            for (String key : List.of("moveFrom", "creationPath")) {
+                if (hasRecordedText(operation, key) && !string(operation, key).isBlank()) {
+                    operation.addProperty(key, resolve.apply(string(operation, key)));
+                }
+            }
+        }
+        return frozen;
+    }
 
     private static JsonArray withLegacyCreation(JsonArray operations) {
         require(operations != null && !operations.isEmpty(), "No operations to undo");
@@ -47,6 +63,11 @@ public record FileChangeUndoPlan(String filePath, String content) {
             String oldText = string(op, "oldString");
             String newText = string(op, "newString");
             if ("add".equals(kind)) {
+                // A ledger receipt for another path cannot authorize deletion,
+                // even when both files happen to have identical contents.
+                if (op.has("ledgerKey") || op.has("creationPath")) {
+                    require(hasRecordedText(op, "creationPath") && path.equals(string(op, "creationPath")), NOT_REVERSIBLE);
+                }
                 require(isOldTextKnown(op) && hasRecordedText(op, "newString"), NOT_REVERSIBLE);
                 // An already absent file is as undone as this reversal can make it;
                 // only surviving content may veto the deletion.

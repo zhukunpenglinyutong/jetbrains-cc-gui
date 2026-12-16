@@ -10,6 +10,8 @@ import { spawnSync } from 'child_process';
 import {
   selectWorkingDirectory,
   isBridgeDirectory,
+  isTempDirectory,
+  getTempPathPrefixes,
   normalizePathForComparison,
   getClaudeProjectKey,
   getClaudeProjectSessionFilePath,
@@ -130,11 +132,14 @@ test('getClaudeProjectKey resolves symlinked project paths like the CLI (issue #
       linkCreated = false;
     }
     if (!linkCreated) return; // platform refused to create a symlink
-    assert.equal(getClaudeProjectKey(linkDir), realDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    // The temporary directory itself can be an alias (e.g. /var on macOS).
+    const canonicalKey = fs.realpathSync(realDir).replace(/[^a-zA-Z0-9]/g, '-');
+    assert.equal(getClaudeProjectKey(linkDir), canonicalKey);
     const sessionFile = getClaudeProjectSessionFilePath('session-1', linkDir);
-    assert.ok(sessionFile.includes(realDir.replace(/[^a-zA-Z0-9]/g, '-')));
+    assert.ok(sessionFile.includes(canonicalKey));
     const candidates = getClaudeProjectSessionFileCandidates('session-1', linkDir);
     assert.equal(candidates.length, 2);
+    assert.equal(candidates[0], sessionFile);
     assert.ok(candidates[1].includes(linkDir.replace(/[^a-zA-Z0-9]/g, '-')));
   } finally {
     try {
@@ -281,4 +286,90 @@ test('getClaudeSettingsDisplayPath keeps the familiar ~/.claude path until a dir
   withConfigDir(custom, () => {
     assert.equal(getClaudeSettingsDisplayPath(), path.join(path.resolve(custom), 'settings.json'));
   });
+});
+
+function withEnv(overrides, fn) {
+  const saved = {};
+  for (const key of Object.keys(overrides)) {
+    saved[key] = Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : undefined;
+    if (overrides[key] === undefined) delete process.env[key];
+    else process.env[key] = overrides[key];
+  }
+  try {
+    return fn();
+  } finally {
+    for (const key of Object.keys(overrides)) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+}
+
+test('root-only temp settings do not disqualify ordinary working directories', () => {
+  const roots = process.platform === 'win32' ? ['D:\\', 'D:///', '\\\\server\\share\\'] : ['/', '///'];
+  for (const root of roots) {
+    withEnv({ TMPDIR: root, TEMP: root, TMP: root }, () => {
+      assert.equal(isTempDirectory(path.join(root, 'workspace', 'app')), false, root);
+      assert.equal(isTempDirectory(process.platform === 'win32' ? 'C:\\Temp\\app' : '/tmp/app'), true);
+    });
+  }
+});
+
+test('temp directory detection normalizes both the configured and requested paths', () => {
+  const root = path.parse(process.cwd()).root;
+  const temp = path.join(root, 'custom', 'temp');
+  const configured = path.join(root, 'custom') + '//./temp/';
+  withEnv({ TMPDIR: configured, TEMP: configured, TMP: configured }, () => {
+    assert.equal(isTempDirectory(temp), true);
+    assert.equal(isTempDirectory(temp + '/child'), true);
+    assert.equal(isTempDirectory(temp + '/../sibling'), false);
+    assert.equal(isTempDirectory(temp + '-project'), false);
+  });
+});
+
+test('isTempDirectory enforces path segment boundaries and normalizes trailing slashes', () => {
+  if (process.platform === 'win32') {
+    withEnv({ TEMP: 'D:\\custom-tmp\\', TMP: undefined, LOCALAPPDATA: 'D:\\LocalAppData' }, () => {
+      assert.equal(isTempDirectory('C:\\Windows\\Temp'), true);
+      assert.equal(isTempDirectory('C:\\Windows\\Temp\\sub'), true);
+      assert.equal(isTempDirectory('C:\\Temp\\work'), true);
+      assert.equal(isTempDirectory('C:\\Templates\\app'), false);
+      assert.equal(isTempDirectory('C:\\Windows\\Temp-backup\\app'), false);
+
+      assert.equal(isTempDirectory('D:\\custom-tmp'), true);
+      assert.equal(isTempDirectory('D:\\custom-tmp\\sub'), true);
+      assert.equal(isTempDirectory('D:\\custom-tmp-project'), false);
+
+      assert.equal(isTempDirectory('D:\\LocalAppData\\Temp\\sub'), true);
+      assert.equal(isTempDirectory('D:\\LocalAppData\\Programs\\my-app'), false);
+
+      const prefixes = getTempPathPrefixes();
+      assert.ok(prefixes.includes('c:/windows/temp'));
+      assert.ok(prefixes.includes('c:/temp'));
+      assert.ok(prefixes.includes('d:/custom-tmp'));
+      assert.ok(!prefixes.includes('d:/custom-tmp/'));
+    });
+  } else {
+    withEnv({ TMPDIR: '/custom/tmp-dir//' }, () => {
+      assert.equal(isTempDirectory('/tmp'), true);
+      assert.equal(isTempDirectory('/tmp/'), true);
+      assert.equal(isTempDirectory('/tmp/sub/dir'), true);
+      assert.equal(isTempDirectory('/var/tmp/sub'), true);
+      assert.equal(isTempDirectory('/private/tmp/sub'), true);
+
+      assert.equal(isTempDirectory('/tmp-project'), false);
+      assert.equal(isTempDirectory('/tmp2/workspace'), false);
+      assert.equal(isTempDirectory('/var/tmpfs/app'), false);
+      assert.equal(isTempDirectory('/private/tmp-data'), false);
+
+      assert.equal(isTempDirectory('/custom/tmp-dir'), true);
+      assert.equal(isTempDirectory('/custom/tmp-dir/work'), true);
+      assert.equal(isTempDirectory('/custom/tmp-dir-extra'), false);
+
+      const prefixes = getTempPathPrefixes();
+      assert.ok(prefixes.includes('/custom/tmp-dir'));
+      assert.ok(!prefixes.includes('/custom/tmp-dir/'));
+      assert.ok(!prefixes.includes('/custom/tmp-dir//'));
+    });
+  }
 });

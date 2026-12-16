@@ -21,6 +21,7 @@ import { APP_VERSION } from '../src/version/version';
 
 type QueueTestWindow = Window & typeof globalThis & {
   __sentMessages: string[];
+  __interrupts: number;
   __sentAttachments: Array<Array<{ data: string }>>;
   sendToJava?: (message: string) => void;
 };
@@ -66,8 +67,10 @@ test.beforeEach(async ({ page }) => {
 
     const bridge = window as QueueTestWindow;
     bridge.__sentMessages = [];
+    bridge.__interrupts = 0;
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
+      if (message === 'interrupt_session:') bridge.__interrupts++;
       if (message.startsWith('create_new_session:')) {
         const { transitionToken } = JSON.parse(message.slice('create_new_session:'.length)) as {
           transitionToken: string;
@@ -160,6 +163,10 @@ test('Send now sends only the selected message and preserves the unsent draft', 
   await page.locator('.message-queue-item').filter({ hasText: 'send this now' })
     .locator('.message-queue-send-now').click();
 
+  expect(await page.evaluate(() => (window as QueueTestWindow).__interrupts)).toBe(1);
+  expect(await sentMessages(page)).toEqual([]);
+  await expect(page.locator('.message-queue-item')).toHaveCount(2);
+  await endTurn(page);
   await expect.poll(() => sentMessages(page)).toEqual(['send this now']);
   await expect(page.locator('.message-queue-item')).toHaveText('1first queued');
   expect(await draftText(page)).toBe('unsent draft');

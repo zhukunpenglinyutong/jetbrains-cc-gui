@@ -69,3 +69,46 @@ test('CLI rows stay usable when the settings window narrows', async ({ page }, t
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(details).toBeHidden();
 });
+
+test('CLI settings can retry a manual Codex update with chat reminders off', async ({ page }) => {
+  await page.addInitScript(version => {
+    localStorage.setItem('language', 'en');
+    localStorage.setItem('lastSeenChangelogVersion', version);
+    localStorage.setItem('cli-update-v1:enabled', 'false');
+    localStorage.setItem('model-selection-state', JSON.stringify({ provider: 'claude' }));
+    let attempts = 0;
+    window.sendToJava = message => {
+      if (message === 'get_cli_status:') {
+        queueMicrotask(() => window.updateCliStatus?.(JSON.stringify({
+          codex: { id: 'codex', installed: true, version: '0.177.1', path: '/opt/homebrew/bin/codex' },
+        })));
+      } else if (message.startsWith('check_cli_update:')) {
+        const request = JSON.parse(message.slice('check_cli_update:'.length));
+        if (request.manual && request.id === 'codex') {
+          queueMicrotask(() => window.onCliUpdateCheck?.(JSON.stringify({
+            ...request, result: { currentVersion: '0.177.1', latestVersion: '0.177.4', updateAvailable: true, homebrew: true },
+          })));
+        }
+      } else if (message.startsWith('install_cli_update:')) {
+        const request = JSON.parse(message.slice('install_cli_update:'.length));
+        const result = ++attempts === 1 ? { status: 'failed' } : { status: 'updated', version: '0.177.4' };
+        queueMicrotask(() => window.onCliUpdateInstall?.(JSON.stringify({ ...request, ...result })));
+      }
+    };
+  }, APP_VERSION);
+  await page.goto('/');
+  await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Provider Management', exact: true }).click();
+  await page.getByRole('tab', { name: 'CLI', exact: true }).click();
+  const codex = page.getByRole('button', { name: /^Codex CLI/ });
+  await codex.click();
+  await page.getByRole('button', { name: 'Check for updates', exact: true }).click();
+  await page.getByRole('button', { name: 'Update now', exact: true }).click();
+  const card = page.getByRole('complementary', { name: 'CLI update available' });
+  await expect(card).toContainText('Codex CLI update failed');
+  await card.getByRole('button', { name: 'Retry' }).click();
+  await expect(card).toContainText('Codex CLI updated');
+  await expect(codex).toContainText('v0.177.4');
+  await expect(page.getByRole('checkbox', { name: /Show update reminders/ })).not.toBeChecked();
+});

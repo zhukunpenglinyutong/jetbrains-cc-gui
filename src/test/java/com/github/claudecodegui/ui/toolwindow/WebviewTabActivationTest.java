@@ -306,8 +306,7 @@ public class WebviewTabActivationTest {
     /** Verifies only the current browser and epoch can complete deferred pending work. */
     @Test
     public void completesPendingSurfaceRefreshForCurrentPageOnly() {
-        ClaudeChatWindow.SurfaceRefreshCoordinator coordinator =
-                new ClaudeChatWindow.SurfaceRefreshCoordinator();
+        SurfaceRefreshCoordinator coordinator = new SurfaceRefreshCoordinator();
         Object browserIdentity = new Object();
         coordinator.request(browserIdentity, 11L, "history_render_complete");
 
@@ -407,8 +406,7 @@ public class WebviewTabActivationTest {
     /** Verifies a hidden surface request remains pending and is consumed exactly once when eligible. */
     @Test
     public void retainsHiddenSurfaceRefreshUntilItCanBeConsumed() {
-        ClaudeChatWindow.SurfaceRefreshCoordinator coordinator =
-                new ClaudeChatWindow.SurfaceRefreshCoordinator();
+        SurfaceRefreshCoordinator coordinator = new SurfaceRefreshCoordinator();
         Object browserIdentity = new Object();
         AtomicInteger refreshCount = new AtomicInteger();
         coordinator.request(browserIdentity, 3L, "history_render_complete");
@@ -432,11 +430,44 @@ public class WebviewTabActivationTest {
         assertEquals(1, refreshCount.get());
     }
 
+    @Test
+    public void invalidatingOneWindowDuringEligibilityLeavesTheOtherWindowReady() {
+        var first = new SurfaceRefreshCoordinator();
+        var second = new SurfaceRefreshCoordinator();
+        Object firstBrowser = new Object();
+        Object secondBrowser = new Object();
+        first.request(firstBrowser, 1L, "shown");
+        second.request(secondBrowser, 1L, "shown");
+        second.request(secondBrowser, 1L, "resized");
+
+        assertFalse(first.tryConsume(firstBrowser, 1L, () -> {
+            first.invalidate();
+            return true;
+        }, () -> { throw new AssertionError("Closed window must not refresh"); }));
+        assertFalse(first.hasPending());
+        assertEquals("resized", second.pendingReason());
+        assertTrue(second.tryConsume(secondBrowser, 1L, () -> true, () -> true));
+        assertFalse(second.hasPending());
+    }
+
+    @Test
+    public void completionCannotClearAnIdenticalRequestRaisedDuringResize() {
+        var coordinator = new SurfaceRefreshCoordinator();
+        Object browser = new Object();
+        coordinator.request(browser, 2L, "resized");
+        assertFalse(coordinator.tryConsume(browser, 2L, () -> true, () -> {
+            coordinator.request(browser, 2L, "resized");
+            return true;
+        }));
+        assertTrue(coordinator.hasPendingFor(browser, 2L));
+        assertTrue(coordinator.tryConsume(browser, 2L, () -> true, () -> true));
+        assertFalse(coordinator.hasPending());
+    }
+
     /** Verifies a failed native resize keeps its request pending for a later lifecycle event. */
     @Test
     public void retainsSurfaceRefreshWhenNativeResizeDoesNotRun() {
-        ClaudeChatWindow.SurfaceRefreshCoordinator coordinator =
-                new ClaudeChatWindow.SurfaceRefreshCoordinator();
+        SurfaceRefreshCoordinator coordinator = new SurfaceRefreshCoordinator();
         Object browserIdentity = new Object();
         coordinator.request(browserIdentity, 5L, "history_render_complete");
 
@@ -448,8 +479,7 @@ public class WebviewTabActivationTest {
     /** Verifies component lifecycle callbacks cannot re-enter an in-progress native refresh. */
     @Test
     public void preventsSurfaceRefreshReentry() {
-        ClaudeChatWindow.SurfaceRefreshCoordinator coordinator =
-                new ClaudeChatWindow.SurfaceRefreshCoordinator();
+        SurfaceRefreshCoordinator coordinator = new SurfaceRefreshCoordinator();
         Object browserIdentity = new Object();
         AtomicBoolean nestedConsumed = new AtomicBoolean(true);
         coordinator.request(browserIdentity, 9L, "history_render_complete");
@@ -472,8 +502,7 @@ public class WebviewTabActivationTest {
     /** Verifies a request owned by an obsolete browser or ready epoch is discarded. */
     @Test
     public void discardsSurfaceRefreshOwnedByObsoletePage() {
-        ClaudeChatWindow.SurfaceRefreshCoordinator coordinator =
-                new ClaudeChatWindow.SurfaceRefreshCoordinator();
+        SurfaceRefreshCoordinator coordinator = new SurfaceRefreshCoordinator();
         Object oldBrowser = new Object();
         coordinator.request(oldBrowser, 7L, "history_render_complete");
 

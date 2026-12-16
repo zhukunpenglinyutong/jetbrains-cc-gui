@@ -101,6 +101,37 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     expect(vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line === 'interrupt_session:')).toHaveLength(1);
   });
 
+  it('preserves loading and queue order when the interrupt is refused', () => {
+    const { result } = renderSessionController();
+    act(() => window.showLoading?.('true'));
+    act(() => {
+      result.current.controller.handleSubmit('first');
+      result.current.controller.handleSubmit('second', [attachment]);
+    });
+    const queued = result.current.controller.messageQueue;
+    window.sendToJava = vi.fn(line => { if (line.startsWith('interrupt_session:')) throw new Error('refused'); });
+    act(() => result.current.controller.handleSendQueuedMessage!(queued[1].id));
+    expect(result.current.messages.loading).toBe(true);
+    expect(result.current.controller.messageQueue).toEqual(queued);
+    expect(sentTurns()).toHaveLength(0);
+    expect(result.current.ui.toasts.at(-1)?.type).toBe('error');
+  });
+
+  it('waits for Claude to finish before dispatching once, even after a double click', () => {
+    const { result } = renderSessionController();
+    act(() => window.showLoading?.('true'));
+    act(() => result.current.controller.handleSubmit('second turn'));
+    const [queued] = result.current.controller.messageQueue;
+    act(() => result.current.controller.handleSendQueuedMessage!(queued.id));
+    act(() => result.current.controller.handleSendQueuedMessage!(queued.id));
+    expect(vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line === 'interrupt_session:')).toHaveLength(1);
+    expect(result.current.messages.loading).toBe(true);
+    expect(sentTurns()).toHaveLength(0);
+    act(() => window.showLoading?.('false'));
+    expect(sentTurns()).toHaveLength(1);
+    expect(result.current.controller.messageQueue).toEqual([]);
+  });
+
   it('allows an explicit retry of a refused message without interrupting an idle chat', () => {
     const { result } = renderSessionController();
     window.sendToJava = vi.fn(line => { if (line.startsWith('send_message:')) throw new Error('refused'); });
@@ -177,6 +208,8 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     const { result } = renderSessionController();
     act(() => { window.showLoading?.('true'); window.onStreamStart?.(); });
     act(() => result.current.controller.handleSubmit('typed for the old session'));
+    act(() => result.current.controller.handleSendQueuedMessage!(result.current.controller.messageQueue[0].id));
+    expect(sentTurns()).toHaveLength(0);
     act(() => result.current.controller.handleSubmit('/new'));
     const token = lastRequest('create_new_session').transitionToken;
     act(() => { window.onStreamEnd?.(); window.showLoading?.('false'); });
@@ -656,6 +689,11 @@ it.each(['catalog invalidation', 'bridge refusal'])('queues a cleared submission
   window.sendToJava = vi.fn();
 
   act(() => updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]));
+  if (failure === 'bridge refusal') {
+    expect(sentTurns()).toHaveLength(0);
+    const [queued] = result.current.controller.messageQueue;
+    act(() => result.current.controller.handleSendQueuedMessage!(queued.id));
+  }
   expect(result.current.controller.messageQueue).toHaveLength(0);
   expect(sentTurns()).toHaveLength(1);
   const sent = vi.mocked(window.sendToJava!).mock.calls.find(([line]) => line.startsWith('send_message_with_attachments:'));
@@ -678,4 +716,156 @@ it.each(['/plan', '/compact', '/review', '/plugins', '/context', '/diff', '/appr
   if (command === '/approvals') expect(result.current.ui.currentView).toBe('settings');
   if (command === '/plugins') expect(result.current.controller.mergedMessages).toHaveLength(2);
   if (command === '/plan' || command === '/context') expect(result.current.ui.toasts).toHaveLength(1);
+});
+
+describe('Claude queue steering through the registered bridge callbacks', () => {
+  const start = () => act(() => {
+    window.showLoading?.('true');
+    window.onStreamStart?.();
+    window.onSteerCapabilities?.(JSON.stringify({ sessionId: 'old-session', steer: true }));
+  });
+  const finish = () => act(() => { window.onStreamEnd?.(); window.showLoading?.('false'); });
+  const steer = (result: ReturnType<typeof renderSessionController>['result'], text: string) => {
+    act(() => result.current.controller.handleSubmit(text));
+    const id = result.current.controller.messageQueue[0].id;
+    act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
+    return lastRequest('steer_message').steerId;
+  };
+
+  it('ignores late capabilities from a different session', () => {
+    const { result } = renderSessionController();
+    start();
+    act(() => window.onSteerCapabilities!(JSON.stringify({ sessionId: 'old-session', steer: false })));
+    act(() => window.onSteerCapabilities!(JSON.stringify({ sessionId: 'other', steer: true })));
+    expect(result.current.controller.canSteer).toBe(false);
+    finish();
+  });
+
+  it.each([true, false])('blocks even a stale steer click during a switch (accepted=%s)', accepted => {
+    const close = vi.fn();
+    const { result } = renderHook(() => {
+      const controller = useController('claude');
+      const submit = useSubmitHandler({
+        getTextContent: () => 'deferred draft', invalidateCache: vi.fn(), attachments: [],
+        sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'claude',
+        selectedModel: 'claude-opus-5', reasoningEffort: 'high', clearInput: vi.fn(),
+        externalAttachments: undefined, setInternalAttachments: vi.fn(),
+        fileCompletion: { close }, commandCompletion: { close }, agentCompletion: { close },
+        promptCompletion: { close }, dollarCommandCompletion: { close }, recordInputHistory: vi.fn(),
+        onSubmit: controller.handleSubmit, t,
+      });
+      return { controller, submit, session: useSession() };
+    }, { wrapper: Providers });
+    act(() => { window.setSessionId?.('old-session'); });
+    start();
+    expect(result.current.controller.canSteer).toBe(true);
+    const staleClick = result.current.controller.handleSteerFromQueue;
+    act(() => result.current.submit());
+    act(() => result.current.controller.loadHistorySession('new-session', 'claude'));
+    const token = lastRequest('load_session').transitionToken;
+    act(() => vi.advanceTimersByTime(10));
+    const draft = result.current.controller.messageQueue[0];
+    expect(result.current.controller.canSteer).toBe(false);
+    act(() => { expect(staleClick(draft.id)).toBe('blocked'); });
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^steer_message:/));
+    expect(result.current.controller.messageQueue).toEqual([draft]);
+    expect(sentTurns()).toHaveLength(0);
+    if (accepted) {
+      act(() => {
+        window.clearMessages?.(undefined, token);
+        window.setSessionId?.('new-session', token);
+        window.historyLoadComplete?.(0, token);
+      });
+    } else {
+      act(() => window.sessionTransitionFailed?.('refused', token));
+      expect(result.current.controller.messageQueue).toEqual([draft]);
+      expect(result.current.controller.canSteer).toBe(true);
+      finish();
+    }
+    act(() => vi.advanceTimersByTime(61_000));
+    expect(result.current.session.currentSessionId).toBe(accepted ? 'new-session' : 'old-session');
+    expect(result.current.controller.messageQueue).toHaveLength(0);
+    // The draft was queued for the old chat, so an accepted switch drops it with
+    // that queue, while a refused switch sends it once in the old chat.
+    expect(sentTurns()).toHaveLength(accepted ? 0 : 1);
+    if (!accepted) {
+      expect(JSON.parse(sentTurns()[0].split(/:(.*)/s)[1])).toMatchObject({ text: 'deferred draft' });
+    }
+  });
+
+  it.each([true, false])('keeps a folded correction before its answer across updates (atResult=%s)', atResult => {
+    const { result } = renderSessionController();
+    const timestamp = new Date(Date.now() - 8000).toISOString();
+    const assistant = (text: string) => ({
+      type: 'assistant', content: text, timestamp,
+      raw: { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+    });
+    const question = { type: 'user', content: 'old conversation' };
+    const rows = () => result.current.controller.mergedMessages.map(message => message.content);
+    start();
+    act(() => window.updateMessageTail!(JSON.stringify([assistant('Preparing.')]), 1));
+    expect(rows()).toEqual([question.content, 'Preparing.']);
+    const steerId = steer(result, 'Use B');
+    const fold = () => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult }));
+    if (!atResult) act(fold);
+    const combined = assistant('Preparing. Answer to B.');
+    const tool = {
+      type: 'user', content: '[tool_result]', timestamp: new Date().toISOString(),
+      raw: { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] } },
+    };
+    act(() => window.updateMessageTail!(JSON.stringify([combined, tool]), 1));
+    if (atResult) act(fold);
+    finish();
+    const expected = [question.content, 'Preparing.', 'Use B', ' Answer to B.'];
+    expect(rows()).toEqual(expected);
+    act(() => window.updateMessages!(JSON.stringify([question, combined, tool])));
+    expect(rows()).toEqual(expected);
+
+    // A display-only split and a local bubble consume no Java indices.
+    const next = { type: 'user', content: 'Q2', timestamp: new Date(Date.now() + 1000).toISOString() };
+    act(() => window.updateMessageTail!(JSON.stringify([next]), 3));
+    act(() => window.updateMessageTail!(JSON.stringify([assistant('A2')]), 4));
+    expect(rows()).toEqual([...expected, 'Q2', 'A2']);
+
+    // Reload replaces the bubble by ID. That persisted user row now counts.
+    const persisted = { type: 'user', content: 'Use B', raw: { uuid: 'row-b', steered: true, steerId } };
+    act(() => window.updateMessages!(JSON.stringify([
+      question, assistant('Preparing.'), persisted, assistant(' Answer to B.'), next, assistant('A2'),
+    ])));
+    expect(rows()).toEqual([...expected, 'Q2', 'A2']);
+    act(() => window.updateMessageTail!(JSON.stringify([assistant('updated A2')]), 5));
+    expect(rows()).toEqual([...expected, 'Q2', 'updated A2']);
+  });
+
+  it('keeps streaming deltas on the same backend row across a tool-boundary fold', () => {
+    const { result } = renderSessionController();
+    start();
+    act(() => { window.onContentDelta!('before'); vi.advanceTimersByTime(50); });
+    const steerId = steer(result, 'Use B');
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, status: 'folded', atResult: false })));
+    act(() => { window.onContentDelta!('after'); vi.advanceTimersByTime(50); });
+    finish();
+    expect(result.current.controller.mergedMessages.map(m => m.content)).toEqual([
+      'old conversation', 'before', 'Use B', 'after',
+    ]);
+    expect(result.current.messages.messages.filter(m => m.type === 'assistant')).toHaveLength(1);
+  });
+
+  it.each([true, false])('distinguishes deferred execution from failure (late=%s)', late => {
+    const { result } = renderSessionController();
+    start();
+    const steerId = steer(result, 'Use B');
+    if (late) finish();
+    act(() => window.onSteerReceipt!(JSON.stringify({
+      steerId, status: 'undelivered', reason: 'deferred_to_next_turn', sessionId: 'old-session',
+    })));
+    if (!late) finish();
+    expect(result.current.controller.messageQueue).toHaveLength(0);
+    expect(result.current.ui.toasts).toHaveLength(0);
+    expect(result.current.controller.mergedMessages.find(m => m.steerId === steerId)).toMatchObject({
+      content: 'Use B', steerDeferred: true, steered: false, steerPending: false,
+      steerUnconfirmed: false, raw: { steered: false },
+    });
+    expect(sentTurns()).toHaveLength(0);
+  });
 });

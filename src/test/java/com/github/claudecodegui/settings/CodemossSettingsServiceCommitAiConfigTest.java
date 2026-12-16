@@ -167,6 +167,43 @@ public class CodemossSettingsServiceCommitAiConfigTest {
     }
 
     @Test
+    public void partialUpdatesPreserveLegacyModelsAndIgnoreInvalidEntries() throws Exception {
+        Path home = Files.createTempDirectory("commit-ai-partial-home");
+        useTemporaryHomeDirectory(home);
+        writeConfig(home, "claude-a", "");
+        installSdk(home, "claude-sdk", "@anthropic-ai/claude-agent-sdk", "0.2.88");
+        JsonObject root = readConfigJson(home);
+        JsonObject feature = new JsonObject();
+        feature.addProperty("provider", "unknown");
+        feature.addProperty("otherField", 42);
+        JsonObject models = new JsonObject();
+        models.add("claude", new JsonObject());
+        models.addProperty("codex", "  saved  ");
+        models.addProperty("kimi", "  ");
+        feature.add("models", models);
+        root.add("commitAi", feature);
+        writeConfigJson(home, root);
+
+        CodemossSettingsService service = new CodemossSettingsService();
+        JsonObject resolved = service.getCommitAiConfig("codex");
+        assertTrue(resolved.get("provider").isJsonNull());
+        assertEquals("claude", resolved.get("effectiveProvider").getAsString());
+        assertEquals("claude-sonnet-5", resolved.getAsJsonObject("models").get("claude").getAsString());
+        assertEquals("auto", resolved.getAsJsonObject("models").get("kimi").getAsString());
+
+        JsonObject patch = new JsonObject();
+        patch.add("codex", new JsonObject());
+        patch.addProperty("grok", "  selected  ");
+        service.setCommitAiConfig(" CLAUDE ", patch);
+        service.setCommitAiConfig("claude", "custom", null);
+        JsonObject saved = readConfigJson(home).getAsJsonObject("commitAi");
+        assertEquals(42, saved.get("otherField").getAsInt());
+        assertEquals("saved", saved.getAsJsonObject("models").get("codex").getAsString());
+        assertEquals("selected", saved.getAsJsonObject("models").get("grok").getAsString());
+        assertEquals("custom", saved.getAsJsonObject("models").get("claude").getAsString());
+    }
+
+    @Test
     public void shouldNotMutatePromptEnhancerConfigWhenSavingCommitAiConfig() throws Exception {
         Path tempHome = Files.createTempDirectory("commit-ai-isolated-home");
         useTemporaryHomeDirectory(tempHome);

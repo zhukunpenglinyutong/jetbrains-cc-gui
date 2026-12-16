@@ -36,8 +36,7 @@ export function activityTimeline(
 ) {
   const layouts = new Map<number, AssistantLayout>();
   let latest: number | undefined;
-  // First row of the turn that owns the latest group; any of its groups may still be running.
-  let live: number | undefined;
+  // Standalone calls may still be running even if the turn has no grouped activity.
   let turnStart: number | undefined;
   let tail: { group: ActivityGroup | EditGroup; owner: number } | undefined;
   let previous: ClaudeMessage | undefined;
@@ -46,12 +45,12 @@ export function activityTimeline(
     if (message.type !== 'assistant') {
       tail = undefined;
       previous = undefined;
-      live = turnStart = undefined;
+      turnStart = undefined;
       return;
     }
     if (previous && !sameTurn(previous, message)) {
       tail = undefined;
-      live = turnStart = undefined;
+      turnStart = undefined;
       previous = undefined;
     }
     turnStart ??= row;
@@ -82,8 +81,7 @@ export function activityTimeline(
         tail = { group, owner: row };
       }
       latest = tail.owner;
-      live = turnStart;
     }
   });
-  return { layouts, latest, live };
+  return { layouts, latest, live: turnStart };
 }

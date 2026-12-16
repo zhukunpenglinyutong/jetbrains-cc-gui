@@ -1,0 +1,341 @@
+package com.github.claudecodegui.session;
+
+import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
+import com.google.gson.JsonObject;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Pins the steer orchestration: every attempt settles exactly one receipt, a
+ * reject releases the attempt id for a re-steer (R2-1), and a pending attempt
+ * never outlives the session it was injected into.
+ */
+public class SessionSteerServiceTest {
+
+    private static final String SESSION_ID = "session-1";
+
+    /** An accepted daemon answer becomes an accepted receipt. */
+    @Test
+    public void acceptedDispatchPublishesAcceptedReceipt() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = accepted("steer-1", "uuid-1");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-1", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, receipts.size());
+        JsonObject receipt = receipts.get(0);
+        assertEquals("steer-1", receipt.get("steerId").getAsString());
+        assertEquals(SESSION_ID, receipt.get("sessionId").getAsString());
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipt.get("status").getAsString());
+        assertEquals("uuid-1", receipt.get("steerUuid").getAsString());
+        assertFalse(receipt.has("reason"));
+    }
+
+    /** The request reaches the bridge with the bound session identity. */
+    @Test
+    public void dispatchCarriesSessionIdentityAndSteerId() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = accepted("steer-2", "uuid-2");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        List<ClaudeSession.Attachment> attachments = new ArrayList<>();
+        attachments.add(new ClaudeSession.Attachment("a.png", "image/png", "AAAA"));
+
+        service.steer("claude", SESSION_ID, "epoch-7", "steer-2", "use the other file", attachments)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals("steer-2", bridge.steerId.get());
+        assertEquals("use the other file", bridge.text.get());
+        assertEquals(SESSION_ID, bridge.sessionId.get());
+        assertEquals("epoch-7", bridge.epoch.get());
+        assertEquals(1, bridge.attachments.get().size());
+    }
+
+    /** A daemon reject is published with its reason and frees the attempt id. */
+    @Test
+    public void rejectIsPublishedAndReleasesTheAttemptId() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        JsonObject rejected = new JsonObject();
+        rejected.addProperty("accepted", false);
+        rejected.addProperty("reason", "session_mismatch");
+        bridge.answer = rejected;
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-3", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(SteerReceiptMapper.REJECTED, receipts.get(0).get("status").getAsString());
+        assertEquals("session_mismatch", receipts.get(0).get("reason").getAsString());
+        assertEquals("a reject must not keep the attempt id in flight", 0, service.pendingCount());
+
+        // R2-1: the same id must be dispatchable again after a reject.
+        bridge.answer = accepted("steer-3", "uuid-3");
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-3", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(2, receipts.size());
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(1).get("status").getAsString());
+    }
+
+    /** A timeout is published as an unconfirmed accept and stays in flight. */
+    @Test
+    public void timeoutPublishesUnconfirmedAcceptAndKeepsTheRecord() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = null;
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-4", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, receipts.size());
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(0).get("status").getAsString());
+        assertEquals("an unconfirmed accept must stay pending until a receipt settles it",
+                1, service.pendingCount());
+    }
+
+    /** A duplicate attempt id for the same session is not dispatched twice. */
+    @Test
+    public void duplicateAttemptIsNotDispatchedTwice() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = accepted("steer-5", "uuid-5");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-5", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-5", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals("a repeated attempt id must not enqueue a second copy", 1, bridge.dispatchCount.get());
+        // A silent drop would leave the webview row with no terminal receipt, so
+        // the duplicate is answered explicitly.
+        assertEquals(2, receipts.size());
+        assertEquals(SteerReceiptMapper.REJECTED, receipts.get(1).get("status").getAsString());
+        assertEquals("duplicate_steer_id", receipts.get(1).get("reason").getAsString());
+        assertEquals("steer-5", receipts.get(1).get("steerId").getAsString());
+    }
+
+    /** A terminal receipt releases the attempt so a later steer is not a duplicate. */
+    @Test
+    public void terminalReceiptReleasesTheAttempt() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = accepted("steer-5b", "uuid-5b");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-5b", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(1, service.pendingCount());
+
+        service.onTerminalReceipt("steer-5b");
+        assertEquals("a settled attempt must not linger", 0, service.pendingCount());
+
+        // Re-steering under the same id after settlement dispatches normally.
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-5b", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(2, bridge.dispatchCount.get());
+    }
+
+    /** An accepted attempt alone must not be released: the daemon still holds it. */
+    @Test
+    public void acceptedAttemptStaysInFlightUntilASettledReceipt() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = accepted("steer-5c", "uuid-5c");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-5c", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, service.pendingCount());
+    }
+
+    /** A non-Claude provider is refused before any dispatch. */
+    @Test
+    public void nonClaudeProviderIsRejectedWithoutDispatch() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("codex", SESSION_ID, "epoch-1", "steer-6", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(0, bridge.dispatchCount.get());
+        assertEquals("unsupported_provider", receipts.get(0).get("reason").getAsString());
+    }
+
+    /** Without a session id there is nothing to steer into. */
+    @Test
+    public void missingSessionIsRejected() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", "  ", "epoch-1", "steer-7", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(0, bridge.dispatchCount.get());
+        assertEquals("invalid_session", receipts.get(0).get("reason").getAsString());
+    }
+
+    /** A bridge failure still settles the row as rejected. */
+    @Test
+    public void bridgeFailurePublishesRejected() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.failure = new IllegalStateException("daemon gone");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-8", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, receipts.size());
+        assertEquals(SteerReceiptMapper.REJECTED, receipts.get(0).get("status").getAsString());
+        assertEquals("runtime_closed", receipts.get(0).get("reason").getAsString());
+        assertEquals(0, service.pendingCount());
+    }
+
+    /** Replacing the session drops the attempts that belonged to the old one. */
+    @Test
+    public void sessionReplacementDropsPendingAttempts() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = null; // unconfirmed, stays pending
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-9", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(1, service.pendingCount());
+
+        service.onSessionReplaced("session-2");
+
+        assertEquals("a pending steer must not outlive its session", 0, service.pendingCount());
+    }
+
+    /** Keeping the same session keeps its pending attempts. */
+    @Test
+    public void sameSessionKeepsPendingAttempts() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = null;
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        service.steer("claude", SESSION_ID, "epoch-1", "steer-10", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+        service.onSessionReplaced(SESSION_ID);
+
+        assertEquals(1, service.pendingCount());
+    }
+
+    /** Every exit path publishes exactly one receipt. */
+    @Test
+    public void eachPathPublishesExactlyOneReceipt() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+
+        bridge.answer = accepted("s-1", "u-1");
+        service.steer("claude", SESSION_ID, "e", "s-1", "a", null).get(5, TimeUnit.SECONDS);
+        bridge.answer = rejectedWith("s-2", "no_active_turn");
+        service.steer("claude", SESSION_ID, "e", "s-2", "b", null).get(5, TimeUnit.SECONDS);
+        bridge.answer = null;
+        service.steer("claude", SESSION_ID, "e", "s-3", "c", null).get(5, TimeUnit.SECONDS);
+        service.steer("codex", SESSION_ID, "e", "s-4", "d", null).get(5, TimeUnit.SECONDS);
+
+        assertEquals(4, receipts.size());
+        // Pin each receipt's own status/reason, not just the count: a path that
+        // published the wrong outcome would still satisfy a bare count.
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(0).get("status").getAsString());
+        assertEquals("u-1", receipts.get(0).get("steerUuid").getAsString());
+        assertEquals(SteerReceiptMapper.REJECTED, receipts.get(1).get("status").getAsString());
+        assertEquals("no_active_turn", receipts.get(1).get("reason").getAsString());
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(2).get("status").getAsString());
+        assertEquals("s-3", receipts.get(2).get("steerId").getAsString());
+        assertEquals(SteerReceiptMapper.REJECTED, receipts.get(3).get("status").getAsString());
+        assertEquals("unsupported_provider", receipts.get(3).get("reason").getAsString());
+        for (JsonObject receipt : receipts) {
+            assertEquals(SESSION_ID, receipt.get("sessionId").getAsString());
+        }
+    }
+
+    /** SessionContextService resolves references through the shared helper. */
+    @Test
+    public void resolveReferencesIsNullSafeAndLeavesPlainTextAlone() {
+        SessionContextService contextService = new SessionContextService(null);
+
+        assertEquals("", contextService.resolveReferences(null));
+        assertEquals("use the other file", contextService.resolveReferences("use the other file"));
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static JsonObject accepted(String steerId, String steerUuid) {
+        JsonObject result = new JsonObject();
+        result.addProperty("accepted", true);
+        result.addProperty("steerId", steerId);
+        result.addProperty("steerUuid", steerUuid);
+        return result;
+    }
+
+    private static JsonObject rejectedWith(String steerId, String reason) {
+        JsonObject result = new JsonObject();
+        result.addProperty("accepted", false);
+        result.addProperty("steerId", steerId);
+        result.addProperty("reason", reason);
+        return result;
+    }
+
+    /** Records the last request and answers with {@link #answer} (null = timeout). */
+    private static final class RecordingBridge extends ClaudeSDKBridge {
+        volatile JsonObject answer;
+        volatile Throwable failure;
+        final java.util.concurrent.atomic.AtomicInteger dispatchCount =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<String> steerId =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<String> text =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<String> sessionId =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<String> epoch =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<List<ClaudeSession.Attachment>> attachments =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        @Override
+        public CompletableFuture<JsonObject> steerLive(
+                String steerId,
+                String text,
+                List<ClaudeSession.Attachment> attachments,
+                String sessionId,
+                String runtimeSessionEpoch
+        ) {
+            dispatchCount.incrementAndGet();
+            this.steerId.set(steerId);
+            this.text.set(text);
+            this.sessionId.set(sessionId);
+            this.epoch.set(runtimeSessionEpoch);
+            this.attachments.set(attachments);
+            if (failure != null) {
+                CompletableFuture<JsonObject> failed = new CompletableFuture<>();
+                failed.completeExceptionally(failure);
+                return failed;
+            }
+            return CompletableFuture.completedFuture(answer);
+        }
+    }
+}

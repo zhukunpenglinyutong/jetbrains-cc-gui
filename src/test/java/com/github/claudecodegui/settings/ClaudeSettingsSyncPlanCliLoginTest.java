@@ -124,4 +124,39 @@ public class ClaudeSettingsSyncPlanCliLoginTest {
         assertEquals(ClaudeSettingsSyncPlan.Action.SKIP,
                 ClaudeSettingsSyncPlan.planCliLogin(current, null).action);
     }
+
+    private static JsonObject envOnlyProvider() {
+        JsonObject provider = new JsonObject();
+        provider.addProperty("id", "next");
+        JsonObject config = new JsonObject();
+        JsonObject env = new JsonObject();
+        env.addProperty("ANTHROPIC_AUTH_TOKEN", "test");
+        config.add("env", env);
+        provider.add("settingsConfig", config);
+        return provider;
+    }
+
+    @Test
+    public void removesPreviousModelBeforeSwitchingToEnvOnlyProviderThenCliLogin() {
+        JsonObject first = deepseekProvider();
+        JsonObject second = envOnlyProvider();
+        JsonObject current = ClaudeSettingsSyncPlan.plan(settingsWrittenBy(first), second, first).nextSettings;
+        assertFalse(current.has("model"));
+        assertTrue(current.get("alwaysThinkingEnabled").getAsBoolean());
+        assertFalse(ClaudeSettingsSyncPlan.planCliLogin(current, second).nextSettings.has("model"));
+    }
+
+    @Test
+    public void switchingProvidersKeepsHandEditsAndRequiresAMatchingWriter() {
+        JsonObject first = deepseekProvider();
+        JsonObject current = settingsWrittenBy(first);
+        current.addProperty("model", "my-model");
+        JsonObject next = ClaudeSettingsSyncPlan.plan(current, envOnlyProvider(), first).nextSettings;
+        assertEquals("my-model", next.get("model").getAsString());
+
+        current = settingsWrittenBy(first);
+        current.addProperty("codemossProviderId", "unrelated");
+        next = ClaudeSettingsSyncPlan.plan(current, envOnlyProvider(), first).nextSettings;
+        assertEquals(current.get("model"), next.get("model"));
+    }
 }

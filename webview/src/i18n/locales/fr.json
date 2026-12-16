@@ -118,7 +118,35 @@
       "reorderHint": "Faire glisser pour réordonner, ou utiliser les flèches après avoir mis le focus",
       "mergedIntoDraft": "Le message en file d'attente a été ajouté au brouillon en cours",
       "attachmentsNotRestored": "Les pièces jointes du message en file n ont pas été restaurées",
-      "editBlockedAttachments": "Ses pièces jointes ne peuvent pas être restaurées ici, le message reste dans la file d'attente"
+      "editBlockedAttachments": "Ses pièces jointes ne peuvent pas être restaurées ici, le message reste dans la file d'attente",
+      "steerNow": "Insérer dans le tour en cours",
+      "steerLabel": "Insérer le message {{position}} dans le tour",
+      "steering": "Insertion dans ce tour…",
+      "steered": "Inséré dans ce tour",
+      "requeueNow": "Remettre dans la file d'attente",
+      "requeueConfirm": "Ce message a peut-être déjà été exécuté. Le remettre dans la file d'attente peut l'exécuter une seconde fois. Continuer ?",
+      "steer": "Insérer dans le tour en cours",
+      "requeue": "Remettre dans la file d'attente",
+      "requeueLabel": "Remettre le message {{position}} dans la file d'attente"
+    },
+    "steer": {
+      "badgeDeferred": "Nouveau tour lancé",
+      "badgeUnconfirmed": "Envoyé, non confirmé",
+      "badgeSteered": "Inséré dans ce tour",
+      "badgePending": "Insertion dans ce tour…",
+      "undelivered": "Le message inséré n'a pas été livré. Il reste dans la file d'attente pour être renvoyé.",
+      "rejected": {
+        "no_active_turn": "Aucun tour en cours pour y insérer ce message.",
+        "session_mismatch": "La session a changé avant que ce message ne puisse être inséré.",
+        "runtime_closed": "Le runtime Claude s'est fermé avant l'insertion de ce message.",
+        "unsupported_cli_version": "Cette version de la CLI Claude ne peut pas insérer de message dans un tour en cours.",
+        "invalid_steer_id": "La demande d'insertion a été rejetée car mal formée.",
+        "invalid_session": "La session n'était pas prête pour cette insertion.",
+        "attachment_limit": "Trop de pièces jointes pour une insertion dans un tour en cours (limite 10).",
+        "message_too_large": "Ce message est trop volumineux pour être inséré dans un tour en cours.",
+        "unsupported_provider": "Ce fournisseur ne peut pas insérer de messages dans un tour en cours.",
+        "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas."
+      }
     },
     "closePreview": "Fermer l'aperçu",
     "loadingDropdown": "Chargement...",
@@ -178,8 +206,10 @@
     "streamingConnected": "{{provider}} connecté, en train de comprendre votre question",
     "showEarlierMessages": "Afficher {{count}} messages précédents",
     "directory": {
+      "earlier": "Charger les échanges précédents",
       "title": "Liste des questions",
-      "search": "Rechercher une question"
+      "search": "Rechercher une question",
+      "return": "Tour {{number}} · Revenir aux derniers messages"
     },
     "showEarlierTurns": "Afficher les {{count}} tours précédents ({{remaining}} tours chargés restants)",
     "loadEarlierTurns": "Charger {{count}} tours précédents depuis le disque ({{remaining}} sur {{total}} restants)",
@@ -217,7 +247,6 @@
       "nativeInProgress": "Compactage du contexte",
       "nativeFailed": "Échec du compactage",
       "nativeInterrupted": "Compactage interrompu",
-      "writerOccupied": "Le verrou d’écriture natif de cette conversation est occupé. Il peut être détenu par le moteur de ce plugin ou un autre processus Codex. Vérifiez si la conversation reste chargée dans une autre fenêtre ou en arrière-plan.",
       "manual": "Manuel",
       "auto": "Automatique",
       "timeUnknown": "Heure inconnue",
@@ -507,6 +536,12 @@
         "label": "Délai d'expiration des dialogues de permission et de question",
         "unit": "secondes",
         "hint": "Définissez le délai d'expiration pour les dialogues de questions de Claude et les dialogues de demande de permission (30~3600 secondes). Après expiration, le dialogue se fermera automatiquement et Claude continuera."
+      },
+      "ideBackground": {
+        "label": "Utiliser l’image de fond d’IDEA",
+        "enabled": "Activé",
+        "disabled": "Désactivé",
+        "hint": "Affiche l’image de fond d’IDEA dans le chat. Si aucune image n’est définie, le chat garde sa couleur de fond."
       },
       "chatBgColor": {
         "label": "Couleur de fond du chat",
@@ -1068,7 +1103,38 @@
       "idleReapDisabled": "Désactivé"
     },
     "cli": {
-      "hint": "These CLIs must be installed and configured in your system terminal. The plugin only detects installation status and version — it will never install them for you. Confirm each CLI works in the terminal before coming back here to use it.",
+      "hint": "Installez et configurez les CLI dans le terminal. Codex installé via Homebrew se met à jour en un clic.",
+      "update": {
+        "auto": "Signaler les mises à jour dans le chat (toutes les 6 h)",
+        "check": "Rechercher des mises à jour",
+        "available": "Mise à jour de la CLI disponible",
+        "how": "Voir comment",
+        "skip": "Ignorer cette version",
+        "later": "Me le rappeler dans 24 h",
+        "current": "Aucune version stable plus récente que v{{version}}",
+        "failed": "Vérification impossible. Réessayez plus tard.",
+        "guide": "Les versions proviennent de npm. Les autres canaux peuvent avoir du retard. Une fois les tâches terminées, mettez à jour dans le terminal avec la méthode d’installation initiale.",
+        "newRelease": "Mise à jour de {{name}} disponible",
+        "now": "Mettre à jour",
+        "after": "Après la réponse",
+        "cancelQueue": "Annuler",
+        "more": "Autres options de mise à jour",
+        "details": "Détails de la mise à jour",
+        "disable": "Désactiver les rappels",
+        "settings": "Paramètres CLI",
+        "restore": "Réactiver les rappels",
+        "queued": "Mise à jour prévue",
+        "wait": "Démarrage à la fin de la réponse",
+        "installing": "Mise à jour de {{name}}",
+        "verifying": "Vérification de la nouvelle version",
+        "updated": "{{name}} à jour",
+        "nextLaunch": "v{{version}} · Au prochain lancement de la CLI",
+        "installFailed": "Échec de la mise à jour de {{name}}",
+        "busy": "Codex est occupé. Réessayez plus tard.",
+        "changed": "Installation modifiée. Vérifiez à nouveau.",
+        "verifyFailed": "Version non vérifiée. Réessayez ou consultez les détails.",
+        "brewGuide": "Homebrew mettra à jour Codex. La conversation et le brouillon seront conservés. La nouvelle version sera utilisée au prochain lancement de la CLI."
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1154,7 +1220,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "Le mode Suggestion utilise un accès en lecture seule et demande votre accord avant de modifier les fichiers. Changer de mode peut modifier le réglage enregistré du bac à sable ({{mode}})."
     },
     "hooks": {
       "title": "Hooks",
@@ -1847,6 +1914,7 @@
     "listFiles": "Lister fichiers",
     "findFile": "Trouver fichier",
     "todoList": "Liste de tâches",
+    "previewOnly": "Aperçu uniquement",
     "editFileTitle": "Modifier fichier",
     "clickToOpen": "Cliquez pour ouvrir {{filePath}}",
     "refreshFileInIdea": "Actualiser le fichier dans IDEA",
@@ -2267,8 +2335,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex utilise un bac à sable en lecture seule avec approval_policy=on-request. Il demande votre accord avant de modifier des fichiers. Les commandes de lecture peuvent s’exécuter sans confirmation et certaines écritures du shell peuvent être bloquées directement.",
+      "description": "Demande votre accord avant de modifier les fichiers. Les commandes de lecture peuvent s’exécuter sans confirmation et certaines écritures du shell peuvent être bloquées directement."
     },
     "plan": {
       "label": "Plan Mode",

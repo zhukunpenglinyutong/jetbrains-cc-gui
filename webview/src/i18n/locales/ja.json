@@ -116,7 +116,35 @@
       "reorderHint": "ドラッグで並べ替え、フォーカス後に矢印キーで調整",
       "mergedIntoDraft": "キューのメッセージを現在の下書きに統合しました",
       "attachmentsNotRestored": "キューに入れたメッセージの添付ファイルを復元できませんでした",
-      "editBlockedAttachments": "このメッセージの添付ファイルは復元できないため、キューに残したままにします"
+      "editBlockedAttachments": "このメッセージの添付ファイルは復元できないため、キューに残したままにします",
+      "steerNow": "実行中のターンに挿入",
+      "steerLabel": "メッセージ {{position}} をターンに挿入",
+      "steering": "このターンに挿入中…",
+      "steered": "このターンに挿入済み",
+      "requeueNow": "キューに戻す",
+      "requeueConfirm": "このメッセージは既に実行された可能性があります。キューに戻すと二重に実行されるおそれがあります。続行しますか？",
+      "steer": "実行中のターンに挿入",
+      "requeue": "キューに戻す",
+      "requeueLabel": "メッセージ {{position}} をキューに戻す"
+    },
+    "steer": {
+      "badgeDeferred": "別のターンで処理を開始",
+      "badgeUnconfirmed": "送信済み・未確認",
+      "badgeSteered": "このターンに挿入済み",
+      "badgePending": "このターンに挿入中…",
+      "undelivered": "挿入したメッセージは届きませんでした。再送できるようキューに残ります。",
+      "rejected": {
+        "no_active_turn": "このメッセージを挿入できる実行中のターンがありません。",
+        "session_mismatch": "挿入する前にセッションが切り替わりました。",
+        "runtime_closed": "挿入する前に Claude ランタイムが終了しました。",
+        "unsupported_cli_version": "この Claude CLI のバージョンは実行中のターンにメッセージを挿入できません。",
+        "invalid_steer_id": "挿入リクエストの形式が不正なため拒否されました。",
+        "invalid_session": "この挿入にはセッションの準備ができていませんでした。",
+        "attachment_limit": "実行中のターンに挿入できる添付ファイルの上限（10 件）を超えました。",
+        "message_too_large": "このメッセージは大きすぎて実行中のターンに挿入できません。",
+        "unsupported_provider": "このプロバイダーは実行中のターンにメッセージを挿入できません。",
+        "duplicate_steer_id": "このメッセージはすでに実行中のターンに挿入されています、重複しないでください。"
+      }
     },
     "closePreview": "プレビューを閉じる",
     "loadingDropdown": "読み込み中...",
@@ -176,8 +204,10 @@
     "streamingConnected": "{{provider}}に接続しました、質問を理解しています",
     "showEarlierMessages": "以前の{{count}}件のメッセージを表示",
     "directory": {
+      "earlier": "以前の会話を読み込む",
       "title": "質問一覧",
-      "search": "質問を検索"
+      "search": "質問を検索",
+      "return": "{{number}} ターン目 · 最新のメッセージに戻る"
     },
     "showEarlierTurns": "前の{{count}}ターンを表示（読み込み済み残り{{remaining}}ターン）",
     "loadEarlierTurns": "ディスクから前の{{count}}ターンを読み込む（全{{total}}ターン中、残り{{remaining}}ターン）",
@@ -215,7 +245,6 @@
       "nativeInProgress": "コンテキストを圧縮中",
       "nativeFailed": "圧縮に失敗しました",
       "nativeInterrupted": "圧縮を中断しました",
-      "writerOccupied": "この会話のネイティブ書き込みロックは使用中です。このプラグインのランタイムまたは別の Codex プロセスが保持している可能性があります。同じ会話が別のウィンドウやバックグラウンドで読み込まれていないか確認してください。",
       "manual": "手動",
       "auto": "自動",
       "timeUnknown": "時刻不明",
@@ -505,6 +534,12 @@
         "label": "権限と質問ダイアログのタイムアウト",
         "unit": "秒",
         "hint": "Claudeの質問ダイアログと権限リクエストダイアログのタイムアウト時間を設定します（30~3600秒）。タイムアウト後、ダイアログは自動的に閉じられ、Claudeは続行します。"
+      },
+      "ideBackground": {
+        "label": "IDEA の背景画像を使用",
+        "enabled": "有効",
+        "disabled": "無効",
+        "hint": "チャットに IDEA の背景画像を表示します。画像が未設定の場合はチャットの背景色を使用します。"
       },
       "chatBgColor": {
         "label": "チャット背景色",
@@ -1061,7 +1096,38 @@
       "idleReapDisabled": "無効"
     },
     "cli": {
-      "hint": "These CLIs must be installed and configured in your system terminal. The plugin only detects installation status and version — it will never install them for you. Confirm each CLI works in the terminal before coming back here to use it.",
+      "hint": "CLI の導入と設定はターミナルで行ってください。Homebrew 版 Codex はワンクリックで更新できます。",
+      "update": {
+        "auto": "チャットで更新を通知（6 時間ごとに確認）",
+        "check": "更新を確認",
+        "available": "CLI の更新があります",
+        "how": "方法を見る",
+        "skip": "このバージョンをスキップ",
+        "later": "24 時間後に再通知",
+        "current": "v{{version}} より新しい安定版はありません",
+        "failed": "更新を確認できません。後でもう一度お試しください。",
+        "guide": "バージョン情報は npm から取得します。他の配布元では公開が遅れる場合があります。タスク完了後、元のインストール方法でターミナルから更新してください。",
+        "newRelease": "{{name}} の更新があります",
+        "now": "今すぐ更新",
+        "after": "回答後に更新",
+        "cancelQueue": "予約を解除",
+        "more": "その他の更新オプション",
+        "details": "更新の詳細",
+        "disable": "更新通知をオフにする",
+        "settings": "CLI 設定",
+        "restore": "通知を再開",
+        "queued": "更新を予約しました",
+        "wait": "回答終了後に開始します",
+        "installing": "{{name}} を更新中",
+        "verifying": "新しいバージョンを確認中",
+        "updated": "{{name}} を更新しました",
+        "nextLaunch": "v{{version}} · 次回 CLI 起動時に有効",
+        "installFailed": "{{name}} の更新に失敗",
+        "busy": "Codex の処理後に再試行してください",
+        "changed": "インストール状態が変わりました。再確認してください",
+        "verifyFailed": "新しいバージョンを確認できません。再試行するか詳細をご覧ください。",
+        "brewGuide": "Homebrew で更新します。会話と下書きは保持され、次回 CLI 起動時に新しいバージョンが有効になります。"
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1147,7 +1213,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "提案モードでは読み取り専用の権限を使用し、ファイルの編集前に承認を求めます。モードを切り替えると、保存したサンドボックス設定（{{mode}}）が変わることがあります。"
     },
     "hooks": {
       "title": "Hooks",
@@ -1840,6 +1907,7 @@
     "listFiles": "ファイルをリスト",
     "findFile": "ファイルを検索",
     "todoList": "Todoリスト",
+    "previewOnly": "プレビューのみ",
     "editFileTitle": "ファイルを編集",
     "clickToOpen": "クリックして{{filePath}}を開く",
     "refreshFileInIdea": "IDEAでファイルを更新",
@@ -2252,8 +2320,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex は読み取り専用のサンドボックスと approval_policy=on-request を使用し、ファイルの編集前に承認を求めます。読み取り専用コマンドは確認なしで実行されることがあり、シェルからの一部の書き込みは直接拒否されることがあります。",
+      "description": "ファイルの編集前に承認を求めます。読み取り専用コマンドは確認なしで実行されることがあり、シェルからの一部の書き込みは直接拒否されることがあります。"
     },
     "plan": {
       "label": "Plan Mode",

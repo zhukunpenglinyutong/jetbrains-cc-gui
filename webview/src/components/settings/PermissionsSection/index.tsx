@@ -7,6 +7,7 @@ interface PermissionsSectionProps {
   codexSandboxDesired?: 'read-only' | 'workspace-write' | 'danger-full-access';
   /** Sandbox the runtime confirmed; null renders as "not confirmed yet". */
   codexSandboxEffective?: 'read-only' | 'workspace-write' | 'danger-full-access' | null;
+  codexSuggestModeEnforced?: boolean;
   codexSandboxConflict?: boolean;
   onCodexSandboxModeChange: (mode: 'read-only' | 'workspace-write' | 'danger-full-access') => void;
 }
@@ -16,6 +17,7 @@ const PermissionsSection = ({
   codexSandboxSource = 'default',
   codexSandboxDesired = codexSandboxMode,
   codexSandboxEffective = null,
+  codexSuggestModeEnforced = false,
   codexSandboxConflict = false,
   onCodexSandboxModeChange,
 }: PermissionsSectionProps) => {
@@ -42,6 +44,14 @@ const PermissionsSection = ({
             ? t('settings.permissionsPanel.effectiveUnknown', { defaultValue: 'Effective: not confirmed yet' })
             : t('settings.permissionsPanel.effective', { defaultValue: 'Effective: {{mode}}', mode: codexSandboxEffective })}
         </small>
+        {codexSuggestModeEnforced && codexSandboxMode !== 'read-only' && (
+          <small className={styles.hint}>
+            {t('settings.permissionsPanel.suggestModeReadOnlyHint', {
+              defaultValue: 'Suggest Mode uses read-only access and asks before file edits. Your saved choice ({{mode}}) may change when you switch modes.',
+              mode: codexSandboxMode,
+            })}
+          </small>
+        )}
         {codexSandboxConflict && (
           <small className={styles.hint} role="alert">
             {t('settings.permissionsPanel.conflict', { defaultValue: 'Native policy rejected the requested access range.' })}

@@ -2,6 +2,7 @@ package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.permission.PermissionRequest;
+import com.google.gson.JsonObject;
 import com.intellij.openapi.project.Project;
 
 import java.util.List;
@@ -99,5 +100,13 @@ public class SessionCallbackFacade {
 
     public void notifyClaudeHistoryPageError(String sessionId, String message) {
         callbackHandler.notifyClaudeHistoryPageError(sessionId, message);
+    }
+
+    public void notifySteerReceipt(JsonObject receipt) {
+        callbackHandler.notifySteerReceipt(receipt);
+    }
+
+    public void notifySteerCapabilities(JsonObject capabilities) {
+        callbackHandler.notifySteerCapabilities(capabilities);
     }
 }

@@ -3,6 +3,7 @@ package com.github.claudecodegui.util;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.provider.ModelProviderHandler;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.MessageParser;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -47,6 +48,93 @@ public class MessageJsonConverter {
             messagesArray.add(msgObj);
         }
         return gson.toJson(messagesArray);
+    }
+
+    /**
+     * Capture only the active assistant's delta buffers and block offsets for a stream replay.
+     * The transcript itself is serialized separately so tool results and attachments can stay off the replay boundary.
+     *
+     * @param messages stable transcript for this replay
+     * @param awaitingBlockDelta whether the last block closed before the next was materialized
+     * @return cumulative buffers and closed-block offsets
+     */
+    public static JsonObject buildStreamingReplayBaseline(List<ClaudeSession.Message> messages, boolean awaitingBlockDelta) {
+        ClaudeSession.Message assistant = null;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            ClaudeSession.Message message = messages.get(i);
+            // Persisted summaries can use either role and never own live deltas.
+            if (message.raw != null && new JsonPrimitive(true).equals(message.raw.get("isCompactSummary"))) {
+                continue;
+            }
+            if (message.type == ClaudeSession.Message.Type.ASSISTANT) {
+                assistant = message;
+                break;
+            }
+            // An inserted steer belongs to the active reply, just like a tool result.
+            if (message.type == ClaudeSession.Message.Type.USER
+                    && (message.raw == null || !new JsonPrimitive(true).equals(message.raw.get("steered")))
+                    && !"[tool_result]".equals(message.content == null ? null : message.content.trim())
+                    && (message.raw == null || !new MessageParser().hasToolResult(message.raw))) {
+                break;
+            }
+        }
+
+        StringBuilder content = new StringBuilder();
+        StringBuilder thinking = new StringBuilder();
+        JsonArray boundaries = new JsonArray();
+        JsonElement rawContent = assistant == null || assistant.raw == null ? null : findContentElement(assistant.raw);
+        if (rawContent != null && rawContent.isJsonArray()) {
+            JsonArray blocks = rawContent.getAsJsonArray();
+            for (int i = 0; i < blocks.size(); i++) {
+                if (!blocks.get(i).isJsonObject()) {
+                    continue;
+                }
+                JsonObject block = blocks.get(i).getAsJsonObject();
+                String type = stringValue(block.get("type"));
+                if ("text".equals(type)) {
+                    content.append(stringValue(block.get("text")));
+                } else if ("thinking".equals(type)) {
+                    if (block.get("thinking") instanceof JsonPrimitive reasoning && reasoning.isString()) {
+                        thinking.append(reasoning.getAsString());
+                    } else {
+                        thinking.append(stringValue(block.get("text")));
+                    }
+                } else {
+                    continue;
+                }
+                // A later raw block closes this segment even if no subsequent delta has arrived.
+                if (i + 1 < blocks.size()) {
+                    boundaries.add(streamingBlockBoundary(content.length(), thinking.length()));
+                }
+            }
+        }
+        String renderedText = content.toString();
+        // Some handlers update the message's text before materializing its raw text block.
+        if (assistant != null && assistant.content != null && assistant.content.startsWith(renderedText)) {
+            renderedText = assistant.content;
+        }
+        // A tool can precede the very first thought. Its zero offsets still
+        // tell the renderer to place the next block after the tool.
+        if (awaitingBlockDelta) {
+            boundaries.add(streamingBlockBoundary(renderedText.length(), thinking.length()));
+        }
+        JsonObject baseline = new JsonObject();
+        baseline.addProperty("content", renderedText);
+        baseline.addProperty("thinking", thinking.toString());
+        baseline.add("boundaries", boundaries);
+        return baseline;
+    }
+
+    private static JsonObject streamingBlockBoundary(int contentLength, int thinkingLength) {
+        JsonObject boundary = new JsonObject();
+        boundary.addProperty("contentLength", contentLength);
+        boundary.addProperty("thinkingLength", thinkingLength);
+        return boundary;
+    }
+
+    private static String stringValue(JsonElement value) {
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                ? value.getAsString() : "";
     }
 
     /**
@@ -193,6 +281,10 @@ public class MessageJsonConverter {
     private static JsonObject buildTransportRaw(JsonObject raw) {
         JsonObject transport = new JsonObject();
         copyFieldIfPresent(raw, transport, "uuid");
+        // The daemon's steered-row rewrite preserves uuid/parentUuid/timestamp
+        // together (session-service.js); dropping parentUuid here would break the
+        // chain the rewind anchors are read from.
+        copyFieldIfPresent(raw, transport, "parentUuid");
         copyFieldIfPresent(raw, transport, "type");
         copyFieldIfPresent(raw, transport, PluginIdeContext.REMOVED_FIELD);
         copyFieldIfPresent(raw, transport, "clientMessageId");
@@ -219,6 +311,12 @@ public class MessageJsonConverter {
         copyFieldIfPresent(raw, transport, "compactMetadata");
         // Origin field for distinguishing human input from synthetic messages
         copyFieldIfPresent(raw, transport, "origin");
+        // Steer provenance stamped by the history rewrite: a steered queued
+        // command becomes a user row, and the webview needs the flag plus the
+        // attempt id and folded row uuid to render and reconcile it.
+        copyFieldIfPresent(raw, transport, "steered");
+        copyFieldIfPresent(raw, transport, "steerId");
+        copyFieldIfPresent(raw, transport, "rowUuid");
         // Whole-turn aggregated usage stamped by ClaudeMessageHandler.handleResult /
         // CodexMessageHandler.handleResultMessage, for the per-turn token display.
         // Whole-turn estimated cost is calculated by the backend from the same pricing

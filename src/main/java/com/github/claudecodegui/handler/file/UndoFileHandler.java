@@ -356,19 +356,7 @@ public class UndoFileHandler extends BaseMessageHandler {
     }
 
     private JsonArray resolveOperationPaths(JsonArray operations, String workingDirectory) {
-        if (operations == null || operations.isEmpty()) {
-            throw new IllegalArgumentException("No operations to undo");
-        }
-        JsonArray resolved = operations.deepCopy();
-        for (var element : resolved) {
-            if (element.isJsonObject()) {
-                JsonObject operation = element.getAsJsonObject();
-                if (operation.has("moveFrom") && !operation.get("moveFrom").isJsonNull()) {
-                    operation.addProperty("moveFrom", this.resolveFilePath(operation.get("moveFrom").getAsString(), workingDirectory));
-                }
-            }
-        }
-        return resolved;
+        return FileChangeUndoPlan.resolveOperationPaths(operations, path -> this.resolveFilePath(path, workingDirectory));
     }
 
     private boolean hasNativeOperations(JsonArray operations) {

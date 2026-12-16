@@ -37,14 +37,15 @@ import { join } from 'node:path';
 import { CodexPrivacyIndex } from './codex-privacy-index.js';
 import { readNativeHistoryPage } from './codex-native-history.js';
 import { createNativeHistoryCounter } from './codex-history-message-count.js';
-import { readCodexSessionEdits } from './codex-session-edits.js';
+import { projectThreadFileChanges, readCodexSessionEdits } from './codex-session-edits.js';
 import { readNativeSubagent } from './codex-native-subagents.js';
-import { projectCodexItemMessages } from './codex-item-projection.js';
 import { isGuardianReviewThread } from './codex-thread-visibility.js';
 import { settleCodexSessionTitle, readCodexCustomTitles, applyCodexCustomTitles } from './codex-session-title.js';
 import { generateCodexText } from './codex-text-service.js';
 import { prepareCodexRuntimeEnvironment } from './codex-native-runtime-env.js';
 import { mergeCachedOfficialModels, readCodexModelsCache } from './models-service.js';
+
+export { projectThreadFileChanges };
 
 // =============================================================================
 // State
@@ -317,7 +318,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
 
   sessionServices.set(sessionKey, { service, launchOptions, launchData, commandPrefix, cliPlan,
     currentCliCommand: createClient.currentCommand, nativeRuntime: runtime,
-    fingerprint, createdAt: Date.now() });
+    fingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {} });
   return { sessionKey, service };
 }
 
@@ -330,6 +331,42 @@ function getServiceOrNull(stdinData) {
 // Operation settings assembly
 // =============================================================================
 
+function normalizePermissionMode(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Modes whose tooltip promises manual approval before every file write.
+ * Writable sandboxes can apply workspace patches without issuing a file
+ * approval request, so Suggest Mode stays on read-only + on-request + user.
+ * Plan Mode keeps its approval and sandbox choices independent.
+ */
+function requiresManualFileReview(permissionMode) {
+  return permissionMode === 'default';
+}
+
+function enforceFileReviewSettings(settings) {
+  delete settings.sandboxPolicy;
+  delete settings.sandboxSelection;
+  delete settings.sandboxSource;
+  delete settings.approvalPreset;
+  settings.sandbox = 'read-only';
+  settings.approvalPolicy = 'on-request';
+  settings.approvalsReviewer = 'user';
+  return settings;
+}
+
+function recordBaseAccessSettings(entry, source, selectedSandbox) {
+  if (!entry || !source || typeof source !== 'object') return;
+  if (source.sandbox !== undefined) {
+    entry.baseAccessSettings.sandbox = source.sandbox;
+    // Only an explicit choice should take precedence over a future preset's default.
+    entry.baseAccessSettings.selectedSandbox = selectedSandbox;
+  }
+  if (source.approvalPolicy !== undefined) entry.baseAccessSettings.approvalPolicy = source.approvalPolicy;
+  if (source.approvalsReviewer !== undefined) entry.baseAccessSettings.approvalsReviewer = source.approvalsReviewer;
+}
+
 /**
  * Translate one turn's stdin payload into native app-server settings.
  *
@@ -338,12 +375,11 @@ function getServiceOrNull(stdinData) {
  * danger-full-access + `never` on every platform. Divergence here is what made
  * a Full Auto session run sandboxed, so the mapping is pinned by tests.
  */
-export function buildTurnSettings(stdinData) {
+export function buildTurnSettings(stdinData, { enforceManualReview = true } = {}) {
   const settings = {};
   const model = stdinData?.supplierId
     ? resolveSessionCodexModel(stdinData.supplierId, stdinData.model) : stdinData?.model;
-  const permissionMode = typeof stdinData?.permissionMode === 'string'
-    ? stdinData.permissionMode.trim() : '';
+  const permissionMode = normalizePermissionMode(stdinData?.permissionMode);
   if (permissionMode) {
     if (!stdinData?.approvalPolicy) {
       settings.approvalPolicy = permissionMode === 'bypassPermissions' || permissionMode === 'yolo'
@@ -394,6 +430,9 @@ export function buildTurnSettings(stdinData) {
   }
   if (stdinData?.sandboxSelection) {
     settings.sandbox = stdinData.sandboxSelection;
+  }
+  if (enforceManualReview && requiresManualFileReview(permissionMode)) {
+    enforceFileReviewSettings(settings);
   }
   if (stdinData?.collaborationMode) {
     settings.collaborationMode = typeof stdinData.collaborationMode === 'string'
@@ -489,7 +528,12 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
   const clientMessageId = stdinData?.clientMessageId
     || stdinData?.messageId
     || `cm-${Date.now()}`;
-  const turnSettings = buildTurnSettings(stdinData);
+  const explicitPermissionMode = normalizePermissionMode(stdinData?.permissionMode);
+  const effectivePermissionMode = explicitPermissionMode || entry?.permissionMode || '';
+  const unforcedTurnSettings = buildTurnSettings(stdinData, { enforceManualReview: false });
+  const turnSettings = requiresManualFileReview(effectivePermissionMode)
+    ? enforceFileReviewSettings({ ...(unforcedTurnSettings || {}) })
+    : unforcedTurnSettings;
   const operation = service.enqueueOperation({
     kind: 'send',
     threadId: stdinData?.threadId || null,
@@ -497,6 +541,8 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
     settings: turnSettings ?? undefined,
     markerPayload: { input: buildNativeInput(stdinData), additionalContext: stdinData?.additionalContext },
   });
+  if (entry && explicitPermissionMode) entry.permissionMode = explicitPermissionMode;
+  recordBaseAccessSettings(entry, unforcedTurnSettings, stdinData?.sandboxSelection || stdinData?.sandbox);
   // Capture the marker emitter so legacy markers carry this operation's
   // identity even while background events flow through the process channel.
   captureOperationMarkers(operation);
@@ -540,8 +586,8 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
 
 /** Execute one current native plan item as a fresh default-mode turn. */
 export async function codexExecutePlanPersistent(stdinData) {
-  const { service } = ensureSessionService(stdinData);
-  const turnSettings = buildTurnSettings(stdinData);
+  const { service, sessionKey } = ensureSessionService(stdinData);
+  const entry = sessionServices.get(sessionKey);
   const threadId = stdinData?.threadId || service.rootThreadId;
   if (!threadId) {
     throw new Error('Start a Codex conversation before executing a plan');
@@ -558,6 +604,7 @@ export async function codexExecutePlanPersistent(stdinData) {
     && item.threadId === threadId && item.authoritative && item.text?.trim() === text);
   if (!reviewed) throw stalePlan();
   const generation = service.runtimeGeneration;
+  const settingsRevision = service.settingsRevision;
   // Verify the native latest turn as another client can replace the reviewed
   // plan while this browser still displays its earlier version.
   const page = await service.readOnly('thread/turns/list', {
@@ -569,21 +616,41 @@ export async function codexExecutePlanPersistent(stdinData) {
   if (latest?.id !== reviewed.turnId || latest?.status !== 'completed' || nativePlan?.text?.trim() !== text
       || service.runtimeGeneration !== generation || service.rootThreadId !== threadId
       || service.busy || service.queue.length > 0) throw stalePlan();
+  // Settings controls bypass the operation queue and can arrive during the native read.
+  if (service.settingsRevision !== settingsRevision) {
+    throw new Error('Codex settings changed while verifying the plan. Review the settings and try again.');
+  }
+  const explicitPermissionMode = normalizePermissionMode(stdinData?.permissionMode);
+  const effectivePermissionMode = explicitPermissionMode || entry?.permissionMode || '';
+  const modeDefaults = effectivePermissionMode
+    ? buildTurnSettings({ permissionMode: effectivePermissionMode }, { enforceManualReview: false })
+    : {};
+  const explicitOverrides = buildTurnSettings({ ...stdinData, permissionMode: undefined }) || {};
+  const finalSettings = {
+    ...modeDefaults,
+    ...(service.desiredSettings || {}),
+    ...explicitOverrides,
+    collaborationMode: { mode: 'default', settings: {
+      model: String(explicitOverrides.model || service.desiredSettings?.model || service.effectiveSettings?.model || ''),
+      reasoning_effort: stdinData?.reasoningEffort || null,
+      developer_instructions: stdinData?.developerInstructions ?? null,
+    } },
+  };
+  if (Object.hasOwn(explicitOverrides, 'sandbox') && !Object.hasOwn(explicitOverrides, 'sandboxPolicy')) {
+    delete finalSettings.sandboxPolicy;
+  }
+  if (requiresManualFileReview(effectivePermissionMode)) {
+    enforceFileReviewSettings(finalSettings);
+  }
   const operation = service.enqueueOperation({
     kind: 'send',
     threadId,
     clientMessageId: stdinData?.clientMessageId || `cm-plan-${Date.now()}`,
-    settings: {
-      ...(service.desiredSettings || {}),
-      ...(turnSettings || {}),
-      collaborationMode: { mode: 'default', settings: {
-        model: String(turnSettings?.model || service.desiredSettings?.model || service.effectiveSettings?.model || ''),
-        reasoning_effort: stdinData?.reasoningEffort || null,
-        developer_instructions: stdinData?.developerInstructions ?? null,
-      } },
-    },
+    settings: finalSettings,
     markerPayload: { input: [{ type: 'text', text: `Implement the following plan:\n\n${text}` }] },
   });
+  // Rejected plans must leave the session mode unchanged for later requests.
+  if (entry && explicitPermissionMode) entry.permissionMode = explicitPermissionMode;
   captureOperationMarkers(operation);
   markerLine('[MESSAGE_START]');
   return await operation.promise;
@@ -635,8 +702,7 @@ export async function codexPreconnectPersistent(stdinData, { nativeEnvironmentDe
 }
 
 /** Execute a native read-only catalog/history request on the active session. */
-async function codexReadOnlyPersistent(method, stdinData = {}) {
-  const { service } = ensureSessionService(stdinData);
+async function codexReadOnlyPersistent(method, stdinData = {}, { service } = ensureSessionService(stdinData)) {
   const params = { ...(stdinData.params ?? {}) };
   if (stdinData.cwd && method === 'thread/list' && params.cwd === undefined) params.cwd = stdinData.cwd;
   if (stdinData.cwd && method === 'skills/list' && params.cwds === undefined) params.cwds = [stdinData.cwd];
@@ -787,18 +853,28 @@ export async function codexReadThreadPersistent(stdinData) {
   return { ...result, fileChangeMessages };
 }
 
-/** Keeps the edit ledger independent of the visible conversation's pagination. */
-export function projectThreadFileChanges(thread) {
-  return (thread?.turns ?? []).flatMap(turn => (turn.items ?? [])
-    .filter(item => item.type === 'fileChange' || item.type === 'file_change')
-    .flatMap(item => projectCodexItemMessages(item, { threadId: thread.id, turnId: turn.id, authoritative: true }))
-    // This endpoint is a snapshot ledger, while chat/history also need the paired tool receipts.
-    .filter(message => message.type === 'assistant'));
+function hasCustomModelEndpoint({ authMode, modelProvider, nativeConfig }) {
+  if (authMode !== 'managed' || !modelProvider || nativeConfig?.model_catalog_json) return false;
+  const endpoint = nativeConfig?.model_providers?.[modelProvider]?.base_url;
+  if (!endpoint) return false;
+  try {
+    const { hostname, protocol } = new URL(endpoint);
+    return ['https:', 'http:'].includes(protocol) && !/(^|\.)(openai\.com|openai\.azure\.com)\.?$/i.test(hostname);
+  } catch {
+    return false;
+  }
 }
 
-export async function codexListModelsPersistent(stdinData, { readModelsCache = readCodexModelsCache } = {}) {
-  const response = await codexReadOnlyPersistent('model/list', stdinData);
-  return mergeCachedOfficialModels(response, readModelsCache(stdinData?.codexHome));
+export async function codexListModelsPersistent(stdinData = {}, { readModelsCache = readCodexModelsCache } = {}) {
+  const session = ensureSessionService(stdinData);
+  const { launchOptions } = sessionServices.get(session.sessionKey);
+  const response = await codexReadOnlyPersistent('model/list', stdinData, session);
+  // A final page cannot tell us which rows an earlier page hid. Also avoid
+  // mixing a result from the previous binding with a newly switched account.
+  if (stdinData.cursor != null || stdinData.params?.cursor != null || response?.nextCursor != null
+      || sessionServices.get(session.sessionKey)?.launchOptions !== launchOptions
+      || !hasCustomModelEndpoint(launchOptions)) return response;
+  return mergeCachedOfficialModels(response, readModelsCache(launchOptions.codexHome ?? pristineBaseEnv?.CODEX_HOME));
 }
 
 export async function codexListSkillsPersistent(stdinData) {
@@ -877,7 +953,8 @@ export async function codexAbortTurnPersistent(stdinData) {
 
 /** Control operation: record desired settings (effectiveness via notification). */
 export async function codexUpdateSettingsPersistent(stdinData) {
-  const { service } = ensureSessionService(stdinData);
+  const { service, sessionKey } = ensureSessionService(stdinData);
+  const entry = sessionServices.get(sessionKey);
   const overrides = stdinData?.settings && typeof stdinData.settings === 'object' ? structuredClone(stdinData.settings) : {};
   if (stdinData?.supplierId) {
     if (typeof overrides.model === 'string') overrides.model = resolveSessionCodexModel(stdinData.supplierId, overrides.model);
@@ -885,12 +962,26 @@ export async function codexUpdateSettingsPersistent(stdinData) {
       overrides.collaborationMode.settings.model = resolveSessionCodexModel(stdinData.supplierId, overrides.collaborationMode.settings.model);
     }
   }
+  const explicitPermissionMode = normalizePermissionMode(overrides.permissionMode ?? stdinData?.permissionMode);
+  const previousPermissionMode = entry?.permissionMode || '';
+  const effectivePermissionMode = explicitPermissionMode || previousPermissionMode;
+  if (entry && explicitPermissionMode) {
+    entry.permissionMode = explicitPermissionMode;
+  }
   const settings = {
-    ...(buildTurnSettings(stdinData) || {}),
+    ...(buildTurnSettings(stdinData, { enforceManualReview: false }) || {}),
     ...overrides,
   };
+  // Legacy controls can restore the sandbox and approval preset in either order.
+  // Apply the saved choice only in place of a preset's implicit sandbox.
+  let selectedSandbox = overrides.sandboxSelection || overrides.sandbox || stdinData?.sandboxSelection || stdinData?.sandbox;
+  const preset = settings.approvalPreset || stdinData?.approvalPreset;
+  if (!selectedSandbox && !settings.sandboxPolicy && !stdinData?.permissionMode
+      && (preset === 'full-access' || preset === 'sandboxed-auto')) {
+    selectedSandbox = entry?.baseAccessSettings.selectedSandbox;
+    if (selectedSandbox) settings.sandbox = selectedSandbox;
+  }
   if (settings.approvalPreset) {
-    const preset = settings.approvalPreset;
     delete settings.approvalPreset;
     if (preset === 'request') {
       settings.approvalPolicy = 'on-request';
@@ -922,6 +1013,22 @@ export async function codexUpdateSettingsPersistent(stdinData) {
         developer_instructions: stdinData?.developerInstructions ?? null,
       },
     };
+  }
+  delete settings.permissionMode;
+  recordBaseAccessSettings(entry, settings, selectedSandbox);
+  if (requiresManualFileReview(effectivePermissionMode)) {
+    enforceFileReviewSettings(settings);
+  } else if (requiresManualFileReview(previousPermissionMode) && entry?.baseAccessSettings) {
+    if (settings.sandbox === undefined && settings.sandboxPolicy === undefined
+        && entry.baseAccessSettings.sandbox !== undefined) {
+      settings.sandbox = entry.baseAccessSettings.sandbox;
+    }
+    if (settings.approvalPolicy === undefined && entry.baseAccessSettings.approvalPolicy !== undefined) {
+      settings.approvalPolicy = entry.baseAccessSettings.approvalPolicy;
+    }
+    if (settings.approvalsReviewer === undefined && entry.baseAccessSettings.approvalsReviewer !== undefined) {
+      settings.approvalsReviewer = entry.baseAccessSettings.approvalsReviewer;
+    }
   }
   delete settings.cwd;
   const { revision } = service.updateSettings(settings);

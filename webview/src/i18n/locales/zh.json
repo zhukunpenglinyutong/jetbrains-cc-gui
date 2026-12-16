@@ -139,7 +139,35 @@
       "reorderHint": "拖动可排序，聚焦后可用方向键调整",
       "mergedIntoDraft": "排队消息已合并到当前草稿",
       "attachmentsNotRestored": "排队消息的附件未能回填到草稿",
-      "editBlockedAttachments": "该消息的附件无法回填，已保留在队列中"
+      "editBlockedAttachments": "该消息的附件无法回填，已保留在队列中",
+      "steerNow": "插入当前回合",
+      "steerLabel": "将消息 {{position}} 插入当前回合",
+      "steering": "正在插入本回合…",
+      "steered": "已插入本回合",
+      "requeueNow": "重新放回队列",
+      "requeueConfirm": "该消息可能已经执行过，重新放回队列可能导致重复执行。是否继续？",
+      "steer": "插入当前回合",
+      "requeue": "重新放回队列",
+      "requeueLabel": "将消息 {{position}} 重新放回队列"
+    },
+    "steer": {
+      "badgeDeferred": "已作为新一轮开始处理",
+      "badgeUnconfirmed": "已发送，未确认",
+      "badgeSteered": "已插入本回合",
+      "badgePending": "正在插入本回合…",
+      "undelivered": "插入的消息未送达，已留在队列中，方便你再次发送。",
+      "rejected": {
+        "no_active_turn": "当前没有运行中的回合可供插入此消息。",
+        "session_mismatch": "在插入此消息前会话已切换。",
+        "runtime_closed": "在插入此消息前 Claude 运行时已关闭。",
+        "unsupported_cli_version": "此 Claude CLI 版本无法将消息插入运行中的回合。",
+        "invalid_steer_id": "插入请求格式不正确，已被拒绝。",
+        "invalid_session": "会话尚未准备好进行此插入。",
+        "attachment_limit": "插入运行中的回合最多只能带 10 个附件。",
+        "message_too_large": "此消息过大，无法插入运行中的回合。",
+        "unsupported_provider": "此供应商无法将消息插入运行中的回合。",
+        "duplicate_steer_id": "此消息已插入运行中的回合，请勿重复操作。"
+      }
     },
     "closePreview": "关闭预览",
     "loadingDropdown": "加载中...",
@@ -234,8 +262,10 @@
     "streamingConnected": "AI 已成功连接，正在理解问题",
     "showEarlierMessages": "显示之前的 {{count}} 条消息",
     "directory": {
+      "earlier": "加载更早的对话",
       "title": "提问目录",
-      "search": "查找提问"
+      "search": "查找提问",
+      "return": "第 {{number}} 轮 · 返回最新消息"
     },
     "showEarlierTurns": "显示更早的 {{count}} 轮对话（当前已加载还剩 {{remaining}} 轮）",
     "loadEarlierTurns": "从磁盘加载更早的 {{count}} 轮（共 {{total}} 轮，尚有 {{remaining}} 轮）",
@@ -273,7 +303,6 @@
       "nativeInProgress": "正在压缩上下文",
       "nativeFailed": "上下文压缩失败",
       "nativeInterrupted": "上下文压缩已中断",
-      "writerOccupied": "此会话的原生写入锁正在被占用。可能由本插件的运行时或其他 Codex 进程持有；请检查同一会话是否仍在其他窗口或后台加载。",
       "manual": "手动",
       "auto": "自动",
       "timeUnknown": "时间未知",
@@ -757,6 +786,12 @@
         "unit": "秒",
         "hint": "设置 Claude 提问对话框和权限请求对话框的超时时间（30~3600 秒）。超时后对话框将自动关闭，Claude 会继续执行。"
       },
+      "ideBackground": {
+        "label": "跟随 IDEA 背景图",
+        "enabled": "已开启",
+        "disabled": "已关闭",
+        "hint": "在聊天区显示 IDEA 的背景图。未设置背景图时使用聊天背景色。"
+      },
       "chatBgColor": {
         "label": "聊天背景色",
         "custom": "自定义",
@@ -832,7 +867,38 @@
       "idleReapDisabled": "已停用"
     },
     "cli": {
-      "hint": "以下 CLI 需在系统终端自行安装并完成配置。插件只负责检测是否已安装及版本号，不会替你自动安装。请先在终端确认可正常使用，再回到此处使用。",
+      "hint": "请在终端安装和配置 CLI。通过 Homebrew 安装的 Codex 支持一键更新。",
+      "update": {
+        "auto": "在聊天中提醒更新（每 6 小时检查一次）",
+        "check": "检查更新",
+        "available": "CLI 有新版本",
+        "how": "查看方法",
+        "skip": "跳过此版本",
+        "later": "24 小时后再提醒",
+        "current": "未发现比 v{{version}} 更新的稳定版",
+        "failed": "暂时无法检查，请稍后重试。",
+        "guide": "版本来自 npm，其他渠道可能稍晚发布。请等任务结束后，按原安装方式在终端更新。",
+        "newRelease": "{{name}} 有新版本",
+        "now": "立即更新",
+        "after": "完成后更新",
+        "cancelQueue": "取消排队",
+        "more": "更多更新选项",
+        "details": "更新详情",
+        "disable": "关闭更新提醒",
+        "settings": "CLI 设置",
+        "restore": "恢复提醒",
+        "queued": "已安排更新",
+        "wait": "回答结束后自动开始",
+        "installing": "正在更新 {{name}}",
+        "verifying": "正在验证新版本",
+        "updated": "{{name}} 已更新",
+        "nextLaunch": "v{{version}} · 下次启动 CLI 时生效",
+        "installFailed": "{{name}} 更新失败",
+        "busy": "Codex 正忙，请稍后重试",
+        "changed": "安装来源或版本已变化，请重新检查",
+        "verifyFailed": "未能确认新版本，请重试或查看详情",
+        "brewGuide": "将通过 Homebrew 更新。当前对话和草稿会保留，新版本在下次启动 CLI 时生效。"
+      },
       "refresh": "重新检测",
       "retry": "重试",
       "loading": "正在检测 CLI 安装状态…",
@@ -1025,7 +1091,8 @@
       "hint": "该设置仅影响 Codex 进程沙箱，不会改变 Claude Code 的权限策略。",
       "source": "来源：{{source}}",
       "readOnlyTitle": "只读",
-      "readOnlyDesc": "允许查看文件，不写入工作区。"
+      "readOnlyDesc": "允许查看文件，不写入工作区。",
+      "suggestModeReadOnlyHint": "建议模式使用只读权限，修改文件前会请求确认。切换模式时，已保存的沙箱设置（{{mode}}）可能会改变。"
     },
     "commit": {
       "title": "Commit AI",
@@ -2291,6 +2358,7 @@
     "listFiles": "列出文件",
     "findFile": "查找文件",
     "todoList": "任务列表",
+    "previewOnly": "仅预演",
     "editFileTitle": "编辑文件",
     "clickToOpen": "点击打开 {{filePath}}",
     "refreshFileInIdea": "在 IDEA 中刷新文件",
@@ -2757,8 +2825,8 @@
     "default": {
       "label": "建议模式",
       "shortLabel": "建议",
-      "tooltip": "Codex approval_policy=on-request：执行命令或写文件前都会弹窗确认。",
-      "description": "最安全的选择，每一步都需要你亲自批准。"
+      "tooltip": "Codex 只读沙箱 + approval_policy=on-request：修改文件前会弹窗确认；只读命令可直接执行，部分 Shell 写入可能被沙箱直接拒绝。",
+      "description": "最安全的选择。修改文件前需要批准；只读命令无需确认，部分 Shell 写入可能被直接拒绝。"
     },
     "plan": {
       "label": "规划模式",

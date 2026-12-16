@@ -631,6 +631,10 @@ test('large model selector remains searchable and capped', async ({ page }) => {
   const targetOption = modelDropdown.locator('.selector-option').filter({ hasText: SEARCH_TARGET_MODEL.label }).first();
   await expect(targetOption).toBeVisible();
   await targetOption.click();
+  await expect(modelConfigDropdown).toBeHidden();
+  await expect(modelButton).toContainText(SEARCH_TARGET_MODEL.label);
+  await modelButton.click();
+  await searchInput.fill('Search Target 220');
   await expect(targetOption).toHaveClass(/selected/);
 
   expect(significantErrors(errors)).toEqual([]);

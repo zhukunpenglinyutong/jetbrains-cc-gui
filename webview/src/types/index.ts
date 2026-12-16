@@ -109,6 +109,21 @@ export interface ClaudeMessage {
    * across text/tool_use transitions without merging into adjacent turns.
    */
   __interTurn?: boolean;
+  /** True on a user row the CLI persisted for a steer (`raw.steered` mirrors it). */
+  steered?: boolean;
+  /** Frontend steer attempt id; receipts are matched on this value. */
+  steerId?: string;
+  /** True while the CLI has not folded the steer into the running turn yet. */
+  steerPending?: boolean;
+  /**
+   * Settled by a backstop (TTL / turn end) rather than by a fold receipt, so
+   * delivery is still unconfirmed and the badge must stay neutral.
+   */
+  steerUnconfirmed?: boolean;
+  /** The CLI started a separate turn for this queued message. */
+  steerDeferred?: boolean;
+  /** Webview-only position inside the assistant row when this steer was sent. */
+  steerBoundary?: { text: string; blockCount: number };
   [key: string]: unknown;
 }
 

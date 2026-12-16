@@ -1796,6 +1796,47 @@ public class HistoryMessageInjectorTest {
     }
 
     @Test
+    public void emptyHistoryProducesNoBatchesOrChunks() {
+        assertTrue(HistoryPayloadSplitter.partitionHistoryMessages(null).isEmpty());
+        assertTrue(HistoryPayloadSplitter.partitionHistoryMessages(List.of()).isEmpty());
+        assertTrue(HistoryPayloadSplitter.splitHistoryPayload(null).isEmpty());
+        assertTrue(HistoryPayloadSplitter.splitHistoryPayload("").isEmpty());
+    }
+
+    @Test
+    public void exactEscapedBoundaryKeepsWholeCodePointsAndNoEmptyFinalChunk() {
+        int limit = HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT;
+        String prefix = "x".repeat(limit - 2);
+        for (String suffix : List.of("😃", "\"", "\\", "\n", "'")) {
+            String exact = prefix + suffix;
+            assertEquals(limit, com.github.claudecodegui.util.JsUtils.escapeJs(exact).length());
+            assertEquals(List.of(exact), HistoryPayloadSplitter.splitHistoryPayload(exact));
+            assertEquals(List.of(prefix + "x", suffix + "z"),
+                    HistoryPayloadSplitter.splitHistoryPayload(prefix + "x" + suffix + "z"));
+        }
+    }
+
+    @Test
+    public void exactBatchEstimateAndOversizedMiddleMessageKeepOriginalOrder() {
+        JsonObject small = new JsonObject();
+        JsonObject exact = new JsonObject();
+        exact.addProperty("text", "");
+        int limit = HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT;
+        int overhead = com.github.claudecodegui.util.JsUtils.escapeJs(exact.toString()).length();
+        // Array brackets, an empty object, and one delimiter allowance per message.
+        exact.addProperty("text", "x".repeat(limit - 6 - overhead));
+        JsonObject large = new JsonObject();
+        large.addProperty("text", "a".repeat(limit) + "\"\\\n😃");
+        List<JsonObject> input = List.of(small, exact, large, small);
+        assertEquals(List.of(List.of(small, exact), List.of(large), List.of(small)),
+                HistoryPayloadSplitter.partitionHistoryMessages(input));
+        String json = new com.google.gson.Gson().toJson(input);
+        String joined = String.join("", HistoryPayloadSplitter.splitHistoryPayload(json));
+        assertEquals(json, joined);
+        assertEquals(com.google.gson.JsonParser.parseString(json), com.google.gson.JsonParser.parseString(joined));
+    }
+
+    @Test
     public void partitionsHistoryByMessageCountAndTargetPayloadSize() {
         List<JsonObject> messages = new java.util.ArrayList<>();
         for (int i = 0; i < 120; i++) {
@@ -1805,15 +1846,15 @@ public class HistoryMessageInjectorTest {
                     "text"));
         }
 
-        List<List<JsonObject>> batches = HistoryMessageInjector.partitionHistoryMessages(messages);
+        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(messages);
 
         assertTrue(batches.size() > 2);
         assertEquals(120, batches.stream().mapToInt(List::size).sum());
         for (List<JsonObject> batch : batches) {
-            assertTrue(batch.size() <= HistoryMessageInjector.HISTORY_BATCH_MESSAGE_LIMIT);
+            assertTrue(batch.size() <= HistoryPayloadSplitter.HISTORY_BATCH_MESSAGE_LIMIT);
             assertTrue(com.github.claudecodegui.util.JsUtils.escapeJs(
                     new com.google.gson.Gson().toJson(batch)).length()
-                    <= HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT);
+                    <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT);
         }
     }
 
@@ -1821,22 +1862,22 @@ public class HistoryMessageInjectorTest {
     public void oversizedSingleMessageIsNotDroppedByPartitioning() {
         JsonObject oversized = frontendMessage(
                 "user",
-                "x".repeat(HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT + 1),
+                "x".repeat(HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT + 1),
                 "text");
 
-        List<List<JsonObject>> batches = HistoryMessageInjector.partitionHistoryMessages(List.of(oversized));
+        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(List.of(oversized));
 
         assertEquals(1, batches.size());
         assertEquals(1, batches.get(0).size());
         assertEquals(oversized, batches.get(0).get(0));
 
         String payload = new com.google.gson.Gson().toJson(batches.get(0));
-        List<String> chunks = HistoryMessageInjector.splitHistoryPayload(payload);
+        List<String> chunks = HistoryPayloadSplitter.splitHistoryPayload(payload);
         assertTrue(chunks.size() > 1);
         assertEquals(payload, String.join("", chunks));
         for (String chunk : chunks) {
             assertTrue(com.github.claudecodegui.util.JsUtils.escapeJs(chunk).length()
-                    <= HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT);
+                    <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT);
         }
     }
 
@@ -1844,13 +1885,13 @@ public class HistoryMessageInjectorTest {
     public void payloadChunksPreserveUnicodeAndStayWithinEscapedLimit() {
         String payload = ("\u2028😃</script>'\"\\").repeat(20_000);
 
-        List<String> chunks = HistoryMessageInjector.splitHistoryPayload(payload);
+        List<String> chunks = HistoryPayloadSplitter.splitHistoryPayload(payload);
 
         assertTrue(chunks.size() > 1);
         assertEquals(payload, String.join("", chunks));
         for (String chunk : chunks) {
             assertTrue(com.github.claudecodegui.util.JsUtils.escapeJs(chunk).length()
-                    <= HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT);
+                    <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT);
             if (!chunk.isEmpty()) {
                 assertFalse(Character.isHighSurrogate(chunk.charAt(chunk.length() - 1)));
                 assertFalse(Character.isLowSurrogate(chunk.charAt(0)));

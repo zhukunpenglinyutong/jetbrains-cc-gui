@@ -10,9 +10,12 @@
  * - the normal path appends a fresh streaming bubble.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
+import { useState } from 'react';
 import { registerMessageCallbacks } from './messageCallbacks';
 import { registerStreamingCallbacks, collectUnresolvedToolUseIds } from './streamingCallbacks';
+import { registerSteerCallbacks } from './steerCallbacks';
+import { useMessageQueue } from '../../useMessageQueue';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage } from '../../../types';
 import { findLastAssistantIndex, resolveStreamingAssistantIndex, useStreamingMessages } from '../../useStreamingMessages';
@@ -30,7 +33,35 @@ it('never marks native async questions as denied when the originating stream end
   }
 });
 
-function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) {
+it('keeps tool order and stops the last-turn result scan at the next assistant', () => {
+  const use = (id: string) => ({ type: 'tool_use' as const, id, name: 'bash', input: {} });
+  const result = (id: string): ClaudeMessage => ({
+    type: 'user', content: '',
+    raw: JSON.stringify({ message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } }),
+  });
+  const messages: ClaudeMessage[] = [
+    { type: 'assistant', content: '', raw: { content: [use('old')] } },
+    { type: 'assistant', content: '', raw: { content: ['a', 'b', 'c', 'd', 'e'].map(use) } },
+    result('a'), result('c'),
+    { type: 'assistant', content: 'next' },
+    result('b'),
+  ];
+  const previous = window.__deniedToolIds;
+  try {
+    window.__deniedToolIds = new Set(['d']);
+    expect(collectUnresolvedToolUseIds(messages)).toEqual(['b', 'e']);
+    expect(collectUnresolvedToolUseIds(messages, 'all')).toEqual(['old', 'e']);
+    expect([...window.__deniedToolIds]).toEqual(['d']);
+  } finally {
+    window.__deniedToolIds = previous;
+  }
+});
+
+function createHarness(
+  initialMessages: ClaudeMessage[],
+  turnIdCounter: number,
+  extraOptions: Partial<UseWindowCallbacksOptions> = {},
+) {
   let messages = [...initialMessages];
   let blockResetCount = 0;
   type Update = (prev: ClaudeMessage[]) => ClaudeMessage[];
@@ -73,6 +104,7 @@ function createHarness(initialMessages: ClaudeMessage[], turnIdCounter: number) 
       resolveStreamingAssistantIndex(list, refs.streamingMessageIndexRef),
     patchAssistantForStreaming,
     findLastAssistantIndex,
+    ...extraOptions,
   } as unknown as UseWindowCallbacksOptions;
 
   registerStreamingCallbacks(options);
@@ -135,6 +167,22 @@ describe('stream callback ordering across stops', () => {
       { content: 'second', isStreaming: false, __turnId: 2 },
     ]);
     expect(setLoading).toHaveBeenCalledTimes(2);
+  });
+
+  it('finalizes a stalled stream once at 60 seconds and preserves the last delta', () => {
+    const { getMessages, setLoading } = createHarness([], 0);
+    window.onStreamStart!();
+    window.onContentDelta!('partial');
+    vi.advanceTimersByTime(59_999);
+    expect(setLoading).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(window.__stallWatchdogInterval).toBeNull();
+    expect(setLoading).toHaveBeenCalledExactlyOnceWith(false);
+    expect(getMessages()).toMatchObject([{ content: 'partial', __turnId: 1, isStreaming: false }]);
+    window.onStreamEnd!(-1);
+    vi.advanceTimersByTime(60_000);
+    expect(setLoading).toHaveBeenCalledExactlyOnceWith(false);
+    expect(getMessages()).toMatchObject([{ content: 'partial', __turnId: 1, isStreaming: false }]);
   });
 
   it.each(['applied', 'buffered'])('ignores a late numbered end when stop closes the %s snapshot', (stage) => {
@@ -680,6 +728,45 @@ describe('onStreamEnd append guard for a pending backend snapshot', () => {
       .toBe('полный ответ');
   });
 
+  it.each([0, 4])('relocates the stamped turn when history shifts index %i before commit', index => {
+    const history: ClaudeMessage = { type: 'assistant', content: 'same', __turnId: 1, raw: { uuid: 'old' } };
+    const question: ClaudeMessage = { type: 'user', content: 'again' };
+    harness = createHarness([history, question, {
+      type: 'assistant', content: 'same', __turnId: 2, isStreaming: true, raw: { uuid: 'live' },
+    }], 2);
+    harness.refs.isStreamingRef.current = true;
+    harness.refs.streamingTurnIdRef.current = 2;
+    harness.refs.streamingMessageIndexRef.current = index;
+    harness.refs.streamingContentRef.current = 'same plus tail';
+    const commit = harness.deferDuring(() => window.onStreamEnd!(1));
+    commit();
+    expect(harness.getMessages()).toMatchObject([
+      history, question,
+      { content: 'same plus tail', __turnId: 2, raw: { uuid: 'live' }, isStreaming: false },
+    ]);
+  });
+
+  it.each([true, false])('uses an untagged last assistant only while streaming (%s)', isStreaming => {
+    const row: ClaudeMessage = { type: 'assistant', content: 'same', isStreaming };
+    harness = createHarness([row], 2);
+    harness.refs.isStreamingRef.current = true;
+    harness.refs.streamingTurnIdRef.current = 2;
+    window.__pendingUpdateJson = JSON.stringify([{ type: 'assistant', content: 'same plus tail' }]);
+    window.onStreamEnd!(1);
+    const final = { type: 'assistant', content: 'same plus tail', isStreaming: false, __turnId: 2 };
+    expect(harness.getMessages()).toMatchObject(isStreaming ? [final] : [row, final]);
+  });
+
+  it('leaves an older stamped turn untouched even if its UUID matches the pending assistant', () => {
+    const old: ClaudeMessage = { type: 'assistant', content: 'old', __turnId: 1, raw: { uuid: 'same' } };
+    harness = createHarness([old], 2);
+    harness.refs.isStreamingRef.current = true;
+    harness.refs.streamingTurnIdRef.current = 2;
+    window.__pendingUpdateJson = JSON.stringify([{ ...old, content: 'late' }]);
+    window.onStreamEnd!(1);
+    expect(harness.getMessages()).toEqual([old]);
+  });
+
   it('does not overwrite another assistant at a stale but valid index', () => {
     const older: ClaudeMessage = {
       type: 'assistant', content: 'older answer', __turnId: 1,
@@ -882,5 +969,86 @@ describe('onStreamEnd append guard for a pending backend snapshot', () => {
     const blocks = (finalized.raw as { message: { content: Array<{ type: string; text?: string }> } }).message.content;
     const textBlocks = blocks.filter((b) => b.type === 'text').map((b) => b.text);
     expect(textBlocks).toEqual(['Running tests...', 'Summary part 1 and final tail.']);
+  });
+});
+
+describe('steer settlement at stream end', () => {
+  beforeEach(() => {
+    window.__sessionTransitioning = false;
+    window.__streamEndProcessedTurnId = undefined;
+  });
+
+  afterEach(() => {
+    delete window.__streamEndProcessedTurnId;
+    delete window.__pendingStreamStartAt;
+    if (window.__stallWatchdogInterval != null) {
+      clearInterval(window.__stallWatchdogInterval);
+      window.__stallWatchdogInterval = null;
+    }
+  });
+
+  it('settles unsettled steers once the turn ends', () => {
+    // Assert the RESULT, not just the call: the steered row must end up
+    // `steered` and be skipped by the idle dispatcher.
+    const settle = vi.fn();
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: settle } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+
+    window.onStreamEnd!();
+
+    expect(settle).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the delivered row from the queue after the turn-end settlement', () => {
+    // End to end through the real state machine: a pending steer, stream end,
+    // then an idle turn — the message is already in the conversation, so its
+    // queue row is gone and nothing is re-sent.
+    const onExecute = vi.fn(() => 'started' as const);
+    const addToast = vi.fn();
+    const queueRef: { current: unknown } = { current: null };
+    const senderRef = { current: { steerMessage: vi.fn(() => 'started' as const) } };
+    const view = renderHook(() => {
+      const [loading, setLoading] = useState(true);
+      const queue = useMessageQueue({ isLoading: loading, onExecute });
+      return { queue, setLoading };
+    });
+    queueRef.current = view.result.current.queue;
+    const steer = registerSteerCallbacks({
+      addToast,
+      setMessages: () => {},
+      currentSessionIdRef: { current: 'session-a' },
+      steerQueueRef: queueRef as never,
+      steerSenderRef: senderRef,
+    }, { current: (key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key } as never);
+
+    let id = '';
+    act(() => { id = view.result.current.queue.enqueue('steer then end'); });
+    act(() => { steer.handleSteerFromQueue(id); });
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: steer.settleUnsettledAtStreamEnd } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+
+    act(() => { window.onStreamEnd!(); });
+
+    // Delivered: the row is removed from the queue entirely.
+    expect(view.result.current.queue.queue).toHaveLength(0);
+    // The idle dispatcher (loading flipped false) has nothing to send.
+    act(() => { view.result.current.setLoading(false); });
+    expect(onExecute).not.toHaveBeenCalled();
+    expect(view.result.current.queue.queue).toHaveLength(0);
+  });
+
+  it('does not settle steers for an end that belongs to an older turn', () => {
+    const settle = vi.fn();
+    createHarness([{ type: 'user', content: 'q1' }], 0, {
+      steerCallbacksRef: { current: { settleUnsettledAtStreamEnd: settle } },
+    } as unknown as Partial<UseWindowCallbacksOptions>);
+    // A freshly dispatched turn is still waiting for its stream start.
+    window.__pendingStreamStartAt = Date.now();
+
+    window.onStreamEnd!();
+
+    expect(settle).not.toHaveBeenCalled();
   });
 });

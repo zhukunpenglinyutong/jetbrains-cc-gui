@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import { createLocalizeMessage } from '../utils/localizationUtils';
+import { projectSteerTranscript } from '../utils/steerTranscript';
 import { projectCodexQuestionTranscript } from '../utils/codexQuestionTranscript';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import { clearStaleStreamEndedMarker } from '../utils/streamMarkers';
@@ -148,7 +149,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     });
     // Merge before filtering so hidden boundaries still separate turns.
     const merged = mergeConsecutiveAssistantMessages(
-      withBoundaries,
+      projectSteerTranscript(withBoundaries),
       normalizeBlocks,
       cache.merged
     );

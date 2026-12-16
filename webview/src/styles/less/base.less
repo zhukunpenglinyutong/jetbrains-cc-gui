@@ -57,6 +57,30 @@ html {
     zoom: var(--font-scale, 1);
 }
 
+/* Paint the IDE crop once across the viewport. The transcript scrolls over it. */
+html[data-ide-background] #app:has(.messages-shell) {
+    background-image: var(--ide-background);
+    background-size: 100% 100%;
+    background-origin: border-box;
+    background-repeat: no-repeat;
+
+    .messages-container, .input-area {
+        background-color: transparent;
+    }
+
+    .chat-input-box {
+        background-color: color-mix(in srgb, var(--input-bg) 72%, transparent);
+    }
+
+    .messages-container .markdown-content pre {
+        background-color: color-mix(in srgb, var(--color-code-block-bg) 85%, transparent);
+    }
+
+    .header, .status-panel-tabs {
+        background-color: color-mix(in srgb, var(--color-chat-bars-bg, var(--bg-secondary)) 80%, transparent);
+    }
+}
+
 /* Global Scrollbar Styles - Force Override */
 @{tt-exclude}::-webkit-scrollbar {
     width: 10px !important;

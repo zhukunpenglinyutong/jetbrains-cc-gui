@@ -141,7 +141,35 @@
       "reorderHint": "Drag to reorder, or focus and use arrow keys",
       "mergedIntoDraft": "Queued message added to the current draft",
       "attachmentsNotRestored": "Attachments from the queued message were not restored",
-      "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue"
+      "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue",
+      "steerNow": "Insert into the running turn",
+      "steerLabel": "Steer message {{position}}",
+      "steering": "Inserting into this turn…",
+      "steered": "Inserted into this turn",
+      "requeueNow": "Put back in the queue",
+      "requeueConfirm": "This message may already have been executed. Putting it back in the queue can run it a second time. Continue?",
+      "steer": "Insert into the running turn",
+      "requeue": "Put back in the queue",
+      "requeueLabel": "Requeue message {{position}}"
+    },
+    "steer": {
+      "badgeDeferred": "Started a separate turn",
+      "badgeUnconfirmed": "Sent, not confirmed",
+      "badgeSteered": "Inserted into this turn",
+      "badgePending": "Inserting into this turn…",
+      "undelivered": "A steered message was not delivered. It stays in the queue so you can send it again.",
+      "rejected": {
+        "no_active_turn": "There is no running turn to insert this message into.",
+        "session_mismatch": "The session changed before this message could be inserted.",
+        "runtime_closed": "The Claude runtime closed before this message could be inserted.",
+        "unsupported_cli_version": "This Claude CLI version cannot insert messages into a running turn.",
+        "invalid_steer_id": "The insert request was rejected as malformed.",
+        "invalid_session": "The session was not ready for this insert.",
+        "attachment_limit": "Too many attachments to insert into a running turn (limit 10).",
+        "message_too_large": "This message is too large to insert into a running turn.",
+        "unsupported_provider": "This provider cannot insert messages into a running turn.",
+        "duplicate_steer_id": "This message was already steered into the running turn."
+      }
     },
     "closePreview": "Close preview",
     "loadingDropdown": "Loading...",
@@ -236,8 +264,10 @@
     "streamingConnected": "{{provider}} connected, understanding your question",
     "showEarlierMessages": "Show {{count}} earlier messages",
     "directory": {
+      "earlier": "Load earlier turns",
       "title": "Question directory",
-      "search": "Search questions"
+      "search": "Search questions",
+      "return": "Turn {{number}} · Back to latest messages"
     },
     "showEarlierTurns": "Show {{count}} earlier turns ({{remaining}} loaded turns remaining)",
     "loadEarlierTurns": "Load {{count}} earlier turns from disk ({{remaining}} of {{total}} remaining)",
@@ -275,7 +305,6 @@
       "nativeInProgress": "Compacting context",
       "nativeFailed": "Compaction failed",
       "nativeInterrupted": "Compaction interrupted",
-      "writerOccupied": "This conversation's native write lock is occupied. It may be held by this plugin's runtime or another Codex process. Check whether the conversation is still loaded in another window or in the background.",
       "manual": "Manual",
       "auto": "Automatic",
       "timeUnknown": "Time unavailable",
@@ -759,6 +788,12 @@
         "unit": "seconds",
         "hint": "Set the timeout for Claude question dialogs and permission request dialogs (30~3600 seconds). After timeout, the dialog will close automatically and Claude will continue."
       },
+      "ideBackground": {
+        "label": "Use IDEA background image",
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "hint": "Show the IDEA background image in chat. If no image is set, use the chat background color."
+      },
       "chatBgColor": {
         "label": "Chat Background",
         "custom": "Custom",
@@ -834,7 +869,38 @@
       "idleReapDisabled": "Disabled"
     },
     "cli": {
-      "hint": "These CLIs must be installed and configured in your system terminal. The plugin only detects installation status and version — it will never install them for you. Confirm each CLI works in the terminal before coming back here to use it.",
+      "hint": "Install and configure CLIs in your terminal. Homebrew installations of Codex support one-click updates.",
+      "update": {
+        "auto": "Show update reminders in chat (check every 6 hours)",
+        "check": "Check for updates",
+        "available": "CLI update available",
+        "how": "How to update",
+        "skip": "Skip this version",
+        "later": "Remind me in 24 hours",
+        "current": "No stable release newer than v{{version}}",
+        "failed": "Could not check for updates. Try again later.",
+        "guide": "Versions come from npm. Other channels may lag. Once tasks finish, update in your terminal using the original installation method.",
+        "newRelease": "{{name}} update available",
+        "now": "Update now",
+        "after": "Update after reply",
+        "cancelQueue": "Cancel update",
+        "more": "More update options",
+        "details": "Update details",
+        "disable": "Turn off update reminders",
+        "settings": "CLI settings",
+        "restore": "Restore reminders",
+        "queued": "Update queued",
+        "wait": "Starts when the reply finishes",
+        "installing": "Updating {{name}}",
+        "verifying": "Verifying new version",
+        "updated": "{{name}} updated",
+        "nextLaunch": "v{{version}} · Applies on next CLI launch",
+        "installFailed": "{{name}} update failed",
+        "busy": "Codex is busy. Try again later.",
+        "changed": "The installation changed. Check again.",
+        "verifyFailed": "Could not verify the new version. Retry or see details.",
+        "brewGuide": "Homebrew will update Codex. Your chat and draft stay open. The new version takes effect the next time the CLI starts."
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1027,7 +1093,8 @@
       "hint": "This setting only affects Codex process sandboxing and does not change Claude Code permission behavior.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "Suggest Mode uses read-only access and asks before file edits. Your saved choice ({{mode}}) may change when you switch modes."
     },
     "commit": {
       "title": "Commit AI",
@@ -2286,6 +2353,7 @@
     "listFiles": "List Files",
     "findFile": "Find File",
     "todoList": "Todo List",
+    "previewOnly": "Preview only",
     "editFileTitle": "Edit File",
     "clickToOpen": "Click to open {{filePath}}",
     "refreshFileInIdea": "Refresh file in IDEA",
@@ -2759,8 +2827,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex read-only sandbox + approval_policy=on-request – prompts before file edits; read-only commands can run without a prompt, and some shell writes may be denied directly.",
+      "description": "Safest option. Prompts before file edits; read-only commands run without a prompt and some shell writes may be denied directly."
     },
     "plan": {
       "label": "Plan Mode",

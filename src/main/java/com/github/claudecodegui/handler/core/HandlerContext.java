@@ -6,6 +6,7 @@ import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.grok.GrokSDKBridge;
 import com.github.claudecodegui.provider.zcode.ZcodeSDKBridge;
 import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.ui.IdeBackground;
 import com.github.claudecodegui.util.NotificationSource;
 import com.intellij.openapi.project.Project;
 import com.intellij.ui.jcef.JBCefBrowser;
@@ -45,6 +46,7 @@ public class HandlerContext {
     // Mutable state accessed via getters/setters — volatile for thread safety
     private volatile ClaudeSession session;
     private volatile JBCefBrowser browser;
+    private volatile IdeBackground ideBackground;
     private volatile String currentModel = DEFAULT_MODEL;
     private volatile String currentProvider = DEFAULT_PROVIDER;
     private volatile boolean disposed = false;
@@ -192,6 +194,17 @@ public class HandlerContext {
         return browser;
     }
 
+    public IdeBackground getIdeBackground() {
+        return ideBackground;
+    }
+
+    public void syncIdeBackground(Boolean choice) {
+        IdeBackground background = ideBackground;
+        if (!disposed && background != null) {
+            background.sync(choice, captureJavaScriptExecutor());
+        }
+    }
+
     public String getCurrentModel() {
         return currentModel;
     }
@@ -240,6 +253,13 @@ public class HandlerContext {
     }
 
     public void setBrowser(JBCefBrowser browser) {
+        if (this.browser == browser) {
+            return;
+        }
+        if (ideBackground != null) {
+            ideBackground.dispose();
+        }
+        ideBackground = browser == null ? null : new IdeBackground(project, browser.getComponent());
         this.browser = browser;
     }
 

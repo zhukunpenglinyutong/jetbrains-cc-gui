@@ -101,10 +101,16 @@ export function parseModelCatalogJson(jsonText) {
   return models.map(({ priority, ...model }) => model);
 }
 
+// Cached names are a picker convenience. Limit their lifetime to one day
+// even when the user has not run the official CLI again.
+const MAX_CATALOG_AGE_MS = 24 * 60 * 60 * 1000;
+
 function readCachedCatalogEntries(cacheText) {
   if (typeof cacheText !== 'string') return [];
   try {
-    const models = JSON.parse(cacheText)?.models;
+    const { fetched_at, models } = JSON.parse(cacheText);
+    const age = Date.now() - Date.parse(fetched_at);
+    if (!Number.isFinite(age) || age < 0 || age > MAX_CATALOG_AGE_MS) return [];
     return Array.isArray(models) ? models : [];
   } catch {
     return [];
@@ -133,13 +139,8 @@ export function mergeCachedOfficialModels(response, cacheText) {
     };
     const live = liveById.get(entry.slug);
     if (live) return { ...live, ...wording };
-    const efforts = Array.isArray(entry.supported_reasoning_levels)
-      ? entry.supported_reasoning_levels.filter((level) => typeof level?.effort === 'string')
-        .map((level) => ({ reasoningEffort: level.effort,
-          ...(typeof level.description === 'string' ? { description: level.description } : {}) }))
-      : [];
-    return { id: entry.slug, model: entry.slug, ...wording, hidden: false,
-      ...(efforts.length > 0 ? { supportedReasoningEfforts: efforts } : {}) };
+    // A cache from another account cannot confirm reasoning capabilities.
+    return { id: entry.slug, model: entry.slug, ...wording, hidden: false };
   });
   const officialIds = new Set(official.map((entry) => entry.slug));
   const liveOnly = response.data.filter((row) => !officialIds.has(row?.model ?? row?.id));

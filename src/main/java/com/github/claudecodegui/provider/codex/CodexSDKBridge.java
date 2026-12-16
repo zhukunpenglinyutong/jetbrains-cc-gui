@@ -964,6 +964,29 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String planItemId,
             String planText
     ) {
+        return this.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, null);
+    }
+
+    /**
+     * Execute a still-current native plan item as one default-mode turn with the
+     * active permission mode attached.
+     *
+     * @param channelId chat host identifier
+     * @param cwd effective working directory
+     * @param threadId native thread owning the plan
+     * @param planItemId native plan item id
+     * @param planText authoritative plan text to implement
+     * @param permissionMode active chat permission mode, or null if unspecified
+     * @return future completed at the implementation turn terminal
+     */
+    public CompletableFuture<JsonObject> executeCodexPlan(
+            String channelId,
+            String cwd,
+            String threadId,
+            String planItemId,
+            String planText,
+            String permissionMode
+    ) {
         if (!this.isCodexRuntimeAccessAllowed()) {
             return CompletableFuture.completedFuture(interactionError("Codex runtime access is inactive"));
         }
@@ -980,6 +1003,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
         params.addProperty("threadId", threadId == null ? "" : threadId);
         params.addProperty("planItemId", planItemId == null ? "" : planItemId);
         params.addProperty("planText", planText == null ? "" : planText);
+        if (permissionMode != null && !permissionMode.trim().isEmpty()) {
+            params.addProperty("permissionMode", permissionMode.trim());
+        }
         params.addProperty("clientMessageId", UUID.randomUUID().toString());
         params.addProperty("sessionEpoch", this.runtimeSessionEpochs.computeIfAbsent(
                 safeChannelId, ignored -> UUID.randomUUID().toString()));

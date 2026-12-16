@@ -81,9 +81,22 @@ test('QuickFix context precedes attachments and original text without entering l
   assert.match(blocks[0].text, /^<system-reminder>\n/);
   assert.match(blocks[0].text, /fix\.js/);
   assert.match(blocks[0].text, /QUICK FIX INSTRUCTIONS/);
+  assert.match(blocks[0].text, /only the replacement for the selected text/);
+  assert.doesNotMatch(blocks[0].text, /full updated content/);
   assert.match(blocks[0].text, /&lt;\/system-reminder&gt;/);
   assert.equal(blocks[0].text.match(/<\/system-reminder>/g).length, 1);
   assert.doesNotMatch(query.options.systemPrompt.append, /fix\.js|QUICK FIX/);
+});
+
+test('Quick Fix without a selection requests the full file for the diff', async () => {
+  let query;
+  __testing.setQueryFn(args => (query = createScriptedQuery(args, [[RESULT_OK]])));
+  const context = await __testing.buildRequestContext({
+    ...params, message: 'Fix this file', openedFiles: { isQuickFix: true, active: '/project/fix.js' },
+  }, false, OVERRIDES);
+  const runtime = await __testing.acquireRuntime(context);
+  await __testing.executeTurn(runtime, context);
+  assert.match(query.inputs[0].message.content[0].text, /full updated content of the active file/);
 });
 
 for (const message of ['/compact', '/compact Keep the API decisions.\nPreserve unresolved issues.',

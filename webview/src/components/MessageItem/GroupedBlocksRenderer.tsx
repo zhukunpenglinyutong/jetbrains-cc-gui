@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ToolResultBlock } from '../../types';
 
@@ -34,7 +34,10 @@ function getGroupedBlockKey(grouped: GroupedBlock, messageIndex: number, message
       return JSON.stringify([scope, 'edits', grouped.blocks[0].id || [messageKey, grouped.startIndex]]);
     case 'agent_group':
       return `${messageKey}-agentgroup-${grouped.startIndex}`;
-    default:
+    case 'single':
+      if (grouped.block.type === 'tool_use' && grouped.block.id) {
+        return JSON.stringify([scope, 'tool', grouped.block.id]);
+      }
       return `${messageIndex}-${grouped.originalIndex}`;
   }
 }
@@ -69,6 +72,11 @@ const GroupedBlockView = memo(function GroupedBlockView({
   findToolResult,
   t,
 }: GroupedBlockViewProps) {
+  // Keep parsed patches and the refresh effect stable when only the surrounding message changes.
+  const items = useMemo(() => grouped.type === 'edit_group' ? grouped.blocks.map((block, index) => ({
+    name: block.name, input: block.input, toolId: block.id,
+    result: findToolResult(block.id, grouped.sourceIndexes?.[index] ?? messageIndex, block),
+  })) : [], [grouped, findToolResult, messageIndex]);
   let content: React.ReactElement;
   if (grouped.type === 'agent_group') {
     content = (
@@ -92,7 +100,7 @@ const GroupedBlockView = memo(function GroupedBlockView({
         block={grouped.block}
         messageIndex={messageIndex}
         messageType={messageType}
-        isStreaming={isMessageStreaming}
+        isStreaming={grouped.block.type === 'tool_use' ? live : isMessageStreaming}
         isThinkingExpanded={isThinkingExpanded(blockIndex)}
         isThinking={isThinking}
         isLastMessage={isLast}
@@ -103,10 +111,6 @@ const GroupedBlockView = memo(function GroupedBlockView({
       />
     );
   } else {
-    const items = grouped.blocks.map((block, index) => ({
-      name: block.name, input: block.input, toolId: block.id,
-      result: findToolResult(block.id, grouped.sourceIndexes?.[index] ?? messageIndex, block),
-    }));
     content = <EditToolBlock items={items} autoOpen={autoOpen} live={live} groupKey={groupKey} />;
   }
   return <div className="content-block">{content}</div>;
@@ -199,7 +203,7 @@ export const GroupedBlocksRenderer = memo(function GroupedBlocksRenderer({
     <>
       {groupedBlocks.map((grouped) => {
         const base = getGroupedBlockKey(grouped, messageIndex, messageKey, activityScope);
-        const groupKey = keys.has(base) && (grouped.type === 'activity' || grouped.type === 'edit_group') ? base + ':' + grouped.startIndex : base;
+        const groupKey = keys.has(base) ? base + ':' + (grouped.type === 'single' ? grouped.originalIndex : grouped.startIndex) : base;
         keys.add(groupKey);
         return <GroupedBlockView
           key={groupKey}

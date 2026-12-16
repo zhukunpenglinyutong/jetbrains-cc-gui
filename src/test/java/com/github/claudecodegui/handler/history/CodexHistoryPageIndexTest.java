@@ -863,6 +863,23 @@ public class CodexHistoryPageIndexTest {
         assertEquals("replacement", truncated.messages.get(0).get("content").getAsString());
     }
 
+    @Test
+    public void directoryPreservesRepeatedPromptsAndSeeksOnlyOneTurnInBothIndexPaths() throws Exception {
+        Files.writeString(session, user("same") + assistant("first") + user("same") + assistant("second") + user("last"));
+        var initial = index.read(reader, "fixture", null, 1, () -> true);
+        var uncached = HistoryMessageInjector.scanCodexHistoryPageUncached(reader, "fixture", null, 1, () -> true);
+        assertEquals(initial.directory, uncached.directory);
+        assertEquals(2, initial.directory.size());
+        assertNotEquals(initial.directory.get(0).id(), initial.directory.get(1).id());
+        var second = initial.directory.get(1);
+        assertEquals("same", second.text());
+        var selected = index.read(reader, "fixture", second.turn() + 1, 1, () -> true);
+        assertEquals(2, selected.messages.size());
+        assertEquals(second, HistoryTurnDirectory.codexPrompt(selected.messages.get(0), 1));
+        assertEquals("second", selected.messages.get(1).get("content").getAsString());
+        assertTrue(selected.directory.isEmpty());
+    }
+
     static String user(String text) {
         return "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"" + text + "\"}}\n";
     }

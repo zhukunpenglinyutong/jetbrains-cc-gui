@@ -1,0 +1,25 @@
+// Run on Unix with ./gradlew -I scripts/prepare-sandbox.test.gradle prepareSandbox
+import java.nio.file.Files
+import java.nio.file.Path
+
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    def sandbox = project.layout.buildDirectory.dir('tmp/prepare-sandbox-test').get()
+    def prepare = project.tasks.named('prepareSandbox').get()
+    prepare.sandboxDirectory.set(sandbox)
+    def plugin = prepare.pluginDirectory.get().asFile.toPath()
+    assert plugin.startsWith(sandbox.asFile.toPath())
+
+    // Seed the old destination before Gradle snapshots any task outputs.
+    def unpacked = plugin.resolve('ai-bridge')
+    def bin = Files.createDirectories(unpacked.resolve('node_modules/.bin'))
+    Files.createSymbolicLink(bin.resolve('yaml'), Path.of('../yaml/bin.mjs'))
+
+    prepare.doLast {
+        assert Files.notExists(unpacked)
+        ['ai-bridge.zip', 'ai-bridge.hash'].each { name ->
+            def source = project.layout.buildDirectory.file("ai-bridge-pack/$name").get().asFile
+            assert Files.mismatch(source.toPath(), plugin.resolve(name)) == -1L
+        }
+    }
+}

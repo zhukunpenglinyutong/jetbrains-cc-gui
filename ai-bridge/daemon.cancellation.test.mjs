@@ -151,3 +151,170 @@ for (const [mode, method] of [['success', 'claude.send'], ['success', 'claude.se
     }
   });
 }
+
+// ============================================================================
+// D12 — claude.steer / claude.getCapabilities bypass requests
+// ============================================================================
+
+function spawnSteerTestDaemon() {
+  const fixtureHome = mkdtempSync(join(tmpdir(), 'cc-gui-daemon-steer-'));
+  const packageDir = join(fixtureHome, '.codemoss/dependencies/claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk');
+  mkdirSync(packageDir, { recursive: true });
+  writeFileSync(join(fixtureHome, '.codemoss/config.json'), JSON.stringify({ claude: { current: '__cli_login__', providers: {} } }));
+  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ type: 'module', main: 'sdk.mjs', version: '0.3.296' }));
+  writeFileSync(join(packageDir, 'sdk.mjs'), `
+    import { createScriptedQuery } from ${JSON.stringify(fakeQueryUrl)};
+    export function query(args) {
+      const query = createScriptedQuery(args);
+      query.waitForInput().then(input => {
+        console.log('[TEST_INPUT_RECEIVED]');
+        if (input.message.content[0]?.text === 'complete') query.channel.enqueue({ type: 'result', is_error: false });
+      });
+      query.interrupt = async () => {};
+      query.cancelAsyncMessage = async () => true;
+      return query;
+    }
+  `);
+  const child = spawn(process.execPath, [daemonPath], {
+    cwd: fixtureHome, env: { ...process.env, HOME: fixtureHome, USERPROFILE: fixtureHome },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const exited = once(child, 'exit');
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const lines = createInterface({ input: child.stdout });
+  const messages = [];
+  const waiting = new Set();
+  lines.on('line', line => {
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    messages.push(message);
+    for (const waiter of waiting) {
+      if (waiter.predicate(message)) {
+        waiting.delete(waiter);
+        clearTimeout(waiter.timeout);
+        waiter.resolve(message);
+      }
+    }
+  });
+  function waitFor(predicate) {
+    const found = messages.find(predicate);
+    if (found) return Promise.resolve(found);
+    return new Promise((resolve, reject) => {
+      const waiter = { predicate, resolve };
+      waiter.timeout = setTimeout(() => {
+        waiting.delete(waiter);
+        reject(new Error(`Daemon response timed out: ${stderr}`));
+      }, 5000);
+      waiting.add(waiter);
+    });
+  }
+  const write = (...requests) => child.stdin.write(requests.map(r => JSON.stringify(r)).join('\n') + '\n');
+  const cleanup = async () => {
+    for (const waiter of waiting) clearTimeout(waiter.timeout);
+    lines.close();
+    child.kill('SIGTERM');
+    await exited;
+    rmSync(fixtureHome, { recursive: true, force: true });
+  };
+  return { write, waitFor, messages, stderr: () => stderr, cleanup };
+}
+
+test('claude.getCapabilities and claude.steer bypass return clean done lines with no runtime', { timeout: 10_000 }, async () => {
+  const d = spawnSteerTestDaemon();
+  try {
+    await d.waitFor(m => m.type === 'daemon' && m.event === 'ready');
+    d.write(
+      { id: 'caps', method: 'claude.getCapabilities', params: {} },
+      { id: 'steer', method: 'claude.steer', params: { steerId: 'attempt-1', message: 'hi', sessionId: 'none', runtimeSessionEpoch: 'none' } },
+    );
+    const caps = await d.waitFor(m => m.id === 'caps' && m.done);
+    const steer = await d.waitFor(m => m.id === 'steer' && m.done);
+
+    assert.equal(caps.success, true);
+    assert.equal(caps.result.steer, false, 'no runtime -> steer:false');
+    assert.equal(caps.line, undefined, 'capability done must not pollute stdout with a line tag');
+
+    assert.equal(steer.success, false);
+    assert.equal(steer.result.accepted, false);
+    assert.equal(steer.result.reason, 'no_active_turn');
+    assert.equal(steer.result.steerId, 'attempt-1');
+    assert.equal(steer.line, undefined, 'steer done must not pollute stdout with a line tag');
+    assert.equal(steer.type, undefined, 'done line is not a daemon event');
+  } finally {
+    await d.cleanup();
+  }
+});
+
+test('claude.getCapabilities does not hijack the active request id', { timeout: 10_000 }, async () => {
+  const d = spawnSteerTestDaemon();
+  try {
+    await d.waitFor(m => m.type === 'daemon' && m.event === 'ready');
+    d.write({ id: 'active', method: 'claude.send', params: {
+      cwd: process.cwd(), sessionId: 'caps-session', runtimeSessionEpoch: 'caps-epoch', message: 'keep working',
+    } });
+    await d.waitFor(m => m.id === 'active' && m.line?.includes('[TEST_INPUT_RECEIVED]'));
+
+    d.write({ id: 'caps', method: 'claude.getCapabilities', params: { sessionId: 'caps-session' } });
+    const caps = await d.waitFor(m => m.id === 'caps' && m.done);
+    assert.equal(caps.success, true);
+    assert.equal(caps.result.steer, true, 'a live runtime with cancelAsyncMessage is steer-capable');
+    assert.equal(caps.line, undefined, 'capability response must not be wrapped with the active id');
+
+    // No capability/steer response may be carried inside a wrapped [line] tag.
+    // A wrapped line has the shape {id:<active>, line:"<raw json>"}, so the
+    // check must look INSIDE line text: asserting only `m.line === undefined`
+    // on the done message is trivially true (writeRawLine never emits `line`).
+    // Prove the predicate is not vacuous before trusting a false result.
+    assert.equal(
+      messagesHavePollution([{ id: 'active', line: JSON.stringify({ id: 'caps', done: true }) }]),
+      true,
+      'the pollution check must detect a wrapped caps payload'
+    );
+    assert.equal(messagesHavePollution(d.messages), false, 'no caps/steer payload was wrapped into an active line');
+  } finally {
+    await d.cleanup();
+  }
+});
+
+test('claude.getCapabilities for a session with no runtime does not borrow the active turn', { timeout: 10_000 }, async () => {
+  // A live runtime belongs to one session. If a probe for a different session
+  // borrowed it, the webview would show the steer button and the resulting
+  // steer would then fail with session_mismatch.
+  const d = spawnSteerTestDaemon();
+  try {
+    await d.waitFor(m => m.type === 'daemon' && m.event === 'ready');
+    d.write({ id: 'active', method: 'claude.send', params: {
+      cwd: process.cwd(), sessionId: 'caps-owner', runtimeSessionEpoch: 'caps-epoch', message: 'keep working',
+    } });
+    await d.waitFor(m => m.id === 'active' && m.line?.includes('[TEST_INPUT_RECEIVED]'));
+
+    // The owning session is steer-capable...
+    d.write({ id: 'caps-owner', method: 'claude.getCapabilities', params: { sessionId: 'caps-owner' } });
+    const owner = await d.waitFor(m => m.id === 'caps-owner' && m.done);
+    assert.equal(owner.result.steer, true, 'the session that owns the live turn is steer-capable');
+
+    // ...but an unrelated session must not inherit that capability.
+    d.write({ id: 'caps-other', method: 'claude.getCapabilities', params: { sessionId: 'caps-other' } });
+    const other = await d.waitFor(m => m.id === 'caps-other' && m.done);
+    assert.equal(other.success, true);
+    assert.equal(other.result.steer, false, 'a session with no runtime must not borrow another session\'s runtime');
+  } finally {
+    await d.cleanup();
+  }
+});
+
+/**
+ * True when a caps/steer done payload was misrouted into a wrapped `line` of
+ * some request. The activeRequestId interception rewrites output as
+ * `{id:<active>, line:"<raw>"}`, so the payload only shows up inside `line`
+ * text — never as a top-level `id:'caps'` message with a `line` field.
+ */
+function messagesHavePollution(messages) {
+  return messages.some((m) => {
+    if (typeof m.line !== 'string') return false;
+    let inner;
+    try { inner = JSON.parse(m.line); } catch { return false; }
+    return inner && (inner.id === 'caps' || inner.id === 'caps-owner' || inner.id === 'caps-other' || inner.id === 'steer');
+  });
+}

@@ -81,6 +81,7 @@ function createHarness(currentSessionId: string | null, deferUpdates = false) {
     dispatch,
     flushInterTurnOutput,
     provider: options.currentProviderRef,
+    session: options.currentSessionIdRef,
     getMessages: () => messages,
     flushUpdates: () => {
       for (const updater of pendingUpdates.splice(0)) {
@@ -293,6 +294,19 @@ describe('onInterTurnMessage', () => {
     harness.flushInterTurnOutput();
     window.onInterTurnMessage?.(followUpPayload());
     expect(harness.getMessages()).toEqual([]);
+  });
+
+  it('rechecks the session before deduplicating deferred reports with the same uuid', () => {
+    const harness = createHarness('s1');
+    harness.isStreaming.current = true;
+    window.onInterTurnMessage?.(followUpPayload());
+    harness.session.current = 's2';
+    harness.isStreaming.current = false;
+    harness.flushInterTurnOutput();
+    expect(harness.getMessages()).toEqual([]);
+
+    window.onInterTurnMessage?.(followUpPayload({ sessionId: 's2' }));
+    expect(harness.getMessages().map(message => message.content)).toEqual(['Task report']);
   });
 
   it('appends a deferred follow-up after the foreground stream concludes', () => {

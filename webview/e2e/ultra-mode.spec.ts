@@ -64,6 +64,7 @@ test('Codex Ultra is selected, sent and restored, and disappears for an unsuppor
   await trigger.click();
   await page.getByTestId('model-option-gpt-6-luna').click();
   await expect(trigger).not.toContainText('Ultra');
+  await trigger.click();
   await page.getByTestId('model-config-option-effort').click();
   await expect(page.getByTestId('reasoning-selector-dropdown').getByText('Ultra', { exact: true })).toHaveCount(0);
   await page.getByTestId('reasoning-selector-dropdown').getByText('High', { exact: true }).click();
@@ -232,7 +233,19 @@ async function attachImage(page: Page) {
   await expect(page.locator('.attachment-item')).toHaveCount(1);
 }
 
-test('catalog timeout preserves Ultra and the attached draft until an explicit retry confirms support', async ({ page }) => {
+test('retrying a timed out catalog in the open picker loads the available models', async ({ page }) => {
+  await boot(page, 'codex', true);
+  await page.getByTestId('model-config-trigger').click();
+  const retry = page.getByTestId('model-load-error');
+  await expect(retry).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => { (window as any).__deferUltraCatalog = false; });
+  await retry.click();
+  await expect(page.getByTestId('model-option-gpt-6-luna')).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(await latestSend(page)).toBeNull();
+});
+
+test('reopening the picker after a catalog timeout restores Ultra and preserves the attached draft', async ({ page }) => {
   test.setTimeout(45_000);
   await page.addInitScript(() => {
     window.__INITIAL_TAB_REASONING_EFFORT__ = 'ultra';
@@ -256,7 +269,7 @@ test('catalog timeout preserves Ultra and the attached draft until an explicit r
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('model-selection-state') || '{}').reasoningEffort)).toBe('ultra');
   await page.evaluate(() => { (window as any).__deferUltraCatalog = false; });
   await trigger.click();
-  await retry.click();
+  await expect(page.getByTestId('model-option-gpt-6-luna')).toBeVisible();
   await expect(retry).toHaveCount(0);
   await trigger.click();
   await page.locator('.input-editable').press('Enter');
@@ -409,4 +422,34 @@ test('late callbacks from an abandoned transition cannot accept or erase a newer
   }, second);
   await expect(page.getByText('Keep this until the current request succeeds', { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => window.__sessionTransitioning)).toBe(false);
+});
+
+test('opening the model picker must not retry a refused prompt', async ({ page }) => {
+  await boot(page, 'codex');
+  await page.evaluate(() => {
+    const bridge = window as any;
+    const before = bridge.sendToJava;
+    let once = true;
+    bridge.sendToJava = (line: string) => {
+      if (once && line.startsWith('send_message:')) {
+        once = false;
+        throw new Error('refused');
+      }
+      return before(line);
+    };
+  });
+  await page.locator('.input-editable').fill('please wait until retry');
+  await page.locator('.input-editable').press('Enter');
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  expect(await latestSend(page)).toBeNull();
+  await page.getByTestId('model-config-trigger').click();
+  await expect(page.getByTestId('model-option-gpt-6-luna')).toBeVisible();
+  await page.getByTestId('model-config-trigger').click();
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  expect(await latestSend(page)).toBeNull();
+  await page.locator('.message-queue-send-now').click();
+  await expect.poll(async () => (await latestSend(page))?.text).toBe('please wait until retry');
+  await expect(page.locator('.message-queue-item')).toHaveCount(0);
+  expect(await page.evaluate(() => ((window as any).__ultraMessages as string[])
+    .filter(line => line.startsWith('send_message:')).length)).toBe(1);
 });

@@ -232,6 +232,68 @@ async function switchToCodex(page: Page) {
   await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
 }
 
+async function showCodexUpdate(page: Page) {
+  await switchToCodex(page);
+  const editable = page.locator('.input-editable');
+  await editable.fill('unfinished question');
+  const query = () => page.evaluate(() =>
+    (window as InputTestWindow).__bridgeMessages.find(m => m.startsWith('check_cli_update:')));
+  await expect.poll(query).toBeTruthy();
+  const request = JSON.parse((await query())!.slice('check_cli_update:'.length));
+  expect(request).toMatchObject({ id: 'codex', manual: false });
+  await page.evaluate(payload => window.onCliUpdateCheck?.(JSON.stringify({
+    ...payload,
+    result: { currentVersion: '0.177.1', latestVersion: '0.177.4', updateAvailable: true, homebrew: true },
+  })), request);
+  const notice = page.getByRole('complementary', { name: 'CLI update available' });
+  await expect(notice).toContainText('0.177.1 → 0.177.4');
+  await expect(editable).toBeFocused();
+  await expect(page.locator('.messages-container')).not.toContainText('0.177.4');
+  return { notice, editable };
+}
+
+test('Codex update notice preserves the draft and stays out of the transcript', async ({ page }) => {
+  const { notice, editable } = await showCodexUpdate(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await notice.evaluate(el => {
+    const composer = el.nextElementSibling!;
+    const { bottom, left, right } = el.getBoundingClientRect();
+    const box = composer.getBoundingClientRect();
+    return composer.classList.contains('chat-input-box') && el.scrollWidth <= el.clientWidth
+      && Math.abs(left - box.left) < 1 && Math.abs(right - box.right) < 1 && bottom >= box.top;
+  })).toBe(true);
+  await notice.getByRole('button', { name: 'More update options' }).click();
+  await notice.getByRole('button', { name: 'Update details' }).click();
+  await expect(page.getByRole('dialog')).toContainText('brew upgrade --cask codex');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await notice.getByRole('button', { name: 'Remind me in 24 hours' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(editable).toHaveText('unfinished question');
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('Codex update notice waits for the reply and verifies the update without sending the draft', async ({ page }) => {
+  const { notice, editable } = await showCodexUpdate(page);
+  const installs = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('install_cli_update:')));
+  await page.evaluate(() => window.showLoading?.('true'));
+  await notice.getByRole('button', { name: 'Update after reply' }).click();
+  await expect(notice).toContainText('Update queued');
+  expect(await installs()).toEqual([]);
+  await page.evaluate(() => window.showLoading?.('false'));
+  await expect.poll(installs).toHaveLength(1);
+  const payload = JSON.parse((await installs())[0].slice('install_cli_update:'.length));
+  await page.evaluate(request => window.onCliUpdateInstall?.(JSON.stringify({ ...request, status: 'verifying' })), payload);
+  await expect(notice).toContainText('Verifying new version');
+  await page.evaluate(request => window.onCliUpdateInstall?.(JSON.stringify({
+    ...request, status: 'updated', version: '0.177.4',
+  })), payload);
+  await expect(notice).toContainText('Codex CLI updated');
+  await expect(editable).toHaveText('unfinished question');
+  expect(await sentMessages(page)).toEqual([]);
+});
+
 async function emitCodexRuntimeEvent(page: Page, event: Record<string, unknown>) {
   await page.evaluate((payload) => {
     (window as InputTestWindow).onCodexRuntimeEvent?.(JSON.stringify(payload));
@@ -575,6 +637,29 @@ test('stopping a reloaded stream immediately keeps its queued transcript and las
   const transcript = page.locator('.messages-container');
   await expect(transcript).toContainText('Greeting request');
   await expect(transcript).toContainText('Hello there');
+});
+
+test('reconnect finishes one visible reply before the full replay snapshot arrives', async ({ page }) => {
+  await page.evaluate(() => {
+    window.onStreamStart?.('', '', '', '7');
+    window.onContentDelta?.('Opening');
+  });
+  const replies = page.locator('.message.assistant');
+  await expect(replies).toContainText('Opening');
+  await page.evaluate(() => {
+    window.onStreamStart?.('replay', JSON.stringify({ content: 'Opening', boundaries: [] }), '40', '7');
+    window.onContentDelta?.(' finished');
+    window.onStreamEnd?.('-1');
+  });
+  await expect(replies).toHaveCount(1);
+  await expect(replies).toContainText('Opening finished');
+  await page.evaluate(() => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Greeting request' },
+    { type: 'assistant', content: 'Opening', raw: { message: { content: [{ type: 'text', text: 'Opening' }] } } },
+  ]), '40'));
+  await expect(page.locator('.messages-container')).toContainText('Greeting request');
+  await expect(replies).toHaveCount(1);
+  await expect(replies).toContainText('Opening finished');
 });
 
 test('remote session reconciliation repairs a missed terminal while keeping the input document', async ({ page, context }, testInfo) => {
@@ -1106,7 +1191,7 @@ test('Codex compact displays its native boundary and reports completion or write
     window.onCodexInteractionResponse?.(JSON.stringify({ requestType: 'codex_compact', requestId: request.requestId,
       threadId: 'compact-feedback-thread', success: false, error: 'thread already has an active writer' }));
   });
-  await expect(page.getByText(/This conversation's native write lock is occupied/)).toBeVisible();
+  await expect(page.getByText('Codex conversation is in use', { exact: true })).toBeVisible();
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   await expect(page.locator('.toast-container')).not.toContainText('Compaction failed');
   await submitCodexCompact(page);
@@ -1139,7 +1224,7 @@ test('Codex Java-reported writer failure ends the wait and allows the next submi
     window.onCodexInteractionResponse?.(JSON.stringify({ ...request, requestType: 'codex_compact',
       success: false, outcome: 'failed', error, errorReported: true }));
   });
-  await expect(page.locator('.messages-container')).toContainText("It may be held by this plugin's runtime or another Codex process");
+  await expect(page.locator('.messages-container')).toContainText('Another Codex client or chat window owns this conversation’s writer.');
   await expect(page.getByText('Stop the turn in the client using this conversation, then send again after it has ended.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('thread native-writer-thread already has an active writer', { exact: true })).toHaveCount(1);
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
@@ -1210,6 +1295,8 @@ test('Codex plan execution replies follow their submitted request across chats',
   await switchToCodex(page);
   const propose = async (threadId: string) => {
     await page.evaluate(id => window.setSessionId?.(id), threadId);
+    // Wait for the old chat's plan to unmount before publishing to the new root.
+    await expect(page.locator('.codex-plan-actions')).toHaveCount(0);
     await emitCodexRuntimeEvent(page, { kind: 'planUpdated', threadId, payload: { authoritative: true,
       item: { id: `plan-${threadId}`, threadId, text: `Implement ${threadId}`, authoritative: true } } });
   };
@@ -1862,6 +1949,83 @@ test('Codex runtime interaction survives page recreation and message identity is
   expect(parsed.clientMessageId).toEqual(expect.any(String));
   expect(parsed.clientMessageId).not.toEqual('');
 });
+
+test('Codex MCP patches keep their edit card from the first snapshot through history reload', async ({ page }) => {
+  // Both the streaming page and the history page load the full application.
+  test.setTimeout(60_000);
+  await switchToCodex(page);
+  const threadId = 'mcp-patch';
+  const project = (status: string) => projectCodexItemMessages({
+    type: 'mcpToolCall', id: 'patch', server: 'jetbrains', tool: 'apply_patch', status,
+    arguments: { input: '*** Begin Patch\n*** Update File: src/main.ts\n@@\n-old line\n+new line\n*** End Patch',
+      projectPath: '/proj', status: 'completed' },
+    result: status === 'completed' ? { content: [{ type: 'text', text: 'Success' }] } : null,
+  }, { threadId, turnId: 'turn', authoritative: status === 'completed' }).map(raw => ({ type: raw.type, raw }));
+  await page.evaluate(({ messages, threadId }) => {
+    window.setSessionId?.(threadId);
+    window.onStreamStart?.();
+    window.updateMessages?.(JSON.stringify(messages));
+  }, { threadId, messages: project('inProgress') });
+  const card = page.locator('.file-changes-tool-block .edit-file-card');
+  const refreshedPaths = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('refresh_file:'))
+    .map(message => JSON.parse(message.slice('refresh_file:'.length)).filePath));
+  await expect(card.locator('.tool-status-indicator.pending')).toBeVisible();
+  expect(await refreshedPaths()).toEqual([]);
+  const messages = project('completed');
+  await page.evaluate(messages => {
+    window.updateMessageTail?.(JSON.stringify(messages), 0);
+    window.onStreamEnd?.();
+  }, messages);
+  const checkEdit = async () => {
+    await expect(card.locator('.tool-status-indicator.completed')).toHaveCount(1);
+    await expect(card.locator('.clickable-file')).toHaveText('main.ts');
+    await expect(card.locator('.edit-stats')).toHaveText('+1-1');
+    await card.locator('.edit-line-toggle').click();
+    await expect(card.locator('.edit-preview')).toContainText('old line');
+    await expect(card.locator('.edit-preview')).toContainText('new line');
+    await expect(page.locator('.messages-container .inline-tool')).toHaveCount(0);
+  };
+  await checkEdit();
+  await expect.poll(refreshedPaths).toEqual(['/proj/src/main.ts']);
+  await page.reload();
+  await switchToCodex(page);
+  await page.evaluate(({ messages, threadId }) => {
+    window.setSessionId?.(threadId);
+    const page = { pageId: 'edits', sessionId: threadId, mode: 'replace' };
+    window.beginCodexHistoryPage?.(JSON.stringify(page));
+    window.appendCodexHistoryPageBatch?.(page.pageId, JSON.stringify(messages));
+    window.completeCodexHistoryPage?.(JSON.stringify({ ...page, source: 'native', cursor: null, hasMore: false,
+      fromTurn: 0, toTurn: 1, totalTurns: 1, loadedMessageCount: messages.length }));
+  }, { threadId, messages });
+  await checkEdit();
+  await page.locator('.status-panel-tab').last().click();
+  await expect(page.locator('.file-change-item')).toHaveCount(1);
+  await expect(page.locator('.file-change-item')).toContainText('main.ts');
+});
+
+test('Codex distinguishes previews and failed retries from applied MCP edits', async ({ page }) => {
+  await switchToCodex(page);
+  const messages = ['failed', 'applied', 'preview'].flatMap(id => projectCodexItemMessages({
+    type: 'mcpToolCall', id, server: 'jetbrains', tool: 'apply_patch', status: 'completed',
+    arguments: { projectPath: '/proj', dryRun: id === 'preview',
+      input: '*** Begin Patch\n*** Update File: demo.txt\n@@\n-old\n+' + id + '\n*** End Patch' },
+    result: { isError: id === 'failed', content: [{ type: 'text', text: id }] },
+  }, { threadId: 'retry', turnId: 'turn', authoritative: true }).map(raw => ({ type: raw.type, raw })));
+  await page.evaluate(messages => {
+    window.setSessionId?.('retry');
+    window.updateMessages?.(JSON.stringify(messages));
+  }, messages);
+  await expect(page.locator('.edit-group-header .edit-stats')).toHaveText('+1-1');
+  await expect(page.locator('.edit-line .edit-stats')).toHaveText('+1-1');
+  await expect(page.locator('.inline-tool .task-header')).toContainText('Preview only');
+  await page.locator('.status-panel-tab').last().click();
+  await expect(page.locator('.file-change-item')).toHaveCount(1);
+  await expect(page.locator('.file-change-item')).toContainText('demo.txt');
+  expect(await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('refresh_file:')))).toHaveLength(1);
+});
+
 test('Codex generic history shows typed native results and the actual wrapper error', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {
@@ -1872,8 +2036,11 @@ test('Codex generic history shows typed native results and the actual wrapper er
       { type: 'user', raw: { uuid: 'typed-result', message: { content: [
         { type: 'tool_result', tool_use_id: 'typed', content: [{ type: 'text', text: 'Native typed tool result' },
           { type: 'image', source: { type: 'url', url: image } }] }] } } },
+      { type: 'assistant', raw: { uuid: 'preview', content: [
+        { type: 'tool_use', id: 'preview', name: 'apply_patch', input: { status: 'unknown',
+          patch: '*** Begin Patch\n*** Add File: preview.ts\n+const preview = true;\n*** End Patch' } }] } },
       { type: 'assistant', raw: { uuid: 'wrapper-call', message: { content: [
-        { type: 'tool_use', id: 'wrapper', name: 'exec', input: { patch: 'Mixed wrapper source' } }] } } },
+        { type: 'tool_use', id: 'wrapper', name: 'exec', input: { patch: 'await tools.apply_patch(patch); await tools.custom_lookup({})' } }] } } },
       { type: 'user', raw: { uuid: 'wrapper-result', message: { content: [
         { type: 'tool_result', tool_use_id: 'wrapper', is_error: true,
           content: 'Script failed\napply_patch verification failed: actual historical error' }] } } },
@@ -1884,15 +2051,20 @@ test('Codex generic history shows typed native results and the actual wrapper er
     window.completeCodexHistoryPage?.(JSON.stringify({ pageId: 'typed-results', sessionId: 'thread-typed-results', mode: 'replace',
       source: 'native', cursor: null, hasMore: false, fromTurn: 0, toTurn: 1, totalTurns: 1, loadedMessageCount: messages.length }));
   });
-  const cards = page.locator('.task-container');
-  await expect(cards).toHaveCount(1);
-  await cards.first().locator('.task-header').click();
-  await expect(cards.first()).toContainText('Native typed tool result');
-  await expect(cards.first().locator('img')).toBeVisible();
-  await expect(cards.first().locator('.tool-status-indicator.completed')).toHaveCount(1);
-  await page.locator('.activity-toggle').click();
-  await expect(page.locator('.activity-output')).toContainText('actual historical error');
-  await expect(page.locator('.activity-row.error')).toHaveCount(1);
+  const typed = page.locator('.task-container').filter({ hasText: 'fixture.inspect' });
+  await typed.locator('.task-header').click();
+  await expect(typed).toContainText('Native typed tool result');
+  await expect(typed.locator('img')).toBeVisible();
+  await expect(typed.locator('.tool-status-indicator.completed')).toHaveCount(1);
+  const preview = page.locator('.file-changes-tool-block');
+  await expect(preview.locator('.clickable-file')).toHaveText('preview.ts');
+  await expect(preview.locator('.tool-status-indicator.unknown')).toHaveCount(1);
+  await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(0);
+  const wrapper = page.locator('.task-container').filter({ has: page.getByText('exec', { exact: true }) });
+  await expect(wrapper.locator('.tool-status-indicator.error')).toHaveCount(1);
+  await wrapper.locator('.task-header').click();
+  await expect(wrapper.locator('.task-details')).toContainText('tools.apply_patch');
+  await expect(wrapper.locator('.task-details')).toContainText('actual historical error');
   expect(await sentMessages(page)).toEqual([]);
 });
 
@@ -2032,7 +2204,7 @@ test('Codex startup errors end waiting and descriptive package links reach file 
   });
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   await expect(page.getByText('Codex thread is busy', { exact: true })).toHaveCount(0);
-  await expect(page.getByText(/This conversation's native write lock is occupied/)).toBeVisible();
+  await expect(page.getByText('Codex conversation is in use', { exact: true })).toBeVisible();
   await expect(page.getByText('thread fixture already has an active writer', { exact: true })).toHaveCount(1);
   await expect(page.getByText(/stops the previous turn automatically/)).toHaveCount(0);
   await page.evaluate(() => {
@@ -2215,7 +2387,7 @@ for (const errorTransport of ['user-and-error', 'error-only'] as const) {
   });
 }
 
-test('Codex message dispatch failure ends waiting and leaves the next explicit send usable', async ({ page }) => {
+test('Codex dispatch refusal keeps the submission editable and allows the next send', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {
     window.historyLoadComplete?.();
@@ -2815,6 +2987,54 @@ test('a screenshot in a long reply previews in the center of the viewport after 
   expect(await scrollTop()).toBe(previousScroll);
   await expect(thumbnail).toHaveCSS('border-top-style', 'solid');
   await expect(thumbnail).toHaveCSS('border-top-left-radius', '8px');
+});
+
+test('inline activity visually separates commands from successful and failed output', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('command-output');
+    window.updateMessages?.(JSON.stringify(['ok', 'error'].flatMap(id => [
+      { type: 'assistant', raw: { uuid: id, message: { content: [
+        { type: 'tool_use', name: 'Bash', id, input: { command: `pwd\ncat ${id}.txt` } },
+      ] } } },
+      { type: 'user', raw: { uuid: id + '-result', message: { content: [
+        { type: 'tool_result', tool_use_id: id, content: `/project\n${id}`, is_error: id === 'error' },
+      ] } } },
+    ])));
+  });
+  for (const id of ['ok', 'error']) {
+    const row = page.locator(`.activity-row[data-tool-id="${id}"]`);
+    await row.locator('.activity-toggle').click();
+    const commandLabel = row.locator('.activity-command-label');
+    await expect(commandLabel).toHaveText('Command');
+    await expect(commandLabel.getByRole('button', { name: 'Copy command' })).toBeVisible();
+    await expect(row.locator('.activity-input pre')).toHaveText(`pwd\ncat ${id}.txt`);
+    const outputLabel = row.locator('.activity-output-label');
+    await expect(outputLabel).toHaveText(id === 'error' ? 'Output · Failed' : 'Output');
+    await expect(outputLabel).toHaveCSS('border-top-style', 'solid');
+    await expect(outputLabel.getByRole('button', { name: 'Copy output' })).toBeVisible();
+    await expect(row.locator('.activity-output')).toHaveText(`/project\n${id}`);
+  }
+});
+
+test('inline activity scrolls a multiline command when wheeling beyond its short lines', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const command = Array.from({ length: 24 }, (_, i) => `echo ${i}`).join('\n');
+  await page.evaluate(command => {
+    window.setSessionId?.('command-scroll');
+    window.updateMessages?.(JSON.stringify([{ type: 'assistant', raw: {
+      uuid: 'multiline', message: { content: [
+        { type: 'tool_use', name: 'Bash', id: 'script', input: { command } },
+      ] },
+    } }]));
+  }, command);
+  await page.locator('.activity-toggle').click();
+  const input = page.locator('.activity-input');
+  const code = input.locator('pre');
+  await expect(code).toHaveText(command);
+  // The center of the row is past the longest line.
+  await input.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => code.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
 });
 
 test('inline activity keeps the same paragraph gaps when hovered, expanded or collapsed', async ({ page }) => {

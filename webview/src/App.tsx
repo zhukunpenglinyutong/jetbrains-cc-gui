@@ -8,6 +8,7 @@ import {
 } from './hooks';
 import type { MessageListRevealHandle } from './components/ConversationSearch/types';
 import { ToastContainer } from './components/Toast';
+import { CliUpdateProvider } from './components/CliUpdate/CliUpdateProvider';
 import { AppHeader } from './components/AppHeader';
 import { AppSettingsOverlay } from './components/AppSettingsOverlay';
 import { AppChatArea } from './components/AppChatArea';
@@ -79,7 +80,7 @@ const App = () => {
   // ── Chat orchestration: scroll/streaming, session management, bridge window
   // callbacks, message processing/sending, queue, computations, rewind ──
   const {
-    sessionTitle, mergedMessages, getMessageText, getContentBlocks,
+    cliUpdateBusy, sessionTitle, mergedMessages, getMessageText, getContentBlocks,
     findToolResult, getToolResultRaw, subagents, allSubagents, globalTodos,
     filteredFileChanges, rewindableMessages,
     subagentHistoryCtxValue, sessionIdCtxValue,
@@ -87,6 +88,8 @@ const App = () => {
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef, isUserAtBottomRef,
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    requeueMessageQueue,
+    canSteer, handleSteerFromQueue,
     handleSendQueuedMessage,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     createNewSession, loadHistorySession, deleteHistorySession, deleteHistorySessions,
@@ -123,6 +126,8 @@ const App = () => {
         canRegenerateTitle={model.currentProvider === 'claude'}
       />
 
+      <CliUpdateProvider provider={model.currentProvider} sessionId={sessionIdCtxValue.currentSessionId}
+        busy={cliUpdateBusy} chat={currentView === 'chat'}>
       {currentView === 'settings' ? (
         <AppSettingsOverlay
           currentProvider={model.currentProvider}
@@ -134,6 +139,7 @@ const App = () => {
           onAutoOpenFileEnabledChange={model.handleAutoOpenFileEnabledChange}
           permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
           onPermissionDialogTimeoutChange={setPermissionDialogTimeoutSeconds}
+          codexPermissionMode={model.codexPermissionMode}
           codexSandboxSelection={model.codexSandboxSelection}
           codexSandboxSource={model.codexSandboxSource}
           codexSandboxEffective={model.codexEffectiveSandbox}
@@ -212,6 +218,9 @@ const App = () => {
           onSendFromQueue={handleSendQueuedMessage}
           onEditFromQueue={handleEditQueuedMessage}
           onReorderQueue={reorderMessageQueue}
+          onRequeue={requeueMessageQueue}
+          onSteer={handleSteerFromQueue}
+          canSteer={canSteer}
           codexPlan={codexPlan}
           codexPlanExecutionPending={codexPlanExecutionPending}
           codexCompactionPending={codexCompactionPending}
@@ -231,6 +240,7 @@ const App = () => {
           onConvertToCliSession={convertToCliSession}
         />
       )}
+      </CliUpdateProvider>
 
       <AppDialogMounts
         showNewSessionConfirm={showNewSessionConfirm}

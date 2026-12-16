@@ -151,6 +151,10 @@ public final class ClaudeSettingsSyncPlan {
         }
         next.add("env", nextEnv);
 
+        // Remove outgoing values before the writer changes, even if the next
+        // provider only supplies env and a later CLI login cannot identify them.
+        removeFieldsWrittenBy(previousProvider, next);
+
         // Non-env provider fields (model, alwaysThinkingEnabled, …) — full replace when present
         for (String key : settingsConfig.keySet()) {
             if ("env".equals(key)) {
@@ -213,6 +217,15 @@ public final class ClaudeSettingsSyncPlan {
         removeEnvWrittenBy(previousProvider, next, nextEnv);
         next.add("env", nextEnv);
 
+        removeFieldsWrittenBy(previousProvider, next);
+        next.remove("codemossProviderId");
+        return Decision.write(next);
+    }
+
+    private static void removeFieldsWrittenBy(JsonObject previousProvider, JsonObject next) {
+        if (previousProvider == null || !wroteSettings(previousProvider, next)) {
+            return;
+        }
         if (previousProvider.has("settingsConfig") && previousProvider.get("settingsConfig").isJsonObject()) {
             JsonObject settingsConfig = previousProvider.getAsJsonObject("settingsConfig");
             for (String key : settingsConfig.keySet()) {
@@ -228,8 +241,6 @@ public final class ClaudeSettingsSyncPlan {
                 }
             }
         }
-        next.remove("codemossProviderId");
-        return Decision.write(next);
     }
 
     private static boolean hasProviderRoute(JsonObject settings) {
@@ -245,7 +256,14 @@ public final class ClaudeSettingsSyncPlan {
                 return true;
             }
         }
-        // Match the cloud provider switches honored by ai-bridge/config/api-config.js.
+        return usesCloudProvider(env);
+    }
+
+    /** Match the cloud provider switches honored by ai-bridge/config/api-config.js. */
+    public static boolean usesCloudProvider(JsonObject env) {
+        if (env == null) {
+            return false;
+        }
         for (String key : Set.of("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")) {
             JsonElement flag = env.get(key);
             if (flag != null && flag.isJsonPrimitive()

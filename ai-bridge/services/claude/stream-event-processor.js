@@ -1,10 +1,12 @@
 import { emitAccumulatedUsage, mergeUsage } from '../../utils/usage-utils.js';
 import { truncateErrorContent, truncateToolResultBlock } from './message-output-filter.js';
 import {
+  deferAmbiguousDelta,
   normalizeStreamDelta,
   resolveSnapshotDelta,
   resetTurnBlockState,
   prepareAssistantSnapshotBlock,
+  takePendingDelta,
 } from './stream-delta-normalizer.js';
 
 export function emitUsageTag(msg) {
@@ -39,9 +41,44 @@ export function createTurnState(requestContext, runtime) {
   };
 }
 
+function emitLiveDelta(turnState, { kind, index, text }) {
+  const delta = normalizeStreamDelta(turnState, kind, index, text);
+  if (!delta) return;
+  if (kind === 'text') {
+    process.stdout.write(`[CONTENT_DELTA] ${JSON.stringify(delta)}\n`);
+    turnState.lastAssistantContent += delta;
+  } else {
+    process.stdout.write(`[THINKING_DELTA] ${JSON.stringify(delta)}\n`);
+    turnState.lastThinkingContent += delta;
+  }
+}
+
+/** Emit a held fragment before any later block, snapshot, or stream end. */
+export function flushPendingStreamDelta(turnState, next) {
+  const pending = takePendingDelta(turnState, next);
+  if (pending) emitLiveDelta(turnState, pending);
+}
+
 export function processStreamEvent(msg, turnState) {
   const event = msg.event;
   if (!event) return;
+
+  if (event.type === 'content_block_delta') {
+    const { delta, index } = event;
+    const kind = delta?.type === 'text_delta' ? 'text' : delta?.type === 'thinking_delta' ? 'thinking' : null;
+    if (!kind) return;
+    const text = delta[kind];
+    if (typeof text !== 'string' || !text) return;
+    const next = { kind, index, text };
+    flushPendingStreamDelta(turnState, next);
+    if (!deferAmbiguousDelta(turnState, next)) emitLiveDelta(turnState, next);
+    return;
+  }
+
+  if (event.type === 'content_block_start' || event.type === 'content_block_stop'
+      || event.type === 'message_start' || event.type === 'message_stop') {
+    flushPendingStreamDelta(turnState);
+  }
 
   if (event.type === 'message_start') {
     // Turn boundary: each assistant message (incl. every tool_use loop iteration)
@@ -77,26 +114,11 @@ export function processStreamEvent(msg, turnState) {
     turnState.accumulatedUsage = mergeUsage(turnState.accumulatedUsage, event.usage);
     emitAccumulatedUsage(turnState.accumulatedUsage);
   }
-
-  if (event.type === 'content_block_delta' && event.delta) {
-    if (event.delta.type === 'text_delta' && event.delta.text) {
-      const delta = normalizeStreamDelta(turnState, 'text', event.index, event.delta.text);
-      if (delta) {
-        process.stdout.write(`[CONTENT_DELTA] ${JSON.stringify(delta)}\n`);
-        turnState.lastAssistantContent += delta;
-      }
-    } else if (event.delta.type === 'thinking_delta' && event.delta.thinking) {
-      const delta = normalizeStreamDelta(turnState, 'thinking', event.index, event.delta.thinking);
-      if (delta) {
-        process.stdout.write(`[THINKING_DELTA] ${JSON.stringify(delta)}\n`);
-        turnState.lastThinkingContent += delta;
-      }
-    }
-  }
 }
 
 export function processMessageContent(msg, turnState, snapshotEmitted = false) {
   if (msg.type !== 'assistant') return;
+  flushPendingStreamDelta(turnState);
   const content = msg.message?.content;
 
   // The full structural snapshot already sets Java's block boundaries. Its
@@ -145,11 +167,11 @@ function emitSnapshotText(currentText, turnState, blockIndex) {
     console.log('[CONTENT]', truncateErrorContent(currentText));
     return;
   }
-  const { delta, hadPrevious, kindStreamed } = resolveSnapshotDelta(turnState, 'text', blockIndex, currentText);
+  const { delta, hadPrevious, kindStreamed, text } = resolveSnapshotDelta(turnState, 'text', blockIndex, currentText);
   if (delta && (!kindStreamed || hadPrevious)) {
     process.stdout.write(`[CONTENT_DELTA] ${JSON.stringify(delta)}\n`);
   }
-  turnState.lastAssistantContent = currentText;
+  turnState.lastAssistantContent = text;
 }
 
 /** Thinking-block counterpart to {@link emitSnapshotText}. */
@@ -158,11 +180,11 @@ function emitSnapshotThinking(thinkingText, turnState, blockIndex) {
     console.log('[THINKING]', thinkingText);
     return;
   }
-  const { delta, hadPrevious, kindStreamed } = resolveSnapshotDelta(turnState, 'thinking', blockIndex, thinkingText);
+  const { delta, hadPrevious, kindStreamed, text } = resolveSnapshotDelta(turnState, 'thinking', blockIndex, thinkingText);
   if (delta && (!kindStreamed || hadPrevious)) {
     process.stdout.write(`[THINKING_DELTA] ${JSON.stringify(delta)}\n`);
   }
-  turnState.lastThinkingContent = thinkingText;
+  turnState.lastThinkingContent = text;
 }
 
 export function processToolResultMessages(msg) {
