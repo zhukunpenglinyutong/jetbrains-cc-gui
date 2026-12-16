@@ -85,9 +85,12 @@ export function saveChatZoom(zoom: number): number {
   return normalized;
 }
 
-/** Moves one step in the given direction; the clamped value is returned at either limit. */
-export function stepChatZoom(direction: 1 | -1): number {
-  const next = saveChatZoom(Math.round((getChatZoom() + direction * CHAT_ZOOM_STEP) * 100) / 100);
+/** Apply a signed number of notches with at most one write to the IDE. */
+export function stepChatZoom(steps: number): number {
+  const current = getChatZoom();
+  const requested = Math.round((current + steps * CHAT_ZOOM_STEP) * 100) / 100;
+  const next = Math.max(MIN_CHAT_ZOOM, Math.min(MAX_CHAT_ZOOM, requested));
+  if (next !== current) saveChatZoom(next);
   showChatZoomIndicator(next);
   return next;
 }

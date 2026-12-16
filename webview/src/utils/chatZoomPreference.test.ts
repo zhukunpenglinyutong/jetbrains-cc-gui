@@ -51,6 +51,15 @@ describe('chatZoomPreference', () => {
     expect(zoom.stepChatZoom(-1)).toBe(0.5);
   });
 
+  it('persists only the final value of a large wheel delta and skips writes at the limit', async () => {
+    const zoom = await importFresh();
+    expect(zoom.stepChatZoom(3)).toBe(1.3);
+    expect(zoom.stepChatZoom(100)).toBe(2);
+    expect(zoom.stepChatZoom(100)).toBe(2);
+    expect(zoom.stepChatZoom(-100)).toBe(0.5);
+    expect(sentPayloads().map(({ chatZoom }) => chatZoom)).toEqual([1.3, 2, 0.5]);
+  });
+
   it('resets to 100%', async () => {
     const zoom = await importFresh();
     zoom.stepChatZoom(1);

@@ -1,5 +1,41 @@
-import { describe, expect, it } from 'vitest';
-import { computeResize } from './useResizableChatInputBox.js';
+import { act, fireEvent, renderHook } from '@testing-library/react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { computeResize, useResizableChatInputBox } from './useResizableChatInputBox.js';
+
+it('listens for pointer movement only during a drag and restores the cursor on blur and unmount', () => {
+  const add = vi.spyOn(window, 'addEventListener');
+  const remove = vi.spyOn(window, 'removeEventListener');
+  const wrapper = document.createElement('div');
+  const ref = { current: wrapper };
+  const { result, unmount } = renderHook(() => useResizableChatInputBox({ containerRef: ref, editableWrapperRef: ref }));
+  wrapper.setPointerCapture = vi.fn();
+  const start = () => act(() => result.current.getHandleProps('n').onPointerDown?.(
+    { currentTarget: wrapper, pointerId: 7, clientY: 250, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as ReactPointerEvent<HTMLDivElement>,
+  ));
+  const initialCursor = document.body.style.cursor;
+  try {
+    expect(add.mock.calls.some(([type]) => type === 'pointermove')).toBe(false);
+    start();
+    const move = add.mock.calls.find(([type]) => type === 'pointermove');
+    expect(move).toBeDefined();
+    fireEvent.pointerMove(window, { pointerId: 7, clientY: 60 });
+    expect(result.current.editableWrapperStyle.height).toBe('190px');
+    expect(localStorage.getItem('chat-input-box:size-v2')).not.toContain('190');
+    fireEvent(window, new Event('blur'));
+    expect(localStorage.getItem('chat-input-box:size-v2')).toContain('190');
+    expect(remove).toHaveBeenCalledWith('pointermove', move?.[1]);
+    expect(result.current.isResizing).toBe(false);
+    expect(document.body.style.cursor).toBe(initialCursor);
+    start();
+  } finally {
+    unmount();
+    add.mockRestore();
+    remove.mockRestore();
+    localStorage.removeItem('chat-input-box:size-v2');
+  }
+  expect(document.body.style.cursor).toBe(initialCursor);
+});
 
 describe('useResizableChatInputBox/computeResize', () => {
   it('keeps current height when no vertical drag', () => {

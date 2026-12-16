@@ -8,6 +8,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -16,6 +17,19 @@ import static org.junit.Assert.fail;
 
 /** Verifies conversation zoom persistence and page zoom resets without starting JCEF. */
 public class ProjectConfigHandlerChatZoomTest {
+
+    @Test
+    public void pinchResetOnlyRestoresTheVisualViewportAndDoesNotWaitForChromium() {
+        List<String> commands = new ArrayList<>();
+        CompletableFuture<String> pending = new CompletableFuture<>();
+        ProjectConfigHandler.resetPinchZoom((method, parameters) -> {
+            commands.add(method + parameters);
+            return pending;
+        });
+        assertEquals(List.of("Emulation.setPageScaleFactor{\"pageScaleFactor\":1}"), commands);
+        assertFalse(pending.isDone());
+        pending.complete("{}");
+    }
 
     /** Echoes the save identity so equal zoom values from different selections remain distinguishable. */
     @Test
