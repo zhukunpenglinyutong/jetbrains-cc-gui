@@ -1,0 +1,224 @@
+package com.github.claudecodegui.usage;
+
+import com.google.gson.JsonArray;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.nio.file.*;
+import java.sql.DriverManager;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+
+import static com.github.claudecodegui.usage.UsageParser.*;
+import static org.junit.Assert.*;
+
+public class UsageScanTest {
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    private static final String DATE = "2026-01-01T01:00:00Z";
+    private UsageScan.Roots roots() {
+        Path dir = temp.getRoot().toPath();
+        return new UsageScan.Roots(dir.resolve("cache"),dir.resolve("cx"),dir.resolve("profile"),
+                dir.resolve("gm"),dir.resolve("ds"),dir.resolve("oc"));
+    }
+    private Path file(String relative, String data) throws Exception {
+        Path path = temp.getRoot().toPath().resolve(relative);
+        Files.createDirectories(path.getParent());
+        return Files.writeString(path,data);
+    }
+
+    private static String claude(String id) {
+        return """
+            {"type":"assistant","timestamp":"%s","cwd":"/private/secret/name","message":{"content":"sk-SECRET_PROMPT","id":"%s","model":"claude-sonnet-4-6","usage":{"input_tokens":10,"output_tokens":8,"output_tokens_details":{"thinking_tokens":3},"cache_creation_input_tokens":4,"cache_read_input_tokens":2}}}
+            """.formatted(DATE,id);
+    }
+    private static String codex(int input) {
+        return """
+            {"type":"event_msg","timestamp":"%s","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"output_tokens":9,"cached_input_tokens":5,"reasoning_output_tokens":4}}}}
+            """.formatted(DATE,input);
+    }
+    private final List<String> phases = new ArrayList<>();
+    private JsonArray data;
+    private UsageScan scan(Source only) throws Exception {
+        phases.clear();
+        data = new JsonArray();
+        UsageScan scan = new UsageScan(roots(),()->false,update -> {
+            phases.add(update.phase());
+            if (update.batch()!=null) data = update.batch();
+        });
+        scan.run(only,Long.MAX_VALUE);
+        return scan;
+    }
+    private int total(Source source) {
+        int total = 0;
+        for (var element : data) {
+            var row = element.getAsJsonArray();
+            if (row.get(0).getAsString().equals(source.name())) {
+                for (int i=4;i<=7;i++) total+=row.get(i).getAsInt();
+            }
+        }
+        return total;
+    }
+
+    @Test public void snapshotsAppendReplaceTruncateDeleteAndCorruption() throws Exception {
+        String line = claude("private-id");
+        Path a = file("profile/projects/p/main.jsonl",line+line);
+        Path b = file("profile/projects/p/fork.jsonl",line);
+        assertEquals(2,scan(null).parsed);
+        assertEquals(List.of("find","read","save","batch","done"),phases);
+        assertEquals(24,total(Source.Claude));
+        var row = data.get(0).getAsJsonArray();
+        assertEquals(5,row.get(5).getAsInt());
+        assertEquals(3,row.get(7).getAsInt());
+        assertEquals((30+120+15+.6)/1e6,row.get(8).getAsDouble(),1e-9);
+        assertEquals(0,scan(null).parsed);
+        assertEquals("cached",phases.get(1));
+        Files.delete(b);
+        Files.writeString(a,claude("second"),StandardOpenOption.APPEND);
+        assertTrue(scan(null).bytesRead<line.length()*2);
+        assertEquals(48,total(Source.Claude));
+        Files.writeString(a,claude("other"));
+        scan(null);
+        assertEquals(24,total(Source.Claude));
+        Files.move(file("new",line+claude("x")),a,StandardCopyOption.REPLACE_EXISTING);
+        scan(null);
+        assertEquals(48,total(Source.Claude));
+        Path db = roots().directory().resolve("usage-v1.db");
+        String raw = new String(Files.readAllBytes(db),java.nio.charset.StandardCharsets.ISO_8859_1);
+        for (String secret : List.of("private-id","sk-SECRET","/private/","main.jsonl")) assertFalse(raw.contains(secret));
+        Files.writeString(db,"corrupted");
+        assertEquals(1,scan(null).parsed);
+        assertEquals(48,total(Source.Claude));
+        Files.delete(a);
+        scan(null);
+        assertEquals(0,total(Source.Claude));
+    }
+
+    @Test public void cumulativeAndPartialLines() throws Exception {
+        Path log = file("cx/sessions/rollout-1.jsonl","""
+                {"type":"turn_context","payload":{"model":"gpt-5.4"}}
+                """+codex(10)+codex(10)+codex(15));
+        scan(null);
+        assertEquals(24,total(Source.Codex));
+        assertEquals(5,data.get(0).getAsJsonArray().get(6).getAsInt());
+        String next = codex(17);
+        Files.writeString(log,next.substring(0,40),StandardOpenOption.APPEND);
+        scan(null);
+        assertEquals(24,total(Source.Codex));
+        assertEquals(0,scan(null).parsed);
+        Files.writeString(log,next.substring(40),StandardOpenOption.APPEND);
+        scan(null);
+        assertEquals(26,total(Source.Codex));
+        Files.writeString(log,codex(9),StandardOpenOption.APPEND);
+        scan(null);
+        assertEquals(44,total(Source.Codex));
+    }
+
+    @Test public void sourcesFailureAndTargetedRetry() throws Exception {
+        Path bad = file("ds/sessions/project/abc/session.v4.jsonl","bad\n");
+        file("gm/tmp/a/chats/session-42.json","""
+                {"messages":[{"timestamp":"%s","model":"gemini-4-carbon","tokens":{"input":8,"cached":2,"output":4,"thoughts":1,"total":13}}]}
+                """.formatted(DATE));
+        file("oc/storage/message/session/msg_1.json","""
+                {"id":"abc","time":{"created":1770000000000},"role":"assistant","tokens":{"input":1,"output":2,"reasoning":3,"cache":{"read":4,"write":5}}}
+                """);
+        file("gm/antigravity/brain/test/.system_generated/logs/transcript.jsonl","""
+                {"type":"PLANNER_RESPONSE","created_at":"%s","usage":{"input_tokens":10,"output_tokens":20}}
+                """.formatted(DATE));
+        scan(null);
+        assertTrue(phases.contains("error"));
+        assertEquals(13,total(Source.Gemini));
+        assertEquals(15,total(Source.OpenCode));
+        assertEquals(30,total(Source.Antigravity));
+        String dsh = """
+                {"type":"assistant/message","time":1770000000000,"data":{"message":{"id":"once","source":{"model":"deepseek/deepseek-v4-pro"}},"usage":{"inputTokens":10,"outputTokens":5,"cacheReadTokens":2,"cacheWriteTokens":3,"reasoningTokens":4}}}
+                """;
+        Files.writeString(bad,dsh+dsh);
+        assertEquals(1,scan(Source.DSH).parsed);
+        assertEquals(24,total(Source.DSH));
+        assertEquals(13,total(Source.Gemini));
+        assertTrue(phases.contains("done"));
+        assertNull(UsageCache.cost("unknown",new Tokens(1,2,3,4,5),0));
+    }
+
+    @Test public void pricesAndTokenGroupsAreDisjoint() {
+        assertEquals(3.0,UsageCache.cost("claude-sonnet-4-6-20260101",new Tokens(1_000_000,0,0,0,0),1),1e-9);
+        assertEquals(16+60,UsageCache.cost("gpt-6.3-astra",new Tokens(1_000_000,500_000,0,0,500_000),2),1e-9);
+        assertEquals(.66,UsageCache.cost("deepseek-v4-pro",new Tokens(1_000_000,0,0,0,0),5),1e-9);
+        assertEquals(1.32,UsageCache.cost("deepseek-v4-pro",new Tokens(1_000_000,0,0,0,0),8),1e-9);
+        assertNull(UsageCache.cost("gpt-5.4",new Tokens(1,0,0,1,0),2));
+    }
+
+    @Test public void ignoresUnrelatedAndLinkedLogsAndCountsOnlyUserText() throws Exception {
+        String turns = """
+                {"type":"user","uuid":"user-id","timestamp":"%s","message":{"content":[{"type":"text","text":"sk-SECRET"}]}}
+                {"type":"user","uuid":"tool-id","timestamp":"%s","message":{"content":[{"type":"tool_result"}]}}
+                """.formatted(DATE,DATE);
+        file("profile/projects/p/turns.jsonl",turns+turns+claude("id"));
+        Path unrelated = file("cx/sessions/private.jsonl",codex(50));
+        file("gm/tmp/other/private/session-a.jsonl",turns);
+        if (!System.getProperty("os.name").startsWith("Windows"))
+            Files.createSymbolicLink(unrelated.resolveSibling("rollout-link.jsonl"),unrelated);
+        assertEquals(1,scan(null).parsed);
+        int chats = 0;
+        for (var row : data) chats += row.getAsJsonArray().get(9).getAsInt();
+        assertEquals(1,chats);
+        assertEquals(24,total(Source.Claude));
+        assertEquals(0,total(Source.Codex));
+    }
+
+    @Test public void nativeDatabases() throws Exception {
+        Class.forName("org.sqlite.JDBC");
+        Path db = file("gm/antigravity-cli/conversations/native.db","");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:"+db); var sql = conn.createStatement()) {
+            sql.execute("CREATE TABLE gen_metadata(idx INTEGER,data BLOB)");
+            sql.execute("INSERT INTO gen_metadata VALUES(1,x'0A16220A100518072802480350044A08220608808BD2BB06')");
+        }
+        Path steps = file("gm/antigravity/conversations/step-only.db","");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:"+steps); var sql = conn.createStatement()) {
+            sql.execute("CREATE TABLE steps(idx INTEGER,step_type INTEGER,metadata BLOB)");
+            sql.execute("INSERT INTO steps VALUES(1,14,x'0A0608808BD2BB06'),(2,15,x'0A0608808BD2BB064A0410051807')");
+        }
+        Path oc = file("oc/opencode.db","");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:"+oc); var sql = conn.createStatement()) {
+            sql.execute("CREATE TABLE message(id TEXT,time_created INTEGER,data TEXT)");
+            sql.execute("INSERT INTO message VALUES('m',1770000000000,'{\"role\":\"assistant\",\"tokens\":{\"input\":5}}')");
+        }
+        scan(null);
+        assertEquals(5,total(Source.OpenCode));
+        assertEquals(26,total(Source.Antigravity));
+        assertFalse(Files.exists(Path.of(db+"-wal")));
+    }
+
+    @Test public void anotherWindowDoesNotReadLogsOrWriteCache() throws Exception {
+        file("profile/projects/p/log.jsonl",claude("1"));
+        Files.createDirectories(roots().directory());
+        try (var channel = java.nio.channels.FileChannel.open(roots().directory().resolve("lock"),
+                StandardOpenOption.CREATE,StandardOpenOption.WRITE); var lock=channel.lock()) {
+            assertEquals(0,scan(null).parsed);
+            assertEquals(List.of("busy"),phases);
+        }
+        assertEquals(1,scan(null).parsed);
+    }
+
+    @Test public void compressedDshWhenNodeSupportsZstd() throws Exception {
+        String node = System.getenv("USAGE_TEST_NODE");
+        org.junit.Assume.assumeTrue(node!=null);
+        Path path = file("ds/sessions/project/session/session.v4.jsonl.zstd","");
+        Files.write(path,Base64.getDecoder().decode("KLUv/SBvtQIAUsURF4A1buRoI3XZSIJbFIAxNb0eCR1wVLHDQncbRbmvpkAdzJayk34CVP1+0Nu93ZHxnBDGlHsmxCfPAO5mGliRF+3i77kG/BYEADkBAvgupQh6AZ4="));
+        new UsageScan(roots(),()->false,u->{ if (u.batch()!=null) data=u.batch(); },()->node)
+                .run(Source.DSH,Long.MAX_VALUE);
+        assertEquals(123,total(Source.DSH));
+        assertEquals(0,scan(null).parsed);
+    }
+
+    @Test public void cancellationResumesAtCheckpoint() throws Exception {
+        String block = "{\"type\":\"other\",\"content\":\""+"x".repeat(65536)+"\"}\n";
+        file("profile/projects/p/a.jsonl",claude("1")+block.repeat(180)+claude("2"));
+        UsageScan[] work = new UsageScan[1];
+        work[0] = new UsageScan(roots(),()->work[0].bytesRead>9_000_000,ignored->{});
+        assertThrows(CancellationException.class,()->work[0].run(null,Long.MAX_VALUE));
+        assertTrue(scan(null).bytesRead<4_000_000);
+        assertEquals(48,total(Source.Claude));
+    }
+}

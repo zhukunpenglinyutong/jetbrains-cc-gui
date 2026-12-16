@@ -83,14 +83,33 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
     localStorage.setItem('language', 'en');
     bridge.sendToJava = (message) => {
       bridge.__packagedBridgeEvents.push(message);
-      if (message.startsWith('tt_ensure_server:') || message.startsWith('tt_proxy:')) {
-        const request = JSON.parse(message.slice(message.indexOf(':') + 1));
-        const data = message.startsWith('tt_ensure_server:')
-          ? { running: true, port: 7680 }
-          : { body: JSON.stringify({ data: [], totals: {}, projects: [], token: 'fixture' }) };
-        setTimeout(() => window.onTokenTrackerResponse?.(JSON.stringify({
-          requestId: request.requestId, ok: true, data,
-        })), 0);
+      if (message.startsWith('usage_sync:')) {
+        const { id, source } = JSON.parse(message.slice(message.indexOf(':') + 1));
+        const attempts = bridge.__packagedBridgeEvents.filter(s => s.startsWith('usage_sync:')).length;
+        const date = new Date();
+        date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+        const batch = Array.from({ length: 16 }, (_, index) => {
+          const day = new Date(date.valueOf() - index * 86400000).toISOString().slice(0, 10);
+          return (['Codex', 'Claude', 'Antigravity', 'DSH'] as const).map((name, i) =>
+            [name, day + 'T12', ['gpt-5.4', 'claude-sonnet-4-6', 'gemini-4-carbon', 'deepseek-v4-pro'][i],
+              'private-project', 123456 * (index + 1), 45678, 310000, 234, 12.53, 10] as const);
+        }).flat();
+        setTimeout(() => {
+          window.onUsageStatistics?.(id, { phase: 'batch', batch: batch.map(r => [...r]) });
+          window.onUsageStatistics?.(id, { phase: 'cached', updated: Date.now() });
+          const phase = attempts === 1 || attempts === 5 ? 'read' : attempts === 2 ? 'error' : 'done';
+          window.onUsageStatistics?.(id, { phase, updated: Date.now(), sources: {
+            ...(!source && {
+              Codex: { done: phase === 'read' ? 1 : 2, total: 2, failed: 0 },
+              DSH: { done: phase === 'read' ? 0 : 2, total: 2, failed: 0 },
+            }),
+            ...(phase === 'error' && {
+              Antigravity: { done: 4, total: 4, failed: 4 },
+              OpenCode: { done: 1, total: 1, failed: 1 },
+            }),
+            ...(source && { [source]: { done: 1, total: 1, failed: 0 } }),
+          } });
+        }, 0);
       }
       if (message.startsWith('get_dependency_status:')) {
         setTimeout(() => {
@@ -172,19 +191,218 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
     if (tab === 1) {
       // This lazy chunk imports React from the entry module. Reopening it must
       // reuse the running app rather than evaluate a second entry/React copy.
+      const back = page.locator('button:has(.codicon-arrow-left)');
+      const usageTab = page.locator('.codicon-graph');
       for (let visit = 0; visit < 2; visit++) {
         await page.locator('.header button:has(.codicon-settings-gear)').click();
-        await page.locator('.codicon-graph').click();
-        await expect(page.locator('.tt-dashboard')).toBeVisible();
-        await expect(page.locator('.tt-dashboard')).toContainText('Daily Breakdown');
-        await expect(page.locator('.tt-dashboard').getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
+        if (!visit) {
+          await page.getByRole('button', { name: 'Community', exact: true }).click();
+          await expect(page.getByRole('heading', { name: 'Community', exact: true })).toBeVisible();
+          expect(await page.evaluate(() => (window as PackagedWindow).__packagedBridgeEvents
+            .filter(s => s.startsWith('usage_sync:')))).toEqual([]);
+          expect(loadedAssets.some(s => s.startsWith('UsageStatistics-'))).toBe(false);
+        }
+        await usageTab.click();
+        const root = page.locator('.usageRoot');
+        await expect(root.locator('.detailPanel')).toContainText('Daily');
+        const click = (name: string) => root.getByRole('button', {name, exact: true}).first().click();
+        const showSync = page.getByRole('button', { name: 'Show sync panel', exact: true });
+        const syncPanel = root.locator('.syncSlot');
+        const tip = root.getByRole('tooltip');
+        const checkTip = async (value: string) => {
+          await expect(tip).toContainText(value);
+          await expect(tip).toBeVisible();
+          expect(await tip.evaluate(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+          })).toBe(true);
+        };
+        if (!visit) {
+          await expect(root.locator('.pct')).toHaveText('25%');
+          await click('Pause');
+          await click('Resume');
+          await expect(syncPanel).toContainText('Partial failure');
+          await expect(syncPanel.getByRole('button', { name: /Retry/ })).toHaveCount(0);
+          await page.setViewportSize({width:320,height:900});
+          await page.evaluate(() => window.applyIdeaLanguageConfig?.({language:'zh'}));
+          await expect(syncPanel).toContainText('部分失败');
+          expect(await syncPanel.evaluate(el => el.clientHeight)).toBeLessThanOrEqual(50);
+          await page.screenshot({ path: testInfo.outputPath('usage-warning.png') });
+          await click('隐藏同步面板');
+          await expect(syncPanel).toBeHidden();
+          await expect(root.locator('.detailPanel')).toBeVisible();
+          await page.screenshot({ path: testInfo.outputPath('usage-dismissed.png') });
+          await page.locator('.usageActions button').first().hover();
+          await checkTip('显示同步面板');
+          await page.evaluate(() => window.applyIdeaLanguageConfig?.({language:'en'}));
+          await showSync.click();
+          await expect(syncPanel).toContainText('Partial failure');
+          await syncPanel.locator('.disclosure').click();
+          await expect(syncPanel.getByRole('button', { name: /Retry/ })).toHaveCount(2);
+          expect(await root.locator('.viewport').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+          await click('Retry Antigravity');
+          await expect(syncPanel.getByRole('button', { name: /Retry/ })).toHaveCount(1);
+          await click('Retry OpenCode');
+          await expect(root.locator('.status')).toContainText('Synced');
+          await root.locator('.amount').hover();
+          await checkTip('Token');
+          await root.locator('.legend button').first().hover();
+          await checkTip('Codex');
+          await root.locator('.chartHead .iconBtn').hover();
+          await checkTip('Expand trend');
+          await click('Day');
+          await expect(root.locator('.plot button')).toHaveCount(24);
+          const noon = root.locator('.plot button').nth(12);
+          await noon.hover();
+          await checkTip('12:00');
+          await expect(tip).toContainText('1,917,472');
+          await expect(tip).toContainText('Codex');
+          await expect(tip).toContainText('$50.12');
+          await page.screenshot({path: testInfo.outputPath('usage-tip-hour.png')});
+          await root.locator('.plot button').first().hover();
+          await checkTip('00:00');
+          await expect(tip).not.toContainText('Codex');
+          await root.locator('.chartHead h3').hover();
+          await expect(tip).toBeHidden();
+          await noon.focus();
+          await checkTip('12:00');
+          await page.keyboard.press('Escape');
+          await expect(tip).toBeHidden();
+          await noon.click();
+          await expect(root.locator('dialog')).toContainText('12:00');
+          await expect(tip).toBeHidden();
+          await page.keyboard.press('Escape');
+          await click('Week');
+          await expect(root.locator('tbody tr')).toHaveCount(7);
+          await click('Custom');
+          await expect(root.locator('input[type=date]')).toHaveCount(2);
+          await click('Total');
+          await root.locator('.legend button').first().click();
+          await expect(root.locator('.filter')).toContainText('Codex');
+          await root.locator('.plot button').last().hover();
+          await checkTip('479,368');
+          await expect(tip).not.toContainText('Antigravity');
+          await root.locator('.legend button').first().click();
+          await expect(root.locator('.filter')).toContainText('All sources');
+          await root.locator('.chartHead .group button').last().click();
+          await click('Expand trend');
+          await expect(root.locator('dialog .plot')).toBeVisible();
+          await root.locator('dialog .plot button').last().hover();
+          await checkTip('$12.53');
+          await expect(root.locator('dialog').getByRole('tooltip')).toBeVisible();
+          await page.screenshot({path: testInfo.outputPath('usage-tip-dialog.png')});
+          await page.keyboard.press('Escape');
+          await expect(root.locator('dialog')).not.toBeVisible();
+          await expect(tip).toBeHidden();
+          await root.locator('.chartHead .group button').first().click();
+          await expect(root.locator('tbody tr')).toHaveCount(16);
+          for (const width of [320, 1280]) {
+            await page.setViewportSize({width, height: 900});
+            for (const theme of ['dark', 'light']) {
+              await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
+              await root.evaluate(async el => {
+                await Promise.all(el.getAnimations({subtree:true}).filter(a=>a instanceof CSSTransition).map(a=>a.finished.catch(()=>{})));
+              });
+              await expect.poll(() => root.locator('img').first().evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+              await page.screenshot({path: testInfo.outputPath('usage-' + width + '-' + theme + '.png')});
+              expect(await root.locator('.viewport').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+              if (width === 1280) {
+                await root.locator('.sideStack .listItem').first().hover();
+                await checkTip('gpt-5.4');
+                await root.locator('.plot button').last().hover();
+                await checkTip('1,917,472');
+                await root.locator('.chartHead h3').hover();
+              }
+            }
+          }
+          await page.setViewportSize({width:320,height:900});
+          await page.evaluate(() => window.applyIdeaLanguageConfig?.({language:'zh'}));
+          await expect(root.locator('footer')).toHaveText('本页设计参考了开源项目 TokenTracker。');
+          await root.locator('.plot button').last().hover();
+          await checkTip('40 次对话');
+          await page.screenshot({path:testInfo.outputPath('usage-tip-zh.png')});
+          await root.locator('.disclosure').click();
+          await page.screenshot({path:testInfo.outputPath('usage-zh.png')});
+          const day = root.locator('.heat button:enabled').last();
+          await day.hover();
+          await checkTip('1,917,472');
+          await expect(tip).toContainText('40 次对话');
+          await page.screenshot({path:testInfo.outputPath('usage-tip-heat.png')});
+          await root.locator('.viewport').evaluate(el => el.scrollBy(0, -50));
+          await expect(tip).toBeHidden();
+          await root.locator('.scale i').first().hover();
+          await checkTip('0 Token');
+          await page.evaluate(() => window.applyIdeaLanguageConfig?.({language:'en'}));
+          await click('3D');
+          await expect(root.locator('.heat3d')).toBeVisible();
+          const block = root.locator('.heat3d [role=button]').last();
+          await block.locator('path').last().hover();
+          await checkTip('1,917,472');
+          await page.screenshot({path:testInfo.outputPath('usage-tip-3d.png')});
+          await block.focus();
+          await page.keyboard.press('Enter');
+          await expect(root.locator('dialog')).toBeVisible();
+          await page.keyboard.press('Escape');
+          await click('Projects');
+          await root.locator('tbody tr').first().hover();
+          await checkTip('private-project');
+          await root.locator('tbody tr').first().click();
+          await expect(root.locator('dialog')).toContainText('private-project');
+          await page.keyboard.press('Escape');
+          await click('Analysis');
+          await root.locator('.analysis .listItem').first().hover();
+          await checkTip('Input');
+          await root.locator('.detailPanel .iconBtn').hover();
+          await checkTip('Export CSV');
+          await click('Export CSV');
+          await expect(root.locator('dialog')).not.toContainText('private-project');
+          await root.locator('dialog').getByRole('button',{name:'Export CSV'}).click();
+          expect(await page.evaluate(() => (window as PackagedWindow).__packagedBridgeEvents
+            .find(s => s.startsWith('usage_export:')))).not.toContain('private-project');
+          await page.keyboard.press('Escape');
+        } else {
+          await expect(root.getByRole('button', {name: 'Day', exact: true})).toHaveAttribute('aria-pressed', 'true');
+          await expect(root.locator('.plot button')).toHaveCount(24);
+          await expect(syncPanel).toBeHidden();
+          await showSync.click();
+          await expect(syncPanel).toContainText('Synced');
+          await click('Custom');
+          await root.getByLabel('Start date').fill('2025-02-03');
+          await root.getByLabel('End date').fill('2025-02-09');
+          await back.click();
+          await expect(page.getByRole('heading', { name: 'Basic Configuration' })).toBeVisible();
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await usageTab.click();
+          await usageTab.click();
+          await expect(root.getByLabel('Start date')).toHaveValue('2025-02-03');
+          await expect(root.getByLabel('End date')).toHaveValue('2025-02-09');
+          await page.getByRole('button', { name: 'Expand or collapse panel' }).click();
+          await expect(usageTab).toBeHidden();
+        }
+        await expect(root.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
         await expect.poll(() => page.evaluate(() => (window as PackagedWindow).__packagedBridgeEvents
           .filter((event) => event.startsWith('frontend_ready:')).length)).toBe(1);
         if (visit === 0) {
           await page.screenshot({ path: testInfo.outputPath('packaged-usage.png') });
+          await click('Day');
+          await expect(root.locator('.plot button')).toHaveCount(24);
+          await click('Refresh');
+          await expect(root.locator('.pct')).toHaveText('25%');
+          await click('Hide sync panel');
+          await expect(showSync).toBeVisible();
+          expect(await page.evaluate(() => (window as PackagedWindow).__packagedBridgeEvents
+            .filter(s => s.startsWith('usage_stop:')).length)).toBe(1);
         }
-        await page.locator('button:has(.codicon-arrow-left)').click();
+        await back.click();
+        await expect(root).toHaveCount(0);
+        await expect(usageTab).toBeVisible();
+        await expect(page.getByRole('heading', {name: visit ? 'Basic Configuration' : 'Community', exact: true})).toBeVisible();
+        await back.click();
         await expect(input).toBeVisible();
+        if (!visit) {
+          expect(await page.evaluate(() => (window as PackagedWindow).__packagedBridgeEvents
+            .filter(s => s.startsWith('usage_stop:')).length)).toBe(2);
+        }
       }
       await page.screenshot({ path: testInfo.outputPath('packaged-chat.png') });
     }

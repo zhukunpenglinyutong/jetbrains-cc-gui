@@ -6,6 +6,7 @@ Search by feature or keyword. To interact with a design, open its local `index.h
 
 | Updated 更新日期 | Feature 需求 | Status 状态 | Links 入口与资料 |
 | --- | --- | --- | --- |
+| 2026-12-16 | Usage statistics · 按来源同步、用量趋势、模型排行、热力图与项目分析 | Draft 草稿 | [来源同步](2026-12-16-usage-sync/index.html) · [320px 窄栏](2026-12-16-usage-sync/index.html?view=narrow) · [浅色双栏](2026-12-16-usage-sync/index.html?view=wide&theme=light) |
 | 2026-12-16 | CLI update progress · CLI 紧凑更新提示与阶段进度 | Implemented 已实现 | 采用[单行状态条](2026-12-16-cli-update-progress/index.html) · [横向步骤条](2026-12-16-cli-update-progress/index.html?v=2) · [工具栏按钮](2026-12-16-cli-update-progress/index.html?v=3) |
 | 2026-12-15 | CLI updates · CLI 一键更新与聊天提醒 | Implemented 已实现 | 采用输入框上沿 · [交互稿](2026-12-15-cli-updates/index.html) · [对话中更新](2026-12-15-cli-updates/index.html#rail-chat-busy) · [CLI 设置](2026-12-15-cli-updates/index.html#rail-settings-ready) |
 | 2026-12-12 | Conversation navigation · 窄栏提问目录与轮次跳转 | Implemented 已实现 | [交互稿](2026-12-12-conversation-navigation/index.html) · 采用对话区左侧目录 |
