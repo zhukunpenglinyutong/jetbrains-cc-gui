@@ -30,6 +30,10 @@ const countRequests = (): CountRequest[] => vi.mocked(sendBridgeEvent).mock.call
   .filter(([type]) => type === 'codex_native_count_thread_messages')
   .map(([, content]) => JSON.parse(content!) as CountRequest);
 
+const pageRequests = () => vi.mocked(sendBridgeEvent).mock.calls
+  .filter(([type]) => type === 'codex_native_list_threads_page')
+  .map(([, content]) => JSON.parse(content!) as { cursor: unknown; requestId: string });
+
 const countReply = (request: CountRequest, result: Record<string, unknown>) => deliver({
   requestType: 'codex_native_count_thread_messages', ...request, ...result,
 });
@@ -44,6 +48,60 @@ const mountHistory = () => {
   });
   return { ...hook, get data() { return data; }, replace: (next: HistoryData) => { data = next; } };
 };
+
+describe('native history pagination', () => {
+  const firstPage = { requestType: 'codex_native_list_threads', nextCursor: 'next',
+    data: [{ id: 'first', messageCount: 1 }] };
+  const requestType = 'codex_native_list_threads_page';
+
+  it('allows only one request at a time and stops when the cursor cycles', () => {
+    const history = mountHistory();
+    deliver(firstPage);
+    window.loadCodexHistoryPage?.('stale');
+    window.loadCodexHistoryPage?.('next');
+    window.loadCodexHistoryPage?.('next');
+    expect(pageRequests()).toMatchObject([{ cursor: 'next' }]);
+    expect(history.data?.pageStatus).toBe('loading');
+    deliver({ requestType, requestId: pageRequests()[0].requestId, data: [], nextCursor: 'last' });
+    expect(history.data?.pageStatus).toBeUndefined();
+    window.loadCodexHistoryPage?.('last');
+    deliver({ requestType, requestId: pageRequests()[1].requestId, data: [{ id: 'second', messageCount: 2 }],
+      nextCursor: 'next' });
+    expect(history.data).toMatchObject({ total: 3, cursor: null, partial: false });
+    window.loadCodexHistoryPage?.('next');
+    expect(pageRequests()).toHaveLength(2);
+  });
+
+  it('keeps loaded rows on failure and ignores a late response after retry', () => {
+    const history = mountHistory();
+    deliver(firstPage);
+    window.loadCodexHistoryPage?.('next');
+    act(() => { vi.advanceTimersByTime(35_000); });
+    expect(history.data).toMatchObject({ success: true, pageStatus: 'error', cursor: 'next', total: 1 });
+    window.loadCodexHistoryPage?.('next');
+    deliver({ requestType, requestId: pageRequests()[0].requestId, data: [{ id: 'stale' }] });
+    expect(history.data?.pageStatus).toBe('loading');
+    deliver({ requestType, requestId: pageRequests()[1].requestId, error: 'request failed' });
+    expect(history.data).toMatchObject({ success: true, pageStatus: 'error', sessions: [{ sessionId: 'first' }] });
+    window.loadCodexHistoryPage?.('next');
+    deliver({ requestType, requestId: pageRequests()[2].requestId, data: [{ id: 'second', messageCount: 2 }] });
+    expect(history.data?.pageStatus).toBeUndefined();
+    expect(history.data?.sessions?.map(session => session.sessionId)).toEqual(['first', 'second']);
+  });
+
+  it('clears pending page work on bridge refusal and when leaving history', () => {
+    const history = mountHistory();
+    deliver(firstPage);
+    vi.mocked(sendBridgeEvent).mockReturnValueOnce(false);
+    window.loadCodexHistoryPage?.('next');
+    expect(history.data?.pageStatus).toBe('error');
+    window.loadCodexHistoryPage?.('next');
+    expect(history.data?.pageStatus).toBe('loading');
+    history.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(window.loadCodexHistoryPage).toBeUndefined();
+  });
+});
 
 describe('native history visibility', () => {
   it('preserves favorites and the original cwd confirmation requirement in native metadata', () => {

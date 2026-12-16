@@ -39,6 +39,11 @@ final class WebviewAssetRequestHandler extends CefRequestHandlerAdapter {
     private static final String RESOURCE_PATH_PREFIX = "/webview/assets/";
     private static final Logger LOG = Logger.getInstance(WebviewAssetRequestHandler.class);
     private static final ConcurrentMap<String, Asset> ASSET_CACHE = new ConcurrentHashMap<>();
+    private final IdeBackground background;
+
+    WebviewAssetRequestHandler(IdeBackground background) {
+        this.background = background;
+    }
 
     private final CefResourceRequestHandler resourceRequestHandler =
             new CefResourceRequestHandlerAdapter() {
@@ -48,9 +53,15 @@ final class WebviewAssetRequestHandler extends CefRequestHandlerAdapter {
                         CefFrame frame,
                         CefRequest request
                 ) {
-                    Asset asset = loadAsset(request.getURL());
+                    String url = request.getURL();
+                    if (url != null && url.startsWith(IdeBackground.URL_PREFIX)) {
+                        byte[] png = background.imageFor(url);
+                        return png == null ? new MissingAssetResourceHandler()
+                                : new AssetResourceHandler(new Asset(png, "image/png"), false);
+                    }
+                    Asset asset = loadAsset(url);
                     return asset != null
-                            ? new AssetResourceHandler(asset)
+                            ? new AssetResourceHandler(asset, true)
                             : new MissingAssetResourceHandler();
                 }
             };
@@ -65,7 +76,8 @@ final class WebviewAssetRequestHandler extends CefRequestHandlerAdapter {
             String requestInitiator,
             BoolRef disableDefaultHandling
     ) {
-        if (!isWebviewAssetUrl(request.getURL())) {
+        String url = request.getURL();
+        if (url == null || (!url.startsWith(IdeBackground.URL_PREFIX) && !isWebviewAssetUrl(url))) {
             return null;
         }
         disableDefaultHandling.set(true);
@@ -153,10 +165,12 @@ final class WebviewAssetRequestHandler extends CefRequestHandlerAdapter {
 
     private static final class AssetResourceHandler extends CefResourceHandlerAdapter {
         private final Asset asset;
+        private final boolean cacheable;
         private int offset;
 
-        private AssetResourceHandler(Asset asset) {
+        private AssetResourceHandler(Asset asset, boolean cacheable) {
             this.asset = asset;
+            this.cacheable = cacheable;
         }
 
         @Override
@@ -174,8 +188,12 @@ final class WebviewAssetRequestHandler extends CefRequestHandlerAdapter {
             response.setStatus(200);
             response.setStatusText("OK");
             response.setMimeType(asset.mimeType());
-            response.setHeaderByName("Cache-Control", "private, max-age=31536000, immutable", true);
-            response.setHeaderByName("Access-Control-Allow-Origin", "*", true);
+            if (cacheable) {
+                response.setHeaderByName("Cache-Control", "private, max-age=31536000, immutable", true);
+                response.setHeaderByName("Access-Control-Allow-Origin", "*", true);
+            } else {
+                response.setHeaderByName("Cache-Control", "no-store", true);
+            }
             response.setHeaderByName("X-Content-Type-Options", "nosniff", true);
             responseLength.set(asset.data().length);
         }

@@ -1,4 +1,5 @@
 import { memo, useMemo } from 'react';
+import type { ToolBlock } from '../groupBlocks';
 import { CodexQuestionBlock } from '../../toolBlocks/CodexQuestionBlock';
 import {
   BashToolBlock,
@@ -9,8 +10,8 @@ import {
   parseReportFindingsInput,
 } from '../../toolBlocks';
 import type { EditToolItem } from '../../toolBlocks/EditToolBlock';
-import { EDIT_TOOL_NAMES, BASH_TOOL_NAMES, TASK_MANAGE_TOOL_NAMES, AGENT_TOOL_NAMES, REPORT_FINDINGS_TOOL_NAMES, isPlanToolName, isToolName, isTransientInternalToolName, normalizeToolName } from '../../../utils/toolConstants';
-import type { ClaudeContentBlock, ToolResultBlock } from '../../../types';
+import { FILE_MODIFY_TOOL_NAMES, BASH_TOOL_NAMES, TASK_MANAGE_TOOL_NAMES, AGENT_TOOL_NAMES, REPORT_FINDINGS_TOOL_NAMES, isPlanToolName, isToolName, isTransientInternalToolName, normalizeToolName } from '../../../utils/toolConstants';
+import type { ToolResultBlock } from '../../../types';
 
 /**
  * Stable adapter for a single edit call. Building the one-item array inline in
@@ -25,15 +26,16 @@ const SingleEditToolBlock = memo(function SingleEditToolBlock({
   input,
   result,
   toolId,
-}: EditToolItem) {
-  return <EditToolBlock items={[{ name, input, result, toolId }]} />;
+  live,
+}: EditToolItem & { live: boolean }) {
+  return <EditToolBlock live={live} items={[{ name, input, result, toolId }]} />;
 });
 
 interface ToolUseBlockProps {
-  block: Extract<ClaudeContentBlock, { type: 'tool_use' }>;
+  block: ToolBlock;
   messageIndex: number;
   isStreaming: boolean;
-  findToolResult: (toolId: string | undefined, messageIndex: number) => ToolResultBlock | null | undefined;
+  findToolResult: (toolId: string | undefined, messageIndex: number, block?: ToolBlock) => ToolResultBlock | null | undefined;
 }
 
 export function ToolUseBlock({ block, messageIndex, isStreaming, findToolResult }: ToolUseBlockProps) {
@@ -54,11 +56,13 @@ export function ToolUseBlock({ block, messageIndex, isStreaming, findToolResult 
     return null;
   }
 
+  // Merged rows can contain several calls with the same ID but different receipts.
+  const result = findToolResult(block.id, messageIndex, block);
   if (REPORT_FINDINGS_TOOL_NAMES.has(toolName) && report) {
     return (
       <ReportFindingsToolBlock
         data={report}
-        result={findToolResult(block.id, messageIndex)}
+        result={result}
         toolId={block.id}
       />
     );
@@ -69,19 +73,20 @@ export function ToolUseBlock({ block, messageIndex, isStreaming, findToolResult 
       <TaskExecutionBlock
         name={block.name}
         input={block.input}
-        result={findToolResult(block.id, messageIndex)}
+        result={result}
         toolId={block.id}
         isStreaming={isStreaming}
       />
     );
   }
 
-  if (isToolName(block.name, EDIT_TOOL_NAMES)) {
+  if (isToolName(block.name, FILE_MODIFY_TOOL_NAMES)) {
     return (
       <SingleEditToolBlock
+        live={isStreaming}
         name={block.name}
         input={block.input}
-        result={findToolResult(block.id, messageIndex)}
+        result={result}
         toolId={block.id}
       />
     );
@@ -92,17 +97,20 @@ export function ToolUseBlock({ block, messageIndex, isStreaming, findToolResult 
       <BashToolBlock
         name={block.name}
         input={block.input}
-        result={findToolResult(block.id, messageIndex)}
+        result={result}
         toolId={block.id}
       />
     );
   }
 
+  // Codex can run image generation independently of the assistant text
+  // stream. Its projection emits a result for every terminal status.
   return (
     <GenericToolBlock
+      live={isStreaming || toolName === 'imagegeneration'}
       name={block.name}
       input={block.input}
-      result={findToolResult(block.id, messageIndex)}
+      result={result}
       toolId={block.id}
     />
   );

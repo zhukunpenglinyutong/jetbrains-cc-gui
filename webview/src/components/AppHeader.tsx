@@ -23,7 +23,7 @@ interface AppHeaderProps {
 export const AppHeader = ({ sessionTitle, onNewSession, onUpdateHistoryTitle, onRegenerateTitle, regeneratingTitleSessionIds, canRegenerateTitle }: AppHeaderProps) => {
   const { t } = useTranslation();
   const {
-    currentView, setCurrentView, addToast,
+    currentView, setCurrentView,
     setSettingsInitialTab, setSettingsProviderSubTab,
   } = useUIState();
   const { currentSessionId, historyData, setCustomSessionTitle } = useSession();
@@ -52,10 +52,7 @@ export const AppHeader = ({ sessionTitle, onNewSession, onUpdateHistoryTitle, on
     <ChatHeader
       currentView={currentView}
       sessionTitle={sessionTitle}
-      sessionId={currentSessionId}
-      addToast={addToast}
       t={t}
-      onBack={() => setCurrentView('chat')}
       onNewSession={onNewSession}
       onNewTab={() => sendBridgeEvent('create_new_tab')}
       onHistory={() => setCurrentView('history')}

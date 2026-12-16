@@ -107,7 +107,7 @@ function reconcileTailEdit(
 /**
  * Reconcile one unique message key per array item while retaining keys across
  * streaming identity enrichment and history prepends. The returned snapshot is
- * shared by MessageList and MessageAnchorRail so DOM registration and anchor
+ * shared by MessageList and TurnDirectory so DOM registration and anchor
  * navigation always use the same identifiers.
  */
 export function reconcileMessageKeys(

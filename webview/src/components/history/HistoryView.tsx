@@ -9,23 +9,17 @@ import { HistoryHeader } from './HistoryHeader';
 import { HistorySessionList } from './HistorySessionList';
 import { HistoryConfirmDialogs } from './HistoryConfirmDialogs';
 import { HistoryLoadingState, HistoryErrorState } from './HistoryStatusView';
-import { useHistorySessions } from './useHistorySessions';
+import { historyForProvider } from '../../utils/historyProvider';
+import { useHistorySessions, type HistoryOrder, type HistoryPeriod } from './useHistorySessions';
 import { useHistorySelection } from './useHistorySelection';
 
 // Deep search timeout (milliseconds)
 const DEEP_SEARCH_TIMEOUT_MS = 30000;
 
-const ROOT_STYLE: React.CSSProperties = {
-  height: '100%',
-  display: 'flex',
-  flexDirection: 'column',
-};
-
-const LOAD_MORE_STYLE: React.CSSProperties = { margin: '8px auto' };
-
 interface HistoryViewProps {
   historyData: HistoryData | null;
-  currentProvider?: string; // Current provider (claude or codex)
+  currentProvider?: string;
+  onBack?: () => void;
   currentSessionId?: string | null; // Active session ID; its row must not offer conversion
   currentSessionBusy?: boolean;
   onLoadSession: (sessionId: string, provider?: string, model?: string, agent?: string) => void;
@@ -39,10 +33,24 @@ interface HistoryViewProps {
   onConvertToCliSession: (sessionId: string) => void; // Convert sidechain session to CLI session callback
 }
 
-const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSessionBusy, onLoadSession, onDeleteSession, onDeleteSessions, onExportSession, onToggleFavorite, onUpdateTitle, onRegenerateTitle, regeneratingTitleSessionIds, onConvertToCliSession }: HistoryViewProps) => {
+// A provider change must discard selection, menus, pending confirmations and search.
+function HistoryView(props: HistoryViewProps) {
+  const provider = props.currentProvider || 'claude';
+  const scoped = useMemo(() => historyForProvider(props.historyData, provider), [props.historyData, provider]);
+  return <ProviderHistory key={provider} {...props} currentProvider={provider} historyData={scoped} />;
+}
+
+const ProviderHistory = ({
+  historyData, currentProvider, onBack, currentSessionId, currentSessionBusy, onLoadSession,
+  onDeleteSession, onDeleteSessions, onExportSession, onToggleFavorite, onUpdateTitle,
+  onRegenerateTitle, regeneratingTitleSessionIds, onConvertToCliSession,
+}: HistoryViewProps) => {
   const { t } = useTranslation();
   const [pendingDirectorySession, setPendingDirectorySession] = useState<HistorySessionSummary | null>(null);
-  const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight || 600);
+  const [collapsed, setCollapsed] = useState<Set<HistoryPeriod>>(() => new Set());
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [entrypoint, setEntrypoint] = useState('');
+  const [order, setOrder] = useState<HistoryOrder>('recent');
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null); // Session ID pending deletion
   const [convertingSessionId, setConvertingSessionId] = useState<string | null>(null); // Session ID pending conversion
   const [inputValue, setInputValue] = useState(''); // Immediate value of search input
@@ -55,13 +63,34 @@ const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSe
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null); // Track which session ID was copied
   const [copyFailedSessionId, setCopyFailedSessionId] = useState<string | null>(null); // Track which session ID copy failed
 
-  const { sessions: listedSessions, infoBar } = useHistorySessions(historyData, searchQuery, t);
-  const sessions = useMemo(() => listedSessions.map(session => {
-    if (currentProvider !== 'codex' || session.sessionId !== currentSessionId) return session;
-    // This window tracks its own turn live; a listed snapshot can outlive it.
-    const running = Boolean(currentSessionBusy) || session.ownedElsewhere === true;
-    return Boolean(session.running) === running ? session : { ...session, running };
-  }), [listedSessions, currentProvider, currentSessionId, currentSessionBusy]);
+  const { groups, entrypoints, count, total } = useHistorySessions(historyData, searchQuery, favoritesOnly, entrypoint, order);
+  const hasFilters = !!searchQuery || favoritesOnly || !!entrypoint;
+  const cursor = currentProvider === 'codex' && historyData?.source === 'native' && historyData.partial
+    ? historyData.cursor : null;
+  const loadNextPage = useCallback(() => window.loadCodexHistoryPage?.(cursor), [cursor]);
+  const canLoadMore = cursor != null && !!window.loadCodexHistoryPage;
+  // A local filter or collapsed group can hide every new row. Keep a manual
+  // fallback there and only prefetch on scroll, so we don't fetch every page.
+  const autoFill = canLoadMore && !hasFilters && collapsed.size === 0;
+  const visibleGroups = useMemo(() => groups.map(group => {
+    if (currentProvider !== 'codex' || !currentSessionId) return group;
+    return { ...group, sessions: group.sessions.map(session => {
+      if (session.sessionId !== currentSessionId) return session;
+      // The current window knows the live turn state. Keep foreign writer protection.
+      const running = Boolean(currentSessionBusy) || session.ownedElsewhere === true;
+      return Boolean(session.running) === running ? session : { ...session, running };
+    }) };
+  }), [groups, currentProvider, currentSessionId, currentSessionBusy]);
+  const sessions = useMemo(() => visibleGroups.flatMap(group =>
+    collapsed.has(group.period) ? [] : group.sessions), [visibleGroups, collapsed]);
+  const toggleGroup = (period: HistoryPeriod) => {
+    setCollapsed(previous => {
+      const next = new Set(previous);
+      if (next.has(period)) next.delete(period);
+      else next.add(period);
+      return next;
+    });
+  };
   const {
     isSelectionMode,
     selectedSessionIds,
@@ -91,16 +120,10 @@ const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSe
     };
   }, []);
 
-  useEffect(() => {
-    const handleResize = () => setViewportHeight(window.innerHeight || 600);
-    window.addEventListener('resize', handleResize, { passive: true });
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
   // Debounce: update search keyword 300ms after input stops
   useEffect(() => {
     const timer = setTimeout(() => {
-      setSearchQuery(inputValue);
+      setSearchQuery(inputValue.trim());
     }, 300);
 
     return () => clearTimeout(timer);
@@ -116,10 +139,13 @@ const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSe
     }
   }, [historyData?.success, historyData?.total, historyData?.sessions]);
 
+  const canDelete = useCallback((id: string) =>
+    sessions.some(session => session.sessionId === id && !session.running), [sessions]);
+
   const handleDeleteRequest = useCallback((sessionId: string) => {
-    if (sessions.some(session => session.sessionId === sessionId && session.running)) return;
+    if (!canDelete(sessionId)) return;
     setDeletingSessionId(sessionId);
-  }, [sessions]);
+  }, [canDelete]);
 
   const handleExportRequest = useCallback((sessionId: string, title: string) => {
     onExportSession(sessionId, title);
@@ -130,17 +156,17 @@ const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSe
   }, [onToggleFavorite]);
 
   const confirmDelete = useCallback(() => {
-    if (deletingSessionId && !sessions.some(session => session.sessionId === deletingSessionId && session.running)) {
+    if (deletingSessionId && canDelete(deletingSessionId)) {
       onDeleteSession(deletingSessionId);
       setDeletingSessionId(null);
     }
-  }, [deletingSessionId, sessions, onDeleteSession]);
+  }, [deletingSessionId, canDelete, onDeleteSession]);
 
   useEffect(() => {
-    if (deletingSessionId && sessions.some(session => session.sessionId === deletingSessionId && session.running)) {
+    if (deletingSessionId && !canDelete(deletingSessionId)) {
       setDeletingSessionId(null);
     }
-  }, [deletingSessionId, sessions]);
+  }, [deletingSessionId, canDelete]);
 
   const cancelDelete = useCallback(() => {
     setDeletingSessionId(null);
@@ -225,7 +251,7 @@ const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSe
     setConvertingSessionId(sessionId);
   }, []);
 
-  // ── AI title regeneration (refresh button next to each Claude session title) ──
+  // AI title regeneration for Claude sessions.
   // Spinner state and the result callback live in shared app-level state
   // (SessionContext + sessionCallbacks) so the chat-header button shares them.
 
@@ -244,21 +270,22 @@ const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSe
     setConvertingSessionId(null);
   }, []);
 
-  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    setInputValue(e.target.value);
-  }, []);
-
-  if (!historyData) {
-    return <HistoryLoadingState t={t} />;
-  }
-
-  if (!historyData.success) {
-    return <HistoryErrorState error={historyData.error} t={t} />;
-  }
+  const navigateHistory = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    const target = event.target as HTMLElement;
+    if (!target.matches('.history-item, .history-search-input')) return;
+    const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('.history-item[tabindex]'));
+    const index = rows.indexOf(target) + (event.key === 'ArrowDown' ? 1 : -1);
+    if (rows[index]) {
+      event.preventDefault();
+      rows[index].focus({ preventScroll: true });
+      rows[index].scrollIntoView({ block: 'nearest' });
+    }
+  };
 
   const renderHistoryItem = (session: HistorySessionSummary) => (
     <HistoryListItem
-      key={`${session.sessionId}-${session.lastTimestamp ?? '0'}`}
       session={session}
       isEditing={editingSessionId === session.sessionId}
       isSelected={selectedSessionIds.has(session.sessionId)}
@@ -266,7 +293,7 @@ const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSe
       isCopied={copiedSessionId === session.sessionId}
       isCopyFailed={copyFailedSessionId === session.sessionId}
       isActiveSession={currentSessionId === session.sessionId}
-      isRegeneratingTitle={regeneratingTitleSessionIds.has(session.sessionId)}
+      isRegeneratingTitle={currentProvider === 'claude' && regeneratingTitleSessionIds.has(session.sessionId)}
       editingTitle={editingSessionId === session.sessionId ? editingTitle : ''}
       searchQuery={searchQuery}
       t={t}
@@ -285,43 +312,59 @@ const HistoryView = ({ historyData, currentProvider, currentSessionId, currentSe
     />
   );
 
-  const listHeight = Math.max(240, viewportHeight - 118);
-
   return (
-    <div style={ROOT_STYLE}>
+    <div className="history-view" onKeyDown={navigateHistory}>
       <HistoryHeader
         isSelectionMode={isSelectionMode}
         selectedCount={selectedCount}
-        infoBar={infoBar}
+        onBack={onBack}
+        ready={!!historyData?.success}
+        favoritesOnly={favoritesOnly}
+        onFavoritesChange={only => { setFavoritesOnly(only); setCollapsed(new Set()); }}
+        entrypoint={entrypoint}
+        entrypoints={entrypoints}
+        onEntrypointChange={type => { setEntrypoint(type); setCollapsed(new Set()); }}
+        order={order}
+        onOrderChange={setOrder}
         allVisibleSelected={allVisibleSelected}
-        visibleCount={sessions.length}
+        visibleCount={count}
         isDeepSearching={isDeepSearching}
         inputValue={inputValue}
         t={t}
-        onEnterSelectionMode={enterSelectionMode}
+        onEnterSelectionMode={() => { handleEditCancel(); enterSelectionMode(); }}
         onExitSelectionMode={exitSelectionMode}
         onToggleSelectAllVisible={toggleSelectAllVisible}
         onStartDeleteSelected={startDeleteSelected}
         onDeepSearch={handleDeepSearch}
-        onInputChange={handleInputChange}
+        onInputChange={value => { setInputValue(value); setCollapsed(new Set()); }}
       />
-      <HistorySessionList
-        sessions={sessions}
-        height={listHeight}
-        renderItem={renderHistoryItem}
-        searchQuery={searchQuery}
-        t={t}
-      />
-      {currentProvider === 'codex' && historyData.source === 'native' && historyData.partial
-        && historyData.cursor !== null && historyData.cursor !== undefined && window.loadCodexHistoryPage && (
-        <button
-          type="button"
-          className="history-toolbar-btn"
-          style={LOAD_MORE_STYLE}
-          onClick={() => window.loadCodexHistoryPage?.(historyData.cursor)}
-        >
-          {t('history.loadMore', { defaultValue: 'Load more' })}
-        </button>
+      {!historyData ? <HistoryLoadingState t={t} /> : !historyData.success ? (
+        <HistoryErrorState error={historyData.error} t={t} />
+      ) : (
+        <>
+          <HistorySessionList
+            key={JSON.stringify([searchQuery, favoritesOnly, entrypoint, order])}
+            groups={visibleGroups}
+            collapsed={collapsed}
+            onToggleGroup={toggleGroup}
+            renderItem={renderHistoryItem}
+            hasFilters={hasFilters}
+            onNearEnd={canLoadMore && !historyData.pageStatus ? loadNextPage : undefined}
+            autoFill={autoFill}
+            t={t}
+          />
+          <div className="history-footer">
+            <span>{t(total === undefined ? 'history.totalSessionsOnly' : 'history.totalSessions', { count, total })}</span>
+            {canLoadMore && historyData.pageStatus === 'loading' && (
+              <span role="status">{t('common.loading')}</span>
+            )}
+            {canLoadMore && historyData.pageStatus !== 'loading' && (!autoFill || historyData.pageStatus === 'error') && (
+              <button type="button" className="history-toolbar-btn" onClick={loadNextPage}>
+                {historyData.pageStatus === 'error' ? t('startupHistory.retry') : t('history.loadMore')}
+              </button>
+            )}
+          </div>
+        </>
       )}
       <ConfirmDialog
         isOpen={pendingDirectorySession !== null}

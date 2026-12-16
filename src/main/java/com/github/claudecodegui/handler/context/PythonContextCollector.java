@@ -24,9 +24,9 @@ public class PythonContextCollector {
             Editor editor,
             Project project,
             PsiFile psiFile,
-            Document document) {
+            Document document, long deadlineNanos) {
         
-        if (!(psiFile instanceof PyFile)) {
+        if (!(psiFile instanceof PyFile) || ContextCollector.shouldStop(deadlineNanos)) {
             return;
         }
 
@@ -34,26 +34,29 @@ public class PythonContextCollector {
         
         // 1. Current Scope (Function/Class)
         try {
-            JsonObject scopeInfo = getCurrentScope(psiFile, offset);
+            JsonObject scopeInfo = getCurrentScope(psiFile, offset, deadlineNanos);
             if (scopeInfo != null && scopeInfo.size() > 0) {
                 semanticData.add("scope", scopeInfo);
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             // ignore - optional context collection
         }
         
         // 2. Imports
         try {
-            JsonArray imports = getImports((PyFile) psiFile);
+            if (ContextCollector.shouldStop(deadlineNanos)) { return; }
+            JsonArray imports = getImports((PyFile) psiFile, deadlineNanos);
             if (imports.size() > 0) {
                 semanticData.add("imports", imports);
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             // ignore - optional context collection
         }
     }
     
-    private static JsonObject getCurrentScope(PsiFile psiFile, int offset) {
+    private static JsonObject getCurrentScope(PsiFile psiFile, int offset, long deadlineNanos) {
         JsonObject scope = new JsonObject();
         PsiElement element = psiFile.findElementAt(offset);
         if (element == null) { return null; }
@@ -92,6 +95,7 @@ public class PythonContextCollector {
                     }
                 }
             } catch (Exception e) {
+                ContextCollector.rethrowIfCanceled(e);
                 // ignore - docstring is optional
             }
 
@@ -99,12 +103,14 @@ public class PythonContextCollector {
             try {
                 JsonArray args = new JsonArray();
                 for (PyParameter param : pyFunction.getParameterList().getParameters()) {
+                    if (ContextCollector.shouldStop(deadlineNanos)) { break; }
                     if (param.getName() != null) {
                         args.add(param.getName());
                     }
                 }
                 scope.add("args", args);
             } catch (Exception e) {
+                ContextCollector.rethrowIfCanceled(e);
                 // ignore - args extraction may fail with experimental API
             }
         }
@@ -127,6 +133,7 @@ public class PythonContextCollector {
             // Parent classes
             JsonArray parents = new JsonArray();
             for (PyExpression parent : pyClass.getSuperClassExpressions()) {
+                if (ContextCollector.shouldStop(deadlineNanos)) { break; }
                 parents.add(parent.getText());
             }
             if (parents.size() > 0) {
@@ -169,17 +176,15 @@ public class PythonContextCollector {
         return body;
     }
     
-    private static JsonArray getImports(PyFile pyFile) {
+    private static JsonArray getImports(PyFile pyFile, long deadlineNanos) {
         JsonArray imports = new JsonArray();
-        
-        for (PyImportStatement imp : PsiTreeUtil.findChildrenOfType(pyFile, PyImportStatement.class)) {
-            imports.add(imp.getText());
-        }
-        
-        for (PyFromImportStatement imp : PsiTreeUtil.findChildrenOfType(pyFile, PyFromImportStatement.class)) {
-            imports.add(imp.getText());
-        }
-        
+        PsiTreeUtil.processElements(pyFile, element -> {
+            if (ContextCollector.shouldStop(deadlineNanos)) { return false; }
+            if (element instanceof PyImportStatement || element instanceof PyFromImportStatement) {
+                imports.add(element.getText());
+            }
+            return true;
+        });
         return imports;
     }
 }

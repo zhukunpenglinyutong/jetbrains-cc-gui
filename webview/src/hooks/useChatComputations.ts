@@ -12,6 +12,7 @@ import type { GetToolResultRawFn } from '../contexts/SubagentContext';
 import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import type { RewindableMessage } from '../components/RewindSelectDialog';
 import { formatTime } from '../utils/helpers';
+import { displayToolResults, keepDisplayedLookup, type DisplayedLookup } from '../utils/displayToolResults';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import {
   containsAnyTag,
@@ -23,6 +24,7 @@ import {
   computeStatusScopeMessages,
   finalizeSubagentsForSettledTurn,
   finalizeTodosForSettledTurn,
+  isSteeredUserMessage,
   isToolResultOnlyUserMessage,
   selectLatestSubagentTurn,
   sliceLatestConversationTurn,
@@ -249,11 +251,11 @@ export function useChatComputations({
   const toolScope = useMemo(() => streamingActive ? { currentProvider, currentSessionId, getContentBlocks } : null,
     [streamingActive, currentProvider, currentSessionId, getContentBlocks]);
   const toolMessages = useToolMessages(messages, toolScope);
-  // Rewind counts and indexes refer to visible rows, which can differ from the raw transcript.
-  const rewindMessages = useToolMessages(mergedMessages, currentProvider === 'claude' ? toolScope : null);
-  const rawResults = useMemo(() => new WeakMap<ClaudeRawMessage, ToolResultEntry[]>(), [currentSessionId]);
+  const rawResults = useMemo(() => new WeakMap<ClaudeRawMessage, { results: ToolResultEntry[]; ids: string[] }>(), [currentSessionId]);
   const previousSnapshot = useRef<ToolResultSnapshot | null>(null);
-  const toolResults = useMemo(() => {
+  const { toolResults, repeated } = useMemo(() => {
+    const repeated = new Set<string>();
+    const seen = new Set<string>();
     const entries = new Map<string, ToolResultEntry>();
     for (const message of toolMessages) {
       const raw = message.raw;
@@ -261,13 +263,20 @@ export function useChatComputations({
       let extracted = rawResults.get(raw);
       if (!extracted) {
         const content = raw.content ?? raw.message?.content;
-        extracted = Array.isArray(content)
-          ? content.filter((block): block is ToolResultBlock => block?.type === 'tool_result')
-            .map((result) => ({ result, raw }))
-          : [];
+        extracted = { results: [], ids: [] };
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (block?.type === 'tool_result') extracted.results.push({ result: block, raw });
+            if (block?.type === 'tool_use' && block.id) extracted.ids.push(block.id);
+          }
+        }
         rawResults.set(raw, extracted);
       }
-      for (const entry of extracted) {
+      for (const id of extracted.ids) {
+        if (seen.has(id)) repeated.add(id);
+        seen.add(id);
+      }
+      for (const entry of extracted.results) {
         const toolId = entry.result.tool_use_id;
         if (toolId) entries.set(toolId, entry);
       }
@@ -275,10 +284,10 @@ export function useChatComputations({
     const previous = previousSnapshot.current;
     if (previous?.sessionId === currentSessionId && previous.entries.size === entries.size
       && Array.from(entries).every(([id, entry]) => previous.entries.get(id) === entry)) {
-      return previous.entries;
+      return { toolResults: previous.entries, repeated };
     }
     previousSnapshot.current = { sessionId: currentSessionId, entries };
-    return entries;
+    return { toolResults: entries, repeated };
   }, [toolMessages, currentSessionId, rawResults]);
 
   const findToolResult = useCallback((toolUseId?: string, messageIndex?: number): ToolResultBlock | null => (
@@ -290,7 +299,7 @@ export function useChatComputations({
     [toolResults],
   );
 
-  // File changes (depend on findToolResult which is now stable above).
+  // Resolve edits from their own ordered transcript, which may include native history outside the visible page.
   const editMessages = useCodexSessionEdits(currentProvider, currentSessionId, toolMessages, streamingActive);
   const fileChangesRef = useRef<FileChangeSummary[]>([]);
   const fileChangeMgmt = useFileChangesManagement({
@@ -298,7 +307,7 @@ export function useChatComputations({
     getContentBlocks, findToolResult,
   });
   const fileChanges = useFileChanges({
-    messages: editMessages, getContentBlocks, findToolResult,
+    messages: editMessages, getContentBlocks,
     ignoredLedgerKeys: fileChangeMgmt.ignoredLedgerKeys,
     confirmedEditKeys: fileChangeMgmt.confirmedEditKeys,
     // Sidechain Edit/Write from Agent/Task tools must appear in the Edits tab too
@@ -364,12 +373,19 @@ export function useChatComputations({
       (id) => toolResults.get(id)?.result);
   }, [todoScopeMessages, getContentBlocks, streamingActive, currentProvider, toolResults]);
 
+  // The visible row map is independent of the raw receipt index. Reuse it
+  // only when its own immutable prefix and tool-free tail are unchanged.
+  const visibleToolMessages = useToolMessages(mergedMessages,
+    currentProvider === 'claude' || repeated.size ? toolScope : null);
   const canRewindFromMessageIndex = useCallback(
     (userMessageIndex: number) => {
-      if (userMessageIndex < 0 || userMessageIndex >= rewindMessages.length) return false;
-      const current = rewindMessages[userMessageIndex];
+      if (userMessageIndex < 0 || userMessageIndex >= visibleToolMessages.length) return false;
+      const current = visibleToolMessages[userMessageIndex];
       if (current.type !== 'user') return false;
       if ((current.content || '').trim() === '[tool_result]') return false;
+      // A steered row is an insert into the running turn, not a turn start:
+      // rewinding from it would cut the turn at the remark, not the question.
+      if (isSteeredUserMessage(current)) return false;
       const raw = current.raw;
       if (raw && typeof raw !== 'string') {
         const content = raw.content ?? raw.message?.content;
@@ -377,9 +393,11 @@ export function useChatComputations({
           return false;
         }
       }
-      for (let i = userMessageIndex + 1; i < rewindMessages.length; i += 1) {
-        const msg = rewindMessages[i];
-        if (msg.type === 'user') break;
+      for (let i = userMessageIndex + 1; i < visibleToolMessages.length; i += 1) {
+        const msg = visibleToolMessages[i];
+        // A steered row does not end the turn: the tool calls after it still
+        // belong to the same turn, so keep scanning past it.
+        if (msg.type === 'user' && !isSteeredUserMessage(msg)) break;
         const blocks = getContentBlocks(msg);
         for (const block of blocks) {
           if (block.type !== 'tool_use') continue;
@@ -388,22 +406,22 @@ export function useChatComputations({
       }
       return false;
     },
-    [rewindMessages, getContentBlocks],
+    [visibleToolMessages, getContentBlocks],
   );
 
   const rewindableMessages = useMemo((): RewindableMessage[] => {
     if (currentProvider !== 'claude') return [];
     const result: RewindableMessage[] = [];
-    for (let i = 0; i < rewindMessages.length - 1; i++) {
+    for (let i = 0; i < visibleToolMessages.length - 1; i++) {
       if (!canRewindFromMessageIndex(i)) continue;
-      const message = rewindMessages[i];
+      const message = visibleToolMessages[i];
       const content = message.content || getMessageText(message);
       const timestamp = message.timestamp ? formatTime(message.timestamp) : undefined;
-      const messagesAfterCount = rewindMessages.length - i - 1;
+      const messagesAfterCount = visibleToolMessages.length - i - 1;
       result.push({ messageIndex: i, message, displayContent: content, timestamp, messagesAfterCount });
     }
     return result;
-  }, [rewindMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
+  }, [visibleToolMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
 
   const sessionTitle = useMemo(() => deriveSessionTitle({
     customSessionTitle,
@@ -414,8 +432,23 @@ export function useChatComputations({
     getMessageText,
   }), [customSessionTitle, restoredSessionTitle, currentSessionId, messages, t, getMessageText]);
 
+  // Only chat rendering indexes merged rows. Edits and agents index their own
+  // source arrays and must not inherit the display projection's row numbers.
+  const displayedLookup = useRef<DisplayedLookup | null>(null);
+  const findDisplayedResult = useMemo(() => {
+    const lookup = displayToolResults(repeated, toolMessages, visibleToolMessages, getContentBlocks, findToolResult);
+    if (lookup === findToolResult) {
+      displayedLookup.current = null;
+      return lookup;
+    }
+    displayedLookup.current = keepDisplayedLookup(
+      displayedLookup.current, lookup, findToolResult, repeated, visibleToolMessages, getContentBlocks,
+    );
+    return displayedLookup.current.lookup;
+  }, [repeated, toolMessages, visibleToolMessages, getContentBlocks, findToolResult]);
+
   return {
-    findToolResult,
+    findToolResult: findDisplayedResult,
     getToolResultRaw,
     fileChangeMgmt,
     filteredFileChanges,

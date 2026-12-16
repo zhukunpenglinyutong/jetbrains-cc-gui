@@ -7,7 +7,6 @@ import {
   isCustomBaseUrl,
   loadClaudeSettings,
   setupApiKey,
-  buildCliEnv,
   buildWebviewControlledSettingsOverride,
 } from '../../config/api-config.js';
 import { selectWorkingDirectory } from '../../utils/path-utils.js';
@@ -17,8 +16,9 @@ import { canUseTool } from '../../permission-handler.js';
 import { buildContentBlocks, loadAttachments } from './attachment-service.js';
 import { buildIDEContextPrompt } from '../system-prompts.js';
 import { buildQuickFixPrompt } from '../quickfix-prompts.js';
-import { emitAccumulatedUsage, mergeUsage } from '../../utils/usage-utils.js';
+import { flushPendingStreamDelta, processStreamEvent } from './stream-event-processor.js';
 import {
+  buildClaudeChatEnv,
   ensureClaudeSdk,
   AUTO_RETRY_CONFIG,
   isRetryableError,
@@ -40,9 +40,7 @@ import { createPreToolUseHook } from './permission-mode.js';
 import { loadMcpServersConfigAsRecord } from './mcp-status/config-loader.js';
 import { setActiveQueryResult } from './message-session-registry.js';
 import {
-  normalizeStreamDelta,
   resolveSnapshotDelta,
-  resetTurnBlockState,
   prepareAssistantSnapshotBlock,
 } from './stream-delta-normalizer.js';
 import { generateSessionTitle } from '../session-title-service.js';
@@ -97,7 +95,7 @@ function buildQueryOptions({ workingDirectory, permissionMode, sdkModelName, max
     model: sdkModelName,
     maxTurns: 1000,
     enableFileCheckpointing: true,
-    env: childEnv ?? buildCliEnv(),
+    env: buildClaudeChatEnv(childEnv, settingsEnv),
     settings: withUltracodeSetting(buildWebviewControlledSettingsOverride(modelId, settingsEnv, resolvedModelId), ultracode),
     ...(maxThinkingTokens !== undefined && { maxThinkingTokens }),
     ...(streamingEnabled && { includePartialMessages: true }),
@@ -184,61 +182,11 @@ function processStreamMessage(msg, state, logPrefix) {
   // Handle stream_event type (streaming deltas from SDK)
   if (state.streamingEnabled && msg.type === 'stream_event') {
     state.hasStreamEvents = true;
-    const event = msg.event;
-    if (event) {
-      // Usage tracking during streaming (following CLI's accumulation logic):
-      // - message_start: ACCUMULATE usage across all turns (not reset!)
-      // - message_delta: incremental output_tokens updates
-      // - The accumulatedUsage represents the cumulative total across all turns in multi-turn tool use.
-      if (event.type === 'message_start') {
-        // Turn boundary: re-numbered content blocks. Clear the index-keyed block
-        // maps so the prior turn's accumulator / locked stream-mode cannot corrupt
-        // or duplicate this turn's index-0 block (see resetTurnBlockState). Mirrors
-        // stream-event-processor.js — both streaming paths must reset identically.
-        resetTurnBlockState(state);
-        state.streamedKindsThisMessage = new Set();
-        // Emit BLOCK_RESET — mirrors stream-event-processor.js, see there for rationale.
-        if (state.streamingEnabled) {
-          process.stdout.write('[BLOCK_RESET]\n');
-        }
-        if (event.message?.usage) {
-          // IMPORTANT: Must use mergeUsage(state.accumulatedUsage, ...) to accumulate across turns.
-          // Using mergeUsage(null, ...) would reset and only show the last turn's usage.
-          state.accumulatedUsage = mergeUsage(state.accumulatedUsage, event.message.usage);
-        }
-      }
-      if (event.type === 'message_delta' && event.usage) {
-        state.accumulatedUsage = mergeUsage(state.accumulatedUsage, event.usage);
-        emitAccumulatedUsage(state.accumulatedUsage);
-      }
-      if (event.type === 'content_block_delta' && event.delta) {
-        if (event.delta.type === 'text_delta' && event.delta.text) {
-          const delta = normalizeStreamDelta(state, 'text', event.index, event.delta.text);
-          if (delta) {
-            process.stdout.write(`[CONTENT_DELTA] ${JSON.stringify(delta)}\n`);
-            state.lastAssistantContent += delta;
-          }
-        } else if (event.delta.type === 'thinking_delta' && event.delta.thinking) {
-          const delta = normalizeStreamDelta(state, 'thinking', event.index, event.delta.thinking);
-          if (delta) {
-            process.stdout.write(`[THINKING_DELTA] ${JSON.stringify(delta)}\n`);
-            state.lastThinkingContent += delta;
-          }
-        }
-      }
-      if (event.type === 'content_block_start' && event.content_block) {
-        const hasPreviousBlock =
-          (state.textBlockContentByIndex instanceof Map && state.textBlockContentByIndex.size > 0)
-          || (state.thinkingBlockContentByIndex instanceof Map
-            && state.thinkingBlockContentByIndex.size > 0);
-        if (hasPreviousBlock) {
-          resetTurnBlockState(state);
-          process.stdout.write('[BLOCK_RESET]\n');
-        }
-      }
-    }
+    processStreamEvent(msg, state);
     return;
   }
+
+  if (msg.type === 'assistant' || msg.type === 'result') flushPendingStreamDelta(state);
 
   // Assistant messages can represent one normalized content block rather than
   // one cumulative response. Prepare the boundary before emitting [MESSAGE] so
@@ -336,11 +284,11 @@ function emitTextDelta(currentText, state, blockIndex = 0) {
   //     stream events, or a relay that streams thinking_delta but no text_delta)
   //   - hadPrevious: genuine tail-fill / snapshot correction
   //   - otherwise the stream already delivers this kind, suppress
-  const { delta, hadPrevious, kindStreamed } = resolveSnapshotDelta(state, 'text', blockIndex, currentText);
+  const { delta, hadPrevious, kindStreamed, text } = resolveSnapshotDelta(state, 'text', blockIndex, currentText);
   if (delta && (!kindStreamed || hadPrevious)) {
     process.stdout.write(`[CONTENT_DELTA] ${JSON.stringify(delta)}\n`);
   }
-  state.lastAssistantContent = currentText;
+  state.lastAssistantContent = text;
 }
 
 /** Emit thinking content delta with streaming fallback support. */
@@ -349,11 +297,11 @@ function emitThinkingDelta(thinkingText, state, blockIndex = 0) {
     console.log('[THINKING]', thinkingText);
     return;
   }
-  const { delta, hadPrevious, kindStreamed } = resolveSnapshotDelta(state, 'thinking', blockIndex, thinkingText);
+  const { delta, hadPrevious, kindStreamed, text } = resolveSnapshotDelta(state, 'thinking', blockIndex, thinkingText);
   if (delta && (!kindStreamed || hadPrevious)) {
     process.stdout.write(`[THINKING_DELTA] ${JSON.stringify(delta)}\n`);
   }
-  state.lastThinkingContent = thinkingText;
+  state.lastThinkingContent = text;
 }
 
 /**
@@ -402,6 +350,8 @@ async function executeWithRetry({ createQueryResult, streamingEnabled, resumeSes
           continue;
         }
         throw loopError;
+      } finally {
+        flushPendingStreamDelta(state);
       }
 
       // Success

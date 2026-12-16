@@ -13,7 +13,6 @@ import com.intellij.openapi.editor.event.DocumentEvent;
 import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
-import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.newvfs.BulkFileListener;
@@ -588,7 +587,7 @@ public final class MarkdownReviewService implements PersistentStateComponent<Mar
                 public void beforeDocumentChange(@NotNull DocumentEvent event) {
                     affected.clear();
                     replaced.clear();
-                    int[] range = changedRange(event.getOffset(), event.getOldFragment(), event.getNewFragment());
+                    int[] range = AnnotationEditRules.changedRange(event.getOffset(), event.getOldFragment(), event.getNewFragment());
                     synchronized (MarkdownReviewService.this) {
                         if (!state.config.enabled) {
                             // Disabled: no annotation tracking work per keystroke.
@@ -597,7 +596,7 @@ public final class MarkdownReviewService implements PersistentStateComponent<Mar
                         for (Annotation item : state.annotations) {
                             RangeMarker marker = markers.get(item.id);
                             if (marker != null && marker.getDocument() == document && marker.isValid()
-                                    && overlaps(range, marker.getStartOffset(), marker.getEndOffset())) {
+                                    && AnnotationEditRules.overlaps(range, marker.getStartOffset(), marker.getEndOffset())) {
                                 boolean covered = event.getOffset() <= marker.getStartOffset()
                                         && event.getOffset() + event.getOldLength() >= marker.getEndOffset();
                                 // The old fragment's single copy must be the one under the marker: an
@@ -605,7 +604,8 @@ public final class MarkdownReviewService implements PersistentStateComponent<Mar
                                 boolean onQuote = covered && marker.getEndOffset() - marker.getStartOffset() == item.sourceText.length()
                                         && event.getOldFragment().toString().indexOf(item.sourceText)
                                         == marker.getStartOffset() - event.getOffset();
-                                if (onQuote && preservesSource(event.getOldFragment(), event.getNewFragment(), item.sourceText)) {
+                                if (onQuote && AnnotationEditRules.preservesSource(
+                                        event.getOldFragment(), event.getNewFragment(), item.sourceText)) {
                                     replaced.add(item.id);
                                 } else {
                                     affected.add(item.id);
@@ -661,7 +661,8 @@ public final class MarkdownReviewService implements PersistentStateComponent<Mar
                         // Offsets are per-document: only this document's tracked
                         // annotations may drive the impact, otherwise a larger
                         // offset in another file turns NONE into a fan-out.
-                        EditImpact impact = classifyImpact(trackedOn(state.annotations, trackedIds(document)), event.getOffset(), hit);
+                        EditImpact impact = AnnotationEditRules.classifyImpact(
+                                AnnotationEditRules.trackedOn(state.annotations, trackedIds(document)), event.getOffset(), hit);
                         if (impact != EditImpact.NONE) {
                             pendingImpacts.merge(document, impact,
                                     (previous, next) -> previous.ordinal() >= next.ordinal() ? previous : next);
@@ -746,51 +747,6 @@ public final class MarkdownReviewService implements PersistentStateComponent<Mar
         pendingImpacts.clear();
     }
 
-    /** Trim common edges, so a whole-file save that only prepends text does not clear every review. */
-    static boolean affectsRange(int offset, CharSequence oldText, CharSequence newText, int start, int end) {
-        return overlaps(changedRange(offset, oldText, newText), start, end);
-    }
-
-    private static boolean overlaps(int[] range, int start, int end) {
-        return range != null && (range[0] == range[1] ? range[0] > start && range[0] < end
-                : range[0] < end && range[1] > start);
-    }
-
-    /** Whole-file rewrites can cover an unchanged review between two actual edits. */
-    static boolean preservesSource(CharSequence oldText, CharSequence newText, String source) {
-        if (source == null || source.isEmpty()) {
-            return false;
-        }
-        String before = oldText.toString();
-        String after = newText.toString();
-        int oldMatch = before.indexOf(source);
-        int newMatch = after.indexOf(source);
-        // A reload hunk can span many lines: a short quote that changed lines inside it may be
-        // another copy (a different "TODO"), so only a long quote may move between lines.
-        return oldMatch >= 0 && newMatch >= 0 && before.indexOf(source, oldMatch + 1) < 0
-                && after.indexOf(source, newMatch + 1) < 0
-                && (source.length() >= AnnotationAnchorResolver.FRAGMENT_CHARS
-                    || StringUtil.countNewLines(before.substring(0, oldMatch))
-                        == StringUtil.countNewLines(after.substring(0, newMatch)));
-    }
-
-    /**
-     * Classifies an edit against tracked positions: HIT when the edit overlapped an annotated
-     * range, SHIFT when any tracked annotation starts at or after the edit point (it will
-     * shift), otherwise NONE. Pure function for unit tests.
-     */
-    static EditImpact classifyImpact(List<Annotation> annotations, int editOffset, boolean hitAffected) {
-        if (hitAffected) {
-            return EditImpact.HIT;
-        }
-        for (Annotation item : annotations) {
-            if (!item.sourceMissing && item.start >= editOffset) {
-                return EditImpact.SHIFT;
-            }
-        }
-        return EditImpact.NONE;
-    }
-
     /** Annotation ids whose range marker lives on the given document. Caller must hold the monitor. */
     private Set<String> trackedIds(Document document) {
         Set<String> ids = new HashSet<>();
@@ -800,34 +756,6 @@ public final class MarkdownReviewService implements PersistentStateComponent<Mar
             }
         }
         return ids;
-    }
-
-    /** Pure filter for impact classification: offsets only compare within one document. */
-    static List<Annotation> trackedOn(List<Annotation> annotations, Set<String> ids) {
-        List<Annotation> result = new ArrayList<>();
-        for (Annotation item : annotations) {
-            if (ids.contains(item.id)) {
-                result.add(item);
-            }
-        }
-        return result;
-    }
-
-    private static int[] changedRange(int offset, CharSequence oldText, CharSequence newText) {
-        int prefix = 0;
-        while (prefix < oldText.length() && prefix < newText.length() && oldText.charAt(prefix) == newText.charAt(prefix)) {
-            prefix++;
-        }
-        int oldEnd = oldText.length();
-        int newEnd = newText.length();
-        while (oldEnd > prefix && newEnd > prefix && oldText.charAt(oldEnd - 1) == newText.charAt(newEnd - 1)) {
-            oldEnd--;
-            newEnd--;
-        }
-        if (oldEnd == prefix && newEnd == prefix) {
-            return null;
-        }
-        return new int[] {offset + prefix, offset + oldEnd};
     }
 
     public synchronized ReviewBatch saveBatch(ReviewBatch batch) {

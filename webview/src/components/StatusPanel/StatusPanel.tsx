@@ -23,6 +23,7 @@ function hasSameReviewedEdits(submitted: FileChangeSummary, current?: FileChange
       operation.editKey === latest.editKey && operation.ledgerKey === latest.ledgerKey
       && operation.oldString === latest.oldString && operation.newString === latest.newString
       && operation.fileChangeKind === latest.fileChangeKind && operation.oldStringKnown === latest.oldStringKnown
+      && operation.creationPath === latest.creationPath
       && operation.moveFrom === latest.moveFrom && operation.patch === latest.patch && operation.replaceAll === latest.replaceAll
     );
   });

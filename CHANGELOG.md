@@ -1,3 +1,89 @@
+##### **2026年12月11日（v0.6.9）**
+
+English:
+
+✨ Features
+- **Zoom only the conversation** (#1333, #2149): Ctrl+wheel and trackpad pinch zoom only the message list, from 50% to 200% in 10% steps, and Ctrl+0 resets it to 100%. The input box and header keep their size, and the level is kept after a restart. These gestures no longer zoom the whole plugin; the font size in Settings still scales everything (by @VirtualVapor502, @zhukunpenglinyutong)
+- **Antigravity asks for tool approval in the IDE** (#2148): when an agy tool needs approval, the IDE permission dialog now asks you, instead of agy denying the request before you see it. Stop cancels the turn even while it is starting, and a `/compact` turn shows its summary and token counts. A model or mode that agy rejects shows a notice. Older agy versions keep the previous behavior (by @gujuji996, @zhukunpenglinyutong)
+- **Antigravity Auto mode and a separate Sandbox switch** (#2152): agy's Auto mode is in the mode picker, and the mode can be changed while a session is running. Sandbox is now its own switch in the model menu, so it works with any mode; tabs that used the old Sandbox mode move to Default with Sandbox on. When a change cannot apply to the running turn, a notice says it applies from the next turn (by @gujuji996, @zhukunpenglinyutong)
+- **Tabs show when a chat waits for you** (#2156): a tab whose chat is waiting for a permission, a question or a plan approval shows an amber dot with a tooltip, and goes back to its previous status after you answer. This is only inside the IDE; there is no system notification yet (by @probaku1234)
+- **Jump to an earlier question** from the Question directory. Hover over the turn counter to browse, or click it to search your questions. Press Enter to jump to the first match (by @zhukunpenglinyutong)
+- **Review tool activity alongside each reply**. Commands, searches, file operations and screenshots appear in collapsible groups. Expand a step to inspect its output, keep a group open or turn on “Collapse tool summaries by default” for all CLIs (by @zhukunpenglinyutong)
+- **Handle questions, permissions and plan approvals in one panel** at the bottom of the chat. It shows how many requests are waiting and keeps your draft answer or plan feedback when you collapse it (by @zhukunpenglinyutong)
+- **Preview images in chat**. Click a draft attachment, a screenshot from a tool or a local image embedded in a Markdown reply to see it at a larger size (by @zhukunpenglinyutong)
+- **Choose which queued message to send next** with Send now. It requests a stop and waits for the current turn to finish before sending the selected message (by @zhukunpenglinyutong)
+- **Browse history for the current CLI** in collapsible date groups. Search by title or session ID, filter by favorites and sort within each group by recency, message count or file size. Copy the session ID from the row menu to resume a chat in the CLI (#2161, by @GGMGG, @zhukunpenglinyutong)
+- **Check remaining subscription quota** at a glance. Click the ring to keep usage pace, reset time and any forecast of running out early in view. Click the period label to switch between available quota windows (by @zhukunpenglinyutong)
+- **Right-to-left text in the chat** (#2122, #2139): Persian, Arabic and Hebrew text in replies, lists, quotes, tables, sent messages and the input box now shows right to left, and English blocks stay left to right. Code and math always stay left to right. Each block takes its direction from its first word, so a block that starts with English, such as a file name, stays left to right. There is no manual switch (by @hebulin, @zhukunpenglinyutong)
+
+🔧 Improvements
+- **Long conversations stay responsive while a reply streams**: the chat reuses settled history and does less work for each streamed piece, for both Claude and Codex. Clearing or switching a conversation now frees the memory the old one held (by @zhukunpenglinyutong)
+- **Settings layout**: Usage sits next to Providers, Permissions is in the tools group, Community is in the maintenance group, and pet settings are under Other. The CLI list is split into installed and not installed tools, one row each; click a row to see its description, path and links. The docs and changelog links on the Community page are icon buttons (by @zhukunpenglinyutong)
+- **Stop Claude background tasks between replies**. The empty input shows how many tasks are still running and offers Stop. Type a message or add an attachment to bring back Send (by @zhukunpenglinyutong)
+- **Codex history loads the next page in advance** as you scroll toward the end of the list (by @zhukunpenglinyutong)
+- **Chat text defaults to 90%** when no font size preference is saved (by @zhukunpenglinyutong)
+- **The Community page in the Chinese interface** links to the author's AI coding course at nengyongai.cn (by @zhukunpenglinyutong)
+- **README sponsors section** (by @zhukunpenglinyutong)
+
+🐛 Fixes
+- **Repeated prompts keep their own replies and attachments**: sending the same text twice, such as "continue", keeps two separate turns, attachments stay with the message they were sent with, and a late history update no longer drops or repeats the newer message. After switching sessions, tabs or windows, history and replies from the old session no longer show in the new one, and Stop no longer cuts the reply already shown. One cause of a sent message showing as two identical bubbles is also fixed (by @zhukunpenglinyutong)
+- **Background project windows no longer blank or reload by themselves** (#1943, #2134): with several project windows open, the chat in a window you were not using was reloaded about once a minute and could be blank when you came back. Time in the background no longer counts as a freeze. A chat that really freezes is still reloaded while its window is active; in a window you are not using, it is recovered after you switch back (by @mvanhorn, @zhukunpenglinyutong)
+- **Switching Claude providers no longer keeps the old route or model** (#2146). Switching providers or returning to CLI login clears the base URL, token and models that the previous provider wrote to `~/.claude/settings.json`. Manually edited model values stay when the new provider does not specify a replacement. The open chat loads the new model list unless you picked a supplier for that chat yourself, and a model missing from the new list resets to the default. Only the current tab follows the switch. If you are already on CLI login and replies still go to an old relay, switch to another provider and back once (by @Zulfiddinovich, @zhukunpenglinyutong)
+- **Claude background follow-ups keep the Stop button** (#2141): when a background task finishes after your turn and the Claude CLI starts a follow-up turn, the Stop button stays and queued messages wait until it ends. The follow-up reply shows below the finished reply instead of in the wrong bubble or not at all (by @saligia3173)
+- **Claude `/compact` shows its summary card and statistics right away** (#2145): the card could disappear and the statistics appeared only after a restart. Both now show when compaction finishes and stay after a reload. A streaming reply also keeps growing after the backend revises an earlier part, instead of freezing (by @saligia3173)
+- **ZCode CLI 0.18 works** (#2151): every send failed with "zcode app-server exited (code=1)". The app-server now starts, the model picker also lists catalog models such as GLM-5.4 for bigmodel.cn and z.ai endpoints, and a rejected model shows the real error. Setups that sign in to ZCode only with OAuth, with no API key in the ZCode desktop config, still fail on 0.18 (by @dustdragonpzc, @zhukunpenglinyutong)
+- **Antigravity subagent cards and questions** (#2157): agy subagent cards show their role, prompt and status and open their transcript, instead of showing "Unknown", running forever or failing with "Invalid agent id". A pending `ask_question` card is no longer marked as interrupted when the turn ends (by @gujuji996)
+- **Antigravity usage totals and undo** (#2138): agy token totals now merge the streamed and stored counts of each step instead of taking only one, also after agy switches to a new conversation. Undo and Diff check the file again right before writing and restore exactly the version you reviewed, and files with a BOM no longer get a second one. Undo now refuses an edit whose new text appears more than once in the file, such as a replace-all edit (by @saligia3173, @zhukunpenglinyutong)
+- **The Codex context ring uses your custom context window** (#2164): the "Maximum context" set on a Codex custom model was overridden by the window Codex reports. Your setting now wins, and it only changes the display. If you set it below Codex's own window, the ring can reach 100% before Codex compacts (by @GGMGG)
+- **Safer file undo** checks the creation receipt against the exact file and tool invocation before removing a file, even when a tool ID repeats (by @zhukunpenglinyutong)
+- **Chat tabs recover after a renderer crash**. Hidden tabs wait until you return. You can also choose “Reload Current Chat View” from the tool window’s gear menu if the chat stops responding (by @zhukunpenglinyutong)
+- **Antigravity approvals stay within the current session and turn**. If agy rejects a switch to read-only mode, the prompt stops before it can run with the previous edit permissions (by @zhukunpenglinyutong)
+- **Messages the bridge refuses stay queued for manual retry**. Refreshing the Codex model list no longer resends them automatically (by @zhukunpenglinyutong)
+- **The Codex model picker refreshes when opened**. For custom providers it can fill in missing models and descriptions from a recent official catalog. CLI login uses the live list, and the running CLI determines Ultra support (by @zhukunpenglinyutong)
+
+中文：
+
+✨ 新功能
+- **只缩放对话区域**（#1333、#2149）：Ctrl+滚轮和触控板双指缩放只缩放消息列表，范围 50% 到 200%，每档 10%，Ctrl+0 恢复到 100%。输入框和标题栏保持原大小，缩放级别在重启后保留。这些手势不再缩放整个插件界面；设置中的字体大小仍会缩放全部界面（by @VirtualVapor502、@zhukunpenglinyutong）
+- **Antigravity 在 IDE 中请求工具授权**（#2148）：agy 的工具需要授权时，现在由 IDE 权限对话框询问你，不再在你看到之前就被 agy 拒绝。点击停止在回合启动过程中也能取消该回合，`/compact` 回合会显示摘要和 token 用量。agy 拒绝的模型或模式会弹出提示。较旧的 agy 版本保持原有行为（by @gujuji996、@zhukunpenglinyutong）
+- **Antigravity 支持 Auto 模式，沙箱改为独立开关**（#2152）：模式选择器中新增 agy 的 Auto 模式，会话运行中也可以切换模式。沙箱现在是模型菜单中的独立开关，可以和任意模式搭配；使用旧沙箱模式的标签页会改为默认模式并打开沙箱开关。切换无法作用于正在进行的回合时，会提示从下一回合起生效（by @gujuji996、@zhukunpenglinyutong）
+- **标签页显示正在等你操作的对话**（#2156）：对话在等待权限确认、问题回答或计划批准时，标签页会显示琥珀色圆点和提示，回答后恢复原来的状态。仅在 IDE 内显示，暂不发送系统通知（by @probaku1234）
+- **通过“提问目录”跳回之前的提问**。鼠标悬停在回合计数上可浏览目录，点击后可搜索提问，按回车跳到第一条匹配结果（by @zhukunpenglinyutong）
+- **在回复中分组查看工具执行过程**。命令、搜索、文件操作和截图按组显示，可展开单步查看输出，也可让某组保持展开。设置中可为所有 CLI 开启“默认收起工具摘要”（by @zhukunpenglinyutong）
+- **在聊天底部统一处理提问、权限确认和计划审批**。面板会显示还有多少请求在排队，收起后保留已填写的回答或计划修改意见（by @zhukunpenglinyutong）
+- **在聊天中预览图片**。点击待发送的图片附件、工具返回的截图或 Markdown 回复中嵌入的本地图片，即可放大查看（by @zhukunpenglinyutong）
+- **选择下一条要发送的排队消息**。点击“立即发送”会请求停止当前回复，等本轮结束后再发送选中的消息（by @zhukunpenglinyutong）
+- **按日期分组浏览当前 CLI 的历史对话**。可折叠分组、按标题或会话 ID 搜索、只看收藏，也可在组内按更新时间、消息数或文件大小排序。从单条记录的菜单复制会话 ID 后，可在 CLI 中恢复对话（#2161，by @GGMGG、@zhukunpenglinyutong）
+- **订阅额度环显示剩余百分比**。点击圆环可固定详情面板，查看消耗速度和重置时间。如果按当前速度会提前用完额度，面板还会显示预计用完时间。点击周期标签可切换统计周期（by @zhukunpenglinyutong）
+- **聊天支持从右到左的文字**（#2122、#2139）：回复、列表、引用、表格、已发送消息和输入框中的波斯语、阿拉伯语和希伯来语文字现在从右到左显示，英文块仍从左到右。代码和数学公式始终从左到右。每个块按第一个词决定方向，因此以英文开头的块（例如以文件名开头）仍从左到右显示。没有手动切换选项（by @hebulin、@zhukunpenglinyutong）
+
+🔧 优化
+- **长对话在流式回复时保持流畅**：聊天会复用已完成的历史，对每段流式输出做更少的计算，Claude 和 Codex 都适用。清空或切换对话后，旧对话占用的内存会被释放（by @zhukunpenglinyutong）
+- **设置页布局调整**：使用统计移到供应商管理旁边，权限配置移入工具分组，官方交流群移入维护分组，宠物设置移到其他设置中。CLI 列表分为已安装和未安装两组，每个工具一行，点击行可查看说明、路径和链接。官方交流群页面中的文档和更新日志链接改为图标按钮（by @zhukunpenglinyutong）
+- **回复结束后仍可停止 Claude 后台任务**。输入框为空时会显示运行中的任务数和停止按钮，输入文字或添加附件后恢复发送按钮（by @zhukunpenglinyutong）
+- **浏览 Codex 历史记录时自动预加载下一页**，滚动到列表末尾时可继续往下看（by @zhukunpenglinyutong）
+- **未设置字号时，聊天文字默认按 90% 显示**（by @zhukunpenglinyutong）
+- **中文界面的官方交流群页面**新增课程横幅，链接到作者在 nengyongai.cn 的 AI 编程课程（by @zhukunpenglinyutong）
+- **README 新增赞助商板块**（by @zhukunpenglinyutong）
+
+🐛 修复
+- **重复的提问保留各自的回复和附件**：两次发送相同的文字（例如 “继续”）会保留为两个独立的回合，附件留在发送时所属的消息上，迟到的历史更新不再丢失或重复较新的消息。切换会话、标签页或窗口后，旧会话的历史和回复不再显示在新会话中，停止也不再截断已显示的回复。同时修复了已发送消息显示为两个相同气泡的一种原因（by @zhukunpenglinyutong）
+- **后台项目窗口不再自行空白或重新加载**（#1943、#2134）：同时打开多个项目窗口时，未在使用的窗口中的聊天大约每分钟被重新加载一次，切回时可能是空白的。在后台的时间不再被当作卡死。真正卡死的聊天在其窗口处于活动状态时仍会被重新加载；在未使用的窗口中，切回后才会恢复（by @mvanhorn、@zhukunpenglinyutong）
+- **切换 Claude 供应商不再保留旧的路由和模型**（#2146）。切换供应商或切回 CLI 登录时，会删除上一个供应商写入 `~/.claude/settings.json` 的 base URL、token 和模型。新供应商未指定模型时，会保留你手动修改过的模型。当前对话会加载新的模型列表，除非你为该对话单独选择过供应商；新列表中没有的模型会重置为默认模型。只有当前标签页会跟随切换。如果你已经在使用 CLI 登录，回复却仍然发往旧的中转，请切换到其他供应商再切回一次（by @Zulfiddinovich、@zhukunpenglinyutong）
+- **Claude 后台任务的后续回合保留停止按钮**（#2141）：后台任务在你的回合结束后完成、Claude CLI 开始后续回合时，停止按钮会保留，排队的消息会等它结束再发送。后续回复显示在已完成的回复下方，不再进入错误的气泡或丢失（by @saligia3173）
+- **Claude `/compact` 立即显示摘要卡片和统计**（#2145）：此前卡片可能消失，统计要重启后才出现。现在压缩完成后两者立即显示，重新加载后仍保留。后端修订前面的内容后，流式回复也会继续增长，不再停住（by @saligia3173）
+- **支持 ZCode CLI 0.18**（#2151）：此前每次发送都报 “zcode app-server exited (code=1)”。现在 app-server 可以启动，bigmodel.cn 和 z.ai 端点的模型选择器还会列出 GLM-5.4 等目录中的模型，模型被拒绝时显示真实的错误。只用 OAuth 登录 ZCode、ZCode 桌面端配置中没有 API key 的情况在 0.18 上仍会失败（by @dustdragonpzc、@zhukunpenglinyutong）
+- **Antigravity 子 agent 卡片和提问**（#2157）：agy 子 agent 卡片会显示角色、提示词和状态，并能打开对话记录，不再显示 “Unknown”、一直运行或报 “Invalid agent id”。等待回答的 `ask_question` 卡片在回合结束时不再被标记为已中断（by @gujuji996）
+- **Antigravity 用量统计和撤销**（#2138）：agy 的 token 总量现在合并每一步的流式计数和存储计数，不再只取其中一个，agy 切换到新对话后也是如此。撤销和 Diff 在写入前会再次检查文件，并准确恢复你审阅过的版本；带 BOM 的文件不再被写入第二个 BOM。某次编辑的新文本在文件中出现不止一次时（例如全部替换的编辑），撤销现在会拒绝执行（by @saligia3173、@zhukunpenglinyutong）
+- **Codex 上下文环使用你设置的上下文窗口**（#2164）：此前 Codex 自定义模型中设置的 “最大上下文” 会被 Codex 上报的窗口覆盖。现在以你的设置为准，且只影响显示。如果设置得比 Codex 自身的窗口小，上下文环可能在 Codex 压缩前就显示 100%（by @GGMGG）
+- **撤销文件创建前核对工具调用和文件路径**，避免工具 ID 重复时把其他文件的创建回执用于当前文件（by @zhukunpenglinyutong）
+- **聊天界面在渲染进程崩溃后自动恢复**，隐藏的标签页会等到切回时再恢复。聊天无响应时，也可从工具窗口的齿轮菜单选择“重新加载当前聊天界面”（by @zhukunpenglinyutong）
+- **Antigravity 仅在当前会话的本轮对话中处理授权请求**。如果 agy 拒绝切换到只读模式，本次请求会停止，避免沿用之前的编辑权限（by @zhukunpenglinyutong）
+- **桥接服务拒收的消息留在队列中，等待手动重试**。刷新 Codex 模型列表不再自动重发这些消息（by @zhukunpenglinyutong）
+- **打开 Codex 模型选择器时自动刷新列表**。自定义供应商可从近期的官方目录缓存中补充缺失的模型和说明。使用 CLI 登录时只显示实时返回的列表，Ultra 支持情况由当前 CLI 确认（by @zhukunpenglinyutong）
+
+---
+
 ##### **2026年12月1日（v0.6.8）**
 
 English:

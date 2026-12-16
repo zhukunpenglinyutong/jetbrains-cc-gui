@@ -103,7 +103,11 @@ export function useQueueRecovery(scope?: QueueRecoveryScope) {
           snapshotAttachments.add(attachment);
           attachments.push({ id: attachment.id, fileName: attachment.fileName, mediaType: attachment.mediaType, blobHash });
         }
-        transportItems.push({ ...item, attachments: item.attachments ? attachments : undefined });
+        // A steer can already belong to the live turn when the IDE closes.
+        // Recover it as uncertain until the user explicitly retries it.
+        const { status: deliveryStatus, ...task } = item;
+        transportItems.push({ ...task, dispatching: task.dispatching || deliveryStatus === 'steering' || undefined,
+          attachments: task.attachments ? attachments : undefined });
       }
       const reply = await queueRecoveryRequest({ action, ...binding.scope, owner: binding.owner,
         revision: ++binding.revision, items: transportItems, sourceOwners, itemId });

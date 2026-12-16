@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 
-import { BackIcon } from '../Icons';
-import { SessionIdCopyButton } from '../SessionIdCopyButton';
-
 export interface ChatHeaderProps {
   currentView: 'chat' | 'history' | 'settings';
   sessionTitle: string;
   t: TFunction;
-  onBack: () => void;
   onNewSession: () => void;
   onNewTab: () => void;
   onHistory: () => void;
@@ -22,15 +18,12 @@ export interface ChatHeaderProps {
   onRegenerateTitle?: () => void;
   /** Spinner state of onRegenerateTitle; disables the button while in flight. */
   isRegeneratingTitle?: boolean;
-  sessionId?: string | null;
-  addToast: (message: string, type: 'success' | 'error') => void;
 }
 
 export function ChatHeader({
   currentView,
   sessionTitle,
   t,
-  onBack,
   onNewSession,
   onNewTab,
   onHistory,
@@ -39,8 +32,6 @@ export function ChatHeader({
   titleEditable = false,
   onRegenerateTitle,
   isRegeneratingTitle = false,
-  sessionId,
-  addToast,
 }: ChatHeaderProps): React.ReactElement | null {
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
@@ -96,18 +87,14 @@ export function ChatHeader({
     commitEdit();
   }, [commitEdit]);
 
-  if (currentView === 'settings') {
+  if (currentView !== 'chat') {
     return null;
   }
 
   return (
     <div className="header">
       <div className="header-left">
-        {currentView === 'history' ? (
-          <button className="back-button" onClick={onBack} data-tooltip={t('common.back')}>
-            <BackIcon /> {t('common.back')}
-          </button>
-        ) : editing ? (
+        {editing ? (
           <div className="session-title-edit-mode" onClick={(e) => e.stopPropagation()}>
             <input
               ref={inputRef}
@@ -155,7 +142,6 @@ export function ChatHeader({
       <div className="header-right">
         {currentView === 'chat' && (
           <>
-            <SessionIdCopyButton sessionId={sessionId} className="icon-button" addToast={addToast} />
             <button className="icon-button" onClick={onNewSession} data-tooltip={t('common.newSession')} aria-label={t('common.newSession')}>
               <span className="codicon codicon-plus" />
             </button>

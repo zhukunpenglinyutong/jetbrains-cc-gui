@@ -224,10 +224,14 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         String cwd = nonEmpty(stringValue(payload, "cwd"), session == null ? null : session.getCwd());
         JsonObject settings = payload.has("settings") && payload.get("settings").isJsonObject()
                 ? payload.getAsJsonObject("settings") : new JsonObject();
+        String permissionMode = nonEmpty(stringValue(settings, "permissionMode"),
+                nonEmpty(stringValue(payload, "permissionMode"),
+                        session == null ? null : session.getPermissionMode()));
+        JsonObject effectiveSettings = withPermissionMode(settings, permissionMode);
         CodexSDKBridge bridge = this.context.getCodexSDKBridge();
         if (bridge != null) {
             java.util.concurrent.CompletableFuture
-                    .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, settings), CodexSDKBridge.codexControlExecutor())
+                    .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, effectiveSettings), CodexSDKBridge.codexControlExecutor())
                     .whenComplete((result, failure) -> notifySettingsResult(result, failure, settings, requestId));
         } else {
             notifySettingsResult(errorResult("Codex bridge is unavailable"), null, settings, requestId);
@@ -265,14 +269,24 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                 settings.add("sandboxSource", selection.get("source"));
             }
         }
+        JsonObject effectiveSettings = withPermissionMode(settings,
+                session == null ? null : session.getPermissionMode());
         CodexSDKBridge bridge = this.context.getCodexSDKBridge();
         if (bridge == null) {
             notifySettingsResult(errorResult("Codex bridge is unavailable"), null, settings, null);
             return;
         }
         java.util.concurrent.CompletableFuture
-                .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, settings), CodexSDKBridge.codexControlExecutor())
+                .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, effectiveSettings), CodexSDKBridge.codexControlExecutor())
                 .whenComplete((result, failure) -> notifySettingsResult(result, failure, settings, null));
+    }
+
+    private static JsonObject withPermissionMode(JsonObject settings, String permissionMode) {
+        JsonObject copy = settings == null ? new JsonObject() : settings.deepCopy();
+        if (permissionMode != null && !permissionMode.trim().isEmpty()) {
+            copy.addProperty("permissionMode", permissionMode.trim());
+        }
+        return copy;
     }
 
     private void notifySettingsResult(JsonObject result, Throwable failure, JsonObject settings, String requestId) {
@@ -319,10 +333,14 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                     "execute_codex_plan", threadId, requestId);
             return;
         }
+        String permissionMode = nonEmpty(stringValue(payload, "permissionMode"),
+                session == null ? null : session.getPermissionMode());
         // The synchronous prologue of executeCodexPlan may cold-start the daemon
         // (up to ~40s); that must never run on the JCEF message-dispatch thread.
         java.util.concurrent.CompletableFuture
-                .supplyAsync(() -> bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText),
+                .supplyAsync(() -> permissionMode == null
+                                ? bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText)
+                                : bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode),
                         CodexSDKBridge.codexControlExecutor())
                 .thenCompose(operation -> operation)
                 .whenComplete((result, failure) -> {

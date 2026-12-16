@@ -46,6 +46,7 @@ public final class ClaudeSettingsSyncPlan {
     );
 
     public enum Action {
+        BLOCK,
         SKIP,
         WRITE
     }
@@ -150,6 +151,10 @@ public final class ClaudeSettingsSyncPlan {
         }
         next.add("env", nextEnv);
 
+        // Remove outgoing values before the writer changes, even if the next
+        // provider only supplies env and a later CLI login cannot identify them.
+        removeFieldsWrittenBy(previousProvider, next);
+
         // Non-env provider fields (model, alwaysThinkingEnabled, …) — full replace when present
         for (String key : settingsConfig.keySet()) {
             if ("env".equals(key)) {
@@ -190,9 +195,16 @@ public final class ClaudeSettingsSyncPlan {
      * @param previousProvider the provider named by {@code codemossProviderId}, or null
      */
     public static Decision planCliLogin(JsonObject currentSettings, JsonObject previousProvider) {
-        if (currentSettings == null || currentSettings.isJsonNull()
-                || previousProvider == null || !wroteSettings(previousProvider, currentSettings)) {
+        JsonElement writer = currentSettings == null ? null : currentSettings.get("codemossProviderId");
+        if (writer == null || !writer.isJsonPrimitive() || writer.getAsString().isBlank()) {
             return Decision.skip("cli-login-no-provider-residue");
+        }
+        if (previousProvider == null || !wroteSettings(previousProvider, currentSettings)) {
+            // A deleted provider leaves no snapshot to distinguish its routing
+            // values from hand edits. Never delete them or silently inherit them.
+            return hasProviderRoute(currentSettings)
+                    ? new Decision(Action.BLOCK, "cli-login-unknown-provider-route", null)
+                    : Decision.skip("cli-login-no-provider-residue");
         }
         JsonObject next = currentSettings.deepCopy();
 
@@ -205,6 +217,15 @@ public final class ClaudeSettingsSyncPlan {
         removeEnvWrittenBy(previousProvider, next, nextEnv);
         next.add("env", nextEnv);
 
+        removeFieldsWrittenBy(previousProvider, next);
+        next.remove("codemossProviderId");
+        return Decision.write(next);
+    }
+
+    private static void removeFieldsWrittenBy(JsonObject previousProvider, JsonObject next) {
+        if (previousProvider == null || !wroteSettings(previousProvider, next)) {
+            return;
+        }
         if (previousProvider.has("settingsConfig") && previousProvider.get("settingsConfig").isJsonObject()) {
             JsonObject settingsConfig = previousProvider.getAsJsonObject("settingsConfig");
             for (String key : settingsConfig.keySet()) {
@@ -220,8 +241,42 @@ public final class ClaudeSettingsSyncPlan {
                 }
             }
         }
-        next.remove("codemossProviderId");
-        return Decision.write(next);
+    }
+
+    private static boolean hasProviderRoute(JsonObject settings) {
+        if (hasValue(settings.get("model")) || hasValue(settings.get("modelPicker"))) {
+            return true;
+        }
+        if (!settings.has("env") || !settings.get("env").isJsonObject()) {
+            return false;
+        }
+        JsonObject env = settings.getAsJsonObject("env");
+        for (String key : CLAUDE_MANAGED_ENV_KEYS) {
+            if (key.startsWith("ANTHROPIC_") && hasValue(env.get(key))) {
+                return true;
+            }
+        }
+        return usesCloudProvider(env);
+    }
+
+    /** Match the cloud provider switches honored by ai-bridge/config/api-config.js. */
+    public static boolean usesCloudProvider(JsonObject env) {
+        if (env == null) {
+            return false;
+        }
+        for (String key : Set.of("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")) {
+            JsonElement flag = env.get(key);
+            if (flag != null && flag.isJsonPrimitive()
+                    && ("1".equals(flag.getAsString()) || "true".equals(flag.getAsString()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasValue(JsonElement value) {
+        return value != null && !value.isJsonNull()
+                && (!value.isJsonPrimitive() || !value.getAsString().isBlank());
     }
 
     /**

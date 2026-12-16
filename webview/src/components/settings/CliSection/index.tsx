@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { copyToClipboard } from '../../../utils/copyUtils';
 import { openBrowserExternal } from '../../../utils/bridge';
+import { CliUpdateNotice } from '../../CliUpdate';
+import { useUpdateController } from '../../CliUpdate/CliUpdateProvider';
+import { setAutoChecks, useAutoChecks } from '../../CliUpdate/useCliUpdate';
 import CliToolList from './CliToolList';
 import InstallDialog from './InstallDialog';
 import { useHiddenCliProviders } from '../../../hooks/useCliProviderVisibility';
@@ -62,6 +65,16 @@ const CliSection = ({ addToast }: CliSectionProps) => {
   const addToastRef = useRef(addToast);
   const statusTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hiddenProviders = useHiddenCliProviders();
+  const autoChecks = useAutoChecks();
+  const controller = useUpdateController();
+  const updatedVersion = controller?.job?.version;
+
+  useEffect(() => {
+    if (updatedVersion) {
+      setStatusMap(previous => previous.codex
+        ? { ...previous, codex: { ...previous.codex, version: updatedVersion } } : previous);
+    }
+  }, [updatedVersion, loading]);
 
   useEffect(() => {
     addToastRef.current = addToast;
@@ -169,7 +182,10 @@ const CliSection = ({ addToast }: CliSectionProps) => {
           <button
             type="button"
             className={styles.refreshBtn}
-            onClick={requestStatus}
+            onClick={() => {
+              requestStatus();
+              if (!controller?.job && controller?.current.result) controller.current.check(true);
+            }}
             disabled={loading}
             title={t('settings.cli.refresh')}
             aria-label={t('settings.cli.refresh')}
@@ -179,8 +195,16 @@ const CliSection = ({ addToast }: CliSectionProps) => {
           </button>
         </div>
         <p className={styles.headerHint}>{t('settings.cli.hint')}</p>
+        <label className={styles.autoChecks}>
+          <span>{t('settings.cli.update.auto')}</span>
+          <input type="checkbox" checked={autoChecks} onChange={event => {
+            if (!event.target.checked && controller?.job?.status === 'queued') controller.clearJob();
+            setAutoChecks(event.target.checked);
+          }} />
+        </label>
       </div>
 
+      <CliUpdateNotice />
       <CliToolList
         loading={loading}
         statusError={statusError}

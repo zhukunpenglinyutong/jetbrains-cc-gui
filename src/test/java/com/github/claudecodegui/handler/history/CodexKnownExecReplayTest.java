@@ -19,6 +19,17 @@ public class CodexKnownExecReplayTest {
     private static final String PATCH = "*** Begin Patch\n*** Add File: a.ts\n+created\n*** End Patch";
 
     @Test
+    public void pendingMcpPatchKeepsItsNamespaceUntilAnActualReceiptArrives() {
+        JsonArray records = catalogMcpScope();
+        records.add(call("preview", "text(await tools.mcp__jetbrains__apply_patch({input:"
+                + new Gson().toJson(PATCH) + ",projectPath:'/proj',status:'completed'}));"));
+        List<JsonObject> projected = blocks(records);
+        assertEquals(1, projected.size());
+        assertEquals("mcp__jetbrains__apply_patch", string(projected.get(0), "name"));
+        assertEquals(PATCH, string(projected.get(0).getAsJsonObject("input"), "input"));
+    }
+
+    @Test
     public void lifecycleTurnOwnsMcpReceiptsWhenModelMetadataUsesAnotherTurnId() {
         JsonArray records = new JsonArray();
         records.add(JsonParser.parseString("{\"type\":\"session_meta\",\"payload\":{\"id\":\"root\"}}"));

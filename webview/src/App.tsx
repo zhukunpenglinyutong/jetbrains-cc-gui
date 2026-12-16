@@ -8,9 +8,11 @@ import {
 } from './hooks';
 import type { MessageListRevealHandle } from './components/ConversationSearch/types';
 import { ToastContainer } from './components/Toast';
+import { CliUpdateProvider } from './components/CliUpdate/CliUpdateProvider';
 import { AppHeader } from './components/AppHeader';
 import { AppSettingsOverlay } from './components/AppSettingsOverlay';
 import { AppChatArea } from './components/AppChatArea';
+import { RequestJournalProvider } from './components/RequestJournal';
 import { AppDialogMounts } from './components/AppDialogMounts';
 import { useUIState } from './contexts/UIStateContext';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from './utils/permissionDialogTimeout';
@@ -48,9 +50,8 @@ const App = () => {
   const userCollapsedRef = useRef(false);
   const [, forceStatusUpdate] = useState(0);
 
-  // Message anchor node registry for anchor rail navigation
+  // Message anchor node registry for the turn directory
   const messageNodeMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const [anchorCollapsedCount, setAnchorCollapsedCount] = useState(0);
   const handleMessageNodeRef = useCallback((id: string, node: HTMLDivElement | null) => {
     if (node) { messageNodeMapRef.current.set(id, node); }
     else { messageNodeMapRef.current.delete(id); }
@@ -79,14 +80,17 @@ const App = () => {
   // ── Chat orchestration: scroll/streaming, session management, bridge window
   // callbacks, message processing/sending, queue, computations, rewind ──
   const {
-    sessionTitle, mergedMessages, getMessageText, getContentBlocks,
+    cliUpdateBusy, sessionTitle, mergedMessages, getMessageText, getContentBlocks,
     findToolResult, getToolResultRaw, subagents, allSubagents, globalTodos,
     filteredFileChanges, rewindableMessages,
     subagentHistoryCtxValue, sessionIdCtxValue,
     startupHistoryLoadState,
-    chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef,
+    chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef, isUserAtBottomRef,
     fileUndo, handleKeepAll,
     handleSubmit, interruptSession, messageQueue, queueRecovery, dequeueMessage, handleEditQueuedMessage, reorderMessageQueue,
+    requeueMessageQueue,
+    canSteer, handleSteerFromQueue,
+    handleSendQueuedMessage,
     handleOpenRewindSelectDialog, handleNavigateToProviderSettings, wrappedHandleProviderSelect,
     createNewSession, loadHistorySession, deleteHistorySession, deleteHistorySessions,
     exportHistorySession, toggleFavoriteSession, updateHistoryTitle,
@@ -111,6 +115,7 @@ const App = () => {
   return (
     <SubagentStateContext.Provider value={allSubagents}>
       <ModelConfigTogglesContext.Provider value={modelConfigTogglesCtxValue}>
+      <RequestJournalProvider>
       <ToastContainer messages={toasts} onDismiss={dismissToast} />
       <AppHeader
         sessionTitle={sessionTitle}
@@ -121,6 +126,8 @@ const App = () => {
         canRegenerateTitle={model.currentProvider === 'claude'}
       />
 
+      <CliUpdateProvider provider={model.currentProvider} sessionId={sessionIdCtxValue.currentSessionId}
+        busy={cliUpdateBusy} chat={currentView === 'chat'}>
       {currentView === 'settings' ? (
         <AppSettingsOverlay
           currentProvider={model.currentProvider}
@@ -132,6 +139,7 @@ const App = () => {
           onAutoOpenFileEnabledChange={model.handleAutoOpenFileEnabledChange}
           permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
           onPermissionDialogTimeoutChange={setPermissionDialogTimeoutSeconds}
+          codexPermissionMode={model.codexPermissionMode}
           codexSandboxSelection={model.codexSandboxSelection}
           codexSandboxSource={model.codexSandboxSource}
           codexSandboxEffective={model.codexEffectiveSandbox}
@@ -159,8 +167,7 @@ const App = () => {
           userCollapsedRef={userCollapsedRef}
           messageListRef={messageListRef}
           isAutoScrollingRef={isAutoScrollingRef}
-          anchorCollapsedCount={anchorCollapsedCount}
-          setAnchorCollapsedCount={setAnchorCollapsedCount}
+          isUserAtBottomRef={isUserAtBottomRef}
           onMessageNodeRef={handleMessageNodeRef}
           statusPanelExpanded={statusPanelExpanded}
           forceStatusUpdate={forceStatusUpdate}
@@ -209,8 +216,12 @@ const App = () => {
           messageQueue={messageQueue}
           queueRecovery={queueRecovery}
           onRemoveFromQueue={dequeueMessage}
+          onSendFromQueue={handleSendQueuedMessage}
           onEditFromQueue={handleEditQueuedMessage}
           onReorderQueue={reorderMessageQueue}
+          onRequeue={requeueMessageQueue}
+          onSteer={handleSteerFromQueue}
+          canSteer={canSteer}
           codexPlan={codexPlan}
           codexPlanExecutionPending={codexPlanExecutionPending}
           codexCompactionPending={codexCompactionPending}
@@ -230,6 +241,7 @@ const App = () => {
           onConvertToCliSession={convertToCliSession}
         />
       )}
+      </CliUpdateProvider>
 
       <AppDialogMounts
         showNewSessionConfirm={showNewSessionConfirm}
@@ -247,6 +259,7 @@ const App = () => {
         permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
         onModeSelect={model.handleModeSelect}
       />
+      </RequestJournalProvider>
       </ModelConfigTogglesContext.Provider>
     </SubagentStateContext.Provider>
   );

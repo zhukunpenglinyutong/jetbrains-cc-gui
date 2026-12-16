@@ -121,6 +121,22 @@ describe('useFileChanges with MCP file tools', () => {
       expect(file.operations[0]).toMatchObject({ fileChangeKind: 'update', oldString: 'before\nkeep', newString: 'after\nkeep' });
     });
 
+    it('does not accept an MCP argument as a completion receipt', () => {
+      const call = wrapped('apply_patch', { input: PATCH, status: 'completed', projectPath: '/proj' });
+      expect(ledger([call], 'pending')).toEqual([]);
+    });
+
+    it('relies on the receipt for flat MCP calls even when arguments include a status', () => {
+      const call = { id: 'flat', name: 'functions.mcp__jetbrains__apply_patch',
+        input: { patch: PATCH, status: 'completed', projectPath: '/proj' } };
+      expect(ledger([call], 'pending')).toEqual([]);
+      expect(ledger([{ ...call, input: { ...call.input, status: 'failed' } }])).toHaveLength(1);
+    });
+
+    it('keeps bare dry-run patches out of undo just like wrapped previews', () => {
+      expect(ledger([{ id: 'preview', name: 'apply_patch', input: { patch: PATCH, dryRun: true } }])).toEqual([]);
+    });
+
     it('keeps a relative path when the call names no project, and refuses its undo', () => {
       const [file] = ledger([wrapped('apply_patch', { input: PATCH })]);
       expect(file.filePath).toBe('src/a.ts');

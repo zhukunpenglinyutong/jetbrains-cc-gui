@@ -34,6 +34,20 @@ describe('PlanApprovalDialog', () => {
     setLinkifyCapabilities({ classNavigationEnabled: true });
   });
 
+  it('returns a revision as feedback, never an approval, and retains the draft when folded', () => {
+    const onApprove = vi.fn(), onReject = vi.fn();
+    render(<PlanApprovalDialog isOpen request={{ requestId: 'rev', toolName: 'plan', plan: 'Plan' }}
+      onApprove={onApprove} onReject={onReject} />);
+    fireEvent.click(screen.getByText('提出修改'));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: ' Add tests ' } });
+    fireEvent.click(screen.getByTitle('收起'));
+    fireEvent.keyDown(window, { key: 'Enter' });
+    fireEvent.click(screen.getByTitle('展开'));
+    fireEvent.click(screen.getByText('提交修改意见'));
+    expect(onReject).toHaveBeenCalledWith('rev', 'Add tests');
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
   it('reuses MarkdownBlock linkify inside the dialog content', () => {
     const request: PlanApprovalRequest = {
       requestId: 'req-1',

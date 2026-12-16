@@ -383,3 +383,12 @@ test('projectMuxFrame marks a failure that DSH records only on the tool message'
     { kind: 'tool-result', toolId: 'c1', toolName: null, output: 'Error: unknown skill', isError: true },
   ]);
 });
+
+test('toolCallId is accepted on both sides of a failed DSH call', () => {
+  const project = (type) => projectMuxFrame('session/event', {
+    event: { type, data: { name: 'read', toolCallId: 'id', is_error: true } },
+  })[0];
+  assert.equal(project('tool/call').toolId, 'id');
+  assert.equal(project('tool/result').toolId, 'id');
+  assert.equal(project('tool/result').isError, true);
+});

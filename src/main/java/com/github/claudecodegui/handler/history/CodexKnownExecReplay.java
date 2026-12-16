@@ -171,7 +171,8 @@ final class CodexKnownExecReplay {
             block.addProperty("type", "tool_use");
             boolean localPromise = LOCAL_PROMISE.equals(action.kind);
             block.addProperty("id", this.callId() + (localPromise ? ":script:" : isWeb(action.kind) ? ":web:" : isClock(action.kind) ? ":clock:" : ":command:") + index);
-            block.addProperty("name", isMcp(action.kind) ? action.kind.substring(action.kind.lastIndexOf("__") + 2) : isWeb(action.kind) ? "webSearch"
+            // Flat MCP arguments can contain a status unrelated to the actual execution.
+            block.addProperty("name", isMcp(action.kind) ? action.kind : isWeb(action.kind) ? "webSearch"
                     : action.kind.equals("apply_patch") ? "apply_patch" : action.kind.equals("view_image") ? "imageView"
                     : localPromise || isClock(action.kind) ? action.kind : "bash");
             JsonObject input = localPromise || action.kind.equals("apply_patch") || action.kind.equals("view_image") || isWeb(action.kind) || isMcp(action.kind) || isClock(action.kind)
@@ -441,7 +442,7 @@ final class CodexKnownExecReplay {
                 JsonObject tool = new JsonObject();
                 tool.addProperty("type", "tool_use");
                 tool.addProperty("id", id);
-                tool.addProperty("name", isMcp(action.kind) ? action.kind.substring(action.kind.lastIndexOf("__") + 2)
+                tool.addProperty("name", isMcp(action.kind) ? action.kind
                         : isWeb(action.kind) ? "webSearch" : action.kind.equals("view_image") ? "imageView"
                         : action.kind.equals("apply_patch") ? "apply_patch" : isClock(action.kind) ? action.kind : "bash");
                 JsonObject input = List.of("exec_command", "shell_command").contains(action.kind)

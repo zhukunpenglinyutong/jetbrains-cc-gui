@@ -445,7 +445,6 @@ public class SessionMessageOrchestratorTest {
         state.setSessionId("session");
         state.setCwd("/workspace");
         state.addMessage(liveSynthesizedAssistant("answer"));
-        SessionExecutionState binding = state.getExecutionState();
         RecordingHistoryAccess access = new RecordingHistoryAccess();
         List<ClaudeSession.Message> expected = new ArrayList<>();
         access.beforeHistoryResult = () -> {
@@ -488,8 +487,8 @@ public class SessionMessageOrchestratorTest {
         assertTrue(scenario, callback.sessionIds.isEmpty());
         assertTrue(scenario, callback.messageUpdates.isEmpty());
         assertTrue(scenario, callback.claudeHistoryPageInfos.isEmpty());
-        int pageErrors = read == HistoryRead.EARLIER_PAGE && binding == state.getExecutionState() ? 1 : 0;
-        assertEquals(scenario, pageErrors, callback.claudeHistoryPageErrors.size());
+        // The page is never applied, but the webview still waits on it and must be told to retry.
+        assertEquals(scenario, read == HistoryRead.EARLIER_PAGE ? 1 : 0, callback.claudeHistoryPageErrors.size());
     }
 
     @Test
@@ -2668,6 +2667,33 @@ public class SessionMessageOrchestratorTest {
         orchestrator.loadFromServer().join();
         assertFalse(state.getMessages().get(0).raw.getAsJsonObject("message")
                 .getAsJsonArray("content").get(1).getAsJsonObject().has("presentation"));
+    }
+
+    @Test
+    public void directoryUsesOnlyCommittedClaudePromptsAndStripsPrivateContext() {
+        SessionState state = new SessionState();
+        state.setProvider("claude");
+        state.setSessionId("session-directory");
+        state.setCwd("/workspace");
+        RecordingHistoryAccess access = new RecordingHistoryAccess();
+        access.messagesPage = createHistoryPage(List.of(createProviderMessage("user", "new", "new-id")),
+                2, 3, 3, true, false);
+        JsonArray prompts = JsonParser.parseString("""
+                [{"turn":0,"id":"older","content":[{"type":"text","text":"context"},{"type":"text","text":"hello"}]},
+                 {"turn":1,"id":"image","content":[{"type":"image"}]}]
+                """).getAsJsonArray();
+        prompts.get(0).getAsJsonObject().getAsJsonArray("content").get(0).getAsJsonObject()
+                .addProperty("text", com.github.claudecodegui.util.PluginIdeContext.PREFIX + "private\n</system-reminder>");
+        access.messagesPage.add("directory", prompts);
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(state, new MessageParser(),
+                new SessionCallbackFacade(null), access, (used, max) -> { }, 0, 0);
+        orchestrator.loadFromServer().join();
+        assertEquals(List.of(new HistoryPrompt(0, "older", "hello"), new HistoryPrompt(1, "image", "")),
+                orchestrator.earlierClaudePrompts("session-directory", "/workspace"));
+        assertEquals(1, state.getMessages().size());
+        assertTrue(orchestrator.earlierClaudePrompts("other", "/workspace").isEmpty());
+        state.setCwd("/other");
+        assertTrue(orchestrator.earlierClaudePrompts("session-directory", "/other").isEmpty());
     }
 
     @Test

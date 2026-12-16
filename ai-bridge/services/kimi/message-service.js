@@ -25,6 +25,7 @@ import {
   emitJsonStringMarker,
   emitSessionId,
   emitToolResultMessage,
+  createToolIds,
   emitToolUseMessage,
   isNonEmptySessionId,
   safePromptArg,
@@ -108,10 +109,10 @@ function parseKimiStreamLine(line) {
               || (typeof call.name === 'string' && call.name)
               || 'tool';
             const argsRaw = fn?.arguments ?? call.arguments;
-            return { id: id || `kimi-tool-${name}`, name, input: parseToolArguments(argsRaw) };
+            return { id: id.trim(), name, input: parseToolArguments(argsRaw) };
           })
           .filter(Boolean);
-        if (calls.length > 0) return { kind: 'tool_calls', calls };
+        if (calls.length > 0) return { kind: 'tool_calls', calls, data: extractAssistantText(value) };
       }
       const text = extractAssistantText(value);
       return text ? { kind: 'text', data: text } : { kind: 'other' };
@@ -121,7 +122,8 @@ function parseKimiStreamLine(line) {
       const content = value.content == null
         ? ''
         : (typeof value.content === 'string' ? value.content : JSON.stringify(value.content));
-      return toolCallId ? { kind: 'tool_result', toolCallId, content } : { kind: 'other' };
+      return { kind: 'tool_result', toolCallId, content, name: value.name,
+        isError: value.is_error === true || value.isError === true || Boolean(value.error) };
     }
     case 'meta': {
       const metaType = typeof value.type === 'string' ? value.type : '';
@@ -203,7 +205,7 @@ export async function sendMessage(
 
   const bin = resolveKimiCliPath();
   const args = buildKimiArgs({ message: promptText, sessionId, model });
-  let resolvedSessionId = isNonEmptySessionId(sessionId) ? sessionId.trim() : null;
+  const resolvedSessionId = isNonEmptySessionId(sessionId) ? sessionId.trim() : null;
   if (resolvedSessionId) {
     emitSessionId(resolvedSessionId);
   }
@@ -216,56 +218,58 @@ export async function sendMessage(
   enrichPathWithBinDirs(env, commonCliBinDirs(home));
 
   const workCwd = cwd && cwd !== 'undefined' && cwd !== 'null' ? cwd : process.cwd();
-  let accumulatedText = '';
-  // Kimi may re-emit growing assistant snapshots including prior tool_calls;
-  // skip calls already emitted (stable key: id + args, since id may be absent).
-  const seenToolCallKeys = new Set();
+  const handleLine = createKimiLineHandler();
 
   try {
-  await runCliStreaming({
-    bin,
-    args,
-    cwd: workCwd,
-    env,
-    label: 'Kimi',
-    onLine: (line) => {
-      const event = parseKimiStreamLine(line);
-      switch (event.kind) {
-        case 'text': {
-          const delta = mergeAssistantTextSnapshot(accumulatedText, event.data);
-          if (delta) {
-            if (!accumulatedText) {
-              accumulatedText = event.data;
-            } else if (event.data.startsWith(accumulatedText)) {
-              accumulatedText = event.data;
-            } else if (!accumulatedText.startsWith(event.data)) {
-              accumulatedText = `${accumulatedText}${delta}`;
-            }
-            emitJsonStringMarker('[CONTENT_DELTA]', delta);
-          }
-          break;
-        }
-        case 'tool_calls':
-          for (const call of event.calls) {
-            const key = `${call.id}|${JSON.stringify(call.input ?? {})}`;
-            if (seenToolCallKeys.has(key)) continue;
-            seenToolCallKeys.add(key);
-            emitToolUseMessage(call);
-          }
-          break;
-        case 'tool_result':
-          emitToolResultMessage({ toolUseId: event.toolCallId, content: event.content });
-          break;
-        case 'session':
-          resolvedSessionId = event.sessionId;
-          emitSessionId(event.sessionId);
-          break;
-        default:
-          break;
-      }
-    },
-  });
+    await runCliStreaming({ bin, args, cwd: workCwd, env, label: 'Kimi', onLine: handleLine });
   } finally {
     await cleanupMaterializedImagePaths(imagePaths);
   }
+}
+
+// Kimi re-emits growing snapshots. Preserve the text prefix and keep distinct
+// anonymous calls even when the same tool appears twice in one snapshot.
+export function createKimiLineHandler() {
+  let accumulatedText = '';
+  const seen = new Set();
+  const anonymous = new Map();
+  const ids = createToolIds();
+  return (line) => {
+    const event = parseKimiStreamLine(line);
+    if (event.data) {
+      const delta = mergeAssistantTextSnapshot(accumulatedText, event.data);
+      if (delta) {
+        if (!accumulatedText) {
+          accumulatedText = event.data;
+        } else if (event.data.startsWith(accumulatedText)) {
+          accumulatedText = event.data;
+        } else if (!accumulatedText.startsWith(event.data)) {
+          accumulatedText = `${accumulatedText}${delta}`;
+        }
+        emitJsonStringMarker('[CONTENT_DELTA]', delta);
+      }
+    }
+    if (event.kind === 'tool_calls') {
+      const occurrences = new Map();
+      for (const call of event.calls) {
+        const args = JSON.stringify(call.input);
+        const signature = JSON.stringify([call.name, args]);
+        const ordinal = (occurrences.get(signature) ?? 0) + 1;
+        occurrences.set(signature, ordinal);
+        const slot = signature + ':' + ordinal;
+        const id = call.id || anonymous.get(slot) || ids.start(null, call.name);
+        if (!call.id) anonymous.set(slot, id);
+        const key = JSON.stringify([id, args]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        emitToolUseMessage({ ...call, id });
+      }
+    } else if (event.kind === 'tool_result') {
+      const toolUseId = ids.finish(event.toolCallId, event.name);
+      for (const [slot, id] of anonymous) if (id === toolUseId) anonymous.delete(slot);
+      emitToolResultMessage({ toolUseId, content: event.content, isError: event.isError });
+    } else if (event.kind === 'session') {
+      emitSessionId(event.sessionId);
+    }
+  };
 }

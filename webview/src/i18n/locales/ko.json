@@ -122,6 +122,8 @@
     "currentModel": "현재 모델: {{model}}",
     "removeAttachment": "첨부파일 제거",
     "queue": {
+      "sendNow": "지금 보내기 (현재 응답 중지)",
+      "sendNowLabel": "대기열 메시지 {{position}} 지금 보내기",
       "edit": "대기열 메시지 편집",
       "remove": "대기열에서 제거",
       "editLabel": "대기열 메시지 {{position}} 편집",
@@ -130,7 +132,35 @@
       "reorderHint": "드래그로 순서 변경, 포커스 후 화살표 키로 조정",
       "mergedIntoDraft": "대기열 메시지가 현재 초안에 병합되었습니다",
       "attachmentsNotRestored": "대기 중인 메시지의 첨부 파일을 복원하지 못했습니다",
-      "editBlockedAttachments": "첨부 파일을 복원할 수 없어 메시지를 대기열에 그대로 둡니다"
+      "editBlockedAttachments": "첨부 파일을 복원할 수 없어 메시지를 대기열에 그대로 둡니다",
+      "steerNow": "진행 중인 턴에 삽입",
+      "steerLabel": "메시지 {{position}}을(를) 턴에 삽입",
+      "steering": "이 턴에 삽입하는 중…",
+      "steered": "이 턴에 삽입됨",
+      "requeueNow": "대기열에 다시 넣기",
+      "requeueConfirm": "이 메시지는 이미 실행되었을 수 있습니다. 대기열에 다시 넣으면 두 번 실행될 수 있습니다. 계속할까요?",
+      "steer": "진행 중인 턴에 삽입",
+      "requeue": "대기열에 다시 넣기",
+      "requeueLabel": "메시지 {{position}}을(를) 대기열에 다시 넣기"
+    },
+    "steer": {
+      "badgeDeferred": "별도 턴에서 처리 시작",
+      "badgeUnconfirmed": "전송됨, 확인되지 않음",
+      "badgeSteered": "이 턴에 삽입됨",
+      "badgePending": "이 턴에 삽입하는 중…",
+      "undelivered": "삽입한 메시지가 전달되지 않았습니다. 다시 보낼 수 있도록 대기열에 남아 있습니다.",
+      "rejected": {
+        "no_active_turn": "이 메시지를 삽입할 진행 중인 턴이 없습니다.",
+        "session_mismatch": "삽입하기 전에 세션이 변경되었습니다.",
+        "runtime_closed": "삽입하기 전에 Claude 런타임이 종료되었습니다.",
+        "unsupported_cli_version": "이 Claude CLI 버전은 진행 중인 턴에 메시지를 삽입할 수 없습니다.",
+        "invalid_steer_id": "삽입 요청이 잘못된 형식이라 거부되었습니다.",
+        "invalid_session": "이 삽입을 위해 세션이 준비되지 않았습니다.",
+        "attachment_limit": "진행 중인 턴에 삽입할 첨부 파일이 너무 많습니다(최대 10개).",
+        "message_too_large": "이 메시지는 너무 커서 진행 중인 턴에 삽입할 수 없습니다.",
+        "unsupported_provider": "이 공급자는 진행 중인 턴에 메시지를 삽입할 수 없습니다.",
+        "duplicate_steer_id": "이 메시지는 이미 진행 중인 턴에 삽입되었습니다, 중복하지 마세요."
+      }
     },
     "closePreview": "미리보기 닫기",
     "loadingDropdown": "로딩 중...",
@@ -189,6 +219,12 @@
     "attachmentsUploaded": "[첨부파일 업로드됨]",
     "streamingConnected": "{{provider}} 연결됨, 질문을 이해하는 중",
     "showEarlierMessages": "이전 메시지 {{count}}개 보기",
+    "directory": {
+      "earlier": "이전 대화 불러오기",
+      "title": "질문 목록",
+      "search": "질문 검색",
+      "return": "{{number}}번째 대화 · 최신 메시지로 돌아가기"
+    },
     "showEarlierTurns": "이전 {{count}}개 대화 턴 표시 (로드된 턴 {{remaining}}개 남음)",
     "loadEarlierTurns": "디스크에서 이전 {{count}}개 턴 불러오기 (전체 {{total}}개 중 {{remaining}}개 남음)",
     "loadingEarlierTurns": "이전 대화를 불러오는 중...",
@@ -225,7 +261,6 @@
       "nativeInProgress": "컨텍스트 압축 중",
       "nativeFailed": "압축 실패",
       "nativeInterrupted": "압축 중단",
-      "writerOccupied": "이 대화의 네이티브 쓰기 잠금이 사용 중입니다. 이 플러그인의 런타임이나 다른 Codex 프로세스가 보유하고 있을 수 있습니다. 같은 대화가 다른 창이나 백그라운드에 계속 로드되어 있는지 확인하세요.",
       "manual": "수동",
       "auto": "자동",
       "timeUnknown": "시간 알 수 없음",
@@ -285,19 +320,32 @@
       "tooltipWindow": "{{period}} · {{percent}} 사용됨",
       "tooltipReset": "재설정: {{value}}(현지 시간)",
       "clickToSwitch": "클릭하여 기간 전환",
-      "worstHint": "점은 최악의 창을 표시합니다({{color}})",
-      "paceColors": {
-        "green": "녹색",
-        "yellow": "노란색",
-        "red": "빨간색",
-        "neutral": "알 수 없음"
+      "remaining": "남음",
+      "status": {
+        "fast": "빠른 소진",
+        "steady": "적정 속도",
+        "slow": "느린 소진",
+        "low": "잔여량 부족",
+        "empty": "소진됨",
+        "unused": "미사용",
+        "unknown": "속도 불명",
+        "stale": "이전 수치"
       },
+      "resetIn": "초기화까지 {{time}}",
+      "forecast": "현재 속도라면 약 {{time}} 후에 소진됩니다. 초기화보다 {{early}} 빠릅니다.",
+      "updated": "업데이트 {{time}}",
       "stale": "데이터가 오래되었을 수 있습니다(새로고침 실패)"
     }
   },
   "settings": {
     "title": "설정",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "도구 요약 기본 접기",
+        "hint": "모든 CLI에 적용됩니다. 끄면 다음 그룹이 시작될 때까지 최신 그룹을 펼칩니다. 수동 선택이 우선합니다.",
+        "enabled": "켜짐",
+        "disabled": "꺼짐"
+      },
       "title": "기본 설정",
       "description": "페이지 테마, 언어 및 Node.js 환경 설정",
       "tabs": {
@@ -481,6 +529,12 @@
         "unit": "초",
         "hint": "Claude 질문 대화 상자와 권한 요청 대화 상자의 제한 시간을 설정합니다(30~3600초). 제한 시간이 지나면 대화 상자가 자동으로 닫히고 Claude가 계속 진행합니다."
       },
+      "ideBackground": {
+        "label": "IDEA 배경 이미지 사용",
+        "enabled": "활성화",
+        "disabled": "비활성화",
+        "hint": "채팅에 IDEA 배경 이미지를 표시합니다. 설정된 이미지가 없으면 채팅 배경색을 사용합니다."
+      },
       "chatBgColor": {
         "label": "채팅 배경",
         "custom": "사용자 지정",
@@ -627,7 +681,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "제안 모드에서는 읽기 전용 권한을 사용하며 파일을 편집하기 전에 승인을 요청합니다. 모드를 전환하면 저장된 샌드박스 설정({{mode}})이 바뀔 수 있습니다."
     },
     "commit": {
       "title": "Commit AI",
@@ -1163,7 +1218,45 @@
       "idleReapDisabled": "비활성화됨"
     },
     "cli": {
-      "hint": "These CLIs must be installed and configured in your system terminal. The plugin only detects installation status and version — it will never install them for you. Confirm each CLI works in the terminal before coming back here to use it.",
+      "hint": "터미널에서 CLI를 설치하고 구성하세요. Homebrew로 설치한 Codex는 한 번의 클릭으로 업데이트할 수 있습니다.",
+      "update": {
+        "auto": "채팅에서 업데이트 알림 받기(6시간마다 확인)",
+        "check": "업데이트 확인",
+        "available": "CLI 업데이트 있음",
+        "how": "방법 보기",
+        "skip": "이 버전 건너뛰기",
+        "later": "24시간 후 다시 알림",
+        "current": "v{{version}}보다 최신인 안정 버전이 없습니다",
+        "failed": "업데이트를 확인할 수 없습니다. 나중에 다시 시도하세요.",
+        "guide": "버전 정보는 npm에서 가져옵니다. 다른 배포처에는 나중에 게시될 수 있습니다. 작업이 끝나면 원래 설치한 방식으로 터미널에서 업데이트하세요.",
+        "newRelease": "{{name}} 새 버전 사용 가능",
+        "now": "지금 업데이트",
+        "after": "답변 후 업데이트",
+        "cancelQueue": "예약 취소",
+        "more": "업데이트 옵션 더 보기",
+        "details": "업데이트 세부 정보",
+        "disable": "업데이트 알림 끄기",
+        "settings": "CLI 설정",
+        "restore": "알림 복원",
+        "queued": "업데이트 예약됨",
+        "wait": "답변이 끝나면 시작합니다",
+        "checking": "{{name}} 확인 중",
+        "installing": "{{name}} 설치 중",
+        "steps": {
+          "checking": "설치 경로와 버전 확인",
+          "installing": "Codex CLI 다운로드 및 설치",
+          "verifying": "새 버전 확인"
+        },
+        "updateFailed": "Homebrew에서 업데이트를 완료하지 못했습니다. 다시 시도하거나 세부 정보를 확인하세요.",
+        "verifying": "{{name}} 새 버전 확인 중",
+        "updated": "{{name}} 업데이트 완료",
+        "nextLaunch": "v{{version}} · 다음 CLI 실행 시 적용",
+        "installFailed": "{{name}} 업데이트 실패",
+        "busy": "Codex 사용 중. 나중에 다시 시도하세요.",
+        "changed": "설치 상태가 변경되었습니다. 다시 확인하세요.",
+        "verifyFailed": "새 버전을 확인할 수 없습니다. 다시 시도하거나 세부 정보를 확인하세요.",
+        "brewGuide": "Homebrew로 업데이트합니다. 대화와 초안은 유지되며 다음 CLI 실행 시 새 버전이 적용됩니다."
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1364,6 +1457,21 @@
     }
   },
   "history": {
+    "today": "오늘",
+    "yesterday": "어제",
+    "lastWeek": "최근 7일",
+    "lastMonth": "최근 30일",
+    "older": "이전",
+    "all": "전체",
+    "favorites": "즐겨찾기",
+    "recent": "최근 업데이트",
+    "messages": "메시지 많은 순",
+    "size": "파일 크기순",
+    "filterType": "세션 유형별 필터",
+    "sortGroup": "그룹 내 정렬",
+    "current": "현재",
+    "moreActions": "더 보기",
+    "copyId": "세션 ID 복사",
     "title": "히스토리",
     "sessionDeleted": "세션 삭제됨",
     "confirmDelete": "삭제 확인",
@@ -1394,7 +1502,7 @@
     "totalSessionsOnly": "{{count}}개 세션",
     "messageCount": "{{count}}개 메시지",
     "messageCountUnknown": "메시지 수 미집계",
-    "searchPlaceholder": "세션 제목 검색...",
+    "searchPlaceholder": "제목 또는 ID로 검색",
     "noSearchResults": "일치하는 세션을 찾을 수 없습니다",
     "tryOtherKeywords": "다른 검색어를 시도해보세요",
     "deepSearchTooltip": "심층 검색 (캐시 비우고 다시 로드)",
@@ -1458,6 +1566,14 @@
     "executionDirectory": "실행 위치"
   },
   "permission": {
+    "waiting": {
+      "question": "답변 대기 중",
+      "permission": "권한 확인 대기 중",
+      "plan": "계획 승인 대기 중",
+      "queued": "대기열: {{count}}"
+    },
+    "timedOut": "시간 초과",
+    "allowSession": "이번 세션에서 허용",
     "dialogTitle": "권한 요청",
     "allow": "한 번 허용",
     "allowAlways": "항상 허용",
@@ -1520,6 +1636,8 @@
     "answerNotSent": "다른 대화가 열려 있어 Codex 질문에 대한 답변을 보내지 못했습니다. 원래 대화로 돌아가 답변을 다시 보내 주세요."
   },
   "planApproval": {
+    "sendFeedback": "의견 제출",
+    "revise": "수정 요청",
     "title": "계획 승인 대기 중",
     "subtitle": "Claude가 계획을 완료했으며 실행할 준비가 되었습니다.",
     "requestedPermissions": "요청된 권한",
@@ -1860,6 +1978,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "파일 덮어쓰기",
     "browserAccessHint": {
       "title": "이 브라우저 오류는 CC GUI 외부에서 발생했습니다",
       "description": "외부 브라우저 도구가 페이지에 접근하지 못했습니다. CC GUI의 오류가 아닙니다.",
@@ -1901,6 +2020,7 @@
     "listFiles": "파일 목록",
     "findFile": "파일 찾기",
     "todoList": "할 일 목록",
+    "previewOnly": "미리보기 전용",
     "editFileTitle": "파일 편집",
     "clickToOpen": "{{filePath}} 열기",
     "refreshFileInIdea": "IDEA에서 파일 새로고침",
@@ -1918,6 +2038,18 @@
     "lineSingle": "{{line}}행",
     "filePath": "파일 경로:",
     "unknownTool": "알 수 없는 도구",
+    "activity": {
+      "imageUnavailable": "미리보기를 표시할 수 없습니다. 원본 이미지에 접근할 수 있는지 확인하세요.",
+      "command": "{{count}} 개 명령",
+      "search": "{{count}} 회 검색",
+      "read": "{{count}} 회 읽기",
+      "write": "{{count}} 회 쓰기",
+      "image": "{{count}} 개 스크린샷",
+      "collapse": "그룹 접기",
+      "expand": "열린 상태 유지",
+      "pinned": "펼침 유지",
+      "unknown": "기록된 결과 없음"
+    },
     "bashGroupBatchRun": "명령 일괄 실행",
     "bashGroupBatchExecution": "일괄 실행",
     "bashGroupCompleted": "완료됨",
@@ -2302,8 +2434,8 @@
   "codexModes": {
     "default": {
       "label": "제안 (승인 필요)",
-      "tooltip": "Codex approval_policy=on-request – 파일 편집이나 셸 명령 실행 전에 확인합니다.",
-      "description": "가장 안전한 옵션. 모든 쓰기 또는 명령에 승인이 필요합니다."
+      "tooltip": "Codex read-only 샌드박스 + approval_policy=on-request – 파일 편집 전에 확인합니다. 읽기 전용 명령은 확인 없이 실행될 수 있으며 일부 셸 쓰기는 직접 거부될 수 있습니다.",
+      "description": "가장 안전한 옵션. 파일 편집 전에 승인을 요청하며, 읽기 전용 명령은 확인 없이 실행되고 일부 셸 쓰기는 직접 거부될 수 있습니다."
     },
     "plan": {
       "label": "계획 모드",

@@ -36,7 +36,8 @@ public class FileHandler extends BaseMessageHandler {
         "open_browser_external",
         "open_class",
         "get_linkify_capabilities",
-        "resolve_file_path"
+        "resolve_file_path",
+        "preview_local_image"
     };
 
     private final OpenFileHandler openFileHandler;
@@ -92,8 +93,47 @@ public class FileHandler extends BaseMessageHandler {
                 handleResolveFilePath(content);
                 yield true;
             }
+            case "preview_local_image" -> {
+                handlePreviewLocalImage(content);
+                yield true;
+            }
             default -> false;
         };
+    }
+
+    private record ImageRequest(String requestId, String path) {}
+
+    private void handlePreviewLocalImage(String content) {
+        ImageRequest request;
+        try {
+            request = GSON.fromJson(content, ImageRequest.class);
+        } catch (RuntimeException invalid) {
+            return;
+        }
+        if (request == null || request.requestId() == null || request.requestId().length() > 128) {
+            return;
+        }
+        HandlerContext.JsSender reply = context.captureJavaScriptExecutor();
+        var session = context.getSession();
+        CompletableFuture.runAsync(() -> {
+            JsonObject result = new JsonObject();
+            result.addProperty("requestId", request.requestId());
+            try {
+                if (session != context.getSession()) {
+                    return;
+                }
+                result.addProperty("src", LocalImagePreview.read(request.path(), openFileHandler.getResolutionBases(),
+                        session == null ? null : session.getState()));
+            } catch (ProcessCanceledException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                LOG.debug("Local image preview unavailable", e);
+            }
+            if (session == context.getSession()) {
+                reply.send("window.dispatchEvent(new CustomEvent('java-local-image-preview', {detail:"
+                        + GSON.toJson(result) + "}));");
+            }
+        }, AppExecutorUtil.getAppExecutorService());
     }
 
     private void sendLinkifyCapabilities() {

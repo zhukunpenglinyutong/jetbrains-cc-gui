@@ -1,44 +1,39 @@
+import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { ToolTargetInfo } from '../../utils/toolPresentation';
 import EditDiffTopBar from './EditDiffTopBar';
-import EditFileHeader from './EditFileHeader';
-import EditDiffView, { type DiffResult } from './EditDiffView';
+import EditFileHeader, { type EditRowProps } from './EditFileHeader';
+import EditDiffView, { computeTextDiff } from './EditDiffView';
 import ToolDetailsAccordion from './ToolDetailsAccordion';
+import { isDeniedEdit } from './useEditToolState';
 
-interface EditFileCardProps {
-  filePath?: string;
-  target?: ToolTargetInfo;
-  diff: DiffResult;
-  expanded: boolean;
-  onToggle: () => void;
-  isError: boolean;
-  isCompleted: boolean;
-  isUnknown?: boolean;
-  lineInfo?: { start?: number; end?: number };
-  extraEditCount?: number;
-  oldString?: string;
-  newString?: string;
-  errorOutput?: unknown;
-  className?: string;
-  description?: string;
-}
-
-/** Keep edit presentation shared while supplied hunks remain preview-only. */
-export default function EditFileCard({ filePath, target, diff, expanded, onToggle, isError, isCompleted,
-  isUnknown, lineInfo = {}, extraEditCount = 0, oldString, newString, errorOutput, className = '', description }: EditFileCardProps) {
+export default function EditFileCard(props: EditRowProps) {
   const { t } = useTranslation();
-  return <div className={`edit-file-card ${className}`} title={description} style={{ margin: '12px 0' }}>
-    <EditDiffTopBar filePath={filePath} fileName={target?.cleanFileName ?? filePath}
-      oldString={oldString} newString={newString}
-      onPreviewDiff={oldString === undefined || newString === undefined ? onToggle : undefined} />
-    <div className="task-container" style={{ margin: 0 }}>
-      <EditFileHeader filePath={filePath} displayPath={target?.displayPath ?? filePath} target={target}
-        lineInfo={lineInfo} extraEditCount={extraEditCount} additions={diff.additions} deletions={diff.deletions}
-        isError={isError} isCompleted={isCompleted} isUnknown={isUnknown} expanded={expanded} onToggle={onToggle} />
-      {expanded && (diff.lines.length ? <EditDiffView diff={diff} />
-        : <div className="edit-empty-diff">{t('tools.patchNoDiff')}</div>)}
-      {expanded && isError && errorOutput != null && <ToolDetailsAccordion expanded
-        otherParams={[[t('tools.errorOutput'), errorOutput]]} resultImages={[]} />}
+  const { row, expanded, single, toggle } = props;
+  const first = row.edits[0];
+  const description = first.patchKind
+    ? `${t('tools.patchKind.' + first.patchKind)}: ${first.sourcePath}${first.patchKind === 'move' ? ' → ' + row.openPath : ''}`
+    : row.displayPath;
+  return <div className={single && !first.partial ? 'edit-file-card' : 'edit-entry'} data-tool-id={first.toolId}>
+    <div className={single ? 'edit-line-wrap' : 'edit-line-wrap file-list-item'} title={description}>
+      <EditFileHeader {...props} />
+      <EditDiffTopBar row={row} toggle={toggle} />
     </div>
+    {expanded && <div className="edit-preview">
+      {row.edits.map((edit, index) => {
+        const denied = isDeniedEdit(edit);
+        const diff = edit.preview === undefined ? edit.diff ?? computeTextDiff(edit.oldString, edit.newString) : undefined;
+        return <Fragment key={index}>
+          {row.edits.length > 1 && (edit.isError || denied) &&
+            <div className="edit-empty-diff">{t(denied ? 'permission.userDenied' : 'tools.bashGroupOutputFailed')}</div>}
+          {edit.preview !== undefined ? <pre className="code-font-surface">{edit.preview}</pre>
+            : diff?.lines.length ? <EditDiffView diff={diff} />
+              : <div className="edit-empty-diff">{t('tools.patchNoDiff')}</div>}
+        </Fragment>;
+      })}
+      {row.isError && row.errorOutputs.map((output, index) => <ToolDetailsAccordion key={index} expanded
+        otherParams={[[t('tools.errorOutput'), output]]} resultImages={[]} />)}
+      {row.isError && !row.errorOutputs.length && <div>{t(row.edits.some(isDeniedEdit) ? 'permission.userDenied' : 'tools.bashGroupOutputFailed')}</div>}
+      {row.isUnknown && !row.isError && <div>{t('tools.resultUnknown')}</div>}
+    </div>}
   </div>;
 }

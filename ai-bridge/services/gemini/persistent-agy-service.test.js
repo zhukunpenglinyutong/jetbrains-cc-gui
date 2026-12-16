@@ -326,6 +326,20 @@ test('extractAgyPermissionInfo normalizes native agy PascalCase fields for Permi
   assert.equal(editInfo.inputs.new_string, 'new');
 });
 
+test('Gemini file approval inputs preserve replace-all and append semantics', () => {
+  for (const enabled of [true, false]) {
+    const edit = extractAgyPermissionInfo({
+      toolCall: { name: 'edit_file', rawInput: { Target: 'A', Replacement: 'B', AllowMultiple: enabled } },
+    });
+    assert.equal(edit.inputs.replace_all, enabled);
+    const write = extractAgyPermissionInfo({
+      toolCall: { name: 'write_file', rawInput: { Content: 'C', Append: enabled } },
+    });
+    assert.equal(write.inputs.content, 'C');
+    assert.equal(write.inputs.append, enabled);
+  }
+});
+
 test('resolveAgyPermissionDecision routes to user dialog and selects matching ACP optionId', async () => {
   const reqParams = {
     toolCall: {
@@ -360,6 +374,28 @@ test('resolveAgyPermissionDecision routes to user dialog and selects matching AC
   const bypassed = await resolveAgyPermissionDecision(reqParams, 'bypassPermissions');
   assert.equal(bypassed.allowed, true);
   assert.equal(bypassed.source, 'bypass');
+});
+
+test('interactive and bypass approvals are limited to the current request', async () => {
+  for (const mode of ['default', 'bypassPermissions']) {
+    const requestPermission = async () => true;
+    const always = { optionId: 'allow', kind: 'allow_always' };
+    const once = { option_id: 'this-call', kind: 'allow-once' };
+    const decision = await resolveAgyPermissionDecision({ options: [always, once] }, mode, { requestPermission });
+    assert.equal(decision.optionId, 'this-call');
+    assert.equal(decision.allowed, true);
+    for (const options of [[always], [{ optionId: 'allow_once', kind: 'allow_always' }], []]) {
+      const cancelled = await resolveAgyPermissionDecision({ options }, mode, { requestPermission });
+      assert.equal(cancelled.allowed, false);
+      assert.deepEqual(cancelled.response, { outcome: { outcome: 'cancelled' } });
+    }
+  }
+});
+
+test('a denial does not select a persistent rejection', async () => {
+  const options = [{ optionId: 'allow_once' }, { optionId: 'deny', kind: 'reject_always' }];
+  const decision = await resolveAgyPermissionDecision({ options }, 'default', { requestPermission: async () => false });
+  assert.deepEqual(decision.response, { outcome: { outcome: 'cancelled' } });
 });
 
 test('mapAgyAcpUsage converts camelCase ACP usage to canonical [USAGE] fields', () => {
@@ -573,6 +609,10 @@ test('ACP session/load binds the requested ID even if the result omits it', asyn
   client.initialized = true;
   client.initResult = { agentCapabilities: { loadSession: true } };
   client.activeSessionId = FIRST_SESSION;
+  client.currentModeId = 'plan';
+  client.currentModelId = 'model-a';
+  client.availableModels = [{ modelId: 'model-a' }];
+  client.availableModes = [{ id: 'plan' }];
   const requests = [];
   client.request = async (method, params) => {
     requests.push({ method, sessionId: params.sessionId });
@@ -580,11 +620,44 @@ test('ACP session/load binds the requested ID even if the result omits it', asyn
   };
 
   assert.equal((await client.ensureSession({ sessionId: SECOND_SESSION })).sessionId, SECOND_SESSION);
+  assert.deepEqual(client.availableModels, []);
+  assert.deepEqual(client.availableModes, []);
+  client._trackSessionStateFromNotification('session/update', {
+    sessionId: FIRST_SESSION, update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' },
+  });
+  await client.setMode('plan');
+  await client.setModel('model-a');
   await client.prompt([]);
   assert.deepEqual(requests, [
     { method: 'session/load', sessionId: SECOND_SESSION },
+    { method: 'session/set_mode', sessionId: SECOND_SESSION },
+    { method: 'session/set_model', sessionId: SECOND_SESSION },
     { method: 'session/prompt', sessionId: SECOND_SESSION },
   ]);
+});
+
+test('ACP session/new cannot reuse a previous session ID when the response omits it', async () => {
+  const client = new AgyAcpClient({ bin: 'mock-agy' });
+  client.initialized = true;
+  client.activeSessionId = FIRST_SESSION;
+  client.request = async () => ({});
+  await assert.rejects(client.ensureSession(), /did not return a sessionId/);
+  assert.equal(client.activeSessionId, '');
+});
+
+test('an unsuccessful mode RPC invalidates the cached mode before the next turn', async () => {
+  const client = new AgyAcpClient({ bin: 'mock-agy' });
+  client.activeSessionId = FIRST_SESSION;
+  client.currentModeId = 'plan';
+  const modes = [];
+  client.request = async (_, { modeId }) => {
+    modes.push(modeId);
+    if (modeId === 'accept-edits') throw new Error('timed out');
+    return {};
+  };
+  await assert.rejects(client.setMode('accept-edits'), /timed out/);
+  await client.setMode('plan');
+  assert.deepEqual(modes, ['accept-edits', 'plan']);
 });
 
 function stubClient(overrides = {}) {
@@ -794,12 +867,11 @@ test('a posture switch closes the warm runtime holding an older copy of the conv
   }
 });
 
-test('a model or mode the CLI rejects is reported instead of silently replaced', async () => {
+test('a model the CLI rejects is reported instead of silently replaced', async () => {
   await shutdownPersistentRuntimes();
   const { factory } = recordingFactory({
     currentModelId: 'gemini-4-neon-high',
     setModel: async () => { throw new Error('Unknown model ID: gemini-3.8-flash-high'); },
-    setMode: async () => { throw new Error('Unknown mode: plan'); },
   });
   try {
     const deltas = await captureContentDeltas(() => sendMessagePersistent({
@@ -807,7 +879,29 @@ test('a model or mode the CLI rejects is reported instead of silently replaced',
     }, { clientFactory: factory }));
     const notices = deltas.join('');
     assert.match(notices, /Model "gemini-3\.8-flash-high" was not accepted by Antigravity CLI \(Unknown model ID: gemini-3\.8-flash-high\); this turn uses "gemini-4-neon-high"/);
-    assert.match(notices, /Mode "plan" was not accepted by Antigravity CLI \(Unknown mode: plan\)/);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a rejected read-only mode never sends the next prompt with previous edit permissions', async () => {
+  const prompts = [];
+  let currentMode;
+  const { factory } = recordingFactory({
+    setMode: async (modeId) => {
+      if (modeId === 'plan') throw new Error('Unknown mode: plan');
+      currentMode = modeId;
+    },
+    prompt: async () => { prompts.push(currentMode); return { stopReason: 'end_turn' }; },
+  });
+  const params = { message: 'hi', cwd: TMP_DIR, sessionId: FIRST_SESSION, runtimeSessionEpoch: 'rejected-plan' };
+  try {
+    const send = permissionMode => sendMessagePersistent({ ...params, permissionMode }, { clientFactory: factory });
+    assert.equal((await send('acceptEdits')).outcome, 'completed');
+    const result = await send('plan');
+    assert.deepEqual(prompts, ['accept-edits']);
+    assert.equal(result.outcome, 'error');
+    assert.match(result.error, /Unknown mode: plan/);
   } finally {
     await shutdownPersistentRuntimes();
   }
@@ -1497,6 +1591,33 @@ test('setPermissionModePersistent records a mode selected while the ACP session 
   }
 });
 
+test('a mode selected while the initial mode RPC is pending takes effect before the prompt', async () => {
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'mode-during-setup' };
+  const events = [];
+  const client = stubClient({
+    async setMode(modeId) {
+      events.push(modeId);
+      if (modeId === 'accept-edits') {
+        await setPermissionModePersistent({ ...identity, permissionMode: 'plan' });
+      }
+    },
+    async prompt() {
+      events.push('prompt');
+      return { stopReason: 'end_turn' };
+    },
+  });
+  try {
+    const result = await sendMessagePersistent(
+      { ...identity, message: 'run', cwd: TMP_DIR, permissionMode: 'acceptEdits' },
+      { clientFactory: () => client },
+    );
+    assert.equal(result.outcome, 'completed');
+    assert.deepEqual(events, ['accept-edits', 'plan', 'prompt']);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
 test('setPermissionModePersistent does not report a deferred downgrade for an idle bypass runtime', async () => {
   await shutdownPersistentRuntimes();
   const client = stubClient();
@@ -1541,7 +1662,7 @@ test('setPermissionModePersistent reports RPC rejection', async () => {
   }
 });
 
-async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode = null }) {
+async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode = null, onPermission }) {
   await shutdownPersistentRuntimes();
   const modeCalls = [];
   let serverRequestHandler = null;
@@ -1586,7 +1707,7 @@ async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode 
       clientFactory: factory,
       requestPermission: async () => {
         askCount += 1;
-        return false;
+        return onPermission ? onPermission() : false;
       },
     },
   );
@@ -1598,14 +1719,15 @@ async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode 
     modeCalls,
     getAskCount: () => askCount,
     getLastResponse: () => lastResponse,
-    requestToolPermission: (toolCallId, requestId) => serverRequestHandler(
+    requestToolPermission: (toolCallId, requestId, identity = { sessionId: FIRST_SESSION }) => serverRequestHandler(
       'session/request_permission',
       {
+        ...identity,
         toolCall: { toolCallId, name: 'run_command', rawInput: { CommandLine: 'ls' } },
         options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
       },
       requestId,
-      { respond: (_id, res) => { lastResponse = res; } },
+      { hasPendingPrompt: true, respond: (_id, res) => { lastResponse = res; } },
     ),
     finish: async () => {
       resolvePrompt({ stopReason: 'end_turn' });
@@ -1614,9 +1736,79 @@ async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode 
   };
 }
 
+test('bypass only approves permission requests for the session currently prompting', async () => {
+  const turn = await startInFlightTurn({ epoch: 'permission-owner', permissionMode: 'bypassPermissions' });
+  const cancelled = { outcome: { outcome: 'cancelled' } };
+  try {
+    await turn.requestToolPermission('foreign', 1, { sessionId: SECOND_SESSION });
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    await turn.requestToolPermission('missing', 2, {});
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    await turn.requestToolPermission('current', 3, { session_id: FIRST_SESSION });
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+    await turn.finish();
+    await turn.requestToolPermission('idle', 4);
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    assert.equal(turn.getAskCount(), 0);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a late approval cannot outlive its turn', async () => {
+  let approve;
+  const turn = await startInFlightTurn({
+    epoch: 'permission-expiry',
+    onPermission: () => new Promise((resolve) => { approve = resolve; }),
+  });
+  try {
+    const pending = turn.requestToolPermission('current', 1);
+    assert.equal(turn.getAskCount(), 1);
+    await turn.finish();
+    approve(true);
+    await pending;
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'cancelled' } });
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a permission request in the same stdout batch as end_turn is cancelled', async () => {
+  let response;
+  const clientFactory = (opts) => {
+    const client = new AgyAcpClient(opts);
+    client.initialized = true;
+    client.activeSessionId = FIRST_SESSION;
+    client._writeJson = (msg) => {
+      if (msg.method !== 'session/prompt') return;
+      client._handleStdoutLine(JSON.stringify({ id: msg.id, result: { stopReason: 'end_turn' } }));
+      client._handleStdoutLine(JSON.stringify({
+        id: 'late', method: 'session/request_permission',
+        params: { sessionId: FIRST_SESSION, options: [{ optionId: 'allow_once', kind: 'allow_once' }] },
+      }));
+    };
+    client.respond = (_, result) => { response = result; };
+    return client;
+  };
+  try {
+    const result = await sendMessagePersistent({
+      message: 'run', cwd: TMP_DIR, runtimeSessionEpoch: 'same-batch',
+      sessionId: FIRST_SESSION, permissionMode: 'bypassPermissions',
+    }, { clientFactory });
+    assert.equal(result.outcome, 'completed');
+    assert.deepEqual(response, { outcome: { outcome: 'cancelled' } });
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
 test('setPermissionModePersistent hot-swaps ACP modes and enables mid-turn bypass auto-approve', async () => {
   const turn = await startInFlightTurn({ epoch: 'live-swap', permissionMode: 'default' });
   try {
+    await turn.requestToolPermission('foreign', 98, { session_id: SECOND_SESSION });
+    assert.equal(turn.getAskCount(), 0);
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'cancelled' } });
+
     // 1. Live switch among ACP-native modes calls session/set_mode immediately.
     assert.equal(await setPermissionModePersistent({
       sessionId: FIRST_SESSION,

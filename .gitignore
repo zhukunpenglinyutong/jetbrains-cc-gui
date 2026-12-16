@@ -72,6 +72,7 @@ CLAUDE.md
 !.github/PULL_REQUEST_TEMPLATE.md
 webview/src/version/version.ts
 AGENTS.md
+!/AGENTS.md
 openspec/
 
 # Local protocol snapshots regenerated from the installed Codex CLI

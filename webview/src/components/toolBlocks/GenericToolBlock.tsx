@@ -6,8 +6,11 @@ import ToolDetailsAccordion from './ToolDetailsAccordion';
 import ToolSummarySection from './ToolSummarySection';
 import { useGenericToolState } from './useGenericToolState';
 import { isNonRenderedToolUse } from '../../utils/toolConstants';
+import { isDryRun } from '../../utils/mcpFileToolInput';
 import { isBrowserAccessError } from '../../utils/browserAccessError';
 import BrowserAccessHint from './BrowserAccessHint';
+
+const EMPTY_INPUT: ToolInput = {};
 
 interface GenericToolBlockProps {
   name?: string;
@@ -15,9 +18,10 @@ interface GenericToolBlockProps {
   result?: ToolResultBlock | null;
   /** Unique ID of the tool call, used to determine if the user denied permission */
   toolId?: string;
+  live?: boolean;
 }
 
-const GenericToolBlock = memo(function GenericToolBlock({ name, input, result, toolId }: GenericToolBlockProps) {
+const GenericToolBlock = memo(function GenericToolBlock({ name, input = EMPTY_INPUT, result, toolId, live = true }: GenericToolBlockProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   // Hook order is load-bearing (useTranslation → useState → useIsToolDenied →
@@ -45,9 +49,6 @@ const GenericToolBlock = memo(function GenericToolBlock({ name, input, result, t
     return null;
   }
 
-  if (!input) {
-    return null;
-  }
 
   const handleFileClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -61,9 +62,18 @@ const GenericToolBlock = memo(function GenericToolBlock({ name, input, result, t
   };
 
   return (
-    <div className="task-container">
+    <div className="task-container inline-tool">
       <div
         className="task-header"
+        role={hasExpandableContent ? 'button' : undefined}
+        aria-expanded={hasExpandableContent ? expanded : undefined}
+        tabIndex={hasExpandableContent ? 0 : undefined}
+        onKeyDown={e => {
+          if (hasExpandableContent && e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            setExpanded(value => !value);
+          }
+        }}
         onClick={hasExpandableContent ? () => setExpanded((prev) => !prev) : undefined}
         style={headerStyle}
       >
@@ -71,7 +81,7 @@ const GenericToolBlock = memo(function GenericToolBlock({ name, input, result, t
           <span className={`codicon ${codicon} tool-title-icon`} />
 
           <span className="tool-title-text">
-            {displayName}
+            {isDryRun(input) ? t('tools.previewOnly') + ' · ' : ''}{displayName}
           </span>
           <ToolSummarySection
             summary={summary}
@@ -86,7 +96,9 @@ const GenericToolBlock = memo(function GenericToolBlock({ name, input, result, t
           />
         </div>
 
-        <div className={`tool-status-indicator ${isError ? 'error' : isCompleted ? 'completed' : 'pending'}`} />
+        <div className={`tool-status-indicator ${isError ? 'error' : isCompleted ? 'completed' : live ? 'pending' : 'unknown'}`}
+          title={!live && !isCompleted && !isError ? t('tools.resultUnknown') : undefined} />
+        {hasExpandableContent && <span className={`codicon codicon-chevron-${expanded ? 'down' : 'right'}`} />}
       </div>
       {isBrowserAccessError(name, input, result) && <BrowserAccessHint />}
       {hasExpandableContent && (

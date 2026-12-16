@@ -53,8 +53,7 @@ public class SessionContextService {
                 }
             }
 
-            userDisplayText = processReferences(normalizedInput, "terminal", "Terminal Output", this::resolveTerminalContent);
-            userDisplayText = processReferences(userDisplayText, "service", "Service Output", this::resolveServiceContent);
+            userDisplayText = resolveReferences(normalizedInput);
 
             contentArr.add(createTextBlock(userDisplayText));
 
@@ -75,6 +74,24 @@ public class SessionContextService {
         }
 
         return userMessage;
+    }
+
+    /**
+     * Expand the terminal and service references the user typed into their
+     * captured output.
+     *
+     * <p>Shared by the normal send path and the steer path so a steered message
+     * resolves its references exactly like a queued message that is dispatched
+     * after the turn.
+     *
+     * @param input raw user text, may be null
+     * @return text with references replaced, never null
+     */
+    public String resolveReferences(String input) {
+        String resolved = input != null ? input : "";
+        resolved = processReferences(resolved, "terminal", "Terminal Output", this::resolveTerminalContent);
+        resolved = processReferences(resolved, "service", "Service Output", this::resolveServiceContent);
+        return resolved;
     }
 
     /** Keeps changing editor references separate from the user's native message. */

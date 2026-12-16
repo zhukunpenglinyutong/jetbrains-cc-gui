@@ -471,7 +471,7 @@ class OpenFileHandler {
         return suffix.toString();
     }
 
-    private List<File> getResolutionBases() {
+    List<File> getResolutionBases() {
         LinkedHashSet<String> basePaths = new LinkedHashSet<>();
 
         if (context.getSession() != null) {

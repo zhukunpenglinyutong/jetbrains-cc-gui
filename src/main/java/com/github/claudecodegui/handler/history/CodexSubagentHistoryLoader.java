@@ -8,6 +8,7 @@ import com.google.gson.JsonSyntaxException;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -183,6 +184,12 @@ final class CodexSubagentHistoryLoader {
             if (activityPendingError == null) {
                 activityPendingError = e.getMessage();
             }
+        } catch (IOException | UncheckedIOException e) {
+            // A failed scan only fails the children that needed it; cached children keep their status.
+            for (int index : unresolvedIndexes) {
+                results.set(index, failedStatus(requests.get(index), errorMessage(e)));
+            }
+            return results;
         }
 
         for (int index : unresolvedIndexes) {
@@ -215,7 +222,7 @@ final class CodexSubagentHistoryLoader {
         return results;
     }
 
-    private static void validateStatusRequest(StatusRequest request) {
+    static void validateStatusRequest(StatusRequest request) {
         if (request == null) {
             throw new IllegalArgumentException("Invalid agent request");
         }
@@ -331,7 +338,12 @@ final class CodexSubagentHistoryLoader {
                 if (threadId == null || threadId.isBlank()) {
                     continue;
                 }
-                validateId("agentThreadId", threadId);
+                if (!SAFE_ID.matcher(threadId).matches()) {
+                    // An invalid target must not fail unrelated activities in the same parent.
+                    ambiguousToolUseIds.add(toolUseId);
+                    locations.remove(toolUseId);
+                    continue;
+                }
                 Location previous = locations.get(toolUseId);
                 if (previous != null && !previous.agentThreadId().equals(threadId)) {
                     ambiguousToolUseIds.add(toolUseId);
@@ -841,7 +853,10 @@ final class CodexSubagentHistoryLoader {
     record TurnSlice(JsonArray messages, String status, String error) {
     }
 
-    record StatusRequest(String toolUseId, String agentPath, String agentId) {
+    record StatusRequest(String toolUseId, String agentPath, String agentId, String nativeTaskId, String previousTurnId) {
+        StatusRequest(String toolUseId, String agentPath, String agentId) {
+            this(toolUseId, agentPath, agentId, null, null);
+        }
     }
 
     record StatusResult(

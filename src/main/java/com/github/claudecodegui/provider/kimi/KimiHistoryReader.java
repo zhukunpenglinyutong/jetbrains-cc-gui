@@ -438,15 +438,10 @@ public class KimiHistoryReader {
                             callId = "kimi-tool-" + (++counter);
                         }
                         String content = extractToolResultContent(event.get("result"));
-                        if (content.isBlank()) {
-                            continue;
-                        }
-                        boolean isError = false;
+                        boolean isError = hasErrorFlag(event);
                         if (event.has("result") && event.get("result").isJsonObject()) {
                             JsonObject result = event.getAsJsonObject("result");
-                            if (result.has("error") && !result.get("error").isJsonNull()) {
-                                isError = true;
-                            }
+                            isError |= hasErrorFlag(result);
                         }
                         messages.add(HistoryMessages.toolResult(
                                 callId, truncate(content, MAX_TOOL_RESULT_CHARS), isError));
@@ -519,6 +514,13 @@ public class KimiHistoryReader {
             }
         }
         return sb.toString();
+    }
+
+    private static boolean hasErrorFlag(JsonObject value) {
+        JsonElement error = value.get("error");
+        return Boolean.parseBoolean(text(value, "isError")) || Boolean.parseBoolean(text(value, "is_error"))
+                || (error != null && !error.isJsonNull()
+                && (!error.isJsonPrimitive() || !error.getAsJsonPrimitive().isBoolean() || error.getAsBoolean()));
     }
 
     private static String extractToolResultContent(JsonElement result) {

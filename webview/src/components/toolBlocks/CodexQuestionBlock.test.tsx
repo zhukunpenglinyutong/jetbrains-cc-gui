@@ -12,11 +12,19 @@ it('displays a read-only question and answer without raw protocol text or HTML e
     options: [{ label: 'A' }, { label: 'B' }, { label: 'C' }] }], answers: { q: '<script>custom answer</script>' } }} />);
   expect(screen.getByText('Choose a test answer.')).toBeTruthy();
   expect(screen.getByText('B')).toBeTruthy();
-  expect(screen.getByText('<script>custom answer</script>', { exact: false })).toBeTruthy();
+  expect(document.querySelector('summary')?.textContent).toContain('<script>custom answer</script>');
+  expect(document.querySelector('.codex-question-record-answer')?.textContent).toContain('<script>custom answer</script>');
   expect(document.querySelector('script')).toBeNull();
   expect(document.querySelector('button, input, textarea')).toBeNull();
-  expect(screen.getByText('Request User Input Async')).toBeTruthy();
-  expect(screen.queryByText('Codex questions')).toBeNull();
+  expect(screen.getByText('Codex questions')).toBeTruthy();
+  expect(document.querySelector('details')?.open).toBe(false);
+});
+
+it('omits secret answers from both the summary and the expanded record', () => {
+  const { container } = render(<CodexQuestionBlock input={{ questions: [
+    { id: 'secret', question: 'Private value', isSecret: true },
+  ], answers: { secret: 'sensitive-response' } }} />);
+  expect(container.textContent).not.toContain('sensitive-response');
 });
 
 it('uses ordinary markdown for multiple questions and keeps structured option labels and descriptions literal', () => {
@@ -27,13 +35,14 @@ it('uses ordinary markdown for multiple questions and keeps structured option la
     ] },
     { id: 'comment', question: 'Any extra **details**?', options: [] },
   ] }} />);
+  container.querySelector('summary')?.click();
   expect(container.querySelectorAll('.markdown-content strong')).toHaveLength(2);
   expect(container.querySelector('.markdown-content code')?.textContent).toBe('config.toml');
   expect(screen.getAllByRole('listitem').map(item => item.textContent?.trim())).toEqual([
     'A — Use the existing settings.', '<script>option</script> — <img src=x onerror=alert(1)>',
   ]);
   expect(container.querySelector('script, img')).toBeNull();
-  expect(screen.getAllByText('Request User Input Async')).toHaveLength(1);
+  expect(screen.getAllByText('Codex questions')).toHaveLength(1);
   expect(container.querySelector('.task-details-accordion')).toBeNull();
 });
 

@@ -1024,6 +1024,8 @@ export interface ChatInputBoxHandle {
 export interface ChatInputBoxProps {
   /** Whether loading */
   isLoading?: boolean;
+  /** Tasks that remain stoppable between replies while sending is available. */
+  backgroundTaskCount?: number;
   /** Current model */
   selectedModel?: string;
   /** Current permission mode */
@@ -1149,6 +1151,8 @@ export interface ChatInputBoxProps {
   messageQueue?: QueuedMessage[];
   /** Remove message from queue callback */
   onRemoveFromQueue?: (id: string) => void;
+  /** Send the selected message now, interrupting any active turn. */
+  onSendFromQueue?: (id: string) => void;
   /**
    * Edit queued message callback: removes the message from the queue and
    * restores its content and attachments into the input draft.
@@ -1156,6 +1160,12 @@ export interface ChatInputBoxProps {
   onEditFromQueue?: (id: string) => void;
   /** Reorder message queue callback (orderedIds[0] executes first) */
   onReorderQueue?: (orderedIds: string[]) => void;
+  /** Put a `steered-failed` row back in the queue as `queued` (in place) */
+  onRequeue?: (id: string) => void;
+  /** Inject a queued row into the running turn */
+  onSteer?: (id: string) => void;
+  /** Whether the live runtime accepts steers (capability gate, design §2.1) */
+  canSteer?: boolean;
 
   /** Whether auto open file is enabled */
   autoOpenFileEnabled?: boolean;
@@ -1177,6 +1187,8 @@ export interface ButtonAreaProps {
   hasInputContent?: boolean;
   /** Whether in conversation */
   isLoading?: boolean;
+  /** Stop action offered in place of the disabled Send button between replies. */
+  backgroundStopLabel?: string;
   /** Whether enhancing prompt */
   isEnhancing?: boolean;
   /** Current model */

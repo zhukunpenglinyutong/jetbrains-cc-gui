@@ -147,6 +147,8 @@
     "currentModel": "Current model: {{model}}",
     "removeAttachment": "Remove attachment",
     "queue": {
+      "sendNow": "Send now (stops the current response)",
+      "sendNowLabel": "Send queued message {{position}} now",
       "edit": "Edit queued message",
       "remove": "Remove from queue",
       "editLabel": "Edit queued message {{position}}",
@@ -155,7 +157,35 @@
       "reorderHint": "Drag to reorder, or focus and use arrow keys",
       "mergedIntoDraft": "Queued message added to the current draft",
       "attachmentsNotRestored": "Attachments from the queued message were not restored",
-      "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue"
+      "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue",
+      "steerNow": "Insert into the running turn",
+      "steerLabel": "Steer message {{position}}",
+      "steering": "Inserting into this turn…",
+      "steered": "Inserted into this turn",
+      "requeueNow": "Put back in the queue",
+      "requeueConfirm": "This message may already have been executed. Putting it back in the queue can run it a second time. Continue?",
+      "steer": "Insert into the running turn",
+      "requeue": "Put back in the queue",
+      "requeueLabel": "Requeue message {{position}}"
+    },
+    "steer": {
+      "badgeDeferred": "Started a separate turn",
+      "badgeUnconfirmed": "Sent, not confirmed",
+      "badgeSteered": "Inserted into this turn",
+      "badgePending": "Inserting into this turn…",
+      "undelivered": "A steered message was not delivered. It stays in the queue so you can send it again.",
+      "rejected": {
+        "no_active_turn": "There is no running turn to insert this message into.",
+        "session_mismatch": "The session changed before this message could be inserted.",
+        "runtime_closed": "The Claude runtime closed before this message could be inserted.",
+        "unsupported_cli_version": "This Claude CLI version cannot insert messages into a running turn.",
+        "invalid_steer_id": "The insert request was rejected as malformed.",
+        "invalid_session": "The session was not ready for this insert.",
+        "attachment_limit": "Too many attachments to insert into a running turn (limit 10).",
+        "message_too_large": "This message is too large to insert into a running turn.",
+        "unsupported_provider": "This provider cannot insert messages into a running turn.",
+        "duplicate_steer_id": "This message was already steered into the running turn."
+      }
     },
     "closePreview": "Close preview",
     "loadingDropdown": "Loading...",
@@ -186,13 +216,20 @@
       "tooltipWindow": "{{period}} · {{percent}} used",
       "tooltipReset": "Resets: {{value}} (local time)",
       "clickToSwitch": "Click period label to switch window",
-      "worstHint": "Dot shows worst window ({{color}})",
-      "paceColors": {
-        "green": "green",
-        "yellow": "yellow",
-        "red": "red",
-        "neutral": "unknown"
+      "remaining": "Left",
+      "status": {
+        "fast": "Fast usage",
+        "steady": "On track",
+        "slow": "Slow usage",
+        "low": "Low quota",
+        "empty": "Exhausted",
+        "unused": "Unused",
+        "unknown": "Pace unknown",
+        "stale": "Last reading"
       },
+      "resetIn": "Resets in {{time}}",
+      "forecast": "At this rate, quota runs out in about {{time}}, {{early}} before reset.",
+      "updated": "Updated {{time}}",
       "stale": "Data may be outdated (refresh failed)"
     },
     "noMatchingFiles": "No matching files",
@@ -242,6 +279,12 @@
     "attachmentsUploaded": "[Attachments Uploaded]",
     "streamingConnected": "{{provider}} connected, understanding your question",
     "showEarlierMessages": "Show {{count}} earlier messages",
+    "directory": {
+      "earlier": "Load earlier turns",
+      "title": "Question directory",
+      "search": "Search questions",
+      "return": "Turn {{number}} · Back to latest messages"
+    },
     "showEarlierTurns": "Show {{count}} earlier turns ({{remaining}} loaded turns remaining)",
     "loadEarlierTurns": "Load {{count}} earlier turns from disk ({{remaining}} of {{total}} remaining)",
     "loadingEarlierTurns": "Loading earlier turns...",
@@ -278,7 +321,6 @@
       "nativeInProgress": "Compacting context",
       "nativeFailed": "Compaction failed",
       "nativeInterrupted": "Compaction interrupted",
-      "writerOccupied": "This conversation's native write lock is occupied. It may be held by this plugin's runtime or another Codex process. Check whether the conversation is still loaded in another window or in the background.",
       "manual": "Manual",
       "auto": "Automatic",
       "timeUnknown": "Time unavailable",
@@ -685,10 +727,10 @@
         "autoUnavailable": "No CLI is available right now. Switch to Manual to pick one."
       },
       "bashGroupCollapsed": {
-        "label": "Collapse batch commands by default",
-        "enabled": "Enabled",
-        "disabled": "Disabled",
-        "hint": "Applies to batch command groups from all CLIs. When enabled, groups show only their title and execution status by default; click the title to expand the command list. When disabled, groups expand by default. Changes apply immediately; manually expanded or collapsed groups keep their state."
+        "label": "Collapse tool summaries by default",
+        "hint": "Applies to every CLI. When off, the latest group stays open until the next one starts. Manual choices take precedence.",
+        "enabled": "On",
+        "disabled": "Off"
       },
       "editGroupCollapsed": {
         "label": "Collapse batch file edits by default",
@@ -761,6 +803,12 @@
         "label": "Permission & Question Dialog Timeout",
         "unit": "seconds",
         "hint": "Set the timeout for Claude question dialogs and permission request dialogs (30~3600 seconds). After timeout, the dialog will close automatically and Claude will continue."
+      },
+      "ideBackground": {
+        "label": "Use IDEA background image",
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "hint": "Show the IDEA background image in chat. If no image is set, use the chat background color."
       },
       "chatBgColor": {
         "label": "Chat Background",
@@ -837,7 +885,45 @@
       "idleReapDisabled": "Disabled"
     },
     "cli": {
-      "hint": "These CLIs must be installed and configured in your system terminal. The plugin only detects installation status and version — it will never install them for you. Confirm each CLI works in the terminal before coming back here to use it.",
+      "hint": "Install and configure CLIs in your terminal. Homebrew installations of Codex support one-click updates.",
+      "update": {
+        "auto": "Show update reminders in chat (check every 6 hours)",
+        "check": "Check for updates",
+        "available": "CLI update available",
+        "how": "How to update",
+        "skip": "Skip this version",
+        "later": "Remind me in 24 hours",
+        "current": "No stable release newer than v{{version}}",
+        "failed": "Could not check for updates. Try again later.",
+        "guide": "Versions come from npm. Other channels may lag. Once tasks finish, update in your terminal using the original installation method.",
+        "newRelease": "{{name}} update available",
+        "now": "Update now",
+        "after": "Update after reply",
+        "cancelQueue": "Cancel update",
+        "more": "More update options",
+        "details": "Update details",
+        "disable": "Turn off update reminders",
+        "settings": "CLI settings",
+        "restore": "Restore reminders",
+        "queued": "Update queued",
+        "wait": "Starts when the reply finishes",
+        "checking": "Checking {{name}}",
+        "installing": "Installing {{name}}",
+        "steps": {
+          "checking": "Check source and version",
+          "installing": "Download and install Codex CLI",
+          "verifying": "Verify new version"
+        },
+        "updateFailed": "Homebrew could not complete the update. Try again or see details.",
+        "verifying": "{{name}} · Verifying new version",
+        "updated": "{{name}} updated",
+        "nextLaunch": "v{{version}} · Applies on next CLI launch",
+        "installFailed": "{{name}} update failed",
+        "busy": "Codex is busy. Try again later.",
+        "changed": "The installation changed. Check again.",
+        "verifyFailed": "Could not verify the new version. Retry or see details.",
+        "brewGuide": "Homebrew will update Codex. Your chat and draft stay open. The new version takes effect the next time the CLI starts."
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1030,7 +1116,8 @@
       "hint": "This setting only affects Codex process sandboxing and does not change Claude Code permission behavior.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "Suggest Mode uses read-only access and asks before file edits. Your saved choice ({{mode}}) may change when you switch modes."
     },
     "commit": {
       "title": "Commit AI",
@@ -1717,6 +1804,21 @@
     }
   },
   "history": {
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "lastWeek": "Last 7 days",
+    "lastMonth": "Last 30 days",
+    "older": "Older",
+    "all": "All",
+    "favorites": "Favorites",
+    "recent": "Recent",
+    "messages": "Most messages",
+    "size": "Largest file",
+    "filterType": "Filter by session type",
+    "sortGroup": "Sort within each group",
+    "current": "Current",
+    "moreActions": "More actions",
+    "copyId": "Copy session ID",
     "confirmDirectoryTitle": "Open session in another directory?",
     "confirmDirectoryMessage": "Commands and file changes will run in the directory shown below.",
     "executionDirectory": "Run in",
@@ -1750,7 +1852,7 @@
     "totalSessionsOnly": "{{count}} sessions",
     "messageCount": "{{count}} messages",
     "messageCountUnknown": "Message count unavailable",
-    "searchPlaceholder": "Search session titles...",
+    "searchPlaceholder": "Search by title or ID",
     "noSearchResults": "No matching sessions found",
     "tryOtherKeywords": "Try other search keywords",
     "deepSearchTooltip": "Deep Search (clear cache and reload)",
@@ -1811,6 +1913,14 @@
     "deleteFailed": "Failed to delete the session. Please try again."
   },
   "permission": {
+    "waiting": {
+      "question": "Waiting for your answer",
+      "permission": "Waiting for permission",
+      "plan": "Waiting for plan approval",
+      "queued": "Queued: {{count}}"
+    },
+    "timedOut": "Timed out",
+    "allowSession": "Allow for this session",
     "dialogTitle": "Permission Request",
     "allow": "Allow Once",
     "allowAlways": "Always Allow",
@@ -1862,6 +1972,8 @@
     "answerNotSent": "Your answer to the Codex question was not sent because another chat is open now. Return to that chat and send the answer again."
   },
   "planApproval": {
+    "sendFeedback": "Send feedback",
+    "revise": "Request changes",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -2221,6 +2333,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "Overwrite file",
     "browserAccessHint": {
       "title": "This browser error happened outside CC GUI",
       "description": "An external browser tool could not access the page. This is not a CC GUI error.",
@@ -2263,6 +2376,7 @@
     "listFiles": "List Files",
     "findFile": "Find File",
     "todoList": "Todo List",
+    "previewOnly": "Preview only",
     "editFileTitle": "Edit File",
     "clickToOpen": "Click to open {{filePath}}",
     "refreshFileInIdea": "Refresh file in IDEA",
@@ -2281,6 +2395,23 @@
     "editLocationsSuffix": " more",
     "filePath": "File path:",
     "unknownTool": "Unknown tool",
+    "activity": {
+      "imageUnavailable": "Preview unavailable. Check that the original image is still accessible.",
+      "command": "{{count}} commands",
+      "search": "{{count}} searches",
+      "read": "{{count}} reads",
+      "write": "{{count}} writes",
+      "image": "{{count}} screenshots",
+      "command_one": "{{count}} command",
+      "search_one": "{{count}} search",
+      "read_one": "{{count}} read",
+      "write_one": "{{count}} write",
+      "image_one": "{{count}} screenshot",
+      "collapse": "Collapse group",
+      "expand": "Expand and keep open",
+      "pinned": "Kept open",
+      "unknown": "No recorded result"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",
@@ -2719,8 +2850,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex read-only sandbox + approval_policy=on-request – prompts before file edits; read-only commands can run without a prompt, and some shell writes may be denied directly.",
+      "description": "Safest option. Prompts before file edits; read-only commands run without a prompt and some shell writes may be denied directly."
     },
     "plan": {
       "label": "Plan Mode",

@@ -57,6 +57,31 @@ const getTurnUsage = (message: ClaudeMessage): Record<string, number> | undefine
   (message.raw as Record<string, unknown> | undefined)?.turnUsage as Record<string, number> | undefined;
 
 describe('reconstructTurnMetadata', () => {
+  it('combines usage across a folded steer and measures from the original prompt', () => {
+    const messages = [
+      userPrompt('question', '2026-07-08T10:00:00Z'),
+      assistantMsg({ id: 'a', timestamp: '2026-07-08T10:00:01Z', usage: { output_tokens: 2 } }),
+      { ...userPrompt('steer'), raw: { steered: true, steerId: 'attempt', timestamp: '2026-07-08T10:00:02Z' } },
+      assistantMsg({ id: 'b', timestamp: '2026-07-08T10:00:03Z', usage: { output_tokens: 3 } }),
+    ];
+    const result = reconstructTurnMetadata(messages);
+    expect(result[1]).toBe(messages[1]);
+    expect(result[3].durationMs).toBe(3000);
+    expect(getTurnUsage(result[3])?.output_tokens).toBe(5);
+  });
+
+  it('treats a top-level steered row as part of the running turn', () => {
+    const messages = [
+      userPrompt('question', '2026-07-08T10:00:00Z'),
+      assistantMsg({ id: 'a', timestamp: '2026-07-08T10:00:01Z', usage: { output_tokens: 2 } }),
+      { ...userPrompt('steer', '2026-07-08T10:00:02Z'), steered: true, raw: { steered: false, steerId: 'attempt' } },
+      assistantMsg({ id: 'b', timestamp: '2026-07-08T10:00:03Z', usage: { output_tokens: 3 } }),
+    ];
+    const result = reconstructTurnMetadata(messages);
+    expect(result[3].durationMs).toBe(3000);
+    expect(getTurnUsage(result[3])?.output_tokens).toBe(5);
+  });
+
   it('stamps durationMs on the last assistant message of a settled turn', () => {
     const messages = [
       userPrompt('fix the bug', '2026-07-08T10:00:00.000Z'),

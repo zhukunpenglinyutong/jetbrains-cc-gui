@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import { snapshotQuotes, expandQuoteTokens } from '../utils/quoteRegistry';
+import { expandQuoteTokens, restoreQuotes, snapshotQuotes } from '../utils/quoteRegistry';
 import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetadata, FileTagInfo } from '../types.js';
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
@@ -38,6 +38,8 @@ export interface UseSubmitHandlerOptions {
   promptCompletion: CompletionLike;
   dollarCommandCompletion: CompletionLike;
   recordInputHistory: (text: string) => void;
+  /** Put cleared text back when the transcript changed before the deferred handoff. */
+  restoreText?: (content: string) => void;
   onSubmit?: ChatInputBoxProps['onSubmit'];
   onInstallSdk?: () => void;
   addToast?: (message: string, type: 'info' | 'warning' | 'error' | 'success') => void;
@@ -75,6 +77,7 @@ export function useSubmitHandler({
   promptCompletion,
   dollarCommandCompletion,
   recordInputHistory,
+  restoreText,
   onSubmit,
   onInstallSdk,
   addToast,
@@ -187,12 +190,19 @@ export function useSubmitHandler({
     if (submittingRef.current) return;
     submittingRef.current = true;
     const transcript = getTranscriptIdentity();
+    const quotes = snapshotQuotes(content);
     if (!reviews) clearSubmittedDraft();
     setTimeout(() => {
       submittingRef.current = false;
-      // A matching clear retires this draft along with the old queue. If
-      // cleanup is still pending, keep it with the old queue in case it fails.
-      if (getTranscriptIdentity() !== transcript) return;
+      // A matching clear retires this send along with the old queue; only its text
+      // returns to the input. If cleanup is still pending, keep it with the old queue.
+      if (getTranscriptIdentity() !== transcript) {
+        if (!reviews) {
+          restoreQuotes(quotes);
+          restoreText?.(content);
+        }
+        return;
+      }
       if (reviews && reviewSubmission?.isCurrent && !reviewSubmission.isCurrent()) return;
       const submit = latestSubmit.current ?? onSubmit;
       if (getSessionTransitionPending()) {
@@ -227,6 +237,7 @@ export function useSubmitHandler({
     promptCompletion,
     dollarCommandCompletion,
     recordInputHistory,
+    restoreText,
     onSubmit,
     onInstallSdk,
     addToast,

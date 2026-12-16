@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /**
  * Shared bridge marker protocol used by CLI providers (Grok / Kimi / OpenCode).
  * Java MarkerCliBridge parses these lines into MessageCallback events.
@@ -37,6 +39,30 @@ export function endStream() {
   console.log('[MESSAGE_END]');
 }
 
+export function anonymousToolId() {
+  return 'tool-' + randomUUID();
+}
+
+// Keep missing IDs local to one stream. Never guess between parallel calls.
+export function createToolIds() {
+  const pending = new Map();
+  return {
+    start(id, name) {
+      if (typeof id === 'string' && id.trim()) return id;
+      const generated = anonymousToolId();
+      pending.set(generated, name);
+      return generated;
+    },
+    finish(id, name) {
+      if (typeof id === 'string' && id.trim()) return id;
+      const matches = [...pending].filter(([, tool]) => !name || !tool || tool === name);
+      if (matches.length !== 1) return undefined;
+      pending.delete(matches[0][0]);
+      return matches[0][0];
+    },
+  };
+}
+
 /**
  * Emit Claude-compatible tool_use / tool_result MESSAGE markers.
  */
@@ -48,7 +74,7 @@ export function emitToolUseMessage({ id, name, input }) {
       content: [
         {
           type: 'tool_use',
-          id: id || 'tool-1',
+          id: id || anonymousToolId(),
           name: name || 'tool',
           input: input && typeof input === 'object' ? input : {},
         },
@@ -66,7 +92,7 @@ export function emitToolResultMessage({ toolUseId, content, isError = false }) {
       content: [
         {
           type: 'tool_result',
-          tool_use_id: toolUseId || 'tool-1',
+          tool_use_id: toolUseId || 'unmatched-' + randomUUID(),
           is_error: Boolean(isError),
           content: text,
         },

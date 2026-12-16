@@ -1,0 +1,241 @@
+package com.github.claudecodegui.session;
+
+import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
+import com.google.gson.JsonObject;
+import com.intellij.openapi.diagnostic.Logger;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+
+/**
+ * Orchestrates one steer attempt for the bound session.
+ *
+ * <p>Holds the in-flight records keyed by the webview attempt id, dispatches to
+ * {@link ClaudeSDKBridge#steerLive} and normalises the daemon answer through
+ * {@link SteerReceiptMapper} before publishing a receipt. The receipt is the
+ * only thing that settles the webview row, so every exit path publishes one.
+ *
+ * <p>The daemon {@code done} line is not a delivery confirmation: an accepted
+ * steer stays recorded here until a later authoritative receipt arrives or the
+ * session is replaced.
+ */
+public class SessionSteerService {
+
+    private static final Logger LOG = Logger.getInstance(SessionSteerService.class);
+
+    /** Provider ids that can inject a steer into a live turn. */
+    private static final String CLAUDE_PROVIDER = "claude";
+
+    private final ClaudeSDKBridge claudeSDKBridge;
+    private final Consumer<JsonObject> receiptSink;
+
+    /** In-flight attempts by webview attempt id. */
+    private final Map<String, PendingSteer> pending = new ConcurrentHashMap<>();
+
+    /**
+     * One dispatched attempt. Kept after acceptance so a retry under the same id
+     * cannot enqueue a second copy, and dropped when the attempt is rejected or
+     * its session is replaced.
+     */
+    static final class PendingSteer {
+        final String steerId;
+        final String sessionId;
+        final String runtimeSessionEpoch;
+
+        PendingSteer(String steerId, String sessionId, String runtimeSessionEpoch) {
+            this.steerId = steerId;
+            this.sessionId = sessionId;
+            this.runtimeSessionEpoch = runtimeSessionEpoch;
+        }
+    }
+
+    public SessionSteerService(ClaudeSDKBridge claudeSDKBridge, Consumer<JsonObject> receiptSink) {
+        this.claudeSDKBridge = claudeSDKBridge;
+        this.receiptSink = receiptSink;
+    }
+
+    /**
+     * Inject a steer into the live turn of the bound session.
+     *
+     * @param provider            current session provider
+     * @param sessionId           bound session id
+     * @param runtimeSessionEpoch epoch the request was captured under
+     * @param steerId             webview attempt id, echoed back unchanged
+     * @param text                user text with references already resolved
+     * @param attachments         optional attachments
+     * @return completion of the dispatch attempt
+     */
+    public CompletableFuture<Void> steer(
+            String provider,
+            String sessionId,
+            String runtimeSessionEpoch,
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments
+    ) {
+        if (!CLAUDE_PROVIDER.equals(provider)) {
+            LOG.info("[SessionSteerService] Rejecting steer: provider=" + provider + " cannot steer");
+            return CompletableFuture.completedFuture(
+                    publish(rejected(sessionId, steerId, "unsupported_provider")));
+        }
+        if (sessionId == null || sessionId.isBlank()) {
+            return CompletableFuture.completedFuture(
+                    publish(rejected(sessionId, steerId, "invalid_session")));
+        }
+        if (claudeSDKBridge == null) {
+            // No provider bridge is wired (tests, or a session created without one).
+            LOG.info("[SessionSteerService] Rejecting steer: no Claude bridge");
+            return CompletableFuture.completedFuture(
+                    publish(rejected(sessionId, steerId, "runtime_closed")));
+        }
+        if (isInFlight(steerId, sessionId)) {
+            // Same attempt id already dispatched for this session. Re-enqueueing
+            // it would run the prompt twice, but returning silently would leave
+            // the webview row with no terminal receipt: the caller re-steered an
+            // id the host already took, so answer it as a duplicate rather than
+            // dropping the request. The original attempt's own receipt still
+            // settles the row it belongs to.
+            LOG.info("[SessionSteerService] Duplicate steer attempt " + steerId + " is already in flight");
+            return CompletableFuture.completedFuture(
+                    publish(rejected(sessionId, steerId, "duplicate_steer_id")));
+        }
+
+        pending.put(steerId, new PendingSteer(steerId, sessionId, runtimeSessionEpoch));
+        CompletableFuture<JsonObject> dispatch = claudeSDKBridge.steerLive(
+                steerId, text, attachments, sessionId, runtimeSessionEpoch);
+        if (dispatch == null) {
+            pending.remove(steerId);
+            return CompletableFuture.completedFuture(
+                    publish(rejected(sessionId, steerId, "runtime_closed")));
+        }
+        return dispatch.handle((result, error) -> {
+            if (error != null) {
+                LOG.warn("[SessionSteerService] steer dispatch failed: " + error.getMessage());
+                pending.remove(steerId);
+                publish(rejected(sessionId, steerId, "runtime_closed"));
+                return null;
+            }
+            SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
+            if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
+                // A reject means the daemon never took it: drop the record so a
+                // re-steer under the same id (R2-1) is dispatched normally.
+                pending.remove(steerId);
+            }
+            if (outcome.isUnconfirmed()) {
+                // The daemon call timed out and was not cancelled, so the steer
+                // may still be on its way. Keep the record and report an
+                // unconfirmed accept: the row stays in the steering state until
+                // an authoritative receipt or the turn end settles it.
+                LOG.info("[SessionSteerService] daemon did not answer in time for steer " + steerId);
+            }
+            publish(fromOutcome(sessionId, steerId, result, outcome));
+            return null;
+        });
+    }
+
+    /**
+     * Release the in-flight record for an attempt that reached a terminal
+     * receipt (folded / undelivered / rejected).
+     *
+     * <p>Without this an accepted attempt would stay recorded until the session
+     * was replaced, so a long session accumulates one record per steer and a
+     * later attempt under the same id is mistaken for a duplicate.
+     *
+     * @param steerId the attempt id named by the receipt, may be null
+     */
+    public void onTerminalReceipt(String steerId) {
+        if (steerId == null || steerId.isEmpty()) {
+            return;
+        }
+        if (pending.remove(steerId) != null) {
+            LOG.info("[SessionSteerService] Released settled steer " + steerId);
+        }
+    }
+
+    /**
+     * Forget every in-flight attempt. Called when the session is replaced: a
+     * record must never outlive the session it was steered into.
+     *
+     * @param sessionId the newly bound session id, or null when clearing
+     */
+    public void onSessionReplaced(String sessionId) {
+        if (pending.isEmpty()) {
+            return;
+        }
+        List<String> stale = new ArrayList<>();
+        for (Map.Entry<String, PendingSteer> entry : pending.entrySet()) {
+            if (sessionId == null || !sessionId.equals(entry.getValue().sessionId)) {
+                stale.add(entry.getKey());
+            }
+        }
+        for (String steerId : stale) {
+            pending.remove(steerId);
+        }
+        if (!stale.isEmpty()) {
+            LOG.info("[SessionSteerService] Dropped " + stale.size() + " pending steer(s) on session change");
+        }
+    }
+
+    /** Number of in-flight attempts, for tests and diagnostics. */
+    int pendingCount() {
+        return pending.size();
+    }
+
+    private boolean isInFlight(String steerId, String sessionId) {
+        PendingSteer record = steerId != null ? pending.get(steerId) : null;
+        return record != null && record.sessionId.equals(sessionId);
+    }
+
+    private Void publish(JsonObject receipt) {
+        try {
+            receiptSink.accept(receipt);
+        } catch (RuntimeException e) {
+            LOG.warn("[SessionSteerService] Failed to publish steer receipt: " + e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * Build the receipt from a mapped outcome. A reject carries the daemon's
+     * reason; an accept carries the assigned CLI uuid when the daemon named one.
+     */
+    private static JsonObject fromOutcome(
+            String sessionId, String steerId, JsonObject result, SteerReceiptMapper.Outcome outcome) {
+        JsonObject receipt = base(sessionId, steerId, outcome.getStatus());
+        if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
+            receipt.addProperty("reason", outcome.getReason());
+            return receipt;
+        }
+        String steerUuid = stringField(result, "steerUuid");
+        if (steerUuid != null && !steerUuid.isEmpty()) {
+            receipt.addProperty("steerUuid", steerUuid);
+        }
+        return receipt;
+    }
+
+    private static JsonObject rejected(String sessionId, String steerId, String reason) {
+        JsonObject receipt = base(sessionId, steerId, SteerReceiptMapper.REJECTED);
+        receipt.addProperty("reason", reason);
+        return receipt;
+    }
+
+    private static JsonObject base(String sessionId, String steerId, String status) {
+        JsonObject receipt = new JsonObject();
+        receipt.addProperty("steerId", steerId != null ? steerId : "");
+        receipt.addProperty("sessionId", sessionId != null ? sessionId : "");
+        receipt.addProperty("status", status);
+        return receipt;
+    }
+
+    private static String stringField(JsonObject object, String name) {
+        if (object == null || !object.has(name) || object.get(name).isJsonNull()
+                || !object.get(name).isJsonPrimitive()) {
+            return null;
+        }
+        return object.get(name).getAsString();
+    }
+}

@@ -21,6 +21,12 @@ import {
 let cachedQueryFn = null;
 const FOLLOW_UP_ACTIVITY_EVENT = 'claude_follow_up_activity';
 
+// Registered by persistent-query-service to avoid importing steer-service in a cycle.
+let steerObserver = null;
+export function setSteerObserver(fn) {
+  steerObserver = typeof fn === 'function' ? fn : null;
+}
+
 import { withExecutionScope } from '../../utils/execution-scope.js';
 import { claudeCliSdkOptions } from '../../utils/claude-cli-path.js';
 
@@ -101,6 +107,24 @@ export function emitTaskEvent(sessionId, taskMsg, runtimeSessionEpoch = null) {
   emitDaemonEvent('task_event', sessionId, { taskEvent: taskMsg, runtimeSessionEpoch });
 }
 
+/** Java routes receipts by session ID, which can arrive after a command's terminal frame. */
+export function emitSteerResult(runtime, receipt) {
+  const payload = { ...receipt, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
+  if (runtime.sessionId || !runtime.turnSink) {
+    emitDaemonEvent('steer_result', runtime.sessionId, payload);
+  } else {
+    (runtime.pendingSteerReceipts ||= []).push(payload);
+  }
+}
+
+function flushSteerReceipts(runtime) {
+  if (!runtime.pendingSteerReceipts) return;
+  for (const receipt of runtime.pendingSteerReceipts) {
+    emitDaemonEvent('steer_result', runtime.sessionId, receipt);
+  }
+  runtime.pendingSteerReceipts = null;
+}
+
 /** Deliver follow-up events in transcript order, independently of the daemon request ID. */
 function emitInterTurnOutput(runtime, event, payload = {}) {
   const details = { ...payload, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
@@ -119,6 +143,9 @@ function emitInterTurnOutput(runtime, event, payload = {}) {
 /** Release buffered follow-up output after the foreground send's terminal markers. */
 export function finishForegroundTurn(runtime) {
   runtime.turnSink = null;
+  // A failed or stalled turn can end without init. Preserve its terminal
+  // events without attributing them to a session published by a later turn.
+  flushSteerReceipts(runtime);
   const pending = runtime.pendingInterTurnEvents;
   runtime.pendingInterTurnEvents = null;
   if (!runtime.sessionId || !pending) return;
@@ -340,6 +367,7 @@ export function registerRuntimeSession(runtime, sessionId, callbacks) {
     }
   }
   runtime.pendingTaskEvents = [];
+  flushSteerReceipts(runtime);
   const pending = runtime.pendingInterTurnEvents;
   const first = pending?.[0];
   if (first?.event === FOLLOW_UP_ACTIVITY_EVENT && first.details.active) {
@@ -446,6 +474,13 @@ async function createRuntime(requestContext, callbacks) {
     // has not. readerProgress: ticks per message the perpetual reader routes.
     cliTurnInFlight: false,
     readerProgress: 0,
+    // Steer bookkeeping. pendingSteers maps CLI uuid -> pending steer record;
+    // steerWindowOpen gates injection to the active foreground turn.
+    // (settledSteerUuids is created lazily by steer-service.ensureSteerMaps.)
+    pendingSteers: new Map(),
+    // UUIDs whose separate CLI results must drain before opening another sink.
+    followUpSteers: new Map(),
+    steerWindowOpen: false,
     // Async Agent/Task sidechains may continue after the foreground result.
     // The idle reaper must wait for their terminal notifications.
     backgroundTaskIds: new Set(),
@@ -516,6 +551,21 @@ async function createRuntime(requestContext, callbacks) {
 }
 
 /**
+ * A refused cancel means the CLI took the steer as its next turn, which
+ * announces itself within milliseconds. A reservation that never starts must
+ * not hold every later send.
+ */
+export const UNSTARTED_STEER_GRACE_MS = 30_000;
+
+function releaseUnstartedFollowUpSteers(runtime) {
+  for (const [uuid, record] of runtime.followUpSteers ?? []) {
+    if (record?.started || Date.now() - (record?.reservedAt ?? 0) < UNSTARTED_STEER_GRACE_MS) continue;
+    runtime.followUpSteers.delete(uuid);
+    console.warn('[LIFECYCLE] steer ' + uuid + ' never started after its cancel was refused; releasing the next send');
+  }
+}
+
+/**
  * Wait until the perpetual reader has drained the SDK pipe and parked on
  * query.next() with no CLI run in flight. Called by executeTurn BEFORE it opens
  * the turn sink and enqueues the user message, so anything still buffered in the
@@ -525,13 +575,15 @@ async function createRuntime(requestContext, callbacks) {
  * sticky "answered my previous message" / one-behind shift (#1410).
  *
  * Quiescence = a full macrotask with no reader progress (the reader is parked on
- * a pending query.next()) AND cliTurnInFlight === false. An idle pipe therefore
+ * a pending query.next()), no CLI output in flight and no reserved steer
+ * results. An idle pipe therefore
  * returns after one macrotask — the CLI would queue our send behind an in-flight
  * run anyway, so this adds no latency on the common path; it only aligns the
  * daemon's accounting with the CLI's actual order. Resolves on quiescence, on
  * dispose (runtime.closed is checked each tick so abort stays responsive and the
  * turn fails fast), or a loud 120s protocol-anomaly backstop so a stuck CLI
- * cannot wedge the daemon silently.
+ * cannot wedge the daemon silently. A steer running as its own turn is not an
+ * anomaly: it holds the gate until its result.
  */
 export async function waitForReaderQuiescent(runtime) {
   if (!runtime || runtime.closed) {
@@ -541,21 +593,25 @@ export async function waitForReaderQuiescent(runtime) {
   const deadline = Date.now() + 120_000;
   let lastProgress = runtime.readerProgress || 0;
   for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, runtime.followUpSteers?.size ? 10 : 0));
     if (runtime.closed) {
       throw runtime.abortRequested ? new Error('Turn aborted')
         : runtime.terminalError || new Error('Runtime closed while waiting for the CLI to become quiet');
     }
+    releaseUnstartedFollowUpSteers(runtime);
     // Normalize: readerProgress is undefined until the reader processes its
     // first message, and undefined !== 0 would otherwise read as perpetual
     // progress and wedge the gate on a fresh/parked reader.
     const progress = runtime.readerProgress || 0;
     const progressed = progress !== lastProgress;
     lastProgress = progress;
-    if (!progressed && !runtime.cliTurnInFlight) {
+    if (!progressed && !runtime.cliTurnInFlight && !runtime.followUpSteers?.size) {
       return;
     }
-    if (Date.now() > deadline) {
+    // A steer running as its own turn holds the gate until its result: opening
+    // a sink earlier would close this question with that answer. The CLI queues
+    // this send behind it anyway, and Stop still ends the wait.
+    if (Date.now() > deadline && !runtime.followUpSteers?.size) {
       console.warn('[LIFECYCLE] waitForReaderQuiescent timed out after 120s'
         + ' (protocol anomaly; proceeding) cliTurnInFlight=' + !!runtime.cliTurnInFlight);
       return;
@@ -782,6 +838,14 @@ export function startPerpetualReader(runtime, callbacks) {
           continue;
         }
 
+        // The reader can pass the result before executeTurn consumes a queued
+        // start. Observe both phases here so later frames cannot win that race.
+        if (mainSession && steerObserver?.(runtime, msg, !!turnSink)) continue;
+        if (!turnSink && mainSession && !runtime.abortRequested && msg?.type === 'command_lifecycle'
+            && msg.state === 'started' && runtime.followUpSteers?.has(msg.command_uuid)) {
+          setFollowUpActivity(runtime, true);
+        }
+
         // Dual-mode routing: check if we're in an active turn or inter-turn period
         if (turnSink) {
           // The reader can drain the next follow-up before executeTurn resumes
@@ -799,7 +863,11 @@ export function startPerpetualReader(runtime, callbacks) {
               console.log('[PERPETUAL_READER] Inter-turn result detected, emitting session_updated for sessionId=' + runtime.sessionId);
             }
             emitInterTurnEvent(runtime);
-            if (!runtime.abortRequested) setFollowUpActivity(runtime, false);
+            // Only confirmed starts own the composer. An unresolved cancel
+            // still guards the next sink, but must not leave the UI busy.
+            const steerRunning = runtime.followUpSteers?.size
+              && [...runtime.followUpSteers.keys()].some(uuid => runtime.settledSteerUuids?.has(uuid));
+            if (!runtime.abortRequested && !steerRunning) setFollowUpActivity(runtime, false);
           }
           // Recent Claude Code terminates a background Agent by injecting a
           // <task-notification> XML into the main session, not as an SDK
@@ -1099,4 +1167,4 @@ export async function cleanupStaleSessionRuntimes(callbacks) {
   return cleanupSessionsFromRegistry((runtime) => disposeRuntime(runtime, callbacks), { waitForDisposal: false });
 }
 
-export { beginRuntimeTurn, endRuntimeTurn, touchRuntime, applyDynamicControls };
+export { beginRuntimeTurn, endRuntimeTurn, touchRuntime, applyDynamicControls, emitDaemonEvent };

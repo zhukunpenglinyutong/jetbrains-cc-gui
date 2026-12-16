@@ -64,6 +64,7 @@ test('Codex Ultra is selected, sent and restored, and disappears for an unsuppor
   await trigger.click();
   await page.getByTestId('model-option-gpt-6-luna').click();
   await expect(trigger).not.toContainText('Ultra');
+  await trigger.click();
   await page.getByTestId('model-config-option-effort').click();
   await expect(page.getByTestId('reasoning-selector-dropdown').getByText('Ultra', { exact: true })).toHaveCount(0);
   await page.getByTestId('reasoning-selector-dropdown').getByText('High', { exact: true }).click();
@@ -116,7 +117,7 @@ test('Claude Ultracode preserves effort and native background work stays visible
   expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(page.viewportSize()!.height);
   await popover.locator('.claude-bg-row').first().click();
   await expect(popover).toContainText('workflow-0');
-  await expect(page.locator('.submit-button:not(.stop-button)')).toBeVisible();
+  await expect(page.locator('.button-area .stop-button')).toHaveAccessibleName(/Stop background tasks/);
   await page.screenshot({ path: testInfo.outputPath('ultracode-background.png'), animations: 'disabled' });
   await popover.getByRole('button', { name: 'Stop background tasks' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__ultraMessages.some((line: string) => line.startsWith('interrupt_session:')))).toBe(true);
@@ -124,6 +125,7 @@ test('Claude Ultracode preserves effort and native background work stays visible
   await page.evaluate(() => window.onTaskEvent?.(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed',
     session_id: 'ultra-claude-session', tasks: [] })));
   await expect(panel).toHaveCount(0);
+  await expect(page.locator('.submit-button:not(.stop-button)')).toBeDisabled();
   await trigger.click();
   await page.getByTestId('model-config-option-ultracode').click();
   await trigger.click();
@@ -133,6 +135,57 @@ test('Claude Ultracode preserves effort and native background work stays visible
     const send = await latestSend(page);
     return [send?.reasoningEffort, send?.claudeUltracode];
   }).toEqual(['low', false]);
+});
+
+test('Claude shows background progress between replies without blocking a new message', async ({ page }) => {
+  await boot(page, 'claude');
+  const editable = page.locator('.input-editable');
+  const action = page.locator('.button-area .submit-button');
+  const originalPlaceholder = await editable.getAttribute('data-placeholder');
+  const updateTasks = (count: number) => page.evaluate(count => {
+    window.onTaskEvent?.(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed',
+      session_id: 'review', tasks: [
+        { task_id: 'observer', task_type: 'monitor_mcp', description: 'Watcher', ambient: true },
+        ...Array.from({ length: count }, (_, i) => ({ task_id: String(i), task_type: 'local_agent', description: 'Review' })),
+      ] }));
+  }, count);
+
+  await page.evaluate(() => {
+    window.setSessionId?.('review');
+    window.showLoading?.('true');
+  });
+  await updateTasks(3);
+  await expect(action).toHaveAccessibleName('Stop generation');
+  await page.evaluate(() => window.showLoading?.('false'));
+  await expect(editable).toHaveAttribute('data-placeholder', /3 background tasks running/);
+  await expect(action).toHaveAccessibleName(/Stop background tasks/);
+  await attachImage(page);
+  await expect(action.locator('.codicon-send')).toBeVisible();
+  await expect(action).toBeEnabled();
+  await page.locator('.attachment-remove').click();
+  await expect(action).toHaveAccessibleName(/Stop background tasks/);
+  await editable.fill('Check the tests too');
+  await expect(action).toBeEnabled();
+  await expect(action.locator('.codicon-send')).toBeVisible();
+  await action.click();
+  await expect.poll(async () => (await latestSend(page))?.text).toBe('Check the tests too');
+  await page.evaluate(() => {
+    window.onStreamStart?.();
+    window.onStreamEnd?.();
+  });
+  await updateTasks(1);
+  await expect(editable).toHaveAttribute('data-placeholder', /1 background task running/);
+  await page.evaluate(() => window.onClaudeFollowUpActivity?.('review', 'true'));
+  await expect(action).toHaveAccessibleName('Stop generation');
+  await page.evaluate(() => window.onClaudeFollowUpActivity?.('review', 'false'));
+  await expect(action).toHaveAccessibleName(/Stop background tasks/);
+  await action.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__ultraMessages
+    .filter((line: string) => line === 'interrupt_session:').length)).toBe(1);
+  await expect(action).toHaveAccessibleName(/Stop background tasks/);
+  await updateTasks(0);
+  await expect(editable).toHaveAttribute('data-placeholder', originalPlaceholder!);
+  await expect(action).toBeDisabled();
 });
 
 test('a new tab without an explicit effort inherits the last-used Max preference', async ({ page }) => {
@@ -180,7 +233,19 @@ async function attachImage(page: Page) {
   await expect(page.locator('.attachment-item')).toHaveCount(1);
 }
 
-test('catalog timeout preserves Ultra and the attached draft until an explicit retry confirms support', async ({ page }) => {
+test('retrying a timed out catalog in the open picker loads the available models', async ({ page }) => {
+  await boot(page, 'codex', true);
+  await page.getByTestId('model-config-trigger').click();
+  const retry = page.getByTestId('model-load-error');
+  await expect(retry).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => { (window as any).__deferUltraCatalog = false; });
+  await retry.click();
+  await expect(page.getByTestId('model-option-gpt-6-luna')).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(await latestSend(page)).toBeNull();
+});
+
+test('reopening the picker after a catalog timeout restores Ultra and preserves the attached draft', async ({ page }) => {
   test.setTimeout(45_000);
   await page.addInitScript(() => {
     window.__INITIAL_TAB_REASONING_EFFORT__ = 'ultra';
@@ -204,7 +269,7 @@ test('catalog timeout preserves Ultra and the attached draft until an explicit r
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('model-selection-state') || '{}').reasoningEffort)).toBe('ultra');
   await page.evaluate(() => { (window as any).__deferUltraCatalog = false; });
   await trigger.click();
-  await retry.click();
+  await expect(page.getByTestId('model-option-gpt-6-luna')).toBeVisible();
   await expect(retry).toHaveCount(0);
   await trigger.click();
   await page.locator('.input-editable').press('Enter');
@@ -248,6 +313,7 @@ test('one legacy background task has Stop and a completion received on another p
   await page.evaluate(() => window.applyBackendTabState?.(JSON.stringify({ provider: 'codex' })));
   await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
   await expect(panel).toHaveCount(0);
+  await expect(page.locator('.button-area .stop-button')).toHaveCount(0);
   await page.evaluate(() => window.onTaskEvent?.(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed',
     source: 'legacy', session_id: 'legacy-session', tasks: [] })));
   await page.evaluate(() => window.applyBackendTabState?.(JSON.stringify({ provider: 'claude' })));
@@ -356,4 +422,34 @@ test('late callbacks from an abandoned transition cannot accept or erase a newer
   }, second);
   await expect(page.getByText('Keep this until the current request succeeds', { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => window.__sessionTransitioning)).toBe(false);
+});
+
+test('opening the model picker must not retry a refused prompt', async ({ page }) => {
+  await boot(page, 'codex');
+  await page.evaluate(() => {
+    const bridge = window as any;
+    const before = bridge.sendToJava;
+    let once = true;
+    bridge.sendToJava = (line: string) => {
+      if (once && line.startsWith('send_message:')) {
+        once = false;
+        throw new Error('refused');
+      }
+      return before(line);
+    };
+  });
+  await page.locator('.input-editable').fill('please wait until retry');
+  await page.locator('.input-editable').press('Enter');
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  expect(await latestSend(page)).toBeNull();
+  await page.getByTestId('model-config-trigger').click();
+  await expect(page.getByTestId('model-option-gpt-6-luna')).toBeVisible();
+  await page.getByTestId('model-config-trigger').click();
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  expect(await latestSend(page)).toBeNull();
+  await page.locator('.message-queue-send-now').click();
+  await expect.poll(async () => (await latestSend(page))?.text).toBe('please wait until retry');
+  await expect(page.locator('.message-queue-item')).toHaveCount(0);
+  expect(await page.evaluate(() => ((window as any).__ultraMessages as string[])
+    .filter(line => line.startsWith('send_message:')).length)).toBe(1);
 });

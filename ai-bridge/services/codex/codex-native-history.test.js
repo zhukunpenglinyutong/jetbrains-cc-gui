@@ -33,6 +33,21 @@ test('native display page loads items, preserves identities and never resumes a 
   assert.equal(page.messages[3].raw.message.content[0].content, 'clean');
   assert.equal(page.messages[2].raw.uuid, 'codex:thread:turn:command');
   assert.deepEqual(calls.map((call) => call.method), ['thread/read', 'thread/turns/list', 'thread/items/list']);
+  const index = await readNativeHistoryPage(read, { threadId: 'thread', promptsOnly: true });
+  assert.deepEqual(index.messages, [page.messages[0]]);
+  assert.equal(index.cursor, page.cursor);
+  assert.deepEqual(index.thread, { id: 'thread' });
+});
+
+test('the directory omits native image payloads and full thread bodies', async () => {
+  const read = async () => ({ thread: { id: 't', turns: [{ id: 'one', items: [
+    { type: 'userMessage', id: 'q', content: [{ type: 'image', url: 'private bytes' }] },
+    { type: 'agentMessage', id: 'a', text: 'private answer' },
+  ] }] } });
+  const index = await readNativeHistoryPage(read, { threadId: 't', readMode: 'full', promptsOnly: true });
+  assert.equal(index.messages.length, 1);
+  assert.deepEqual(index.messages[0].raw.message.content, [{ type: 'image' }]);
+  assert.ok(!JSON.stringify(index).includes('private'));
 });
 
 test('MCP tool errors keep their identity and failure receipt in paginated and full history', async () => {

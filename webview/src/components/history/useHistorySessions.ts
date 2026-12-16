@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import type { TFunction } from 'i18next';
+import { useEffect, useMemo, useState } from 'react';
+import { sumKnownHistoryMessages } from '../../utils/historyMessageCount';
 import type { HistoryData, HistorySessionSummary } from '../../types';
 
 const getComparableTimestamp = (timestamp: string | undefined) => {
@@ -47,35 +47,64 @@ const deduplicateHistorySessions = (sessions: HistorySessionSummary[], nativeHis
   return Array.from(deduplicated.values());
 };
 
-export const useHistorySessions = (historyData: HistoryData | null, searchQuery: string, t: TFunction) => {
-  // Sort and filter sessions: favorited on top (by favorite time descending), unfavorited below (original order)
+export type HistoryOrder = 'recent' | 'messages' | 'size';
+export type HistoryPeriod = 'today' | 'yesterday' | 'lastWeek' | 'lastMonth' | 'older';
+export interface HistoryGroup {
+  period: HistoryPeriod;
+  sessions: HistorySessionSummary[];
+}
+
+function localMidnight(date: Date, daysAgo = 0) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo).getTime();
+}
+
+export function groupHistorySessions(sessions: HistorySessionSummary[], now: Date, order: HistoryOrder) {
+  // Local calendar days, including 23/25-hour daylight saving transitions.
+  const boundaries: [HistoryPeriod, number][] = [
+    ['today', localMidnight(now)],
+    ['yesterday', localMidnight(now, 1)],
+    ['lastWeek', localMidnight(now, 6)],
+    ['lastMonth', localMidnight(now, 29)],
+    ['older', -Infinity],
+  ];
+  const groups: HistoryGroup[] = [];
+  const sorted = sessions.map(session => ({ session, time: getComparableTimestamp(session.lastTimestamp) }))
+    .sort((a, b) => b.time - a.time);
+  let index = 0;
+  for (const { session, time } of sorted) {
+    while (time < boundaries[index][1]) index++;
+    const period = boundaries[index][0];
+    if (groups.at(-1)?.period !== period) groups.push({ period, sessions: [] });
+    groups[groups.length - 1].sessions.push(session);
+  }
+  if (order !== 'recent') {
+    const field = order === 'messages' ? 'messageCount' : 'fileSize';
+    for (const group of groups) {
+      group.sessions.sort((a, b) => (b[field] ?? -1) - (a[field] ?? -1));
+    }
+  }
+  return groups;
+}
+
+export function useHistorySessions(data: HistoryData | null, search: string, favoritesOnly: boolean,
+  entrypoint: string, order: HistoryOrder) {
+  const [today, setToday] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setTimeout(() => setToday(new Date()), localMidnight(today, -1) - Date.now());
+    return () => clearTimeout(timer);
+  }, [today]);
+
+  const all = useMemo(() => deduplicateHistorySessions(data?.sessions ?? [], data?.source === 'native'),
+    [data?.sessions, data?.source]);
+  const entrypoints = useMemo(() => Array.from(new Set(all.map(s => s.entrypoint).filter((e): e is string => !!e))), [all]);
   const sessions = useMemo(() => {
-    const rawSessions = deduplicateHistorySessions(historyData?.sessions ?? [], historyData?.source === 'native');
-
-    // Search filter (case-insensitive)
-    const filteredSessions = searchQuery.trim()
-      ? rawSessions.filter(s =>
-          s.title?.toLowerCase().includes(searchQuery.toLowerCase())
-        )
-      : rawSessions;
-
-    // Separate favorited and unfavorited sessions
-    const favorited = filteredSessions.filter(s => s.isFavorited);
-    const unfavorited = filteredSessions.filter(s => !s.isFavorited);
-
-    // Sort favorited sessions by favorite time descending
-    favorited.sort((a, b) => (b.favoritedAt || 0) - (a.favoritedAt || 0));
-
-    // Merge: favorited first, unfavorited after
-    return [...favorited, ...unfavorited];
-  }, [historyData?.sessions, historyData?.source, searchQuery]);
-
-  const infoBar = !historyData
-    ? ''
-    : t(historyData.total === undefined ? 'history.totalSessionsOnly' : 'history.totalSessions', {
-        count: sessions.length,
-        total: historyData.total ?? 0,
-      });
-
-  return { sessions, infoBar };
-};
+    const query = search.trim().toLowerCase();
+    return all.filter(s => (!favoritesOnly || s.isFavorited)
+      && (!entrypoint || s.entrypoint === entrypoint)
+      && (!query || s.title?.toLowerCase().includes(query) || s.sessionId.toLowerCase().includes(query)));
+  }, [all, favoritesOnly, entrypoint, search]);
+  const total = useMemo(() => sessions.length === data?.sessions?.length && data.total !== undefined
+    ? data.total : sumKnownHistoryMessages(sessions), [data, sessions]);
+  const groups = useMemo(() => groupHistorySessions(sessions, today, order), [sessions, today, order]);
+  return { groups, entrypoints, count: sessions.length, total };
+}

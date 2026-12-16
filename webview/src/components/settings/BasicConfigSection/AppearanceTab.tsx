@@ -1,4 +1,6 @@
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useIdeBackgroundPreference } from '../../../hooks/useIdeBackground';
 import styles from './style.module.less';
 import type { DiffThemeMode } from '../../../utils/diffTheme';
 import type { UiFontConfig, CodeFontConfig } from '../hooks/useSettingsBasicActions';
@@ -9,6 +11,7 @@ import UiFontSection from './UiFontSection';
 import CodeFontSection from './CodeFontSection';
 import DiffThemeSection from './DiffThemeSection';
 import ColorSettingSection from './ColorSettingSection';
+import { ToggleSettingSection } from './ToggleSettingSection';
 
 // Preset colors (module-level constants to avoid recreating on each render)
 const DARK_PRESETS = [
@@ -139,6 +142,8 @@ const AppearanceTab = ({
   diffTheme = 'follow',
   onDiffThemeChange = () => {},
 }: AppearanceTabProps) => {
+  const { t } = useTranslation();
+  const [followIdeBackground, setFollowIdeBackground] = useIdeBackgroundPreference();
   const resolvedTheme = useMemo(() => {
     if (theme !== 'system') return theme;
     return (document.documentElement.getAttribute('data-theme') as 'light' | 'dark') || 'dark';
@@ -175,6 +180,17 @@ const AppearanceTab = ({
 
       {/* Diff theme */}
       <DiffThemeSection diffTheme={diffTheme} onDiffThemeChange={onDiffThemeChange} />
+
+      <ToggleSettingSection
+        icon="codicon-file-media"
+        label={t('settings.basic.ideBackground.label')}
+        ariaLabel={t('settings.basic.ideBackground.label')}
+        checked={followIdeBackground}
+        onChange={setFollowIdeBackground}
+        enabledLabel={t('settings.basic.ideBackground.enabled')}
+        disabledLabel={t('settings.basic.ideBackground.disabled')}
+        hint={t('settings.basic.ideBackground.hint')}
+      />
 
       {/* Chat background color */}
       <ColorSettingSection

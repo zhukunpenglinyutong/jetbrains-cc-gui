@@ -495,3 +495,18 @@ it('rebinds without the provisional owner after the host rejects it for a replac
   await waitFor(() => expect(stored[0]?.content).toBe('new work for the history thread'));
   expect(request.mock.calls.some(([value]) => value.action === 'write' && value.owner === 'history-owner')).toBe(true);
 });
+
+it('keeps an in-flight steer out of ordinary recovery until explicitly retried', async () => {
+  const { result } = renderHook(() => useMessageQueue({
+    isLoading: true, onExecute: () => 'started', recoveryScope: { ...scope, provider: 'claude' },
+  }));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  act(() => {
+    const id = result.current.enqueue('follow-up');
+    result.current.markSteering(id);
+  });
+  await waitFor(() => expect(stored[0]).toMatchObject({ content: 'follow-up', dispatching: true }));
+  expect(stored[0]).not.toHaveProperty('status');
+  act(() => result.current.markSteered(result.current.queue[0].id));
+  await waitFor(() => expect(stored).toEqual([]));
+});

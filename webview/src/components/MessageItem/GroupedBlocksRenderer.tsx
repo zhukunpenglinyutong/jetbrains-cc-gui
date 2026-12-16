@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ToolResultBlock } from '../../types';
 
@@ -6,17 +6,10 @@ import MarkdownBlock from '../MarkdownBlock';
 import { ProviderNotConfiguredCard } from './ProviderNotConfiguredCard';
 import { ErrorDiagnosticCard } from './ErrorDiagnosticCard';
 import type { DiagnosticPattern } from '../../utils/errorMatcher';
-import {
-  EditToolBlock,
-  ReadToolBlock,
-  ReadToolGroupBlock,
-  BashToolBlock,
-  BashToolGroupBlock,
-  SearchToolGroupBlock,
-  AgentGroupBlock,
-} from '../toolBlocks';
+import { AgentGroupBlock, EditToolBlock } from '../toolBlocks';
+import { InlineActivity } from './InlineActivity';
 import { ContentBlockRenderer } from './ContentBlockRenderer';
-import type { GroupedBlock } from './groupBlocks';
+import type { GroupedBlock, ToolBlock } from './groupBlocks';
 
 /** Map provider id to a human-readable label used in UI text. */
 function getProviderDisplayName(providerId?: string): string {
@@ -33,25 +26,27 @@ function getProviderDisplayName(providerId?: string): string {
   return 'Claude';
 }
 
-function getGroupedBlockKey(grouped: GroupedBlock, messageIndex: number, messageKey: string): string {
+function getGroupedBlockKey(grouped: GroupedBlock, messageIndex: number, messageKey: string, scope?: string): string {
   switch (grouped.type) {
-    case 'read_group':
-      return `${messageIndex}-readgroup-${grouped.startIndex}`;
+    case 'activity':
+      return JSON.stringify([scope, grouped.blocks[0].id || [messageKey, grouped.startIndex]]);
     case 'edit_group':
-      return `${messageIndex}-editgroup-${grouped.startIndex}`;
-    case 'bash_group':
-      return `${messageIndex}-bashgroup-${grouped.startIndex}`;
-    case 'search_group':
-      return `${messageIndex}-searchgroup-${grouped.startIndex}`;
+      return JSON.stringify([scope, 'edits', grouped.blocks[0].id || [messageKey, grouped.startIndex]]);
     case 'agent_group':
       return `${messageKey}-agentgroup-${grouped.startIndex}`;
-    default:
+    case 'single':
+      if (grouped.block.type === 'tool_use' && grouped.block.id) {
+        return JSON.stringify([scope, 'tool', grouped.block.id]);
+      }
       return `${messageIndex}-${grouped.originalIndex}`;
   }
 }
 
 interface GroupedBlockViewProps {
   grouped: GroupedBlock;
+  groupKey: string;
+  autoOpen: boolean;
+  live: boolean;
   messageIndex: number;
   messageType: ClaudeMessage['type'];
   renderedBlockCount: number;
@@ -60,12 +55,12 @@ interface GroupedBlockViewProps {
   isLast: boolean;
   isThinkingExpanded: (blockIndex: number) => boolean;
   onToggleThinking: (blockIndex: number) => void;
-  findToolResult: (toolId: string | undefined, messageIndex: number) => ToolResultBlock | null | undefined;
+  findToolResult: (toolId: string | undefined, messageIndex: number, block?: ToolBlock) => ToolResultBlock | null | undefined;
   t: TFunction;
 }
 
 const GroupedBlockView = memo(function GroupedBlockView({
-  grouped,
+  grouped, groupKey, autoOpen, live,
   messageIndex,
   messageType,
   renderedBlockCount,
@@ -77,6 +72,11 @@ const GroupedBlockView = memo(function GroupedBlockView({
   findToolResult,
   t,
 }: GroupedBlockViewProps) {
+  // Keep parsed patches and the refresh effect stable when only the surrounding message changes.
+  const items = useMemo(() => grouped.type === 'edit_group' ? grouped.blocks.map((block, index) => ({
+    name: block.name, input: block.input, toolId: block.id,
+    result: findToolResult(block.id, grouped.sourceIndexes?.[index] ?? messageIndex, block),
+  })) : [], [grouped, findToolResult, messageIndex]);
   let content: React.ReactElement;
   if (grouped.type === 'agent_group') {
     content = (
@@ -90,46 +90,28 @@ const GroupedBlockView = memo(function GroupedBlockView({
         findToolResult={findToolResult}
       />
     );
-  } else if (grouped.type === 'single' || (grouped.type === 'search_group' && grouped.blocks.length === 1)) {
-    // Single searches use the generic tool renderer, which resolves its own result.
-    const single = grouped.type === 'single';
-    const blockIndex = single ? grouped.originalIndex : grouped.startIndex;
+  } else if (grouped.type === 'activity') {
+    content = <InlineActivity groupKey={groupKey} group={grouped} messageIndex={messageIndex} findToolResult={findToolResult}
+      t={t} autoOpen={autoOpen} live={live} />;
+  } else if (grouped.type === 'single') {
+    const blockIndex = grouped.originalIndex;
     content = (
       <ContentBlockRenderer
-        block={single ? grouped.block : grouped.blocks[0]}
+        block={grouped.block}
         messageIndex={messageIndex}
         messageType={messageType}
-        isStreaming={isMessageStreaming}
-        isThinkingExpanded={single && isThinkingExpanded(blockIndex)}
+        isStreaming={grouped.block.type === 'tool_use' ? live : isMessageStreaming}
+        isThinkingExpanded={isThinkingExpanded(blockIndex)}
         isThinking={isThinking}
         isLastMessage={isLast}
         isLastBlock={blockIndex === renderedBlockCount - 1}
         t={t}
-        onToggleThinking={() => { if (single) onToggleThinking(blockIndex); }}
+        onToggleThinking={() => onToggleThinking(blockIndex)}
         findToolResult={findToolResult}
       />
     );
   } else {
-    const items = grouped.blocks.map(({ name, input, id }) => ({
-      name, input, toolId: id, result: findToolResult(id, messageIndex),
-    }));
-    switch (grouped.type) {
-      case 'read_group':
-        content = items.length === 1 ? <ReadToolBlock {...items[0]} /> : <ReadToolGroupBlock items={items} />;
-        break;
-      case 'edit_group':
-        // Keep the component mounted when the first edit grows into a batch.
-        content = <EditToolBlock items={items} />;
-        break;
-      case 'bash_group':
-        content = items.length === 1
-          ? <BashToolBlock {...items[0]} />
-          : <BashToolGroupBlock items={items} deniedToolIds={window.__deniedToolIds} />;
-        break;
-      case 'search_group':
-        content = <SearchToolGroupBlock items={items} />;
-        break;
-    }
+    content = <EditToolBlock items={items} autoOpen={autoOpen} live={live} groupKey={groupKey} />;
   }
   return <div className="content-block">{content}</div>;
 });
@@ -140,12 +122,15 @@ interface GroupedBlocksRendererProps {
   messageKey: string;
   t: TFunction;
   getMessageText: (message: ClaudeMessage) => string;
-  findToolResult: (toolId: string | undefined, messageIndex: number) => ToolResultBlock | null | undefined;
+  findToolResult: (toolId: string | undefined, messageIndex: number, block?: ToolBlock) => ToolResultBlock | null | undefined;
   isProviderNotConfigured: boolean;
   errorDiagnosticPattern: DiagnosticPattern | null;
   isEmptyStreamingPlaceholder: boolean;
   currentProvider?: string;
   groupedBlocks: GroupedBlock[];
+  activityScope?: string;
+  followActivity?: boolean;
+  liveActivity?: boolean;
   renderedBlockCount: number;
   isMessageStreaming: boolean;
   isThinking: boolean;
@@ -167,7 +152,7 @@ export const GroupedBlocksRenderer = memo(function GroupedBlocksRenderer({
   errorDiagnosticPattern,
   isEmptyStreamingPlaceholder,
   currentProvider,
-  groupedBlocks,
+  groupedBlocks, activityScope, followActivity = true, liveActivity,
   renderedBlockCount,
   isMessageStreaming,
   isThinking,
@@ -177,6 +162,8 @@ export const GroupedBlocksRenderer = memo(function GroupedBlocksRenderer({
   onNavigateToProviderSettings,
   onNavigateToDependencySettings,
 }: GroupedBlocksRendererProps) {
+  const keys = new Set<string>();
+  const latest = followActivity ? groupedBlocks.filter(group => group.type === 'activity' || group.type === 'edit_group').at(-1) : undefined;
   if (message.type === 'error') {
     if (isProviderNotConfigured) {
       return (
@@ -214,9 +201,15 @@ export const GroupedBlocksRenderer = memo(function GroupedBlocksRenderer({
 
   return (
     <>
-      {groupedBlocks.map((grouped) => (
-        <GroupedBlockView
-          key={getGroupedBlockKey(grouped, messageIndex, messageKey)}
+      {groupedBlocks.map((grouped) => {
+        const base = getGroupedBlockKey(grouped, messageIndex, messageKey, activityScope);
+        const groupKey = keys.has(base) ? base + ':' + (grouped.type === 'single' ? grouped.originalIndex : grouped.startIndex) : base;
+        keys.add(groupKey);
+        return <GroupedBlockView
+          key={groupKey}
+          groupKey={groupKey}
+          autoOpen={grouped === latest}
+          live={liveActivity ?? isMessageStreaming}
           grouped={grouped}
           messageIndex={messageIndex}
           messageType={message.type}
@@ -228,8 +221,8 @@ export const GroupedBlocksRenderer = memo(function GroupedBlocksRenderer({
           onToggleThinking={onToggleThinking}
           findToolResult={findToolResult}
           t={t}
-        />
-      ))}
+        />;
+      })}
     </>
   );
 });

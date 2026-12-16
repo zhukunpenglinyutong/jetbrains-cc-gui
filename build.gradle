@@ -50,7 +50,7 @@ tasks.named('checkstyleTest') {
 group = 'com.github.idea-claude-code-gui'
 // Keep this line as a plain literal: webview/scripts/extract-version.mjs matches it
 // with /^version\s*=\s*'(.+)'$/ to generate the webview's APP_VERSION.
-version = '0.6.9'
+version = '0.7'
 
 // Local-only override for custom builds (e.g. distribution flavors). Put
 // plugin.version=... in the gitignored local.properties (or pass -Pplugin.version=...)
@@ -207,6 +207,10 @@ sourceSets {
 }
 
 tasks.withType(Test).configureEach {
+    // Only the Java reflection signature test requires the optional collector.
+    if (project.sourceSets.main.java.excludes.contains('**/JavaContextCollector.java')) {
+        filter.excludeTestsMatching('com.github.claudecodegui.handler.context.ContextCollectorTest.javaContextCollectorReflectionSignaturesMatchContextCollector')
+    }
     // Configuration fixtures must never inherit the host CLI data directory.
     environment 'CODEX_HOME', ''
 }
@@ -282,10 +286,26 @@ patchPluginXml {
     changeNotes = computedChangeNotes ?: '<p>No changelog found.</p>'
 }
 
-// macOS: Finder may recreate .DS_Store inside build/ while Gradle's Delete task is
-// removing it, which fails with "New files were found". Bypass Gradle's strict
-// directory-delete check and remove build/ with a tolerant strategy instead.
 tasks.named('clean', Delete) {
+    // Finder can recreate .DS_Store during deletion. Try rm first on macOS and
+    // let the normal Delete action retry any leftovers and report persistent errors.
+    if (System.getProperty('os.name', '').toLowerCase().contains('mac')) {
+        doFirst {
+            def buildDir = layout.buildDirectory.get().asFile
+            if (!buildDir.exists()) {
+                return
+            }
+            def removal = providers.exec {
+                commandLine 'rm', '-rf', buildDir.absolutePath
+                ignoreExitValue = true
+            }
+            if (removal.result.get().exitValue != 0) {
+                logger.warn("Retrying clean with Gradle after rm failed: {}", removal.standardError.asText.get().trim())
+            }
+        }
+        return
+    }
+
     // Clear targets registered by the Java plugin so the strict Delete action is a no-op.
     delete = []
     doLast {
@@ -293,15 +313,7 @@ tasks.named('clean', Delete) {
         if (!buildDir.exists()) {
             return
         }
-        // Prefer shell rm on macOS — more resilient to concurrent .DS_Store writes.
-        def isMac = System.getProperty('os.name', '').toLowerCase().contains('mac')
-        if (isMac) {
-            providers.exec {
-                commandLine 'rm', '-rf', buildDir.absolutePath
-            }.result.get()
-        } else {
-            ant.delete(dir: buildDir, failonerror: false)
-        }
+        ant.delete(dir: buildDir, failonerror: false)
         if (buildDir.exists()) {
             // One more attempt after stripping junk metadata files
             buildDir.eachFileRecurse(groovy.io.FileType.FILES) { f ->
@@ -487,6 +499,10 @@ tasks.register('installAiBridgeDependencies', Exec) {
     }
 }
 
+def isBridgeTest = { String path ->
+    !path.tokenize('/').contains('node_modules') && (path.endsWith('.test.js') || path.endsWith('.test.mjs'))
+}
+
 // Use system zip command to package ai-bridge, preserving file permissions
 tasks.register('packageAiBridge', Exec) {
     dependsOn('installAiBridgeDependencies')
@@ -523,7 +539,10 @@ tasks.register('packageAiBridge', Exec) {
             try {
                 Get-ChildItem -Path . -Recurse -Force | Where-Object {
                     $itemPath = $_.FullName
-                    $shouldExclude = $false
+                    $relative = $_.FullName.Substring((Get-Location).Path.Length + 1).Replace('\\', '/')
+                    $shouldExclude = -not $_.PSIsContainer -and
+                        ($relative.Split('/') -cnotcontains 'node_modules') -and
+                        ($relative.EndsWith('.test.js') -or $relative.EndsWith('.test.mjs'))
                     foreach ($pattern in $excludePatterns) {
                         if ($itemPath -like $pattern) {
                             $shouldExclude = $true
@@ -563,12 +582,36 @@ tasks.register('packageAiBridge', Exec) {
             '-x', '*/node_modules/.pnpm/*',
             '-x', '*/node_modules/@anthropic-ai/*',
             '-x', '*/node_modules/@openai/*'
+        doFirst {
+            // A global *.test.js glob would remove third-party files as well.
+            def tests = project.fileTree(aiBridgeDir) {
+                include '**/*.test.js', '**/*.test.mjs'
+                exclude '**/node_modules/**'
+            }.files.collect { aiBridgeDir.toPath().relativize(it.toPath()).toString() }
+            if (tests) {
+                args '-x'
+                args tests
+            }
+        }
     }
 
     doLast {
         if (aiBridgeArchive.exists()) {
             println "✓ ai-bridge.zip created: ${aiBridgeArchive.absolutePath}"
             println "  Size: ${aiBridgeArchive.length() / 1024 / 1024} MB"
+
+            new java.util.zip.ZipFile(aiBridgeArchive).withCloseable { archive ->
+                def entries = archive.entries().collect { it.name.replace('\\', '/') }.toSet()
+                def tests = entries.findAll(isBridgeTest)
+                def required = ['channel-manager.js', 'daemon.js', 'package.json', 'permission-handler.js',
+                                'channels/codex-channel.js', 'config/api-config.js', 'utils/stdin-utils.js',
+                                'services/codex/codex-appserver-service.js', 'node_modules/sql.js/package.json',
+                                'node_modules/smol-toml/package.json', 'node_modules/yaml/package.json']
+                def missing = required - entries
+                if (tests || missing) {
+                    throw new GradleException("Invalid bridge archive: bundled tests ${tests}, missing files ${missing}")
+                }
+            }
 
             // Generate ai-bridge.hash file (SHA-256)
             def digest = java.security.MessageDigest.getInstance('SHA-256')
@@ -591,68 +634,17 @@ tasks.register('packageAiBridge', Exec) {
 // Extract plugin name
 def pluginName = project.name
 
-tasks.matching { it.name.startsWith('prepareSandbox') }.configureEach {
-    dependsOn('buildWebview', 'packageAiBridge')
-    // Declare ai-bridge files as task inputs so changes to JS source
-    // invalidate the UP-TO-DATE check and ensure doLast (copy/cleanup) runs.
-    inputs.files(aiBridgeArchive, aiBridgeHashFile)
-    def sandboxRootProvider = layout.buildDirectory.dir('idea-sandbox')
-    // Capture needed file references during configuration phase
-    def archiveSource = aiBridgeArchive
-    def hashSource = aiBridgeHashFile
-    def bridgeDir = aiBridgeDir
+// Sync can encounter dangling npm links while scanning its destination, before
+// a sandbox task action can clean up an older, unpacked Bridge installation.
+def prepareIdeSandbox = tasks.named('prepareSandbox')
+def removeUnpackedSandboxBridge = tasks.register('removeUnpackedSandboxBridge', Delete) {
+    delete { prepareIdeSandbox.get().pluginDirectory.get().dir('ai-bridge').asFile }
+}
 
-    doLast {
-        if (!bridgeDir.exists() && !archiveSource.exists()) {
-            throw new GradleException('ai-bridge directory does not exist. Please ensure it has been pulled and dependencies installed.')
-        }
-        def sandboxRoot = sandboxRootProvider.get().asFile
-
-        // Find all plugin directories (including versioned ones like IC-2024.3.1/plugins/)
-        def pluginDirs = []
-
-        // Direct plugins directory
-        def directPluginDir = new File(sandboxRoot, "plugins/${pluginName}")
-        if (directPluginDir.exists() || directPluginDir.parentFile.exists()) {
-            pluginDirs.add(directPluginDir)
-        }
-
-        // Versioned plugin directories (IC-*/plugins/, PC-*/plugins/, etc.)
-        sandboxRoot.listFiles()?.each { file ->
-            if (file.isDirectory() && file.name.matches(/[A-Z]+-\d+\.\d+\.\d+/)) {
-                def versionedPluginDir = new File(file, "plugins/${pluginName}")
-                if (versionedPluginDir.exists() || versionedPluginDir.parentFile.exists()) {
-                    pluginDirs.add(versionedPluginDir)
-                }
-            }
-        }
-
-        if (pluginDirs.isEmpty()) {
-            println "Warning: No plugin directories found in sandbox"
-        }
-
-        // Copy ai-bridge.zip to all found plugin directories
-        pluginDirs.each { pluginDir ->
-            println "Copying ai-bridge to: ${pluginDir.absolutePath}"
-
-            def extractedDir = new File(pluginDir, 'ai-bridge')
-            def archiveTarget = new File(pluginDir, 'ai-bridge.zip')
-            def hashTarget = new File(pluginDir, 'ai-bridge.hash')
-
-            // Ensure plugin directory exists
-            pluginDir.mkdirs()
-
-            // Use ant tasks for delete and copy, avoiding project.* methods
-            ant.delete(dir: extractedDir, failonerror: false)
-            ant.delete(file: archiveTarget, failonerror: false)
-            ant.delete(file: hashTarget, failonerror: false)
-            ant.copy(file: archiveSource, todir: pluginDir)
-            if (hashSource.exists()) {
-                ant.copy(file: hashSource, todir: pluginDir)
-            }
-
-            println "✓ ai-bridge.zip copied to: ${archiveTarget.absolutePath}"
-        }
+prepareIdeSandbox.configure {
+    dependsOn(removeUnpackedSandboxBridge, 'buildWebview', 'packageAiBridge')
+    from([aiBridgeArchive, aiBridgeHashFile]) {
+        into(pluginName)
     }
 }
 

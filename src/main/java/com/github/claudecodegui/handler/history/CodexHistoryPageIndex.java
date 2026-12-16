@@ -1,6 +1,7 @@
 package com.github.claudecodegui.handler.history;
 
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
+import com.github.claudecodegui.session.HistoryPrompt;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -185,6 +186,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
         private final RandomAccessFile spool = new RandomAccessFile(spoolPath.toFile(), "rw");
         private final List<Long> offsets = new ArrayList<>();
         private final List<Integer> turns = new ArrayList<>();
+        private final List<HistoryPrompt> prompts = new ArrayList<>();
         private final HistoryMessageInjector.CodexHistoryPage metadata = new HistoryMessageInjector.CodexHistoryPage();
         private final HistoryMessageInjector.CodexFrontendMessageAccumulator accumulator =
                 new HistoryMessageInjector.CodexFrontendMessageAccumulator(this::append, this::updateUsage);
@@ -202,6 +204,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
 
         private void append(JsonObject message) {
             if (HistoryMessageInjector.isHumanUserMessage(message)) {
+                prompts.add(HistoryTurnDirectory.codexPrompt(message, turns.size()));
                 turns.add(offsets.size());
             }
             if (turns.isEmpty()) {
@@ -259,6 +262,9 @@ final class CodexHistoryPageIndex implements AutoCloseable {
             page.cursorReset = beforeTurn != null && beforeTurn > totalTurns;
             page.toTurn = beforeTurn == null || page.cursorReset ? totalTurns : beforeTurn;
             page.fromTurn = Math.max(0, page.toTurn - pageSize);
+            if (beforeTurn == null || page.cursorReset) {
+                page.directory = List.copyOf(prompts.subList(0, page.fromTurn));
+            }
             int start = page.fromTurn < turns.size() ? turns.get(page.fromTurn) : offsets.size();
             int end = page.toTurn < turns.size() ? turns.get(page.toTurn) : offsets.size();
             for (int index = start; index < end; index++) {

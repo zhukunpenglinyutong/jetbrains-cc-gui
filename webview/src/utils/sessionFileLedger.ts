@@ -11,6 +11,7 @@
 
 import type { EditOperation, FileChangeStatus, FileChangeSummary } from '../types/fileChanges';
 import { getFileName } from './helpers';
+import { finalNewlineChange } from './patchLedger';
 import { normalizeToolName } from './toolConstants';
 
 /** Write-style tools that replace entire file content */
@@ -248,6 +249,10 @@ export function diffLineStats(oldString: string, newString: string, fullFile = f
   const newLines = newString ? newString.split('\n') : [];
   if (fullFile && oldString.endsWith('\n')) oldLines.pop();
   if (fullFile && newString.endsWith('\n')) newLines.pop();
+  return countLineChanges(oldLines, newLines);
+}
+
+function countLineChanges(oldLines: string[], newLines: string[]): DiffLineStats {
   if (oldLines.length === 0 && newLines.length === 0) {
     return { additions: 0, deletions: 0 };
   }
@@ -308,10 +313,14 @@ export function buildSessionFileLedger(ops: LedgerOp[]): SessionFileLedgerEntry[
 
   byPath.forEach((fileOps, filePath) => {
     if (fileOps[0].fileChangeKind === 'add' && fileOps[fileOps.length - 1].fileChangeKind === 'delete') return;
+    let blankLineOnly = false;
+    let changesFinalNewline = false;
     const operations: EditOperation[] = fileOps.map((o) => {
       const writeWithoutBaseline = isWriteTool(o.toolName) && o.oldStringKnown === false;
       const fullFile = o.fileChangeKind === 'add' || o.fileChangeKind === 'delete' || writeWithoutBaseline;
       const patchLines = o.patch?.split('\n');
+      if (patchLines && o.oldString === o.newString) blankLineOnly = true;
+      if (patchLines && finalNewlineChange(patchLines)) changesFinalNewline = true;
       const perOp = patchLines ? { additions: patchLines.filter(line => line.startsWith('+')).length,
         deletions: patchLines.filter(line => line.startsWith('-')).length } : diffLineStats(o.oldString, o.newString, fullFile);
       return {
@@ -325,6 +334,7 @@ export function buildSessionFileLedger(ops: LedgerOp[]): SessionFileLedgerEntry[
         lineEnd: o.lineEnd,
         ledgerKey: JSON.stringify([o.sourceId, o.toolUseId, o.filePath]),
         ...(o.fileChangeKind ? { fileChangeKind: o.fileChangeKind, toolUseId: o.toolUseId } : {}),
+        ...(o.fileChangeKind === 'add' ? { creationPath: o.filePath } : {}),
         ...(o.moveFrom ? { moveFrom: o.moveFrom } : {}),
         ...(o.patch ? { patch: o.patch } : {}),
         ...(o.oldStringKnown !== undefined ? { oldStringKnown: o.oldStringKnown } : {}),
@@ -338,11 +348,13 @@ export function buildSessionFileLedger(ops: LedgerOp[]): SessionFileLedgerEntry[
     let baseline = reconstructed.baseline;
     let current = reconstructed.current;
 
-    const blankLineOnly = fileOps.some((op, index) => op.patch && op.oldString === op.newString
-      && operations[index].additions !== operations[index].deletions);
     if (reconstructed.fullyApplied && !blankLineOnly) {
       const fullFile = fileOps.some(op => op.fileChangeKind === 'add' || op.fileChangeKind === 'delete');
-      const net = diffLineStats(baseline, current, fullFile);
+      // Keep each terminator with its line so an EOF edit is a replacement
+      // and opposite edits cancel without losing either undo operation.
+      const net = changesFinalNewline
+        ? countLineChanges(baseline.match(/[^\n]*\n|[^\n]+$/g) ?? [], current.match(/[^\n]*\n|[^\n]+$/g) ?? [])
+        : diffLineStats(baseline, current, fullFile);
       additions = net.additions;
       deletions = net.deletions;
     } else {

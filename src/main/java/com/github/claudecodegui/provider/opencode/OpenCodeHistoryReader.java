@@ -858,6 +858,7 @@ public class OpenCodeHistoryReader {
                 }
                 JsonObject input = new JsonObject();
                 String resultText = "";
+                boolean completed = false;
                 boolean isError = false;
                 if (part.has("state") && part.get("state").isJsonObject()) {
                     JsonObject state = part.getAsJsonObject("state");
@@ -866,6 +867,7 @@ public class OpenCodeHistoryReader {
                     }
                     String status = text(state, "status");
                     isError = "error".equals(status) || "failed".equals(status);
+                    completed = "completed".equals(status);
                     if (state.has("output") && !state.get("output").isJsonNull()) {
                         resultText = stringify(state.get("output"));
                     } else if (state.has("error") && !state.get("error").isJsonNull()) {
@@ -874,7 +876,7 @@ public class OpenCodeHistoryReader {
                     }
                 }
                 out.add(HistoryMessages.toolUse(callId, toolName, input));
-                if (resultText != null && !resultText.isBlank()) {
+                if (completed || isError || (resultText != null && !resultText.isBlank())) {
                     out.add(HistoryMessages.toolResult(callId, truncate(resultText, MAX_TOOL_RESULT_CHARS), isError));
                 }
             }

@@ -302,7 +302,10 @@
   color: var(--text-secondary);
 }
 
+.message-queue-send-now,
 .message-queue-edit,
+.message-queue-steer,
+.message-queue-requeue,
 .message-queue-remove {
   flex-shrink: 0;
   display: flex;
@@ -319,9 +322,20 @@
   transition: all 0.15s;
 }
 
+.message-queue-send-now:hover,
 .message-queue-edit:hover {
   background: var(--button-primary);
   color: white;
+}
+
+.message-queue-steer:hover {
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+}
+
+.message-queue-requeue:hover {
+  background: var(--bg-hover);
+  color: var(--accent-primary);
 }
 
 .message-queue-remove:hover {
@@ -329,15 +343,32 @@
   color: white;
 }
 
+.message-queue-send-now:focus-visible,
 .message-queue-edit:focus-visible,
+.message-queue-steer:focus-visible,
+.message-queue-requeue:focus-visible,
 .message-queue-remove:focus-visible {
   outline: 2px solid var(--button-primary);
   outline-offset: 1px;
 }
 
+.message-queue-send-now .codicon,
 .message-queue-edit .codicon,
+.message-queue-steer .codicon,
+.message-queue-requeue .codicon,
 .message-queue-remove .codicon {
   font-size: 12px;
+}
+
+/* Non-queued rows (steering / steered / steered-failed) are settled: they stay
+   visible but cannot be edited or dragged, so they read as muted. */
+.message-queue-item-steering,
+.message-queue-item-steered {
+  opacity: 0.7;
+}
+
+.message-queue-item-steered-failed {
+  border-color: var(--error-color);
 }
 
 /* Light theme adaptation */

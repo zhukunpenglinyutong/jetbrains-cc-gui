@@ -104,13 +104,20 @@
       "tooltipWindow": "{{period}} · 已用 {{percent}}",
       "tooltipReset": "重設時間：{{value}}（本地時間）",
       "clickToSwitch": "點擊切換時間視窗",
-      "worstHint": "圓點顯示最差視窗（{{color}}）",
-      "paceColors": {
-        "green": "綠色",
-        "yellow": "黃色",
-        "red": "紅色",
-        "neutral": "未知"
+      "remaining": "剩餘",
+      "status": {
+        "fast": "消耗偏快",
+        "steady": "接近均速",
+        "slow": "消耗較慢",
+        "low": "額度不足",
+        "empty": "已用完",
+        "unused": "尚未使用",
+        "unknown": "速度未知",
+        "stale": "上次讀數"
       },
+      "resetIn": "距重設 {{time}}",
+      "forecast": "依目前速度，約 {{time}}後用完，比重設早 {{early}}。",
+      "updated": "更新於 {{time}}",
       "stale": "資料可能已過期（重新整理失敗）"
     },
     "queueRecovery": {
@@ -148,6 +155,8 @@
     "currentModel": "目前模型: {{model}}",
     "removeAttachment": "移除附件",
     "queue": {
+      "sendNow": "立即傳送（會停止目前的回覆）",
+      "sendNowLabel": "立即傳送佇列中的訊息 {{position}}",
       "edit": "編輯排隊訊息",
       "remove": "從佇列移除",
       "editLabel": "編輯排隊訊息 {{position}}",
@@ -156,7 +165,35 @@
       "reorderHint": "拖曳可排序，聚焦後可用方向鍵調整",
       "mergedIntoDraft": "排隊訊息已合併到目前草稿",
       "attachmentsNotRestored": "排隊訊息的附件未能回填到草稿",
-      "editBlockedAttachments": "此訊息的附件無法回填，已保留在佇列中"
+      "editBlockedAttachments": "此訊息的附件無法回填，已保留在佇列中",
+      "steerNow": "插入目前回合",
+      "steerLabel": "將訊息 {{position}} 插入目前回合",
+      "steering": "正在插入本回合…",
+      "steered": "已插入本回合",
+      "requeueNow": "重新放回佇列",
+      "requeueConfirm": "此訊息可能已經執行過，重新放回佇列可能導致重複執行。要繼續嗎？",
+      "steer": "插入目前回合",
+      "requeue": "重新放回佇列",
+      "requeueLabel": "將訊息 {{position}} 重新放回佇列"
+    },
+    "steer": {
+      "badgeDeferred": "已開始新一輪處理",
+      "badgeUnconfirmed": "已傳送，未確認",
+      "badgeSteered": "已插入本回合",
+      "badgePending": "正在插入本回合…",
+      "undelivered": "插入的訊息未送達，已留在佇列中，方便您再次送出。",
+      "rejected": {
+        "no_active_turn": "目前沒有執行中的回合可供插入此訊息。",
+        "session_mismatch": "在插入此訊息前工作階段已切換。",
+        "runtime_closed": "在插入此訊息前 Claude 執行環境已關閉。",
+        "unsupported_cli_version": "此 Claude CLI 版本無法將訊息插入執行中的回合。",
+        "invalid_steer_id": "插入請求格式不正確，已被拒絕。",
+        "invalid_session": "工作階段尚未準備好進行此插入。",
+        "attachment_limit": "插入執行中的回合最多只能帶 10 個附件。",
+        "message_too_large": "此訊息過大，無法插入執行中的回合。",
+        "unsupported_provider": "此供應商無法將訊息插入執行中的回合。",
+        "duplicate_steer_id": "此訊息已插入執行中的回合，請勿重複操作。"
+      }
     },
     "closePreview": "關閉預覽",
     "loadingDropdown": "載入中...",
@@ -215,6 +252,12 @@
     "attachmentsUploaded": "[已上傳附件]",
     "streamingConnected": "AI 已成功連接，正在理解問題",
     "showEarlierMessages": "顯示之前的 {{count}} 則訊息",
+    "directory": {
+      "earlier": "載入更早的對話",
+      "title": "提問目錄",
+      "search": "搜尋提問",
+      "return": "第 {{number}} 輪 · 返回最新訊息"
+    },
     "showEarlierTurns": "顯示更早的 {{count}} 輪對話（目前已載入尚餘 {{remaining}} 輪）",
     "loadEarlierTurns": "從磁碟載入更早的 {{count}} 輪（共 {{total}} 輪，尚餘 {{remaining}} 輪）",
     "loadingEarlierTurns": "正在載入更早的對話...",
@@ -251,7 +294,6 @@
       "nativeInProgress": "正在壓縮上下文",
       "nativeFailed": "上下文壓縮失敗",
       "nativeInterrupted": "上下文壓縮已中斷",
-      "writerOccupied": "此對話的原生寫入鎖正在被占用。可能由本外掛的執行階段或其他 Codex 程序持有；請檢查同一對話是否仍在其他視窗或背景載入。",
       "manual": "手動",
       "auto": "自動",
       "timeUnknown": "時間未知",
@@ -440,10 +482,10 @@
         "autoUnavailable": "目前沒有可用的 CLI，請切換到手動並選擇。"
       },
       "bashGroupCollapsed": {
-        "label": "預設收起批次執行命令",
+        "label": "預設收合工具摘要",
+        "hint": "適用於所有 CLI。關閉時自動展開最新一組命令、搜尋、檔案操作或截圖，下一組開始時收合上一組。保留手動展開或收合的選擇。",
         "enabled": "已開啟",
-        "disabled": "已關閉",
-        "hint": "適用於所有 CLI 的批次執行命令群組。開啟後預設僅顯示標題和執行狀態，點擊標題可展開命令清單；關閉後預設展開。設定立即生效，已手動展開或收起的群組維持原狀態。"
+        "disabled": "已關閉"
       },
       "editGroupCollapsed": {
         "label": "預設收起批次編輯檔案",
@@ -520,6 +562,12 @@
         "label": "權限與提問對話框超時時間",
         "unit": "秒",
         "hint": "設定 Claude 提問對話框和權限請求對話框的超時時間（30~3600 秒）。超時後對話框將自動關閉，Claude 會繼續執行。"
+      },
+      "ideBackground": {
+        "label": "跟隨 IDEA 背景圖",
+        "enabled": "已開啟",
+        "disabled": "已關閉",
+        "hint": "在聊天區顯示 IDEA 的背景圖。未設定背景圖時使用聊天背景色。"
       },
       "chatBgColor": {
         "label": "聊天背景色",
@@ -1081,7 +1129,45 @@
       "idleReapDisabled": "已停用"
     },
     "cli": {
-      "hint": "以下 CLI 需在系統終端自行安裝並完成設定。外掛只負責偵測是否已安裝及版本號，不會替你自動安裝。請先在終端確認可正常使用，再回到此處使用。",
+      "hint": "請在終端機安裝和設定 CLI。透過 Homebrew 安裝的 Codex 支援一鍵更新。",
+      "update": {
+        "auto": "在聊天中提醒更新（每 6 小時檢查一次）",
+        "check": "檢查更新",
+        "available": "CLI 有新版本",
+        "how": "查看方法",
+        "skip": "略過此版本",
+        "later": "24 小時後再提醒",
+        "current": "未發現比 v{{version}} 更新的穩定版",
+        "failed": "暫時無法檢查，請稍後再試。",
+        "guide": "版本來自 npm，其他管道可能稍晚發布。請等工作結束後，依原安裝方式在終端機更新。",
+        "newRelease": "{{name}} 有新版本",
+        "now": "立即更新",
+        "after": "完成後更新",
+        "cancelQueue": "取消排程",
+        "more": "更多更新選項",
+        "details": "更新詳情",
+        "disable": "關閉更新提醒",
+        "settings": "CLI 設定",
+        "restore": "恢復提醒",
+        "queued": "已排定更新",
+        "wait": "回覆結束後自動開始",
+        "checking": "{{name}} 正在檢查",
+        "installing": "{{name}} 正在安裝",
+        "steps": {
+          "checking": "檢查安裝來源與版本",
+          "installing": "下載並安裝 Codex CLI",
+          "verifying": "驗證新版本"
+        },
+        "updateFailed": "Homebrew 未能完成更新，請重試或查看詳情。",
+        "verifying": "{{name}} 正在驗證",
+        "updated": "{{name}} 已更新",
+        "nextLaunch": "v{{version}} · 下次啟動 CLI 時生效",
+        "installFailed": "{{name}} 更新失敗",
+        "busy": "Codex 忙碌中，請稍後重試",
+        "changed": "安裝來源或版本已變更，請重新檢查",
+        "verifyFailed": "未能確認新版本，請重試或查看詳情",
+        "brewGuide": "將透過 Homebrew 更新。對話和草稿會保留，新版本在下次啟動 CLI 時生效。"
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1191,7 +1277,8 @@
       "hint": "This setting only affects Codex process sandboxing and does not change Claude Code permission behavior.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "建議模式使用唯讀權限，修改檔案前會要求確認。切換模式時，已儲存的沙箱設定（{{mode}}）可能會改變。"
     },
     "hooks": {
       "title": "Hooks 管理",
@@ -1321,6 +1408,21 @@
     }
   },
   "history": {
+    "today": "今天",
+    "yesterday": "昨天",
+    "lastWeek": "近 7 天",
+    "lastMonth": "近 30 天",
+    "older": "更早",
+    "all": "全部",
+    "favorites": "收藏",
+    "recent": "最近更新",
+    "messages": "訊息最多",
+    "size": "檔案最大",
+    "filterType": "依會話類型篩選",
+    "sortGroup": "群組內排序",
+    "current": "目前",
+    "moreActions": "更多操作",
+    "copyId": "複製會話 ID",
     "confirmDirectoryTitle": "在另一個目錄中開啟工作階段？",
     "confirmDirectoryMessage": "指令與檔案修改將在下方目錄中執行。",
     "executionDirectory": "執行目錄",
@@ -1354,7 +1456,7 @@
     "totalSessionsOnly": "共 {{count}} 個會話",
     "messageCount": "{{count}} 條訊息",
     "messageCountUnknown": "訊息數未統計",
-    "searchPlaceholder": "搜尋會話標題...",
+    "searchPlaceholder": "搜尋會話標題或 ID",
     "noSearchResults": "未找到相符的會話",
     "tryOtherKeywords": "嘗試其他搜尋關鍵詞",
     "deepSearchTooltip": "Deep Search (clear cache and reload)",
@@ -1415,6 +1517,14 @@
     "deleteFailed": "刪除會話失敗，請重試。"
   },
   "permission": {
+    "waiting": {
+      "question": "等待你的回答",
+      "permission": "等待權限確認",
+      "plan": "等待計畫審核",
+      "queued": "排隊中：{{count}}"
+    },
+    "timedOut": "已逾時",
+    "allowSession": "本次工作階段允許",
     "dialogTitle": "權限請求",
     "allow": "允許一次",
     "allowAlways": "總是允許",
@@ -1466,6 +1576,8 @@
     "answerNotSent": "你對 Codex 提問的回答沒有送出，因為目前開啟的是另一個對話。請回到原來的對話，把回答重新傳送一次。"
   },
   "planApproval": {
+    "sendFeedback": "提交修改意見",
+    "revise": "提出修改",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -1806,6 +1918,7 @@
     "nativeStatus": "原生 Codex MCP 狀態"
   },
   "tools": {
+    "overwriteFile": "覆寫檔案",
     "browserAccessHint": {
       "title": "此瀏覽器錯誤發生在 CC GUI 之外",
       "description": "外部瀏覽器工具無法存取該頁面。這不是 CC GUI 的錯誤。",
@@ -1847,6 +1960,7 @@
     "listFiles": "列出文件",
     "findFile": "查找文件",
     "todoList": "任務列表",
+    "previewOnly": "僅預演",
     "editFileTitle": "編輯文件",
     "clickToOpen": "點擊打開 {{filePath}}",
     "refreshFileInIdea": "在 IDEA 中重新整理檔案",
@@ -1864,6 +1978,18 @@
     "lineSingle": "第 {{line}} 行",
     "filePath": "檔案路徑：",
     "unknownTool": "未知工具",
+    "activity": {
+      "imageUnavailable": "無法預覽，請確認原圖是否仍可存取。",
+      "command": "{{count}} 條命令",
+      "search": "{{count}} 次搜尋",
+      "read": "{{count}} 次讀取",
+      "write": "{{count}} 次寫入",
+      "image": "{{count}} 張截圖",
+      "collapse": "收合這組",
+      "expand": "展開並保留這組",
+      "pinned": "保持展開",
+      "unknown": "未記錄結果"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",
@@ -2268,8 +2394,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex 只讀沙箱 + approval_policy=on-request：修改檔案前會提示確認；只讀指令可直接執行，部分 Shell 寫入可能會被直接拒絕。",
+      "description": "最安全的選項。修改檔案前需要核准；只讀指令無需提示，部分 Shell 寫入可能會被直接拒絕。"
     },
     "plan": {
       "label": "Plan Mode",

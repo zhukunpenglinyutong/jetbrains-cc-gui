@@ -2,137 +2,55 @@ import { useTranslation } from 'react-i18next';
 import { useResolvedFileLinkTooltip } from '../../hooks/useResolvedFileLinkTooltip';
 import { openFile } from '../../utils/bridge';
 import { getFileIcon } from '../../utils/fileIcons';
-import type { ToolTargetInfo } from '../../utils/toolPresentation';
+import type { EditRow } from './useEditToolState';
 
-const FILE_LINK_STYLE: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-};
-
-const FILE_ICON_STYLE: React.CSSProperties = {
-  marginRight: '4px',
-  display: 'flex',
-  alignItems: 'center',
-  width: '16px',
-  height: '16px',
-};
-
-const LINE_INFO_STYLE: React.CSSProperties = {
-  marginLeft: '8px',
-  fontSize: '12px',
-};
-
-const STATS_STYLE: React.CSSProperties = {
-  marginLeft: '12px',
-  fontSize: '12px',
-  fontFamily: 'var(--idea-editor-font-family, monospace)',
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-};
-
-const ADDED_TEXT_STYLE: React.CSSProperties = { color: 'var(--diff-added-accent)' };
-const DELETED_TEXT_STYLE: React.CSSProperties = { color: 'var(--diff-deleted-accent)' };
-const STATS_SPACER_STYLE: React.CSSProperties = { margin: '0 4px' };
-
-interface EditFileHeaderProps {
-  filePath: string | undefined;
-  displayPath: string | undefined;
-  target: ToolTargetInfo | undefined;
-  lineInfo: { start?: number; end?: number };
-  extraEditCount: number;
-  additions: number;
-  deletions: number;
-  isError: boolean;
-  isCompleted: boolean;
-  isUnknown?: boolean;
-  expanded?: boolean;
-  onToggle: () => void;
+export function EditStats({ additions, deletions }: { additions: number; deletions: number }) {
+  if (!additions && !deletions) return null;
+  return <span className="edit-stats">
+    {additions > 0 && <span>+{additions}</span>}
+    {deletions > 0 && <span className="deleted">-{deletions}</span>}
+  </span>;
 }
 
-const EditFileHeader = function EditFileHeader({
-  filePath,
-  displayPath,
-  target,
-  lineInfo,
-  extraEditCount,
-  additions,
-  deletions,
-  isError,
-  isCompleted,
-  isUnknown,
-  expanded,
-  onToggle,
-}: EditFileHeaderProps) {
+export interface EditRowProps {
+  row: EditRow;
+  label: string;
+  single: boolean;
+  expanded: boolean;
+  toggle: () => void;
+}
+
+export default function EditFileHeader({ row, label, single, expanded, toggle }: EditRowProps) {
   const { t } = useTranslation();
-  const fileLinkTooltip = useResolvedFileLinkTooltip(filePath, displayPath);
-
-  const handleFileClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (filePath) {
-      openFile(filePath, lineInfo.start, lineInfo.end);
-    }
-  };
-
-  const getFileIconSvg = () => {
-    if (!target) return '';
-    const extension = target.cleanFileName.includes('.') ? target.cleanFileName.split('.').pop() : '';
-    return getFileIcon(extension ?? '', target.cleanFileName);
-  };
-
-  return (
-    <div className="task-header" role="button" tabIndex={0} aria-expanded={expanded}
-      aria-label={`${t('tools.editFileTitle')}: ${displayPath ?? filePath ?? ''}`} onClick={onToggle}
-      onKeyDown={(event) => {
-        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-          event.preventDefault();
-          onToggle();
-        }
-      }}>
-      <div className="task-title-section">
-        <span className="codicon codicon-edit tool-title-icon" />
-
-        <span className="tool-title-text">
-          {t('tools.editFileTitle')}
-        </span>
-        <span
-          className="tool-title-summary clickable-file"
-          onClick={handleFileClick}
-          {...fileLinkTooltip}
-          style={FILE_LINK_STYLE}
-        >
-          <span
-            style={FILE_ICON_STYLE}
-            dangerouslySetInnerHTML={{ __html: getFileIconSvg() }}
-          />
-          {displayPath}
-        </span>
-        {Boolean(lineInfo.start) && (
-          <span className="tool-title-summary code-font-surface" style={LINE_INFO_STYLE}>
-            {lineInfo.end && lineInfo.end !== lineInfo.start
-              ? t('tools.lineRange', { start: lineInfo.start, end: lineInfo.end })
-              : t('tools.lineSingle', { line: lineInfo.start })}
-            {extraEditCount > 0 ? ` +${extraEditCount}${t('tools.editLocationsSuffix')}` : ''}
-          </span>
-        )}
-        {!lineInfo.start && extraEditCount > 0 && (
-          <span className="tool-title-summary code-font-surface" style={LINE_INFO_STYLE}>
-            +{extraEditCount}{t('tools.editLocationsSuffix')}
-          </span>
-        )}
-
-        {(additions > 0 || deletions > 0) && (
-          <span className="code-font-surface" style={STATS_STYLE}>
-            {additions > 0 && <span style={ADDED_TEXT_STYLE}>+{additions}</span>}
-            {additions > 0 && deletions > 0 && <span style={STATS_SPACER_STYLE} />}
-            {deletions > 0 && <span style={DELETED_TEXT_STYLE}>-{deletions}</span>}
-          </span>
-        )}
-      </div>
-
-      <div className={`tool-status-indicator ${isError ? 'error' : isUnknown ? 'unknown' : isCompleted ? 'completed' : 'pending'}`}
-        title={isUnknown ? t('tools.resultUnknown') : undefined} />
-    </div>
-  );
-};
-
-export default EditFileHeader;
+  const tooltip = useResolvedFileLinkTooltip(row.openPath, row.filePath);
+  const first = row.edits[0];
+  const moved = first.patchKind === 'move' ? first.sourcePath?.split(/[\\/]/).pop() : '';
+  const action = first.verb ?? (first.patchKind && first.patchKind !== 'update'
+    ? 'tools.patchKind.' + first.patchKind : single ? 'tools.editFileTitle' : '');
+  const count = row.edits.reduce((sum, edit) => sum + (edit.locations ?? 1), 0);
+  const status = row.isError ? 'error' : row.isUnknown ? 'unknown' : row.isCompleted ? 'completed' : 'pending';
+  const open = () => openFile(row.openPath, row.lineStart, row.lineEnd);
+  // The row is a mouse target only. The file link and the toggle are sibling controls.
+  return <div className="task-header edit-line" data-expanded={expanded} onClick={toggle}>
+    {single && <span className="codicon codicon-edit" />}
+    {action && <span className="edit-verb">{t(action)}</span>}
+    <span className="activity-file-icon" aria-hidden dangerouslySetInnerHTML={{
+      __html: getFileIcon(row.fileName.split('.').pop(), row.fileName),
+    }} />
+    {moved && <span className="edit-origin">{moved} →</span>}
+    <span role="link" tabIndex={0} className="clickable-file" {...tooltip}
+      onClick={e => { e.stopPropagation(); open(); }}
+      onKeyDown={e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+      }}>{label}</span>
+    {first.cell && <span className="edit-locations">#{first.cell}</span>}
+    {count > 1 && <span className="edit-locations">{t('tools.editGroupEditCount', { count })}</span>}
+    <EditStats additions={row.additions} deletions={row.deletions} />
+    <span className={`tool-status-indicator ${status}`} title={status === 'unknown' ? t('tools.resultUnknown') : undefined} />
+    <button type="button" className="edit-line-toggle" aria-expanded={expanded}
+      aria-label={t(action || 'tools.editFileTitle') + ': ' + row.displayPath}
+      onClick={e => { e.stopPropagation(); toggle(); }}>
+      <span className="codicon codicon-chevron-right" aria-hidden />
+    </button>
+  </div>;
+}

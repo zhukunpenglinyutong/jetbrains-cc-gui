@@ -31,8 +31,8 @@ describe('fontSizeLevelToScale', () => {
     expect(fontSizeLevelToScale(6)).toBe(1.4);
   });
 
-  it('falls back to 1.0 for unknown levels', () => {
-    expect(fontSizeLevelToScale(99)).toBe(1.0);
+  it('falls back to the default scale for unknown levels', () => {
+    expect(fontSizeLevelToScale(99)).toBe(0.9);
   });
 });
 

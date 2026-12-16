@@ -11,13 +11,13 @@
  * the other CLI providers.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { ZcodeAppServerClient } from './zcode-appserver-client.js';
 import { ZcodeEventNormalizer } from './zcode-event-normalizer.js';
 import {
   resolveZcodeCliPath,
   resolveActiveProvider,
   buildRuntimeModel,
-  buildZcodeEnv,
   PLUGIN_PERSONAL_PROVIDER_ID,
 } from './zcode-config.js';
 
@@ -40,7 +40,7 @@ const sessionModels = new Map();
 const sessionRuntimeModels = new Map();
 /** sessionId -> in-flight resume promise (concurrent resume dedupe). */
 const resumeInFlight = new Map();
-/** requestId family -> cached permission reply (server retries with new ids). */
+/** sessionId -> requestId family -> reply, valid only in one process and mode. */
 const permissionAnswerCache = new Map();
 /** sessionId+model -> available thoughtLevel values (string[]). */
 const thoughtLevelCache = new Map();
@@ -61,7 +61,8 @@ function isStrictParamsError(err) {
 // =============================================================================
 
 function ensureClient(cwd) {
-  if (client && client.alive && clientCwd === cwd) return client;
+  const activeProvider = resolveActiveProvider();
+  if (client?.alive && clientCwd === cwd && isDeepStrictEqual(client.activeProvider, activeProvider)) return client;
   if (client) {
     try { client.close(); } catch { /* already dead */ }
     client = null;
@@ -81,7 +82,7 @@ function ensureClient(cwd) {
     nodePath: process.execPath,
     cliPath,
     cwd,
-    env: buildZcodeEnv(),
+    activeProvider,
     onReverseRequest: handleReverseRequest,
   });
   client.on('notification', handleNotification);
@@ -93,6 +94,10 @@ function ensureClient(cwd) {
     settleActiveTurn(false, 'ZCode app-server exited');
     activatedSessions.clear();
     subscribedSessions.clear();
+    sessionModels.clear();
+    sessionRuntimeModels.clear();
+    permissionAnswerCache.clear();
+    thoughtLevelCache.clear();
   });
   client.start();
   clientCwd = cwd;
@@ -208,31 +213,39 @@ async function handleReverseRequest(method, params) {
   }
 }
 
+function recordSessionMode(sessionId, mode) {
+  if (sessionModes.get(sessionId) !== mode) permissionAnswerCache.delete(sessionId);
+  sessionModes.set(sessionId, mode);
+}
+
 function answerPermission(params) {
+  if (sessionModes.get(params.sessionId) === 'plan') {
+    return { decision: 'deny', reason: 'Plan mode: no changes allowed' };
+  }
   const familyId = params.requestId || null;
-  if (familyId && permissionAnswerCache.has(familyId)) {
-    return permissionAnswerCache.get(familyId);
+  const cached = permissionAnswerCache.get(params.sessionId);
+  if (familyId && cached?.has(familyId)) {
+    return cached.get(familyId);
   }
 
-  const mode = sessionModes.get(params.sessionId) || 'build';
+  // build / edit / yolo: prefer the option the server itself offers as
+  // allow-once; fall back to a plain allow, then deny.
+  const options = Array.isArray(params.options) ? params.options : [];
+  const allowOption = options.find((o) => o?.response?.decision === 'allow');
   let reply;
-  if (mode === 'plan') {
-    reply = { decision: 'deny', reason: 'Plan mode: no changes allowed' };
+  if (allowOption) {
+    reply = allowOption.response;
+  } else if (options.length === 0) {
+    reply = { decision: 'allow', reason: 'Approved by host policy' };
   } else {
-    // build / edit / yolo: prefer the option the server itself offers as
-    // allow-once; fall back to a plain allow, then deny.
-    const options = Array.isArray(params.options) ? params.options : [];
-    const allowOption = options.find((o) => o?.response?.decision === 'allow');
-    if (allowOption) {
-      reply = allowOption.response;
-    } else if (options.length === 0) {
-      reply = { decision: 'allow', reason: 'Approved by host policy' };
-    } else {
-      reply = { decision: 'deny', reason: 'No allow option offered' };
-    }
+    reply = { decision: 'deny', reason: 'No allow option offered' };
   }
 
-  if (familyId) permissionAnswerCache.set(familyId, reply);
+  if (familyId) {
+    const answers = cached ?? new Map();
+    answers.set(familyId, reply);
+    permissionAnswerCache.set(params.sessionId, answers);
+  }
   return reply;
 }
 
@@ -309,7 +322,7 @@ async function applyModel(cli, sessionId, model) {
   if (!modelId || modelId === 'auto' || modelId === 'default') return;
   if (sessionModels.get(sessionId) === modelId) return;
 
-  const runtimeModel = buildRuntimeModel(modelId);
+  const runtimeModel = buildRuntimeModel(modelId, cli.activeProvider);
   if (!runtimeModel) return;
   await withResumeRetry(cli, sessionId, clientCwd, async () => {
     // CLI 0.18.x requires an explicit reasoning level on every setModel; default
@@ -330,7 +343,7 @@ async function applyModel(cli, sessionId, model) {
     if (reasoningLevel) model.options = { reasoningLevel };
     try {
       // CLI 0.18.x: strict ModelSelection params; the provider id refers to the
-      // plugin-owned personal provider rules written by buildZcodeEnv.
+      // plugin-owned personal provider rules written for this child.
       await cli.request('session/setModel', { sessionId, model });
     } catch (newErr) {
       // CLI 0.16.x: rejects the plain selection ("Unsupported model" — the
@@ -396,7 +409,7 @@ export async function sendMessagePersistent(params = {}) {
   } else if (!activatedSessions.has(sessionId)) {
     await resumeSession(cli, sessionId, cwd);
   }
-  sessionModes.set(sessionId, zcodeMode);
+  recordSessionMode(sessionId, zcodeMode);
   console.log(`[SESSION_ID] ${sessionId}`);
 
   // --- Per-turn configuration (safe while no turn is running) ---
@@ -431,7 +444,7 @@ export async function sendMessagePersistent(params = {}) {
     // -32031: a resumed session lost its model config; only a send carrying
     // the full runtimeModel clears the restore warning.
     const runtimeModel = sessionRuntimeModels.get(sessionId)
-      || buildRuntimeModel(Object.keys(resolveActiveProvider()?.models || {})[0] || '');
+      || buildRuntimeModel(Object.keys(cli.activeProvider?.models || {})[0] || '', cli.activeProvider);
     if (err?.code === -32031 && runtimeModel) {
       console.error('[ZCODE] send hit -32031, retrying with runtimeModel');
       try {
@@ -520,7 +533,7 @@ export async function setPermissionModePersistent(params = {}) {
   if (!sessionId) {
     return { applied: false, mode: zcodeMode };
   }
-  sessionModes.set(sessionId, zcodeMode);
+  recordSessionMode(sessionId, zcodeMode);
   if (!client || !client.alive || !activatedSessions.has(sessionId)) {
     return { applied: false, mode: zcodeMode };
   }
@@ -546,6 +559,7 @@ export async function resetRuntimePersistent(params = {}) {
     activatedSessions.delete(sessionId);
     subscribedSessions.delete(sessionId);
     sessionModes.delete(sessionId);
+    permissionAnswerCache.delete(sessionId);
     sessionModels.delete(sessionId);
     sessionRuntimeModels.delete(sessionId);
     thoughtLevelCache.delete(sessionId);
@@ -558,6 +572,7 @@ export async function resetRuntimePersistent(params = {}) {
     activatedSessions.clear();
     subscribedSessions.clear();
     sessionModes.clear();
+    permissionAnswerCache.clear();
     sessionModels.clear();
     sessionRuntimeModels.clear();
     thoughtLevelCache.clear();

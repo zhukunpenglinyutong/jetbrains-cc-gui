@@ -4,7 +4,7 @@
  */
 
 import fs from 'fs';
-import { resolve, join, dirname } from 'path';
+import { resolve, join, dirname, isAbsolute, normalize, parse, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { homedir, tmpdir, platform } from 'os';
 
@@ -217,6 +217,22 @@ export function getManagedSettingsPath() {
 }
 
 /**
+ * Normalize absolute paths for temp matching while preserving filename case for rewrites.
+ * Ignore filesystem roots so a temp setting cannot cover a whole drive or share.
+ */
+export function normalizeTempPath(pathValue) {
+  if (typeof pathValue !== 'string' || !isAbsolute(pathValue)) return '';
+  const normalized = normalize(pathValue);
+  if (normalized === parse(normalized).root) return '';
+  return normalized.endsWith(sep) ? normalized.slice(0, -1) : normalized;
+}
+
+function normalizeTempPrefix(pathValue) {
+  const normalized = normalizeTempPath(pathValue);
+  return process.platform === 'win32' ? normalizePathForComparison(normalized) : normalized;
+}
+
+/**
  * Get the list of system temporary directory prefixes
  * Supports Windows, macOS, and Linux
  */
@@ -226,25 +242,24 @@ export function getTempPathPrefixes() {
   // 1. Get the system temp directory via os.tmpdir()
   const systemTempDir = tmpdir();
   if (systemTempDir) {
-    prefixes.push(normalizePathForComparison(systemTempDir));
+    prefixes.push(normalizeTempPrefix(systemTempDir));
   }
 
   // 2. Windows-specific environment variables
   if (process.platform === 'win32') {
-    const winTempVars = ['TEMP', 'TMP', 'LOCALAPPDATA'];
-    for (const varName of winTempVars) {
+    for (const varName of ['TEMP', 'TMP']) {
       const value = process.env[varName];
       if (value) {
-        prefixes.push(normalizePathForComparison(value));
-        // Windows Temp is typically at LOCALAPPDATA\Temp
-        if (varName === 'LOCALAPPDATA') {
-          prefixes.push(normalizePathForComparison(join(value, 'Temp')));
-        }
+        prefixes.push(normalizeTempPrefix(value));
       }
     }
+    // Windows Temp is typically at LOCALAPPDATA\Temp
+    if (process.env.LOCALAPPDATA) {
+      prefixes.push(normalizeTempPrefix(join(process.env.LOCALAPPDATA, 'Temp')));
+    }
     // Default Windows temp paths
-    prefixes.push('c:\\windows\\temp');
-    prefixes.push('c:\\temp');
+    prefixes.push('c:/windows/temp');
+    prefixes.push('c:/temp');
   } else {
     // Unix/macOS temp path prefixes
     prefixes.push('/tmp');
@@ -253,12 +268,12 @@ export function getTempPathPrefixes() {
 
     // Environment variables
     if (process.env.TMPDIR) {
-      prefixes.push(normalizePathForComparison(process.env.TMPDIR));
+      prefixes.push(normalizeTempPrefix(process.env.TMPDIR));
     }
   }
 
   // Deduplicate
-  return [...new Set(prefixes)];
+  return [...new Set(prefixes.filter(Boolean))];
 }
 
 /**
@@ -297,16 +312,11 @@ export function sanitizePath(candidate) {
  * @returns {boolean}
  */
 export function isTempDirectory(pathValue) {
-  if (!pathValue) return false;
-
-  const normalizedPath = normalizePathForComparison(pathValue);
-  const tempPrefixes = getTempPathPrefixes();
-
-  return tempPrefixes.some(tempPath => {
-    if (!tempPath) return false;
-    return normalizedPath.startsWith(tempPath) ||
-           normalizedPath === tempPath;
-  });
+  const normalizedPath = normalizeTempPrefix(pathValue);
+  if (!normalizedPath) return false;
+  return getTempPathPrefixes().some(prefix =>
+    normalizedPath === prefix || normalizedPath.startsWith(prefix + '/')
+  );
 }
 
 // Cache the resolved ai-bridge install directory path.

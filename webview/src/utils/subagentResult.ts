@@ -20,6 +20,14 @@ export function extractResultText(result?: ToolResultBlock | null): string | und
   return undefined;
 }
 
+/** Keep structured MCP receipts alongside their text and separate image previews. */
+export function extractToolDetailText(result?: ToolResultBlock | null): string {
+  const resources = Array.isArray(result?.content)
+    ? result.content.filter(block => block && block.type !== 'image' && typeof block.text !== 'string') : [];
+  return [extractResultText(result), resources.length ? JSON.stringify(resources, null, 2) : undefined]
+    .filter(Boolean).join('\n');
+}
+
 /** A spawn receipt names the child; only its later report belongs in the result panel. */
 export function extractAgentResultText(result?: ToolResultBlock | null, toolName?: string): string | undefined {
   const text = extractResultText(result);

@@ -382,23 +382,12 @@ test('buildZcodeEnv injects the config file pair when both resolve', (t) => {
   }
 });
 
-test('buildZcodeEnv omits the pair when the builtin file is missing', () => {
-  const root = mkdtempSync(join(tmpdir(), 'zcode-env-'));
-  const previousZcodeHome = process.env.ZCODE_HOME;
-  process.env.ZCODE_HOME = join(root, '.zcode');
-  try {
-    const active = {
-      providerId: 'builtin:bigmodel-coding-plan', name: 'B', kind: 'anthropic',
-      baseURL: 'https://open.bigmodel.cn/api/anthropic', apiKey: 'k', models: { 'GLM-5.3': {} },
-    };
-    // personalFile must be redirected too: with a real builtin file present this
-    // test would otherwise write a fake-key file into ~/.codemoss of the runner.
-    const env = buildZcodeEnv({}, active, { personalFile: join(root, 'personal-provider-config.json') });
+test('buildZcodeEnv only includes complete config pairs', () => {
+  const active = { baseURL: 'https://test.invalid', apiKey: 'k', models: { A: {} } };
+  for (const paths of [{ personalFile: 'personal.json' }, { builtinFile: 'builtin.json' }]) {
+    const env = buildZcodeEnv({}, active, paths);
     assert.equal(env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE, undefined);
     assert.equal(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, undefined);
-  } finally {
-    if (previousZcodeHome === undefined) delete process.env.ZCODE_HOME;
-    else process.env.ZCODE_HOME = previousZcodeHome;
-    rmSync(root, { recursive: true, force: true });
+    assert.equal(env.ANTHROPIC_API_KEY, 'k');
   }
 });
