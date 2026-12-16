@@ -15,6 +15,8 @@ export const commands: Partial<Record<CliToolId, string | null>> = {
 };
 
 export const phases = ['checking', 'installing', 'verifying'] as const;
+// Above the IDE's worst case: catalog refresh and info (40 s), download (10 min) and swap (5 min), plus probes.
+export const INSTALL_DEADLINE_MS = 20 * 60_000;
 type Phase = typeof phases[number];
 interface Step {
   phase: Phase;
@@ -54,7 +56,7 @@ function useController({ provider, sessionId, busy, chat }: Props) {
     if (!offer.homebrew || !offer.updateAvailable || pending.current) return;
     const requestId = crypto.randomUUID();
     let steps: Step[] = [{ phase: 'checking', started: Date.now() }];
-    const timeout = setTimeout(() => finish('failed'), 240_000);
+    const timeout = setTimeout(() => finish('failed'), INSTALL_DEADLINE_MS);
     function clear() {
       clearTimeout(timeout);
       pending.current = undefined;

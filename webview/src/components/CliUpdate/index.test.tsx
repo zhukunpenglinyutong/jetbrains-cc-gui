@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLI_TOOL_DEFINITIONS } from '../../types/cliTool';
-import { CliUpdateProvider } from './CliUpdateProvider';
+import { CliUpdateProvider, INSTALL_DEADLINE_MS } from './CliUpdateProvider';
 import { CliUpdateControl, CliUpdateNotice } from './index';
-import { setAutoChecks } from './useCliUpdate';
+import { CHECK_DEADLINE_MS, setAutoChecks } from './useCliUpdate';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key === 'common.seconds' ? 's' : key }) }));
 
@@ -135,7 +135,10 @@ describe('CLI updates', () => {
     fireEvent.click(screen.getByText('settings.cli.update.check'));
     const stale = check();
     expect(stale.manual).toBe(true);
+    // The IDE may spend 40 s on the Homebrew catalog alone.
     act(() => vi.advanceTimersByTime(45_000));
+    expect(screen.queryByRole('status')).toBeNull();
+    act(() => vi.advanceTimersByTime(CHECK_DEADLINE_MS - 45_000));
     expect(screen.getByRole('status').textContent).toContain('settings.cli.update.failed');
     fireEvent.click(screen.getByText('settings.cli.update.check'));
     reply(stale);
@@ -253,7 +256,10 @@ describe('CLI updates', () => {
     render(<Notice provider="codex" busy={false} />);
     reply(check());
     fireEvent.click(screen.getByText('settings.cli.update.now'));
-    act(() => vi.advanceTimersByTime(240_000));
+    // A slow download can legitimately take minutes; the old 4-minute deadline reported it as failed.
+    act(() => vi.advanceTimersByTime(15 * 60_000));
+    expect(screen.getByRole('progressbar')).toBeTruthy();
+    act(() => vi.advanceTimersByTime(INSTALL_DEADLINE_MS - 15 * 60_000));
     expect(screen.getByText('settings.cli.update.updateFailed')).toBeTruthy();
     expect(installs()).toHaveLength(1);
     fireEvent.click(screen.getByText('settings.cli.retry'));

@@ -78,13 +78,37 @@ public class CliUpdateCheckerTest {
         assertNull(checker.check(CODEX, false));
         now.set(TimeUnit.MINUTES.toMillis(15));
         assertTrue(checker.check(CODEX, false).updateAvailable());
-        for (String response : new String[]{"1.0.2-beta", "1.0.2\nnoise", "9999999999999.1.0", "unknown"}) {
+        for (String response : new String[]{"1.0.2\nnoise", "9999999999999.1.0", "unknown", "1.0.2-"}) {
             remote.set(response);
             assertNull(checker.check(CODEX, true));
         }
     }
 
+    @Test
+    public void previewLatestMeansNoStableUpdateForTheNormalPeriod() {
+        AtomicLong now = new AtomicLong();
+        AtomicInteger queries = new AtomicInteger();
+        CliUpdateChecker checker = new CliUpdateChecker(tool -> CliToolStatus.installed(tool, "0.2.4", null),
+                name -> {
+                    queries.incrementAndGet();
+                    return "0.3.0-rc.2";
+                }, now::get);
+        CliUpdateChecker.Result result = checker.check(CliToolId.DSH, false);
+        assertNotNull(result);
+        assertFalse(result.updateAvailable());
+        assertEquals("0.2.4", result.latestVersion());
+        now.set(TimeUnit.HOURS.toMillis(6) - 1);
+        assertFalse(checker.check(CliToolId.DSH, false).updateAvailable());
+        assertEquals(1, queries.get());
+        now.set(TimeUnit.HOURS.toMillis(6));
+        checker.check(CliToolId.DSH, false);
+        assertEquals(2, queries.get());
+    }
+
     private final List<List<String>> commands = new ArrayList<>();
+    private final List<String> deadlines = new ArrayList<>();
+    private boolean online = true;
+    private String failure;
     private String tap = "homebrew/cask";
     private String release = "0.177.4";
     private String installed = "0.177.1";
@@ -108,17 +132,30 @@ public class CliUpdateCheckerTest {
         link = bin.resolve("codex");
         setCaskVersion(installed);
         assumeTrue(Files.createFile(bin.resolve("brew")).toFile().setExecutable(true));
-        CodexHomebrew brew = new CodexHomebrew(List.of(bin.getParent()), (builder, timeout) -> {
+        CodexHomebrew brew = new CodexHomebrew(List.of(bin.getParent()), (builder, timeout, kill) -> {
             List<String> command = builder.command();
             commands.add(command);
+            deadlines.add(command.get(1) + ":" + timeout + ":" + kill);
+            if (!"info".equals(command.get(1))) {
+                assertEquals("1", builder.environment().get("HOMEBREW_NO_AUTO_UPDATE"));
+            }
+            if ("outdated".equals(command.get(1))) {
+                assertEquals("1", builder.environment().get("HOMEBREW_FORCE_API_AUTO_UPDATE"));
+                throw new java.io.IOException(online ? "BREW_CODEX_EXIT_1" : "BREW_CODEX_TIMEOUT");
+            }
             if ("info".equals(command.get(1))) {
+                if (!online) {
+                    throw new java.io.IOException("BREW_CODEX_EXIT_1");
+                }
                 return """
                         {"casks":[{"tap":"%s","token":"codex","installed":"%s","version":"%s"}]}
                         """.formatted(tap, installed, release);
             }
-            assertEquals("1", builder.environment().get("HOMEBREW_NO_AUTO_UPDATE"));
             assertEquals("1", builder.environment().get("HOMEBREW_NO_INSTALL_CLEANUP"));
-            if (upgradeWorks) {
+            if (failure != null && failure.equals(command.get(1))) {
+                throw new java.io.IOException("BREW_CODEX_EXIT_1", new java.io.IOException("curl: (28) timed out"));
+            }
+            if ("upgrade".equals(command.get(1)) && upgradeWorks) {
                 setCaskVersion(release);
             }
             return "";
@@ -136,7 +173,7 @@ public class CliUpdateCheckerTest {
         Files.delete(link);
         Files.createSymbolicLink(link, Files.createFile(bin.resolve("other")));
         assertEquals("changed", checker.installCodex(offer, () -> false, phase -> {}).status());
-        assertEquals(1, commands.size());
+        assertEquals(2, commands.size());
         assertFalse(checker.check(CODEX, false).homebrew());
         assertEquals("0.177.9", checker.check(CODEX, false).latestVersion());
     }
@@ -154,15 +191,26 @@ public class CliUpdateCheckerTest {
         tap = "custom/cask";
         assertNull(checker.check(CODEX, true));
         assertEquals("failed", checker.installCodex(offer, () -> false, phase -> {}).status());
-        assertTrue(commands.stream().allMatch(cmd -> "info".equals(cmd.get(1))));
+        assertTrue(commands.stream().allMatch(cmd -> List.of("outdated", "info").contains(cmd.get(1))));
+    }
+
+    @Test
+    public void refreshesTheCaskCatalogWithoutUpdatingHomebrewAndStillRefusesOfflineMetadata() throws Exception {
+        CliUpdateChecker checker = fakeHomebrew();
+        assertEquals(release, checker.check(CODEX, false).latestVersion());
+        assertEquals(List.of("outdated", "--cask", "codex"), commands.get(0).subList(1, 4));
+        assertEquals("info", commands.get(1).get(1));
+        assertEquals(List.of("outdated:20000:true", "info:20000:true"), deadlines);
+        online = false;
+        assertNull(checker.check(CODEX, true));
     }
 
     @Test
     public void upgradesOnceAndRequiresTheNewLocalBinaryBeforeReportingSuccess() throws Exception {
         CliUpdateChecker checker = fakeHomebrew();
         var offer = checker.check(CODEX, false);
-        assertEquals(1, commands.size());
-        assertEquals(List.of(bin.resolve("brew").toString(), "info", "--json=v2", "--cask", "codex"), commands.get(0));
+        assertEquals(2, commands.size());
+        assertEquals(List.of(bin.resolve("brew").toString(), "info", "--json=v2", "--cask", "codex"), commands.get(1));
         upgradeWorks = false;
         assertEquals("failed", checker.installCodex(offer, () -> false, phase -> {}).status());
         upgradeWorks = true;
@@ -174,9 +222,43 @@ public class CliUpdateCheckerTest {
         assertEquals(List.of("installing:info", "verifying:upgrade"), phases);
         assertEquals("updated", result.status());
         assertEquals(release, result.version());
+        assertEquals(List.of(bin.resolve("brew").toString(), "fetch", "--cask", "codex"), commands.get(commands.size() - 2));
         assertEquals(List.of(bin.resolve("brew").toString(), "upgrade", "--cask", "codex"), commands.get(commands.size() - 1));
+        // The download may be stopped; the swap is never killed because Homebrew cannot roll it back then.
+        assertEquals(List.of("fetch:600000:true", "upgrade:300000:false"), deadlines.subList(deadlines.size() - 2, deadlines.size()));
         assertFalse(checker.check(CODEX, false).updateAvailable());
         assertEquals("changed", checker.installCodex(offer, () -> false, phase -> {}).status());
+    }
+
+    @Test
+    public void aFailedDownloadNeverStartsTheSwap() throws Exception {
+        CliUpdateChecker checker = fakeHomebrew();
+        var offer = checker.check(CODEX, false);
+        failure = "fetch";
+        List<String> phases = new ArrayList<>();
+        assertEquals("failed", checker.installCodex(offer, () -> false, phases::add).status());
+        assertEquals(List.of("installing"), phases);
+        assertEquals("fetch", commands.get(commands.size() - 1).get(1));
+        assertTrue(commands.stream().noneMatch(cmd -> "upgrade".equals(cmd.get(1))));
+    }
+
+    @Test
+    public void logsTheBrewFailureWithItsStderr() throws Exception {
+        CliUpdateChecker checker = fakeHomebrew();
+        var offer = checker.check(CODEX, false);
+        failure = "upgrade";
+        java.io.PrintStream original = System.err;
+        var captured = new java.io.ByteArrayOutputStream();
+        // Outside the IDE, the platform logger writes warnings to stderr.
+        System.setErr(new java.io.PrintStream(captured, true, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            assertEquals("failed", checker.installCodex(offer, () -> false, phase -> {}).status());
+        } finally {
+            System.setErr(original);
+        }
+        String log = captured.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(log, log.contains("WARN: [CliUpdateChecker] Codex Homebrew upgrade failed"));
+        assertTrue(log, log.contains("curl: (28) timed out"));
     }
 
     @Test

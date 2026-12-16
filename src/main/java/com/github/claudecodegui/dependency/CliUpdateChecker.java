@@ -3,6 +3,7 @@ package com.github.claudecodegui.dependency;
 import com.github.claudecodegui.cli.CliStatusDetector;
 import com.github.claudecodegui.cli.CliToolId;
 import com.github.claudecodegui.cli.CliToolStatus;
+import com.intellij.openapi.diagnostic.Logger;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -18,6 +19,7 @@ import java.util.regex.Pattern;
 
 /** Check CLI versions and handle explicit Codex cask upgrades. Call off the EDT. */
 public final class CliUpdateChecker {
+    private static final Logger LOG = Logger.getInstance(CliUpdateChecker.class);
     // Keep package names out of the webview request. Never pass a user-supplied package to npm.
     private static final Map<CliToolId, String> PACKAGES = Map.of(
             CliToolId.CODEX, "@openai/codex",
@@ -29,6 +31,9 @@ public final class CliUpdateChecker {
             CliToolId.MINIMAX, "@minimax-ai/code"
     );
     private static final Pattern STABLE = Pattern.compile("[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}");
+    private static final Pattern PREVIEW = Pattern.compile(STABLE.pattern() + "-[0-9A-Za-z.-]{1,64}");
+    // A registry whose latest release is a preview has no stable update to offer.
+    private static final String NO_STABLE_RELEASE = "";
     private static final long SUCCESS_TTL = TimeUnit.HOURS.toMillis(6);
     private static final long FAILURE_TTL = TimeUnit.MINUTES.toMillis(15);
 
@@ -90,14 +95,16 @@ public final class CliUpdateChecker {
             if (manual || now >= cache.queryAfter || !Objects.equals(prefix, cache.brewPrefix)) {
                 cache.brewPrefix = prefix;
                 String version = prefix == null ? lookup.apply(PACKAGES.get(tool)) : homebrew.latest(prefix, local.getVersion());
-                cache.latest = stable(version) ? version : null;
+                cache.latest = stable(version) ? version
+                        : version != null && PREVIEW.matcher(version).matches() ? NO_STABLE_RELEASE : null;
                 cache.queryAfter = now + (cache.latest == null ? FAILURE_TTL : SUCCESS_TTL);
             }
             if (cache.latest == null) {
                 return null;
             }
-            boolean newer = DependencyManager.compareVersions(local.getVersion(), cache.latest) < 0;
-            return new Result(local.getVersion(), cache.latest, newer, prefix != null);
+            String latest = cache.latest.isEmpty() ? local.getVersion() : cache.latest;
+            boolean newer = DependencyManager.compareVersions(local.getVersion(), latest) < 0;
+            return new Result(local.getVersion(), latest, newer, prefix != null);
         }
     }
 
@@ -141,11 +148,15 @@ public final class CliUpdateChecker {
                 if (prefix.equals(homebrew.findPrefix(after)) && DependencyManager.compareVersions(after.getVersion(), latest) >= 0) {
                     return new Outcome("updated", after.getVersion());
                 }
+                LOG.warn("[CliUpdateChecker] Homebrew finished but Codex " + latest + " was not found; found "
+                        + (after == null ? null : after.getVersion() + " at " + after.getPath()));
             } finally {
                 CliStatusDetector.invalidateCache();
             }
             return new Outcome("failed", null);
-        } catch (Exception ignored) {
+        } catch (Exception error) {
+            // The cause carries the trimmed stderr of the failed brew command.
+            LOG.warn("[CliUpdateChecker] Codex Homebrew upgrade failed", error);
             return new Outcome("failed", null);
         } finally {
             caches.remove(CliToolId.CODEX);
