@@ -89,6 +89,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "devinAttachmentsRejected": "संदेश नहीं भेजा गया। {{files}} जाँचें। Devin में केवल PNG, JPEG, GIF या WebP की तस्वीरें भेज सकते हैं, हर तस्वीर अधिकतम 10 MiB की हो सकती है।",
     "sendMessage": "{{provider}} को संदेश भेजें",
     "createNewSession": "नया सत्र बनाएं",
     "confirmNewSession": "वर्तमान सत्र में संदेश हैं, क्या आप नया सत्र बनाना चाहते हैं?",

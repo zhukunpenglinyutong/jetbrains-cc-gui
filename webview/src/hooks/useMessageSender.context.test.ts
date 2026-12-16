@@ -719,11 +719,12 @@ describe('useMessageSender - /context command', () => {
     expect(getBridgePayload(event)).not.toHaveProperty('ompApprovalMode');
   });
 
-  it.each(['/context', '/plugins list'])('sends %s to OMP, which implements it itself', (command) => {
+  it.each([['omp', '/context'], ['omp', '/plugins list'], ['devin', '/context']])(
+    'forwards %s native command %s to the CLI', (provider, command) => {
     const addToast = vi.fn();
     const openContextUsageDialog = vi.fn();
     const { result } = renderHook(() => useMessageSender(createOptions({
-      currentProvider: 'omp', selectedModel: 'auto', addToast, openContextUsageDialog,
+      currentProvider: provider, selectedModel: 'auto', addToast, openContextUsageDialog,
     })));
 
     act(() => result.current.handleSubmit(command));

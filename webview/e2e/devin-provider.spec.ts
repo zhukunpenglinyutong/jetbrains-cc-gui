@@ -92,6 +92,65 @@ test('Devin CLI: provider, native modes, catalog models and effort reach the sen
   expect(errors).toEqual([]);
 });
 
+test('restored Devin Smart and XHigh survive a delayed catalog and a /context send', async ({ page }) => {
+  await page.addInitScript(({ version, catalog }) => {
+    localStorage.setItem('language', 'en');
+    localStorage.setItem('lastSeenChangelogVersion', version);
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'devin', devinModel: 'swe-2-1-medium', devinPermissionMode: 'auto', reasoningEffort: 'xhigh',
+    }));
+    const sends: unknown[] = [];
+    (window as any).sends = sends;
+    window.sendToJava = message => {
+      if (message.startsWith('get_cli_models:devin')) {
+        setTimeout(() => window.setCliModels?.(JSON.stringify(catalog)), 400);
+      }
+      if (message.startsWith('send_message:')) sends.push(JSON.parse(message.slice('send_message:'.length)));
+    };
+  }, { version: APP_VERSION, catalog: buildModelCatalog(CONFIG_OPTIONS, FAMILIES) });
+  await page.goto('/');
+  const trigger = page.getByTestId('model-config-trigger');
+  await expect(trigger).toContainText('SWE-2.1');
+  await expect(trigger).toContainText('XHigh');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('model-selection-state')!).reasoningEffort)).toBe('xhigh');
+  const input = page.locator('.input-editable');
+  await input.fill('/context');
+  await input.press('Escape');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).sends)).toEqual([
+    expect.objectContaining({ permissionMode: 'auto', reasoningEffort: 'xhigh', text: '/context' }),
+  ]);
+});
+
+test('Devin plan approval explains workspace edits and sends only offered modes', async ({ page }) => {
+  await page.addInitScript(version => {
+    localStorage.setItem('language', 'en');
+    localStorage.setItem('lastSeenChangelogVersion', version);
+    localStorage.setItem('model-selection-state', JSON.stringify({ provider: 'devin', devinPermissionMode: 'plan' }));
+    (window as any).answers = [];
+    window.sendToJava = message => {
+      if (message.startsWith('plan_approval_response:')) {
+        (window as any).answers.push(JSON.parse(message.slice('plan_approval_response:'.length)));
+      }
+    };
+  }, APP_VERSION);
+  await page.goto('/');
+  await expect(page.locator('.input-editable')).toBeVisible();
+  await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
+  await page.evaluate(() => window.showPlanApprovalDialog?.(JSON.stringify({
+    requestId: 'plan-1', toolName: 'ExitPlanMode', plan: 'Add tests', devinModes: ['default', 'auto'],
+  })));
+  const dialog = page.locator('.plan-approval-dialog');
+  await expect(dialog.locator('.mode-option')).toHaveCount(2);
+  await expect(dialog.locator('.mode-option.selected')).toContainText('Workspace edits run automatically');
+  await expect(dialog).not.toContainText(/Claude|manual confirmation|Bypass|Request changes/);
+  await dialog.getByRole('button', { name: /Smart/ }).click();
+  await dialog.getByRole('button', { name: 'Approve & Execute' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).answers)).toEqual([
+    expect.objectContaining({ requestId: 'plan-1', approved: true, targetMode: 'auto' }),
+  ]);
+});
+
 test('Devin quota shares the weekly reading, supports refresh and never sends a chat prompt', async ({ page }, testInfo) => {
   await page.addInitScript(version => {
     localStorage.setItem('language', 'en');

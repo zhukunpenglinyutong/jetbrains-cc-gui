@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
+import { rejectedDevinAttachments } from '../../../../../ai-bridge/services/devin/attachments.js';
 import { expandQuoteTokens, restoreQuotes, snapshotQuotes } from '../utils/quoteRegistry';
 import type { Attachment, ChatInputBoxProps, ReasoningEffort } from '../types.js';
 import type { Dispatch, SetStateAction } from 'react';
@@ -135,6 +136,13 @@ export function useSubmitHandler({
     }
 
     if (!cleanContent && attachments.length === 0) return;
+    if (currentProvider === 'devin' && attachments.length) {
+      const files = rejectedDevinAttachments(attachments);
+      if (files) {
+        addToast?.(t('chat.devinAttachmentsRejected', { files }), 'warning');
+        return;
+      }
+    }
     // A session swap is not accepted until Java has stopped/released the old
     // session. Keep the draft intact during that decision.
     if (getSessionTransitionPending()) return;

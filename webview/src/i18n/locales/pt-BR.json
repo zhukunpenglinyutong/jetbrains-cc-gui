@@ -89,6 +89,7 @@
     "optional": "Opcional"
   },
   "chat": {
+    "devinAttachmentsRejected": "Mensagem não enviada. Verifique {{files}}. O Devin aceita imagens PNG, JPEG, GIF ou WebP de até 10 MiB cada.",
     "sendMessage": "Enviar mensagem para {{provider}}",
     "createNewSession": "Criar Nova Sessão",
     "confirmNewSession": "A sessão atual possui mensagens. Tem certeza que deseja criar uma nova sessão?",

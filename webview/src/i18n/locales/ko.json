@@ -87,6 +87,7 @@
     "optional": "선택사항"
   },
   "chat": {
+    "devinAttachmentsRejected": "전송하지 못했습니다. {{files}} 파일을 확인하세요. Devin은 각 10 MiB 이하의 PNG, JPEG, GIF 또는 WebP 이미지만 지원합니다.",
     "sendMessage": "{{provider}}에게 메시지 보내기",
     "createNewSession": "새 세션 만들기",
     "confirmNewSession": "현재 세션에 메시지가 있습니다. 새 세션을 만드시겠습니까?",

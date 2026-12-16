@@ -93,6 +93,7 @@
     "optional": "Необязательно"
   },
   "chat": {
+    "devinAttachmentsRejected": "Сообщение не отправлено. Проверьте файлы: {{files}}. Devin поддерживает изображения PNG, JPEG, GIF и WebP до 10 МиБ каждое.",
     "sendMessage": "Отправить сообщение в {{provider}}",
     "createNewSession": "Начать новый чат",
     "confirmNewSession": "В текущем чате есть сообщения. Начать новый?",

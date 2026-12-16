@@ -11,6 +11,17 @@ import {
 } from './reasoningUtils';
 import { REASONING_LEVELS, type ReasoningEffort } from './types';
 
+it('normalizes Devin XHigh only after a catalog rules it out', () => {
+  const onChange = vi.fn();
+  const { result, rerender } = renderHook((levels?: string[]) =>
+    useReasoningEffortGuard('xhigh', onChange, 'swe-2-1-medium', 'devin', undefined, levels));
+  expect(result.current.currentLevel?.id).toBe('xhigh');
+  rerender(['low', 'high', 'xhigh']);
+  expect(onChange).not.toHaveBeenCalled();
+  rerender(['low', 'high']);
+  expect(onChange).toHaveBeenCalledWith('high');
+});
+
 describe('cc-switch aggregated model effort', () => {
   beforeEach(() => localStorage.clear());
   it('uses the native Codex catalog for Ultra instead of the model family', () => {

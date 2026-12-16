@@ -32,6 +32,29 @@ function createAttachment(id: string): Attachment {
 }
 
 describe('useSubmitHandler', () => {
+  it('keeps the entire Devin draft when files are unsupported, invalid or over 10 MiB', () => {
+    const valid = { id: '1', fileName: 'keep.png', mediaType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
+    const attachments = [
+      valid, createAttachment('info'),
+      { ...valid, id: '2', fileName: 'large.png', data: valid.data.slice(0, 16) + 'A'.repeat(14_000_000) },
+      { ...valid, id: '3', fileName: 'bad.png', data: 'YWJj' },
+    ];
+    const mutate = vi.fn(), addToast = vi.fn(), close = vi.fn();
+    const { result } = renderHook(() => useSubmitHandler({
+      getTextContent: () => 'keep this draft', invalidateCache: vi.fn(), attachments,
+      sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'devin',
+      clearInput: mutate, externalAttachments: undefined, setInternalAttachments: mutate,
+      clearAttachmentsDraft: mutate, recordInputHistory: mutate, onSubmit: mutate, addToast,
+      fileCompletion: { close }, commandCompletion: { close }, agentCompletion: { close },
+      promptCompletion: { close }, dollarCommandCompletion: { close },
+      t: (key, vars) => `${key}: ${vars?.files}`,
+    }));
+    result.current();
+    expect(addToast).toHaveBeenCalledWith('chat.devinAttachmentsRejected: info.txt, large.png, bad.png', 'warning');
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
   it('preserves the text and attachment draft while restored Ultra awaits native capabilities', () => {
     vi.useFakeTimers();
     try {

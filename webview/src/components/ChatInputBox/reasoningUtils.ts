@@ -182,20 +182,23 @@ export function useReasoningEffortGuard(
   // Loading errors/timeouts keep intent intact without permitting an unverified send.
   const awaitingUltraCapability = currentProvider === 'codex'
     && value === 'ultra' && supportedReasoningEfforts === undefined && reasoningCapabilitiesUnconfirmed;
-  const currentLevel = awaitingUltraCapability
+  // The fallback list is not evidence that a saved Devin effort is unsupported.
+  const awaitingDevinCapability = currentProvider === 'devin' && !supportedReasoningEfforts?.length && value !== 'ultra';
+  const preserveEffort = awaitingUltraCapability || awaitingDevinCapability;
+  const currentLevel = preserveEffort
     ? REASONING_LEVELS.find(level => level.id === value)
     : isOmp
       ? resolveOmpReasoningLevel(value, availableLevels)
       : resolveCurrentReasoningLevel(value, availableLevels);
 
   useEffect(() => {
-    if (awaitingUltraCapability || isOmp || !isVisible || availableLevels.some((level) => level.id === value)) {
+    if (preserveEffort || isOmp || !isVisible || availableLevels.some((level) => level.id === value)) {
       return;
     }
     if (currentLevel) {
       onChange(currentLevel.id);
     }
-  }, [availableLevels, awaitingUltraCapability, currentLevel, isOmp, isVisible, onChange, value]);
+  }, [availableLevels, preserveEffort, currentLevel, isOmp, isVisible, onChange, value]);
 
   return { isVisible, availableLevels, currentLevel };
 }

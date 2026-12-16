@@ -87,6 +87,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "devinAttachmentsRejected": "訊息未傳送，請檢查附件：{{files}}。Devin 僅支援 PNG、JPEG、GIF 或 WebP 圖片，每張不超過 10 MiB。",
     "planUsage": {
       "title": "Claude 額度詳情",
       "balanceLabel": "餘額：",

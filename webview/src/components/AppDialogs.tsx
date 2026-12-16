@@ -216,12 +216,14 @@ export const AppDialogs = ({
         timeoutSeconds={permissionDialogTimeoutSeconds}
       />
       <PlanApprovalDialog
+        provider={currentProvider}
         isOpen={planApprovalDialogOpen && active?.kind === 'plan'}
         request={currentPlanApprovalRequest}
         onExpired={recordExpiry}
         onApprove={(requestId, targetMode) => {
           if (handlePlanApprovalApprove(requestId, targetMode) === false) return false;
-          record(t('planApproval.approve') + ' · ' + t('modes.' + targetMode + '.label'), currentPlanApprovalRequest?.plan);
+          const labels = currentPlanApprovalRequest?.devinModes || currentProvider === 'devin' ? 'devinModes' : 'modes';
+          record(t('planApproval.approve') + ' · ' + t(`${labels}.${targetMode}.label`), currentPlanApprovalRequest?.plan);
           onPlanApprovalModeChange?.(targetMode);
         }}
         onReject={(id, message) => {

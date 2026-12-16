@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore, type RefObject } from 'react';
+import { rejectedDevinAttachments } from '../../../ai-bridge/services/devin/attachments.js';
 import type { MessageDispatchResult, QueuedMessage } from './useMessageQueue';
 import { getSessionTransitionPending } from '../utils/sessionTransitionState';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
@@ -37,9 +38,9 @@ export const CODEX_REVIEW_COMMANDS = new Set(['/review']);
 // Hoisted regex to avoid creating new RegExp on every call
 const WHITESPACE_REGEX = /\s+/;
 
-/** Whether `/context` is answered by the plugin itself. OMP has a `/context` of its own. */
+/** OMP and Devin handle `/context` in their own CLI. */
 export function isLocalContextCommand(text: string, provider: string): boolean {
-  if (provider === 'omp' || !text.startsWith('/')) return false;
+  if (provider === 'omp' || provider === 'devin' || !text.startsWith('/')) return false;
   return CONTEXT_COMMANDS.has(text.split(WHITESPACE_REGEX)[0].toLowerCase());
 }
 
@@ -261,8 +262,7 @@ export function useMessageSender({
 
   /**
    * Check for context usage command (/context)
-   * Opens the plugin's context window dialog for Claude. OMP has a /context of
-   * its own, so there the command is sent on like any other.
+   * Opens the plugin's context window dialog for Claude.
    */
   const checkContextCommand = useCallback((text: string): boolean => {
     if (!isLocalContextCommand(text, currentProvider)) return false;
@@ -460,6 +460,14 @@ export function useMessageSender({
 
     if (!text && !hasAttachments) return 'handled';
 
+    // Queued or programmatic sends may not pass through the composer.
+    if (currentProvider === 'devin' && attachments?.length) {
+      const files = rejectedDevinAttachments(attachments);
+      if (files) {
+        addToast(t('chat.devinAttachmentsRejected', { files }), 'warning');
+        return 'refused';
+      }
+    }
     if (currentProvider === 'codex' && isCodexUltraCapabilityUnconfirmed(selectedModel, reasoningEffort)) {
       addToast(t(getCodexReasoningCapabilities().status === 'unavailable'
         ? 'chat.codexUltraCapabilitiesUnavailable' : 'chat.codexUltraCapabilitiesLoading', {

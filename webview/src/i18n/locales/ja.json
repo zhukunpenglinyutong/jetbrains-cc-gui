@@ -87,6 +87,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "devinAttachmentsRejected": "未送信です。添付ファイル（{{files}}）を確認してください。Devin は 1 枚 10 MiB 以下の PNG、JPEG、GIF、WebP 画像に対応しています。",
     "sendMessage": "{{provider}}にメッセージを送信",
     "createNewSession": "新規セッションを作成",
     "confirmNewSession": "現在のセッションにメッセージがあります。新規セッションを作成してもよろしいですか?",

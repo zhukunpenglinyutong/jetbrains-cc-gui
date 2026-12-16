@@ -110,6 +110,7 @@
     "optional": "可选"
   },
   "chat": {
+    "devinAttachmentsRejected": "消息未发送，请检查附件：{{files}}。Devin 仅支持 PNG、JPEG、GIF 或 WebP 图片，每张不超过 10 MiB。",
     "sendMessage": "给 {{provider}} 发送消息",
     "createNewSession": "创建新会话",
     "confirmNewSession": "当前会话已有消息，确定要创建新会话吗？",

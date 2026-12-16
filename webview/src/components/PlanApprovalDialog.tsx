@@ -20,12 +20,14 @@ export interface PlanApprovalRequest {
   toolName: string;
   plan?: string;
   allowedPrompts?: AllowedPrompt[];
+  devinModes?: string[];
   timestamp?: string;
   deadlineMs?: number;
   dialogToken?: string;
 }
 
 interface PlanApprovalDialogProps {
+  provider?: string;
   isOpen: boolean;
   request: PlanApprovalRequest | null;
   onApprove: (requestId: string, targetMode: string) => void | boolean;
@@ -51,7 +53,12 @@ const EXECUTION_MODES = [
   { id: 'bypassPermissions', labelKey: 'modes.bypassPermissions.label', descriptionKey: 'modes.bypassPermissions.description' },
 ];
 
+const DEVIN_MODES = ['default', 'auto', 'bypassPermissions'].map(id => ({
+  id, labelKey: `devinModes.${id}.label`, descriptionKey: `devinModes.${id}.description`,
+}));
+
 const PlanApprovalDialog = ({
+  provider,
   isOpen,
   request,
   onApprove,
@@ -60,7 +67,12 @@ const PlanApprovalDialog = ({
   timeoutSeconds = DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS,
 }: PlanApprovalDialogProps) => {
   const { t } = useTranslation();
+  const isDevin = provider === 'devin' || Array.isArray(request?.devinModes);
+  const modes = isDevin
+    ? DEVIN_MODES.filter(mode => !request?.devinModes || request.devinModes.includes(mode.id))
+    : EXECUTION_MODES;
   const [selectedMode, setSelectedMode] = useState('default');
+  const canApprove = modes.some(mode => mode.id === selectedMode);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [hydratedRequestKey, setHydratedRequestKey] = useState<string | null>(null);
   const [revising, setRevising] = useState(false);
@@ -86,10 +98,10 @@ const PlanApprovalDialog = ({
   });
 
   const handleApprove = useCallback(() => {
-    if (!request || !markSubmitted()) return;
+    if (!request || !canApprove || !markSubmitted()) return;
     if (onApprove(request.requestId, selectedMode) === false) restoreSubmission();
     else clearDialogDraft('planApproval', request.requestId, request.dialogToken);
-  }, [request, selectedMode, markSubmitted, restoreSubmission, onApprove]);
+  }, [request, canApprove, selectedMode, markSubmitted, restoreSubmission, onApprove]);
 
   const handleReject = useCallback((message?: string) => {
     if (!request || !markSubmitted()) return;
@@ -107,10 +119,10 @@ const PlanApprovalDialog = ({
     if (requestKey !== null && request) {
       const draft = readDialogDraft<PlanApprovalDraft>('planApproval', request.requestId, request.deadlineMs, request.dialogToken);
       const restoredMode = draft?.selectedMode;
-      const selectedModeIsValid = EXECUTION_MODES.some((mode) => mode.id === restoredMode);
+      const selectedModeIsValid = modes.some((mode) => mode.id === restoredMode);
       setSelectedMode(selectedModeIsValid ? restoredMode! : 'default');
       setIsCollapsed(draft?.isCollapsed === true);
-      setRevising(draft?.revising === true);
+      setRevising(!isDevin && draft?.revising === true);
       setFeedback(typeof draft?.feedback === 'string' ? draft.feedback : '');
       setDialogHeight(null);
     }
@@ -211,9 +223,9 @@ const PlanApprovalDialog = ({
             <h3 className="plan-approval-dialog-title">
               {t('planApproval.title', '计划已准备就绪')}
             </h3>
-            <p className="plan-approval-dialog-subtitle">
+            {!isDevin && <p className="plan-approval-dialog-subtitle">
               {t('planApproval.subtitle', 'Claude 已完成规划，准备执行。')}
-            </p>
+            </p>}
           </div>
           <div className="header-right">
             {/* Countdown display */}
@@ -248,11 +260,11 @@ const PlanApprovalDialog = ({
           <h4 className="mode-header">
             {t('planApproval.executionMode', '执行模式')}
           </h4>
-          <p className="mode-description">
+          {!isDevin && <p className="mode-description">
             {t('planApproval.executionModeDescription', '选择 Claude 执行计划的方式：')}
-          </p>
+          </p>}
           <div className="mode-options">
-            {EXECUTION_MODES.map((mode) => (
+            {modes.map((mode) => (
               <button
                 key={mode.id} aria-pressed={selectedMode === mode.id}
                 className={`mode-option ${selectedMode === mode.id ? 'selected' : ''}`}
@@ -281,8 +293,8 @@ const PlanApprovalDialog = ({
                 {t('planApproval.sendFeedback', '提交修改意见')}
               </button>
             : <div className="action-buttons-right">
-              <button className="action-button secondary" onClick={() => setRevising(true)}>{t('planApproval.revise', '提出修改')}</button>
-              <button className="action-button primary" onClick={handleApprove}>{t('planApproval.approve', '批准并执行')}</button>
+              {!isDevin && <button className="action-button secondary" onClick={() => setRevising(true)}>{t('planApproval.revise', '提出修改')}</button>}
+              <button className="action-button primary" disabled={!canApprove} onClick={handleApprove}>{t('planApproval.approve', '批准并执行')}</button>
             </div>}
         </div>
       </div>
