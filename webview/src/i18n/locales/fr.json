@@ -1771,6 +1771,7 @@
     "stop": ".",
     "privacy": "Le résumé contient les totaux. Le CSV quotidien exclut les noms de projet, chemins et conversations.",
     "costHint": "Tarifs locaux en USD. — indique un tarif absent. La facture peut varier.",
+    "partialCost": "Minimum : les modèles sans tarif local ne sont pas inclus.",
     "countsHint": "Chats compte les messages utilisateur. — indique une donnée absente. Le cache inclut lecture et écriture. La sortie peut inclure le raisonnement.",
     "failureHint": "Certains journaux sont illisibles. Les résultats peuvent être incomplets.",
     "firstHint": "Traitement local. La progression est enregistrée à la sortie."

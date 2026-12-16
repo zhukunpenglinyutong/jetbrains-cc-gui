@@ -83,7 +83,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
             <strong>{ratio}</strong>
             <span>{amount(entry.n)}</span>
           </span>
-          {mode !== 'rank' && <b>{money(entry.usd)}</b>}
+          {mode !== 'rank' && <b>{money(entry)}</b>}
         </button>
       );
     });
@@ -145,7 +145,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
               <button className="dim" data-tip={t('costHint')} onClick={() => show('estimate')}>
                 {t('estimate')} <Info />
               </button>
-              <b>{money(info.usd)}</b>
+              <b data-tip={info.unpriced && info.usd ? t('partialCost') : undefined}>{money(info)}</b>
             </div>
           </div>
           <div className="date dim">
@@ -271,7 +271,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
             <div className="row between">
               <h3 id="usage-title">
                 {typeof popup === 'string' ? t(popup) : focus?.label || t('unknown')}
-                {popup === 'estimate' && ' ' + money(info.usd)}
+                {popup === 'estimate' && ' ' + money(info)}
               </h3>
               <button className="iconBtn" aria-label={t('close')} onClick={() => show(null)}>
                 <X />
@@ -291,7 +291,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
               <Logo name="" />
               <span className="title">{t('all')}</span>
               <b>{amount(whole.n)}</b>
-              <b>{money(whole.usd)}</b>
+              <b>{money(whole)}</b>
             </button>
             {sourceList('filter')}
           </>
@@ -305,7 +305,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
         {popup === 'trend' && (
           <>
             <div className="row between listHead">
-              <span>{cost ? money(info.usd) : tokens}</span>
+              <span>{cost ? money(info) : tokens}</span>
               {switcher}
             </div>
             {chart}
@@ -315,7 +315,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
         {focus && (
           <>
             <div className="row between sheetTitle">
-              {focus.n.toLocaleString()} Token <b>{money(focus.usd)}</b>
+              {focus.n.toLocaleString()} Token <b>{money(focus)}</b>
             </div>
             <Breakdown entry={focus} />
           </>

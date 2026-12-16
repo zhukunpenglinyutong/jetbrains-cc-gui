@@ -43,7 +43,7 @@ export function Breakdown({ entry, days }: { entry: Totals; days?: number }) {
         <>
           <div className="listItem between">
             {t('estimate')}
-            <b>{money(entry.usd)}</b>
+            <b data-tip={entry.unpriced && entry.usd ? t('partialCost') : undefined}>{money(entry)}</b>
           </div>
           <div className="listItem between">
             {t('avg')}
@@ -51,7 +51,7 @@ export function Breakdown({ entry, days }: { entry: Totals; days?: number }) {
           </div>
           <div className="listItem between">
             {t('avgCost')}
-            <b>{money(entry.usd === null ? null : entry.usd / days)}</b>
+            <b>{money({ ...entry, usd: entry.usd / days })}</b>
           </div>
         </>
       )}
@@ -138,7 +138,7 @@ export function Details({
                       {key === 'reasoning' && !row.known ? '—' : amount(row[key])}
                     </td>
                   ))}
-                  <td>{money(row.usd)}</td>
+                  <td>{money(row)}</td>
                   <td>{chats(row)}</td>
                   <td>
                     <ChevronRight />

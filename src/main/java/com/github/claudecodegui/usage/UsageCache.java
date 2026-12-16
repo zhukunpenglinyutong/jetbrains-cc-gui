@@ -53,7 +53,7 @@ final class UsageCache implements AutoCloseable {
 
     private UsageCache(Path path, BooleanSupplier cancelled) throws SQLException {
         this.cancelled = cancelled;
-        db = DriverManager.getConnection("jdbc:sqlite:" + path.toUri().toASCIIString());
+        db = DriverManager.getConnection("jdbc:sqlite:" + path.toAbsolutePath());
         try (Statement sql = db.createStatement()) {
             sql.execute("PRAGMA cache_size=-2048");
             sql.execute("PRAGMA synchronous=NORMAL");
@@ -102,12 +102,13 @@ final class UsageCache implements AutoCloseable {
         return files;
     }
 
-    void add(String file, Source source, Entry e) throws SQLException {
+    /** False when the record has no usable timestamp and was skipped. */
+    boolean add(String file, Source source, Entry e) throws SQLException {
         if (e == null) {
-            return;
+            return true;
         }
         if (e.time() < 1577836800000L || e.time() > System.currentTimeMillis() + 86400000L) {
-            throw new IllegalArgumentException();
+            return false;
         }
         Tokens t = e.tokens();
         ZonedDateTime date = Instant.ofEpochMilli(e.time()).atZone(ZoneId.systemDefault());
@@ -125,6 +126,7 @@ final class UsageCache implements AutoCloseable {
         put.setInt(12, e.chat()?1:0);
         put.setInt(13, e.reasoningKnown()?1:0);
         put.executeUpdate();
+        return true;
     }
 
     void remove(String file) throws SQLException {

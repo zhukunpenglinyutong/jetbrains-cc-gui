@@ -43,12 +43,15 @@ export const amount = (n: number) => {
     [1e6, 'M'],
     [1e3, 'K'],
   ] as const) {
-    if (n >= k) return +(n / k).toFixed(2) + unit;
+    // Switch units where toFixed(2) would round up to 1000, so 999_999 reads 1M rather than 1000K.
+    if (n >= k * 0.999995) return +(n / k).toFixed(2) + unit;
   }
   return Math.round(n).toLocaleString();
 };
 const dollars = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-export const money = (n: number | null) => (n == null ? '—' : '$' + dollars.format(n));
+// A total with unpriced tokens shows its priced part as a lower bound, or — when nothing is priced.
+export const money = ({ usd, unpriced }: Pick<Totals, 'usd' | 'unpriced'>) =>
+  unpriced && !usd ? '—' : (unpriced ? '≥ ' : '') + '$' + dollars.format(usd);
 export const pct = (n: number, total: number) => (total ? ((100 * n) / total).toFixed(2) + '%' : '—');
 export const count = (v: Totals) => v.chats || (v.n ? null : 0);
 export const chats = (v: Totals) => count(v)?.toLocaleString() ?? '—';
@@ -62,20 +65,22 @@ function empty(label = '') {
     cache: 0,
     reasoning: 0,
     known: true,
-    usd: 0 as number | null,
+    usd: 0,
+    unpriced: false,
     chats: 0,
   };
 }
 export type Totals = ReturnType<typeof empty>;
 export function usageSummary(title: string, entry: Totals, chatCount?: string) {
-  const summary = amount(entry.n) + ' Token · ' + money(entry.usd);
+  const summary = amount(entry.n) + ' Token · ' + money(entry);
   return title + '\n' + summary + (chatCount ? ' · ' + chatCount : '');
 }
 function add(a: Totals, b: Totals) {
   a.n += b.n;
   a.known &&= b.known;
   for (const key of parts) a[key] += b[key];
-  a.usd = a.usd === null || b.usd === null ? null : a.usd + b.usd;
+  a.usd += b.usd;
+  a.unpriced ||= b.unpriced;
   a.chats += b.chats;
 }
 const point = (label: string) => ({ ...empty(label), stacks: {} as Partial<Record<Source, Totals>> });
@@ -110,7 +115,8 @@ export function aggregate(rows: Row[], filter: Filter) {
       output,
       cache,
       reasoning,
-      usd,
+      usd: usd ?? 0,
+      unpriced: usd === null,
       chats,
       known: known !== 0,
     };
@@ -185,7 +191,7 @@ export function csv(report: Report) {
         v.output,
         v.cache,
         v.known ? v.reasoning : null,
-        v.usd?.toFixed(6),
+        v.unpriced ? '' : v.usd.toFixed(6),
         count(v),
       ].join(','),
     )

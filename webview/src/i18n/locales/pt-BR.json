@@ -1910,6 +1910,7 @@
     "stop": ".",
     "privacy": "O resumo só contém totais. O CSV diário exclui nomes de projetos, caminhos e mensagens.",
     "costHint": "Estimativa com preços locais em USD. — indica preço ausente. A cobrança pode variar.",
+    "partialCost": "Mínimo: modelos sem preço local não estão incluídos.",
     "countsHint": "Chats conta mensagens do usuário. — indica dado ausente. Cache inclui leitura e gravação. A saída pode incluir raciocínio.",
     "failureHint": "Alguns registros estão ilegíveis. Os dados podem estar incompletos.",
     "firstHint": "Processamento local. O progresso é salvo ao sair."

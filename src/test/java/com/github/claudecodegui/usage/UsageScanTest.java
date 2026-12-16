@@ -79,19 +79,21 @@ public class UsageScanTest {
         assertEquals(48,total(Source.Claude));
         Files.writeString(a,claude("other"));
         scan(null);
-        assertEquals(24,total(Source.Claude));
+        // The rewritten log replaces its rows. The deleted fork keeps its copy of private-id.
+        assertEquals(48,total(Source.Claude));
         Files.move(file("new",line+claude("x")),a,StandardCopyOption.REPLACE_EXISTING);
         scan(null);
         assertEquals(48,total(Source.Claude));
-        Path db = roots().directory().resolve("usage-v1.db");
+        Path db = roots().directory().resolve("usage-v2.db");
         String raw = new String(Files.readAllBytes(db),java.nio.charset.StandardCharsets.ISO_8859_1);
         for (String secret : List.of("private-id","sk-SECRET","/private/","main.jsonl")) assertFalse(raw.contains(secret));
         Files.writeString(db,"corrupted");
         assertEquals(1,scan(null).parsed);
         assertEquals(48,total(Source.Claude));
+        // Claude Code deletes old transcripts. Their usage stays in the report.
         Files.delete(a);
         scan(null);
-        assertEquals(0,total(Source.Claude));
+        assertEquals(48,total(Source.Claude));
     }
 
     @Test public void cumulativeAndPartialLines() throws Exception {
@@ -115,7 +117,8 @@ public class UsageScanTest {
     }
 
     @Test public void sourcesFailureAndTargetedRetry() throws Exception {
-        Path bad = file("ds/sessions/project/abc/session.v4.jsonl","bad\n");
+        // Without a Node executable the compressed session cannot be read.
+        Path bad = file("ds/sessions/project/abc/session.v4.jsonl.zstd","bad");
         file("gm/tmp/a/chats/session-42.json","""
                 {"messages":[{"timestamp":"%s","model":"gemini-4-carbon","tokens":{"input":8,"cached":2,"output":4,"thoughts":1,"total":13}}]}
                 """.formatted(DATE));
@@ -133,7 +136,8 @@ public class UsageScanTest {
         String dsh = """
                 {"type":"assistant/message","time":1770000000000,"data":{"message":{"id":"once","source":{"model":"deepseek/deepseek-v4-pro"}},"usage":{"inputTokens":10,"outputTokens":5,"cacheReadTokens":2,"cacheWriteTokens":3,"reasoningTokens":4}}}
                 """;
-        Files.writeString(bad,dsh+dsh);
+        Files.delete(bad);
+        file("ds/sessions/project/abc/session.v4.jsonl",dsh+dsh);
         assertEquals(1,scan(Source.DSH).parsed);
         assertEquals(24,total(Source.DSH));
         assertEquals(13,total(Source.Gemini));
@@ -255,6 +259,96 @@ public class UsageScanTest {
         }
         assertEquals(1,chats);
         assertEquals(0,scan(Source.OpenCode).parsed);
+    }
+
+    @Test public void skipsBadRecordsButWaitsForAPartialLastLine() throws Exception {
+        String noTime = claude("2").replace("\"timestamp\":\"" + DATE + "\",","");
+        String future = claude("3").replace(DATE,"2099-01-01T00:00:00Z");
+        String partial = claude("5");
+        Path log = file("profile/projects/p/a.jsonl",claude("1") + "{\"type\":\"assistant\",\"broken\n[]\n{}{}\n"
+                + noTime + future + claude("4") + partial.substring(0,40));
+        assertEquals(5,scan(null).skipped);
+        assertTrue(phases.contains("done"));
+        assertEquals(48,total(Source.Claude));
+        Files.writeString(log,partial.substring(40),StandardOpenOption.APPEND);
+        scan(null);
+        assertEquals(72,total(Source.Claude));
+    }
+
+    @Test public void unreadableDirectoryKeepsReadableLogsAndReportsThePartialRead() throws Exception {
+        file("profile/projects/good/a.jsonl",claude("1"));
+        Path locked = file("profile/projects/locked/b.jsonl",claude("2")).getParent();
+        org.junit.Assume.assumeTrue(locked.toFile().setReadable(false));
+        try {
+            org.junit.Assume.assumeFalse(Files.isReadable(locked));
+            scan(null);
+            assertTrue(phases.contains("error"));
+            assertEquals(24,total(Source.Claude));
+        } finally {
+            locked.toFile().setReadable(true);
+        }
+    }
+
+    @Test public void normalizesVendorAndEffortModelNames() {
+        assertEquals("claude-sonnet-4-5-20250929",model("us.anthropic.claude-sonnet-4-5-20250929-v1:0"));
+        assertEquals("claude-opus-4-5-20251101",model("arn:aws:bedrock:us-east-1:1:inference-profile/global.anthropic.claude-opus-4-5-20251101-v1:0"));
+        assertEquals("claude-sonnet-4-5-20250929",model("claude-sonnet-4-5@20250929"));
+        assertEquals("claude-opus-4-6",model("claude-opus-4-6[1m]"));
+        assertEquals("claude-opus-5-5",model("claude-opus-5-5-medium"));
+        assertEquals("gpt-5.4",model("gpt-5.4-xhigh"));
+        assertEquals("claude-opus-5-fast",model("claude-opus-5-fast"));
+        assertEquals("deepseek-v4-pro",model("deepseek/deepseek-v4-pro"));
+        assertEquals("",model("sk-ant-api03-secret"));
+        assertNotNull(UsageCache.cost(model("claude-opus-5-5-high"),new Tokens(1,1,0,0,0),3));
+    }
+
+    @Test public void codexUsesProvenanceModelAndExcludesCacheWritesFromInput() throws Exception {
+        file("cx/sessions/rollout-2.jsonl","""
+                {"type":"session_meta","timestamp":"%1$s","payload":{"id":"s","base_instructions":{"text":"x","provenance":{"model":"gpt-5.4"}}}}
+                {"type":"event_msg","timestamp":"%1$s","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"cache_write_input_tokens":30,"output_tokens":9}}}}
+                """.formatted(DATE));
+        scan(null);
+        var row = data.get(0).getAsJsonArray();
+        assertEquals("gpt-5.4",row.get(2).getAsString());
+        assertEquals(50,row.get(4).getAsInt());
+        assertEquals(50,row.get(6).getAsInt());
+        assertEquals(109,total(Source.Codex));
+    }
+
+    @Test public void sqliteUrlsKeepUncPathsAndEscapeUriCharacters() throws Exception {
+        assertEquals("jdbc:sqlite:file:\\\\wsl.localhost\\Ubuntu\\home\\u\\opencode.db?mode=ro",
+                NativeUsage.url("\\\\wsl.localhost\\Ubuntu\\home\\u\\opencode.db"));
+        Path db = file("oc%41 #?\u4e2d/opencode.db","");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:"+db); var sql = conn.createStatement()) {
+            sql.execute("CREATE TABLE message(id TEXT,time_created INTEGER,data TEXT)");
+            sql.execute("INSERT INTO message VALUES('m',1770000000000,'{\"role\":\"assistant\",\"tokens\":{\"input\":5}}')");
+        }
+        List<Entry> entries = new ArrayList<>();
+        NativeUsage.read(db,Source.OpenCode,()->{},entries::add);
+        assertEquals(5,entries.get(0).tokens().input());
+    }
+
+    @Test public void aNewerArtifactReplacesTheRowsOfOneThatStillExists() throws Exception {
+        file("gm/antigravity/brain/conv/.system_generated/logs/transcript.jsonl","""
+                {"type":"PLANNER_RESPONSE","created_at":"%s","usage":{"input_tokens":10,"output_tokens":20}}
+                """.formatted(DATE));
+        String dsh = """
+                {"type":"assistant/message","time":1770000000000,"data":{"message":{"id":"%s"},"usage":{"inputTokens":10,"outputTokens":5,"cacheReadTokens":2,"cacheWriteTokens":3,"reasoningTokens":4}}}
+                """;
+        Path v4 = file("ds/sessions/project/abc/session.v4.jsonl",dsh.formatted("old"));
+        scan(null);
+        assertEquals(30,total(Source.Antigravity));
+        assertEquals(24,total(Source.DSH));
+        Path db = file("gm/antigravity/conversations/conv.db","");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:"+db); var sql = conn.createStatement()) {
+            sql.execute("CREATE TABLE gen_metadata(idx INTEGER,data BLOB)");
+            sql.execute("INSERT INTO gen_metadata VALUES(1,x'0A16220A100518072802480350044A08220608808BD2BB06')");
+        }
+        Path v5 = file("ds/sessions/project/abc/session.v5.jsonl",dsh.formatted("new").replace("10,","20,"));
+        Files.setLastModifiedTime(v5,java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(v4).toMillis()+1000));
+        scan(null);
+        assertEquals(14,total(Source.Antigravity));
+        assertEquals(34,total(Source.DSH));
     }
 
     @Test public void anotherWindowDoesNotReadLogsOrWriteCache() throws Exception {

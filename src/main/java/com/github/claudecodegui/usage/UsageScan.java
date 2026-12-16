@@ -41,12 +41,14 @@ final class UsageScan {
     private final BooleanSupplier cancelled;
     private final Map<Source, Progress> progress = new EnumMap<>(Source.class);
     private final Map<Source, List<Work>> changes = new EnumMap<>(Source.class);
-    private final Map<Source, Set<String>> removed = new EnumMap<>(Source.class);
+    private final List<Path> superseded = new ArrayList<>();
     private long lastSent;
     private long updated;
     private final ByteBuffer readBuffer = ByteBuffer.allocate(65536);
     long bytesRead;
     int parsed;
+    int skipped;
+    private int unreadable;
 
     UsageScan(Roots roots, BooleanSupplier cancelled, Consumer<Update> sink) {
         this(roots, cancelled, sink, ()->null);
@@ -69,7 +71,8 @@ final class UsageScan {
                 send("busy", true);
                 return;
             }
-            Path path = dir.resolve("usage-v1.db");
+            // v2: parser and price fixes need a full rescan.
+            Path path = dir.resolve("usage-v2.db");
             try {
                 sync(path, only, requested);
             } catch (SQLException | JsonParseException e) {
@@ -79,7 +82,6 @@ final class UsageScan {
                 UsageCache.reset(path);
                 progress.clear();
                 changes.clear();
-                removed.clear();
                 sync(path, null, Long.MAX_VALUE);
             }
         } catch (java.nio.channels.OverlappingFileLockException busy) {
@@ -118,14 +120,6 @@ final class UsageScan {
                     }
                     send("read", false);
                 }
-                if (p.failed == 0) {
-                    for (String id : removed.get(s)) {
-                        cache.check();
-                        cache.remove(id);
-                        p.done++;
-                        send("read", false);
-                    }
-                }
                 cache.commit();
             }
             cache.check();
@@ -154,10 +148,12 @@ final class UsageScan {
 
     private void discover(UsageCache cache, Source s) throws SQLException {
         Progress p = progress.get(s);
+        // Logs that disappeared keep their cursors and rows: Claude Code deletes old transcripts.
         Map<String, UsageCache.Cursor> previous = cache.load(s);
         List<Work> work = new ArrayList<>();
         changes.put(s, work);
-        removed.put(s, previous.keySet());
+        unreadable = 0;
+        superseded.clear();
         try {
             for (Path path : paths(s, cache)) {
                 cache.check();
@@ -176,12 +172,16 @@ final class UsageScan {
                 }
                 send("find", false);
             }
-            if (p.failed == 0) {
-                p.total += previous.size();
+            p.failed += unreadable;
+            // A newer artifact of the same session replaces the rows of one that still exists.
+            for (Path old : superseded) {
+                String id = hash(old.toString());
+                if (previous.containsKey(id)) {
+                    cache.remove(id);
+                }
             }
         } catch (IOException | UncheckedIOException | SecurityException e) {
             p.failed++;
-            previous.clear();
         }
     }
 
@@ -231,6 +231,8 @@ final class UsageScan {
                         latest.put(path.getParent(), path);
                     }
                 }
+                result.removeAll(latest.values());
+                superseded.addAll(result);
                 return new ArrayList<>(latest.values());
             }
             case Antigravity -> {
@@ -246,6 +248,8 @@ final class UsageScan {
                         String id = log.getParent().getParent().getParent().getFileName().toString();
                         if (Files.notExists(root.resolve("conversations").resolve(id + ".db"))) {
                             result.add(log);
+                        } else {
+                            superseded.add(log);
                         }
                     }
                 }
@@ -291,6 +295,22 @@ final class UsageScan {
                 return prefix.hitEnd() ? FileVisitResult.CONTINUE : FileVisitResult.SKIP_SUBTREE;
             }
 
+            @Override public FileVisitResult visitFileFailed(Path path, IOException e) {
+                // Count only entries that could hold a supported log, then keep walking.
+                var candidate = accepted.matcher(root.relativize(path).toString().replace('\\','/'));
+                if (candidate.matches() || candidate.hitEnd()) {
+                    unreadable++;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override public FileVisitResult postVisitDirectory(Path dir, IOException e) {
+                if (e != null) {
+                    unreadable++;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
             @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
                 cache.check();
                 if (accepted.matcher(root.relativize(path).toString().replace('\\','/')).matches()
@@ -334,13 +354,15 @@ final class UsageScan {
                             }
                         } catch (IOException | IllegalStateException broken) {
                             // A writer may have stopped anywhere in a UTF-8 character or record.
-                            if (!lines.terminated && lines.position == f.size) {
+                            if (!lines.skipLine()) {
                                 break;
                             }
-                            throw broken;
+                            skipped++;
+                            offset = lines.position;
+                            continue;
                         }
                         bytesRead += lines.position-offset;
-                        cache.add(f.id, source, parser.parse(source, m, subagent));
+                        add(cache, f.id, source, parser.parse(source, m, subagent));
                         offset = lines.position;
                         if (offset-checkpoint >= 8*1024*1024 && offset<f.size) {
                             save(cache, source, f, channel, offset, parser, false);
@@ -357,7 +379,7 @@ final class UsageScan {
                     cache.remove(f.id);
                 }
                 if (f.path.toString().endsWith(".db")) {
-                    NativeUsage.read(f.path, source, cache::check, e -> cache.add(f.id, source, e));
+                    NativeUsage.read(f.path, source, cache::check, e -> add(cache, f.id, source, e));
                 } else if (f.path.toString().endsWith(".json")) {
                     readJson(cache, f, source);
                 } else {
@@ -410,7 +432,7 @@ final class UsageScan {
             UsageParser parser = new UsageParser();
             while (reader.peek() != JsonToken.END_DOCUMENT) {
                 cache.check();
-                cache.add(f.id, Source.DSH, parser.parse(Source.DSH, fields(reader), false));
+                add(cache, f.id, Source.DSH, parser.parse(Source.DSH, fields(reader), false));
             }
             if (child.waitFor() != 0) {
                 throw new IOException();
@@ -427,7 +449,7 @@ final class UsageScan {
         UsageParser parser = new UsageParser();
         try (JsonReader r = new JsonReader(new InputStreamReader(Files.newInputStream(f.path, NOFOLLOW_LINKS), StandardCharsets.UTF_8))) {
             if (source == Source.OpenCode) {
-                cache.add(f.id, source, parser.parse(source, fields(r), false));
+                add(cache, f.id, source, parser.parse(source, fields(r), false));
                 return;
             }
             r.beginObject();
@@ -439,11 +461,17 @@ final class UsageScan {
                 r.beginArray();
                 while (r.hasNext()) {
                     cache.check();
-                    cache.add(f.id, source, parser.parse(source, fields(r), false));
+                    add(cache, f.id, source, parser.parse(source, fields(r), false));
                 }
                 r.endArray();
             }
             r.endObject();
+        }
+    }
+
+    private void add(UsageCache cache, String file, Source source, Entry entry) throws SQLException {
+        if (!cache.add(file, source, entry)) {
+            skipped++;
         }
     }
 
@@ -517,6 +545,14 @@ final class UsageScan {
                 position++;
             }
             return false;
+        }
+
+        /** Moves past the current line. False when it ends without LF, so a writer may still extend it. */
+        boolean skipLine() throws IOException {
+            while (!terminated && read() != -1) {
+                // Discard the rest of the record.
+            }
+            return terminated;
         }
 
         @Override public int read(byte[] dest, int start, int length) throws IOException {

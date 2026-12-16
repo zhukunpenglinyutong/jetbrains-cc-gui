@@ -11,7 +11,7 @@ const rows: Row[] = [
 
 it('shares costs and source percentages for exactly the selected data without project or model names', () => {
   const daily = posterData(aggregate(rows, filter));
-  expect(daily.cost).toBe('—');
+  expect(daily.cost).toBe('≥ $0.50');
   expect(daily.rows.map(r => [r.name, r.share])).toEqual([['Claude', '75.00%'], ['Codex', '25.00%']]);
   expect(daily.values).toHaveLength(24);
   expect(daily.values[3]).toBe(40);

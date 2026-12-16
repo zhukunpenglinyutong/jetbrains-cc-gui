@@ -26,7 +26,7 @@ export function posterData({ info, from, to, source, providers, trend }: Report)
   return {
     date: (from === to ? from : from + ' – ' + to).replaceAll('-', '.'),
     tokens: amount(info.n),
-    cost: money(info.usd),
+    cost: money(info),
     chats: chats(info),
     values: trend.map(point => point.n),
     ticks,

@@ -34,7 +34,7 @@ final class UsageParser {
     // code, prompts, images and tool results without building strings for them.
     private static final Set<String> OBJECTS = Set.of("payload", "message", "info", "usage", "tokens",
             "last_token_usage", "total_token_usage", "output_tokens_details", "data", "source", "config",
-            "header", "cache", "time", "path", "collaboration_mode", "settings");
+            "header", "cache", "time", "path", "collaboration_mode", "settings", "base_instructions", "provenance");
     private static final Set<String> FIELDS = Set.of("type", "model", "modelID", "model_name", "id", "uuid",
             "turn_id", "timestamp", "time", "created", "created_at", "cwd", "role", "isMeta", "isSeeded",
             "seedLength", "seq", "inherited", "step_index", "input_tokens", "output_tokens", "cached_input_tokens",
@@ -53,8 +53,12 @@ final class UsageParser {
         } catch (NoSuchAlgorithmException e) { throw new AssertionError(e); }
     }
 
+    // One name per priced model: drop Bedrock region/vendor and version, Vertex @date, tags such as [1m] and effort levels.
+    private static final Pattern VENDOR = Pattern.compile("^(?:[a-z-]+\\.)?anthropic\\.|-v\\d+:\\d+$|\\[\\w+]$|-(?:minimal|low|medium|high|xhigh)$");
+
     static String model(String value) {
-        String name = value.substring(value.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+        String name = value.substring(value.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT).replaceFirst("@(\\d{8})$", "-$1");
+        name = VENDOR.matcher(name).replaceAll("");
         return MODEL.matcher(name).matches() && !SECRET.matcher(name).find() ? name : "";
     }
 
@@ -164,7 +168,8 @@ final class UsageParser {
         long write = Math.max(num(m, p + "cache_creation_input_tokens"), num(m, p + "cache_write_input_tokens"));
         long think = Math.min(output, codex ? num(m, p + "reasoning_output_tokens") :
                 Math.max(num(m, p + "output_tokens_details.thinking_tokens"), num(m, p + "output_tokens_details.reasoning_tokens")));
-        return new Tokens(codex ? Math.max(0, input-read) : input, output-think, read, write, think);
+        // Codex input includes both cache reads and cache writes.
+        return new Tokens(codex ? Math.max(0, input-read-write) : input, output-think, read, write, think);
     }
 
     private Tokens delta(Tokens total, Tokens last) {
@@ -199,7 +204,8 @@ final class UsageParser {
             currentProject = project(cwd);
         }
         String name = first(m,"message.model","payload.model","payload.model_name","payload.collaboration_mode.settings.model",
-                "data.message.source.model","data.model","data.header.config.model","model","modelID");
+                "data.message.source.model","data.model","data.header.config.model","model","modelID",
+                "payload.base_instructions.provenance.model");
         if (source == Source.Claude && type.equals("assistant")) {
             currentModel = "";
         }

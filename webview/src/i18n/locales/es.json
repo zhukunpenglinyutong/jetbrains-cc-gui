@@ -1771,6 +1771,7 @@
     "stop": ".",
     "privacy": "El resumen solo incluye totales. El CSV diario omite proyectos, rutas y mensajes.",
     "costHint": "Estimación con tarifas locales en USD. — indica que falta una tarifa. La factura puede variar.",
+    "partialCost": "Mínimo: no incluye modelos sin tarifa local.",
     "countsHint": "Chats cuenta mensajes del usuario. — indica datos ausentes. La caché incluye lectura y escritura. La salida puede incluir razonamiento.",
     "failureHint": "Algunos registros no se pudieron leer. Los datos pueden estar incompletos.",
     "firstHint": "Se procesa el historial local. El progreso se guarda al salir."

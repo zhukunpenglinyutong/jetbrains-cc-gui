@@ -18,8 +18,14 @@ import static com.github.claudecodegui.usage.UsageParser.*;
 final class NativeUsage {
     interface Sink { void accept(Entry entry) throws SQLException; }
 
+    // Like the other readers, use the absolute path rather than Path.toUri(): a WSL UNC home
+    // would become file://wsl.localhost/..., which SQLite rejects. Escape only URI delimiters.
+    static String url(String absolutePath) {
+        return "jdbc:sqlite:file:" + absolutePath.replace("%", "%25").replace("?", "%3f").replace("#", "%23") + "?mode=ro";
+    }
+
     static void read(Path path, Source source, Runnable check, Sink sink) throws SQLException, IOException {
-        String url = "jdbc:sqlite:" + path.toUri().toASCIIString() + "?mode=ro";
+        String url = url(path.toAbsolutePath().toString());
         // Immutable avoids creating sidecars on closed databases. Never ignore a live WAL.
         Path wal = Path.of(path + "-wal");
         Path shm = Path.of(path + "-shm");

@@ -16,7 +16,7 @@ export function Trend({
   detail: Detail;
 }) {
   const { t } = useTranslation(undefined, { keyPrefix: 'usage' });
-  const value = (row: Totals) => (cost ? (row.usd ?? 0) : row.n);
+  const value = (row: Totals) => (cost ? row.usd : row.n);
   const max = Math.max(0, ...rows.map(value));
   const interval = 10 ** Math.floor(Math.log10(max / 2 || 1));
   const ceiling = Math.ceil(max / (2 * interval)) * 2 * interval || 1;
@@ -40,7 +40,7 @@ export function Trend({
           const sum = value(row);
           return (
             <button key={row.label} aria-label={title} onClick={() => detail(row)}>
-              {cost === 1 && row.usd === null ? (
+              {cost === 1 && row.unpriced && !row.usd ? (
                 '—'
               ) : (
                 <span className="bars" style={{ height: (sum / ceiling) * 100 + '%' }}>
@@ -50,7 +50,7 @@ export function Trend({
                       <i
                         key={source}
                         data-series={source}
-                        data-value={cost ? money(v.usd) : amount(v.n)}
+                        data-value={cost ? money(v) : amount(v.n)}
                         style={{ background: color(source), height: (value(v) / sum) * 100 + '%' }}
                       />
                     ) : null;

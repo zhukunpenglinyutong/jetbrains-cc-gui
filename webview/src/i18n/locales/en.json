@@ -2191,6 +2191,7 @@
     "stop": ".",
     "privacy": "The summary contains totals only. CSV includes daily counts without project names, paths or conversations.",
     "costHint": "Estimates use offline USD rates. Missing rates are shown as —. Actual billing may differ.",
+    "partialCost": "Lower bound: tokens from models without an offline rate are not included.",
     "countsHint": "Chats count recorded user turns. A dash indicates missing data. Cache includes reads and writes. Unreported reasoning may be included in output.",
     "failureHint": "Some records are unavailable or unsupported. Results may be incomplete.",
     "firstHint": "History is processed locally. Progress is saved when you leave."

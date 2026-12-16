@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aggregate, csv, count, usageSummary, type Filter, type Row } from './data';
+import { aggregate, amount, csv, count, money, usageSummary, type Filter, type Row } from './data';
 const filter: Filter = { period: 2, source: '', from: '2026-11-30', to: '2026-12-02', today: '2026-12-16' };
 const rows: Row[] = [
   ['Claude', '2026-11-30T23', 'claude-sonnet-4-6', 'private', 5, 6, 7, 8, 0.45, 1],
@@ -20,10 +20,12 @@ describe('usage reports', () => {
     expect(usageSummary('08:00', trend[8])).toBe('08:00\n0 Token · $0.00');
   });
 
-  it('keeps missing prices unavailable and uses calendar day denominators', () => {
+  it('keeps unpriced tokens out of the cost but marks the total as a lower bound', () => {
     const r = aggregate(rows, filter);
     expect(r.info.n).toBe(110);
-    expect(r.info.usd).toBeNull();
+    expect(money(r.info)).toBe('≥ $1.00');
+    expect(money(r.info.stacks.DSH!)).toBe('—');
+    expect(money(r.info.stacks.Codex!)).toBe('$1.00');
     expect(r.week.n).toBe(10);
     expect(r.month.n).toBe(136);
     expect(r.daily).toHaveLength(16);
@@ -43,9 +45,26 @@ describe('usage reports', () => {
     const cx = aggregate(rows, { ...filter, source: 'Codex' });
     expect(cx.info.n).toBe(100);
     expect(cx.whole.n).toBe(110);
-    expect(cx.info.usd).toBe(1);
+    expect(money(cx.info)).toBe('$1.00');
     expect(cx.projects[0].n).toBe(100);
     expect(cx.month.n).toBe(100);
     expect(aggregate([], { ...filter, period: 3 }).daily).toHaveLength(1);
+  });
+
+  it('moves to the next unit when rounding reaches 1000', () => {
+    expect(amount(999)).toBe('999');
+    expect(amount(1_500)).toBe('1.5K');
+    expect(amount(999_994)).toBe('999.99K');
+    expect(amount(999_999)).toBe('1M');
+    expect(amount(999_999_999)).toBe('1B');
+  });
+
+  it('exports only fully priced daily costs', () => {
+    const day: Row[] = [
+      ['Codex', '2026-12-16T1', 'gpt-5.4', 'p', 1, 0, 0, 0, 0.25, 0],
+      ['Claude', '2026-12-16T2', 'unknown', 'p', 1, 0, 0, 0, null, 0],
+    ];
+    expect(csv(aggregate(day.slice(0, 1), { ...filter, period: 0 }))).toBe('2026-12-16,All,1,1,0,0,0,0.250000,');
+    expect(csv(aggregate(day, { ...filter, period: 0 }))).toBe('2026-12-16,All,2,2,0,0,0,,');
   });
 });
