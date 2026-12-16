@@ -126,12 +126,79 @@ test('a modern describe falls back to the model catalog default', async () => {
     async (calls) => {
       const client = new DshHostClient('http://127.0.0.1:3080', { dialect: 'modern', cookie: 'c=1' });
       const describe = await client.describe();
-      assert.equal(calls[0].url, 'http://127.0.0.1:3080/api/session/modelCatalog');
+      assert.equal(calls[0].url, 'http://127.0.0.1:3080/api/models/catalog');
       assert.deepEqual(calls[0].body.payload, { args: {} });
       assert.equal(describe.model, 'deepseek-flash');
       assert.equal(describe.reasoningEffort, 'high');
     }
   );
+});
+
+test('a modern catalog read falls back to session/modelCatalog on HTTP 404', async () => {
+  await withFetch(
+    (call) => {
+      if (call.url.endsWith('/api/models/catalog')) {
+        return new Response('not found', { status: 404 });
+      }
+      return okResponse(call, { default: { provider: 'p', model: 'm' }, groups: [] });
+    },
+    async (calls) => {
+      const client = new DshHostClient('http://127.0.0.1:3080', {
+        dialect: 'modern',
+        cookie: 'dsh-auth-x=v1.a.b',
+      });
+      const catalog = await client.call('llm.models', {});
+      assert.deepEqual(calls.map((call) => call.url), [
+        'http://127.0.0.1:3080/api/models/catalog',
+        'http://127.0.0.1:3080/api/session/modelCatalog',
+      ]);
+      assert.deepEqual(
+        calls.map((call) => call.body.method),
+        ['models/catalog', 'session/modelCatalog']
+      );
+      // Both routes are no-argument: payload.args is {} for each.
+      assert.deepEqual(calls[0].body.payload, { args: {} });
+      assert.deepEqual(calls[1].body.payload, { args: {} });
+      assert.ok(calls.every((call) => call.init.headers.cookie === 'dsh-auth-x=v1.a.b'));
+      assert.equal(catalog.default.model, 'm');
+    }
+  );
+});
+
+test('a modern catalog read stays on the current route when it answers', async () => {
+  await withFetch(
+    (call) => okResponse(call, { default: { provider: 'p', model: 'm' }, groups: [] }),
+    async (calls) => {
+      const client = new DshHostClient('http://127.0.0.1:3080', {
+        dialect: 'modern',
+        cookie: 'dsh-auth-x=v1.a.b',
+      });
+      await client.call('llm.models', {});
+      assert.deepEqual(calls.map((call) => call.url), [
+        'http://127.0.0.1:3080/api/models/catalog',
+      ]);
+      assert.deepEqual(calls[0].body.payload, { args: {} });
+    }
+  );
+});
+
+test('a modern catalog read does not fall back on a non-404 failure', async () => {
+  for (const status of [401, 500]) {
+    await withFetch(
+      () => new Response('nope', { status }),
+      async (calls) => {
+        const client = new DshHostClient('http://127.0.0.1:3080', {
+          dialect: 'modern',
+          cookie: 'dsh-auth-x=v1.a.b',
+        });
+        await assert.rejects(
+          () => client.call('llm.models', {}),
+          (error) => error instanceof DshHttpError && error.status === status
+        );
+        assert.equal(calls.length, 1);
+      }
+    );
+  }
 });
 
 test('a waterfall answer posts to $events/result with the result as args', async () => {

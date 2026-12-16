@@ -17,6 +17,7 @@ import {
   rpcPayloadFor,
   signSessionCookie,
   signingSecretFromCredentials,
+  wireMethodCandidatesFor,
   wireMethodFor,
 } from './wire.js';
 
@@ -40,14 +41,27 @@ test('wireMethodFor keeps the legacy spelling and modernizes the modern one', ()
 
 test('wireMethodFor maps the endpoints modern hosts renamed or removed', () => {
   assert.equal(wireMethodFor(MODERN_DIALECT, 'session.history'), 'session/page');
-  assert.equal(wireMethodFor(MODERN_DIALECT, 'llm.models'), 'session/modelCatalog');
+  assert.equal(wireMethodFor(MODERN_DIALECT, 'llm.models'), 'models/catalog');
   // `host.describe` is gone on modern hosts: the probe uses the catalog instead.
   assert.equal(wireMethodFor(MODERN_DIALECT, 'host.describe'), null);
   assert.equal(wireMethodFor(LEGACY_DIALECT, 'host.describe'), 'host.describe');
 });
 
+test('wireMethodCandidatesFor offers the older catalog spelling after the current one', () => {
+  assert.deepEqual(wireMethodCandidatesFor(MODERN_DIALECT, 'llm.models'), [
+    'models/catalog',
+    'session/modelCatalog',
+  ]);
+  // Endpoints that were not renamed again have a single modern spelling.
+  assert.deepEqual(wireMethodCandidatesFor(MODERN_DIALECT, 'session.list'), ['session/list']);
+  assert.deepEqual(wireMethodCandidatesFor(MODERN_DIALECT, 'host.describe'), []);
+  assert.deepEqual(wireMethodCandidatesFor(LEGACY_DIALECT, 'llm.models'), ['llm.models']);
+});
+
 test('modernPayloadFor uses each endpoint\'s descriptor argument name', () => {
   assert.deepEqual(modernPayloadFor('session/list', {}), { _request: {} });
+  assert.deepEqual(modernPayloadFor('models/catalog', {}), {});
+  // DSH 0.2.x's catalog route takes no argument either.
   assert.deepEqual(modernPayloadFor('session/modelCatalog', {}), {});
   assert.deepEqual(modernPayloadFor('session/prompt', { a: 1 }), { request: { a: 1 } });
   assert.deepEqual(modernPayloadFor('workspace/archiveSession', { sessionId: 's' }), {
@@ -60,6 +74,7 @@ test('rpcPayloadFor wraps only the modern dialect', () => {
   assert.deepEqual(rpcPayloadFor(MODERN_DIALECT, 'session/list', { a: 1 }), {
     args: { _request: { a: 1 } },
   });
+  assert.deepEqual(rpcPayloadFor(MODERN_DIALECT, 'models/catalog', {}), { args: {} });
   assert.deepEqual(rpcPayloadFor(MODERN_DIALECT, 'session/modelCatalog', {}), { args: {} });
 });
 
