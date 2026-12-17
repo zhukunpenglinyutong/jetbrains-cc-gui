@@ -1,7 +1,8 @@
+import { getSessionTransitionPending } from './sessionTransitionState';
 import { sendBridgeEvent } from './bridge';
 import {
   createSideQuestionRequestId,
-  failSideQuestion,
+  getSideQuestionBinding,
   getSideQuestionHistory,
   resolveSideQuestion,
   startSideQuestionTurn,
@@ -33,18 +34,20 @@ export function isLocalSideQuestionCommand(text: string): boolean {
  */
 export function submitSideQuestion(question: string, model?: string): boolean {
   const trimmed = question.trim();
-  if (!trimmed) return false;
+  const binding = getSideQuestionBinding();
+  if (!trimmed || !binding || getSessionTransitionPending()) return false;
   const requestId = createSideQuestionRequestId();
   const payload = JSON.stringify({
+    ...binding,
     question: trimmed,
-    history: getSideQuestionHistory(),
+    history: getSideQuestionHistory().slice(-50),
     requestId,
     ...(model ? { model } : {}),
   });
   startSideQuestionTurn(trimmed, requestId);
   const sent = sendBridgeEvent('ask_side_question', payload);
   if (!sent) {
-    failSideQuestion(requestId, 'Bridge is not available right now');
+    resolveSideQuestion(requestId, { success: false, code: 'daemon_unavailable' });
   }
   return sent;
 }
@@ -56,6 +59,7 @@ export function handleSideQuestionResult(json: string): void {
     const requestId = typeof parsed.requestId === 'string' ? parsed.requestId : '';
     if (!requestId) return;
     resolveSideQuestion(requestId, parsed);
+    if (parsed.code === 'side_question_stale') window.dispatchEvent(new Event('session-suppliers-refresh'));
   } catch {
     // Malformed payloads are ignored; the pending turn stays visible until closed.
   }

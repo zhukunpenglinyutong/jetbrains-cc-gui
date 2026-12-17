@@ -12,7 +12,7 @@ import { DialogProvider } from './contexts/DialogContext';
 import { updateCodexReasoningCapabilities } from './utils/codexReasoningCapabilities';
 import { finishSessionTransition, getSessionTransitionPending, getSessionTransitionToken } from './utils/sessionTransitionState';
 import { clearPendingStreamStart } from './utils/streamLifecycle';
-import { getSideQuestionState, resetSideQuestionState } from './utils/sideQuestionStore';
+import { bindSideQuestionSession, getSideQuestionState, resetSideQuestionState } from './utils/sideQuestionStore';
 
 // Persistence timing is covered by useMessageQueue.recovery.test.ts; these tests isolate session transitions.
 vi.mock('./hooks/useQueueRecovery', () => ({ useQueueRecovery: () => ({ enabled: false, ready: false, status: 'unbound', generation: 0, candidates: [], request: vi.fn(), retry: vi.fn() }) }));
@@ -1491,6 +1491,10 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
 it('answers /btw while the main Claude turn is streaming without queueing or adding main messages', () => {
   const { result } = renderSessionController('claude');
   act(() => window.showLoading?.('true'));
+  bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
+  act(() => result.current.controller.handleSubmit('/btw private', undefined, undefined, 'outgoing'));
+  expect(result.current.controller.messageQueue).toHaveLength(0);
+  expect(getSideQuestionState().open).toBe(false);
   act(() => result.current.controller.handleSubmit('/btw what is foo?'));
 
   expect(result.current.controller.messageQueue).toHaveLength(0);
@@ -1505,4 +1509,16 @@ it('answers /btw while the main Claude turn is streaming without queueing or add
   expect(JSON.parse(ask![0].slice('ask_side_question:'.length))).toMatchObject({
     question: 'what is foo?', history: [], model: 'claude-opus-5[1m]',
   });
+});
+
+it('queues native /btw for a busy non-Claude provider', () => {
+  const { result } = renderSessionController('codex');
+  act(() => window.showLoading?.('true'));
+  act(() => result.current.controller.handleSubmit('/btw private'));
+  expect(result.current.controller.messageQueue).toHaveLength(0);
+  act(() => window.updateSlashCommands!(JSON.stringify(['/btw'])));
+  act(() => result.current.controller.handleSubmit('/btw native'));
+  expect(result.current.controller.messageQueue).toHaveLength(1);
+  expect(sentTurns()).toHaveLength(0);
+  expect(getSideQuestionState().open).toBe(false);
 });

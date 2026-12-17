@@ -5,8 +5,20 @@ import MarkdownBlock from './MarkdownBlock';
 import { apply1MContextSuffix } from './ChatInputBox/types';
 import { copyToClipboard } from '../utils/copyUtils';
 import { closeSideQuestion, getSideQuestionState, subscribeSideQuestion } from '../utils/sideQuestionStore';
+import { getSessionTransitionPending, subscribeSessionTransition } from '../utils/sessionTransitionState';
 import { submitSideQuestion } from '../utils/sideQuestion';
 import './SideQuestionPanel.css';
+
+const errorKeys = new Map([
+  ['side_question_stale', 'sideQuestion.stale'],
+  ['side_question_runtime_busy', 'sideQuestion.busy'],
+  ['side_question_model_failed', 'sideQuestion.modelFailed'],
+  ['side_question_timeout', 'sideQuestion.timeout'],
+  ['daemon_timeout', 'sideQuestion.timeout'],
+  ['side_question_unsupported', 'sideQuestion.unsupported'],
+  ['daemon_unavailable', 'chat.bridgeUnavailable'],
+  ['side_question_no_answer', 'sideQuestion.noAnswer'],
+]);
 
 interface SideQuestionPanelProps {
   selectedModel: string;
@@ -28,7 +40,8 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
   const wasOpenRef = useRef(false);
   const focusPendingRef = useRef(false);
 
-  const pending = state.turns.some((turn) => turn.status === 'pending');
+  const switching = useSyncExternalStore(subscribeSessionTransition, getSessionTransitionPending);
+  const pending = switching || state.turns.some((turn) => turn.status === 'pending');
 
   useEffect(() => {
     if (state.open && !wasOpenRef.current) {
@@ -93,10 +106,10 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
   const handleSubmit = useCallback((event: React.FormEvent) => {
     event.preventDefault();
     const question = draft.trim();
-    if (!question || pending) return;
+    if (!question || pending || getSessionTransitionPending()) return;
     const model = apply1MContextSuffix(selectedModel, longContextEnabled);
-    submitSideQuestion(question, model);
-    setDraft('');
+    focusPendingRef.current = true;
+    if (submitSideQuestion(question, model)) setDraft('');
   }, [draft, pending, selectedModel, longContextEnabled]);
 
   const handleCopy = useCallback(async (turnId: string, answer: string) => {
@@ -145,7 +158,11 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
                 <span>{t('sideQuestion.thinking', { defaultValue: 'Thinking…' })}</span>
               </div>
             ) : turn.status === 'error' ? (
-              <div className="side-question-error" role="alert">{turn.error}</div>
+              <div className="side-question-error" role="alert">
+                {t(errorKeys.get(turn.code ?? '') ?? 'sideQuestion.failed', {
+                  defaultValue: turn.error || t('sideQuestion.failed'),
+                })}
+              </div>
             ) : (
               <div className="side-question-answer">
                 <MarkdownBlock content={turn.answer ?? ''} />

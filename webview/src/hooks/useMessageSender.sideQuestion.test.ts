@@ -1,7 +1,8 @@
+import { resetSlashCommandsState, setupSlashCommandsCallback } from '../components/ChatInputBox/providers/slashCommandProvider';
 import { act, renderHook } from '@testing-library/react';
 import { useMessageSender } from './useMessageSender';
 import type { UseMessageSenderOptions } from './useMessageSender';
-import { getSideQuestionState, resetSideQuestionState } from '../utils/sideQuestionStore';
+import { bindSideQuestionSession, getSideQuestionState, resetSideQuestionState } from '../utils/sideQuestionStore';
 import { makeQuoteToken, registerQuote } from '../components/ChatInputBox/utils/quoteRegistry';
 
 describe('useMessageSender - /btw side question', () => {
@@ -41,6 +42,9 @@ describe('useMessageSender - /btw side question', () => {
 
   beforeEach(() => {
     resetSideQuestionState();
+    resetSlashCommandsState();
+    setupSlashCommandsCallback();
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
     localStorage.clear();
     window.sendToJava = vi.fn();
   });
@@ -79,18 +83,22 @@ describe('useMessageSender - /btw side question', () => {
     expect(options.addToast).toHaveBeenCalledWith('Usage: /btw <your question>', 'info');
   });
 
-  it('warns and does not send /btw for non-Claude providers', () => {
+  it('keeps an unadvertised /btw out of a non-Claude transcript', () => {
     const options = createOptions({ currentProvider: 'codex' });
     const { result } = renderHook(() => useMessageSender(options));
-
-    act(() => expect(result.current.handleSubmit('/btw why?')).toBe('handled'));
-
+    act(() => expect(result.current.handleSubmit('/btw private?')).toBe('handled'));
     expect(window.sendToJava).not.toHaveBeenCalled();
     expect(getSideQuestionState().open).toBe(false);
-    expect(options.addToast).toHaveBeenCalledWith(
-      '/btw is only available for Claude provider',
-      'warning',
-    );
+    expect(options.addToast).toHaveBeenCalledWith('/btw is only available for Claude provider', 'warning');
+  });
+
+  it('forwards a native /btw command to non-Claude providers', () => {
+    window.updateSlashCommands!(JSON.stringify([{ name: 'btw', source: 'builtin' }]));
+    const options = createOptions({ currentProvider: 'codex' });
+    const { result } = renderHook(() => useMessageSender(options));
+    act(() => expect(result.current.handleSubmit('/btw why?')).toBe('started'));
+    expect(window.sendToJava).toHaveBeenCalledWith(expect.stringMatching(/^send_message.*\/btw why/));
+    expect(getSideQuestionState().open).toBe(false);
   });
 
   it('expands inline quote tokens into the side-question question text', () => {

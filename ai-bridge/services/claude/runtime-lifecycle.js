@@ -1180,27 +1180,26 @@ async function acquireRuntimeUnlocked(requestContext, callbacks) {
     runtime = null;
   }
 
-  // A side question that reaches the lock after a main send started must
-  // preserve that active turn's binding: reuse it when compatible, otherwise
-  // fail without disposing or reconfiguring it.
-  if (runtime && requestContext.sideQuestion && isRuntimeActive(runtime)) {
-    if (requestContext.runtimeSessionEpoch && runtime.runtimeSessionEpoch !== requestContext.runtimeSessionEpoch) {
-      const error = new Error(`Runtime ownership mismatch: expected epoch ${requestContext.runtimeSessionEpoch}, got ${runtime.runtimeSessionEpoch || '(none)'}`);
-      error.code = 'side_question_runtime_busy';
-      throw error;
+  if (runtime && requestContext.sideQuestion) {
+    const inUse = isRuntimeActive(runtime) || runtime.pendingSideQuestions;
+    if (runtime.runtimeSessionEpoch || inUse) assertRuntimeOwnership(runtime, requestContext);
+    if (inUse) {
+      assertSideQuestionRuntimeCompatible(runtime, requestContext);
+      touchRuntime(runtime);
+      return runtime;
     }
-    if (requestContext.requestedSessionId && runtime.sessionId && runtime.sessionId !== requestContext.requestedSessionId) {
-      const error = new Error(`Runtime ownership mismatch: expected session ${requestContext.requestedSessionId}, got ${runtime.sessionId}`);
-      error.code = 'side_question_runtime_busy';
-      throw error;
-    }
-    assertSideQuestionRuntimeCompatible(runtime, requestContext);
-    touchRuntime(runtime);
-    return runtime;
+  }
+
+  // Compatible main turns can stream alongside /btw. A change that would
+  // reconfigure or dispose its query must wait for the bounded side requests.
+  if (runtime?.sideQuestionsDrained && (runtime.runtimeSignature !== requestContext.runtimeSignature
+      || runtime.currentResolvedModel !== (requestContext.resolvedModelId || null))) {
+    await runtime.sideQuestionsDrained;
+    assertRuntimeOwnership(runtime, { requestedSessionId: requestContext.requestedSessionId });
   }
 
   if (runtime && runtime.runtimeSignature !== requestContext.runtimeSignature
-      && !await canUpdateRuntimeSignature(runtime, requestContext.runtimeSignature)) {
+      && (requestContext.sideQuestion || !await canUpdateRuntimeSignature(runtime, requestContext.runtimeSignature))) {
     await waitForReaderQuiescent(runtime);
     if ((runtime.backgroundTaskIds?.size || 0) > 0) {
       throw new Error('Claude is still running background tasks. Wait for them to finish or stop them before changing settings that restart the session.');
@@ -1225,7 +1224,13 @@ async function acquireRuntimeUnlocked(requestContext, callbacks) {
   }
 
   assertRuntimeOwnership(runtime, requestContext);
-  await applyDynamicControls(runtime, requestContext);
+  if (requestContext.sideQuestion) {
+    // Another acquisition may have changed the model under an unchanged
+    // signature. Never let a best-effort control failure pick the old model.
+    assertSideQuestionRuntimeCompatible(runtime, requestContext);
+  } else {
+    await applyDynamicControls(runtime, requestContext);
+  }
   runtime.runtimeSignature = requestContext.runtimeSignature;
   touchRuntime(runtime);
   return runtime;
@@ -1234,7 +1239,11 @@ async function acquireRuntimeUnlocked(requestContext, callbacks) {
 export async function acquireRuntime(requestContext, callbacks) {
   return withRuntimeAcquireLock(
     runtimeAcquireLockKey(requestContext),
-    () => acquireRuntimeUnlocked(requestContext, callbacks)
+    async () => {
+      const runtime = await acquireRuntimeUnlocked(requestContext, callbacks);
+      callbacks?.onAcquired?.(runtime);
+      return runtime;
+    }
   );
 }
 

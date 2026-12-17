@@ -1,6 +1,8 @@
+import { finishSessionTransition, prepareSessionTransition } from '../utils/sessionTransitionState';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import SideQuestionPanel from './SideQuestionPanel';
 import {
+  bindSideQuestionSession,
   resetSideQuestionState,
   resolveSideQuestion,
   startSideQuestionTurn,
@@ -19,6 +21,7 @@ vi.mock('react-i18next', () => ({
 describe('SideQuestionPanel', () => {
   beforeEach(() => {
     resetSideQuestionState();
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
     window.sendToJava = vi.fn();
   });
 
@@ -62,6 +65,27 @@ describe('SideQuestionPanel', () => {
     expect(payload.history).toEqual([{ question: 'First?', response: 'First answer' }]);
     expect(payload.model).toBe('claude-opus-5[1m]');
     expect((input as HTMLInputElement).value).toBe('');
+    input.blur();
+    act(() => resolveSideQuestion(payload.requestId, { success: true, response: 'Second answer' }));
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('blocks follow-ups during a switch and retains the draft if the switch fails', () => {
+    render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('First?', 'first'));
+    act(() => resolveSideQuestion('first', { success: true, response: 'Private' }));
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Second?' } });
+    act(() => prepareSessionTransition('B', vi.fn()));
+    try {
+      expect(input.disabled).toBe(true);
+      fireEvent.submit(input.closest('form')!);
+      expect(window.sendToJava).not.toHaveBeenCalled();
+    } finally {
+      act(() => finishSessionTransition());
+    }
+    expect(input.value).toBe('Second?');
+    expect(input.disabled).toBe(false);
   });
 
   it('renders errors and disables the input while a side question is pending', () => {

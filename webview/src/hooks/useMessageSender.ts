@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore, type RefObject } from 'react';
 import type { MessageDispatchResult, QueuedMessage } from './useMessageQueue';
+import { hasNativeSideQuestionCommand } from '../components/ChatInputBox/providers/slashCommandProvider';
 import { getSessionTransitionPending } from '../utils/sessionTransitionState';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import type { TFunction } from 'i18next';
@@ -313,6 +314,7 @@ export function useMessageSender({
     );
     if (!parsed) return false;
     if (currentProvider !== 'claude') {
+      if (hasNativeSideQuestionCommand()) return false;
       addToast(t('chat.commandProviderOnly', {
         command: '/btw',
         provider: 'Claude',

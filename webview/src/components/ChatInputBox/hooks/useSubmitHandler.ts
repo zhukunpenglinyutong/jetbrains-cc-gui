@@ -6,6 +6,8 @@ import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hoo
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
 import { getSessionTransitionPending, getTranscriptIdentity } from '../../../utils/sessionTransitionState';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
+import { hasNativeSideQuestionCommand } from '../providers/slashCommandProvider';
+import { getSideQuestionBinding } from '../../../utils/sideQuestionStore';
 import { isLocalSideQuestionCommand } from '../../../utils/sideQuestion';
 
 interface CompletionLike {
@@ -142,13 +144,25 @@ export function useSubmitHandler({
     // session. Keep the draft intact during that decision.
     if (getSessionTransitionPending()) return;
 
-    const isClaudeSideQuestion = currentProvider === 'claude' && isLocalSideQuestionCommand(cleanContent);
+    const sideQuestion = isLocalSideQuestionCommand(cleanContent);
+    if (sideQuestion && currentProvider !== 'claude' && !hasNativeSideQuestionCommand()) {
+      addToast?.(t('chat.commandProviderOnly', { command: '/btw', provider: 'Claude' }), 'warning');
+      return;
+    }
+    const isClaudeSideQuestion = currentProvider === 'claude' && sideQuestion;
     // /btw answers are text-only. Warn before the draft is cleared so an
     // attached screenshot is preserved instead of silently disappearing.
     if (isClaudeSideQuestion && attachments.length > 0) {
       addToast?.(t('chat.sideQuestionAttachmentsUnsupported', {
         defaultValue: '/btw side questions only support text. Remove the attachment to ask a side question.',
       }), 'warning');
+      return;
+    }
+
+    const binding = isClaudeSideQuestion ? getSideQuestionBinding() : null;
+    if (isClaudeSideQuestion && !binding) {
+      addToast?.(t('sideQuestion.waitForSession'), 'info');
+      window.dispatchEvent(new Event('session-suppliers-refresh'));
       return;
     }
 
@@ -207,7 +221,8 @@ export function useSubmitHandler({
       submittingRef.current = false;
       // A matching clear retires this send along with the old queue; only its text
       // returns to the input. If cleanup is still pending, keep it with the old queue.
-      if (getTranscriptIdentity() !== transcript) {
+      if (getTranscriptIdentity() !== transcript
+        || (isClaudeSideQuestion && (getSessionTransitionPending() || getSideQuestionBinding() !== binding))) {
         if (!reviews) {
           restoreQuotes(quotes);
           restoreText?.(content);

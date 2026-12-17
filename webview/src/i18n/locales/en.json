@@ -3498,6 +3498,14 @@
     "subtitle": "Side question · not added to conversation",
     "thinking": "Thinking…",
     "followUpPlaceholder": "Ask a follow-up…",
+    "waitForSession": "Please wait for the current session to load, then try again.",
+    "stale": "The session or supplier changed. Ask again in the current session.",
+    "busy": "The current turn uses different settings. Try again when it finishes.",
+    "modelFailed": "Could not switch to the selected model. Your question was not sent.",
+    "timeout": "The side question timed out. Please try again.",
+    "unsupported": "Update the Claude Agent SDK to use side questions.",
+    "noAnswer": "No answer received. Try again, or ask in the main conversation.",
+    "failed": "Could not answer the side question. Please try again.",
     "send": "Send"
   }
 }

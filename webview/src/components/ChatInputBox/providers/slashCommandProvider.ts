@@ -63,6 +63,10 @@ const MAX_RETRY_COUNT = 3;
 // Core Functions
 // ============================================================================
 
+export function hasNativeSideQuestionCommand(): boolean {
+  return loadingState === 'success' && cachedSdkCommands.some(command => command.label.toLowerCase() === '/btw');
+}
+
 export function resetSlashCommandsState() {
   cachedSdkCommands = [];
   loadingState = 'idle';

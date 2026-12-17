@@ -22,6 +22,7 @@ import type {
   SteerSenderApi,
 } from './hooks/useWindowCallbacks';
 import { isLocalContextCommand } from './hooks/useMessageSender';
+import { hasNativeSideQuestionCommand } from './components/ChatInputBox/providers/slashCommandProvider';
 import { isLocalSideQuestionCommand } from './utils/sideQuestion';
 import { useCodexQuestionResponses } from './hooks/useCodexQuestionResponses';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from './hooks/codexCommandDispatcher';
@@ -506,6 +507,11 @@ export const useAppChatController = ({
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     if (!text && !hasAttachments) return;
+    // Only an advertised native /btw may enter a provider's main queue, including during a switch.
+    if (isLocalSideQuestionCommand(text) && (currentProvider === 'claude' || !hasNativeSideQuestionCommand())) {
+      if (target !== 'outgoing' && !getSessionTransitionPending()) hookHandleSubmit(content, attachments);
+      return;
+    }
     if (target === 'outgoing') {
       enqueueMessage(content, attachments, metadata);
       return;
@@ -538,11 +544,6 @@ export const useAppChatController = ({
       }
       // /context answered by the plugin works even while loading; OMP's own /context is an ordinary message
       if (isLocalContextCommand(text, currentProvider)) {
-        hookHandleSubmit(content, attachments);
-        return;
-      }
-      // /btw side questions also work while the main turn is streaming.
-      if (isLocalSideQuestionCommand(text)) {
         hookHandleSubmit(content, attachments);
         return;
       }

@@ -22,6 +22,10 @@ test('daemon answers claude.askSideQuestion while a claude.send turn is still ac
     export function query(args) {
       const query = createScriptedQuery(args);
       query.askSideQuestion = async (question, options) => {
+        if (question === 'wait') {
+          console.log('[TEST_SIDE_WAITING]');
+          return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+        }
         if (question === 'fail') throw new Error('side_question_busy');
         return {
           response: 'answer:' + question + '|history:' + (options?.history?.length ?? 0),
@@ -102,6 +106,17 @@ test('daemon answers claude.askSideQuestion while a claude.send turn is still ac
     });
     assert.equal(messages.some((message) => message.id === 'send' && message.done), false,
       'answering a side question must not finish or disturb the main turn');
+
+    write({
+      id: 'waiting', method: 'claude.askSideQuestion',
+      params: { sessionId: 'side-session', runtimeSessionEpoch: 'side-epoch', cwd: fixtureHome,
+        sideQuestionId: 'panel-1', question: 'wait' },
+    });
+    await waitFor(message => message.line?.includes('[TEST_SIDE_WAITING]'));
+    write({ id: 'cancel', method: 'claude.cancelSideQuestion', params: { sideQuestionId: 'panel-1' } });
+    assert.equal((await waitFor(message => message.id === 'waiting' && message.done)).success, false);
+    assert.equal((await waitFor(message => message.id === 'cancel' && message.done)).success, true);
+    assert.equal(messages.some(message => message.id === 'send' && message.done), false);
 
     write({
       id: 'ask-fail',

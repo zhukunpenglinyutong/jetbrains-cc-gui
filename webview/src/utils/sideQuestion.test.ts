@@ -1,8 +1,10 @@
+import { advanceTranscriptIdentity, noteTranscriptSessionId } from './sessionTransitionState';
 import {
   closeSideQuestion,
   createSideQuestionRequestId,
   getSideQuestionHistory,
   getSideQuestionState,
+  bindSideQuestionSession,
   resetSideQuestionState,
   resolveSideQuestion,
   startSideQuestionTurn,
@@ -38,6 +40,7 @@ describe('parseSideQuestionCommand', () => {
 describe('side question store', () => {
   beforeEach(() => {
     resetSideQuestionState();
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
     window.sendToJava = vi.fn();
   });
 
@@ -79,7 +82,7 @@ describe('side question store', () => {
     startSideQuestionTurn('q2', 'req-2');
     handleSideQuestionResult(JSON.stringify({ success: true, requestId: 'req-2', response: null }));
     expect(getSideQuestionState().turns[1].status).toBe('error');
-    expect(getSideQuestionState().turns[1].error).toMatch(/No answer received/);
+    expect(getSideQuestionState().turns[1].code).toBe('side_question_no_answer');
   });
 
   it('ignores results for unknown or already settled requests', () => {
@@ -106,11 +109,41 @@ describe('side question store', () => {
 
     const followUp = (window.sendToJava as any).mock.calls[0][0] as string;
     const payload = JSON.parse(followUp.substring('ask_side_question:'.length));
-    expect(payload.question).toBe('and baz?');
+    expect(payload).toMatchObject({
+      sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1', question: 'and baz?',
+    });
     expect(payload.history).toEqual([{ question: 'what is foo?', response: 'Foo is bar.' }]);
     expect(payload.requestId).not.toBe(firstPayload.requestId);
     expect(payload.model).toBe('claude-opus-5');
     expect(submitSideQuestion('   ')).toBe(false);
+  });
+
+  it('keeps answers for the first ID of this transcript, never for a later ID', () => {
+    advanceTranscriptIdentity();
+    const scope = { supplierId: 'a', runtimeSessionEpoch: 'epoch' };
+    bindSideQuestionSession({ ...scope, sessionId: null });
+    startSideQuestionTurn('First', 'r');
+    resolveSideQuestion('r', { success: true, response: 'Private' });
+    noteTranscriptSessionId('assigned');
+    bindSideQuestionSession({ ...scope, sessionId: 'assigned' });
+    expect(getSideQuestionHistory()).toHaveLength(1);
+    bindSideQuestionSession({ ...scope, sessionId: 'different' });
+    expect(getSideQuestionHistory()).toEqual([]);
+    advanceTranscriptIdentity();
+    expect(submitSideQuestion('no fresh binding')).toBe(false);
+  });
+
+  it('cancels pending work and drops history on a same-ID epoch change', () => {
+    startSideQuestionTurn('Private', 'req-1');
+    resolveSideQuestion('req-1', { success: true, response: 'answer' });
+    startSideQuestionTurn('Follow up', 'req-2');
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-B', supplierId: 'p1' });
+    expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"req-2"}');
+    expect(getSideQuestionState().open).toBe(false);
+    expect(getSideQuestionHistory()).toEqual([]);
+    bindSideQuestionSession(null);
+    expect(submitSideQuestion('no session')).toBe(false);
+    expect(window.sendToJava).toHaveBeenCalledTimes(1);
   });
 
   it('records an error turn when the bridge refuses the request', () => {

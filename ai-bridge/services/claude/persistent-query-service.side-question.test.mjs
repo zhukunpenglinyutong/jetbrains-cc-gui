@@ -79,10 +79,11 @@ test('askSideQuestionPersistent reuses the session runtime and forwards history'
   });
 
   assert.equal(factory.runtimes.length, 1, 'should reuse the existing runtime');
-  assert.deepEqual(factory.runtimes[0].sideQuestions, [{
-    question: 'What does foo mean?',
-    options: { history: [{ question: 'Earlier question', response: 'Earlier answer' }] },
-  }]);
+  const [ask] = factory.runtimes[0].sideQuestions;
+  assert.equal(factory.runtimes[0].sideQuestions.length, 1);
+  assert.equal(ask.question, 'What does foo mean?');
+  assert.ok(ask.options.signal instanceof AbortSignal);
+  assert.deepEqual(ask.options.history, [{ question: 'Earlier question', response: 'Earlier answer' }]);
   assert.deepEqual(result, { response: 'Side answer', synthetic: false });
 });
 
@@ -97,7 +98,10 @@ test('askSideQuestionPersistent creates a runtime when none exists', async () =>
   });
 
   assert.equal(factory.runtimes.length, 1);
-  assert.deepEqual(factory.runtimes[0].sideQuestions, [{ question: 'Quick question', options: undefined }]);
+  const [ask] = factory.runtimes[0].sideQuestions;
+  assert.equal(ask.question, 'Quick question');
+  assert.ok(ask.options.signal instanceof AbortSignal);
+  assert.equal(ask.options.history, undefined);
   assert.deepEqual(result, { response: 'Fresh answer', synthetic: true });
 });
 
@@ -387,4 +391,112 @@ test('a side question started together with a restored-session send shares one r
   } finally {
     await __testing.resetState();
   }
+});
+
+const restored = {
+  sessionId: 'side-first', runtimeSessionEpoch: 'original', cwd: process.cwd(),
+  model: 'claude-sonnet-4-6', permissionMode: 'default', streaming: true,
+};
+
+for (const restart of [false, true]) {
+  test(`a pending restored side question survives a main send (restart=${restart})`, async () => {
+    const { sendMessagePersistent } = await import('./persistent-query-service.js');
+    const { createScriptedQuery, RESULT_OK, settleReader } = await import('./testing/scripted-query.js');
+    const queries = [];
+    let answer;
+    __testing.setQueryFn(args => {
+      const query = createScriptedQuery(args, [[RESULT_OK]]);
+      const close = query.close;
+      query.close = () => { query.closed = true; close(); };
+      query.askSideQuestion = () => new Promise(resolve => { answer = resolve; });
+      queries.push(query);
+      return query;
+    });
+    const side = askSideQuestionPersistent({ ...restored, question: 'Question' });
+    await settleReader();
+    assert.equal(queries[0].options.includePartialMessages, true);
+    const main = sendMessagePersistent({ ...restored, message: 'main', streaming: !restart });
+    await settleReader();
+    assert.ok(!queries[0].closed, 'do not replace the answering query');
+    if (!restart) assert.equal(queries[0].inputs.length, 1, 'compatible sends need not wait');
+    answer({ response: 'done' });
+    assert.equal((await side).response, 'done');
+    assert.equal((await main).outcome, 'completed');
+    assert.equal(queries.length, restart ? 2 : 1);
+    assert.equal(queries.at(-1).inputs.length, 1);
+  });
+}
+
+for (const mode of ['missing', 'rejected', 'stalled']) {
+  test(`a ${mode} model switch cannot send to the old model or hold the session lock`, async t => {
+    const factory = createSideQuestionQueryFactory();
+    __testing.setQueryFn(factory.queryFn);
+    const runtime = await __testing.acquireRuntime(await __testing.buildRequestContext(restored));
+    if (mode === 'missing') delete runtime.query.setModel;
+    if (mode === 'rejected') runtime.query.setModel = async () => { throw new Error('switch rejected'); };
+    if (mode === 'stalled') {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      runtime.query.setModel = () => new Promise(() => {});
+    }
+    const rejected = assert.rejects(
+      askSideQuestionPersistent({ ...restored, model: 'claude-opus-4-6', question: 'Hello' }),
+      error => error.code === 'side_question_model_failed',
+    );
+    if (mode === 'stalled') {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(120_001);
+      t.mock.timers.reset();
+    }
+    await rejected;
+    assert.deepEqual(runtime.query.sideQuestions, []);
+    assert.equal(runtime.pendingSideQuestions, undefined);
+    const next = await __testing.acquireRuntime(await __testing.buildRequestContext(restored));
+    assert.equal(next.closed, false);
+  });
+}
+
+test('a stale epoch cannot replace an idle session', async () => {
+  const factory = createSideQuestionQueryFactory();
+  __testing.setQueryFn(factory.queryFn);
+  const runtime = await __testing.acquireRuntime(await __testing.buildRequestContext(restored));
+  await assert.rejects(askSideQuestionPersistent({
+    ...restored, runtimeSessionEpoch: 'earlier', question: 'stale?',
+  }), /session changed/);
+  assert.equal(runtime.closed, false);
+  assert.deepEqual(runtime.query.sideQuestions, []);
+});
+
+test('an idle context probe without an epoch is rebuilt for the bound side question', async () => {
+  const factory = createSideQuestionQueryFactory();
+  __testing.setQueryFn(factory.queryFn);
+  const probe = await __testing.acquireRuntime(await __testing.buildRequestContext({
+    ...restored, runtimeSessionEpoch: null,
+  }));
+  const result = await askSideQuestionPersistent({ ...restored, question: 'After /context' });
+  assert.equal(result.response, '42');
+  assert.equal(probe.closed, true);
+  assert.equal(factory.runtimes.length, 2);
+});
+
+test('timing out a side question aborts its SDK request and releases the reservation', async t => {
+  const factory = createSideQuestionQueryFactory();
+  __testing.setQueryFn(factory.queryFn);
+  const runtime = await __testing.acquireRuntime(await __testing.buildRequestContext(restored));
+  let signal;
+  runtime.query.askSideQuestion = (_, options) => {
+    signal = options.signal;
+    return new Promise(() => {});
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const rejected = assert.rejects(
+    askSideQuestionPersistent({ ...restored, question: 'timeout?' }),
+    error => error.code === 'side_question_timeout',
+  );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(240_001);
+  t.mock.timers.reset();
+  await rejected;
+  assert.equal(signal.aborted, true);
+  assert.equal(runtime.pendingSideQuestions, undefined);
+  assert.equal(runtime.closed, false);
 });

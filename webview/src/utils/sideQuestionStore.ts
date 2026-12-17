@@ -7,6 +7,35 @@
  * floating panel can share it without prop drilling.
  */
 
+import { sendBridgeEvent } from './bridge';
+import { getTranscriptIdentity, getTranscriptSnapshot } from './sessionTransitionState';
+
+interface SideQuestionBinding {
+  sessionId: string | null;
+  runtimeSessionEpoch: string;
+  supplierId: string | null;
+}
+
+let binding: SideQuestionBinding | null = null;
+let transcript: string | null = null;
+
+export function getSideQuestionBinding(): SideQuestionBinding | null {
+  return transcript === getTranscriptIdentity() ? binding : null;
+}
+
+/** Only an acknowledged backend snapshot can authorize the next question. */
+export function bindSideQuestionSession(next: SideQuestionBinding | null): void {
+  const current = getSideQuestionBinding();
+  const sameRuntime = current && next && current.runtimeSessionEpoch === next.runtimeSessionEpoch
+    && current.supplierId === next.supplierId;
+  if (sameRuntime && current.sessionId === next.sessionId) return;
+  // Assigning an ID to the first live turn preserves this transcript.
+  const firstId = sameRuntime && current.sessionId === null && next.sessionId === getTranscriptSnapshot().firstSessionId;
+  if (!firstId) closeSideQuestion();
+  transcript = getTranscriptIdentity();
+  binding = next;
+}
+
 export interface SideQuestionHistoryPair {
   question: string;
   response: string;
@@ -26,6 +55,7 @@ export interface SideQuestionTurn {
   question: string;
   answer: string | null;
   status: SideQuestionTurnStatus;
+  code?: string;
   error?: string;
 }
 
@@ -36,6 +66,7 @@ export interface SideQuestionState {
 
 export interface SideQuestionResultPayload {
   success?: boolean;
+  code?: string;
   requestId?: string;
   response?: string | null;
   refusalFallback?: SideQuestionRefusalFallback;
@@ -111,9 +142,8 @@ export function resolveSideQuestion(requestId: string, payload: SideQuestionResu
     ? {
       ...state.turns[index],
       status: 'error',
-      error: payload.success === false
-        ? (payload.error || 'Side question failed')
-        : 'No answer received. Try again, or ask in the main conversation.',
+      code: payload.success === false ? payload.code : 'side_question_no_answer',
+      error: payload.error,
     }
     : {
       ...state.turns[index],
@@ -126,17 +156,19 @@ export function resolveSideQuestion(requestId: string, payload: SideQuestionResu
   emit({ ...state, turns });
 }
 
-export function failSideQuestion(requestId: string, error: string): void {
-  resolveSideQuestion(requestId, { success: false, error });
-}
-
 export function closeSideQuestion(): void {
   if (!state.open && state.turns.length === 0) return;
+  const pending = state.turns.filter(turn => turn.status === 'pending');
   emit(CLOSED_STATE);
+  for (const { requestId } of pending) {
+    sendBridgeEvent('cancel_side_question', JSON.stringify({ requestId }));
+  }
 }
 
 /** Test helper: drop all side-question state and listeners' cached snapshot. */
 export function resetSideQuestionState(): void {
+  binding = null;
+  transcript = null;
   state = CLOSED_STATE;
   listeners.forEach((listener) => listener());
 }

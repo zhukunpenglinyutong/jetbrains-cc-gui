@@ -1,8 +1,9 @@
+import { bindSideQuestionSession } from '../../../utils/sideQuestionStore';
 import { renderHook } from '@testing-library/react';
 import type { Attachment } from '../types.js';
 import { useSubmitHandler } from './useSubmitHandler.js';
 import { updateCodexReasoningCapabilities } from '../../../utils/codexReasoningCapabilities';
-import { advanceTranscriptIdentity } from '../../../utils/sessionTransitionState';
+import { advanceTranscriptIdentity, finishSessionTransition, prepareSessionTransition } from '../../../utils/sessionTransitionState';
 
 beforeEach(() => updateCodexReasoningCapabilities([], true));
 
@@ -350,9 +351,11 @@ it('warns before clearing a /btw draft that has attachments', () => {
   }
   });
 
-it('does not record Claude /btw questions in the main input history', () => {
+it.each([false, true])('keeps /btw out of input history and the outgoing queue (switching=%s)', switching => {
+  bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
   vi.useFakeTimers();
   try {
+    const restoreText = vi.fn();
     const recordInputHistory = vi.fn();
     const onSubmit = vi.fn();
     const close = vi.fn();
@@ -360,15 +363,25 @@ it('does not record Claude /btw questions in the main input history', () => {
       getTextContent: () => '/btw what is foo?', invalidateCache: vi.fn(), attachments: [],
       sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'claude',
       clearInput: vi.fn(), externalAttachments: undefined, setInternalAttachments: vi.fn(),
-      recordInputHistory, onSubmit, addToast: vi.fn(),
+      recordInputHistory, onSubmit, restoreText, addToast: vi.fn(),
       fileCompletion: { close }, commandCompletion: { close }, agentCompletion: { close },
       promptCompletion: { close }, dollarCommandCompletion: { close }, t: key => key,
     }));
 
     result.current();
+    if (switching) prepareSessionTransition('B', vi.fn());
     vi.runAllTimers();
 
     expect(recordInputHistory).not.toHaveBeenCalled();
-    expect(onSubmit).toHaveBeenCalledWith('/btw what is foo?', undefined);
-  } finally { vi.useRealTimers(); }
-  });
+    if (switching) {
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(restoreText).toHaveBeenCalledWith('/btw what is foo?');
+    } else {
+      expect(onSubmit).toHaveBeenCalledWith('/btw what is foo?', undefined);
+    }
+  } finally {
+    finishSessionTransition();
+    bindSideQuestionSession(null);
+    vi.useRealTimers();
+  }
+});

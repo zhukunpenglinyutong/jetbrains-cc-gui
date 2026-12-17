@@ -1093,8 +1093,7 @@ export async function getContextUsagePersistent(params = {}) {
 
     // A status read must never replace or reconfigure a running turn, even if
     // the saved supplier was edited or deleted after that turn started.
-    const active = runtime && !runtime.closed && ((runtime.activeTurnCount || 0) > 0
-      || runtime.cliTurnInFlight || runtime.followUpSteers?.size > 0 || runtime.backgroundTaskIds?.size > 0);
+    const active = isRuntimeActive(runtime) || !!runtime?.pendingSideQuestions;
     if (active && safeParams.runtimeSessionEpoch && runtime.runtimeSessionEpoch !== safeParams.runtimeSessionEpoch) {
       throw new Error('The runtime session changed. Refresh the context usage query.');
     }
@@ -1131,6 +1130,7 @@ export async function getContextUsagePersistent(params = {}) {
       try {
         await runtime.query.setModel(targetModel || undefined);
         runtime.currentModel = targetModel;
+        runtime.currentResolvedModel = targetModel;
         runtime.modelId = modelId || null;
       } catch (error) {
         console.error('[LIFECYCLE] setModel failed:', error.message);
@@ -1176,6 +1176,9 @@ function normalizeSideQuestionHistory(raw) {
 const SIDE_QUESTION_TIMEOUT_MS = 120_000;
 
 function beginSideQuestion(runtime) {
+  if (!runtime.pendingSideQuestions) {
+    runtime.sideQuestionsDrained = new Promise(resolve => { runtime.finishSideQuestions = resolve; });
+  }
   runtime.pendingSideQuestions = (runtime.pendingSideQuestions || 0) + 1;
   touchRuntime(runtime);
 }
@@ -1186,6 +1189,9 @@ function endSideQuestion(runtime) {
     runtime.pendingSideQuestions = remaining;
   } else {
     delete runtime.pendingSideQuestions;
+    runtime.finishSideQuestions();
+    delete runtime.finishSideQuestions;
+    delete runtime.sideQuestionsDrained;
   }
   touchRuntime(runtime);
 }
@@ -1209,7 +1215,7 @@ function findRuntimeForSideQuestion(sessionId) {
 
 function assertSideQuestionEpoch(runtime, epoch) {
   if (epoch && runtime.runtimeSessionEpoch !== epoch) {
-    throw new Error('The runtime session changed. Ask again in the current session.');
+    throw Object.assign(new Error('The runtime session changed. Ask again in the current session.'), { code: 'side_question_stale' });
   }
 }
 
@@ -1239,59 +1245,48 @@ async function acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelI
     }
   };
 
-  const runtime = findRuntimeForSideQuestion(sessionId);
-  if (runtime && isRuntimeActive(runtime)) {
-    assertSideQuestionEpoch(runtime, epoch);
-    assertSelectionCompatible(runtime);
-    beginSideQuestion(runtime);
-    return runtime;
-  }
-
-  if (runtime) {
-    const epochMismatch = !!epoch && runtime.runtimeSessionEpoch !== epoch;
-    const mustRecreate = epochMismatch
-      || shouldRecreateRuntimeForModel(runtime, modelId)
-      || shouldRecreateRuntimeForTrust(runtime, safeParams)
-      || !runtimeMatchesSupplier(runtime, supplier);
-    if (!mustRecreate) {
-      const reuseUnderLock = async () => {
-        const current = findRuntimeForSideQuestion(sessionId);
-        if (!current) return null;
-        if (isRuntimeActive(current)) {
-          assertSideQuestionEpoch(current, epoch);
-          assertSelectionCompatible(current);
-          beginSideQuestion(current);
-          return current;
-        }
-        const stillCompatible = !(epoch && current.runtimeSessionEpoch !== epoch)
-          && !shouldRecreateRuntimeForModel(current, modelId)
-          && !shouldRecreateRuntimeForTrust(current, safeParams)
-          && runtimeMatchesSupplier(current, supplier);
-        if (!stillCompatible) return null;
-        beginSideQuestion(current);
-        try {
-          setModelEnvironmentVariables(targetModel, modelId, settings?.env, supplier?.env ?? process.env);
-          if (modelId && typeof current.query?.setModel === 'function') {
-            try {
-              await current.query.setModel(targetModel || undefined);
-              current.currentModel = targetModel;
-              current.currentResolvedModel = targetModel;
-              current.modelId = modelId || null;
-            } catch (error) {
-              console.error('[LIFECYCLE] setModel failed:', error.message);
-            }
-          }
-          return current;
-        } catch (error) {
-          endSideQuestion(current);
-          throw error;
-        }
-      };
-      const reused = sessionId
-        ? await withRuntimeAcquireLock(sessionRuntimeLockKey(sessionId), reuseUnderLock)
-        : await reuseUnderLock();
-      if (reused) return reused;
+  const reuseUnderLock = async () => {
+    const current = findRuntimeForSideQuestion(sessionId);
+    if (!current || current.abortPromise) return null;
+    // An idle /context probe may have created an unowned runtime. Rebuild
+    // it with the caller's epoch instead of adopting it or blocking /btw.
+    if (epoch && !current.runtimeSessionEpoch && !isRuntimeActive(current) && !current.pendingSideQuestions) return null;
+    assertSideQuestionEpoch(current, epoch);
+    if (isRuntimeActive(current) || current.pendingSideQuestions) {
+      assertSelectionCompatible(current);
+      beginSideQuestion(current);
+      return current;
     }
+    if (shouldRecreateRuntimeForModel(current, modelId)
+        || shouldRecreateRuntimeForTrust(current, safeParams)
+        || !runtimeMatchesSupplier(current, supplier)) return null;
+
+    beginSideQuestion(current);
+    if (modelId && targetModel !== (current.currentResolvedModel || current.currentModel)) {
+      try {
+        if (typeof current.query?.setModel !== 'function') throw new Error('Model switching unavailable');
+        await withAbortTimeout(current.query.setModel(targetModel), 10_000, 'Model switch timed out');
+        current.currentModel = targetModel;
+        current.currentResolvedModel = targetModel;
+        current.modelId = modelId;
+      } catch {
+        // A late acknowledgement can still change the child. Fence it before
+        // releasing the lock so a subsequent main turn gets a known binding.
+        endSideQuestion(current);
+        void disposeRuntime(current, { removeSession });
+        throw Object.assign(new Error('Could not switch the side question to the selected model.'), {
+          code: 'side_question_model_failed',
+        });
+      }
+    }
+    return current;
+  };
+
+  if (findRuntimeForSideQuestion(sessionId)) {
+    const reused = sessionId
+      ? await withRuntimeAcquireLock(sessionRuntimeLockKey(sessionId), reuseUnderLock)
+      : await reuseUnderLock();
+    if (reused) return reused;
   }
 
   const requestContext = applyExactModelForContextUsage(
@@ -1307,30 +1302,33 @@ async function acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelI
     };
   }
   requestContext.sideQuestion = true;
-  const acquired = await acquireRuntime(requestContext, { registerActiveQueryResult, removeSession });
-  beginSideQuestion(acquired);
-  return acquired;
+  // Reserve before releasing the lock, including when a concurrent main
+  // send created the runtime while this request was building its context.
+  return acquireRuntime(requestContext, { registerActiveQueryResult, removeSession, onAcquired: beginSideQuestion });
 }
 
-async function runSideQuestion(runtime, question, history) {
-  let timer = null;
+async function runSideQuestion(runtime, question, history, controller) {
+  const { signal } = controller;
+  let timer;
+  let onAbort;
   try {
+    signal.throwIfAborted();
     if (typeof runtime.query?.askSideQuestion !== 'function') {
       const error = new Error('Side questions (/btw) are not supported by the installed Claude Agent SDK. Update the SDK and try again.');
       error.code = 'side_question_unsupported';
       throw error;
     }
-    const ask = Promise.resolve(runtime.query.askSideQuestion(question, history.length ? { history } : undefined));
+    const cancelled = new Promise((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    timer = setTimeout(() => controller.abort(Object.assign(new Error('Side question timed out.'), {
+      code: 'side_question_timeout',
+    })), SIDE_QUESTION_TIMEOUT_MS);
+    timer.unref?.();
     const answer = await Promise.race([
-      ask,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          const error = new Error('Side question timed out.');
-          error.code = 'side_question_timeout';
-          reject(error);
-        }, SIDE_QUESTION_TIMEOUT_MS);
-        timer.unref?.();
-      }),
+      cancelled,
+      runtime.query.askSideQuestion(question, { signal, ...(history.length ? { history } : {}) }),
     ]);
     if (!answer) {
       return { response: null, synthetic: false };
@@ -1350,6 +1348,7 @@ async function runSideQuestion(runtime, question, history) {
     throw error;
   } finally {
     if (timer) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
     endSideQuestion(runtime);
   }
 }
@@ -1365,7 +1364,8 @@ async function runSideQuestion(runtime, question, history) {
  *
  * @param {object} params - { question, history?, sessionId?, cwd?, model?, runtimeSessionEpoch?, supplierId?, projectTrusted? }
  */
-export async function askSideQuestionPersistent(params = {}) {
+export async function askSideQuestionPersistent(params = {}, controller = new AbortController()) {
+  controller.signal.throwIfAborted();
   const safeParams = params || {};
   const question = typeof safeParams.question === 'string' ? safeParams.question.trim() : '';
   if (!question) {
@@ -1383,7 +1383,7 @@ export async function askSideQuestionPersistent(params = {}) {
     : null;
 
   const runtime = await acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelId });
-  return runSideQuestion(runtime, question, history);
+  return runSideQuestion(runtime, question, history, controller);
 }
 
 export async function shutdownPersistentRuntimes() {
