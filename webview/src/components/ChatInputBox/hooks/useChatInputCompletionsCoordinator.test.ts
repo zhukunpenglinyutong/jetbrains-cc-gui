@@ -189,6 +189,26 @@ describe('useChatInputCompletionsCoordinator', () => {
     expect(dollarConfig?.toDropdownItem).toBe(codexCommandToDropdownItem);
   });
 
+  it('does not inject the Claude-only /btw provider into other providers', () => {
+    renderHook(() =>
+      useChatInputCompletionsCoordinator({
+        editableRef: { current: document.createElement('div') },
+        sharedComposingRef: { current: false },
+        justRenderedTagRef: { current: false },
+        getTextContent: () => '',
+        pathMappingRef: { current: new Map() },
+        setCursorAfterPath: vi.fn(),
+        closeAllCompletionsRef: { current: vi.fn() },
+        handleInputRef: { current: vi.fn() },
+        currentProvider: 'gemini',
+      })
+    );
+
+    const slashProvider = completionConfigs.find((config) => config.trigger === '/')?.provider;
+    expect(slashProvider).not.toBe(slashCommandProvider);
+    expect(slashProvider).not.toBe(codexCommandProvider);
+  });
+
   it('keeps the slash-only provider for Claude', () => {
     renderHook(() =>
       useChatInputCompletionsCoordinator({

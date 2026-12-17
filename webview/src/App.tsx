@@ -14,6 +14,7 @@ import { AppSettingsOverlay } from './components/AppSettingsOverlay';
 import { AppChatArea } from './components/AppChatArea';
 import { RequestJournalProvider } from './components/RequestJournal';
 import { AppDialogMounts } from './components/AppDialogMounts';
+import SideQuestionPanel from './components/SideQuestionPanel';
 import { useUIState } from './contexts/UIStateContext';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from './utils/permissionDialogTimeout';
 import { createApplyHistoryModel } from './applyHistoryModel';
@@ -259,6 +260,12 @@ const App = () => {
         permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
         onModeSelect={model.handleModeSelect}
       />
+      {currentView !== 'settings' ? (
+        <SideQuestionPanel
+          selectedModel={model.selectedModel}
+          longContextEnabled={model.longContextEnabled}
+        />
+      ) : null}
       </RequestJournalProvider>
       </ModelConfigTogglesContext.Provider>
     </SubagentStateContext.Provider>

@@ -118,7 +118,8 @@ export function touchRuntime(runtime) {
 function isRuntimeBusy(runtime) {
   return (runtime.activeTurnCount || 0) > 0
     || !!runtime.cliTurnInFlight
-    || (runtime.backgroundTaskIds?.size || 0) > 0;
+    || (runtime.backgroundTaskIds?.size || 0) > 0
+    || (runtime.pendingSideQuestions || 0) > 0;
 }
 
 /**
@@ -133,7 +134,8 @@ export function getRuntimeDisposalReason(runtime, now, maxIdleMs) {
   if (isRuntimeBusy(runtime)) {
     // Native snapshots carry the complete live task set, so a silent native
     // workflow is still running; only leak-prone turn flags and legacy edges get the stuck backstop.
-    const onlyNativeTasks = !(runtime.activeTurnCount > 0) && !runtime.cliTurnInFlight && runtime.hasBackgroundTaskSnapshot;
+    const onlyNativeTasks = !(runtime.activeTurnCount > 0) && !runtime.cliTurnInFlight
+      && !(runtime.pendingSideQuestions > 0) && runtime.hasBackgroundTaskSnapshot;
     if (onlyNativeTasks) return null;
     const pastLifetime = now - runtime.createdAt > RUNTIME_MAX_ABSOLUTE_LIFETIME_MS;
     return pastLifetime && silentMs > RUNTIME_STUCK_SILENCE_MS ? 'stuck' : null;

@@ -15,6 +15,7 @@ import com.github.claudecodegui.provider.common.SDKResult;
 import java.io.File;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -700,6 +701,78 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
             err.addProperty("error", "getContextUsage timed out after 180 seconds (SDK may be loading)");
             return err;
         });
+    }
+
+    public record SideQuestion(String question, JsonArray history, String sessionId, String cwd, String model,
+                               String runtimeSessionEpoch, String supplierId, String permissionMode,
+                               String reasoningEffort, Boolean streaming) {}
+
+    /** Called on the bridge worker. A cold start may outlive the original session or panel. */
+    public CompletableFuture<JsonObject> askSideQuestion(
+            SideQuestion request, BooleanSupplier stillCurrent, CompletableFuture<Void> cancelled) {
+        DaemonBridge db = daemonCoordinator.getDaemonBridge();
+        if (db == null) {
+            return CompletableFuture.completedFuture(sideQuestionError("daemon_unavailable", "Daemon unavailable"));
+        }
+        ClaudeRequestParamsBuilder.RequestCwd cwd = resolveRequestCwd(request.cwd());
+        JsonObject params = gson.toJsonTree(request).getAsJsonObject();
+        params.addProperty("cwd", cwd.nodeCwd());
+        params.addProperty("projectTrusted", cwd.projectTrusted());
+        String id = UUID.randomUUID().toString();
+        params.addProperty("sideQuestionId", id);
+        CompletableFuture<JsonObject> answer = new CompletableFuture<>();
+        DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            @Override public void onLine(String line) {}
+            @Override public void onStderr(String text) {}
+
+            @Override
+            public void onResult(JsonObject envelope) {
+                if (envelope == null) return;
+                JsonObject payload = envelope.has("result") && envelope.get("result").isJsonObject()
+                        ? envelope.getAsJsonObject("result") : envelope;
+                JsonObject result = payload.deepCopy();
+                if (!result.has("success")) result.addProperty("success", true);
+                // Preserve the daemon's error code before its generic onError callback.
+                answer.complete(result);
+            }
+
+            @Override public void onError(String error) {
+                answer.complete(sideQuestionError("daemon_error", error));
+            }
+            @Override public void onComplete(boolean success) {
+                if (!answer.isDone()) answer.complete(sideQuestionError("daemon_no_response", "No response received"));
+            }
+        };
+
+        // Do not auto-start a second generation after the final ownership check.
+        if (!stillCurrent.getAsBoolean()) {
+            return CompletableFuture.completedFuture(sideQuestionError("side_question_stale", "Session changed"));
+        }
+        db.sendCommandToRunning("claude.askSideQuestion", params, callback)
+                .exceptionally(ex -> answer.complete(sideQuestionError("daemon_error", ex.getMessage())));
+        Runnable cancelRequest = () -> {
+            JsonObject cancel = new JsonObject();
+            cancel.addProperty("sideQuestionId", id);
+            db.sendCommandToRunning("claude.cancelSideQuestion", cancel, new DaemonBridge.DaemonOutputCallback() {
+                @Override public void onLine(String line) {}
+                @Override public void onStderr(String text) {}
+                @Override public void onError(String error) {}
+                @Override public void onComplete(boolean success) {}
+            });
+        };
+        cancelled.thenRunAsync(cancelRequest, claudeExecutor());
+        return answer.orTimeout(180, TimeUnit.SECONDS).exceptionally(ex -> {
+            if (!cancelled.isDone()) claudeExecutor().execute(cancelRequest);
+            return sideQuestionError("daemon_timeout", "Side question timed out");
+        });
+    }
+
+    private static JsonObject sideQuestionError(String code, String message) {
+        JsonObject err = new JsonObject();
+        err.addProperty("success", false);
+        err.addProperty("code", code);
+        err.addProperty("error", message != null ? message : "Unknown error");
+        return err;
     }
 
     /**

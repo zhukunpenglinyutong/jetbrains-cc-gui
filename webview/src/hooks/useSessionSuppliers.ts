@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { bindSideQuestionSession } from '../utils/sideQuestionStore';
+import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
 import { useSession } from '../contexts/SessionContext';
 import { useUIState } from '../contexts/UIStateContext';
 import { sendBridgeEvent } from '../utils/bridge';
@@ -56,6 +58,7 @@ export interface SessionSupplierState {
 
 /** Backend owns the binding; menu choices never write a global supplier default. */
 export function useSessionSuppliers(provider: string, busy: boolean): SessionSupplierState {
+  const transcript = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
   const { currentSessionId } = useSession();
   const { currentView } = useUIState();
   const [snapshot, setSnapshot] = useState<SupplierSnapshot | null>(null);
@@ -126,6 +129,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   }, [pending, request]);
 
   useEffect(() => {
+    if (provider !== 'claude') bindSideQuestionSession(null);
     if (!supported) return;
     snapshotRef.current = null;
     setSnapshot(null);
@@ -134,7 +138,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     const receive = (payload: string) => {
       let reply: SupplierSnapshot;
       try { reply = JSON.parse(payload) as SupplierSnapshot; } catch { return; }
-      if (reply.provider !== provider || reply.requestId !== requestRef.current) return;
+      if (transcript !== getTranscriptIdentity() || reply.provider !== provider || reply.requestId !== requestRef.current) return;
       setError(Boolean(reply.error));
       if (reply.error) {
         finishRequest(false);
@@ -147,6 +151,13 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
         provider: reply.provider, supplierId: reply.supplierId, bindingToken: reply.bindingToken, busy: reply.busy,
       } }));
       if (provider === 'claude') {
+        if (reply.bindingToken && (reply.sessionId ?? null) === currentSessionId) {
+          bindSideQuestionSession({
+            sessionId: reply.sessionId ?? null,
+            runtimeSessionEpoch: reply.bindingToken,
+            supplierId: reply.activeSupplierId ?? null,
+          });
+        }
         setSessionClaudeModelMapping(parseClaudeModelMappingEnv(reply.modelMappingEnv));
         setSessionClaudeModelCatalog(reply.modelCatalog ?? { models: [], defaultModel: null, replaceBuiltInOptions: false });
       }
@@ -162,6 +173,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     let timer = window.setTimeout(load, 0);
     const refresh = () => request();
     const resetBinding = () => {
+      bindSideQuestionSession(null);
       window.clearTimeout(timer);
       window.clearTimeout(responseTimer.current);
       requestRef.current = '';
@@ -192,7 +204,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       setSessionClaudeModelMapping(null);
       setSessionClaudeModelCatalog(null);
     };
-  }, [provider, currentSessionId, currentView, request, supported, finishRequest]);
+  }, [provider, currentSessionId, currentView, transcript, request, supported, finishRequest]);
 
   // A same-provider history switch can render before the effect requests the next binding.
   const current = snapshot?.provider === provider && (snapshot.sessionId ?? null) === currentSessionId ? snapshot : null;

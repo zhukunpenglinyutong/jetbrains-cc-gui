@@ -45,6 +45,8 @@ import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { registerClaudeFollowUpCallbacks } from './claudeFollowUpCallbacks';
 import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { createStreamingAssistantMessage } from '../../useStreamingMessages';
+import { handleSideQuestionResult } from '../../../utils/sideQuestion';
+import { closeSideQuestion } from '../../../utils/sideQuestionStore';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
 
@@ -903,6 +905,7 @@ export function registerMessageCallbacks(
     followUps.clear();
     if (!committedTransition) resetTransientUiState();
     closeContextUsageDialog();
+    closeSideQuestion();
     setMessages([]);
     flushSessionTransitionCompletion();
   };
@@ -934,6 +937,10 @@ export function registerMessageCallbacks(
     if (closeContextUsageDialog(requestId)) {
       addToast(message, 'error');
     }
+  };
+
+  window.onSideQuestionResult = (json: string) => {
+    handleSideQuestionResult(json);
   };
 
   // History load complete callback — triggers Markdown re-rendering

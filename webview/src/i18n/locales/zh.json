@@ -239,6 +239,9 @@
     "collapse": "收起",
     "expand": "展开",
     "bridgeUnavailable": "桥接当前不可用",
+    "sideQuestionUsage": "用法：/btw <你的问题>",
+    "sideQuestionAttachmentsUnsupported": "/btw 旁问仅支持文本，请移除附件后再提问。",
+    "sideQuestionCommandDescription": "旁问一个小问题，不会加入主对话上下文",
     "backToTop": "回到顶部",
     "backToBottom": "回到底部",
     "refresh": "刷新",
@@ -3489,5 +3492,20 @@
       "executing": "执行中…",
       "adjust": "继续调整"
     }
+  },
+  "sideQuestion": {
+    "title": "旁问",
+    "subtitle": "旁问 · 不会写入主对话",
+    "thinking": "思考中…",
+    "followUpPlaceholder": "继续追问…",
+    "waitForSession": "请等待当前会话加载完成后再提问。",
+    "stale": "会话或供应商已切换，请在当前会话重新提问。",
+    "busy": "当前对话使用了不同的设置，请等它结束后再试。",
+    "modelFailed": "未能切换到所选模型，问题没有发出。",
+    "timeout": "旁问超时，请重试。",
+    "unsupported": "请更新 Claude Agent SDK 后再使用旁问。",
+    "noAnswer": "没有收到回答，请重试或在主对话中提问。",
+    "failed": "旁问失败，请重试。",
+    "send": "发送"
   }
 }

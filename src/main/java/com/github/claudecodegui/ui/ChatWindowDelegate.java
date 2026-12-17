@@ -10,6 +10,7 @@ import com.github.claudecodegui.settings.SessionSupplierCatalog;
 import com.github.claudecodegui.handler.AgentHandler;
 import com.github.claudecodegui.handler.ClipboardHandler;
 import com.github.claudecodegui.handler.ContextHandler;
+import com.github.claudecodegui.handler.SideQuestionHandler;
 import com.github.claudecodegui.handler.CodexInteractionHandler;
 import com.github.claudecodegui.handler.CodexNativeDataHandler;
 import com.github.claudecodegui.handler.CodexWorkspaceDiffHandler;
@@ -689,6 +690,7 @@ public class ChatWindowDelegate {
         messageDispatcher.registerHandler(new SessionHandler(handlerContext,
                 () -> host.getPermissionHandler().clearPendingRequests()));
         messageDispatcher.registerHandler(new ContextHandler(handlerContext));
+        messageDispatcher.registerHandler(new SideQuestionHandler(handlerContext));
         queueRecoveryHandler = new QueueRecoveryHandler(handlerContext);
         messageDispatcher.registerHandler(queueRecoveryHandler);
         messageDispatcher.registerHandler(new FileExportHandler(handlerContext));
