@@ -43,6 +43,12 @@ interface UseChatInputCompletionsCoordinatorOptions {
   onOpenPromptSettings?: () => void;
 }
 
+function nativeSlashCommandProvider(query: string, signal: AbortSignal): Promise<CommandItem[]> {
+  // Other providers keep their own native command catalogs; the plugin's
+  // Claude-only /btw entry must not be injected into their pickers.
+  return slashCommandProvider(query, signal, undefined, false);
+}
+
 function replaceTextAndSync(
   editableRef: RefObject<HTMLDivElement | null>,
   text: string,
@@ -94,7 +100,11 @@ export function useChatInputCompletionsCoordinator({
       }
     }
   }, [isCodexProvider, nativeSkills.error, nativeSkills.loading, nativeSkills.skills, nativeSkills.hasPendingRequests]);
-  const defaultCommandProvider = currentProvider === 'omp' ? ompCommandProvider : slashCommandProvider;
+  const defaultCommandProvider = currentProvider === 'omp'
+    ? ompCommandProvider
+    : currentProvider === 'claude'
+      ? slashCommandProvider
+      : nativeSlashCommandProvider;
   const commandProvider = isCodexProvider ? codexCommandProvider : defaultCommandProvider;
   const commandItemConverter = isCodexProvider ? codexCommandToDropdownItem : commandToDropdownItem;
   const dollarProvider = isCodexProvider ? codexCommandProvider : dollarCommandProvider;

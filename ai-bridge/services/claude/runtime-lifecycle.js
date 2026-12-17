@@ -22,9 +22,9 @@ let cachedQueryFn = null;
 const FOLLOW_UP_ACTIVITY_EVENT = 'claude_follow_up_activity';
 
 // Registered by persistent-query-service to avoid importing steer-service in a cycle.
-let interTurnSteerObserver = null;
-export function setInterTurnSteerObserver(fn) {
-  interTurnSteerObserver = typeof fn === 'function' ? fn : null;
+let steerObserver = null;
+export function setSteerObserver(fn) {
+  steerObserver = typeof fn === 'function' ? fn : null;
 }
 
 import { withExecutionScope } from '../../utils/execution-scope.js';
@@ -107,6 +107,24 @@ export function emitTaskEvent(sessionId, taskMsg, runtimeSessionEpoch = null) {
   emitDaemonEvent('task_event', sessionId, { taskEvent: taskMsg, runtimeSessionEpoch });
 }
 
+/** Java routes receipts by session ID, which can arrive after a command's terminal frame. */
+export function emitSteerResult(runtime, receipt) {
+  const payload = { ...receipt, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
+  if (runtime.sessionId || !runtime.turnSink) {
+    emitDaemonEvent('steer_result', runtime.sessionId, payload);
+  } else {
+    (runtime.pendingSteerReceipts ||= []).push(payload);
+  }
+}
+
+function flushSteerReceipts(runtime) {
+  if (!runtime.pendingSteerReceipts) return;
+  for (const receipt of runtime.pendingSteerReceipts) {
+    emitDaemonEvent('steer_result', runtime.sessionId, receipt);
+  }
+  runtime.pendingSteerReceipts = null;
+}
+
 /** Deliver follow-up events in transcript order, independently of the daemon request ID. */
 function emitInterTurnOutput(runtime, event, payload = {}) {
   const details = { ...payload, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
@@ -125,6 +143,9 @@ function emitInterTurnOutput(runtime, event, payload = {}) {
 /** Release buffered follow-up output after the foreground send's terminal markers. */
 export function finishForegroundTurn(runtime) {
   runtime.turnSink = null;
+  // A failed or stalled turn can end without init. Preserve its terminal
+  // events without attributing them to a session published by a later turn.
+  flushSteerReceipts(runtime);
   const pending = runtime.pendingInterTurnEvents;
   runtime.pendingInterTurnEvents = null;
   if (!runtime.sessionId || !pending) return;
@@ -346,6 +367,7 @@ export function registerRuntimeSession(runtime, sessionId, callbacks) {
     }
   }
   runtime.pendingTaskEvents = [];
+  flushSteerReceipts(runtime);
   const pending = runtime.pendingInterTurnEvents;
   const first = pending?.[0];
   if (first?.event === FOLLOW_UP_ACTIVITY_EVENT && first.details.active) {
@@ -816,14 +838,12 @@ export function startPerpetualReader(runtime, callbacks) {
           continue;
         }
 
-        // Observe even before executeTurn has consumed its queued result.
-        // A separate steer can start well before its first assistant delta.
-        if (!turnSink && interTurnSteerObserver) {
-          if (interTurnSteerObserver(runtime, msg)) continue;
-          if (mainSession && !runtime.abortRequested && msg?.type === 'command_lifecycle'
-              && msg.state === 'started' && runtime.followUpSteers?.has(msg.command_uuid)) {
-            setFollowUpActivity(runtime, true);
-          }
+        // The reader can pass the result before executeTurn consumes a queued
+        // start. Observe both phases here so later frames cannot win that race.
+        if (mainSession && steerObserver?.(runtime, msg, !!turnSink)) continue;
+        if (!turnSink && mainSession && !runtime.abortRequested && msg?.type === 'command_lifecycle'
+            && msg.state === 'started' && runtime.followUpSteers?.has(msg.command_uuid)) {
+          setFollowUpActivity(runtime, true);
         }
 
         // Dual-mode routing: check if we're in an active turn or inter-turn period
@@ -1034,6 +1054,77 @@ function assertRuntimeOwnership(runtime, requestContext) {
 
 const acquireLocks = new Map();
 
+export function sessionRuntimeLockKey(sessionId) {
+  return `session:${sessionId}`;
+}
+
+function runtimeAcquireLockKey(requestContext) {
+  return requestContext.requestedSessionId
+    ? sessionRuntimeLockKey(requestContext.requestedSessionId)
+    : `anonymous:${requestContext.runtimeSignature || '(none)'}`;
+}
+
+/**
+ * Run an operation under the same per-runtime lock acquireRuntime uses, so a
+ * side-question runtime check cannot race with a main send creating,
+ * reconfiguring, or disposing that session's runtime.
+ */
+export async function withRuntimeAcquireLock(key, operation) {
+  const previous = acquireLocks.get(key) || Promise.resolve();
+  const operationPromise = previous.then(operation);
+  const queued = operationPromise.catch(() => undefined);
+  acquireLocks.set(key, queued);
+  try {
+    return await operationPromise;
+  } finally {
+    if (acquireLocks.get(key) === queued) {
+      acquireLocks.delete(key);
+    }
+  }
+}
+
+export function isRuntimeActive(runtime) {
+  return !!runtime && !runtime.closed && (
+    (runtime.activeTurnCount || 0) > 0
+    || !!runtime.cliTurnInFlight
+    || (runtime.followUpSteers?.size || 0) > 0
+    || (runtime.backgroundTaskIds?.size || 0) > 0
+  );
+}
+
+function sameSettingSources(left, right) {
+  const a = Array.isArray(left) ? left : [];
+  const b = Array.isArray(right) ? right : [];
+  return a.length === b.length && a.every((source, index) => source === b[index]);
+}
+
+function runtimeSupplierRevision(runtime) {
+  try {
+    return JSON.parse(runtime.runtimeSignature).supplierRevision || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A side question may reuse an active turn's runtime only when it selects the
+ * same binding. Otherwise it must fail instead of reconfiguring or replacing
+ * the runtime that owns the main turn.
+ */
+function assertSideQuestionRuntimeCompatible(runtime, requestContext) {
+  const requestedModel = requestContext.resolvedModelId || requestContext.modelId || null;
+  const runtimeModel = runtime.currentResolvedModel || runtime.currentModel || null;
+  const modelCompatible = !requestContext.modelId || requestedModel === runtimeModel;
+  const compatible = runtimeSupplierRevision(runtime) === (requestContext.supplier?.revision || null)
+    && modelCompatible
+    && sameSettingSources(runtime.settingSources, requestContext.options?.settingSources);
+  if (!compatible) {
+    const error = new Error('The active Claude turn is using a different supplier, model, or project trust setting. Wait for the turn to finish or stop it before asking a side question.');
+    error.code = 'side_question_runtime_busy';
+    throw error;
+  }
+}
+
 async function canApplyNativeRuntimeSettings(runtime) {
   if (typeof runtime.query?.applyFlagSettings !== 'function' || typeof runtime.query?.initializationResult !== 'function') return false;
   const initialization = await runtime.query.initializationResult();
@@ -1089,8 +1180,26 @@ async function acquireRuntimeUnlocked(requestContext, callbacks) {
     runtime = null;
   }
 
+  if (runtime && requestContext.sideQuestion) {
+    const inUse = isRuntimeActive(runtime) || runtime.pendingSideQuestions;
+    if (runtime.runtimeSessionEpoch || inUse) assertRuntimeOwnership(runtime, requestContext);
+    if (inUse) {
+      assertSideQuestionRuntimeCompatible(runtime, requestContext);
+      touchRuntime(runtime);
+      return runtime;
+    }
+  }
+
+  // Compatible main turns can stream alongside /btw. A change that would
+  // reconfigure or dispose its query must wait for the bounded side requests.
+  if (runtime?.sideQuestionsDrained && (runtime.runtimeSignature !== requestContext.runtimeSignature
+      || runtime.currentResolvedModel !== (requestContext.resolvedModelId || null))) {
+    await runtime.sideQuestionsDrained;
+    assertRuntimeOwnership(runtime, { requestedSessionId: requestContext.requestedSessionId });
+  }
+
   if (runtime && runtime.runtimeSignature !== requestContext.runtimeSignature
-      && !await canUpdateRuntimeSignature(runtime, requestContext.runtimeSignature)) {
+      && (requestContext.sideQuestion || !await canUpdateRuntimeSignature(runtime, requestContext.runtimeSignature))) {
     await waitForReaderQuiescent(runtime);
     if ((runtime.backgroundTaskIds?.size || 0) > 0) {
       throw new Error('Claude is still running background tasks. Wait for them to finish or stop them before changing settings that restart the session.');
@@ -1115,28 +1224,27 @@ async function acquireRuntimeUnlocked(requestContext, callbacks) {
   }
 
   assertRuntimeOwnership(runtime, requestContext);
-  await applyDynamicControls(runtime, requestContext);
+  if (requestContext.sideQuestion) {
+    // Another acquisition may have changed the model under an unchanged
+    // signature. Never let a best-effort control failure pick the old model.
+    assertSideQuestionRuntimeCompatible(runtime, requestContext);
+  } else {
+    await applyDynamicControls(runtime, requestContext);
+  }
   runtime.runtimeSignature = requestContext.runtimeSignature;
   touchRuntime(runtime);
   return runtime;
 }
 
 export async function acquireRuntime(requestContext, callbacks) {
-  const key = requestContext.requestedSessionId
-    ? `session:${requestContext.requestedSessionId}`
-    : `anonymous:${requestContext.runtimeSignature || '(none)'}`;
-  const previous = acquireLocks.get(key) || Promise.resolve();
-  const operation = previous
-    .then(() => acquireRuntimeUnlocked(requestContext, callbacks));
-  const queued = operation.catch(() => undefined);
-  acquireLocks.set(key, queued);
-  try {
-    return await operation;
-  } finally {
-    if (acquireLocks.get(key) === queued) {
-      acquireLocks.delete(key);
+  return withRuntimeAcquireLock(
+    runtimeAcquireLockKey(requestContext),
+    async () => {
+      const runtime = await acquireRuntimeUnlocked(requestContext, callbacks);
+      callbacks?.onAcquired?.(runtime);
+      return runtime;
     }
-  }
+  );
 }
 
 export async function cleanupStaleAnonymousRuntimes(callbacks) {

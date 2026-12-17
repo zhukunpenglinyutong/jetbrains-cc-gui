@@ -7,6 +7,7 @@ import { type CliUpdate, useAutoChecks, useCliUpdate, useDismissal } from './use
 import { ProviderModelIcon } from '../shared/ProviderModelIcon';
 import { commands, useUpdateController } from './CliUpdateProvider';
 import { UpdateMenu } from './UpdateMenu';
+import { UpdateProgress } from './UpdateProgress';
 import styles from './style.module.less';
 
 function UpdateGuide({ tool, result }: {
@@ -76,7 +77,7 @@ function UpdateRow({ tool, result, recheck, onOpenSettings }: RowProps) {
   const chat = !!onOpenSettings;
   const job = tool.id === 'codex' ? controller?.job : undefined;
   const status = job?.status;
-  const working = status === 'installing' || status === 'verifying';
+  const working = status === 'checking' || status === 'installing' || status === 'verifying';
   const error = status === 'failed' || status === 'busy' || status === 'changed';
   const done = status === 'updated';
   const queued = status === 'queued';
@@ -84,6 +85,12 @@ function UpdateRow({ tool, result, recheck, onOpenSettings }: RowProps) {
   const busy = controller?.codexBusy;
   const name = t(tool.nameKey);
   const title = t('settings.cli.update.' + (error ? 'installFailed' : status ?? 'newRelease'), { name });
+  const failure = job?.steps?.at(-1)?.phase === 'verifying' ? 'verifyFailed' : 'updateFailed';
+  const caption = done ? t('settings.cli.update.nextLaunch', { version: job?.version })
+    : working ? 'Homebrew'
+      : queued ? t('settings.cli.update.wait')
+        : error ? t('settings.cli.update.' + (status === 'failed' ? failure : status))
+          : `${result.currentVersion} → ${result.latestVersion}`;
   const close = done ? t('common.close') : t('settings.cli.update.later');
   function closeNotice(skip: boolean) {
     if (job) controller?.clearJob();
@@ -106,24 +113,29 @@ function UpdateRow({ tool, result, recheck, onOpenSettings }: RowProps) {
     : !canInstall ? 'update.how' : busy ? 'update.after' : error ? 'retry' : 'update.now';
 
   return (
-    <aside className={chat ? styles.notice : styles.card} aria-label={t('settings.cli.update.available')}>
+    <aside className={chat ? styles.notice : styles.card} data-status={error ? 'error' : status}
+      aria-label={t('settings.cli.update.available')}>
       <div className={styles.content}>
-        <span className={styles.logo}><ProviderModelIcon providerId={tool.id} size={26} /></span>
-        <div className={styles.summary} role="status">
-          <strong>{title}</strong>
-          <div className={styles.caption}>
-            {done ? t('settings.cli.update.nextLaunch', { version: job?.version })
-              : working ? 'Homebrew'
-                : queued ? t('settings.cli.update.wait')
-                  : error ? t('settings.cli.update.' + (status === 'failed' ? 'verifyFailed' : status))
-                    : <><span className="code-font-surface">{result.currentVersion} → {result.latestVersion}</span>
-                      {result.homebrew && <span className={styles.channel}> · Homebrew</span>}</>}
-          </div>
-        </div>
-        {working && <span className="codicon codicon-loading codicon-modifier-spin" role="progressbar" aria-label={title} />}
+        {chat ? (
+          <UpdateProgress tool={tool} result={result} job={job} title={title} caption={caption} onDetails={showDetails} />
+        ) : (
+          <>
+            <span className={styles.logo}><ProviderModelIcon providerId={tool.id} size={26} /></span>
+            <div className={styles.summary} role="status">
+              <strong>{title}</strong>
+              <div className={styles.caption}>
+                <span className={job ? undefined : 'code-font-surface'}>{caption}</span>
+                {!job && result.homebrew && <span className={styles.channel}> · Homebrew</span>}
+              </div>
+            </div>
+            {working && <span className="codicon codicon-loading codicon-modifier-spin" role="progressbar" aria-label={title} />}
+          </>
+        )}
         {!working && !done && (
           <div className={styles.split}>
-            <button type="button" onClick={act}>{t('settings.cli.' + label)}</button>
+            <button type="button" onClick={act} title={t('settings.cli.' + label)}>
+              <span>{t('settings.cli.' + label)}</span>
+            </button>
             {chat && !queued && <UpdateMenu onDetails={showDetails} onDismiss={closeNotice}
               onOpenSettings={onOpenSettings} />}
           </div>

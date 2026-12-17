@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, useCallback, useRef } from 'react';
+import { memo, useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getAppViewport } from '../utils/viewport';
 
@@ -21,7 +21,6 @@ export const ScrollControl = memo(({ containerRef, inputAreaRef }: ScrollControl
   const [visible, setVisible] = useState(false);
   const [direction, setDirection] = useState<'up' | 'down'>('down');
   const [bottomOffset, setBottomOffset] = useState(120);
-  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const THRESHOLD = 100; // Distance from bottom threshold (pixels)
   const HIDE_DELAY = 1500; // Delay before hiding after scrolling stops (milliseconds)
@@ -38,73 +37,6 @@ export const ScrollControl = memo(({ containerRef, inputAreaRef }: ScrollControl
       setBottomOffset(newBottom);
     }
   }, [inputAreaRef]);
-
-  /**
-   * Check scroll position and update button state
-   */
-  const checkScrollPosition = useCallback(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const { scrollTop, scrollHeight, clientHeight } = container;
-
-    // Content fits within one screen, hide button
-    if (scrollHeight <= clientHeight) {
-      setVisible(false);
-      return;
-    }
-
-    const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
-
-    // At the bottom (distance < THRESHOLD), hide button
-    if (distanceFromBottom < THRESHOLD) {
-      setVisible(false);
-    }
-  }, [containerRef]);
-
-  /**
-   * Handle mouse wheel events
-   */
-  const handleWheel = useCallback((e: WheelEvent) => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const { scrollTop, scrollHeight, clientHeight } = container;
-
-    // Content fits within one screen, don't show
-    if (scrollHeight <= clientHeight) {
-      return;
-    }
-
-    const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
-
-    // At the bottom, don't show
-    if (distanceFromBottom < THRESHOLD) {
-      setVisible(false);
-      return;
-    }
-
-    // Clear previous hide timer
-    if (hideTimerRef.current) {
-      clearTimeout(hideTimerRef.current);
-    }
-
-    // Set arrow direction based on wheel direction
-    // deltaY > 0 means scrolling down (content moves up), show down arrow
-    // deltaY < 0 means scrolling up (content moves down), show up arrow
-    if (e.deltaY > 0) {
-      setDirection('down');
-    } else if (e.deltaY < 0) {
-      setDirection('up');
-    }
-
-    setVisible(true);
-
-    // Set hide timer
-    hideTimerRef.current = setTimeout(() => {
-      setVisible(false);
-    }, HIDE_DELAY);
-  }, [containerRef]);
 
   /**
    * Scroll to top
@@ -152,27 +84,44 @@ export const ScrollControl = memo(({ containerRef, inputAreaRef }: ScrollControl
     const container = containerRef.current;
     if (!container) return;
 
-    // Initial check
-    checkScrollPosition();
     updatePosition();
 
-    // Throttled scroll listener via rAF (passive to avoid blocking scroll)
-    let scrollRafId: number | null = null;
+    // Wheel and scroll often arrive in the same frame. Read the final position
+    // once, after native scrolling, and keep only the last vertical direction.
+    let frame: number | null = null;
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingDirection: 'up' | 'down' | null = null;
+    const hide = () => {
+      if (hideTimer !== null) clearTimeout(hideTimer);
+      hideTimer = null;
+      setVisible(false);
+    };
     const handleScroll = () => {
-      if (scrollRafId !== null) return;
-      scrollRafId = requestAnimationFrame(() => {
-        scrollRafId = null;
-        checkScrollPosition();
+      if (frame !== null || (!pendingDirection && hideTimer === null)) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const next = pendingDirection;
+        pendingDirection = null;
+        if (container.scrollHeight - container.scrollTop - container.clientHeight < THRESHOLD) {
+          hide();
+        } else if (next) {
+          setDirection(next);
+          setVisible(true);
+          if (hideTimer !== null) clearTimeout(hideTimer);
+          hideTimer = setTimeout(hide, HIDE_DELAY);
+        }
       });
     };
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.deltaY || event.ctrlKey) return;
+      pendingDirection = event.deltaY > 0 ? 'down' : 'up';
+      handleScroll();
+    };
     container.addEventListener('scroll', handleScroll, { passive: true });
-
-    // Add wheel listener (to detect scroll direction)
     container.addEventListener('wheel', handleWheel, { passive: true });
 
-    // Listen for window resize
     const handleResize = () => {
-      checkScrollPosition();
+      handleScroll();
       updatePosition();
     };
     window.addEventListener('resize', handleResize);
@@ -188,15 +137,13 @@ export const ScrollControl = memo(({ containerRef, inputAreaRef }: ScrollControl
       container.removeEventListener('scroll', handleScroll);
       container.removeEventListener('wheel', handleWheel);
       window.removeEventListener('resize', handleResize);
-      if (scrollRafId !== null) cancelAnimationFrame(scrollRafId);
+      if (frame !== null) cancelAnimationFrame(frame);
       if (resizeObserver) {
         resizeObserver.disconnect();
       }
-      if (hideTimerRef.current) {
-        clearTimeout(hideTimerRef.current);
-      }
+      if (hideTimer !== null) clearTimeout(hideTimer);
     };
-  }, [containerRef, inputAreaRef, checkScrollPosition, handleWheel, updatePosition]);
+  }, [containerRef, inputAreaRef, updatePosition]);
 
   if (!visible) return null;
 

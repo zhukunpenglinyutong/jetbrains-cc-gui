@@ -199,6 +199,25 @@ describe('session supplier selection', () => {
     expect(result.current.error).toBe(false);
   });
 
+  it('ignores late and duplicate Claude replies so only the retry can release the queue', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSessionSuppliers('claude', false));
+    act(() => vi.advanceTimersByTime(0));
+    const original = JSON.parse(bridge.mock.calls.at(-1)?.[1] as string) as { requestId: string };
+    act(() => vi.advanceTimersByTime(10000));
+    expect(result.current.error).toBe(true);
+    expect(getClaudeModelMappingPending()).toBe(true);
+
+    act(() => result.current.refresh());
+    reply({ requestId: original.requestId, modelMappingEnv: { ANTHROPIC_MODEL: 'late' } });
+    expect(getClaudeModelMappingPending()).toBe(true);
+    reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'confirmed' } });
+    expect(getClaudeModelMappingPending()).toBe(false);
+    expect(result.current.error).toBe(false);
+    reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'duplicate' } });
+    expect(readClaudeModelMapping().main).toBe('confirmed');
+  });
+
   it('keeps the saved effort until a confirmed reply for the current binding', async () => {
     act(() => setSessionClaudeModelMapping(null));
     const onChange = vi.fn();
@@ -232,6 +251,44 @@ describe('session supplier selection', () => {
       CLAUDE_CODE_MODEL_CAPABILITIES: 'auto/glm=effort,xhigh_effort,max_effort' } });
     expect(getClaudeModelMappingPending()).toBe(false);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('does not use the previous conversation on the first render of a history switch', () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    const view = renderHook(({ model }) => {
+      useSessionSuppliers('claude', false);
+      return useReasoningEffortGuard('max', onChange, model, 'claude');
+    }, { initialProps: { model: 'ccs-claude-a--old' } });
+    act(() => vi.advanceTimersByTime(0));
+    reply({ modelMappingEnv: { CLAUDE_CODE_MODEL_CAPABILITIES: 'ccs-claude-a--glm=effort' } });
+    session.currentSessionId = 'history-b';
+    view.rerender({ model: 'ccs-claude-a--glm' });
+    expect(onChange).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(0));
+    reply({ bindingToken: 'binding-b', modelMappingEnv: { CLAUDE_CODE_MODEL_CAPABILITIES: 'ccs-claude-a--glm=effort,max_effort' } });
+    expect(view.result.current.currentLevel?.id).toBe('max');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mismatched conversation and does not settle a selection under a different binding', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSessionSuppliers('claude', false));
+    act(() => vi.advanceTimersByTime(0));
+    reply({ sessionId: 'another', modelMappingEnv: { ANTHROPIC_MODEL: 'wrong' } });
+    expect(getClaudeModelMappingPending()).toBe(true);
+    expect(readClaudeModelMapping()).toEqual({});
+    expect(result.current.error).toBe(true);
+    act(() => result.current.refresh());
+    reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'right' } });
+    act(() => {
+      void result.current.selectSupplier('b');
+      expect(getClaudeModelMappingPending()).toBe(true);
+    });
+    reply({ bindingToken: 'wrong', modelMappingEnv: { ANTHROPIC_MODEL: 'wrong' } });
+    expect(getClaudeModelMappingPending()).toBe(true);
+    expect(readClaudeModelMapping().main).toBe('right');
+    expect(result.current.error).toBe(true);
   });
 
   it('settles a pending choice as failed when its chat unmounts', async () => {

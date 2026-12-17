@@ -166,6 +166,30 @@ describe('gateway model capabilities from CLAUDE_CODE_MODEL_CAPABILITIES', () =>
       .toEqual(['low', 'medium', 'high', 'max']);
   });
 
+  it('applies rules only to the destination selected by Node, including provider-prefixed ids', () => {
+    writeClaudeModelMapping({
+      sonnet: 'auto/glm[1m]', main: 'auto/other',
+      modelCapabilities: 'auto/glm=effort,-max_effort;auto/other=effort,max_effort;claude-sonnet-5=-effort;vendor/*=max_effort',
+    });
+    for (const model of ['auto/glm', 'claude-sonnet-5[1M]', 'vendor/claude-sonnet-5-5', 'sonnet']) {
+      expect(claudeModelAllowsEffort(model)).toBe(true);
+      expect(getAvailableReasoningLevels('claude', model).map(level => level.id)).toEqual(['low', 'medium', 'high']);
+    }
+    expect(claudeModelAllowsEffort('auto/unlisted')).toBe(false);
+  });
+
+  it('only removes levels from the original model capabilities for negative declarations', () => {
+    writeClaudeModelMapping({ modelCapabilities: '*=-max_effort' });
+    for (const id of ['claude-haiku-4-5', 'auto/unknown']) {
+      expect(isReasoningVisible('claude', id)).toBe(false);
+      expect(getAvailableReasoningLevels('claude', id)).toEqual([]);
+    }
+    expect(getAvailableReasoningLevels('claude', 'ccs-claude-a--glm').map(level => level.id))
+      .toEqual(['low', 'medium', 'high', 'xhigh']);
+    writeClaudeModelMapping({ sonnet: 'claude-haiku-4-5', modelCapabilities: '*=-max_effort' });
+    expect(claudeModelAllowsEffort('claude-sonnet-5')).toBe(false);
+  });
+
   it('does not apply ANTHROPIC_MODEL capabilities to cc-switch routes', () => {
     writeClaudeModelMapping({ main: 'auto/glm', modelCapabilities: 'auto/glm=-effort' });
     expect(claudeModelAllowsEffort('claude-sonnet-5')).toBe(false);

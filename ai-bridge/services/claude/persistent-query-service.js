@@ -44,15 +44,17 @@ import {
   emitTaskEvent,
   waitForReaderQuiescent,
   finishForegroundTurn,
-  setInterTurnSteerObserver,
+  setSteerObserver,
+  isRuntimeActive,
+  sessionRuntimeLockKey,
+  withRuntimeAcquireLock,
 } from './runtime-lifecycle.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
 import { appendSteer } from './steer-ledger.js';
 import {
   steerMessagePersistent,
   resetSteerMaps,
-  tryFoldSteerFromAttachment,
-  observeInterTurnSteer,
+  observeSteer,
   settleSteersOnResult,
   settleResidualPendingSteers,
   dumpPendingSteersAsUndeliveredOnAbort,
@@ -86,7 +88,7 @@ import { withUltracodeSetting } from './ultracode.js';
 
 const SUPPORTED_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
-setInterTurnSteerObserver(observeInterTurnSteer);
+setSteerObserver(observeSteer);
 
 // Individual sends own their cancellation intent. Never keep a session-level
 // tombstone that could accidentally cancel a later message in the same chat.
@@ -481,14 +483,6 @@ _runtimeCleanupTimer.unref();
         continue;
       }
 
-      // A steer consumed by the CLI arrives as a queued_command attachment
-      // whose source_uuid matches one of our pending steers. Settle it and emit
-      // the folded receipt; the raw attachment must never leak into [MESSAGE]
-      // (it would render as an opaque user row and duplicate the steer).
-      if (tryFoldSteerFromAttachment(runtime, msg)) {
-        continue;
-      }
-
       if (msg?.type === 'stream_event' && turnState.streamingEnabled) {
         turnState.hasStreamEvents = true;
         processStreamEvent(msg, turnState);
@@ -510,7 +504,9 @@ _runtimeCleanupTimer.unref();
       emitUsageTag(msg);
       processToolResultMessages(msg);
 
-      if (msg?.type === 'system' && msg.session_id) {
+      // A result-only turn has no init frame. Publish its session before
+      // flushing early steer receipts, without rebinding an existing session.
+      if ((msg?.type === 'system' || (msg?.type === 'result' && !runtime.sessionId)) && msg.session_id) {
         turnState.finalSessionId = msg.session_id;
         if (runtime.lastEmittedSessionId !== msg.session_id) {
           runtime.lastEmittedSessionId = msg.session_id;
@@ -1097,8 +1093,7 @@ export async function getContextUsagePersistent(params = {}) {
 
     // A status read must never replace or reconfigure a running turn, even if
     // the saved supplier was edited or deleted after that turn started.
-    const active = runtime && !runtime.closed && ((runtime.activeTurnCount || 0) > 0
-      || runtime.cliTurnInFlight || runtime.followUpSteers?.size > 0 || runtime.backgroundTaskIds?.size > 0);
+    const active = isRuntimeActive(runtime) || !!runtime?.pendingSideQuestions;
     if (active && safeParams.runtimeSessionEpoch && runtime.runtimeSessionEpoch !== safeParams.runtimeSessionEpoch) {
       throw new Error('The runtime session changed. Refresh the context usage query.');
     }
@@ -1135,6 +1130,7 @@ export async function getContextUsagePersistent(params = {}) {
       try {
         await runtime.query.setModel(targetModel || undefined);
         runtime.currentModel = targetModel;
+        runtime.currentResolvedModel = targetModel;
         runtime.modelId = modelId || null;
       } catch (error) {
         console.error('[LIFECYCLE] setModel failed:', error.message);
@@ -1157,6 +1153,237 @@ export async function getContextUsagePersistent(params = {}) {
       throw new Error(message);
     }
   });
+}
+
+/**
+ * Normalize the side-question history supplied by the webview into the SDK's
+ * `{ question, response }` pair list. Malformed entries are dropped instead of
+ * failing the whole request; the most recent pairs win when the list is huge.
+ */
+function normalizeSideQuestionHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const pairs = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const question = typeof entry.question === 'string' ? entry.question.trim() : '';
+    const response = typeof entry.response === 'string' ? entry.response : '';
+    if (!question || !response) continue;
+    pairs.push({ question, response });
+  }
+  return pairs.slice(-50);
+}
+
+const SIDE_QUESTION_TIMEOUT_MS = 120_000;
+
+function beginSideQuestion(runtime) {
+  if (!runtime.pendingSideQuestions) {
+    runtime.sideQuestionsDrained = new Promise(resolve => { runtime.finishSideQuestions = resolve; });
+  }
+  runtime.pendingSideQuestions = (runtime.pendingSideQuestions || 0) + 1;
+  touchRuntime(runtime);
+}
+
+function endSideQuestion(runtime) {
+  const remaining = Math.max((runtime.pendingSideQuestions || 0) - 1, 0);
+  if (remaining > 0) {
+    runtime.pendingSideQuestions = remaining;
+  } else {
+    delete runtime.pendingSideQuestions;
+    runtime.finishSideQuestions();
+    delete runtime.finishSideQuestions;
+    delete runtime.sideQuestionsDrained;
+  }
+  touchRuntime(runtime);
+}
+
+function sideQuestionRuntimeBusyError() {
+  const error = new Error('The active Claude turn is using a different supplier, model, or project trust setting. Wait for the turn to finish or stop it before asking a side question.');
+  error.code = 'side_question_runtime_busy';
+  return error;
+}
+
+function findRuntimeForSideQuestion(sessionId) {
+  let runtime = sessionId ? getRuntimeForSession(sessionId) : null;
+  if (!runtime || runtime.closed) {
+    const active = getActiveTurnRuntime();
+    if (active && !active.closed && (!sessionId || active.sessionId === sessionId)) {
+      runtime = active;
+    }
+  }
+  return runtime && !runtime.closed ? runtime : null;
+}
+
+function assertSideQuestionEpoch(runtime, epoch) {
+  if (epoch && runtime.runtimeSessionEpoch !== epoch) {
+    throw Object.assign(new Error('The runtime session changed. Ask again in the current session.'), { code: 'side_question_stale' });
+  }
+}
+
+/**
+ * Resolve the runtime that should answer a side question, reserving the
+ * pending-side-question slot so the idle reaper cannot close it mid-answer.
+ *
+ * Idle runtimes are validated like /context: supplier revision, model and
+ * context window, and project trust. A compatible idle runtime is reused under
+ * the runtime acquisition lock; otherwise a fresh runtime is built. An active
+ * main turn's runtime is never disposed or reconfigured: the side question
+ * either reuses it with the same binding or fails safely.
+ */
+async function acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelId }) {
+  const supplier = buildSessionClaudeConfig(safeParams.supplierId);
+  const settings = supplier?.settings ?? loadClaudeSettings();
+  const { resolvedModelId } = resolveRequestModelState(modelId, settings?.env);
+  const targetModel = resolvedModelId || modelId || null;
+
+  const assertSelectionCompatible = (runtime) => {
+    const runtimeModel = runtime.currentResolvedModel || runtime.currentModel || null;
+    const modelMismatch = !!modelId && (targetModel || null) !== runtimeModel;
+    if (!runtimeMatchesSupplier(runtime, supplier)
+        || modelMismatch
+        || shouldRecreateRuntimeForTrust(runtime, safeParams)) {
+      throw sideQuestionRuntimeBusyError();
+    }
+  };
+
+  const reuseUnderLock = async () => {
+    const current = findRuntimeForSideQuestion(sessionId);
+    if (!current || current.abortPromise) return null;
+    // An idle /context probe may have created an unowned runtime. Rebuild
+    // it with the caller's epoch instead of adopting it or blocking /btw.
+    if (epoch && !current.runtimeSessionEpoch && !isRuntimeActive(current) && !current.pendingSideQuestions) return null;
+    assertSideQuestionEpoch(current, epoch);
+    if (isRuntimeActive(current) || current.pendingSideQuestions) {
+      assertSelectionCompatible(current);
+      beginSideQuestion(current);
+      return current;
+    }
+    if (shouldRecreateRuntimeForModel(current, modelId)
+        || shouldRecreateRuntimeForTrust(current, safeParams)
+        || !runtimeMatchesSupplier(current, supplier)) return null;
+
+    beginSideQuestion(current);
+    if (modelId && targetModel !== (current.currentResolvedModel || current.currentModel)) {
+      try {
+        if (typeof current.query?.setModel !== 'function') throw new Error('Model switching unavailable');
+        await withAbortTimeout(current.query.setModel(targetModel), 10_000, 'Model switch timed out');
+        current.currentModel = targetModel;
+        current.currentResolvedModel = targetModel;
+        current.modelId = modelId;
+      } catch {
+        // A late acknowledgement can still change the child. Fence it before
+        // releasing the lock so a subsequent main turn gets a known binding.
+        endSideQuestion(current);
+        void disposeRuntime(current, { removeSession });
+        throw Object.assign(new Error('Could not switch the side question to the selected model.'), {
+          code: 'side_question_model_failed',
+        });
+      }
+    }
+    return current;
+  };
+
+  if (findRuntimeForSideQuestion(sessionId)) {
+    const reused = sessionId
+      ? await withRuntimeAcquireLock(sessionRuntimeLockKey(sessionId), reuseUnderLock)
+      : await reuseUnderLock();
+    if (reused) return reused;
+  }
+
+  const requestContext = applyExactModelForContextUsage(
+    await buildRequestContext(safeParams, false)
+  );
+  if (modelId) {
+    requestContext.options = {
+      ...requestContext.options,
+      env: {
+        ...requestContext.options.env,
+        CLAUDE_CODE_DISABLE_1M_CONTEXT: /\[1m\]$/i.test(modelId) ? '' : '1',
+      },
+    };
+  }
+  requestContext.sideQuestion = true;
+  // Reserve before releasing the lock, including when a concurrent main
+  // send created the runtime while this request was building its context.
+  return acquireRuntime(requestContext, { registerActiveQueryResult, removeSession, onAcquired: beginSideQuestion });
+}
+
+async function runSideQuestion(runtime, question, history, controller) {
+  const { signal } = controller;
+  let timer;
+  let onAbort;
+  try {
+    signal.throwIfAborted();
+    if (typeof runtime.query?.askSideQuestion !== 'function') {
+      const error = new Error('Side questions (/btw) are not supported by the installed Claude Agent SDK. Update the SDK and try again.');
+      error.code = 'side_question_unsupported';
+      throw error;
+    }
+    const cancelled = new Promise((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    timer = setTimeout(() => controller.abort(Object.assign(new Error('Side question timed out.'), {
+      code: 'side_question_timeout',
+    })), SIDE_QUESTION_TIMEOUT_MS);
+    timer.unref?.();
+    const answer = await Promise.race([
+      cancelled,
+      runtime.query.askSideQuestion(question, { signal, ...(history.length ? { history } : {}) }),
+    ]);
+    if (!answer) {
+      return { response: null, synthetic: false };
+    }
+    return {
+      response: typeof answer.response === 'string' ? answer.response : null,
+      synthetic: answer.synthetic === true,
+      ...(answer.refusalFallback ? { refusalFallback: answer.refusalFallback } : {})
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err || 'Side question failed');
+    console.error('[LIFECYCLE] askSideQuestion SDK error:', redactSecrets(message));
+    const error = new Error(redactSecrets(message));
+    if (typeof err?.code === 'string') {
+      error.code = err.code;
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+    endSideQuestion(runtime);
+  }
+}
+
+/**
+ * Ask a side question (/btw) about the current conversation without adding the
+ * question or answer to the main transcript. Uses the SDK's control-protocol
+ * side_question request, which the CLI answers without running tools and
+ * without writing to the session history. Reuses the session's live runtime
+ * when one exists (including during an active turn) and creates one otherwise.
+ * Returns the answer payload instead of printing to stdout so the daemon can
+ * deliver it out of band while another turn owns stdout.
+ *
+ * @param {object} params - { question, history?, sessionId?, cwd?, model?, runtimeSessionEpoch?, supplierId?, projectTrusted? }
+ */
+export async function askSideQuestionPersistent(params = {}, controller = new AbortController()) {
+  controller.signal.throwIfAborted();
+  const safeParams = params || {};
+  const question = typeof safeParams.question === 'string' ? safeParams.question.trim() : '';
+  if (!question) {
+    throw new Error('Side question requires a non-empty question.');
+  }
+  const history = normalizeSideQuestionHistory(safeParams.history);
+  const sessionId = typeof safeParams.sessionId === 'string' && safeParams.sessionId.trim()
+    ? safeParams.sessionId.trim()
+    : null;
+  const epoch = typeof safeParams.runtimeSessionEpoch === 'string' && safeParams.runtimeSessionEpoch.trim()
+    ? safeParams.runtimeSessionEpoch.trim()
+    : null;
+  const modelId = typeof safeParams.model === 'string' && safeParams.model.trim()
+    ? safeParams.model.trim()
+    : null;
+
+  const runtime = await acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelId });
+  return runSideQuestion(runtime, question, history, controller);
 }
 
 export async function shutdownPersistentRuntimes() {

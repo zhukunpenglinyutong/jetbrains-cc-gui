@@ -263,7 +263,7 @@ describe('MessageQueue requeue through the real queue hook', () => {
 
     // The idle dispatcher can now select it.
     act(() => { view.result.current.setLoading(false); });
-    expect(onExecute).toHaveBeenCalledExactlyOnceWith('already sent once', undefined);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('already sent once', undefined, {});
     expect(view.result.current.queue.queue).toHaveLength(0);
   });
 

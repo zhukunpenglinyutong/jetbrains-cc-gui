@@ -583,7 +583,7 @@ test('bookkeeping rows do not create a phantom prompt before the first question'
   assert.equal(first.messages.length, 4);
 });
 
-test('Claude pages count human prompts and keep a long tool chain with its question', (t) => {
+test('a long tool chain pages by round trip while the directory seeks the whole prompt', (t) => {
   const { tempDir, file } = writeTurnFixture(1);
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
   const rows = [];
@@ -595,17 +595,44 @@ test('Claude pages count human prompts and keep a long tool chain with its quest
     { type: 'user', uuid: 'repeat', message: { content: 'q0' } });
   fs.appendFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
 
-  const latest = buildSessionMessagesPagePayload(file, null, 1);
-  assert.equal(latest.totalTurns, 3);
-  assert.equal(latest.fromTurn, 2);
+  // One agentic prompt must not pull its whole tool chain into a three-turn page.
+  const latest = buildSessionMessagesPagePayload(file, null, 3);
+  assert.deepEqual(latest.messages.map(row => row.uuid), ['call29', 'result29', 'image', 'repeat']);
+  assert.equal(latest.totalTurns, 32);
+  assert.equal(latest.fromTurn, 29);
   assert.deepEqual(latest.directory, [
-    { turn: 0, id: 'u0', content: 'q0' },
-    { turn: 1, id: 'image', content: [{ type: 'image' }] },
+    { turn: 0, span: 30, id: 'u0', content: 'q0' },
   ]);
-  const first = buildSessionMessagesPagePayload(file, 1, 1);
+  assert.deepEqual(buildSessionMessagesPagePayload(file, null, 1).directory.at(-1),
+    { turn: 30, span: 1, id: 'image', content: [{ type: 'image' }] });
+  for (let before = 32; before > 0; before -= 2) {
+    const page = buildSessionMessagesPagePayload(file, before, 2);
+    const ids = type => page.messages.flatMap(row => row.message.content)
+      .filter(block => block?.type === type).map(block => block.id ?? block.tool_use_id);
+    assert.deepEqual(ids('tool_result'), ids('tool_use'), `page before ${before} splits a tool call`);
+  }
+  const first = buildSessionMessagesPagePayload(file, 30, 30);
+  assert.equal(first.fromTurn, 0);
   assert.equal(first.messages.length, 62);
   assert.equal(first.messages.at(-1).uuid, 'result29');
   assert.equal(first.directory, undefined);
+});
+
+test('one streamed reply stays on one page around a fast tool result', (t) => {
+  const { tempDir, file } = writeTurnFixture(1);
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const rows = [
+    { type: 'assistant', uuid: 'a', message: { id: 'm1', content: [{ type: 'tool_use', id: 'x' }] } },
+    { type: 'user', uuid: 'rx', message: { content: [{ type: 'tool_result', tool_use_id: 'x' }] } },
+    { type: 'assistant', uuid: 'b', message: { id: 'm1', content: [{ type: 'tool_use', id: 'y' }] } },
+    { type: 'user', uuid: 'ry', message: { content: [{ type: 'tool_result', tool_use_id: 'y' }] } },
+    { type: 'assistant', uuid: 'c', message: { id: 'm2', content: 'done' } },
+  ];
+  fs.appendFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const page = buildSessionMessagesPagePayload(file, null, 1);
+  assert.equal(page.totalTurns, 2);
+  assert.deepEqual(page.messages.map(row => row.uuid), ['c']);
+  assert.deepEqual(page.directory, [{ turn: 0, span: 2, id: 'u0', content: 'q0' }]);
 });
 
 test('history pagination keeps the compact boundary, summary and slash command together', (t) => {

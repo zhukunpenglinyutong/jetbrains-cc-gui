@@ -104,6 +104,8 @@ interface Window {
    * Context usage error callback - shows error toast.
    */
   onContextUsageError?: (message: string, requestId?: string) => void;
+  /** Answer (or error) for a /btw side question, correlated by requestId. */
+  onSideQuestionResult?: (json: string) => void;
 
   onSubagentHistoryChunk?: (transferId: string, chunk: string, isFinal: string | boolean) => void;
   beginCodexHistoryPage?: (json: string) => void;
@@ -581,10 +583,8 @@ interface Window {
    */
   skillToggleResult?: (json: string) => void;
 
-  /**
-   * TokenTracker bridge response callback (correlated by requestId)
-   */
-  onTokenTrackerResponse?: (json: string) => void;
+  onUsageStatistics?: (id: string, update: import('./components/UsageStatistics/data').Update) => void;
+  onUsageExport?: (id: string, success: boolean | null) => void;
 
   /**
    * Update slash commands list (from SDK)

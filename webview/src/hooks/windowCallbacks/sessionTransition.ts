@@ -13,6 +13,7 @@ import { forceWebviewRepaint } from '../../utils/forceWebviewRepaint';
 import { resetClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
 import { clearPendingStreamStart } from '../../utils/streamLifecycle';
 import { setClaudeFollowUpSession } from '../useClaudeFollowUpActivity';
+import { closeSideQuestion } from '../../utils/sideQuestionStore';
 import { finishSessionTransition, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../utils/sessionTransitionState';
 
 export interface ResetTransientUiStateOptions {
@@ -75,6 +76,7 @@ export const buildResetTransientUiState = (opts: ResetTransientUiStateOptions) =
   return () => {
     resetClaudeBackgroundTasks();
     setClaudeFollowUpSession(null);
+    closeSideQuestion();
     opts.clearToasts();
     opts.setStatus('');
     opts.setLoading(false);

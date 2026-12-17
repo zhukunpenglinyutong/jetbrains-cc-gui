@@ -16,7 +16,7 @@ import { displayToolResults, keepDisplayedLookup, type DisplayedLookup } from '.
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import {
   containsAnyTag,
-  hasTaskNotificationTag,
+  isTaskNotificationOnlyMessage,
   INTERNAL_METADATA_TAGS,
 } from '../utils/messageUtils';
 import { extractTodosFromToolUse, extractAccumulatedTasks } from '../utils/todoToolNormalization';
@@ -148,18 +148,22 @@ export function deriveSessionTitle(params: {
     if (message.type !== 'user') continue;
     const raw = message.raw;
     if (raw && typeof raw === 'object' && raw.isMeta === true) continue;
+    // Display formatting removes the XML markers from task notifications.
+    if (isTaskNotificationOnlyMessage(message)) continue;
     // Tool-result carriers are CLI-injected rows, not user input; a paginated
     // page can start with one, and it must never become the session title.
     if (isToolResultOnlyUserMessage(message)) continue;
     const candidate = getMessageText(message).trim();
     if (!candidate) continue;
     if (candidate.startsWith('<')) continue;
-    if (containsAnyTag(candidate, INTERNAL_METADATA_TAGS) || hasTaskNotificationTag(candidate)) continue;
+    if (containsAnyTag(candidate, INTERNAL_METADATA_TAGS)) continue;
     text = candidate;
     break;
   }
   if (!text) return fallbackTitle;
-  return text.length > 15 ? `${text.substring(0, 15)}...` : text;
+  // Keep surrogate pairs intact when truncating to the header budget.
+  const prefix = /^(.{15})./su.exec(text);
+  return prefix ? `${prefix[1]}...` : text;
 }
 
 export function deriveTodosForTurn(
@@ -423,14 +427,14 @@ export function useChatComputations({
     return result;
   }, [visibleToolMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
 
-  const sessionTitle = useMemo(() => deriveSessionTitle({
+  const resolvedSessionTitle = useMemo(() => deriveSessionTitle({
     customSessionTitle,
     restoredSessionTitle,
     currentSessionId,
     messages,
-    fallbackTitle: t('common.newSession'),
+    fallbackTitle: '',
     getMessageText,
-  }), [customSessionTitle, restoredSessionTitle, currentSessionId, messages, t, getMessageText]);
+  }), [customSessionTitle, restoredSessionTitle, currentSessionId, messages, getMessageText]);
 
   // Only chat rendering indexes merged rows. Edits and agents index their own
   // source arrays and must not inherit the display projection's row numbers.
@@ -456,6 +460,7 @@ export function useChatComputations({
     allSubagents: extractedSubagents,
     globalTodos,
     rewindableMessages,
-    sessionTitle,
+    sessionTitle: resolvedSessionTitle || t('common.newSession'),
+    resolvedSessionTitle,
   };
 }

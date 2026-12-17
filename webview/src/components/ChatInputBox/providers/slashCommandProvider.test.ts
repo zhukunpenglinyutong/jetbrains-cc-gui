@@ -49,9 +49,22 @@ describe('slashCommandProvider', () => {
       { name: '/new', description: 'Start a new session', source: 'builtin' },
     ]));
 
-    expect((await pending).map(item => item.label)).toEqual(['/clear', '/compact']);
+    expect((await pending).map(item => item.label)).toEqual(['/clear', '/btw', '/compact']);
     // The plugin's own /clear still replaces the session-reset aliases for OMP.
     const ompCommands = await ompCommandProvider('', new AbortController().signal);
     expect(ompCommands.map(item => item.label)).toEqual(['/clear', '/todo', '/compact']);
+  });
+
+  it('omits the plugin /btw when side questions are disabled and preserves native commands', async () => {
+    resetSlashCommandsState();
+    const pending = slashCommandProvider('', new AbortController().signal, undefined, false);
+    window.updateSlashCommands?.(JSON.stringify([
+      { name: '/btw', description: 'Provider native btw', source: 'builtin' },
+      { name: '/compact', description: 'Compact the conversation', source: 'builtin' },
+    ]));
+
+    const commands = await pending;
+    expect(commands.map(item => item.label)).toEqual(['/clear', '/btw', '/compact']);
+    expect(commands.find(item => item.label === '/btw')?.description).toContain('Provider native btw');
   });
 });

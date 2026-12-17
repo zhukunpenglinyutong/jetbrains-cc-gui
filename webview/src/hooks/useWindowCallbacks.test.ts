@@ -1306,6 +1306,33 @@ describe('useWindowCallbacks integration', () => {
     expect(window.__codexHistoryPageInfo?.fromTurn).toBe(10);
   });
 
+  it('keeps Gemini context occupancy out of turn usage when the next prompt arrives', () => {
+    const { opts, buffer } = createOptsWithMessages([
+      { type: 'user', content: 'say hi' },
+      {
+        type: 'assistant',
+        content: 'Hi',
+        durationMs: 1000,
+        raw: {
+          type: 'assistant',
+          message: {
+            content: [{ type: 'text', text: 'Hi' }],
+            usage: { input_tokens: 190000, model_context_window: 1048576 },
+          },
+        } as ClaudeMessage['raw'],
+      },
+    ]);
+    opts.currentProviderRef.current = 'gemini';
+    renderHook(() => useWindowCallbacks(opts));
+
+    act(() => window.updateMessageTail!(JSON.stringify([
+      { type: 'user', content: 'next' },
+    ]), 2, 1));
+
+    expect(buffer.current[1]?.durationMs).toBe(1000);
+    expect((buffer.current[1]?.raw as Record<string, unknown>)?.turnUsage).toBeUndefined();
+  });
+
   it('reconstructs settled turn metadata after a tail update', () => {
     const { opts, buffer } = createOptsWithMessages([]);
     renderHook(() => useWindowCallbacks(opts));
@@ -2626,6 +2653,252 @@ describe('useWindowCallbacks integration', () => {
     });
   });
 
+  const renderStreamingCallbacks = (provider = 'claude') => renderHook(() => {
+    const [messages, setMessages] = useState<ClaudeMessage[]>([]);
+    useWindowCallbacks(createOptions({ setMessages, currentProviderRef: { current: provider }, ...useStreamingMessages() }));
+    return messages;
+  });
+
+  describe.each(['rendered', 'pending'])('stream end with a %s snapshot', stage => {
+    const question = { type: 'user', content: 'question' };
+    const tool = (id: string) => ({ type: 'tool_use', id, name: 'bash', input: {} });
+    const text = (value: string) => ({ type: 'text', text: value });
+
+    function startTurn(provider = 'gemini') {
+      vi.useFakeTimers();
+      const { result } = renderStreamingCallbacks(provider);
+      act(() => window.updateMessages!(JSON.stringify([question]), 1));
+      act(() => window.onStreamStart!());
+      return result;
+    }
+
+    // A timer may commit the last snapshot before stop, or stop may consume it in the same batch.
+    function finishTurn(snapshot: string) {
+      if (stage === 'rendered') {
+        act(() => {
+          window.updateMessages!(snapshot, 3);
+          vi.advanceTimersByTime(120);
+        });
+      }
+      act(() => {
+        if (stage === 'pending') window.updateMessages!(snapshot, 3);
+        window.onStreamEnd!('3');
+        vi.advanceTimersByTime(200);
+      });
+    }
+
+    function snapshotOf(content: string, blocks: unknown[], metadata: Record<string, unknown> = {}) {
+      return JSON.stringify([question, {
+        type: 'assistant', content, raw: { type: 'assistant', message: { content: blocks }, ...metadata },
+      }]);
+    }
+
+    it.each([
+      { turnUsage: { input_tokens: 73, output_tokens: 16 } },
+      { turnCostUsd: 0.012 },
+    ])('keeps turn metadata arriving without a text change (%j)', metadata => {
+      const messages = startTurn();
+      const blocks = [text('answer')];
+      act(() => {
+        window.onContentDelta!('answer');
+        window.updateMessages!(snapshotOf('answer', blocks), 2);
+        vi.advanceTimersByTime(120);
+      });
+      finishTurn(snapshotOf('answer', blocks, metadata));
+      expect(messages.current[1].raw).toMatchObject(metadata);
+    });
+
+    it('splits streamed thinking around a late tool without repeating the second thought', () => {
+      const messages = startTurn();
+      const thought = (value: string) => ({ type: 'thinking', thinking: value, text: value });
+      act(() => {
+        window.onThinkingDelta!('first');
+        window.updateMessages!(snapshotOf('', [thought('first')]), 2);
+        vi.advanceTimersByTime(120);
+      });
+      act(() => {
+        window.onThinkingDelta!('second');
+        vi.advanceTimersByTime(100);
+      });
+      const blocks = [thought('first'), tool('t'), thought('second'), text('done')];
+      finishTurn(snapshotOf('done', blocks));
+      expect(messages.current[1]).toMatchObject({ content: 'done', raw: { message: { content: blocks } } });
+    });
+
+    it.each([
+      { opening: 'A', tail: 'A more', suffix: '!', delay: 80 },
+      { opening: 'A', tail: 'A more', suffix: ' longer', delay: 0 },
+    ])('keeps the newer suffix "$suffix" after an inserted tool', ({ opening, tail, suffix, delay }) => {
+      const messages = startTurn();
+      act(() => {
+        window.onContentDelta!(tail);
+        window.updateMessages!(snapshotOf(tail, [tool('t'), text(tail)]), 2);
+        vi.advanceTimersByTime(120);
+      });
+      act(() => {
+        window.onContentDelta!(suffix);
+        vi.advanceTimersByTime(delay);
+      });
+      const start = [tool('t'), text(opening), tool('u')];
+      finishTurn(snapshotOf(opening + tail, [...start, text(tail)]));
+      expect(messages.current[1]).toMatchObject({
+        content: opening + tail + suffix,
+        raw: { message: { content: [...start, text(tail + suffix)] } },
+      });
+    });
+
+    it('keeps a buffered suffix after an earlier segment is inserted before two streamed blocks', () => {
+      const messages = startTurn();
+      const initial = [tool('t'), text('first'), tool('u'), text('tail')];
+      act(() => {
+        window.onContentDelta!('firsttail');
+        window.updateMessages!(snapshotOf('firsttail', initial), 2);
+        vi.advanceTimersByTime(120);
+      });
+      act(() => window.onContentDelta!(' longer'));
+      const prefix = [tool('t'), text('X'), tool('v'), text('first'), tool('u')];
+      finishTurn(snapshotOf('Xfirsttail', [...prefix, text('tail')]));
+      expect(messages.current[1]).toMatchObject({
+        content: 'Xfirsttail longer', raw: { message: { content: [...prefix, text('tail longer')] } },
+      });
+    });
+
+    it('keeps a repeated opening and closing segment with a newer local suffix', () => {
+      const messages = startTurn();
+      act(() => {
+        window.onContentDelta!('AA!');
+        vi.advanceTimersByTime(100);
+      });
+      finishTurn(snapshotOf('AA', [text('A'), tool('t'), text('A')]));
+      expect(messages.current[1]).toMatchObject({
+        content: 'AA!', raw: { message: { content: [text('A'), tool('t'), text('A!')] } },
+      });
+    });
+
+    it.each(['', 'after', 'after!'])('preserves the late tool boundary with backend suffix "%s"', suffix => {
+      const messages = startTurn();
+      const opening = text('before');
+      act(() => {
+        window.onContentDelta!('before');
+        window.updateMessages!(JSON.stringify([
+          question, { type: 'assistant', content: 'before', raw: { message: { content: [opening] } } },
+        ]), 2);
+        vi.advanceTimersByTime(120);
+      });
+      act(() => {
+        window.onContentDelta!('after!');
+        vi.advanceTimersByTime(60);
+      });
+      expect(messages.current[1].raw).toMatchObject({ message: { content: [text('beforeafter!')] } });
+
+      const blocks = [opening, tool('t')];
+      if (suffix) blocks.push(text(suffix));
+      const toolResult = { type: 'user', content: '[tool_result]', raw: { message: {
+        content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }],
+      } } };
+      finishTurn(JSON.stringify([
+        question, { type: 'assistant', content: 'before' + suffix, raw: { message: { content: blocks } } }, toolResult,
+      ]));
+      expect(messages.current).toMatchObject([question, {
+        content: 'beforeafter!', isStreaming: false,
+        raw: { message: { content: [opening, tool('t'), text('after!')] } },
+      }, toolResult]);
+    });
+
+    it.each([
+      { delta: '', prefix: '' },
+      { delta: 'A more', prefix: '' },
+      { delta: 'First. A more', prefix: 'First. ' },
+    ])('keeps a growing tail after an inserted tool (delta="$delta")', ({ delta, prefix }) => {
+      const messages = startTurn();
+      const start = prefix ? [text(prefix), tool('t')] : [tool('t')];
+      const initial = [...start, text('A more')];
+      const replay = [...start, text('A'), tool('u'), text('A more!'), tool('v')];
+      act(() => {
+        if (delta) window.onContentDelta!(delta);
+        window.updateMessages!(JSON.stringify([
+          question, { type: 'assistant', content: prefix + 'A more', raw: { message: { content: initial } } },
+        ]), 2);
+        vi.advanceTimersByTime(120);
+      });
+      expect(messages.current[1].raw).toMatchObject({ message: { content: initial } });
+      finishTurn(JSON.stringify([
+        question, { type: 'assistant', content: prefix + 'AA more!', raw: { message: { content: replay } } },
+      ]));
+      expect(messages.current).toMatchObject([question, {
+        content: prefix + 'AA more!', isStreaming: false, raw: { message: { content: replay } },
+      }]);
+    });
+
+    it.each([
+      { inserted: 'X', first: 'A', last: 'B' },
+      { inserted: 'A', first: 'AB', last: 'C' },
+    ])('accepts "$inserted" before streamed segments "$first" and "$last"', ({ inserted, first, last }) => {
+      const messages = startTurn();
+      const initial = [tool('t'), text(first), tool('u'), text(last)];
+      const replay = [tool('t'), text(inserted), tool('v'), text(first), tool('u'), text(last + '!')];
+      const answer = inserted + first + last + '!';
+      act(() => {
+        window.onContentDelta!(first + last);
+        window.updateMessages!(JSON.stringify([
+          question, { type: 'assistant', content: first + last, raw: { message: { content: initial } } },
+        ]), 2);
+        vi.advanceTimersByTime(120);
+      });
+      expect(messages.current[1].raw).toMatchObject({ message: { content: initial } });
+      finishTurn(JSON.stringify([
+        question, { type: 'assistant', content: answer, raw: { message: { content: replay } } },
+      ]));
+      expect(messages.current).toMatchObject([question, {
+        content: answer, isStreaming: false, raw: { message: { content: replay } },
+      }]);
+    });
+
+    it.each([false, true])('respects a recorded boundary before a tool (already rendered=%s)', toolVisible => {
+      const messages = startTurn('claude');
+      const snapshot = (ids: string[]) => JSON.stringify([
+        question, { type: 'assistant', content: 'before', raw: { message: { content: [text('before'), ...ids.map(tool)] } } },
+      ]);
+      act(() => {
+        window.onContentDelta!('before!');
+        window.onBlockReset!();
+        window.updateMessages!(snapshot(toolVisible ? ['t'] : []), 2);
+        vi.advanceTimersByTime(120);
+      });
+      expect(messages.current[1].raw).toMatchObject({
+        message: { content: toolVisible ? [text('before!'), tool('t')] : [text('before!')] },
+      });
+      finishTurn(snapshot(['t', 'u']));
+      expect(messages.current).toMatchObject([question, {
+        content: 'before!', isStreaming: false,
+        raw: { message: { content: [text('before!'), tool('t'), tool('u')] } },
+      }]);
+    });
+  });
+
+  it('keeps one native Gemini summary when stream end consumes the pending compact snapshot', () => {
+    vi.useFakeTimers();
+    const command: ClaudeMessage = { type: 'user', content: '/compact' };
+    const { opts, buffer } = createOptsWithMessages([command]);
+    opts.currentProviderRef.current = 'gemini';
+    renderHook(() => useWindowCallbacks({ ...opts, ...useStreamingMessages() }));
+    const summary = {
+      type: 'user', content: 'Earlier conversation',
+      raw: { isCompactSummary: true, summarizeMetadata: { native: true, status: 'completed' } },
+    };
+    act(() => {
+      window.onStreamStart!();
+      window.updateMessages!(JSON.stringify([
+        command,
+        { type: 'assistant', content: '', raw: { message: { content: [] }, turnUsage: { input_tokens: 73, output_tokens: 16 } } },
+        summary,
+      ]), 2);
+      window.onStreamEnd!('2');
+      vi.advanceTimersByTime(200);
+    });
+    expect(buffer.current).toMatchObject([command, { type: 'assistant', isStreaming: false }, summary]);
+  });
+
   it('keeps Claude compaction rows when the stream ends before the snapshot timer', () => {
     const command: ClaudeMessage = { type: 'user', content: '/compact' };
     const boundary: ClaudeMessage = {
@@ -3349,13 +3622,31 @@ describe('useWindowCallbacks integration', () => {
   });
 
   describe('watchdog replay streaming continuity', () => {
-    const renderStreamingCallbacks = (provider = 'claude') => renderHook(() => {
-      const [messages, setMessages] = useState<ClaudeMessage[]>([]);
-      useWindowCallbacks(createOptions({ setMessages, currentProviderRef: { current: provider }, ...useStreamingMessages() }));
-      return messages;
-    });
-
     const emptyBaseline = JSON.stringify({ content: '', thinking: '', boundaries: [] });
+
+    it('keeps Gemini occupancy separate from turn totals when a full replay and stream end share a batch', () => {
+      const { result } = renderStreamingCallbacks('gemini');
+      const occupancy = { input_tokens: 190000, model_context_window: 1048576 };
+      const activeUsage = { input_tokens: 23, output_tokens: 5 };
+      act(() => {
+        window.onStreamStart!('replay', JSON.stringify({ content: 'Answer' }), '40');
+        window.updateMessages!(JSON.stringify([
+          { type: 'user', content: 'First' },
+          { type: 'assistant', content: 'Hi', raw: { message: { usage: occupancy } } },
+          { type: 'user', content: 'Next' },
+          { type: 'assistant', content: 'Answer', raw: { message: { usage: activeUsage } } },
+        ]), '40');
+        window.onStreamEnd!('40');
+      });
+
+      // The last turn was still streaming at dispatch, even if React applies the update after stop.
+      expect(result.current).toMatchObject([
+        { content: 'First' }, { content: 'Hi', raw: { message: { usage: occupancy } } },
+        { content: 'Next' }, { content: 'Answer', isStreaming: false, raw: { message: { usage: activeUsage } } },
+      ]);
+      expect(result.current[1].raw).not.toHaveProperty('turnUsage');
+      expect(result.current[3].raw).not.toHaveProperty('turnUsage');
+    });
 
     it('continues the same replayed answer across a Claude steer', () => {
       const { result } = renderStreamingCallbacks();

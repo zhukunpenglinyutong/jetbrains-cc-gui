@@ -13,9 +13,15 @@ import java.util.concurrent.TimeUnit;
 
 /** Native Codex casks only. Paths, commands and arguments never come from a webview. */
 final class CodexHomebrew {
+    // Keep the webview deadline in CliUpdateProvider.tsx above the sum of these budgets.
+    static final long REFRESH_TIMEOUT = TimeUnit.SECONDS.toMillis(20);
+    static final long INFO_TIMEOUT = TimeUnit.SECONDS.toMillis(20);
+    static final long FETCH_TIMEOUT = TimeUnit.MINUTES.toMillis(10);
+    static final long UPGRADE_TIMEOUT = TimeUnit.MINUTES.toMillis(5);
+
     @FunctionalInterface
     interface Runner {
-        String run(ProcessBuilder command, long timeoutMillis) throws Exception;
+        String run(ProcessBuilder command, long timeoutMillis, boolean killOnTimeout) throws Exception;
     }
 
     private final List<Path> prefixes;
@@ -23,7 +29,7 @@ final class CodexHomebrew {
 
     CodexHomebrew() {
         this(PlatformUtils.isMac() ? List.of(Path.of("/opt/homebrew"), Path.of("/usr/local")) : List.of(),
-                (command, timeout) -> DependencyManager.runProcess(command, timeout, "BREW_CODEX"));
+                (command, timeout, kill) -> DependencyManager.runProcess(command, timeout, "BREW_CODEX", kill));
     }
 
     CodexHomebrew(List<Path> prefixes, Runner runner) {
@@ -60,8 +66,19 @@ final class CodexHomebrew {
 
     String latest(Path prefix, String installed) {
         try {
+            // "info" reloads the API catalog only once it is 7 days old. "outdated" is an auto-update
+            // command, so it reloads a catalog older than HOMEBREW_API_AUTO_UPDATE_SECS (450 s by default).
+            // HOMEBREW_NO_AUTO_UPDATE skips "brew update" itself; HOMEBREW_FORCE_API_AUTO_UPDATE keeps the reload.
+            ProcessBuilder refresh = command(prefix, "outdated", "--cask", "codex");
+            refresh.environment().put("HOMEBREW_NO_AUTO_UPDATE", "1");
+            refresh.environment().put("HOMEBREW_FORCE_API_AUTO_UPDATE", "1");
+            try {
+                runner.run(refresh, REFRESH_TIMEOUT, true);
+            } catch (Exception ignored) {
+                // It exits 1 when Codex is outdated. Offline, "info" below still validates the cached catalog.
+            }
             ProcessBuilder info = command(prefix, "info", "--json=v2", "--cask", "codex");
-            String json = runner.run(info, TimeUnit.SECONDS.toMillis(20));
+            String json = runner.run(info, INFO_TIMEOUT, true);
             JsonObject cask = JsonParser.parseString(json).getAsJsonObject().getAsJsonArray("casks").get(0).getAsJsonObject();
             if ("homebrew/cask".equals(cask.get("tap").getAsString()) && "codex".equals(cask.get("token").getAsString())
                     && installed.equals(cask.get("installed").getAsString())) {
@@ -74,11 +91,17 @@ final class CodexHomebrew {
     }
 
     void upgrade(Path prefix) throws Exception {
-        ProcessBuilder upgrade = command(prefix, "upgrade", "--cask", "codex");
-        // Let "info" refresh the cask catalog. Only the upgrade must reuse that checked catalog.
-        upgrade.environment().put("HOMEBREW_NO_AUTO_UPDATE", "1");
-        upgrade.environment().put("HOMEBREW_NO_INSTALL_CLEANUP", "1");
-        runner.run(upgrade, TimeUnit.MINUTES.toMillis(3));
+        // Stopping a download never touches the installed cask, so the slow part stays killable.
+        runner.run(pinned(command(prefix, "fetch", "--cask", "codex")), FETCH_TIMEOUT, true);
+        // Homebrew rolls back only on Ruby errors, not on signals. Never stop the swap half way.
+        runner.run(pinned(command(prefix, "upgrade", "--cask", "codex")), UPGRADE_TIMEOUT, false);
+    }
+
+    /** Reuse the catalog that "latest" just checked instead of updating it again. */
+    private static ProcessBuilder pinned(ProcessBuilder builder) {
+        builder.environment().put("HOMEBREW_NO_AUTO_UPDATE", "1");
+        builder.environment().put("HOMEBREW_NO_INSTALL_CLEANUP", "1");
+        return builder;
     }
 
     private static ProcessBuilder command(Path prefix, String... args) {

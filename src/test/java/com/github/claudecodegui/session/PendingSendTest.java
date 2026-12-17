@@ -1,14 +1,16 @@
 package com.github.claudecodegui.session;
 
+import com.github.claudecodegui.handler.SessionHandler;
+import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.util.IgnoreRuleMatcher;
 import com.google.gson.JsonObject;
-import com.intellij.openapi.editor.CaretModel;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.editor.SelectionModel;
+import com.intellij.openapi.editor.RangeMarker;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import org.junit.After;
@@ -16,6 +18,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
 import java.util.concurrent.CompletableFuture;
@@ -83,6 +86,62 @@ public class PendingSendTest {
         ApplicationManager.setApplication(previous);
         session.getState().setBusy(false);
         session.getState().getExecutionState().rebind();
+    }
+
+    /** A provider-assigned ID preserves the pending prompt, but a history switch retires both title sources. */
+    @Test
+    public void completionTitleFollowsTheFirstSessionId() throws Exception {
+        String prefix = "a".repeat(44) + "📌";
+        var send = this.session.send(prefix + "details", null, "");
+        this.session.getState().setSessionId("assigned");
+        assertEquals(prefix + "...", ClaudeNotifier.buildTitleFromSession(this.session));
+        this.session.getState().syncCompletionTitle("assigned", "Active title");
+        assertEquals("Active title", ClaudeNotifier.buildTitleFromSession(this.session));
+        this.session.getState().setRestoredSessionId("other");
+        this.context.complete(new JsonObject());
+        send.get(2, TimeUnit.SECONDS);
+        assertEquals(0, this.sends.get());
+        assertNull(ClaudeNotifier.buildTitleFromSession(this.session));
+    }
+
+    /** A command sent after reopening history must not label every subsequent completion. */
+    @Test
+    public void completionUsesTheDisplayedTitleOrTheCurrentPromptAfterCompact() {
+        SessionSendService sender = new SessionSendService(null, this.session.getState(), new SessionCallbackFacade(null),
+                new MessageParser(), new MessageMerger(), new com.google.gson.Gson(), null, null, null, null);
+        this.session.getState().setRestoredSessionId("restored");
+        sender.updateSessionStateForSend(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "/compact"), "/compact");
+        assertEquals("/compact", ClaudeNotifier.buildTitleFromSession(this.session));
+        sender.updateSessionStateForSend(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Check the menus"), "Check the menus");
+        assertEquals("/compact", this.session.getSummary());
+        assertEquals("Check the menus", ClaudeNotifier.buildTitleFromSession(this.session));
+
+        HandlerContext host = new HandlerContext(null, null, null, null, null);
+        host.setSession(this.session);
+        SessionHandler handler = new SessionHandler(host);
+        assertTrue(handler.handle("sync_completion_title", """
+                {"sessionId":"restored","title":"Review local changes"}
+                """));
+        sender.updateSessionStateForSend(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Verify the API"), "Verify the API");
+        assertEquals("Review local changes", ClaudeNotifier.buildTitleFromSession(this.session));
+
+        for (String invalid : List.of("not json", "{\"sessionId\":\"restored\"}",
+                "{\"sessionId\":\"restored\",\"title\":{}}", "{\"sessionId\":\"restored\",\"title\":false}")) {
+            assertTrue(handler.handle("sync_completion_title", invalid));
+            assertEquals("Review local changes", ClaudeNotifier.buildTitleFromSession(this.session));
+        }
+        assertTrue(handler.handle("sync_completion_title", """
+                {"sessionId":"restored","title":"   "}
+                """));
+        assertEquals("Verify the API", ClaudeNotifier.buildTitleFromSession(this.session));
+
+        this.session.getState().setRestoredSessionId("other");
+        handler.handle("sync_completion_title", """
+                {"sessionId":"restored","title":"Delayed rename"}
+                """);
+        assertNull(ClaudeNotifier.buildTitleFromSession(this.session));
+        this.session.setProvider("codex");
+        assertEquals("/compact", ClaudeNotifier.buildTitleFromSession(this.session));
     }
 
     @Test
@@ -169,7 +228,7 @@ public class PendingSendTest {
     }
 
     @Test
-    public void changedPathOrSelectionCannotBecomeQuickFixFallback() {
+    public void changedPathOrTextCannotBecomeQuickFixFallback() {
         QuickFixTarget target = target();
         var collector = new EditorContextCollector(null, target);
         collector.collectActiveFile(target.editor(), target.path(), matcher);
@@ -177,10 +236,30 @@ public class PendingSendTest {
         assertEquals(0, collector.collectActiveFile(target.editor(), "/project/Renamed.java", matcher).size());
         assertNull(collector.contextForDispatch(new JsonObject()));
 
-        var oldSelection = new QuickFixTarget(target.editor(), target.path(), target.stamp(), 1, 4, 4);
-        collector = new EditorContextCollector(null, oldSelection);
-        assertEquals(0, collector.collectActiveFile(target.editor(), target.path(), matcher).size());
+        var editedText = target("old");
+        collector = new EditorContextCollector(null, editedText);
+        assertEquals(0, collector.collectActiveFile(editedText.editor(), editedText.path(), matcher).size());
         assertNull(collector.contextForDispatch(new JsonObject()));
+    }
+
+    @Test
+    public void restartedReadKeepsTheQuickFixSnapshotUntilItsReplacementIsReady() {
+        QuickFixTarget target = target();
+        var collector = new EditorContextCollector(null, target);
+        collector.collectActiveFile(target.editor(), target.path(), matcher);
+        List<JsonObject> duringRestart = new ArrayList<>();
+        IgnoreRuleMatcher observing = new IgnoreRuleMatcher("/project") {
+            @Override
+            public boolean isFileIgnored(String absoluteFilePath) {
+                // A send timeout can read the fallback while a restarted read action rebuilds it.
+                duringRestart.add(collector.contextForDispatch(new JsonObject()));
+                return false;
+            }
+        };
+        collector.collectActiveFile(target.editor(), target.path(), observing);
+        assertEquals(1, duringRestart.size());
+        assertNotNull(duringRestart.get(0));
+        assertNotNull(collector.contextForDispatch(new JsonObject()));
     }
 
     @Test
@@ -201,27 +280,29 @@ public class PendingSendTest {
     }
 
     private static QuickFixTarget target() {
-        SelectionModel selection = stub(SelectionModel.class, (name, args) -> switch (name) {
-            case "hasSelection" -> true;
-            case "getSelectedText" -> "code";
-            case "getSelectionStart" -> 0;
-            case "getSelectionEnd" -> 4;
-            default -> throw new AssertionError(name);
-        });
+        return target("code");
+    }
+
+    /** A selection whose document range currently holds "code". */
+    private static QuickFixTarget target(String capturedText) {
         Document document = stub(Document.class, (name, args) -> switch (name) {
-            case "getModificationStamp" -> 7L;
+            case "getCharsSequence" -> "code";
             case "getLineNumber" -> 0;
             default -> throw new AssertionError(name);
         });
-        CaretModel caret = stub(CaretModel.class, (name, args) -> 4);
+        RangeMarker range = stub(RangeMarker.class, (name, args) -> switch (name) {
+            case "isValid" -> true;
+            case "getDocument" -> document;
+            case "getStartOffset" -> 0;
+            case "getEndOffset" -> 4;
+            default -> throw new AssertionError(name);
+        });
         Editor editor = stub(Editor.class, (name, args) -> switch (name) {
             case "isDisposed" -> false;
             case "getDocument" -> document;
-            case "getCaretModel" -> caret;
-            case "getSelectionModel" -> selection;
             default -> throw new AssertionError(name);
         });
-        return new QuickFixTarget(editor, "/project/Main.java", 7L, 0, 4, 4);
+        return new QuickFixTarget(editor, "/project/Main.java", range, capturedText, true);
     }
 
     private static <T> T stub(Class<T> type, BiFunction<String, Object[], Object> handler) {

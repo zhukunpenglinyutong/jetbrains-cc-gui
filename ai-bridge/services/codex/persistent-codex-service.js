@@ -34,6 +34,7 @@ import {
 } from './codex-native-runtime-config.js';
 import { getCodemossDir } from '../../utils/path-utils.js';
 import { join } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { CodexPrivacyIndex } from './codex-privacy-index.js';
 import { readNativeHistoryPage } from './codex-native-history.js';
 import { createNativeHistoryCounter } from './codex-history-message-count.js';
@@ -207,16 +208,19 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
     modelProvider: supplier?.modelProvider ?? runtime.modelProvider,
   };
 
-  const fingerprint = computeCodexRuntimeFingerprint(launchInputs);
+  // An explicit override re-resolves on every launch-config change; otherwise
+  // the host keeps the plan captured when it was created.
+  let cliPlan = existing?.cliPlan ?? resolveCliPlan(stdinData);
+  let cliTarget = resolveCliTarget(cliPlan, existing);
+  let fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget });
   if (existing && fingerprint === existing.fingerprint) {
     return { sessionKey, service: existing.service };
   }
-
-  // An explicit override re-resolves on every call; otherwise the host keeps
-  // the plan captured when it was created.
-  const cliPlan = (!existing || stdinData?.codexCliPath || Array.isArray(stdinData?.codexCommandPrefix))
-    ? resolveCliPlan(stdinData)
-    : existing.cliPlan;
+  if (existing && (stdinData?.codexCliPath || Array.isArray(stdinData?.codexCommandPrefix))) {
+    cliPlan = resolveCliPlan(stdinData);
+    cliTarget = resolveCliTarget(cliPlan, null);
+    fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget });
+  }
   const commandPrefix = cliPlan.candidates[0].command;
   const launchData = Object.fromEntries([
     'supplierId', 'authMode', 'apiKey', 'baseUrl', 'providerLabel', 'httpHeaders', 'codexHome',
@@ -263,6 +267,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
   if (existing) {
     // Propagate launch-config changes; the service rebuilds when idle.
     existing.fingerprint = fingerprint;
+    existing.cliTarget = cliTarget;
     existing.launchOptions = launchOptions;
     existing.launchData = launchData;
     existing.cliPlan = cliPlan;
@@ -316,10 +321,25 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
     console.error(`[CODEX-SERVER] CLI fallback #${attempt}: ${from} failed (${reason}); retrying with ${to}`);
   });
 
-  sessionServices.set(sessionKey, { service, launchOptions, launchData, commandPrefix, cliPlan,
+  sessionServices.set(sessionKey, { service, launchOptions, launchData, commandPrefix, cliPlan, cliTarget,
     currentCliCommand: createClient.currentCommand, nativeRuntime: runtime,
     fingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {} });
   return { sessionKey, service };
+}
+
+/**
+ * The file behind the primary CLI. Homebrew and other package managers swap
+ * the build behind a stable launcher path (bin/codex -> Caskroom/codex/<version>),
+ * and a running app-server keeps using helpers from its own versioned folder.
+ * A changed target therefore rebuilds the runtime at its idle boundary. While
+ * the link is briefly missing during an upgrade, keep the last known target.
+ */
+function resolveCliTarget(cliPlan, existing) {
+  try {
+    return realpathSync(cliPlan.candidates[0].command[0]);
+  } catch {
+    return existing?.cliTarget ?? null;
+  }
 }
 
 function getServiceOrNull(stdinData) {

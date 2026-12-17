@@ -1,4 +1,6 @@
 import type { ClaudeMessage } from '../../types';
+import { deepEqual } from '../../utils/deepEqual';
+import { parseRawMessage } from '../../utils/rawMessage';
 
 type ExtractRawBlocks = (raw: ClaudeMessage['raw']) => Record<string, unknown>[];
 
@@ -73,6 +75,12 @@ export function hasStreamingStructureChanged(
       }
       // For assistant messages during streaming, also check thinking block changes
       if (msg.type === 'assistant' && prevMsg.type === 'assistant') {
+        // Turn totals may arrive after the last text delta, without a new block.
+        const prevRaw = parseRawMessage(prevMsg.raw);
+        const nextRaw = parseRawMessage(msg.raw);
+        if (prevRaw?.turnCostUsd !== nextRaw?.turnCostUsd || !deepEqual(prevRaw?.turnUsage, nextRaw?.turnUsage)) {
+          return true;
+        }
         const prevBlocks = extractRawBlocks(prevMsg.raw);
         const newBlocks = extractRawBlocks(msg.raw);
         // Check if thinking block content changed

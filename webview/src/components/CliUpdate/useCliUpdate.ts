@@ -13,6 +13,7 @@ const prefix = 'cli-update-v1:';
 const enabledKey = prefix + 'enabled';
 const SNOOZE_MS = 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+export const CHECK_DEADLINE_MS = 60_000;
 const preferencesChanged = 'cli-update-preferences-changed';
 const memory = new Map<string, string>();
 
@@ -91,7 +92,8 @@ export function useCliUpdate(id: CliToolId | undefined, automatic: boolean, paus
     const toolId = id;
     cancel.current?.();
     const requestId = crypto.randomUUID();
-    const timeout = setTimeout(() => finish(null), 45_000);
+    // Above the IDE's worst case: Homebrew catalog refresh and info (40 s) plus the local probe.
+    const timeout = setTimeout(() => finish(null), CHECK_DEADLINE_MS);
     const cleanup = () => {
       clearTimeout(timeout);
       pending.delete(requestId);

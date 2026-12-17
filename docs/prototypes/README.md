@@ -6,6 +6,10 @@ Search by feature or keyword. To interact with a design, open its local `index.h
 
 | Updated 更新日期 | Feature 需求 | Status 状态 | Links 入口与资料 |
 | --- | --- | --- | --- |
+| 2026-12-17 | Queue recovery · 队列备份提示、失败重试与待发消息恢复 | Implemented 已实现 | 采用[静默备份](2026-12-16-queue-recovery/index.html) · [失败重试](2026-12-16-queue-recovery/index.html?scene=error) · [恢复队列](2026-12-16-queue-recovery/index.html?scene=reopen) · [逐条核对](2026-12-16-queue-recovery/index.html?scene=review) · [原版对照](2026-12-16-queue-recovery/index.html?compare=original) · [PR #2162](https://github.com/zhukunpenglinyutong/jetbrains-cc-gui/pull/2162) |
+| 2026-12-16 | Usage image sharing · 窄栏截图分享、插件二维码与 PNG 导出 | Implemented 已实现 | 采用日落海报 · [移动端交互稿](2026-12-16-usage-share/index.html) · [320px 窄栏](2026-12-16-usage-share/index.html?view=320) · [宽屏](2026-12-16-usage-share/index.html?view=wide) |
+| 2026-12-16 | Usage statistics · 按来源同步、用量趋势、模型排行、热力图与项目分析 | Draft 草稿 | [来源同步](2026-12-16-usage-sync/index.html) · [320px 窄栏](2026-12-16-usage-sync/index.html?view=narrow) · [浅色双栏](2026-12-16-usage-sync/index.html?view=wide&theme=light) |
+| 2026-12-16 | CLI update progress · CLI 紧凑更新提示与阶段进度 | Implemented 已实现 | 采用[单行状态条](2026-12-16-cli-update-progress/index.html) · [横向步骤条](2026-12-16-cli-update-progress/index.html?v=2) · [工具栏按钮](2026-12-16-cli-update-progress/index.html?v=3) |
 | 2026-12-15 | CLI updates · CLI 一键更新与聊天提醒 | Implemented 已实现 | 采用输入框上沿 · [交互稿](2026-12-15-cli-updates/index.html) · [对话中更新](2026-12-15-cli-updates/index.html#rail-chat-busy) · [CLI 设置](2026-12-15-cli-updates/index.html#rail-settings-ready) |
 | 2026-12-12 | Conversation navigation · 窄栏提问目录与轮次跳转 | Implemented 已实现 | [交互稿](2026-12-12-conversation-navigation/index.html) · 采用对话区左侧目录 |
 | 2026-12-12 | Conversation flow · 对话过程、行内摘要与底部任务 | Implemented 已实现 | [交互稿](2026-12-12-conversation-process/index.html) · [计划与后台任务](2026-12-12-conversation-process/index.html#scene-6) · [提问与审批](2026-12-12-conversation-process/index.html#scene-8) · [11 个 CLI 适配评估](2026-12-12-conversation-process/cli-inline-assessment.md) |

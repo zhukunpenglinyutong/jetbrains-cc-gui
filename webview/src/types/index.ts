@@ -122,7 +122,10 @@ export interface ClaudeMessage {
   steerUnconfirmed?: boolean;
   /** The CLI started a separate turn for this queued message. */
   steerDeferred?: boolean;
-  /** Webview-only position inside the assistant row when this steer was sent. */
+  /**
+   * Webview-only position inside the assistant row for this steer. Captured at
+   * dispatch and re-anchored to the fold receipt for a live tool-boundary fold.
+   */
   steerBoundary?: { text: string; blockCount: number };
   [key: string]: unknown;
 }

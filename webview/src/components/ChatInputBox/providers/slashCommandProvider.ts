@@ -31,6 +31,18 @@ function getLocalNewSessionCommands(): CommandItem[] {
   }];
 }
 
+function getLocalSideQuestionCommand(): CommandItem {
+  return {
+    id: 'btw',
+    label: '/btw',
+    description: i18n.t('chat.sideQuestionCommandDescription', {
+      defaultValue: 'Ask a side question without adding it to the conversation',
+    }),
+    category: 'system',
+    contentType: 'command',
+  };
+}
+
 // ============================================================================
 // State Management
 // ============================================================================
@@ -50,6 +62,10 @@ const MAX_RETRY_COUNT = 3;
 // ============================================================================
 // Core Functions
 // ============================================================================
+
+export function hasNativeSideQuestionCommand(): boolean {
+  return loadingState === 'success' && cachedSdkCommands.some(command => command.label.toLowerCase() === '/btw');
+}
 
 export function resetSlashCommandsState() {
   cachedSdkCommands = [];
@@ -268,9 +284,18 @@ function formatCommandDescription(description: string, source?: string): string 
   return `${description} ${suffix}`;
 }
 
-function filterCommands(commands: CommandItem[], query: string, hidden: ReadonlySet<string>): CommandItem[] {
-  const visibleCommands = commands.filter(cmd => !isHiddenCommand(cmd.label, hidden));
-  const localCommands = getLocalNewSessionCommands();
+function filterCommands(
+  commands: CommandItem[],
+  query: string,
+  hidden: ReadonlySet<string>,
+  includeSideQuestion = true,
+): CommandItem[] {
+  // The plugin provides its own /btw entry; never duplicate the SDK's one.
+  const visibleCommands = commands.filter(cmd =>
+    !isHiddenCommand(cmd.label, hidden) && (!includeSideQuestion || cmd.label !== '/btw'));
+  const localCommands = includeSideQuestion
+    ? [...getLocalNewSessionCommands(), getLocalSideQuestionCommand()]
+    : getLocalNewSessionCommands();
   const merged = [...localCommands, ...visibleCommands];
 
   if (!query) return merged;
@@ -286,7 +311,8 @@ function filterCommands(commands: CommandItem[], query: string, hidden: Readonly
 export async function slashCommandProvider(
   query: string,
   signal: AbortSignal,
-  hidden: ReadonlySet<string> = HIDDEN_COMMANDS
+  hidden: ReadonlySet<string> = HIDDEN_COMMANDS,
+  includeSideQuestion = true,
 ): Promise<CommandItem[]> {
   if (signal.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -309,7 +335,7 @@ export async function slashCommandProvider(
   }
 
   if (loadingState === 'success') {
-    return filterCommands(cachedSdkCommands, query, hidden);
+    return filterCommands(cachedSdkCommands, query, hidden, includeSideQuestion);
   }
 
   if (retryCount >= MAX_RETRY_COUNT) {
@@ -337,7 +363,7 @@ const NO_HIDDEN_COMMANDS: ReadonlySet<string> = new Set();
  * list does not apply. The session-reset aliases stay local as for everyone.
  */
 export function ompCommandProvider(query: string, signal: AbortSignal): Promise<CommandItem[]> {
-  return slashCommandProvider(query, signal, NO_HIDDEN_COMMANDS);
+  return slashCommandProvider(query, signal, NO_HIDDEN_COMMANDS, false);
 }
 
 export function commandToDropdownItem(command: CommandItem): DropdownItemData {

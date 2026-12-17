@@ -4,7 +4,7 @@ import {
   readClaudeModelMapping,
   subscribeClaudeModelMappingPending,
 } from '../../utils/claudeModelMapping';
-import { MODEL_ID_TO_MAPPING_KEY } from './modelLabelUtils';
+import { useSessionSupplier } from '../../contexts/SessionSupplierContext';
 import {
   EFFORT_SUPPORTED_CLAUDE_MODELS,
   MAX_EFFORT_CLAUDE_MODELS,
@@ -16,26 +16,6 @@ import {
   type ReasoningEffort,
   type ReasoningInfo,
 } from './types';
-
-function resolveClaudeEffortModel(selectedModel?: string): { id: string; gateway: boolean } {
-  const id = strip1MContextSuffix(selectedModel?.trim()).toLowerCase();
-  const prefix = 'ccs-claude-';
-  if (id.startsWith(prefix)) {
-    const separator = id.indexOf('--', prefix.length);
-    if (separator > prefix.length && separator + 2 < id.length) {
-      // Decode only for capability checks; the request keeps the full route id.
-      return { id: id.slice(separator + 2), gateway: true };
-    }
-  }
-  return { id, gateway: false };
-}
-
-function hasConfiguredClaudeMapping(selectedModel?: string): boolean {
-  const mapping = readClaudeModelMapping();
-  const normalized = strip1MContextSuffix(selectedModel?.trim()).toLowerCase();
-  const key = Object.hasOwn(MODEL_ID_TO_MAPPING_KEY, normalized) ? MODEL_ID_TO_MAPPING_KEY[normalized] : undefined;
-  return !!((key && mapping[key]?.trim()) || mapping.main?.trim());
-}
 
 type ClaudeCapabilityFlag =
   | 'effort'
@@ -127,37 +107,32 @@ function capabilityRuleMatches(rule: ClaudeCapabilityRule, id: string): boolean 
   return rule.prefix ? id.startsWith(rule.pattern) : id === rule.pattern;
 }
 
-/** Mirror Node's routing: family mapping, then ANTHROPIC_MODEL, then the id itself. */
-function capabilityModelIds(selectedModel?: string): string[] {
-  if (!selectedModel?.trim()) return [];
-  const normalized = normalizeClaudeCapabilityModelId(selectedModel);
-  const decoded = resolveClaudeEffortModel(selectedModel);
-  const ids = new Set<string>([normalized]);
-  // A cc-switch route already selects its real model; settings cannot remap it.
-  if (decoded.gateway) {
-    ids.add(decoded.id);
-    return [...ids].filter(Boolean);
-  }
+/** Follow resolveModelFromSettings in ai-bridge/utils/model-utils.js, including its family precedence. */
+function resolveClaudeEffortModel(selectedModel?: string) {
   const mapping = readClaudeModelMapping();
-  const key = Object.hasOwn(MODEL_ID_TO_MAPPING_KEY, normalized) ? MODEL_ID_TO_MAPPING_KEY[normalized] : undefined;
-  const mapped = key ? mapping[key]?.trim() : undefined;
-  if (mapped) ids.add(normalizeClaudeCapabilityModelId(mapped));
-  if (mapping.main?.trim() && /fable|opus|haiku|sonnet/.test(normalized)) {
-    ids.add(normalizeClaudeCapabilityModelId(mapping.main.trim()));
-  }
-  return [...ids].filter(Boolean);
+  const selected = normalizeClaudeCapabilityModelId(selectedModel ?? '');
+  const rules = parseClaudeModelCapabilities(mapping.modelCapabilities);
+  const route = /^ccs-claude-(.+?)--(.+)$/.exec(selected);
+  const family = selected.startsWith('ccs-claude-') ? undefined
+    : ['fable', 'opus', 'haiku', 'sonnet'].find(name => selected.includes(name));
+  const mapped = family && (mapping[family]?.trim() || mapping.main?.trim());
+  // A cc-switch route owns its full id. Only fall back to upstream rules
+  // when the gateway has no route-specific declaration.
+  const useUpstream = route && !rules.some(rule => rule.pattern !== '*' && capabilityRuleMatches(rule, selected));
+  const id = useUpstream ? route[2] : mapped ? normalizeClaudeCapabilityModelId(mapped) : selected;
+  const configured = !!(route || mapped);
+  const capabilities = resolveClaudeCapabilities(rules, id, configured);
+  return { id, configured, capabilities };
 }
 
-/** CLAUDE_CODE_MODEL_CAPABILITIES: given by a local gateway for custom model ids. */
-function resolveClaudeCapabilities(selectedModel?: string): ClaudeCapabilityLevels {
-  const rules = parseClaudeModelCapabilities(readClaudeModelMapping().modelCapabilities);
-  if (rules.length === 0) return undefined;
-  const ids = capabilityModelIds(selectedModel);
-  if (ids.length === 0) return undefined;
+function resolveClaudeCapabilities(
+  rules: ClaudeCapabilityRule[], id: string, configured: boolean,
+): ClaudeCapabilityLevels {
+  if (!id || !rules.length) return undefined;
   const flags: Partial<Record<ClaudeCapabilityFlag, boolean>> = {};
   let matched = false;
   for (const rule of rules) {
-    if (!ids.some(id => capabilityRuleMatches(rule, id))) continue;
+    if (!capabilityRuleMatches(rule, id)) continue;
     matched = true;
     for (const { flag, enabled } of rule.flags) flags[flag] = enabled;
   }
@@ -167,10 +142,12 @@ function resolveClaudeCapabilities(selectedModel?: string): ClaudeCapabilityLeve
   if (flags.effort === true) {
     for (const level of BASE_CAPABILITY_LEVELS) levels.add(level);
   } else if (!Object.values(flags).some(Boolean)) {
-    // Only disables declared: keep the model's native levels minus those flags.
+    // Negative flags can subtract from a known baseline, never grant support.
+    const customRoute = configured && !id.startsWith('claude-');
+    if (!customRoute && !EFFORT_SUPPORTED_CLAUDE_MODELS.has(id)) return null;
     for (const level of BASE_CAPABILITY_LEVELS) levels.add(level);
-    if (XHIGH_EFFORT_CLAUDE_MODELS.has(ids[0])) levels.add('xhigh');
-    if (MAX_EFFORT_CLAUDE_MODELS.has(ids[0])) levels.add('max');
+    if (customRoute || XHIGH_EFFORT_CLAUDE_MODELS.has(id)) levels.add('xhigh');
+    if (customRoute || MAX_EFFORT_CLAUDE_MODELS.has(id)) levels.add('max');
   }
   for (const flag of Object.keys(flags) as ClaudeCapabilityFlag[]) {
     const level = FLAG_LEVEL[flag];
@@ -181,17 +158,15 @@ function resolveClaudeCapabilities(selectedModel?: string): ClaudeCapabilityLeve
   return levels.size > 0 ? levels : null;
 }
 
+/** Only an explicit disable suppresses the backend's stored per-session default. */
+export function claudeEffortSupport(selectedModel?: string): 'enabled' | 'disabled' | 'unknown' {
+  const { id, configured, capabilities } = resolveClaudeEffortModel(selectedModel);
+  if (capabilities === null) return 'disabled';
+  return configured || capabilities || EFFORT_SUPPORTED_CLAUDE_MODELS.has(id) ? 'enabled' : 'unknown';
+}
+
 export function claudeModelAllowsEffort(selectedModel?: string): boolean {
-  const capabilities = resolveClaudeCapabilities(selectedModel);
-  if (capabilities === null) return false;
-  const { id, gateway } = resolveClaudeEffortModel(selectedModel);
-  // cc-switch routes, configured mappings and gateway-declared capabilities are
-  // user-controlled. Forward the selected effort rather than infer capabilities
-  // from a client-side alias.
-  return gateway
-    || hasConfiguredClaudeMapping(selectedModel)
-    || capabilities !== undefined
-    || EFFORT_SUPPORTED_CLAUDE_MODELS.has(id);
+  return claudeEffortSupport(selectedModel) === 'enabled';
 }
 
 export function isReasoningVisible(currentProvider?: string, selectedModel?: string): boolean {
@@ -239,9 +214,7 @@ export function getAvailableReasoningLevels(
   supportedReasoningEfforts?: readonly string[],
 ): ReasoningInfo[] {
   const ompLevelIds = currentProvider === 'omp' ? resolveOmpLevelIds(selectedModel, ompCatalog) : null;
-  const { id: claudeModel, gateway } = resolveClaudeEffortModel(selectedModel);
-  const configuredEffort = gateway || (currentProvider === 'claude' && hasConfiguredClaudeMapping(selectedModel));
-  const claudeCapabilities = currentProvider === 'claude' ? resolveClaudeCapabilities(selectedModel) : undefined;
+  const claude = currentProvider === 'claude' ? resolveClaudeEffortModel(selectedModel) : undefined;
   return REASONING_LEVELS.filter((level) => {
     // Ultra is a native Codex delegation effort, never a Claude effort alias.
     // The live model catalog is authoritative (even within a model family).
@@ -259,24 +232,24 @@ export function getAvailableReasoningLevels(
       return ompLevelIds.has(level.id);
     }
     // An omp model the catalog does not describe gets what the other CLI providers get.
-    if (currentProvider !== 'claude') {
+    if (!claude) {
       return level.id !== 'max';
     }
-    if (claudeCapabilities === null) return false;
-    if (claudeCapabilities) {
-      return claudeCapabilities.has(level.id);
+    if (claude.capabilities === null) return false;
+    if (claude.capabilities) {
+      return claude.capabilities.has(level.id);
     }
-    if (configuredEffort) {
+    if (claude.configured) {
       return true;
     }
     if (!selectedModel) {
       return true;
     }
     if (level.id === 'xhigh') {
-      return XHIGH_EFFORT_CLAUDE_MODELS.has(claudeModel);
+      return XHIGH_EFFORT_CLAUDE_MODELS.has(claude.id);
     }
     if (level.id === 'max') {
-      return MAX_EFFORT_CLAUDE_MODELS.has(claudeModel);
+      return MAX_EFFORT_CLAUDE_MODELS.has(claude.id);
     }
     return true;
   });
@@ -324,7 +297,10 @@ export function useReasoningEffortGuard(
 } {
   const isVisible = isReasoningVisible(currentProvider, selectedModel);
   const mappingPending = useSyncExternalStore(subscribeClaudeModelMappingPending, getClaudeModelMappingPending);
-  const capabilitiesPending = currentProvider === 'claude' && mappingPending;
+  const supplier = useSessionSupplier();
+  // A history switch can render before the previous mapping is cleared.
+  const capabilitiesPending = currentProvider === 'claude'
+    && (mappingPending || (supplier !== null && !supplier.bindingToken));
   // Mapping changes can keep the same Sonnet/Opus alias. Re-evaluate on every
   // render so switching cc-switch modes does not retain an old filtered list.
   const availableLevels = getAvailableReasoningLevels(currentProvider, selectedModel, ompCatalog, supportedReasoningEfforts);
@@ -349,13 +325,14 @@ export function useReasoningEffortGuard(
 
   useEffect(() => {
     if (awaitingUltraCapability || capabilitiesPending || isOmp || !isVisible
+      || (currentProvider === 'claude' && getClaudeModelMappingPending())
       || availableLevels.some((level) => level.id === value)) {
       return;
     }
     if (currentLevel) {
       onChange(currentLevel.id);
     }
-  }, [availableLevels, awaitingUltraCapability, capabilitiesPending, currentLevel, isOmp, isVisible, onChange, value]);
+  }, [availableLevels, awaitingUltraCapability, capabilitiesPending, currentLevel, currentProvider, isOmp, isVisible, onChange, value]);
 
   return { isVisible, availableLevels, currentLevel };
 }

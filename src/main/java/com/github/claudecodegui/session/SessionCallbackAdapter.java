@@ -494,21 +494,24 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         jsTarget.callJavaScript("onCodexRuntimeEvent", JsUtils.escapeJs(eventJson));
     }
 
+    /** Preserve the title as JSON text before escaping the callback argument for JavaScript. */
     @Override
     public void onClaudeHistoryPageInfo(String sessionId, int fromTurn, int totalTurns, boolean hasMore, boolean cursorReset, String sessionTitle) {
-        if (isInactive()) {
+        if (this.isInactive()) {
             return;
         }
         ApplicationManager.getApplication().invokeLater(() -> {
-            if (isInactive()) {
+            if (this.isInactive()) {
                 return;
             }
-            String titleJson = sessionTitle != null ? "\"" + JsUtils.escapeJs(sessionTitle) + "\"" : "null";
-            String json = String.format(
-                "{\"sessionId\":\"%s\",\"fromTurn\":%d,\"totalTurns\":%d,\"hasMore\":%b,\"cursorReset\":%b,\"sessionTitle\":%s}",
-                JsUtils.escapeJs(sessionId), fromTurn, totalTurns, hasMore, cursorReset, titleJson
-            );
-            jsTarget.callJavaScript("claudeHistoryPageInfo", JsUtils.escapeJs(json));
+            JsonObject page = new JsonObject();
+            page.addProperty("sessionId", sessionId);
+            page.addProperty("fromTurn", fromTurn);
+            page.addProperty("totalTurns", totalTurns);
+            page.addProperty("hasMore", hasMore);
+            page.addProperty("cursorReset", cursorReset);
+            page.addProperty("sessionTitle", sessionTitle);
+            this.jsTarget.callJavaScript("claudeHistoryPageInfo", JsUtils.escapeJs(page.toString()));
         });
     }
 

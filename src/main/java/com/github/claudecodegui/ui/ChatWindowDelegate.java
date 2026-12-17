@@ -10,6 +10,7 @@ import com.github.claudecodegui.settings.SessionSupplierCatalog;
 import com.github.claudecodegui.handler.AgentHandler;
 import com.github.claudecodegui.handler.ClipboardHandler;
 import com.github.claudecodegui.handler.ContextHandler;
+import com.github.claudecodegui.handler.SideQuestionHandler;
 import com.github.claudecodegui.handler.CodexInteractionHandler;
 import com.github.claudecodegui.handler.CodexNativeDataHandler;
 import com.github.claudecodegui.handler.CodexWorkspaceDiffHandler;
@@ -38,6 +39,7 @@ import com.github.claudecodegui.handler.provider.gemini.GeminiPlanUsageHandler;
 import com.github.claudecodegui.handler.provider.grok.GrokPlanUsageHandler;
 import com.github.claudecodegui.handler.provider.omp.OmpApprovalModeHandler;
 import com.github.claudecodegui.handler.provider.omp.OmpPlanUsageHandler;
+import com.github.claudecodegui.handler.QueueRecoveryHandler;
 import com.github.claudecodegui.handler.RewindHandler;
 import com.github.claudecodegui.handler.SessionHandler;
 import com.github.claudecodegui.handler.SettingsHandler;
@@ -212,6 +214,7 @@ public class ChatWindowDelegate {
     // Reference to the SettingsHandler for clean theme-callback unregistration on dispose.
     private com.github.claudecodegui.handler.SettingsHandler settingsHandler;
     private volatile ClipboardHandler clipboardHandler;
+    private QueueRecoveryHandler queueRecoveryHandler;
 
     public ChatWindowDelegate(DelegateHost host) {
         this(host, runnable -> ApplicationManager.getApplication().invokeLater(runnable));
@@ -687,6 +690,9 @@ public class ChatWindowDelegate {
         messageDispatcher.registerHandler(new SessionHandler(handlerContext,
                 () -> host.getPermissionHandler().clearPendingRequests()));
         messageDispatcher.registerHandler(new ContextHandler(handlerContext));
+        messageDispatcher.registerHandler(new SideQuestionHandler(handlerContext));
+        queueRecoveryHandler = new QueueRecoveryHandler(handlerContext);
+        messageDispatcher.registerHandler(queueRecoveryHandler);
         messageDispatcher.registerHandler(new FileExportHandler(handlerContext));
         messageDispatcher.registerHandler(new DiffHandler(handlerContext));
         messageDispatcher.registerHandler(new PromptEnhancerHandler(handlerContext));
@@ -950,6 +956,7 @@ public class ChatWindowDelegate {
         ClaudeSession session = request.session();
         MessageCallback callback = request.callback();
         if (host.isDisposed() || host.getSession() != session) {
+            request.target().dispose();
             return;
         }
         host.callJavaScript("addUserMessage", JsUtils.escapeJs(request.prompt()));
@@ -960,6 +967,7 @@ public class ChatWindowDelegate {
         send.whenComplete((ignored, failure) -> uiScheduler.accept(() -> {
             if (host.isDisposed() || host.getSession() != session || !session.getState().isCurrentTurn(owner)
                     || session.isManuallyInterrupted()) {
+                request.target().dispose();
                 return;
             }
             if (failure != null) {
@@ -968,6 +976,7 @@ public class ChatWindowDelegate {
             }
             if (session.getError() != null) {
                 // The session already notified the user about the failure.
+                request.target().dispose();
                 return;
             }
             if (!request.target().isCurrent()) {
@@ -975,11 +984,12 @@ public class ChatWindowDelegate {
                 return;
             }
             List<ClaudeSession.Message> messages = session.getMessages();
-            if (!messages.isEmpty()) {
-                ClaudeSession.Message last = messages.get(messages.size() - 1);
-                if (last.type == ClaudeSession.Message.Type.ASSISTANT && last.content != null) {
-                    callback.onComplete(SDKResult.success(last.content));
-                }
+            ClaudeSession.Message last = messages.isEmpty() ? null : messages.get(messages.size() - 1);
+            if (last != null && last.type == ClaudeSession.Message.Type.ASSISTANT && last.content != null) {
+                // QuickFixService releases the marker once the user applies or cancels.
+                callback.onComplete(SDKResult.success(last.content));
+            } else {
+                request.target().dispose();
             }
         }));
     }
@@ -1273,6 +1283,10 @@ public class ChatWindowDelegate {
                 observedExecutionOwner.setExecutionChangeListener(null);
                 observedExecutionOwner = null;
             }
+        }
+        if (queueRecoveryHandler != null) {
+            queueRecoveryHandler.dispose();
+            queueRecoveryHandler = null;
         }
         ClipboardHandler handler = this.clipboardHandler;
         this.clipboardHandler = null;

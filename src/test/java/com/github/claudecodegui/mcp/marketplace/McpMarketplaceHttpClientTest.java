@@ -13,6 +13,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class McpMarketplaceHttpClientTest {
 
+    @Test
+    public void preservesEncodedCursorsAndReportsBadUrlsAsIoFailures() throws IOException {
+        String url = "https://example.org/servers?cursor=a%2Bb%3D";
+        Assert.assertEquals(url, McpMarketplaceHttpClient.parseUrl(url).toExternalForm());
+        Assert.assertThrows(IOException.class, () -> McpMarketplaceHttpClient.parseUrl("/servers"));
+        Assert.assertThrows(IOException.class, () -> McpMarketplaceHttpClient.parseUrl("https://bad host/"));
+    }
+
     private Path tempDir() throws IOException {
         return Files.createTempDirectory("mcp-cache-test");
     }

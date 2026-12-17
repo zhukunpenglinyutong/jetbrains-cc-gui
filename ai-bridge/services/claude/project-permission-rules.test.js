@@ -226,8 +226,16 @@ test('frontmatter scanning stays fast when every block mentions a granting key',
   }
   const dir = makeProject(files);
   const started = performance.now();
-  projectHasAutoApproveRules(dir);
+  assert.equal(projectHasAutoApproveRules(dir), true, 'duplicate blocks still exhaust the parse budget');
   assert.ok(performance.now() - started < 1000, 'scan took too long');
+});
+
+test('identical frontmatter cannot hide a changed permission on the next scan', () => {
+  const block = '---\nhooks: {}\n---\n';
+  const dir = makeProject({ 'agents/a.md': block, 'agents/b.md': block });
+  assert.equal(projectHasAutoApproveRules(dir), false);
+  fs.writeFileSync(path.join(dir, '.claude/agents/b.md'), '---\nhooks: { PreToolUse: [rule] }\n---\n');
+  assert.equal(projectHasAutoApproveRules(dir), true);
 });
 
 test('frontmatter too large to parse within the limits is not trusted', () => {

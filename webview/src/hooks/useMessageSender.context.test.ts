@@ -27,7 +27,6 @@ describe('useMessageSender - /context command', () => {
     selectedAgent: null,
     sdkStatusLoading: false,
     currentSdkInstalled: true,
-    sentAttachmentsRef: { current: new Map() },
     chatInputRef: { current: null },
     messagesContainerRef: { current: null },
     isUserAtBottomRef: { current: true },
@@ -139,7 +138,7 @@ describe('useMessageSender - /context command', () => {
       act(() => result.current.handleSubmit('wait for capabilities', attachments));
       expect(window.sendToJava).not.toHaveBeenCalled();
       expect(options.setMessages).not.toHaveBeenCalled();
-      expect(options.addToast).toHaveBeenCalledWith(expect.stringContaining('Checking model capabilities'), 'info');
+      expect(options.addToast).not.toHaveBeenCalled();
       expect(result.current.reasoningCapabilitiesUnconfirmed).toBe(true);
 
       act(() => setSessionClaudeModelMappingPending(false));
@@ -150,13 +149,27 @@ describe('useMessageSender - /context command', () => {
       });
 
       window.sendToJava = vi.fn();
-      options.setMessages.mockClear();
+      vi.mocked(options.setMessages).mockClear();
       act(() => setSessionClaudeModelMappingPending(true));
       act(() => result.current.handleSubmit('pending again', attachments));
       expect(window.sendToJava).not.toHaveBeenCalled();
       expect(options.setMessages).not.toHaveBeenCalled();
     } finally {
       act(() => setSessionClaudeModelMappingPending(false));
+    }
+  });
+
+  it.each([false, true])('sends only the routed model effort and explicitly disables per turn (attachments: %s)', withFiles => {
+    const files = withFiles ? [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }] : undefined;
+    const { result } = renderHook(() => useMessageSender(createOptions({
+      reasoningEffort: 'max', selectedModel: 'claude-sonnet-5[1M]',
+    })));
+    for (const [flags, expected] of [['effort,-max_effort', 'high'], ['-effort', 'disabled'], ['effort,max_effort', 'max']]) {
+      window.sendToJava = vi.fn();
+      writeClaudeModelMapping({ sonnet: 'auto/glm', main: 'other',
+        modelCapabilities: `auto/glm=${flags};other=effort,max_effort;claude-sonnet-5=effort,max_effort` });
+      act(() => result.current.handleSubmit('test', files));
+      expect(getBridgePayload(withFiles ? 'send_message_with_attachments' : 'send_message').reasoningEffort).toBe(expected);
     }
   });
 
@@ -174,8 +187,7 @@ describe('useMessageSender - /context command', () => {
       act(() => setSessionClaudeModelMappingPending(true));
       act(() => {
         expect(result.current.sender.handleSubmit(`inspect ${makeQuoteToken(quoteId)}`, attachments)).toBe('blocked');
-        result.current.queue.enqueue(`inspect ${makeQuoteToken(quoteId)}`, attachments,
-          { retryKey: result.current.sender.queueRetryKey });
+        result.current.queue.enqueue(`inspect ${makeQuoteToken(quoteId)}`, attachments);
       });
       expect(result.current.queue.queue).toHaveLength(1);
       expect(window.sendToJava).not.toHaveBeenCalled();
@@ -825,7 +837,6 @@ describe('useMessageSender - steerMessage', () => {
     selectedAgent: null,
     sdkStatusLoading: false,
     currentSdkInstalled: true,
-    sentAttachmentsRef: { current: new Map() },
     chatInputRef: { current: null },
     messagesContainerRef: { current: null },
     isUserAtBottomRef: { current: true },

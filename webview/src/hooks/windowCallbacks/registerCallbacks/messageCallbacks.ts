@@ -15,6 +15,8 @@ import { isStartupHistoryLoadState } from '../../../types/startupHistory';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { historyForProvider } from '../../../utils/historyProvider';
 import { debugError } from '../../../utils/debug';
+import { deepEqual } from '../../../utils/deepEqual';
+import { assistantRaw } from '../../../utils/rawMessage';
 import { advanceTranscriptIdentity, commitPendingSessionTransition, deferSessionTransitionCompletion, flushSessionTransitionCompletion,
   getSessionTransitionPending, isCurrentSessionTransitionCallback, isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
 import {
@@ -26,8 +28,8 @@ import {
   appendOptimisticMessageIfMissing,
   ensureStreamingAssistantInList,
   getRawUuid,
+  getSteerIdOfMessage,
   isCodexMessageSnapshot,
-  isWebviewOnlySteerRow,
   preserveLastAssistantIdentity,
   preserveLatestMessagesOnShrink,
   preserveStreamingAssistantContent,
@@ -35,6 +37,7 @@ import {
   stripDuplicateTrailingToolMessages,
 } from '../messageSync';
 import { clearDeferredTransitionUpdateMessages, releaseSessionTransition } from '../sessionTransition';
+import { alignSteerRows } from '../steerHistory';
 import { isOlderSequence, parseSequence } from '../parseSequence';
 import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstruction';
 import { hasStreamingStructureChanged } from '../streamingStructure';
@@ -42,8 +45,21 @@ import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { registerClaudeFollowUpCallbacks } from './claudeFollowUpCallbacks';
 import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { createStreamingAssistantMessage } from '../../useStreamingMessages';
+import { handleSideQuestionResult } from '../../../utils/sideQuestion';
+import { closeSideQuestion } from '../../../utils/sideQuestionStore';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
+
+function parseMessageSnapshot(json: string): ClaudeMessage[] | null {
+  const rows = JSON.parse(json) as ClaudeMessage[];
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows) {
+    if (row?.type === 'assistant' && typeof row.raw === 'string' && row.raw !== row.content) {
+      row.raw = assistantRaw(row.raw);
+    }
+  }
+  return rows;
+}
 
 export function registerMessageCallbacks(
   options: UseWindowCallbacksOptions,
@@ -329,9 +345,8 @@ export function registerMessageCallbacks(
       // settled turns in the snapshot — the persisted transcript carries
       // neither field, so reloaded sessions lost the duration/token footer.
       // The trailing turn is skipped while streaming: live stamping owns it.
-      const raw = JSON.parse(json) as unknown;
-      if (!Array.isArray(raw)) return;
-      const backendMessages = raw as ClaudeMessage[];
+      const backendMessages = parseMessageSnapshot(json);
+      if (!backendMessages) return;
       if (sequence != null) {
         window.__minAcceptedUpdateSequence = sequence;
       }
@@ -377,7 +392,10 @@ export function registerMessageCallbacks(
           prependedCount > 0
             ? [...prev.slice(0, prependedCount), ...replayMessages]
             : replayMessages,
-          { skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : isStreamingRef.current },
+          {
+            skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : isStreamingRef.current,
+            provider: options.currentProviderRef.current,
+          },
         );
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(parsed[findLastAssistantIndex(parsed)])) {
@@ -394,19 +412,26 @@ export function registerMessageCallbacks(
         }
         // Non-streaming case (or streaming hasn't started yet)
         if (!isStreamingRef.current) {
+          const { previousRows, localRows } = alignSteerRows(prev, parsed);
+          // Synthetic rows created by alignSteerRows lack persisted raw metadata
+          // (uuid, usage), so never let smartMerged return them instead of newMsg.
+          const originalRows = previousRows === prev ? null : new Set(prev);
           // Smart merge: reuse old message objects for performance
           let smartMerged = parsed.map((newMsg, i) => {
-            if (i < prev.length) {
-              const oldMsg = prev[i];
+            if (i < previousRows.length) {
+              const oldMsg = previousRows[i];
               // Preserve frontend-only durationMs across backend updates
               if (typeof oldMsg.durationMs === 'number' && newMsg.type === 'assistant') {
                 newMsg = { ...newMsg, durationMs: oldMsg.durationMs };
               }
-              if (i < parsed.length - 1) {
+              if (!originalRows || originalRows.has(oldMsg)) {
                 if (
                   oldMsg.timestamp === newMsg.timestamp &&
                   oldMsg.type === newMsg.type &&
-                  oldMsg.content === newMsg.content
+                  oldMsg.content === newMsg.content &&
+                  // Text can stay unchanged while history supplies steer flags,
+                  // tool results or usage. Reuse only a complete snapshot match.
+                  deepEqual(oldMsg, newMsg)
                 ) {
                   return oldMsg;
                 }
@@ -416,9 +441,13 @@ export function registerMessageCallbacks(
           });
 
           if (streamingAtDispatch) smartMerged = stampPendingAssistant(smartMerged, turnAtDispatch);
-          smartMerged = preserveLastAssistantIdentity(prev, smartMerged, findLastAssistantIndex);
-          smartMerged = preserveLatestMessagesOnShrink(prev, smartMerged, options.currentProviderRef.current);
-          return finalizeMessageList(prev, appendOptimisticMessageIfMissing(prev, smartMerged));
+          const previousAssistantIdx = findLastAssistantIndex(previousRows);
+          const previousAssistant = previousAssistantIdx >= 0 ? previousRows[previousAssistantIdx] : undefined;
+          if (!originalRows || !previousAssistant || originalRows.has(previousAssistant)) {
+            smartMerged = preserveLastAssistantIdentity(previousRows, smartMerged, findLastAssistantIndex);
+          }
+          smartMerged = preserveLatestMessagesOnShrink(previousRows, smartMerged, options.currentProviderRef.current);
+          return finalizeMessageList(prev, appendOptimisticMessageIfMissing(localRows, smartMerged));
         }
 
         if (findStreamingAssistantIndex(parsed) < 0) {
@@ -505,8 +534,8 @@ export function registerMessageCallbacks(
     if (!Number.isSafeInteger(baseIndex) || baseIndex < 0) return;
 
     try {
-      const tail = JSON.parse(json) as ClaudeMessage[];
-      if (!Array.isArray(tail)) return;
+      const tail = parseMessageSnapshot(json);
+      if (!tail) return;
       if (sequence != null) {
         window.__minAcceptedUpdateSequence = sequence;
       }
@@ -522,31 +551,20 @@ export function registerMessageCallbacks(
         const currentBaseIndex = typeof storedBaseIndex === 'number' && Number.isSafeInteger(storedBaseIndex)
           ? Math.max(0, storedBaseIndex)
           : 0;
-        // Webview-only steer bubbles are not in Java's list, so they must not
-        // consume an index: slicing at baseIndex counted them and dropped the
-        // user's next message after a steer (review round 2, blocker 1).
-        const backendMessageCount = prev
-          .slice(prependedCount)
-          .filter((row) => !isWebviewOnlySteerRow(row)).length;
-        // A tail cannot bridge a missing prefix in an existing full transcript.
-        // Retain it until a complete snapshot arrives; empty pages can start a window.
-        const hasFullPrefix = currentBaseIndex === 0 && baseIndex <= backendMessageCount;
-        const startsTailWindow = baseIndex > 0
-          && (currentBaseIndex > 0 || prev.length === 0);
-        if (!hasFullPrefix && !startsTailWindow && baseIndex > 0) {
-          return prev;
-        }
-        // Translate Java's index into a webview index: local steer bubbles are kept
-        // but consume no backend slot.
-        const prefixLength = hasFullPrefix
-          ? sliceBackendPrefix(prev, prependedCount, baseIndex).length
-          : prependedCount;
-        window.__messageBaseIndex = hasFullPrefix ? 0 : baseIndex;
+        // Count backend slots while locating the splice. Only an empty page
+        // or an existing tail window may start without the full prefix.
+        const fullPrefix = currentBaseIndex === 0
+          ? sliceBackendPrefix(prev, prependedCount, baseIndex, tail)
+          : undefined;
+        if (!fullPrefix && currentBaseIndex === 0 && prev.length > 0) return prev;
+        const prefix = fullPrefix ?? prev.slice(0, prependedCount);
+        const prefixLength = prefix.length;
+        window.__messageBaseIndex = fullPrefix ? 0 : baseIndex;
 
         // A nonempty reply cannot be a duplicate tool-only tail. Leave
         // optimistic sends, structural changes and deferred end updates to
         // the full reconciliation path.
-        if (options.currentProviderRef.current === 'codex' && hasFullPrefix
+        if (options.currentProviderRef.current === 'codex' && fullPrefix
           && tail.length === 1 && prefixLength === prev.length - 1
           && streamingAtDispatch && isStreamingRef.current && turnAtDispatch > 0
           && streamingTurnIdRef.current === turnAtDispatch) {
@@ -560,13 +578,16 @@ export function registerMessageCallbacks(
           }
         }
 
-        let merged = prev.slice(0, prefixLength).concat(tail);
+        let merged = prefix.concat(tail);
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(merged[findLastAssistantIndex(merged)])) {
           return acceptNativeSnapshots(prev, merged, streamingAtDispatch, turnAtDispatch);
         }
 
-        merged = appendOptimisticMessageIfMissing(prev, merged);
+        // A tail can persist just the first of several cuts on the same row.
+        const localRows = tail.some(row => getSteerIdOfMessage(row))
+          ? alignSteerRows(prev, merged).localRows : prev;
+        merged = appendOptimisticMessageIfMissing(localRows, merged);
         if (streamingAtDispatch && !isStreamingRef.current) {
           merged = stampPendingAssistant(merged, turnAtDispatch);
         }
@@ -596,7 +617,7 @@ export function registerMessageCallbacks(
 
         merged = reconstructTurnMetadata(
           merged,
-          { skipTrailingTurn: isStreamingRef.current },
+          { skipTrailingTurn: isStreamingRef.current, provider: options.currentProviderRef.current },
         );
         return finalizeMessageList(prev, merged);
       });
@@ -884,6 +905,7 @@ export function registerMessageCallbacks(
     followUps.clear();
     if (!committedTransition) resetTransientUiState();
     closeContextUsageDialog();
+    closeSideQuestion();
     setMessages([]);
     flushSessionTransitionCompletion();
   };
@@ -915,6 +937,10 @@ export function registerMessageCallbacks(
     if (closeContextUsageDialog(requestId)) {
       addToast(message, 'error');
     }
+  };
+
+  window.onSideQuestionResult = (json: string) => {
+    handleSideQuestionResult(json);
   };
 
   // History load complete callback — triggers Markdown re-rendering

@@ -1,0 +1,1052 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>队列备份提示 · CC GUI 交互设计稿</title>
+<style>
+:root {
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --ink:#212225; --sub:#66696f; --line:#dcdddF; --paper:#f7f7f6;
+  --rust:#a64321; --peach:#fff2eb;
+  color:var(--ink); background:var(--paper); -webkit-font-smoothing:antialiased;
+}
+* {box-sizing:border-box}
+body,h1,h2,p,pre {margin:0}
+body {background:radial-gradient(#777a851e .8px,transparent .95px) center/18px 18px}
+svg {display:block;width:16px;height:16px;flex:none;pointer-events:none}
+button,textarea {font:inherit;color:inherit;background:none;border:0;padding:0}
+button,summary {user-select:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button {display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;border-radius:7px;transition:background .15s ease-out,color .15s ease-out}
+button:disabled {cursor:default;opacity:.5}
+button:active:not(:disabled) {transform:scale(.98)}
+:focus-visible {outline:2px solid #469af6;outline-offset:2px}
+[hidden] {display:none!important}
+.row {display:flex;align-items:center;gap:8px}
+.end {margin-left:auto}
+main {
+  min-height:100vh;min-height:100dvh;padding:28px 32px 92px;
+  display:grid;grid-template-columns:minmax(308px,344px) minmax(390px,460px);
+  justify-content:center;align-items:center;gap:clamp(55px,8vw,128px)
+}
+#inspector {align-self:center}
+.brand {gap:10px;font-size:16px;font-weight:650;letter-spacing:-.35px}
+.brand svg {width:26px;height:26px}
+.brand span {margin-left:3px;padding-left:13px;border-left:1px solid #ccced1;font-size:13px;line-height:16px;letter-spacing:.2px;color:var(--sub);font-weight:450}
+h1 {font-size:clamp(34px,3.2vw,41px);letter-spacing:-1.5px;line-height:1.25;font-weight:680;margin:26px 0 12px}
+.intro,#copy {line-height:1.85;color:#555960;text-wrap:pretty}
+.rule {border-top:1px solid var(--line);margin:23px 0}
+h2 {font-size:17px;font-weight:610;letter-spacing:-.25px}
+#measure {font:500 12px/24px var(--mono);color:var(--rust);background:#f6e7de;padding:0 8px;gap:5px;border-radius:6px}
+#measure svg {width:13px}
+#copy {margin-top:9px;min-height:3.7em}
+.caption {font-size:13px;font-weight:550;margin:26px 0 10px}
+#reset {font-size:12px;font-weight:400;gap:5px;color:var(--sub);height:24px}
+#reset svg {width:13px}
+#reset:hover {color:var(--rust)}
+#scenes {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#scenes button,.action,.utility {
+  background:#fff;border:1px solid #d9dade;box-shadow:0 1px 2px #1e24340a;
+  font-size:13px;border-radius:9px;font-weight:480;
+}
+#scenes button {height:42px;justify-content:flex-start;gap:10px;padding:0 14px}
+#scenes svg {color:var(--sub)}
+#scenes button:hover,.action:not(.primary):hover,.utility:hover {background:#f2f2f1}
+#scenes button[aria-pressed=true] {border-color:#cf7a58;color:var(--rust);background:var(--peach);font-weight:560}
+#scenes button[aria-pressed=true] svg {color:inherit}
+#scenes button[aria-pressed=true]:after {content:"";width:6px;height:6px;border-radius:50%;margin-left:auto;background:#c4613c}
+#actions {margin-top:18px;gap:9px}
+#actions.off {visibility:hidden}
+#inspector:has(#actions.off) #tip {transform:translateY(-60px)}
+.action {flex:1;height:42px;font-size:14px}
+.primary {color:white;background:#242527;border-color:#242527}
+.primary:hover {background:#3b3c3f}
+#tip {margin-top:12px;font-size:12px;line-height:1.75;color:var(--sub);min-height:3.5em}
+#preview {width:100%;min-width:0;align-self:center;justify-self:center}
+#tools {margin:0 auto 13px;justify-content:space-between;gap:6px}
+.segment {padding:3px;background:#e7e7e6;border-radius:9px;gap:1px}
+.segment button {font-size:12px;height:28px;padding:0 12px;color:#65676d;border-radius:6px;font-weight:500}
+.segment button[aria-pressed=true] {background:white;color:var(--ink);box-shadow:0 1px 3px #14151a1f}
+.segment button:hover {color:var(--ink)}
+.utility {padding:0 10px;height:32px;font-size:12px;gap:5px;border-radius:8px}
+.utility svg {width:15px}
+#theme {width:32px;padding:0}
+#stage {margin:auto;width:100%}
+#preview.narrow #stage,#preview.narrow #tools {max-width:320px}
+#preview.narrow .segment button {padding:0 9px}
+
+/* Chat panel */
+#ide {
+  --bg:#1e1e1e;--card:#252526;--rail:#2f2f2f;--border:#3e3e42;--subtle:#363639;
+  --text:#e1e1e4;--dim:#a4a5ab;--hover:#3a3a3d;--faint:#858585;
+  --blue:#007fd4;--link:#8fc2ff;--green:#86d89b;--warning:#ffcb81;
+  --alert:#372e22;--info:#242f40;--bubble:#303033;--shadow:#0005;
+  --row:#252526;--queue:#2f2f2f;--red:#ffa797;--check:#4caf50;
+  --add:#233829;--del:#402629;--send:#ececef;
+  container-type:inline-size;position:relative;width:100%;height:clamp(564px,calc(100dvh - 166px),670px);
+  border:1px solid #191919;border-radius:15px;overflow:hidden;display:flex;flex-direction:column;
+  color:var(--text);background:var(--bg);text-align:left;color-scheme:dark;
+  box-shadow:0 24px 56px -20px #2629344d,0 6px 12px -5px #23273028;
+}
+#preview.light #ide {
+  --bg:#fff;--card:#f5f5f5;--rail:#f0f0f0;--border:#d0d0d0;--subtle:#e6e6e6;
+  --text:#272729;--dim:#63656b;--hover:#e4e4e4;--faint:#666;
+  --blue:#0078d4;--link:#1462a6;--green:#216b39;--warning:#8b5005;
+  --alert:#fff5e4;--info:#f0f6ff;--bubble:#f1f2f5;--shadow:#12173022;
+  --row:#fff;--queue:#f5f5f5;--red:#ab3530;--check:#107c10;
+  --add:#e4f5e6;--del:#fee9e9;--send:#212328;color-scheme:light;border-color:#d1d1d3;
+}
+#ide header {padding:0 16px;height:45px;flex:none;background:var(--card);border-bottom:1px solid var(--subtle);font-weight:570;font-size:13px}
+header svg {color:var(--dim)}
+header .end {font:11px var(--mono);color:var(--dim);gap:4px}
+header .end svg {width:13px}
+.feed {flex:1;min-height:0;padding:16px 18px 6px;overflow:auto;font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+#ide * {scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.prompt {width:fit-content;max-width:91%;margin-left:auto;background:var(--bubble);border:1px solid var(--subtle);padding:8px 13px;border-radius:13px 13px 4px 13px;white-space:pre-wrap}
+.agent {margin:14px 0 6px;font-size:13px;font-weight:600}
+.agent svg {width:18px;height:18px}
+.agent small,.execution,.status {color:var(--dim);font-weight:400;font-size:12px}
+details {margin:10px 0;background:var(--card);border-radius:9px;border:1px solid var(--subtle);overflow:hidden}
+summary {list-style:none;padding:8px 11px;font:12px var(--mono)}
+summary::-webkit-details-marker {display:none}
+summary:hover {background:var(--hover)}
+summary svg {width:15px;color:var(--link)}
+summary svg:first-child {width:13px;color:var(--dim);transition:transform .16s ease-out}
+details[open] summary svg:first-child {transform:rotate(90deg)}
+.diff {font:12px/1.65 var(--mono);overflow-x:auto;padding:4px 0;background:var(--bg);border-top:1px solid var(--subtle)}
+.diff div {white-space:pre;min-width:100%;width:fit-content;padding:0 10px}
+.diff span {display:inline-block;color:var(--dim);font-size:11px;width:29px;margin-right:9px}
+.add {color:var(--green)}.del {color:var(--red)}
+.diff .add {background:var(--add)}.diff .del {background:var(--del)}
+.execution {margin:10px 0 3px;gap:6px}
+.execution svg {width:14px}
+.spin {animation:spin 1.15s linear infinite;color:var(--link)}
+@keyframes spin {to {transform:rotate(360deg)}}
+.status {gap:0;flex:none;height:33px;margin:6px 16px 9px;background:var(--card);border:1px solid var(--subtle);border-radius:8px}
+.status span {flex:1;justify-content:center;gap:6px;line-height:15px}
+.status span+span {border-left:1px solid var(--border)}
+.status svg {width:14px}
+.status small {font:11px var(--mono)}
+.composer {flex:none;border-top:1px solid var(--subtle);padding:9px 8px 8px;font-size:12px}
+.box {border:1px solid var(--border);border-radius:11px;background:var(--bg);overflow:hidden}
+.box:has(textarea:focus) {border-color:var(--blue)}
+.queue {background:var(--queue);padding:8px 12px;display:flex;flex-direction:column;gap:4px;max-height:120px;overflow-y:auto;border-bottom:1px solid var(--border)}
+.queue:empty,.notice:empty {display:none}
+.item {background:var(--row);padding:4px 8px;border:1px solid var(--border);border-radius:4px;min-height:28px;gap:8px;line-height:18px}
+.item .label {flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--text)}
+.number {flex:none;background:var(--blue);border-radius:50%;color:white;width:18px;font-size:10px;line-height:18px;font-weight:600;text-align:center}
+.item button {width:18px;height:18px;color:var(--dim);border-radius:4px;flex:none}
+.item button svg {width:13px;height:13px}
+.item button:hover {background:var(--blue);color:white}
+.item button[data-do=remove]:hover {background:#bf3d35}
+.item .grip {width:12px;margin:0 -4px;touch-action:none;cursor:grab}
+.item .grip:hover {background:var(--hover);color:var(--text)}
+.dragging {opacity:.48}.target {border:1px dashed var(--link)}
+.context {background:var(--rail);padding:0 11px;height:30px;gap:7px;color:var(--dim);font-size:11px;white-space:nowrap}
+.context svg {width:14px}
+.file {border-left:1px solid var(--border);padding-left:9px;gap:4px;min-width:0}
+.file span {text-overflow:ellipsis;overflow:hidden}
+.ring {width:12px;height:12px;border-radius:50%;border:1.6px solid var(--faint);border-right-color:var(--link);margin-left:3px;flex:none}
+.context .end {gap:4px}
+.context .end .ring {border-color:var(--link);border-top-color:var(--faint)}
+textarea {display:block;width:100%;resize:none;height:60px;padding:10px 11px;outline:none;font-size:13px;line-height:1.55}
+textarea::placeholder {color:var(--dim)}
+.toolbar {padding:1px 9px 9px;gap:13px;color:var(--dim)}
+.toolbar span {gap:4px}
+.toolbar svg {width:15px}
+.toolbar span svg:last-child {width:12px}
+#submit {background:var(--send);color:var(--bg);width:27px;height:27px;border-radius:50%}
+#submit:disabled {color:var(--dim);background:var(--border);opacity:1}
+#submit:hover:not(:disabled) {background:var(--link)}
+
+/* The original notice sits outside the input box. */
+.original {margin-bottom:12px;padding:10px 12px;border:1px solid var(--border);background:var(--card);border-radius:6px;line-height:1.5}
+.original.compact {padding:4px 8px;border-color:transparent;background:none;color:var(--faint);font-size:11px}
+.compact svg {width:13px;height:13px;color:var(--check)}
+.compact .spin {color:var(--blue);width:16px;height:16px}
+.original.warn {border-color:var(--warning)}
+.original .headline {flex:1 1 160px}
+.original .headline small {display:block;color:var(--dim);font-size:11px}
+.original .group {gap:10px 12px}
+.original .actions button {height:28px;font-size:11px}
+.original .review {border-top:1px solid var(--border);padding-top:7px;margin-top:8px}
+.original .review small {color:var(--warning)}
+.original .review .group {gap:4px}
+
+/* Shared actionable states, anchored to the queue. */
+.notice {background:var(--info);padding:7px 10px;line-height:1.55;border-bottom:1px solid var(--border)}
+.notice.warn {background:var(--alert)}
+.group {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.headline {flex:1 1 auto;min-width:0;font-weight:500;gap:6px;overflow-wrap:anywhere}
+.headline svg {color:var(--link);width:15px}
+.warn .headline svg,.warn .review svg {color:var(--warning)}
+.actions {margin-left:auto;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+.actions button,dialog button {font-weight:500;background:var(--row);padding:3px 9px;border:1px solid var(--border);color:var(--text);border-radius:5px;min-height:26px}
+.actions button:hover,dialog button:hover {background:var(--hover)}
+.actions .cta,dialog .cta {background:#006fb9;color:white;border-color:transparent}
+.actions .cta:hover,dialog .cta:hover {background:#007fd4}
+.actions button svg {width:13px;height:13px}
+.actions .quiet {background:transparent;border-color:transparent;color:var(--dim)}
+.actions .quiet:hover {color:var(--red);background:var(--del)}
+.review {padding:6px 0 1px}
+.review+.review {border-top:1px solid var(--border);margin-top:5px}
+.review small {display:block;color:var(--dim);font-size:11px}
+.review .subject {overflow-wrap:anywhere}
+.review .group {gap:5px}
+.review-list {max-height:166px;overflow-y:auto}
+#detail {color:var(--dim);height:24px;width:26px;flex:none;border-radius:5px}
+#detail:hover,#detail[aria-expanded=true] {background:var(--hover);color:var(--text)}
+#detail svg {width:16px}
+#popover {position:absolute;z-index:2;padding:11px 13px;border-radius:9px;border:1px solid var(--border);background:var(--card);box-shadow:0 4px 20px var(--shadow);bottom:131px;left:18px;max-width:calc(100% - 36px);animation:appear .16s ease-out}
+#popover p {color:var(--dim);margin-top:3px}
+#flash {gap:5px;animation:appear .16s ease-out;color:var(--text);font-weight:500}
+#flash svg {color:var(--dim)}
+#flash.out {opacity:0;transition:opacity .18s ease-out}
+@keyframes appear {from {opacity:0;transform:translateY(3px)}}
+dialog {position:absolute;margin:auto;border-radius:12px;background:var(--card);box-shadow:0 8px 38px var(--shadow);color:var(--text);border:1px solid var(--border);max-width:min(320px,calc(100% - 36px));padding:18px;font-size:13px}
+dialog::backdrop {background:#10131852}
+dialog strong {font-size:15px}
+dialog p {margin:8px 0 18px;color:var(--dim);overflow-wrap:anywhere}
+dialog form {justify-content:end}
+dialog button {padding:5px 12px}
+dialog .danger,dialog .danger:hover {background:#b53232;color:white;border-color:transparent}
+
+@container (max-width:360px) {
+  .feed {padding:13px 12px 6px;font-size:13px}
+  #ide header {padding:0 12px}
+  header .end,.status small,.context .count {display:none}
+  .status {margin-inline:10px}
+  .diff {font-size:11px}
+  .diff div {padding:0 6px}
+  .diff span {width:21px;margin-right:4px}
+  .queue {padding:7px 8px}
+  .item {gap:6px;padding-inline:6px}
+  .context {gap:5px;padding-inline:8px}
+  .context .file {padding-left:6px}
+  .actions button {padding-inline:7px}
+  .notice .actions {gap:2px}
+  .notice {padding:6px 8px}
+  .review-list {max-height:144px}
+}
+@media(max-width:835px), (max-height:815px) {
+  .feed {padding:11px 14px 4px;font-size:13px;line-height:1.65}
+  .prompt {padding:6px 11px}
+  .agent {margin:9px 0 4px}
+  .explanation {display:none}
+  details {margin:8px 0}
+  .execution {margin:8px 0 2px}
+}
+@media(max-width:835px) {
+  main {grid-template-columns:minmax(0,460px);gap:10px;padding:16px 12px 92px;align-content:start}
+  #inspector {display:contents}
+  .brand,h1,.caption {grid-area:1/1}
+  .brand {font-size:14px;gap:6px;justify-self:start}
+  .brand svg {width:21px;height:21px}
+  .brand span,.rule {display:none}
+  h1 {font-size:16px;letter-spacing:-.3px;line-height:18px;padding-left:11px;margin:0 0 0 88px;border-left:1px solid #d0d0d0}
+  .caption {justify-self:end;font-size:0;margin:0}
+  #scenes {grid-row:2}
+  #preview {grid-row:3}
+  #actions {grid-row:4}
+  #inspector>div:has(h2) {grid-row:5;margin-top:72px}
+  #copy {grid-row:6;min-height:0;margin-top:0}
+  #tip {grid-row:7}
+  .intro {grid-row:8;border-top:1px solid var(--line);padding-top:10px}
+  .intro,#copy {font-size:13px;line-height:1.6}
+  h2 {font-size:15px}
+  #scenes {grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+  #scenes button {justify-content:center;height:33px;font-size:12px;border-radius:7px;padding:0;gap:4px}
+  #scenes button[aria-pressed=true]:after {display:none}
+  #actions {margin-top:2px}
+  #actions.off {display:none}
+  #inspector:has(#actions.off) #tip {transform:none}
+  #inspector:has(#actions.off)>div:has(h2) {margin-top:114px}
+  .action {font-size:13px;height:34px}
+  #tip {min-height:0;margin-top:0}
+  #tools {margin-bottom:9px}
+  #ide {height:clamp(436px,calc(100dvh - 273px),624px)}
+  .composer {max-height:calc(100% - 94px);overflow:auto}
+  .review-list {max-height:125px}
+}
+@media(max-width:396px) {
+  #scenes svg {display:none}
+  .segment button,#preview.narrow .segment button {padding:0 7px}
+  .utility {padding:0 7px}
+  #tools .row.end {gap:5px}
+}
+@media(max-width:344px) {#width {display:none}}
+@media(prefers-reduced-motion:reduce) {
+  *,*::before,*::after {animation:none!important;transition:none!important}
+}
+.proto-picker {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.82);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
+    0 8px 24px rgba(0, 0, 0, 0.24),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.proto-picker-highlight {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* The slide is enabled only after first paint (data-ready), so load doesn't animate. */
+.proto-picker[data-ready] .proto-picker-highlight {
+  transition:
+    transform 250ms cubic-bezier(0.23, 1, 0.32, 1),
+    width 250ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-picker[data-ready] .proto-picker-highlight { transition: none; }
+}
+
+.proto-picker-item {
+  position: relative; /* sits above the highlight */
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color 150ms ease-out,
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .proto-picker-item:hover {
+    color: rgba(255, 255, 255, 0.85);
+  }
+}
+
+.proto-picker-item:active {
+  transform: scale(0.97);
+}
+
+.proto-picker-item:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: 2px;
+}
+
+.proto-picker-item[data-active] {
+  color: #fff;
+}
+
+.proto-picker-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.proto-picker-replay {
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+.proto-picker[data-position="top"] {
+  bottom: auto;
+  top: 24px;
+}
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="i-OpenAI" fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></symbol>
+<symbol id="i-Brand" viewBox="0 0 497 497" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#clip0_331_340)">
+<rect width="496.468" height="496.468" fill="#C66F4F"/>
+<path d="M224.217 195.714L255.96 250.854H130.17L99.0654 195.714H224.217Z" fill="#E8C5B9"/>
+<path d="M382.133 141.281L350.727 195.714H287.812L319.218 141.281H382.133Z" fill="#9D4C2F"/>
+<path d="M413.896 305.993H287.812L319.626 250.854H444.999L413.896 305.993Z" fill="#9D4C2F"/>
+<path d="M318.779 360.425L287.322 414.858L256.001 360.451L287.433 305.974L318.779 360.425Z" fill="white"/>
+<path d="M287.58 305.992H287.559L224.543 415.211H161.628L224.644 305.992H99.0654L130.17 250.854H255.838L287.58 305.992Z" fill="#9D4C2F"/>
+<path d="M224.096 195.714H161.302L130.17 141.635L161.628 87.2026L224.096 195.714Z" fill="white"/>
+<path d="M319.93 141.281L256.71 250.853H193.085L288.119 86.1421L319.93 141.281Z" fill="white"/>
+<path d="M224.896 87.2026L256.012 141.254L224.52 195.837L161.98 87.2026H224.896Z" fill="#E8C5B9"/>
+<path d="M161.981 415.21L130.17 360.072L161.373 305.992H224.997L161.981 415.21Z" fill="white"/>
+<path d="M413.496 195.714L444.601 250.853H318.606L381.686 360.425H318.77L256.001 251.392L288.126 195.714H413.496Z" fill="#E8C5B9"/>
+<path d="M287.812 86.1421H350.727L382.538 141.281H319.623L287.812 86.1421Z" fill="#E8C5B9"/>
+<path d="M381.832 360.425H318.917L287.105 415.565H350.021L381.832 360.425Z" fill="#9D4C2F"/>
+<path d="M99.0654 195.714L67.6077 250.2L99.4542 305.319L130.912 250.833L99.0654 195.714Z" fill="white"/>
+</g>
+<defs>
+<clipPath id="clip0_331_340">
+<rect width="496.468" height="496.468" rx="80" fill="white"/>
+</clipPath>
+</defs>
+</symbol>
+<!--
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2025.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The MIT License (MIT) (for portions derived from Feather)
+
+Copyright (c) 2013-2023 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+<symbol id="i-RotateCcw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></symbol>
+<symbol id="i-ListOrdered" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5h10"></path><path d="M11 12h10"></path><path d="M11 19h10"></path><path d="M4 4h1v5"></path><path d="M4 9h2"></path><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"></path></symbol>
+<symbol id="i-TriangleAlert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></symbol>
+<symbol id="i-History" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></symbol>
+<symbol id="i-ListChecks" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"></path><path d="M13 12h8"></path><path d="M13 19h8"></path><path d="m3 17 2 2 4-4"></path><path d="m3 7 2 2 4-4"></path></symbol>
+<symbol id="i-Plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol>
+<symbol id="i-CheckCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path></symbol>
+<symbol id="i-MessageSquare" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"></path></symbol>
+<symbol id="i-GitBranch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol>
+<symbol id="i-ChevronRight" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></symbol>
+<symbol id="i-FileCode2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.15V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-3.35"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="m5 16-3 3 3 3"></path><path d="m9 22 3-3-3-3"></path></symbol>
+<symbol id="i-Bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></symbol>
+<symbol id="i-Pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></symbol>
+<symbol id="i-Paperclip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"></path></symbol>
+<symbol id="i-File" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path></symbol>
+<symbol id="i-HardDrive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="2" y1="12" y2="12"></line><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path><line x1="6" x2="6.01" y1="16" y2="16"></line><line x1="10" x2="10.01" y1="16" y2="16"></line></symbol>
+<symbol id="i-ChevronDown" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></symbol>
+<symbol id="i-ArrowUp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></symbol>
+<symbol id="i-ArrowRight" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+<symbol id="i-Maximize2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"></path><path d="m21 3-7 7"></path><path d="m3 21 7-7"></path><path d="M9 21H3v-6"></path></symbol>
+<symbol id="i-Minimize2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m14 10 7-7"></path><path d="M20 10h-6V4"></path><path d="m3 21 7-7"></path><path d="M4 14h6v6"></path></symbol>
+<symbol id="i-Moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path></symbol>
+<symbol id="i-Sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
+<symbol id="i-Trash2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></symbol>
+<symbol id="i-Pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="3" width="5" height="18" rx="1"></rect><rect x="5" y="3" width="5" height="18" rx="1"></rect></symbol>
+<symbol id="i-Play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"></path></symbol>
+<symbol id="i-Check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="i-LoaderCircle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></symbol>
+<symbol id="i-GripVertical" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="12" r="1"></circle><circle cx="9" cy="5" r="1"></circle><circle cx="9" cy="19" r="1"></circle><circle cx="15" cy="12" r="1"></circle><circle cx="15" cy="5" r="1"></circle><circle cx="15" cy="19" r="1"></circle></symbol>
+<symbol id="i-X" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></symbol>
+<symbol id="i-CircleCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+</svg>
+<main>
+  <section id="inspector" aria-label="设计说明和模拟场景">
+    <div class="brand row"><svg aria-hidden="true"><use href="#i-Brand"/></svg>CC GUI <span>交互设计稿</span></div>
+    <h1>队列备份提示</h1>
+    <p class="intro">「队列已备份」一直占着输入框上方的一行。<br>消息还在排队，绿勾却容易让人以为已经发出。</p>
+    <div class="rule"></div>
+    <div class="row"><h2 id="name"></h2><span id="measure" class="row end"></span></div>
+    <p id="copy"></p>
+    <div class="caption row">模拟场景<button id="reset" class="end"><svg aria-hidden="true"><use href="#i-RotateCcw"/></svg>重置</button></div>
+    <div id="scenes" role="group" aria-label="模拟场景">
+      <button data-scene="normal"><svg aria-hidden="true"><use href="#i-ListOrdered"/></svg>正常排队</button>
+      <button data-scene="error"><svg aria-hidden="true"><use href="#i-TriangleAlert"/></svg>备份失败</button>
+      <button data-scene="reopen"><svg aria-hidden="true"><use href="#i-History"/></svg>重开会话</button>
+      <button data-scene="review"><svg aria-hidden="true"><use href="#i-ListChecks"/></svg>逐条核对</button>
+    </div>
+    <div id="actions" class="row">
+      <button class="action primary" id="add"><svg aria-hidden="true"><use href="#i-Plus"/></svg>追加消息</button>
+      <button class="action" id="finish"><svg aria-hidden="true"><use href="#i-CheckCheck"/></svg>结束本轮</button>
+    </div>
+    <p id="tip"></p>
+  </section>
+  <section id="preview" aria-label="聊天窗口预览">
+    <div id="tools" class="row">
+      <div class="segment row" role="group" aria-label="对比原版">
+        <button id="before">原版 #2162</button><button id="after">新方案</button>
+      </div>
+      <div class="row end">
+        <button class="utility" id="width"></button><button class="utility" id="theme"></button>
+      </div>
+    </div>
+    <div id="stage"></div>
+  </section>
+</main>
+<nav class="proto-picker" aria-label="Prototype variants">
+  <span class="proto-picker-highlight" aria-hidden="true"></span>
+  <button class="proto-picker-item" data-active aria-current="true">静默备份</button>
+  <button class="proto-picker-item">按需查看</button>
+  <button class="proto-picker-item">短时提示</button>
+  <span class="proto-picker-divider" aria-hidden="true"></span>
+  <button class="proto-picker-item proto-picker-replay" aria-label="Replay animation (R)">↻</button>
+</nav>
+<template id="panel">
+  <article id="ide" aria-label="CC GUI 模拟会话">
+    <header class="row"><svg aria-hidden="true"><use href="#i-MessageSquare"/></svg>优化文件搜索
+      <span class="end row"><svg aria-hidden="true"><use href="#i-GitBranch"/></svg>feature/search</span>
+    </header>
+    <div class="feed" tabindex="0" aria-label="会话记录">
+      <div class="prompt">给文件搜索加 300 ms 防抖。</div>
+      <div class="agent row"><svg aria-hidden="true"><use href="#i-OpenAI"/></svg>Codex <small>已用时 18 秒</small></div>
+      <p><span class="explanation">连续输入时会取消上一次计时，只保留最新的关键词。</span>停止输入 300 ms 后才会发起搜索。</p>
+      <details open>
+        <summary class="row"><svg aria-hidden="true"><use href="#i-ChevronRight"/></svg><svg aria-hidden="true"><use href="#i-FileCode2"/></svg>SearchBox.tsx<span class="end add">+3</span><span class="del">−1</span></summary>
+        <div class="diff"><div class="del"><span>24 −</span>search(query)</div><div class="add"><span>24 +</span>const id = setTimeout(</div><div class="add"><span>25 +</span>  () => search(query), 300)</div><div class="add"><span>26 +</span>return () => clearTimeout(id)</div></div>
+      </details>
+      <div id="turns"></div>
+      <div class="execution row" id="running"></div>
+    </div>
+    <div class="status row" aria-hidden="true">
+      <span class="row"><svg><use href="#i-ListChecks"/></svg>计划 <small>2/3</small></span>
+      <span class="row"><svg><use href="#i-Bot"/></svg>子代理</span>
+      <span class="row"><svg><use href="#i-Pencil"/></svg>编辑 <small>1</small></span>
+    </div>
+    <div class="composer">
+      <div id="legacy" aria-live="polite"></div>
+      <div class="box">
+        <div id="notice" class="notice" aria-live="polite"></div>
+        <div class="queue" role="list" aria-label="待发消息"></div>
+        <div class="context row">
+          <svg aria-hidden="true"><use href="#i-Paperclip"/></svg><i class="ring"></i><span class="count">12%</span>
+          <span id="file" class="file row"><svg aria-hidden="true"><use href="#i-File"/></svg><span>SearchBox.tsx</span></span>
+          <button id="detail" aria-label="查看队列备份状态" aria-controls="popover" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#i-HardDrive"/></svg></button>
+          <span id="flash" class="row" hidden></span>
+          <span class="end row"><i class="ring"></i>剩余 88%<svg aria-hidden="true"><use href="#i-ChevronDown"/></svg></span>
+        </div>
+        <textarea aria-label="输入模拟消息" placeholder="输入下一条消息…" rows="2"></textarea>
+        <div class="toolbar row">
+          <span class="row"><svg aria-hidden="true"><use href="#i-OpenAI"/></svg>Codex <svg aria-hidden="true"><use href="#i-ChevronDown"/></svg></span>
+          <span class="row">GPT-5.4<svg aria-hidden="true"><use href="#i-ChevronDown"/></svg></span>
+          <button class="end" id="submit" disabled><svg aria-hidden="true"><use href="#i-ArrowUp"/></svg></button>
+        </div>
+      </div>
+      <div id="popover" hidden></div>
+    </div>
+    <dialog aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+      <strong id="confirmTitle"></strong><p id="confirmBody"></p>
+      <form method="dialog" class="row"><button value="cancel" autofocus>取消</button><button id="confirm" value="ok"></button></form>
+    </dialog>
+  </article>
+</template>
+<script>
+const $ = selector => document.querySelector(selector);
+const icon = (name, cls='') => `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const encode = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const schemes = [
+  ['静默备份', '正常排队时只显示待发消息。只有备份失败，或有消息需要恢复、核对时才提示。'],
+  ['按需查看', '在文件名旁保留一个磁盘图标。悬停或点击可查备份状态，不占用额外高度。'],
+  ['短时提示', '首次备份成功后，文件名临时换成「待发消息已备份」，两秒后还原。连续追加不重复提醒。'],
+  ['原版 · PR #2162', '入队后显示「正在备份队列…」，完成后换成「队列已备份」，直到队列清空才消失。']
+];
+const samples = ['补一个快速输入的测试','再处理中文输入法的组合输入','也测一下清空搜索框','检查组件卸载时的清理逻辑','跑一遍搜索相关的测试','总结本次修改'];
+const params = new URLSearchParams(location.search);
+let narrow = params.get('view') === '320';
+let light = params.get('theme') === 'light';
+let original = params.get('compare') === 'original';
+let scene = ['normal','error','reopen','review'].includes(params.get('scene')) ? params.get('scene') : 'normal';
+let state, saveTimer, hideTimer, fadeTimer;
+let pinned = false;
+const mode = () => original ? 3 : current;
+function reset() {
+  clearTimeout(saveTimer);
+  const entries = samples.slice(0,2);
+  const active = scene === 'normal' || scene === 'error';
+  state = {
+    queue:active ? entries : [], saved:scene === 'reopen' ? entries : [],
+    review:scene === 'review' ? [
+      {text:'更新搜索页的快照测试'}, {text:'搜索结果.png', damaged:true}
+    ] : [],
+    failed:scene === 'error', paused:false, saving:false, busy:active, sent:[], sample:2,
+    draft:'', expanded:!matchMedia('(max-width:835px) and (max-height:895px), (max-height:749px)').matches, announced:false
+  };
+}
+reset();
+function options() {
+  const url = new URL(location);
+  for (const [key,value] of Object.entries({
+    scene:scene === 'normal' ? '' : scene, compare:original ? 'original' : '',
+    theme:light ? 'light' : '', view:narrow ? '320' : ''
+  })) {
+    if (value) url.searchParams.set(key,value);
+    else url.searchParams.delete(key);
+  }
+  history.replaceState(null,'',url);
+  $('#preview').classList.toggle('light',light);
+  $('#preview').classList.toggle('narrow',narrow);
+  $('#before').setAttribute('aria-pressed',original);
+  $('#after').setAttribute('aria-pressed',!original);
+  $('#width').innerHTML = icon(narrow?'Maximize2':'Minimize2') + '<span></span>';
+  updateWidth();
+  $('#theme').innerHTML = icon(light?'Moon':'Sun');
+  for (const [id,label] of [['width',narrow?'切换到 460 px 宽栏':'切换到 320 px 窄栏'],['theme',light?'切换到深色':'切换到浅色']]) {
+    $('#'+id).title = label;
+    $('#'+id).setAttribute('aria-label',label);
+  }
+  document.querySelectorAll('[data-scene]').forEach(button => button.setAttribute('aria-pressed',scene === button.dataset.scene));
+}
+function notes() {
+  const {failed,saving,queue,saved,paused,review,busy} = state;
+  const normal = !failed && !saved.length && !paused && !review.length;
+  const [title,copy] = schemes[mode()];
+  $('#name').textContent = title;
+  $('#copy').textContent = normal ? copy : original ?
+    '查看原有提示和操作的位置。切到新方案后，同一组消息会保留在当前会话中。' :
+    failed ? '未备份的消息可能在关闭会话后丢失。警告留在队列上方，直到重试成功。' :
+    saved.length ? '重新打开会话时，提示还有几条消息没发出。恢复只把消息放回队列，不会立即发送。' :
+    paused ? '恢复后显示「已暂停」，把发送前的最后决定留给用户。' :
+    '发送状态不明的消息可能已执行。单独核对这些消息，避免批量恢复时重复执行。';
+  $('#measure').hidden = !normal || !queue.length;
+  $('#measure').innerHTML = original ? '常驻 39 px' : `39 px ${icon('ArrowRight')} 0 px`;
+  $('#measure').title = '正常排队时，备份提示单独占用的高度（含间距）';
+  $('#actions').classList.toggle('off',!busy && !normal);
+  $('#finish').hidden = !busy;
+  $('#add').innerHTML = icon('Plus') + (busy ? '追加消息' : '发送示例消息');
+  $('#tip').textContent =
+    failed ? '消息仍可发送。点「重试备份」模拟成功，观察警告如何消失。' :
+    saved.length ? '试试「恢复到队列」。恢复后先暂停，确认顺序再继续发送。' :
+    review.length ? '逐条核对发送记录。附件不可用的消息不能直接重新入队。' :
+    paused ? '可以拖动排序、编辑或移除消息。只有点击「继续发送」后才会发出。' :
+    !queue.length ? (busy ? '本轮仍在进行。追加消息，看看第一条消息入队时会发生什么。' : '待发队列已清空。点「重置」重新体验当前场景。') :
+    saving && state.retrying ? '正在重试备份，待发消息和发送顺序保持不变。' :
+    '可拖动调整顺序，也可以直接输入消息。结束本轮后，编号 1 的消息会先发出。';
+}
+function btn(action,text,css='',glyph='') {
+  return `<button data-do="${action}" class="${css}">${glyph ? icon(glyph) : ''}${text}</button>`;
+}
+function line(glyph,label,buttons='',extra='') {
+  return `<div class="group"><div class="headline row">${icon(glyph)}<div>${label}${extra ? `<small>${extra}</small>`:''}</div></div>
+    ${buttons ? `<div class="actions row">${buttons}</div>` : ''}</div>`;
+}
+function renderNotice() {
+  const {queue,saved,review,paused,failed,saving,retrying} = state;
+  const status = saving ? '正在备份队列…' : '队列已备份';
+  const restored = saved.length > 0;
+  const compact = !failed && !restored && !paused && !review.length && !retrying;
+  const warning = failed || review.length;
+  let html = '';
+  if (failed) {
+    html = line('TriangleAlert',original?'队列变更尚未备份':'待发消息未备份',btn('retry','重试备份','',original?'RotateCcw':''));
+  } else if (retrying && !original) {
+    html = line('LoaderCircle','正在重试备份…');
+  } else if (restored) {
+    const restore = btn('restore','恢复到队列','cta',original?'History':'');
+    const discard = btn('discard',original?'丢弃备份':'丢弃','quiet',original?'Trash2':'');
+    html = line('History',original?`可恢复 ${saved.length} 条待发任务`:`上次有 ${saved.length} 条未发送`,
+      original?restore+discard:discard+restore,original?status:'');
+  } else if (paused) {
+    html = line('Pause',original?status:`已暂停 · ${queue.length} 条待发`,btn('resume','继续发送','cta',original?'Play':''));
+  } else if (original && review.length) {
+    html = line('Check',status,btn('discard','丢弃备份','quiet','Trash2'));
+  } else if (original && queue.length) {
+    html = `<div class="row">${saving ? icon('LoaderCircle','spin') : icon('Check')}${status}</div>`;
+  }
+  if (review.length) {
+    if (!original) html += line('TriangleAlert',`${review.length} 条消息需要核对`);
+    html += `<div class="review-list">${review.map(({text,damaged},i) =>
+      `<div class="review" data-index="${i}"><small>${damaged?'附件不可用，原备份已保留':'发送状态待确认，请先核对历史'}</small>
+      <div class="group"><span class="subject">${encode(text)}</span><div class="actions row">
+      ${damaged?'':btn('requeue','重新入队')}${btn('forget','移除','quiet')}</div></div></div>`).join('')}</div>`;
+  }
+  $('#legacy').innerHTML = original && html ? `<div class="original ${compact||retrying?'compact':''} ${warning?'warn':''}">${html}</div>` : '';
+  $('#notice').innerHTML = original ? '' : html;
+  $('#notice').classList.toggle('warn',!!warning);
+}
+function renderQueue() {
+  const {queue,paused} = state;
+  const action = (key,glyph,label,cls='') => `<button class="${cls}" data-do="${key}" title="${label}" aria-label="${label}">${icon(glyph)}</button>`;
+  $('.queue').innerHTML = queue.map((text,index) => {
+    const n = index + 1;
+    return `<div role="listitem" class="item row" data-index="${index}">
+      ${queue.length>1?action('grip','GripVertical',`拖动或用上下键调整第 ${n} 条消息`,'grip'):''}
+      <span class="number">${n}</span><span class="label" title="${encode(text)}">${encode(text)}</span>
+      ${paused?'':action('now','ArrowUp',`立即发送第 ${n} 条消息`)}
+      ${action('edit','Pencil',`编辑第 ${n} 条消息`)}${action('remove','X',`移除第 ${n} 条消息`)}</div>`;
+  }).reverse().join('');
+}
+function popover(show) {
+  $('#popover').hidden = !show;
+  $('#detail').setAttribute('aria-expanded',show);
+  if (!show) pinned = false;
+}
+function clearFlash() {
+  clearTimeout(hideTimer);
+  clearTimeout(fadeTimer);
+  $('#flash').hidden = true;
+  $('#file').hidden = false;
+}
+function feedback(replay=false) {
+  const {queue,paused,failed,saving} = state;
+  const eligible = queue.length && !failed && !paused && !state.review.length && !state.saved.length;
+  const showDetail = mode()===1 && eligible;
+  $('#detail').hidden = !showDetail;
+  if (!showDetail) popover(false);
+  $('#popover').innerHTML = !showDetail ? '' : `<strong>${saving ? '正在备份队列…' : `${queue.length} 条待发消息已备份`}</strong><p>重新打开此会话时，可恢复未发送的消息。</p>`;
+  if (!queue.length) state.announced = false;
+  if (mode()!==2 || !eligible || replay) clearFlash();
+  if (mode()!==2 || !eligible || saving || (state.announced && !replay)) return;
+  state.announced = true;
+  $('#file').hidden = true;
+  const flash = $('#flash');
+  flash.innerHTML = icon('HardDrive') + '待发消息已备份';
+  flash.classList.remove('out');
+  flash.hidden = false;
+  hideTimer = setTimeout(() => {
+    flash.classList.add('out');
+    fadeTimer = setTimeout(clearFlash,180);
+  },2000);
+}
+function inputState() {
+  const queueing = state.busy || state.paused;
+  const label = queueing ? '加入队列' : '发送消息';
+  $('#submit').disabled = !state.draft.trim();
+  $('#submit').setAttribute('aria-label',label);
+  $('#submit').title = label;
+  $('textarea').placeholder = queueing?'输入下一条消息…':'给 Codex 发送消息…';
+}
+function render(replay=false) {
+  if (!$('#ide')) return;
+  const feed = $('.feed');
+  const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2;
+  notes();
+  renderNotice();
+  renderQueue();
+  feedback(replay);
+  const {sent,busy,draft} = state;
+  $('#turns').innerHTML = sent.map(text => `<div class="prompt">${encode(text)}</div><div class="agent row">${icon('OpenAI')}Codex</div>`).join('');
+  $('#running').innerHTML = busy ? icon('LoaderCircle','spin')+(sent.length?'正在处理消息…':'正在运行测试…') : icon('CircleCheck')+'本轮已结束';
+  if ($('textarea').value !== draft) $('textarea').value = draft;
+  inputState();
+  if (atEnd || sent.length) feed.scrollTop = feed.scrollHeight;
+}
+function changeQueue() {
+  if (!state.queue.length) state.paused = false;
+  if (state.failed || state.retrying) return render();
+  clearTimeout(saveTimer);
+  state.saving = true;
+  render();
+  saveTimer = setTimeout(() => {
+    state.saving = false;
+    if ($('#ide')) { renderNotice(); feedback() }
+  },650);
+}
+function dispatch(index=0) {
+  if (!state.paused && state.queue.length) {
+    state.sent.push(...state.queue.splice(index,1));
+    state.busy = true;
+  } else state.busy = false;
+  changeQueue();
+}
+function addMessage(text) {
+  state.queue.push(text);
+  if (!state.busy && !state.paused) dispatch();
+  else changeQueue();
+  $('.queue').scrollTop = 0;
+}
+function submit() {
+  if (!state.draft.trim()) return;
+  const text = state.draft;
+  state.draft = '';
+  addMessage(text);
+  $('textarea').focus();
+}
+function confirmAction(title,body,label,callback,danger=false) {
+  const dialog = $('dialog');
+  $('#confirmTitle').textContent = title;
+  $('#confirmBody').textContent = body;
+  $('#confirm').textContent = label;
+  $('#confirm').className = danger?'danger':'cta';
+  dialog.returnValue = '';
+  dialog.onclose = () => {
+    if (dialog.isConnected && dialog.returnValue === 'ok') callback();
+  };
+  dialog.showModal();
+}
+function handleAction(key,i) {
+  const s = state;
+  switch (key) {
+    case 'retry':
+      s.failed = false;
+      s.saving = s.retrying = true;
+      clearTimeout(saveTimer);
+      render();
+      saveTimer = setTimeout(() => {
+        s.saving = s.retrying = false;
+        render(true);
+      },900);
+      break;
+    case 'discard':
+      confirmAction('丢弃备份？','这些消息将无法从本次备份恢复。','丢弃备份',() => {
+        s.saved = [];
+        s.review = [];
+        render();
+      },true);
+      break;
+    case 'restore':
+      s.queue.push(...s.saved);
+      s.saved = [];
+      s.paused = true;
+      changeQueue();
+      break;
+    case 'resume':
+      s.paused = false;
+      if (s.busy) render();
+      else dispatch();
+      break;
+    case 'requeue':
+      confirmAction('重新入队？','这条消息可能已执行过。请先核对会话历史，避免重复执行。','重新入队',() => {
+        s.queue.push(s.review.splice(i,1)[0].text);
+        s.paused = true;
+        changeQueue();
+      });
+      break;
+    case 'forget':
+      confirmAction('移除这条备份？',s.review[i].text,'移除',() => {
+        s.review.splice(i,1);
+        render();
+      },true);
+      break;
+    case 'remove':
+      s.queue.splice(i,1);
+      changeQueue();
+      break;
+    case 'edit': {
+      const edit = () => {
+        s.draft = s.queue.splice(i,1)[0];
+        changeQueue();
+        $('textarea').focus();
+      };
+      if (s.draft) confirmAction('替换当前草稿？','输入框中的内容将替换为这条待发消息。','替换',edit);
+      else edit();
+      break;
+    }
+    case 'now': dispatch(i); break;
+  }
+}
+function move(from,to) {
+  if (from===to || to<0 || to>=state.queue.length) return;
+  state.queue.splice(to,0,...state.queue.splice(from,1));
+  changeQueue();
+  $(`.item[data-index="${to}"] .grip`).focus();
+}
+function wire() {
+  const ide = $('#ide');
+  const area = $('textarea');
+  const detail = $('#detail');
+  $('details').open = state.expanded;
+  $('details').ontoggle = e => {
+    if (e.target.isConnected) state.expanded = e.target.open;
+  };
+  area.oninput = () => {state.draft = area.value; inputState()};
+  area.onkeydown = e => {
+    if (e.key==='Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submit();
+    }
+  };
+  $('#submit').onclick = submit;
+  detail.onpointerenter = e => { if (e.pointerType==='mouse') popover(true) };
+  detail.onpointerleave = () => { if (!pinned) popover(false) };
+  detail.onfocus = () => { if (detail.matches(':focus-visible')) popover(true) };
+  detail.onblur = () => popover(false);
+  detail.onclick = () => { pinned = !pinned; popover(pinned) };
+  ide.onclick = e => {
+    const button = e.target.closest('[data-do]');
+    if (button) handleAction(button.dataset.do,Number(button.closest('[data-index]')?.dataset.index));
+  };
+  ide.onkeydown = e => {
+    if (e.target.matches('.grip') && ['ArrowUp','ArrowDown'].includes(e.key)) {
+      e.preventDefault();
+      const from = Number(e.target.closest('.item').dataset.index);
+      move(from,from+(e.key==='ArrowUp'?1:-1));
+    }
+  };
+  ide.onpointerdown = e => {
+    if (!e.target.matches('.grip') || e.button!==0) return;
+    const handle = e.target;
+    const row = handle.closest('.item');
+    const queue = row.parentElement;
+    row.classList.add('dragging');
+    handle.setPointerCapture(e.pointerId);
+    let target = row;
+    handle.onpointermove = event => {
+      const box = queue.getBoundingClientRect();
+      if (event.clientY<box.top+12) queue.scrollTop -= 12;
+      if (event.clientY>box.bottom-12) queue.scrollTop += 12;
+      target.classList.remove('target');
+      target = document.elementFromPoint(event.clientX,event.clientY)?.closest('.item') || row;
+      if (target!==row) target.classList.add('target');
+    };
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = handle.onpointerup = null;
+      target.classList.remove('target');
+      row.classList.remove('dragging');
+    };
+    handle.onpointerup = () => move(Number(row.dataset.index),Number(target.dataset.index));
+  };
+}
+document.addEventListener('pointerdown',e => {
+  if ($('#ide') && !e.target.closest('#popover,#detail')) popover(false);
+});
+function compare(value) {
+  original = value;
+  options();
+  render(true);
+}
+$('#before').onclick = () => compare(true);
+$('#after').onclick = () => compare(false);
+$('#theme').onclick = () => {light = !light; options()};
+$('#width').onclick = () => {narrow = !narrow; options()};
+$('#add').onclick = () => addMessage(samples[state.sample++ % samples.length]);
+$('#finish').onclick = () => dispatch();
+function restart() {
+  reset();
+  options();
+  mount(current);
+}
+$('#reset').onclick = restart;
+$('#scenes').onclick = e => {
+  const next = e.target.closest('[data-scene]');
+  if (next) {
+    scene = next.dataset.scene;
+    restart();
+  }
+};
+function updateWidth() {
+  $('#width span').textContent = Math.round($('#stage').getBoundingClientRect().width)+' px';
+}
+new ResizeObserver(updateWidth).observe($('#stage'));
+function panel() {
+  pinned = false;
+  clearTimeout(hideTimer);
+  clearTimeout(fadeTimer);
+  queueMicrotask(() => {
+    wire();
+    render(true);
+    const feed = $('.feed');
+    feed.scrollTop = feed.scrollHeight;
+    const resize = new ResizeObserver(() => {
+      if (!feed.isConnected) resize.disconnect();
+      else feed.scrollTop = feed.scrollHeight;
+    });
+    resize.observe(feed);
+  });
+  return $('#panel').innerHTML;
+}
+const variants = [panel,panel,panel];
+options();
+// Keep the same messages while switching schemes, including from the baseline.
+document.querySelector('.proto-picker').addEventListener('click',e => {
+  if (e.target.matches('.proto-picker-item:not(.proto-picker-replay)')) {
+    original = false;
+    options();
+  }
+},true);
+document.addEventListener('keydown',e => {
+  if (e.key==='Escape' && $('#ide')) popover(false);
+  if ($('dialog[open]')) {
+    e.stopImmediatePropagation();
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey || e.target.matches('input,textarea,select,[contenteditable]')) return;
+  if (['1','2','3','ArrowLeft','ArrowRight'].includes(e.key)) {
+    original = false;
+    options();
+  }
+});
+
+// `variants` is an array of render functions, one per variant, in picker order.
+const stage = document.getElementById('stage');
+const picker = document.querySelector('.proto-picker');
+const highlight = picker.querySelector('.proto-picker-highlight');
+const items = [...picker.querySelectorAll('.proto-picker-item:not(.proto-picker-replay)')];
+const replay = picker.querySelector('.proto-picker-replay');
+let current = 0;
+
+function moveHighlight() {
+  const el = items[current];
+  highlight.style.width = el.offsetWidth + 'px';
+  highlight.style.transform = `translateX(${el.offsetLeft}px)`;
+}
+
+function mount(i) {
+  stage.innerHTML = '';
+  // Clear first, render next frame, so entrance animations re-run.
+  requestAnimationFrame(() => { stage.innerHTML = variants[i](); });
+}
+
+function setActive(i) {
+  if (i < 0 || i >= variants.length) return;
+  current = i;
+  items.forEach((el, j) => {
+    el.toggleAttribute('data-active', j === i);
+    if (j === i) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+  });
+  moveHighlight();
+  const url = new URL(location);
+  url.searchParams.set('v', i + 1);
+  history.replaceState(null, '', url);
+  mount(i);
+}
+
+items.forEach((el, i) => el.addEventListener('click', () => setActive(i)));
+replay?.addEventListener('click', () => mount(current));
+window.addEventListener('resize', moveHighlight);
+
+document.addEventListener('keydown', (e) => {
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const num = parseInt(e.key, 10);
+  if (num >= 1 && num <= variants.length) setActive(num - 1);
+  else if (e.key === 'ArrowRight') setActive((current + 1) % variants.length);
+  else if (e.key === 'ArrowLeft') setActive((current - 1 + variants.length) % variants.length);
+  else if (e.key === 'r' || e.key === 'R') mount(current);
+});
+
+const requested = parseInt(new URLSearchParams(location.search).get('v'), 10);
+setActive(requested >= 1 && requested <= variants.length ? requested - 1 : 0);
+// Enable the slide only after first paint, so load doesn't animate.
+requestAnimationFrame(() => requestAnimationFrame(() => picker.setAttribute('data-ready', '')));
+</script>
+</body>
+</html>

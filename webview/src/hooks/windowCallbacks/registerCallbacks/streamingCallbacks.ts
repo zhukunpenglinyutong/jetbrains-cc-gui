@@ -22,6 +22,7 @@ import { findStreamingAssistantIndex, getStreamingTurnRole } from '../../../util
 import { createStreamingAssistantMessage, THROTTLE_INTERVAL } from '../../useStreamingMessages';
 import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { parseSequence } from '../parseSequence';
+import { resolveReplayContent } from '../rawMessageBlocks';
 import { chooseEndedStreamingContent, ensureRawTextCovers, getStreamEndHandlingMode, getRawUuid, isCodexMessageSnapshot, mergeRawBlocksForFinalization } from '../messageSync';
 
 export function collectUnresolvedToolUseIds(
@@ -122,7 +123,8 @@ function findEndedAssistantIndex(
   return -1;
 }
 
-function readPendingSnapshot(messages: readonly ClaudeMessage[], isClaude: boolean) {
+/** Recover the last turn's assistant and completed tools. Flush separate compaction rows before cancelling the batch. */
+function readPendingSnapshot(messages: readonly ClaudeMessage[], provider: string) {
   let assistant: ClaudeMessage | undefined;
   const toolResults: Array<{ content: string; raw: ClaudeRawMessage }> = [];
   let hasCompaction = false;
@@ -138,8 +140,13 @@ function readPendingSnapshot(messages: readonly ClaudeMessage[], isClaude: boole
       if (message.raw != null && typeof message.raw === 'object') {
         toolResults.push({ content: '[tool_result]', raw: message.raw });
       }
-    } else if (isClaude) {
-      if (isCompactBoundaryMessage(message) || (typeof message.raw === 'object' && message.raw?.isCompactSummary)) {
+    } else if (provider === 'claude' || provider === 'gemini') {
+      // Only native Gemini checkpoints need their own row flushed before the batch is cancelled.
+      const raw = typeof message.raw === 'object' ? message.raw : undefined;
+      const compactRow = provider === 'claude'
+        ? isCompactBoundaryMessage(message) || raw?.isCompactSummary
+        : raw?.isCompactSummary && (raw.summarizeMetadata as { native?: boolean } | undefined)?.native === true;
+      if (compactRow) {
         hasCompaction = true;
       } else if (role === 'user') {
         hasCompaction = false;
@@ -714,7 +721,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         const parsed = JSON.parse(window.__pendingUpdateJson) as ClaudeMessage[];
         // Stop can consume this snapshot before its timer commits the sequence.
         if (Array.isArray(parsed)) acceptFinalSequence(window.__pendingUpdateSequence);
-        pending = readPendingSnapshot(parsed, options.currentProviderRef.current === 'claude');
+        pending = readPendingSnapshot(parsed, options.currentProviderRef.current);
       } catch (error) {
         // __pendingUpdateJson is produced internally by the bridge; a parse failure
         // indicates an upstream contract violation worth surfacing for diagnosis.
@@ -855,7 +862,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         // A replay can stop before its deltas or pending snapshot catch up
         // with the visible row. Native Codex corrections may shorten the answer.
         const visibleContent = newMessages[idx].content ?? '';
-        const finalContent = nativeTarget ? visibleContent : chooseEndedStreamingContent(
+        let finalContent = nativeTarget ? visibleContent : chooseEndedStreamingContent(
           replayBeforeRender
             ? withReplayPrefix(visibleContent, endedStreamingContent, replayBeforeRender.prefixLength)
             : endedStreamingContent,
@@ -871,9 +878,11 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
         if (patchEndedAssistant) {
           finalRaw = patchEndedAssistant({ ...newMessages[idx], content: finalContent, raw: finalRaw }).raw;
         }
-        // The bubble renders from raw text blocks. A recovered tail that lives
-        // only on the content string would stay invisible.
+        // A replay may already be visible or still be queued. In both cases, let its
+        // confirmed split supply the answer, otherwise protect the newer local suffix.
         if (!nativeTarget && finalContent) {
+          const snapshot = pending?.content ?? visibleContent;
+          finalContent = resolveReplayContent(finalRaw, finalContent, snapshot) ?? finalContent;
           finalRaw = ensureRawTextCovers(finalRaw, finalContent) as ClaudeMessage['raw'];
         }
         newMessages[idx] = {

@@ -716,6 +716,11 @@ describe('deriveSessionTitle', () => {
 
   it('truncates a long prompt to the header budget', () => {
     expect(derive({ messages: [user('abcdefghijklmnopqrstuvwxyz')] })).toBe('abcdefghijklmno...');
+    expect(derive({ messages: [user('abcdefghijklmn📌more')] })).toBe('abcdefghijklmn📌...');
+  });
+
+  it('keeps a compact command when it is the session prompt', () => {
+    expect(derive({ messages: [user('/compact')] })).toBe('/compact');
   });
 });
 

@@ -345,6 +345,11 @@ public class DependencyManager {
     }
 
     static String runProcess(ProcessBuilder builder, long timeoutMillis, String operation) throws Exception {
+        return runProcess(builder, timeoutMillis, operation, true);
+    }
+
+    /** @param killOnTimeout false stops waiting but lets a step that must not be cut short finish on its own */
+    static String runProcess(ProcessBuilder builder, long timeoutMillis, String operation, boolean killOnTimeout) throws Exception {
         Process process = builder.start();
         CompletableFuture<String> stdout = drainQueryOutput(process.getInputStream());
         CompletableFuture<String> stderr = drainQueryOutput(process.getErrorStream());
@@ -357,19 +362,25 @@ public class DependencyManager {
             String diagnostic = stderr.get(2, TimeUnit.SECONDS);
             if (process.exitValue() != 0) {
                 Matcher code = Pattern.compile("npm (?:ERR!|error) code ([A-Z0-9_]+)").matcher(diagnostic);
-                throw new IOException(operation + "_EXIT_" + process.exitValue() + (code.find() ? ": " + code.group(1) : ""));
+                String reason = diagnostic.strip();
+                // Keep the message stable for callers; the trimmed tail of stderr is only for logs.
+                throw new IOException(operation + "_EXIT_" + process.exitValue() + (code.find() ? ": " + code.group(1) : ""),
+                        reason.isEmpty() ? null : new IOException(reason.substring(Math.max(0, reason.length() - 2000))));
             }
             return output;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw error;
         } finally {
-            if (process.isAlive()) {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
+            // A process left running keeps its pipes drained so it never fails on a closed stream.
+            if (killOnTimeout || !process.isAlive()) {
+                if (process.isAlive()) {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                }
+                process.getInputStream().close();
+                process.getErrorStream().close();
             }
-            process.getInputStream().close();
-            process.getErrorStream().close();
         }
     }
 
