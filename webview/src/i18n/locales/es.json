@@ -187,6 +187,7 @@
     "disabled": "Deshabilitado",
     "sdkNotInstalled": "{{provider}} SDK no está instalado. Instala el SDK para comenzar a chatear.",
     "codexUltraCapabilitiesLoading": "Comprobando la disponibilidad de Ultra. Vuelve a enviar cuando termine de cargar el modelo.",
+    "claudeCapabilitiesLoading": "Comprobando las capacidades del modelo. Vuelve a enviar cuando termine de cargar el modelo de la conversación.",
     "codexUltraCapabilitiesUnavailable": "No se pudo verificar la disponibilidad de Ultra. Vuelve a cargar los modelos o elige otro nivel de esfuerzo.",
     "sessionTransitionTakingLonger": "El cambio de sesión está tardando más de lo esperado. Puedes intentar abrirla de nuevo; los mensajes en cola están pausados.",
     "sessionTransitionInProgress": "Ya hay un cambio de sesión en curso. Espera un momento.",

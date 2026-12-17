@@ -2,8 +2,10 @@ import { act, cleanup, fireEvent, renderHook, waitFor } from '@testing-library/r
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionSuppliers } from './useSessionSuppliers';
-import { readClaudeModelMapping, readGlobalClaudeModelMapping, writeClaudeModelMapping } from '../utils/claudeModelMapping';
+import { getClaudeModelMappingPending, readClaudeModelMapping, readGlobalClaudeModelMapping,
+  setSessionClaudeModelMapping, writeClaudeModelMapping } from '../utils/claudeModelMapping';
 import { getSessionClaudeModelCatalog } from '../utils/sessionClaudeModelCatalog';
+import { useReasoningEffortGuard } from '../components/ChatInputBox/reasoningUtils';
 
 const bridge = vi.hoisted(() => vi.fn());
 const session = vi.hoisted(() => ({ currentSessionId: 'history-a' as string | null }));
@@ -195,6 +197,41 @@ describe('session supplier selection', () => {
     reply({ supplierId: 'b' });
     expect(result.current.supplierId).toBe('b');
     expect(result.current.error).toBe(false);
+  });
+
+  it('keeps the saved effort until a confirmed reply for the current binding', async () => {
+    act(() => setSessionClaudeModelMapping(null));
+    const onChange = vi.fn();
+    const view = renderHook(() => {
+      const suppliers = useSessionSuppliers('claude', false);
+      const guard = useReasoningEffortGuard('max', onChange, 'claude-sonnet-5', 'claude');
+      return { suppliers, guard };
+    });
+    expect(getClaudeModelMappingPending()).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(view.result.current.guard.currentLevel?.id).toBe('max');
+    await waitFor(() => expect(bridge).toHaveBeenCalled());
+    expect(onChange).not.toHaveBeenCalled();
+
+    const failed = JSON.parse(bridge.mock.calls.at(-1)?.[1] as string) as { requestId: string };
+    act(() => window.onSessionSuppliers?.(JSON.stringify({ ...failed, error: 'supplier unavailable' })));
+    expect(getClaudeModelMappingPending()).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+
+    act(() => view.result.current.suppliers.refresh());
+    reply({ modelMappingEnv: { ANTHROPIC_DEFAULT_SONNET_MODEL: 'auto/glm',
+      CLAUDE_CODE_MODEL_CAPABILITIES: 'auto/glm=effort' } });
+    expect(getClaudeModelMappingPending()).toBe(false);
+    expect(onChange).toHaveBeenCalledWith('high');
+
+    onChange.mockClear();
+    fireEvent(window, new Event('session-supplier-binding-changed'));
+    expect(getClaudeModelMappingPending()).toBe(true);
+    await waitFor(() => expect(bridge).toHaveBeenCalled());
+    reply({ modelMappingEnv: { ANTHROPIC_DEFAULT_SONNET_MODEL: 'auto/glm',
+      CLAUDE_CODE_MODEL_CAPABILITIES: 'auto/glm=effort,xhigh_effort,max_effort' } });
+    expect(getClaudeModelMappingPending()).toBe(false);
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('settles a pending choice as failed when its chat unmounts', async () => {

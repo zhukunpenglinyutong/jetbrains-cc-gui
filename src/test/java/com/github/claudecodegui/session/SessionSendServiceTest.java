@@ -154,6 +154,12 @@ public class SessionSendServiceTest {
     }
 
     @Test
+    public void omittedEffortFallsBackToTheStoredSessionLevel() {
+        assertEquals("max", SessionSendService.resolveEffectiveReasoningEffort("claude", null, "max"));
+        assertEquals("high", SessionSendService.resolveEffectiveReasoningEffort("claude", "high", "max"));
+    }
+
+    @Test
     public void normalizeRequestedPermissionModeRejectsBlankAndUnknownValues() {
         assertNull(SessionSendService.normalizeRequestedPermissionMode(null));
         assertNull(SessionSendService.normalizeRequestedPermissionMode(" "));

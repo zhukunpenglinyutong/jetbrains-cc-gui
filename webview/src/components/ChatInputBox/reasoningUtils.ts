@@ -67,6 +67,17 @@ const CAPABILITY_FLAG_NAMES: Record<string, ClaudeCapabilityFlag> = {
 
 const BASE_CAPABILITY_LEVELS: ReasoningEffort[] = ['low', 'medium', 'high'];
 
+const FLAG_LEVEL: Partial<Record<ClaudeCapabilityFlag, ReasoningEffort>> = {
+  low_effort: 'low',
+  medium_effort: 'medium',
+  high_effort: 'high',
+  xhigh_effort: 'xhigh',
+  max_effort: 'max',
+};
+
+/** undefined: no declaration; null: effort explicitly disabled; Set: declared levels. */
+type ClaudeCapabilityLevels = Set<ReasoningEffort> | null | undefined;
+
 function normalizeClaudeCapabilityModelId(value: string): string {
   return strip1MContextSuffix(value.trim()).toLowerCase();
 }
@@ -80,15 +91,16 @@ function normalizeClaudeCapabilityModelId(value: string): string {
 let cachedCapabilitiesRaw: string | undefined;
 let cachedCapabilitiesRules: ClaudeCapabilityRule[] = [];
 
-function parseClaudeModelCapabilities(raw?: string): ClaudeCapabilityRule[] {
-  if (raw === cachedCapabilitiesRaw) return cachedCapabilitiesRules;
-  cachedCapabilitiesRaw = raw;
-  if (!raw?.trim()) {
+function parseClaudeModelCapabilities(raw?: unknown): ClaudeCapabilityRule[] {
+  const value = typeof raw === 'string' ? raw : '';
+  if (value === cachedCapabilitiesRaw) return cachedCapabilitiesRules;
+  cachedCapabilitiesRaw = value;
+  if (!value.trim()) {
     cachedCapabilitiesRules = [];
     return cachedCapabilitiesRules;
   }
   const rules: ClaudeCapabilityRule[] = [];
-  for (const part of raw.split(';')) {
+  for (const part of value.split(';')) {
     const separator = part.indexOf('=');
     if (separator < 0) continue;
     const rawPattern = normalizeClaudeCapabilityModelId(part.slice(0, separator));
@@ -115,33 +127,33 @@ function capabilityRuleMatches(rule: ClaudeCapabilityRule, id: string): boolean 
   return rule.prefix ? id.startsWith(rule.pattern) : id === rule.pattern;
 }
 
-/** Custom models can be selected directly or through their built-in Claude slot. */
+/** Mirror Node's routing: family mapping, then ANTHROPIC_MODEL, then the id itself. */
 function capabilityModelIds(selectedModel?: string): string[] {
   if (!selectedModel?.trim()) return [];
   const normalized = normalizeClaudeCapabilityModelId(selectedModel);
-  const ids = new Set<string>();
-  ids.add(normalized);
-  ids.add(resolveClaudeEffortModel(selectedModel).id);
+  const decoded = resolveClaudeEffortModel(selectedModel);
+  const ids = new Set<string>([normalized]);
+  // A cc-switch route already selects its real model; settings cannot remap it.
+  if (decoded.gateway) {
+    ids.add(decoded.id);
+    return [...ids].filter(Boolean);
+  }
   const mapping = readClaudeModelMapping();
   const key = Object.hasOwn(MODEL_ID_TO_MAPPING_KEY, normalized) ? MODEL_ID_TO_MAPPING_KEY[normalized] : undefined;
-  const mapped = key ? mapping[key] : mapping.main?.trim();
-  if (mapped && !key) {
-    // `main` is a fallback for built-in aliases, not a rename of custom ids.
-    if (!normalized.includes('/')) {
-      ids.add(normalizeClaudeCapabilityModelId(mapped));
-    }
-  } else if (mapped) {
-    ids.add(normalizeClaudeCapabilityModelId(mapped));
+  const mapped = key ? mapping[key]?.trim() : undefined;
+  if (mapped) ids.add(normalizeClaudeCapabilityModelId(mapped));
+  if (mapping.main?.trim() && /fable|opus|haiku|sonnet/.test(normalized)) {
+    ids.add(normalizeClaudeCapabilityModelId(mapping.main.trim()));
   }
   return [...ids].filter(Boolean);
 }
 
 /** CLAUDE_CODE_MODEL_CAPABILITIES: given by a local gateway for custom model ids. */
-function resolveClaudeCapabilities(selectedModel?: string): Set<ReasoningEffort> | null {
+function resolveClaudeCapabilities(selectedModel?: string): ClaudeCapabilityLevels {
   const rules = parseClaudeModelCapabilities(readClaudeModelMapping().modelCapabilities);
-  if (rules.length === 0) return null;
+  if (rules.length === 0) return undefined;
   const ids = capabilityModelIds(selectedModel);
-  if (ids.length === 0) return null;
+  if (ids.length === 0) return undefined;
   const flags: Partial<Record<ClaudeCapabilityFlag, boolean>> = {};
   let matched = false;
   for (const rule of rules) {
@@ -149,27 +161,36 @@ function resolveClaudeCapabilities(selectedModel?: string): Set<ReasoningEffort>
     matched = true;
     for (const { flag, enabled } of rule.flags) flags[flag] = enabled;
   }
-  if (!matched || flags.effort === false) return null;
+  if (!matched) return undefined;
+  if (flags.effort === false) return null;
   const levels = new Set<ReasoningEffort>();
   if (flags.effort === true) {
     for (const level of BASE_CAPABILITY_LEVELS) levels.add(level);
+  } else if (!Object.values(flags).some(Boolean)) {
+    // Only disables declared: keep the model's native levels minus those flags.
+    for (const level of BASE_CAPABILITY_LEVELS) levels.add(level);
+    if (XHIGH_EFFORT_CLAUDE_MODELS.has(ids[0])) levels.add('xhigh');
+    if (MAX_EFFORT_CLAUDE_MODELS.has(ids[0])) levels.add('max');
   }
-  if (flags.low_effort === true) levels.add('low');
-  if (flags.medium_effort === true) levels.add('medium');
-  if (flags.high_effort === true) levels.add('high');
-  if (flags.xhigh_effort === true) levels.add('xhigh');
-  if (flags.max_effort === true) levels.add('max');
+  for (const flag of Object.keys(flags) as ClaudeCapabilityFlag[]) {
+    const level = FLAG_LEVEL[flag];
+    if (!level) continue;
+    if (flags[flag]) levels.add(level);
+    else levels.delete(level);
+  }
   return levels.size > 0 ? levels : null;
 }
 
 export function claudeModelAllowsEffort(selectedModel?: string): boolean {
+  const capabilities = resolveClaudeCapabilities(selectedModel);
+  if (capabilities === null) return false;
   const { id, gateway } = resolveClaudeEffortModel(selectedModel);
   // cc-switch routes, configured mappings and gateway-declared capabilities are
   // user-controlled. Forward the selected effort rather than infer capabilities
   // from a client-side alias.
   return gateway
     || hasConfiguredClaudeMapping(selectedModel)
-    || resolveClaudeCapabilities(selectedModel) !== null
+    || capabilities !== undefined
     || EFFORT_SUPPORTED_CLAUDE_MODELS.has(id);
 }
 
@@ -220,7 +241,7 @@ export function getAvailableReasoningLevels(
   const ompLevelIds = currentProvider === 'omp' ? resolveOmpLevelIds(selectedModel, ompCatalog) : null;
   const { id: claudeModel, gateway } = resolveClaudeEffortModel(selectedModel);
   const configuredEffort = gateway || (currentProvider === 'claude' && hasConfiguredClaudeMapping(selectedModel));
-  const claudeCapabilities = currentProvider === 'claude' ? resolveClaudeCapabilities(selectedModel) : null;
+  const claudeCapabilities = currentProvider === 'claude' ? resolveClaudeCapabilities(selectedModel) : undefined;
   return REASONING_LEVELS.filter((level) => {
     // Ultra is a native Codex delegation effort, never a Claude effort alias.
     // The live model catalog is authoritative (even within a model family).
@@ -241,6 +262,7 @@ export function getAvailableReasoningLevels(
     if (currentProvider !== 'claude') {
       return level.id !== 'max';
     }
+    if (claudeCapabilities === null) return false;
     if (claudeCapabilities) {
       return claudeCapabilities.has(level.id);
     }

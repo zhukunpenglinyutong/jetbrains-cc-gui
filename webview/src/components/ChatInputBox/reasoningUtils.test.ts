@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setSessionClaudeModelMapping, setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../../utils/claudeModelMapping';
+import { setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../../utils/claudeModelMapping';
 import {
   claudeModelAllowsEffort,
   getAvailableReasoningLevels,
@@ -12,7 +12,10 @@ import {
 import { REASONING_LEVELS, type ReasoningEffort } from './types';
 
 describe('cc-switch aggregated model effort', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    setSessionClaudeModelMappingPending(false);
+  });
   it('uses the native Codex catalog for Ultra instead of the model family', () => {
     expect(getAvailableReasoningLevels('codex', 'gpt-6-astra', undefined, ['high', 'ultra']).map(level => level.id))
       .toEqual(['high', 'ultra']);
@@ -155,6 +158,40 @@ describe('gateway model capabilities from CLAUDE_CODE_MODEL_CAPABILITIES', () =>
       .toEqual(['low', 'medium', 'high']);
     expect(getAvailableReasoningLevels('claude', 'auto/glm').map(level => level.id))
       .toEqual(['low', 'medium', 'high']);
+  });
+
+  it('falls back to ANTHROPIC_MODEL when the family mapping is blank', () => {
+    writeClaudeModelMapping({ main: 'auto/glm', modelCapabilities: 'auto/glm=effort,max_effort' });
+    expect(getAvailableReasoningLevels('claude', 'claude-sonnet-5[1M]').map(level => level.id))
+      .toEqual(['low', 'medium', 'high', 'max']);
+  });
+
+  it('does not apply ANTHROPIC_MODEL capabilities to cc-switch routes', () => {
+    writeClaudeModelMapping({ main: 'auto/glm', modelCapabilities: 'auto/glm=-effort' });
+    expect(claudeModelAllowsEffort('claude-sonnet-5')).toBe(false);
+    expect(claudeModelAllowsEffort('ccs-claude-a--other')).toBe(true);
+    expect(getAvailableReasoningLevels('claude', 'auto/glm')).toEqual([]);
+  });
+
+  it('keeps explicit per-turn disables distinct from unspecified capabilities', () => {
+    writeClaudeModelMapping({ sonnet: 'auto/glm',
+      modelCapabilities: 'auto/*=effort;auto/glm=-effort;claude-opus-5=-max_effort' });
+    expect(claudeModelAllowsEffort('claude-sonnet-5')).toBe(false);
+    expect(isReasoningVisible('claude', 'claude-sonnet-5')).toBe(false);
+    expect(getAvailableReasoningLevels('claude', 'claude-sonnet-5')).toEqual([]);
+    expect(getAvailableReasoningLevels('claude', 'claude-opus-5').map(level => level.id))
+      .toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(getAvailableReasoningLevels('claude', 'claude-haiku-4-5').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+  });
+
+  it('ignores non-string cached capability values', () => {
+    writeClaudeModelMapping({ modelCapabilities: 42 as unknown as string });
+    expect(getAvailableReasoningLevels('claude', 'auto/glm').map(level => level.id))
+      .toEqual(['low', 'medium', 'high']);
+    writeClaudeModelMapping({ modelCapabilities: 'auto/glm=effort,max_effort' });
+    expect(getAvailableReasoningLevels('claude', 'auto/glm').map(level => level.id))
+      .toEqual(['low', 'medium', 'high', 'max']);
   });
 
   it('keeps the stored effort while the supplier mapping is pending', () => {

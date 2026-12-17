@@ -71,7 +71,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const supported = provider === 'claude' || provider === 'codex';
 
   useEffect(() => {
-    setSessionClaudeModelMappingPending(provider === 'claude' && pending);
+    if (provider === 'claude' && pending) setSessionClaudeModelMappingPending(true);
   }, [provider, pending]);
 
   const finishRequest = useCallback((success: boolean) => {

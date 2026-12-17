@@ -19,7 +19,8 @@ export interface ClaudeModelMapping {
 }
 
 let sessionModelMapping: ClaudeModelMapping | null = null;
-let sessionMappingPending = false;
+// Capabilities are unknown until a supplier confirms them for this binding.
+let sessionMappingPending = true;
 const pendingListeners = new Set<() => void>();
 
 /** A bound supplier's capabilities are provisional until its reply arrives. */
@@ -41,7 +42,8 @@ export function setSessionClaudeModelMappingPending(pending: boolean): void {
 /** The active conversation's display mapping stays local to its webview. */
 export function setSessionClaudeModelMapping(mapping: ClaudeModelMapping | null): void {
   sessionModelMapping = mapping;
-  setSessionClaudeModelMappingPending(false);
+  // Clearing means rebinding; only a confirmed reply may settle the mapping.
+  setSessionClaudeModelMappingPending(mapping === null);
   window.dispatchEvent(new CustomEvent('localStorageChange', { detail: { key: STORAGE_KEYS.CLAUDE_MODEL_MAPPING } }));
 }
 

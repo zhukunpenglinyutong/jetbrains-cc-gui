@@ -171,7 +171,8 @@ export function useMessageSender({
   // Unconfirmed Ultra is already a queue gate. Refreshing its catalog does
   // not restore a refused bridge handoff, even if the snapshot is new.
   const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
-    reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
+    reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection,
+    reasoningCapabilitiesUnconfirmed]);
   /**
    * Check if the input is a new session command
    */
@@ -472,7 +473,9 @@ export function useMessageSender({
       return 'blocked';
     }
 
-    if (claudeCapabilitiesPending) {
+    // Read the live state: a queued or edited draft can be dispatched after
+    // the render that captured `claudeCapabilitiesPending` went stale.
+    if (currentProvider === 'claude' && getClaudeModelMappingPending()) {
       addToast(t('chat.claudeCapabilitiesLoading', {
         defaultValue: 'Checking model capabilities. Try sending again when the conversation model finishes loading.',
       }), 'info');

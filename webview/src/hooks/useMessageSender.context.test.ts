@@ -60,6 +60,7 @@ describe('useMessageSender - /context command', () => {
     updateClaudeModelCapabilities([]);
     updateCodexReasoningCapabilities([], true);
     localStorage.clear();
+    act(() => setSessionClaudeModelMappingPending(false));
     window.sendToJava = vi.fn();
   });
 
@@ -129,19 +130,65 @@ describe('useMessageSender - /context command', () => {
     expect(result.current.reasoningCapabilitiesUnconfirmed).toBe(true);
   });
 
-  it('defers a Claude send while the supplier capabilities are still loading', () => {
-    act(() => setSessionClaudeModelMappingPending(true));
+  it('rechecks Claude capabilities at dispatch in both readiness directions', () => {
+    const attachments = [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }];
+    const options = createOptions({ reasoningEffort: 'max' });
+    const { result } = renderHook(() => useMessageSender(options));
     try {
-      const options = createOptions({ reasoningEffort: 'max' });
-      const { result } = renderHook(() => useMessageSender(options));
-      act(() => result.current.handleSubmit('wait for capabilities'));
+      act(() => setSessionClaudeModelMappingPending(true));
+      act(() => result.current.handleSubmit('wait for capabilities', attachments));
       expect(window.sendToJava).not.toHaveBeenCalled();
       expect(options.setMessages).not.toHaveBeenCalled();
       expect(options.addToast).toHaveBeenCalledWith(expect.stringContaining('Checking model capabilities'), 'info');
       expect(result.current.reasoningCapabilitiesUnconfirmed).toBe(true);
+
       act(() => setSessionClaudeModelMappingPending(false));
-      act(() => result.current.handleSubmit('ready now'));
-      expect(getBridgePayload('send_message').reasoningEffort).toBe('max');
+      act(() => result.current.handleSubmit('ready now', attachments));
+      expect(getBridgePayload('send_message_with_attachments')).toMatchObject({
+        text: 'ready now', reasoningEffort: 'max',
+        attachments: [{ fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }],
+      });
+
+      window.sendToJava = vi.fn();
+      options.setMessages.mockClear();
+      act(() => setSessionClaudeModelMappingPending(true));
+      act(() => result.current.handleSubmit('pending again', attachments));
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(options.setMessages).not.toHaveBeenCalled();
+    } finally {
+      act(() => setSessionClaudeModelMappingPending(false));
+    }
+  });
+
+  it('retries a blocked Claude draft once with its quotes and attachments intact', () => {
+    const quoteId = registerQuote('the complete quoted source');
+    const attachments = [{ id: 'a', fileName: 'notes.txt', mediaType: 'text/plain', data: 'bm90ZXM=' }];
+    const options = createOptions({ reasoningEffort: 'max' });
+    const { result } = renderHook(() => {
+      const sender = useMessageSender(options);
+      const queue = useMessageQueue({ isLoading: sender.reasoningCapabilitiesUnconfirmed,
+        onExecute: sender.handleSubmit, retryKey: sender.queueRetryKey });
+      return { sender, queue };
+    });
+    try {
+      act(() => setSessionClaudeModelMappingPending(true));
+      act(() => {
+        expect(result.current.sender.handleSubmit(`inspect ${makeQuoteToken(quoteId)}`, attachments)).toBe('blocked');
+        result.current.queue.enqueue(`inspect ${makeQuoteToken(quoteId)}`, attachments,
+          { retryKey: result.current.sender.queueRetryKey });
+      });
+      expect(result.current.queue.queue).toHaveLength(1);
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      pruneQuoteRegistry(new Set());
+
+      act(() => setSessionClaudeModelMappingPending(false));
+      expect(result.current.queue.queue).toHaveLength(0);
+      expect(getBridgePayload('send_message_with_attachments')).toMatchObject({
+        text: 'inspect > the complete quoted source',
+        reasoningEffort: 'max',
+        attachments: [{ fileName: 'notes.txt', mediaType: 'text/plain', data: 'bm90ZXM=' }],
+      });
+      expect(vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line.startsWith('send_message'))).toHaveLength(1);
     } finally {
       act(() => setSessionClaudeModelMappingPending(false));
     }
@@ -812,6 +859,7 @@ describe('useMessageSender - steerMessage', () => {
     updateCodexReasoningCapabilities([], true);
     localStorage.clear();
     pruneQuoteRegistry(new Set());
+    act(() => setSessionClaudeModelMappingPending(false));
     window.sendToJava = vi.fn();
   });
 
