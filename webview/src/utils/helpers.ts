@@ -48,19 +48,16 @@ export const truncatePathFromStart = (path: string, maxLength = 36) => {
   return `…${separator}${tail}${trailingSeparator}`;
 };
 
-/**
- * Format timestamp to time string (HH:mm)
- * @param timestamp - ISO timestamp string
- * @returns Formatted time string or empty string if invalid
- */
-export const formatTime = (timestamp?: string): string => {
+const messageDateTime = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+/** Format an ISO timestamp or Date in the local time zone. */
+export const formatTime = (timestamp?: string | Date): string => {
   if (!timestamp) return '';
-  try {
-    const date = new Date(timestamp);
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  } catch (e) {
-    return '';
-  }
+  const date = typeof timestamp === 'string' ? new Date(timestamp) : timestamp;
+  return Number.isFinite(date.getTime()) ? messageDateTime.format(date) : '';
 };
 
 /**

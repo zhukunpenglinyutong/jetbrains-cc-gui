@@ -118,11 +118,11 @@ export const UserMessageHeader = memo(function UserMessageHeader({
   t,
 }: UserMessageHeaderProps) {
   if (messageType !== 'user' || !timestamp) return null;
+  const date = new Date(timestamp);
+  const displayTime = formatTime(date);
   return (
     <div className="message-header-row">
-      <div className="message-timestamp-header">
-        {formatTime(timestamp)}
-      </div>
+      {displayTime && <time className="message-timestamp-header" dateTime={date.toISOString()}>{displayTime}</time>}
       {isSteered && !isSteerUnconfirmed && (
         <span className="message-steer-badge message-steer-badge-delivered">
           {t('chat.steer.badgeSteered', { defaultValue: 'Inserted into this turn' })}

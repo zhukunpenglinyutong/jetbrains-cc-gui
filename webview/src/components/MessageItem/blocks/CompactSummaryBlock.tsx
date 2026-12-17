@@ -2,6 +2,7 @@ import { useState, useCallback, memo } from 'react';
 import type { TFunction } from 'i18next';
 import MarkdownBlock from '../../MarkdownBlock';
 import type { CompactSummaryMetadata } from '../../../types';
+import { formatTime } from '../../../utils/helpers';
 
 /** Format a token count for compact display (e.g., 524835 → "524.8K"). */
 function formatCompactTokens(count: number): string {
@@ -72,7 +73,7 @@ export const CompactSummaryBlock = memo(function CompactSummaryBlock({ block, t 
       </button>
       {meta?.native && <div className="compact-boundary-time">
         {validDate ? <time dateTime={validDate.toISOString()} title={validDate.toLocaleString()}>
-          {validDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}
+          {formatTime(validDate)}
           {meta.timestampSource === 'turn' ? ` · ${t('chat.compactSummary.turnTime')}` : ''}
           {meta.timestampSource === 'received' ? ` · ${t('chat.compactSummary.receivedTime')}` : ''}
         </time> : t('chat.compactSummary.timeUnknown')}
