@@ -240,6 +240,7 @@
     "expand": "Expand",
     "bridgeUnavailable": "Bridge is not available right now",
     "sideQuestionUsage": "Usage: /btw <your question>",
+    "sideQuestionAttachmentsUnsupported": "/btw side questions only support text. Remove the attachment to ask a side question.",
     "sideQuestionCommandDescription": "Ask a side question without adding it to the conversation",
     "backToTop": "Back to top",
     "backToBottom": "Back to bottom",

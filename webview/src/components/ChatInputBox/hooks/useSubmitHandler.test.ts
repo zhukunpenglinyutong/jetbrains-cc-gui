@@ -324,3 +324,51 @@ it('returns the cleared text to the input when the transcript changes before the
     expect(restoreText).toHaveBeenCalledExactlyOnceWith('typed before the switch');
   } finally { vi.useRealTimers(); }
 });
+
+it('warns before clearing a /btw draft that has attachments', () => {
+  const clearInput = vi.fn();
+  const setInternalAttachments = vi.fn();
+  const recordInputHistory = vi.fn();
+  const onSubmit = vi.fn();
+  const addToast = vi.fn();
+  const close = vi.fn();
+  const attachments = [createAttachment('a1')];
+  const { result } = renderHook(() => useSubmitHandler({
+    getTextContent: () => '/btw explain this', invalidateCache: vi.fn(), attachments,
+    sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'claude',
+    clearInput, externalAttachments: undefined, setInternalAttachments,
+    recordInputHistory, onSubmit, addToast,
+    fileCompletion: { close }, commandCompletion: { close }, agentCompletion: { close },
+    promptCompletion: { close }, dollarCommandCompletion: { close }, t: key => key,
+  }));
+
+  result.current();
+
+  expect(addToast).toHaveBeenCalledWith('chat.sideQuestionAttachmentsUnsupported', 'warning');
+  for (const mutation of [clearInput, setInternalAttachments, recordInputHistory, onSubmit, close]) {
+    expect(mutation).not.toHaveBeenCalled();
+  }
+  });
+
+it('does not record Claude /btw questions in the main input history', () => {
+  vi.useFakeTimers();
+  try {
+    const recordInputHistory = vi.fn();
+    const onSubmit = vi.fn();
+    const close = vi.fn();
+    const { result } = renderHook(() => useSubmitHandler({
+      getTextContent: () => '/btw what is foo?', invalidateCache: vi.fn(), attachments: [],
+      sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'claude',
+      clearInput: vi.fn(), externalAttachments: undefined, setInternalAttachments: vi.fn(),
+      recordInputHistory, onSubmit, addToast: vi.fn(),
+      fileCompletion: { close }, commandCompletion: { close }, agentCompletion: { close },
+      promptCompletion: { close }, dollarCommandCompletion: { close }, t: key => key,
+    }));
+
+    result.current();
+    vi.runAllTimers();
+
+    expect(recordInputHistory).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledWith('/btw what is foo?', undefined);
+  } finally { vi.useRealTimers(); }
+  });

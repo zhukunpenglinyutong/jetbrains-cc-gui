@@ -305,14 +305,24 @@ export function useMessageSender({
    * Opens the floating side-question panel without touching the main
    * conversation transcript or loading state.
    */
-  const checkSideQuestionCommand = useCallback((text: string): boolean => {
-    const parsed = parseSideQuestionCommand(text);
+  const checkSideQuestionCommand = useCallback((text: string, attachments?: Attachment[]): boolean => {
+    // Expand inline quote chips before parsing: the side-question payload is
+    // plain text, so a quote token would otherwise leave only its id behind.
+    const parsed = parseSideQuestionCommand(
+      expandQuoteTokens(text).replace(/[\u200B-\u200D\uFEFF]/g, '').trim(),
+    );
     if (!parsed) return false;
     if (currentProvider !== 'claude') {
       addToast(t('chat.commandProviderOnly', {
         command: '/btw',
         provider: 'Claude',
         defaultValue: '/btw is only available for Claude provider',
+      }), 'warning');
+      return true;
+    }
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      addToast(t('chat.sideQuestionAttachmentsUnsupported', {
+        defaultValue: '/btw side questions only support text. Remove the attachment to ask a side question.',
       }), 'warning');
       return true;
     }
@@ -713,7 +723,7 @@ export function useMessageSender({
     if (checkContextCommand(text)) return 'handled';
 
     // Check side question command (/btw)
-    if (checkSideQuestionCommand(text)) return 'handled';
+    if (checkSideQuestionCommand(text, attachments)) return 'handled';
 
     // Check for unimplemented commands
     if (checkUnimplementedCommand(text)) return 'handled';

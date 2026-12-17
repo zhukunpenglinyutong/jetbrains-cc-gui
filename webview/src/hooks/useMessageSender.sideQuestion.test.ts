@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useMessageSender } from './useMessageSender';
 import type { UseMessageSenderOptions } from './useMessageSender';
 import { getSideQuestionState, resetSideQuestionState } from '../utils/sideQuestionStore';
+import { makeQuoteToken, registerQuote } from '../components/ChatInputBox/utils/quoteRegistry';
 
 describe('useMessageSender - /btw side question', () => {
   const t = ((key: string, opts?: any) => opts?.defaultValue ?? key) as any;
@@ -18,7 +19,6 @@ describe('useMessageSender - /btw side question', () => {
     selectedAgent: null,
     sdkStatusLoading: false,
     currentSdkInstalled: true,
-    sentAttachmentsRef: { current: new Map() },
     chatInputRef: { current: null },
     messagesContainerRef: { current: null },
     isUserAtBottomRef: { current: true },
@@ -89,6 +89,38 @@ describe('useMessageSender - /btw side question', () => {
     expect(getSideQuestionState().open).toBe(false);
     expect(options.addToast).toHaveBeenCalledWith(
       '/btw is only available for Claude provider',
+      'warning',
+    );
+  });
+
+  it('expands inline quote tokens into the side-question question text', () => {
+    const options = createOptions();
+    const { result } = renderHook(() => useMessageSender(options));
+    const quoteId = registerQuote('Quoted paragraph');
+    const token = makeQuoteToken(quoteId);
+
+    act(() => { result.current.handleSubmit(`/btw explain this ${token}`); });
+
+    const event = (window.sendToJava as any).mock.calls[0][0] as string;
+    const payload = JSON.parse(event.substring('ask_side_question:'.length));
+    expect(payload.question).toBe('explain this > Quoted paragraph');
+    expect(payload.question).not.toContain(quoteId);
+  });
+
+  it('warns and keeps the side-question draft when attachments are present', () => {
+    const options = createOptions();
+    const { result } = renderHook(() => useMessageSender(options));
+
+    act(() => {
+      result.current.handleSubmit('/btw explain this', [{
+        id: 'a1', fileName: 'shot.png', mediaType: 'image/png', data: 'ZGF0YQ==',
+      }]);
+    });
+
+    expect(window.sendToJava).not.toHaveBeenCalled();
+    expect(getSideQuestionState().open).toBe(false);
+    expect(options.addToast).toHaveBeenCalledWith(
+      '/btw side questions only support text. Remove the attachment to ask a side question.',
       'warning',
     );
   });

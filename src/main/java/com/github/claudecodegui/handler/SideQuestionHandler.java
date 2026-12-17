@@ -2,6 +2,7 @@ package com.github.claudecodegui.handler;
 
 import com.github.claudecodegui.handler.core.BaseMessageHandler;
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.session.ClaudeSession;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -64,11 +65,15 @@ public class SideQuestionHandler extends BaseMessageHandler {
                     ? request.getAsJsonArray("history")
                     : null;
 
+            ClaudeSession session = this.context.getSession();
             if (sessionId == null || sessionId.isEmpty()) {
-                sessionId = this.context.getSession().getSessionId();
+                sessionId = session != null ? session.getSessionId() : null;
             }
             if (cwd == null || cwd.isEmpty()) {
-                cwd = this.context.getSession().getCwd();
+                cwd = session != null ? session.getCwd() : null;
+            }
+            if (runtimeSessionEpoch == null || runtimeSessionEpoch.isEmpty()) {
+                runtimeSessionEpoch = session != null ? session.getRuntimeSessionEpoch() : null;
             }
 
             this.context.getClaudeSDKBridge()

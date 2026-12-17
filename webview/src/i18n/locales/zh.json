@@ -238,6 +238,7 @@
     "expand": "展开",
     "bridgeUnavailable": "桥接当前不可用",
     "sideQuestionUsage": "用法：/btw <你的问题>",
+    "sideQuestionAttachmentsUnsupported": "/btw 旁问仅支持文本，请移除附件后再提问。",
     "sideQuestionCommandDescription": "旁问一个小问题，不会加入主对话上下文",
     "backToTop": "回到顶部",
     "backToBottom": "回到底部",

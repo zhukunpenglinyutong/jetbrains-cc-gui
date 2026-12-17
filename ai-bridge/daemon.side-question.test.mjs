@@ -89,7 +89,8 @@ test('daemon answers claude.askSideQuestion while a claude.send turn is still ac
       id: 'ask',
       method: 'claude.askSideQuestion',
       params: {
-        sessionId: 'side-session', cwd: fixtureHome, question: 'what is foo?',
+        sessionId: 'side-session', runtimeSessionEpoch: 'side-epoch', cwd: fixtureHome,
+        question: 'what is foo?',
         history: [{ question: 'earlier', response: 'answer' }],
       },
     });
@@ -105,11 +106,22 @@ test('daemon answers claude.askSideQuestion while a claude.send turn is still ac
     write({
       id: 'ask-fail',
       method: 'claude.askSideQuestion',
-      params: { sessionId: 'side-session', cwd: fixtureHome, question: 'fail' },
+      params: { sessionId: 'side-session', runtimeSessionEpoch: 'side-epoch', cwd: fixtureHome, question: 'fail' },
     });
     const askFail = await waitFor((message) => message.id === 'ask-fail' && message.done);
     assert.equal(askFail.success, false);
     assert.match(askFail.error, /side_question_busy/);
+
+    write({
+      id: 'ask-stale',
+      method: 'claude.askSideQuestion',
+      params: { sessionId: 'side-session', runtimeSessionEpoch: 'stale-epoch', cwd: fixtureHome, question: 'stale?' },
+    });
+    const askStale = await waitFor((message) => message.id === 'ask-stale' && message.done);
+    assert.equal(askStale.success, false);
+    assert.match(askStale.error, /runtime session changed/);
+    assert.equal(messages.some((message) => message.id === 'send' && message.done), false,
+      'a rejected side question must not disturb the active main turn');
   } finally {
     child.kill();
     await exited.catch(() => {});

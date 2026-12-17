@@ -54,4 +54,17 @@ describe('slashCommandProvider', () => {
     const ompCommands = await ompCommandProvider('', new AbortController().signal);
     expect(ompCommands.map(item => item.label)).toEqual(['/clear', '/todo', '/compact']);
   });
+
+  it('omits the plugin /btw when side questions are disabled and preserves native commands', async () => {
+    resetSlashCommandsState();
+    const pending = slashCommandProvider('', new AbortController().signal, undefined, false);
+    window.updateSlashCommands?.(JSON.stringify([
+      { name: '/btw', description: 'Provider native btw', source: 'builtin' },
+      { name: '/compact', description: 'Compact the conversation', source: 'builtin' },
+    ]));
+
+    const commands = await pending;
+    expect(commands.map(item => item.label)).toEqual(['/clear', '/btw', '/compact']);
+    expect(commands.find(item => item.label === '/btw')?.description).toContain('Provider native btw');
+  });
 });

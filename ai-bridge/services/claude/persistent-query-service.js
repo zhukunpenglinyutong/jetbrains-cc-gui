@@ -45,6 +45,9 @@ import {
   waitForReaderQuiescent,
   finishForegroundTurn,
   setSteerObserver,
+  isRuntimeActive,
+  sessionRuntimeLockKey,
+  withRuntimeAcquireLock,
 } from './runtime-lifecycle.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
 import { appendSteer } from './steer-ledger.js';
@@ -1170,6 +1173,187 @@ function normalizeSideQuestionHistory(raw) {
   return pairs.slice(-50);
 }
 
+const SIDE_QUESTION_TIMEOUT_MS = 120_000;
+
+function beginSideQuestion(runtime) {
+  runtime.pendingSideQuestions = (runtime.pendingSideQuestions || 0) + 1;
+  touchRuntime(runtime);
+}
+
+function endSideQuestion(runtime) {
+  const remaining = Math.max((runtime.pendingSideQuestions || 0) - 1, 0);
+  if (remaining > 0) {
+    runtime.pendingSideQuestions = remaining;
+  } else {
+    delete runtime.pendingSideQuestions;
+  }
+  touchRuntime(runtime);
+}
+
+function sideQuestionRuntimeBusyError() {
+  const error = new Error('The active Claude turn is using a different supplier, model, or project trust setting. Wait for the turn to finish or stop it before asking a side question.');
+  error.code = 'side_question_runtime_busy';
+  return error;
+}
+
+function findRuntimeForSideQuestion(sessionId) {
+  let runtime = sessionId ? getRuntimeForSession(sessionId) : null;
+  if (!runtime || runtime.closed) {
+    const active = getActiveTurnRuntime();
+    if (active && !active.closed && (!sessionId || active.sessionId === sessionId)) {
+      runtime = active;
+    }
+  }
+  return runtime && !runtime.closed ? runtime : null;
+}
+
+function assertSideQuestionEpoch(runtime, epoch) {
+  if (epoch && runtime.runtimeSessionEpoch !== epoch) {
+    throw new Error('The runtime session changed. Ask again in the current session.');
+  }
+}
+
+/**
+ * Resolve the runtime that should answer a side question, reserving the
+ * pending-side-question slot so the idle reaper cannot close it mid-answer.
+ *
+ * Idle runtimes are validated like /context: supplier revision, model and
+ * context window, and project trust. A compatible idle runtime is reused under
+ * the runtime acquisition lock; otherwise a fresh runtime is built. An active
+ * main turn's runtime is never disposed or reconfigured: the side question
+ * either reuses it with the same binding or fails safely.
+ */
+async function acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelId }) {
+  const supplier = buildSessionClaudeConfig(safeParams.supplierId);
+  const settings = supplier?.settings ?? loadClaudeSettings();
+  const { resolvedModelId } = resolveRequestModelState(modelId, settings?.env);
+  const targetModel = resolvedModelId || modelId || null;
+
+  const assertSelectionCompatible = (runtime) => {
+    const runtimeModel = runtime.currentResolvedModel || runtime.currentModel || null;
+    const modelMismatch = !!modelId && (targetModel || null) !== runtimeModel;
+    if (!runtimeMatchesSupplier(runtime, supplier)
+        || modelMismatch
+        || shouldRecreateRuntimeForTrust(runtime, safeParams)) {
+      throw sideQuestionRuntimeBusyError();
+    }
+  };
+
+  const runtime = findRuntimeForSideQuestion(sessionId);
+  if (runtime && isRuntimeActive(runtime)) {
+    assertSideQuestionEpoch(runtime, epoch);
+    assertSelectionCompatible(runtime);
+    beginSideQuestion(runtime);
+    return runtime;
+  }
+
+  if (runtime) {
+    const epochMismatch = !!epoch && runtime.runtimeSessionEpoch !== epoch;
+    const mustRecreate = epochMismatch
+      || shouldRecreateRuntimeForModel(runtime, modelId)
+      || shouldRecreateRuntimeForTrust(runtime, safeParams)
+      || !runtimeMatchesSupplier(runtime, supplier);
+    if (!mustRecreate) {
+      const reuseUnderLock = async () => {
+        const current = findRuntimeForSideQuestion(sessionId);
+        if (!current) return null;
+        if (isRuntimeActive(current)) {
+          assertSideQuestionEpoch(current, epoch);
+          assertSelectionCompatible(current);
+          beginSideQuestion(current);
+          return current;
+        }
+        const stillCompatible = !(epoch && current.runtimeSessionEpoch !== epoch)
+          && !shouldRecreateRuntimeForModel(current, modelId)
+          && !shouldRecreateRuntimeForTrust(current, safeParams)
+          && runtimeMatchesSupplier(current, supplier);
+        if (!stillCompatible) return null;
+        beginSideQuestion(current);
+        try {
+          setModelEnvironmentVariables(targetModel, modelId, settings?.env, supplier?.env ?? process.env);
+          if (modelId && typeof current.query?.setModel === 'function') {
+            try {
+              await current.query.setModel(targetModel || undefined);
+              current.currentModel = targetModel;
+              current.currentResolvedModel = targetModel;
+              current.modelId = modelId || null;
+            } catch (error) {
+              console.error('[LIFECYCLE] setModel failed:', error.message);
+            }
+          }
+          return current;
+        } catch (error) {
+          endSideQuestion(current);
+          throw error;
+        }
+      };
+      const reused = sessionId
+        ? await withRuntimeAcquireLock(sessionRuntimeLockKey(sessionId), reuseUnderLock)
+        : await reuseUnderLock();
+      if (reused) return reused;
+    }
+  }
+
+  const requestContext = applyExactModelForContextUsage(
+    await buildRequestContext(safeParams, false)
+  );
+  if (modelId) {
+    requestContext.options = {
+      ...requestContext.options,
+      env: {
+        ...requestContext.options.env,
+        CLAUDE_CODE_DISABLE_1M_CONTEXT: /\[1m\]$/i.test(modelId) ? '' : '1',
+      },
+    };
+  }
+  requestContext.sideQuestion = true;
+  const acquired = await acquireRuntime(requestContext, { registerActiveQueryResult, removeSession });
+  beginSideQuestion(acquired);
+  return acquired;
+}
+
+async function runSideQuestion(runtime, question, history) {
+  let timer = null;
+  try {
+    if (typeof runtime.query?.askSideQuestion !== 'function') {
+      const error = new Error('Side questions (/btw) are not supported by the installed Claude Agent SDK. Update the SDK and try again.');
+      error.code = 'side_question_unsupported';
+      throw error;
+    }
+    const ask = Promise.resolve(runtime.query.askSideQuestion(question, history.length ? { history } : undefined));
+    const answer = await Promise.race([
+      ask,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error('Side question timed out.');
+          error.code = 'side_question_timeout';
+          reject(error);
+        }, SIDE_QUESTION_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    if (!answer) {
+      return { response: null, synthetic: false };
+    }
+    return {
+      response: typeof answer.response === 'string' ? answer.response : null,
+      synthetic: answer.synthetic === true,
+      ...(answer.refusalFallback ? { refusalFallback: answer.refusalFallback } : {})
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err || 'Side question failed');
+    console.error('[LIFECYCLE] askSideQuestion SDK error:', redactSecrets(message));
+    const error = new Error(redactSecrets(message));
+    if (typeof err?.code === 'string') {
+      error.code = err.code;
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+    endSideQuestion(runtime);
+  }
+}
+
 /**
  * Ask a side question (/btw) about the current conversation without adding the
  * question or answer to the main transcript. Uses the SDK's control-protocol
@@ -1188,53 +1372,18 @@ export async function askSideQuestionPersistent(params = {}) {
     throw new Error('Side question requires a non-empty question.');
   }
   const history = normalizeSideQuestionHistory(safeParams.history);
-
   const sessionId = typeof safeParams.sessionId === 'string' && safeParams.sessionId.trim()
     ? safeParams.sessionId.trim()
     : null;
   const epoch = typeof safeParams.runtimeSessionEpoch === 'string' && safeParams.runtimeSessionEpoch.trim()
     ? safeParams.runtimeSessionEpoch.trim()
     : null;
+  const modelId = typeof safeParams.model === 'string' && safeParams.model.trim()
+    ? safeParams.model.trim()
+    : null;
 
-  let runtime = sessionId ? getRuntimeForSession(sessionId) : null;
-  if (!runtime || runtime.closed) {
-    const active = getActiveTurnRuntime();
-    if (active && !active.closed && (!sessionId || active.sessionId === sessionId)) {
-      runtime = active;
-    }
-  }
-  if (runtime && !runtime.closed && epoch && runtime.runtimeSessionEpoch && runtime.runtimeSessionEpoch !== epoch) {
-    throw new Error('The runtime session changed. Ask again in the current session.');
-  }
-
-  if (!runtime || runtime.closed) {
-    const requestContext = await buildRequestContext(safeParams, false);
-    runtime = await acquireRuntime(requestContext, { registerActiveQueryResult, removeSession });
-  }
-  if (!runtime || runtime.closed) {
-    throw new Error('Failed to establish a runtime for side question');
-  }
-  if (typeof runtime.query?.askSideQuestion !== 'function') {
-    const error = new Error('Side questions (/btw) are not supported by the installed Claude Agent SDK. Update the SDK and try again.');
-    error.code = 'side_question_unsupported';
-    throw error;
-  }
-
-  try {
-    const answer = await runtime.query.askSideQuestion(question, history.length ? { history } : undefined);
-    if (!answer) {
-      return { response: null, synthetic: false };
-    }
-    return {
-      response: typeof answer.response === 'string' ? answer.response : null,
-      synthetic: answer.synthetic === true,
-      ...(answer.refusalFallback ? { refusalFallback: answer.refusalFallback } : {})
-    };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err || 'Side question failed');
-    console.error('[LIFECYCLE] askSideQuestion SDK error:', redactSecrets(message));
-    throw new Error(redactSecrets(message));
-  }
+  const runtime = await acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelId });
+  return runSideQuestion(runtime, question, history);
 }
 
 export async function shutdownPersistentRuntimes() {

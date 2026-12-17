@@ -6,6 +6,7 @@ import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hoo
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
 import { getSessionTransitionPending, getTranscriptIdentity } from '../../../utils/sessionTransitionState';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
+import { isLocalSideQuestionCommand } from '../../../utils/sideQuestion';
 
 interface CompletionLike {
   close: () => void;
@@ -141,6 +142,16 @@ export function useSubmitHandler({
     // session. Keep the draft intact during that decision.
     if (getSessionTransitionPending()) return;
 
+    const isClaudeSideQuestion = currentProvider === 'claude' && isLocalSideQuestionCommand(cleanContent);
+    // /btw answers are text-only. Warn before the draft is cleared so an
+    // attached screenshot is preserved instead of silently disappearing.
+    if (isClaudeSideQuestion && attachments.length > 0) {
+      addToast?.(t('chat.sideQuestionAttachmentsUnsupported', {
+        defaultValue: '/btw side questions only support text. Remove the attachment to ask a side question.',
+      }), 'warning');
+      return;
+    }
+
     if (!onSubmit) return;
     if (reviews && content.length > REVIEW_MESSAGE_MAX_CHARS) {
       addToast?.(t('markdownReview.tooLarge'), 'warning');
@@ -166,7 +177,7 @@ export function useSubmitHandler({
     dollarCommandCompletion.close();
 
     // Record input history
-    if (!reviews || input.trim()) recordInputHistory(reviews ? input : content);
+    if (!isClaudeSideQuestion && (!reviews || input.trim())) recordInputHistory(reviews ? input : content);
 
     const metadata: QueueMessageMetadata = {
       quotes: snapshotQuotes(content),

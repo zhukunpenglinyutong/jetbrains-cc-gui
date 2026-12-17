@@ -74,4 +74,36 @@ describe('SideQuestionPanel', () => {
     expect(screen.getByRole('alert').textContent).toBe('SDK too old');
     expect((screen.getByPlaceholderText('Ask a follow-up…') as HTMLInputElement).disabled).toBe(true);
   });
+
+  it('focuses the follow-up input once the first answer enables it', () => {
+    const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('First?', 'req-focus-1'));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+
+    const input = screen.getByPlaceholderText('Ask a follow-up…') as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(input);
+
+    act(() => resolveSideQuestion('req-focus-1', { success: true, response: 'Answer' }));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    expect(input.disabled).toBe(false);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('does not steal focus when the user moved it elsewhere while waiting', () => {
+    const outside = document.createElement('input');
+    document.body.appendChild(outside);
+    try {
+      const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+      act(() => startSideQuestionTurn('First?', 'req-focus-2'));
+      rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+      act(() => { outside.focus(); });
+
+      act(() => resolveSideQuestion('req-focus-2', { success: true, response: 'Answer' }));
+      rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
 });

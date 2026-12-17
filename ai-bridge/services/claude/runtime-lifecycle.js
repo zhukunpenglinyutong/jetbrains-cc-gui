@@ -1054,6 +1054,77 @@ function assertRuntimeOwnership(runtime, requestContext) {
 
 const acquireLocks = new Map();
 
+export function sessionRuntimeLockKey(sessionId) {
+  return `session:${sessionId}`;
+}
+
+function runtimeAcquireLockKey(requestContext) {
+  return requestContext.requestedSessionId
+    ? sessionRuntimeLockKey(requestContext.requestedSessionId)
+    : `anonymous:${requestContext.runtimeSignature || '(none)'}`;
+}
+
+/**
+ * Run an operation under the same per-runtime lock acquireRuntime uses, so a
+ * side-question runtime check cannot race with a main send creating,
+ * reconfiguring, or disposing that session's runtime.
+ */
+export async function withRuntimeAcquireLock(key, operation) {
+  const previous = acquireLocks.get(key) || Promise.resolve();
+  const operationPromise = previous.then(operation);
+  const queued = operationPromise.catch(() => undefined);
+  acquireLocks.set(key, queued);
+  try {
+    return await operationPromise;
+  } finally {
+    if (acquireLocks.get(key) === queued) {
+      acquireLocks.delete(key);
+    }
+  }
+}
+
+export function isRuntimeActive(runtime) {
+  return !!runtime && !runtime.closed && (
+    (runtime.activeTurnCount || 0) > 0
+    || !!runtime.cliTurnInFlight
+    || (runtime.followUpSteers?.size || 0) > 0
+    || (runtime.backgroundTaskIds?.size || 0) > 0
+  );
+}
+
+function sameSettingSources(left, right) {
+  const a = Array.isArray(left) ? left : [];
+  const b = Array.isArray(right) ? right : [];
+  return a.length === b.length && a.every((source, index) => source === b[index]);
+}
+
+function runtimeSupplierRevision(runtime) {
+  try {
+    return JSON.parse(runtime.runtimeSignature).supplierRevision || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A side question may reuse an active turn's runtime only when it selects the
+ * same binding. Otherwise it must fail instead of reconfiguring or replacing
+ * the runtime that owns the main turn.
+ */
+function assertSideQuestionRuntimeCompatible(runtime, requestContext) {
+  const requestedModel = requestContext.resolvedModelId || requestContext.modelId || null;
+  const runtimeModel = runtime.currentResolvedModel || runtime.currentModel || null;
+  const modelCompatible = !requestContext.modelId || requestedModel === runtimeModel;
+  const compatible = runtimeSupplierRevision(runtime) === (requestContext.supplier?.revision || null)
+    && modelCompatible
+    && sameSettingSources(runtime.settingSources, requestContext.options?.settingSources);
+  if (!compatible) {
+    const error = new Error('The active Claude turn is using a different supplier, model, or project trust setting. Wait for the turn to finish or stop it before asking a side question.');
+    error.code = 'side_question_runtime_busy';
+    throw error;
+  }
+}
+
 async function canApplyNativeRuntimeSettings(runtime) {
   if (typeof runtime.query?.applyFlagSettings !== 'function' || typeof runtime.query?.initializationResult !== 'function') return false;
   const initialization = await runtime.query.initializationResult();
@@ -1109,6 +1180,25 @@ async function acquireRuntimeUnlocked(requestContext, callbacks) {
     runtime = null;
   }
 
+  // A side question that reaches the lock after a main send started must
+  // preserve that active turn's binding: reuse it when compatible, otherwise
+  // fail without disposing or reconfiguring it.
+  if (runtime && requestContext.sideQuestion && isRuntimeActive(runtime)) {
+    if (requestContext.runtimeSessionEpoch && runtime.runtimeSessionEpoch !== requestContext.runtimeSessionEpoch) {
+      const error = new Error(`Runtime ownership mismatch: expected epoch ${requestContext.runtimeSessionEpoch}, got ${runtime.runtimeSessionEpoch || '(none)'}`);
+      error.code = 'side_question_runtime_busy';
+      throw error;
+    }
+    if (requestContext.requestedSessionId && runtime.sessionId && runtime.sessionId !== requestContext.requestedSessionId) {
+      const error = new Error(`Runtime ownership mismatch: expected session ${requestContext.requestedSessionId}, got ${runtime.sessionId}`);
+      error.code = 'side_question_runtime_busy';
+      throw error;
+    }
+    assertSideQuestionRuntimeCompatible(runtime, requestContext);
+    touchRuntime(runtime);
+    return runtime;
+  }
+
   if (runtime && runtime.runtimeSignature !== requestContext.runtimeSignature
       && !await canUpdateRuntimeSignature(runtime, requestContext.runtimeSignature)) {
     await waitForReaderQuiescent(runtime);
@@ -1142,21 +1232,10 @@ async function acquireRuntimeUnlocked(requestContext, callbacks) {
 }
 
 export async function acquireRuntime(requestContext, callbacks) {
-  const key = requestContext.requestedSessionId
-    ? `session:${requestContext.requestedSessionId}`
-    : `anonymous:${requestContext.runtimeSignature || '(none)'}`;
-  const previous = acquireLocks.get(key) || Promise.resolve();
-  const operation = previous
-    .then(() => acquireRuntimeUnlocked(requestContext, callbacks));
-  const queued = operation.catch(() => undefined);
-  acquireLocks.set(key, queued);
-  try {
-    return await operation;
-  } finally {
-    if (acquireLocks.get(key) === queued) {
-      acquireLocks.delete(key);
-    }
-  }
+  return withRuntimeAcquireLock(
+    runtimeAcquireLockKey(requestContext),
+    () => acquireRuntimeUnlocked(requestContext, callbacks)
+  );
 }
 
 export async function cleanupStaleAnonymousRuntimes(callbacks) {
