@@ -48,6 +48,7 @@ export function useModelForm({
   const [newModelLabel, setNewModelLabel] = useState('');
   const [newModelDesc, setNewModelDesc] = useState('');
   const [newContextWindowK, setNewContextWindowK] = useState('');
+  const [supplierId, setSupplierId] = useState('');
   const [newPricingInputs, setNewPricingInputs] = useState<Record<PricingFieldKey, string>>({ ...EMPTY_PRICING_INPUTS });
   const [modelIdError, setModelIdError] = useState<string | null>(null);
   const [contextWindowError, setContextWindowError] = useState<string | null>(null);
@@ -63,6 +64,7 @@ export function useModelForm({
     setNewModelLabel('');
     setNewModelDesc('');
     setNewContextWindowK('');
+    setSupplierId('');
     setNewPricingInputs({ ...EMPTY_PRICING_INPUTS });
     setModelIdError(null);
     setContextWindowError(null);
@@ -142,8 +144,12 @@ export function useModelForm({
       model.contextWindowTokens = contextWindowTokens;
     }
 
+    if (contextWindowEnabled && supplierId) {
+      model.supplierId = supplierId;
+    }
+
     return pricing ? { ...model, pricing } : model;
-  }, [contextWindowEnabled, newModelId, newModelLabel, newModelDesc, newContextWindowK, newPricingInputs]);
+  }, [contextWindowEnabled, newModelId, newModelLabel, newModelDesc, newContextWindowK, newPricingInputs, supplierId]);
 
   const validateForm = useCallback((): boolean => {
     if (editingConfiguredModel) {
@@ -224,6 +230,7 @@ export function useModelForm({
     setNewContextWindowK(!contextWindowEnabled || model.contextWindowTokens === undefined
       ? ''
       : String(model.contextWindowTokens / CONTEXT_WINDOW_TOKENS_PER_K));
+    setSupplierId(model.supplierId ?? '');
     setNewPricingInputs({
       inputCostPer1M: formatPricingValue(model.pricing?.inputCostPer1M),
       outputCostPer1M: formatPricingValue(model.pricing?.outputCostPer1M),
@@ -303,6 +310,7 @@ export function useModelForm({
     newModelLabel,
     newModelDesc,
     newContextWindowK,
+    supplierId,
     newPricingInputs,
     modelIdError,
     contextWindowError,
@@ -312,6 +320,7 @@ export function useModelForm({
     setNewModelDesc,
     handleModelIdChange,
     handleContextWindowKChange,
+    setSupplierId,
     handlePricingInputChange,
     handleTogglePricingCollapsed,
     handleEditModel,

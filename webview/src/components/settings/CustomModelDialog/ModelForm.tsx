@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import type { SupplierEntry } from '../../../hooks/useSessionSuppliers';
 import {
   PRICING_FIELDS,
   isInvalidPricingValue,
@@ -18,6 +19,9 @@ interface ModelFormProps {
   newModelLabel: string;
   newModelDesc: string;
   newContextWindowK: string;
+  supplierId: string;
+  codexProviders: readonly SupplierEntry[];
+  supplierLoadFailed: boolean;
   newPricingInputs: Record<PricingFieldKey, string>;
   modelIdError: string | null;
   contextWindowError: string | null;
@@ -27,6 +31,7 @@ interface ModelFormProps {
   onModelLabelChange: (value: string) => void;
   onModelDescChange: (value: string) => void;
   onContextWindowKChange: (value: string) => void;
+  onSupplierIdChange: (value: string) => void;
   onPricingInputChange: (key: PricingFieldKey, value: string) => void;
   onTogglePricingCollapsed: () => void;
   onCancel: () => void;
@@ -45,6 +50,9 @@ export function ModelForm({
   newModelLabel,
   newModelDesc,
   newContextWindowK,
+  supplierId,
+  codexProviders: suppliers,
+  supplierLoadFailed,
   newPricingInputs,
   modelIdError,
   contextWindowError,
@@ -54,12 +62,15 @@ export function ModelForm({
   onModelLabelChange,
   onModelDescChange,
   onContextWindowKChange,
+  onSupplierIdChange,
   onPricingInputChange,
   onTogglePricingCollapsed,
   onCancel,
   onSubmit,
 }: ModelFormProps) {
   const { t } = useTranslation();
+  const invalidSupplier = contextWindowEnabled && !!supplierId
+    && !suppliers.some(provider => provider.id === supplierId && provider.available);
 
   return (
     <div className={styles.addEditForm} role="form" aria-label={isEditingAnyModel ? t('common.edit') : t('common.add')}>
@@ -149,6 +160,37 @@ export function ModelForm({
           )}
         </div>
       )}
+      {contextWindowEnabled && !isEditingConfiguredModel && (
+        <div className={styles.contextWindowField}>
+          <label htmlFor="model-supplier-input">{t('settings.pluginModels.supplierLabel')}</label>
+          <select
+            id="model-supplier-input"
+            className="form-input"
+            value={supplierId}
+            onChange={e => onSupplierIdChange(e.target.value)}
+            aria-describedby="model-supplier-hint"
+          >
+            <option value="">{t('settings.pluginModels.supplierNone')}</option>
+            {supplierId && !suppliers.some(provider => provider.id === supplierId) && (
+              <option value={supplierId} disabled>{t('settings.pluginModels.supplierUnavailable')}</option>
+            )}
+            {suppliers.map(provider => (
+              <option key={provider.id} value={provider.id} disabled={!provider.available}>
+                {provider.name || provider.id}{!provider.available && ` · ${t('settings.pluginModels.supplierUnavailable')}`}
+              </option>
+            ))}
+          </select>
+          <p id="model-supplier-hint" className={styles.fieldHint}>
+            {t('settings.pluginModels.supplierHint')}
+            {suppliers.some(provider => !provider.available) && ` ${t('settings.pluginModels.supplierUnsupported')}`}
+          </p>
+          {(supplierLoadFailed || invalidSupplier) && (
+            <div className={styles.validationError} role="alert">
+              {t(supplierLoadFailed ? 'settings.pluginModels.supplierLoadFailed' : 'settings.pluginModels.supplierUnavailable')}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className={styles.pricingSection}>
         <button
@@ -217,7 +259,7 @@ export function ModelForm({
           type="button"
           className="btn btn-primary btn-sm"
           onClick={onSubmit}
-          disabled={!newModelId.trim()}
+          disabled={!newModelId.trim() || invalidSupplier}
         >
           {isEditingAnyModel ? t('common.save') : t('common.add')}
         </button>

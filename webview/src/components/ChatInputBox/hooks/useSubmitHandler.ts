@@ -4,6 +4,7 @@ import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetada
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
+import { isCodexModelSwitchPending } from '../../../utils/codexModelSwitch';
 import { getSessionTransitionPending, getTranscriptIdentity } from '../../../utils/sessionTransitionState';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
 import { hasNativeSideQuestionCommand } from '../providers/slashCommandProvider';
@@ -97,6 +98,11 @@ export function useSubmitHandler({
     // Force fresh DOM read to avoid stale cache (e.g., after paste)
     invalidateCache();
     const rawInput = getTextContent();
+    if (currentProvider === 'codex' && isCodexModelSwitchPending() && parseCodexCommand(rawInput.trim())?.kind !== 'new') {
+      window.dispatchEvent(new Event('session-suppliers-refresh'));
+      addToast?.(t('settings.pluginModels.supplierSyncing'), 'info');
+      return;
+    }
     // A slash command must stay at the head of the message to reach the CLI; drafts wait for the next message.
     // Zero-width marks are invisible to the slash menu; names may be non-ASCII (/审查); a path has a second '/'.
     const isSlashCommand = /^\/[^\s/]+(?:\s|$)/.test(rawInput.replace(/[\u200B-\u200D\uFEFF]/g, '').trimStart());

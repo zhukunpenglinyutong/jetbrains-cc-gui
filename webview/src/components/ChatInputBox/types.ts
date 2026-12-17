@@ -312,6 +312,7 @@ export interface ModelInfo {
   supports1MContext?: boolean;
   /** True for user-defined models (Settings → custom models). */
   isCustom?: boolean;
+  supplierId?: string;
 }
 
 /**

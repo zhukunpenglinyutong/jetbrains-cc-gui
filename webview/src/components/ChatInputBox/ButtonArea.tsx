@@ -11,6 +11,8 @@ import { useToolbarSelectorCompact } from './hooks/useToolbarSelectorCompact';
 import { resolveProviderModels } from './resolveProviderModels';
 import { resolveVanishedGeminiSelection } from './geminiCatalog';
 import { useModelConfigToggles } from '../../contexts/ModelConfigTogglesContext';
+import { isCodexModelSwitchPending } from '../../utils/codexModelSwitch';
+import { useSessionSupplier } from '../../contexts/SessionSupplierContext';
 
 /**
  * Get custom Codex model list from localStorage
@@ -32,6 +34,7 @@ function getCustomCodexModels(): ModelInfo[] {
       id: m.id,
       label: m.label || m.id,
       description: m.description,
+      supplierId: m.supplierId,
     }));
   } catch {
     return [];
@@ -82,6 +85,8 @@ export const ButtonArea = ({
   addToast,
 }: ButtonAreaProps) => {
   const { t } = useTranslation();
+  const sessionSupplier = useSessionSupplier();
+  const codexSupplier = currentProvider === 'codex' && sessionSupplier?.provider === 'codex' ? sessionSupplier : null;
   // const fileInputRef = useRef<HTMLInputElement>(null);
   const { cliModels, cliModelsLoading, cliModelsError, cliDefaultModel, cliCatalogHasEntries, cliModelsReplaceBuiltIns,
     cliModelsLoaded, cliReasoningCapabilitiesUnconfirmed, refreshCliModels } = useCliModels(currentProvider, 'session');
@@ -139,6 +144,24 @@ export const ButtonArea = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentProvider, customModelsVersion, cliModels, cliCatalogHasEntries, cliModelsReplaceBuiltIns]);
 
+  const suppliers = codexSupplier?.suppliers;
+  const pickerModels = useMemo(() => {
+    if (currentProvider !== 'codex') return availableModels;
+    const supplierNames = new Map(suppliers?.filter(supplier => supplier.available)
+      .map(supplier => [supplier.id, supplier.name] as const));
+    return availableModels.map(model => {
+      if (!model.supplierId) return model;
+      const supplierName = supplierNames.get(model.supplierId);
+      const supplierLabel = supplierName
+        ? t('settings.pluginModels.supplierSummary', { name: supplierName })
+        : t('settings.pluginModels.supplierUnavailable');
+      return {
+        ...model,
+        description: model.description ? `${model.description} · ${supplierLabel}` : supplierLabel,
+      };
+    });
+  }, [availableModels, currentProvider, suppliers, t]);
+
   // When a dynamic model catalog arrives, ensure selection is a real entry.
   useEffect(() => {
     if (currentProvider === 'claude' && cliModelsLoaded && !cliModelsLoading && !cliModelsError
@@ -168,7 +191,7 @@ export const ButtonArea = ({
       || currentProvider === 'pi' || currentProvider === 'codex'
       || currentProvider === 'grok' || currentProvider === 'omp'
       || currentProvider === 'dsh' || currentProvider === 'gemini';
-    if (!isDynamicProvider) return;
+    if (!isDynamicProvider || codexSupplier?.pending || (currentProvider === 'codex' && isCodexModelSwitchPending())) return;
     // Only correct once a *real* catalog arrived. Static fallback lists
     // (OPENCODE_MODELS = just "opencode-default", CODEX built-ins, …) must not
     // clobber the user's choice — especially when ChatScreen remounts after
@@ -203,6 +226,7 @@ export const ButtonArea = ({
     }
   }, [
     availableModels,
+    codexSupplier?.pending,
     currentProvider,
     onModelSelect,
     selectedModel,
@@ -244,8 +268,35 @@ export const ButtonArea = ({
    * Handle model selection
    */
   const handleModelSelect = useCallback((modelId: string) => {
-    onModelSelect?.(modelId);
-  }, [onModelSelect]);
+    const supplierId = currentProvider === 'codex'
+      ? availableModels.find(model => model.id === modelId)?.supplierId
+      : undefined;
+    if (currentProvider === 'codex' && isCodexModelSwitchPending()) {
+      codexSupplier?.refresh();
+      addToast?.(t('settings.pluginModels.supplierSyncing'), 'warning');
+      return;
+    }
+    if (supplierId && codexSupplier?.pending) {
+      addToast?.(t('settings.pluginModels.supplierPending'), 'warning');
+      return;
+    }
+    if (!supplierId) {
+      onModelSelect?.(modelId);
+      return;
+    }
+    const supplier = codexSupplier?.suppliers.find(entry => entry.id === supplierId);
+    if (!codexSupplier || !supplier?.available) {
+      addToast?.(t('settings.pluginModels.supplierUnavailable'), 'warning');
+      return;
+    }
+    if (isLoading || codexSupplier.busy) {
+      addToast?.(t('settings.pluginModels.supplierBusy'), 'warning');
+      return;
+    }
+    void codexSupplier.selectSupplier(supplierId, modelId).then(applied => {
+      if (!applied) addToast?.(t('settings.pluginModels.supplierSwitchFailed'), 'warning');
+    });
+  }, [currentProvider, availableModels, codexSupplier, onModelSelect, addToast, t, isLoading]);
 
   /**
    * Handle provider selection
@@ -344,7 +395,7 @@ export const ButtonArea = ({
         <ModelConfigSelect
           selectedModel={selectedModel}
           onModelSelect={handleModelSelect}
-          models={availableModels}
+          models={pickerModels}
           currentProvider={currentProvider}
           loading={cliModelsLoading}
           reasoningCapabilitiesUnconfirmed={cliReasoningCapabilitiesUnconfirmed}

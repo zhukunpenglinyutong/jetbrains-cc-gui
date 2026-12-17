@@ -1,3 +1,4 @@
+import { setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { updateClaudeModelCapabilities } from '../utils/claudeModelCapabilities';
 import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
@@ -61,6 +62,42 @@ describe('useMessageSender - /context command', () => {
     localStorage.clear();
     act(() => setSessionClaudeModelMappingPending(false));
     window.sendToJava = vi.fn();
+  });
+
+  it('blocks Codex sends and native commands until the bound model is confirmed', () => {
+    const options = createOptions({ currentProvider: 'codex', selectedModel: 'flash' });
+    const { result } = renderHook(() => useMessageSender(options));
+    act(() => setCodexModelSwitchPending(true));
+    try {
+      expect(result.current.executeMessage('direct')).toBe('blocked');
+      expect(result.current.handleSubmit('hello')).toBe('blocked');
+      expect(result.current.handleSubmit('/review')).toBe('blocked');
+      expect(window.sendToJava).not.toHaveBeenCalled();
+    } finally {
+      act(() => setCodexModelSwitchPending(false));
+    }
+    act(() => expect(result.current.handleSubmit('hello')).toBe('started'));
+  });
+
+  it('retains queued Codex messages until the supplier and model are confirmed', () => {
+    const options = createOptions({ currentProvider: 'codex', selectedModel: 'flash' });
+    setCodexModelSwitchPending(true);
+    try {
+      const { result } = renderHook(() => {
+        const sender = useMessageSender(options);
+        return useMessageQueue({ isLoading: false, onExecute: sender.handleSubmit, retryKey: sender.queueRetryKey });
+      });
+      act(() => result.current.enqueue('queued'));
+      expect(result.current.queue).toHaveLength(1);
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      act(() => setCodexModelSwitchPending(false));
+      expect(result.current.queue).toHaveLength(0);
+      const sends = vi.mocked(window.sendToJava!).mock.calls.filter(([event]) => event.startsWith('send_message:'));
+      expect(sends).toHaveLength(1);
+      expect(getBridgePayload('send_message').text).toBe('queued');
+    } finally {
+      act(() => setCodexModelSwitchPending(false));
+    }
   });
 
   it.each(['/compact', '/compact Keep unresolved issues.\nPreserve the API decisions.', '/init', '/review 123',
