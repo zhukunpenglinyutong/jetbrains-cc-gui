@@ -11,12 +11,13 @@ export default function EditToolGroupBlock(props: EditToolBlockProps) {
   const { t } = useTranslation();
   const { rows, labels, single, editItems, opaqueItems, expanded, toggleExpanded, previewKey, togglePreview } = useEditToolState(props);
   const total = editItems.length;
-  let additions = 0, deletions = 0, completed = 0, failed = 0, locations = 0;
+  const additions = rows.reduce((sum, row) => sum + row.additions, 0);
+  const deletions = rows.reduce((sum, row) => sum + row.deletions, 0);
+  let completed = 0, failed = 0, locations = 0;
   for (const edit of editItems) {
     const error = edit.isError || isDeniedEdit(edit);
     if (edit.isCompleted || error) completed++;
     if (error) failed++;
-    if (!error) { additions += edit.additions; deletions += edit.deletions; }
     locations += edit.locations ?? 1;
   }
   const finished = completed === total && !failed && !rows.some(row => row.isUnknown);

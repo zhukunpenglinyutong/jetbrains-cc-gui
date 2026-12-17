@@ -24,8 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * HiDPI conversion, shared-memory mapping, and backing-image ownership. This class only wraps
  * the handler returned to CEF. Paint gates remain closed until the frontend acknowledges that
  * the matching token's DOM mutation has actually run. The first post-phase-A paint drains any
- * frame already in flight; a post-phase-B paint is forwarded to the default handler as a
- * full-frame update and then reported to the owning chat window for the final EDT paint.</p>
+ * frame already in flight. A post-phase-B paint is reported to the owning chat window for
+ * the final EDT paint. Shared-memory view frames must also be complete outside the fence
+ * because the platform can coalesce them before copying their pixels.</p>
  *
  * <p>The optional remote-render interface is loaded by name. Older supported IDEs that do not
  * provide it therefore create a classic {@link CefRenderHandler} proxy without linking against
@@ -603,8 +604,12 @@ public final class SurfaceFrameFence {
         FrameDecision decision = null;
         String methodName = method.getName();
         if ("onPaintWithSharedMem".equals(methodName) && args.length == 7) {
-            decision = fence.beginFrame((CefBrowser) args[0], (Boolean) args[1]);
-            if (decision.kind == FrameKind.FINAL) {
+            boolean popup = (Boolean) args[1];
+            decision = fence.beginFrame((CefBrowser) args[0], popup);
+            // JBCefNativeOsrHandler retains only the latest view raster until Swing paints.
+            // Its dirty rects omit changes from skipped frames (e.g. resize then caret blink).
+            // Zero requests a full copy. Popups and classic onPaint copy synchronously.
+            if (!popup) {
                 args[2] = 0;
             }
         } else if ("onPaint".equals(methodName) && args.length == 6) {

@@ -1,6 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClaudeMessage, ClaudeRawMessage } from '../types';
 import { sendToJava } from '../utils/bridge';
+import { isMcpToolCall } from '../utils/mcpFileToolInput';
+
+const mcpKey = (raw: ClaudeRawMessage, id: string) => JSON.stringify([raw.codexTurnId, id]);
+
+function hasMatchingReceipt(call: ClaudeRawMessage, id: string, next?: ClaudeMessage): boolean {
+  const receipt = next?.raw;
+  if (next?.type !== 'user' || !receipt || typeof receipt !== 'object'
+    || receipt.codexThreadId !== call.codexThreadId || receipt.codexTurnId !== call.codexTurnId
+    || receipt.codexItemType !== call.codexItemType || call.codexItemId !== id
+    || receipt.codexItemId !== id + ':result') return false;
+  const results = receipt.message?.content ?? receipt.content;
+  const result = Array.isArray(results) && results.length === 1 ? results[0] : undefined;
+  return result?.type === 'tool_result' && result.tool_use_id === id && result.is_error === false;
+}
 
 /** Reads the file ledger without expanding every historical message into the chat. */
 export function useCodexSessionEdits(provider: string, sessionId: string | null,
@@ -42,7 +56,7 @@ export function useCodexSessionEdits(provider: string, sessionId: string | null,
       const content = message.raw.message?.content ?? message.raw.content;
       if (!Array.isArray(content)) continue;
       for (const block of content) {
-        if (block.type !== 'tool_use' || block.name !== 'file_change' || !block.id) continue;
+        if (block.type !== 'tool_use' || block.name !== 'file_change' || !block.id || isMcpToolCall(block.name, block.input ?? {})) continue;
         const previous = merged.get(block.id)?.raw;
         const previousBlocks = previous && typeof previous === 'object' ? previous.message?.content : undefined;
         const previousBlock = Array.isArray(previousBlocks) ? previousBlocks[0] : undefined;
@@ -52,15 +66,22 @@ export function useCodexSessionEdits(provider: string, sessionId: string | null,
       }
     }
     const visibleNativeIds = new Set<string>();
+    const visibleMcp = new Set<string>();
     const retained = messages.flatMap(message => {
       if (message.type !== 'assistant' || !message.raw || typeof message.raw !== 'object') return [message];
       // Same thread guard as the merge loop: a cross-thread message never
       // entered `merged`, so its file_change blocks must not be dropped here.
       if (message.raw.codexThreadId && message.raw.codexThreadId !== sessionId) return [message];
-      const content = message.raw.message?.content ?? message.raw.content;
+      const raw = message.raw;
+      const content = raw.message?.content ?? raw.content;
       if (!Array.isArray(content)) return [message];
       const blocks = content.flatMap(block => {
-        if (block.type !== 'tool_use' || block.name !== 'file_change' || !block.id) return [block];
+        if (block.type !== 'tool_use' || !block.id) return [block];
+        if (isMcpToolCall(block.name, block.input ?? {})) {
+          visibleMcp.add(mcpKey(raw, block.id));
+          return [block];
+        }
+        if (block.name !== 'file_change') return [block];
         const canonical = merged.get(block.id)?.raw;
         if (!canonical || typeof canonical !== 'object' || visibleNativeIds.has(block.id)) return [];
         visibleNativeIds.add(block.id);
@@ -71,7 +92,31 @@ export function useCodexSessionEdits(provider: string, sessionId: string | null,
       if (!blocks.length) return [];
       return [{ ...message, raw: { ...message.raw, message: { ...message.raw.message, content: blocks } } }];
     });
-    // Preserve the visible operation order; only edits outside the loaded page precede it.
-    return [...merged.entries()].filter(([id]) => !visibleNativeIds.has(id)).map(([, message]) => message).concat(retained);
+    // Walk the snapshot in order. Keep an older MCP call and its compact receipt
+    // together, never attaching a saved result to a revised visible call.
+    const earlier: ClaudeMessage[] = [];
+    for (const [index, message] of snapshot.messages.entries()) {
+      const raw = message.raw;
+      if (message.type !== 'assistant' || !raw || typeof raw !== 'object'
+        || (raw.codexThreadId && raw.codexThreadId !== sessionId)) continue;
+      const content = raw.message?.content ?? raw.content;
+      if (!Array.isArray(content)) continue;
+      for (const block of content) {
+        if (block.type !== 'tool_use' || !block.id) continue;
+        if (isMcpToolCall(block.name, block.input ?? {})) {
+          const key = mcpKey(raw, block.id);
+          const next = snapshot.messages[index + 1];
+          if (content.length !== 1 || visibleMcp.has(key) || !hasMatchingReceipt(raw, block.id, next)) continue;
+          visibleMcp.add(key);
+          earlier.push(message, next);
+        } else if (block.name === 'file_change' && !visibleNativeIds.has(block.id)) {
+          const canonical = merged.get(block.id);
+          if (!canonical) continue;
+          visibleNativeIds.add(block.id);
+          earlier.push(canonical);
+        }
+      }
+    }
+    return earlier.concat(retained);
   }, [provider, sessionId, snapshot, messages]);
 }

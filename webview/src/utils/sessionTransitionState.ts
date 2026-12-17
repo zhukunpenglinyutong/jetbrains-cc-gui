@@ -4,6 +4,7 @@ interface SessionTransition {
   targetSessionId: string | null;
   phase: 'preparing' | 'accepted';
   commit: (() => void) | null;
+  restoreTitle?: () => void;
   completion: (() => void) | null;
   retryable: boolean;
   acknowledged: boolean;
@@ -108,6 +109,13 @@ export function commitPendingSessionTransition(token?: string): boolean {
   return true;
 }
 
+/** An early title belongs only to the switch that requested its session. */
+export function deferSessionHistoryTitle(sessionId: string, apply: () => void): void {
+  if (transition?.phase === 'preparing' && transition.targetSessionId === sessionId) {
+    transition.restoreTitle = apply;
+  }
+}
+
 /** A completion that overtakes clear cannot commit or release the wrong view. */
 export function deferSessionTransitionCompletion(token: string | undefined, complete: () => void): boolean {
   if (!isCurrentSessionTransitionCallback(token)) return true;
@@ -119,9 +127,11 @@ export function deferSessionTransitionCompletion(token: string | undefined, comp
 /** Called at the end of clearMessages, after all reset effects are installed. */
 export function flushSessionTransitionCompletion(): void {
   if (transition?.phase !== 'accepted') return;
-  const complete = transition.completion;
+  const { restoreTitle, completion } = transition;
+  transition.restoreTitle = undefined;
   transition.completion = null;
-  complete?.();
+  restoreTitle?.();
+  completion?.();
 }
 
 /** Internal cleanup; external callbacks must check their token before calling. */

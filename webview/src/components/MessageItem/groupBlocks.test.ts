@@ -32,6 +32,23 @@ describe('groupBlocks - Codex edits', () => {
     expect(groupBlocks(blocks)).toEqual([{ type: 'edit_group', blocks, startIndex: 0 }]);
   });
 
+  it.each(['patch', 'code', 'script'])('does not count a retained exec wrapper in %s as a shell command', field => {
+    const blocks: ClaudeContentBlock[] = [
+      tool('preview', 'apply_patch'),
+      { type: 'tool_use', id: 'wrapper', name: 'functions.exec', input: { [field]: 'await tools.apply_patch(dynamic)' } },
+      { type: 'tool_use', id: 'shell', name: 'exec', input: { command: 'pwd' } },
+      tool('native', 'functions.exec_command'),
+    ];
+    expect(groupBlocks(blocks).map(group => group.type)).toEqual(['edit_group', 'single', 'activity']);
+  });
+
+  it('keeps a dry run between the edits that surround it', () => {
+    const preview: ClaudeContentBlock = { type: 'tool_use', name: 'apply_patch', id: 'preview',
+      input: { server: 'jetbrains', arguments: { dryRun: true } } };
+    expect(groupBlocks([tool('a', 'Edit'), preview, tool('b', 'Edit')]).map(group => group.type))
+      .toEqual(['edit_group', 'single', 'edit_group']);
+  });
+
   it('keeps visible commentary and commands as edit batch boundaries', () => {
     const blocks = [tool('p1', 'apply_patch'), text('Check the changes'), tool('p2', 'apply_patch'), tool('c1', 'bash')];
     expect(groupBlocks(blocks).map(group => group.type)).toEqual(['edit_group', 'single', 'edit_group', 'activity']);

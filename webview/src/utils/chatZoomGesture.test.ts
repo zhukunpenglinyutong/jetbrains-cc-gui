@@ -20,6 +20,7 @@ const makeWheelEvent = (overrides: Partial<WheelEvent> = {}): WheelEvent => ({
   deltaX: 0,
   deltaY: 0,
   deltaMode: 0,
+  cancelable: true,
   preventDefault: vi.fn(),
   stopPropagation: vi.fn(),
   ...overrides,
@@ -58,14 +59,13 @@ describe('createChatZoomWheelHandler', () => {
     expect(onStep).toHaveBeenCalledWith(-1);
   });
 
-  it('takes one step per notch when a single event carries several notches', () => {
+  it('applies all notches in a single update and keeps the remainder', () => {
     const onStep = vi.fn();
-
-    createChatZoomWheelHandler(onStep)(makeWheelEvent({ ctrlKey: true, deltaY: 250 }));
-
-    expect(onStep).toHaveBeenCalledTimes(2);
-    expect(onStep).toHaveBeenNthCalledWith(1, -1);
-    expect(onStep).toHaveBeenNthCalledWith(2, -1);
+    const handler = createChatZoomWheelHandler(onStep);
+    handler(makeWheelEvent({ ctrlKey: true, deltaY: 250 }));
+    expect(onStep).toHaveBeenCalledExactlyOnceWith(-2);
+    handler(makeWheelEvent({ ctrlKey: true, deltaY: 50 }));
+    expect(onStep).toHaveBeenLastCalledWith(-1);
   });
 
   it('leaves plain wheel events alone', () => {
@@ -118,7 +118,7 @@ describe('createChatZoomWheelHandler', () => {
 
   it('turns a Chromium trackpad pinch into one step per 10% of scale', () => {
     const onStep = vi.fn();
-    const handler = createChatZoomWheelHandler(onStep, () => false);
+    const handler = createChatZoomWheelHandler(onStep, false);
     // A 2x pinch: Chromium spreads deltaY = -100*ln(2) over many fractional events.
     const perEvent = (-100 * Math.log(2)) / 20;
     for (let i = 0; i < 20; i += 1) handler(makeWheelEvent({ ctrlKey: true, deltaY: perEvent }));
@@ -133,7 +133,7 @@ describe('createChatZoomWheelHandler', () => {
 
   it('keeps a hi-res wheel at one step per notch while Ctrl is pressed', () => {
     const onStep = vi.fn();
-    const handler = createChatZoomWheelHandler(onStep, () => true);
+    const handler = createChatZoomWheelHandler(onStep, true);
     for (let i = 0; i < 15; i += 1) handler(makeWheelEvent({ ctrlKey: true, deltaY: 100 / 15 }));
     expect(onStep).toHaveBeenCalledTimes(1);
   });
@@ -165,11 +165,11 @@ describe('createChatZoomWheelHandler', () => {
     const lines = makeWheelEvent({ ctrlKey: true, deltaY: 3, deltaMode: 1 });
 
     createChatZoomWheelHandler(onStep)(lines);
-    expect(onStep).toHaveBeenCalledTimes(3);
+    expect(onStep).toHaveBeenCalledExactlyOnceWith(-3);
 
     const pages = makeWheelEvent({ ctrlKey: true, deltaY: -1, deltaMode: 2 });
     createChatZoomWheelHandler(onStep)(pages);
-    expect(onStep).toHaveBeenLastCalledWith(1);
+    expect(onStep).toHaveBeenLastCalledWith(Math.trunc(window.innerHeight / 100));
   });
 });
 
@@ -261,12 +261,30 @@ describe('installChatZoomGestures', () => {
   it('claims Ctrl+wheel in the capture phase and leaves plain scrolling alone', () => {
     const uninstall = installChatZoomGestures();
     try {
+      typeOnPage(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }));
       const zoomEvent = typeOnPage(ctrlWheel(-100));
       const scrollEvent = typeOnPage(new WheelEvent('wheel', { deltaY: 100, cancelable: true }));
 
       expect(zoomEvent.defaultPrevented).toBe(true);
       expect(scrollEvent.defaultPrevented).toBe(false);
       expect(stepChatZoom).toHaveBeenCalledWith(1);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('does not carry a partial notch past a Control release, blur or missed keyup', () => {
+    const uninstall = installChatZoomGestures();
+    try {
+      for (const end of [new KeyboardEvent('keyup', { key: 'Control' }), new Event('blur'), new WheelEvent('wheel', { deltaY: 1 })]) {
+        typeOnPage(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }));
+        typeOnPage(ctrlWheel(-80));
+        window.dispatchEvent(end);
+        typeOnPage(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }));
+        typeOnPage(ctrlWheel(-30));
+        typeOnPage(new KeyboardEvent('keyup', { key: 'Control' }));
+      }
+      expect(stepChatZoom).not.toHaveBeenCalled();
     } finally {
       uninstall();
     }
@@ -298,7 +316,8 @@ describe('installChatZoomGestures', () => {
 
       scroller.dispatchEvent(zoomEvent);
 
-      expect(zoomEvent.defaultPrevented).toBe(true);
+      // A trackpad pinch or an unfocused chat can deliver Ctrl+wheel without a keydown.
+      expect(zoomEvent.defaultPrevented).toBe(false);
       expect(stepChatZoom).toHaveBeenCalledWith(1);
       expect(onScrollIntent).not.toHaveBeenCalled();
       scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
@@ -319,7 +338,7 @@ describe('installChatZoomGestures', () => {
 
       vi.mocked(stepChatZoom).mockClear();
       for (let i = 0; i < 4; i += 1) typeOnPage(ctrlWheel(-25.25));
-      expect(stepChatZoom).toHaveBeenCalledTimes(10);
+      expect(vi.mocked(stepChatZoom).mock.calls.reduce((sum, [steps]) => sum + steps, 0)).toBe(10);
 
       // An unfocused chat sees no key events; a plain notch still takes one step.
       vi.mocked(stepChatZoom).mockClear();

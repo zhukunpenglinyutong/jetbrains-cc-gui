@@ -8,9 +8,14 @@ type ToolInputRecord = Record<string, unknown>;
 const JETBRAINS_ONLY_TOOL_NAMES = new Set(['create_new_file', 'replace_text_in_file']);
 
 /** Codex projects an MCP call as `{ server, arguments }`, both live and from history. */
-function isWrappedMcpInput(input: ToolInputRecord): boolean {
+function isWrappedMcpInput(input: ToolInputRecord): input is ToolInputRecord & { arguments: ToolInputRecord } {
   const args = input.arguments;
   return typeof input.server === 'string' && Boolean(args) && typeof args === 'object' && !Array.isArray(args);
+}
+
+/** Grouping needs only this flag, not a copy of every argument in the patch. */
+export function isDryRun(input?: ToolInputRecord): boolean {
+  return input && isWrappedMcpInput(input) ? input.arguments.dryRun === true : input?.dryRun === true;
 }
 
 /** Recognizes both the wrapped Codex shape and a flat call under an `mcp__server__tool` name. */
@@ -20,17 +25,19 @@ export function isMcpToolCall(rawName: string | undefined, input: ToolInputRecor
     || JETBRAINS_ONLY_TOOL_NAMES.has(normalizeToolName(name));
 }
 
-/** Lifts wrapped MCP arguments to the top level, where the file ledger reads tool fields. */
+/** Keep the same argument shape for transcript cards and the file ledger. */
 export function unwrapMcpArguments(input: ToolInputRecord): ToolInputRecord {
-  return isWrappedMcpInput(input) ? { ...input, ...(input.arguments as ToolInputRecord) } : input;
+  if (!isWrappedMcpInput(input)) return input;
+  const { arguments: args, ...metadata } = input;
+  return { ...metadata, ...args };
 }
 
 /**
  * Joins a project-relative tool path onto the root the call named, in the root's
  * separators, so one file keeps one ledger row however the call spelled its path.
  */
-function resolveInProject(path: string, projectPath: unknown): string {
-  if (typeof projectPath !== 'string' || !projectPath.trim() || isAbsolutePath(path)) return path;
+export function resolveInProject(path: string, projectPath: unknown): string {
+  if (typeof projectPath !== 'string' || !projectPath.trim() || isAbsolutePath(path) || /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return path;
   const root = projectPath.trim().replace(/[\\/]+$/, '');
   const separator = root.includes('\\') ? '\\' : '/';
   const relative = path.replace(/^(?:\.[\\/]+)+/, '').replace(/[\\/]+/g, separator);

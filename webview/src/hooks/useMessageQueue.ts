@@ -1,7 +1,22 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import type { Attachment } from '../components/ChatInputBox/types';
 import { restoreQuotes, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
+import { checkPendingRows, setQueuePending } from './queueRecoveryPending';
+import { useQueueRecovery } from './useQueueRecovery';
+import type { QueueRecoveryScope } from './useQueueRecovery';
+import type { QueueBackup } from './queueRecoveryBridge';
+import { makeQuoteToken, registerQuote } from '../components/ChatInputBox/utils/quoteRegistry';
+import type { QueueMessageMetadata } from '../components/ChatInputBox/types';
 import type { QuoteSnapshot } from '../components/ChatInputBox/utils/quoteRegistry';
+
+/**
+ * Delivery state of a queued row.
+ * - `queued` waits for the idle dispatcher (absent means `queued`).
+ * - `steering` is already injected into the live turn and waits for a receipt.
+ * - `steered` was settled as delivered by a fold or the turn-end backstop.
+ * - `steered-failed` was authoritatively not delivered; it never auto-sends.
+ */
+export type QueuedMessageStatus = 'queued' | 'steering' | 'steered' | 'steered-failed';
 
 export interface QueuedMessage {
   id: string;
@@ -12,7 +27,14 @@ export interface QueuedMessage {
    * longer shows, so a queued message keeps its own copy for send and edit.
    */
   quotes?: QuoteSnapshot;
+  fileReferences?: Record<string, string>;
+  dispatching?: boolean;
   queuedAt: number;
+  /**
+   * Absent means `queued`, so rows created before steering existed stay valid.
+   * Only `queued` (and absent) rows are handed to the idle dispatcher.
+   */
+  status?: QueuedMessageStatus;
 }
 
 /** Readiness can unblock a send. A bridge refusal needs an explicit retry. */
@@ -23,16 +45,17 @@ export interface UseMessageQueueOptions {
   /** Whether AI is currently processing */
   isLoading: boolean;
   /** Synchronous handoff: started a turn, handled locally, or refused the message. */
-  onExecute: (content: string, attachments?: Attachment[]) => MessageDispatchResult;
+  onExecute: (content: string, attachments?: Attachment[], fileReferences?: QueuedMessage['fileReferences']) => MessageDispatchResult;
   /** Changes only when a condition that refused dispatch can have changed. */
   retryKey?: unknown;
+  recoveryScope?: QueueRecoveryScope;
 }
 
 export interface UseMessageQueueReturn {
   /** Current queue */
   queue: QueuedMessage[];
-  /** Keep the readiness key of a direct attempt that was already refused. */
-  enqueue: (content: string, attachments?: Attachment[], refusal?: DirectRefusal) => string;
+  /** Add a message and retain the outcome of an earlier direct attempt, if any. */
+  enqueue: (content: string, attachments?: Attachment[], options?: QueueMessageMetadata | DirectRefusal, explicitRefusal?: DirectRefusal) => string;
   /** Remove message from queue by id */
   dequeue: (id: string) => void;
   /**
@@ -47,32 +70,92 @@ export interface UseMessageQueueReturn {
   clearQueue: (keep?: (item: QueuedMessage) => boolean) => void;
   /** Reorder the queue by an ordered list of ids (index 0 executes first) */
   reorder: (orderedIds: string[]) => void;
+  /** Mark a row as injected into the live turn and waiting for a receipt */
+  markSteering: (id: string) => void;
+  /** Settle a row as delivered (fold or turn-end backstop); it never auto-sends */
+  markSteered: (id: string) => void;
+  /** Settle a row as authoritatively not delivered; it never auto-sends */
+  markSteeredFailed: (id: string) => void;
+  /**
+   * Turn a `steered-failed` row back into `queued` in place (same id, quotes
+   * and attachments). Any other status is left untouched.
+   */
+  requeue: (id: string) => void;
+  /**
+   * Put a rejected item back as `queued`. An existing row with the same id is
+   * cleared in place; a missing row is re-inserted at the head.
+   */
+  restore: (item: QueuedMessage) => void;
+  /** Whether the row is still mid-steer (injected, no terminal receipt yet) */
+  isSteering: (id: string) => boolean;
   /** Request an explicit send on the next idle cycle. False if the row is gone. */
   prioritizeForSend: (id: string) => boolean;
   /** A direct send started; earlier refused direct sends now wait for an edit instead of overtaking it later. */
   noteDirectSend: () => void;
   /** Whether queue has items */
   hasQueuedMessages: boolean;
+  shouldEnqueue: () => boolean;
+  recovery: {
+    status: string; candidates: QueueBackup[]; paused: boolean; busy: boolean;
+    unconfirmed?: boolean; writeFailed?: boolean;
+    restore: (owner?: string, itemId?: string) => void;
+    discard: (owner?: string, itemId?: string) => void;
+    resume: () => void; retry: () => void;
+  };
+}
+
+/** Copy of the item with no `status`, i.e. back to the default `queued` state. */
+function withoutStatus(item: QueuedMessage): QueuedMessage {
+  const next = { ...item };
+  delete next.status;
+  return next;
 }
 
 /**
  * Rebuild the queue in the order of `orderedIds` (index 0 executes next).
  * Kept out of the hook so the ordering rules read on their own; the hook still
  * has to move the queue mirror with the result.
+ *
+ * `fixedIds` are rows that cannot be dragged (steering / steered / failed).
+ * They keep the exact index they had in `queue`; `orderedIds` fills the other
+ * slots in order, and anything left over (e.g. enqueued mid-drag) follows in
+ * its original order. With an empty `fixedIds` this is identical to the plain
+ * "ordered ids first, remainder appended" ordering.
  */
-function applyQueueOrder(queue: QueuedMessage[], orderedIds: string[]): QueuedMessage[] {
+function applyQueueOrder(
+  queue: QueuedMessage[],
+  orderedIds: string[],
+  fixedIds: Set<string> = new Set(),
+): QueuedMessage[] {
   const byId = new Map(queue.map(item => [item.id, item]));
+  const placed: Array<QueuedMessage | undefined> = new Array(queue.length).fill(undefined);
   const seen = new Set<string>();
-  const ordered: QueuedMessage[] = [];
+  // 1. Fixed rows hold their original slot.
+  queue.forEach((item, index) => {
+    if (fixedIds.has(item.id)) {
+      placed[index] = item;
+      seen.add(item.id);
+    }
+  });
+  const nextFreeSlot = () => placed.findIndex(item => item === undefined);
+  // 2. Ordered ids fill the remaining slots, in order.
   for (const id of orderedIds) {
     const item = byId.get(id);
-    if (item && !seen.has(id)) {
-      ordered.push(item);
-      seen.add(id);
-    }
+    if (!item || seen.has(id)) continue;
+    const slot = nextFreeSlot();
+    if (slot === -1) break;
+    placed[slot] = item;
+    seen.add(id);
   }
-  const remaining = queue.filter(item => !seen.has(item.id));
-  return [...ordered, ...remaining];
+  // 3. Everything else fills what is left, in its original order.
+  for (const item of queue) {
+    if (seen.has(item.id)) continue;
+    const slot = nextFreeSlot();
+    if (slot === -1) break;
+    placed[slot] = item;
+    seen.add(item.id);
+  }
+  return placed.filter((item): item is QueuedMessage => item !== undefined);
 }
 
 /**
@@ -83,8 +166,18 @@ export function useMessageQueue({
   isLoading,
   onExecute,
   retryKey,
+  recoveryScope,
 }: UseMessageQueueOptions): UseMessageQueueReturn {
+  const backend = useQueueRecovery(recoveryScope);
+  const restoredIdsRef = useRef(new Set<string>());
+  const [busy, setBusy] = useState(false);
+  const restoringRef = useRef(false);
+  const dispatchingRef = useRef(false);
+  const unresolvedRestoreRef = useRef<{ owner: string; requestedIds: Set<string> } | null>(null);
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  const paused = restoredIdsRef.current.size > 0;
+  const latest = useRef({ isLoading, onExecute, paused, backend, retryKey });
+  latest.current = { isLoading, onExecute, paused, backend, retryKey };
   // Timestamp of the last dispatch. The drain effect re-runs synchronously after
   // its own dequeue (queue state change) while `isLoading` is still false — the
   // execute path flips it only in the next render. Without a gate the effect
@@ -109,10 +202,40 @@ export function useMessageQueue({
   // between a render and its effects.
   const queueRef = useRef<QueuedMessage[]>(queue);
 
-  const commitQueue = useCallback((next: QueuedMessage[]) => {
-    queueRef.current = next;
-    setQueue(next);
+  useEffect(() => {
+    // A rejected switch can return to an owner whose restore committed without a reply.
+    restoringRef.current = unresolvedRestoreRef.current !== null;
+    dispatchingRef.current = false;
+    dispatchedAtRef.current = null;
+    setBusy(false);
+  }, [backend.token]);
+
+  const save = useCallback((items: QueuedMessage[]) => {
+    const current = latest.current.backend;
+    if (!current.enabled || !current.ready || restoringRef.current || dispatchingRef.current) return;
+    void current.request('write', items).catch(() => {});
   }, []);
+
+  const commitQueue = useCallback((next: QueuedMessage[], persist = true) => {
+    if (latest.current.backend.enabled) {
+      // Update eligibility synchronously. A delayed backup must never authorize a sent row again.
+      const previous = new Set(queueRef.current);
+      for (const item of next) {
+        if (!previous.has(item)) {
+          setQueuePending(item.id, !item.dispatching && (!item.status || item.status === 'queued'));
+        }
+      }
+    }
+    queueRef.current = next;
+    if (restoredIdsRef.current.size > 0) {
+      const retained = new Set(next.map(item => item.id));
+      for (const id of restoredIdsRef.current) {
+        if (!retained.has(id)) restoredIdsRef.current.delete(id);
+      }
+    }
+    setQueue(next);
+    if (persist) save(next);
+  }, [save]);
 
   // Generate unique ID
   const generateId = useCallback(() => {
@@ -120,13 +243,17 @@ export function useMessageQueue({
   }, []);
 
   // Add message to queue
-  const enqueue = useCallback((content: string, attachments?: Attachment[], refusal?: DirectRefusal) => {
-    const quotes = snapshotQuotes(content);
+  const enqueue = useCallback((content: string, attachments?: Attachment[], options?: QueueMessageMetadata | DirectRefusal, explicitRefusal?: DirectRefusal) => {
+    const isRefusal = options === 'refused' || (options != null && 'retryKey' in options);
+    const metadata = isRefusal ? undefined : options;
+    const refusal = isRefusal ? options : explicitRefusal;
+    const quotes = metadata?.quotes ?? snapshotQuotes(content);
     const newItem: QueuedMessage = {
       id: generateId(),
       content,
       attachments,
       ...(quotes ? { quotes } : {}),
+      ...(metadata?.fileReferences ? { fileReferences: metadata.fileReferences } : {}),
       queuedAt: Date.now(),
     };
     if (refusal) {
@@ -146,6 +273,7 @@ export function useMessageQueue({
   const dequeueForEdit = useCallback((id: string): QueuedMessage | undefined => {
     const removed = queueRef.current.find(item => item.id === id);
     if (!removed) return undefined;
+    if (latest.current.backend.enabled) setQueuePending(id, false);
     commitQueue(queueRef.current.filter(item => item.id !== id));
     return removed;
   }, [commitQueue]);
@@ -163,22 +291,179 @@ export function useMessageQueue({
 
   // Clear entire queue
   const clearQueue = useCallback((keep?: (item: QueuedMessage) => boolean) => {
-    commitQueue(keep ? queueRef.current.filter(keep) : []);
+    unresolvedRestoreRef.current = null;
+    restoringRef.current = false;
+    restoredIdsRef.current.clear();
+    commitQueue(keep ? queueRef.current.filter(keep) : [], false);
   }, [commitQueue]);
 
   /**
    * Reorder the queue by the given id sequence (orderedIds[0] executes next).
    * - Ids not present in the current queue are ignored.
+   * - Rows that cannot be dragged (any non-queued status) keep their original
+   *   index, so a hidden-in-place steer row does not jump to the tail.
    * - Items missing from orderedIds (e.g. enqueued mid-drag) are appended in
    *   their original order so no message is ever dropped.
    */
   const reorder = useCallback((orderedIds: string[]) => {
-    commitQueue(applyQueueOrder(queueRef.current, orderedIds));
+    const fixedIds = new Set(
+      queueRef.current
+        .filter(item => item.status !== undefined && item.status !== 'queued')
+        .map(item => item.id),
+    );
+    commitQueue(applyQueueOrder(queueRef.current, orderedIds, fixedIds));
   }, [commitQueue]);
+
+  const recover = useCallback(async (action: 'restore' | 'retryItem' | 'discard' | 'list', owner?: string, itemId?: string) => {
+    if (owner === '' && itemId) {
+      if (action !== 'discard') restoredIdsRef.current.add(itemId);
+      commitQueue(action === 'discard' ? queueRef.current.filter(item => item.id !== itemId)
+        : queueRef.current.map(item => item.id === itemId ? { ...item, dispatching: false } : item));
+      return;
+    }
+    if ((restoringRef.current && action !== 'list') || dispatchingRef.current) return;
+    const current = latest.current.backend;
+    if (!current.ready || !current.owner) return;
+    const owners = owner ? [owner] : current.candidates.map(candidate => candidate.owner);
+    const before = queueRef.current;
+    let selection: string[] | undefined;
+    if (action === 'restore' || action === 'retryItem') {
+      // Another page may have revoked a pending ID since the candidates were displayed.
+      const requestedIds = new Set(itemId ? [itemId] : checkPendingRows(current.candidates).flatMap(candidate =>
+        candidate.items.filter(item => !item.dispatching && !item.error).map(item => item.id)));
+      for (const item of before) requestedIds.delete(item.id);
+      if (action === 'restore') {
+        if (!requestedIds.size) return;
+        selection = [...requestedIds];
+      }
+      unresolvedRestoreRef.current = { owner: current.owner, requestedIds };
+    }
+    restoringRef.current = true;
+    setBusy(true);
+    try {
+      const reply = await current.request(action, before, owners, itemId, selection);
+      if (latest.current.backend.token !== current.token) return;
+      if (action !== 'discard') {
+        const requestedIds = unresolvedRestoreRef.current?.requestedIds;
+        const liveIds = new Set(queueRef.current.map(item => item.id));
+        const restored = (reply.items ?? []).filter(item => requestedIds?.has(item.id) && !liveIds.has(item.id));
+        for (const item of restored) {
+          restoredIdsRef.current.add(item.id);
+          // Re-key restored quote tokens so they cannot overwrite the open draft's registry.
+          if (item.quotes) {
+            const quotes: Record<string, string> = {};
+            for (const [id, text] of Object.entries(item.quotes)) {
+              const nextId = registerQuote(text);
+              item.content = item.content.split(makeQuoteToken(id)).join(makeQuoteToken(nextId));
+              quotes[nextId] = text;
+            }
+            item.quotes = quotes;
+          }
+        }
+        commitQueue([...queueRef.current, ...restored], false);
+      }
+      unresolvedRestoreRef.current = null;
+      restoringRef.current = false;
+      save(queueRef.current);
+    } catch (error) {
+      if (latest.current.backend.token !== current.token) return;
+      // Only a lost merge acknowledgement needs reconciliation. A rejected
+      // upload or discard never transferred ownership of any rows.
+      if (action === 'list' || (error instanceof Error && error.message === 'QUEUE_RESTORE_UNCONFIRMED')) return;
+      unresolvedRestoreRef.current = null;
+      restoringRef.current = false;
+      if (before !== queueRef.current) save(queueRef.current);
+    } finally {
+      if (latest.current.backend.token === current.token) setBusy(false);
+    }
+  }, [commitQueue, save]);
+
+  useEffect(() => {
+    if (!backend.generation || !backend.ready) return;
+    if (unresolvedRestoreRef.current && unresolvedRestoreRef.current.owner === backend.owner) {
+      void recover('list');
+      return;
+    }
+    unresolvedRestoreRef.current = null;
+    restoringRef.current = false;
+    if (queueRef.current.length) save(queueRef.current);
+  }, [backend.generation, backend.ready, backend.owner, recover, save]);
+
+  /** Change one row's status in place, leaving the rest of the queue untouched. */
+  const setStatus = useCallback((id: string, status: QueuedMessageStatus) => {
+    let changed = false;
+    const next = queueRef.current.map(item => {
+      if (item.id !== id) return item;
+      changed = true;
+      return { ...item, status };
+    });
+    if (changed) commitQueue(next);
+  }, [commitQueue]);
+
+  /** A steer was injected into the live turn; the row waits for a receipt. */
+  const markSteering = useCallback((id: string) => {
+    const current = latest.current.backend;
+    if (current.ready && peekQueuedMessage(id)) {
+      void current.request('markDispatch', undefined, undefined, id).catch(() => {});
+    }
+    setStatus(id, 'steering');
+  }, [peekQueuedMessage, setStatus]);
+
+  /**
+   * Delivered: a fold or the turn-end backstop settled it. The CLI has already
+   * consumed the message and it lives in the conversation, so drop the queue
+   * row entirely — a dead "steered" row is just clutter. The steer layer keeps
+   * its own backup for a late authoritative `undelivered`, which can re-insert
+   * the row if delivery turns out to have failed after all.
+   */
+  const markSteered = useCallback((id: string) => {
+    commitQueue(queueRef.current.filter(item => item.id !== id));
+  }, [commitQueue]);
+
+  /** Authoritatively not delivered: visible, never auto-sends, user may requeue. */
+  const markSteeredFailed = useCallback((id: string) => setStatus(id, 'steered-failed'), [setStatus]);
+
+  /**
+   * Turn a `steered-failed` row back into `queued` in place. The id, quotes and
+   * attachments are kept and the row is not re-enqueued (so it cannot move to
+   * the tail). Rows in any other status are ignored.
+   */
+  const requeue = useCallback((id: string) => {
+    let changed = false;
+    const next = queueRef.current.map(item => {
+      if (item.id !== id || item.status !== 'steered-failed') return item;
+      changed = true;
+      return withoutStatus(item);
+    });
+    if (changed) commitQueue(next);
+  }, [commitQueue]);
+
+  /**
+   * Put a rejected item back as `queued`. When the row is still in the queue it
+   * is cleared in place; when it is gone (the receipt outlived it, e.g. a
+   * session transition cleared the queue) the copy is re-inserted at the head
+   * so the message is never lost.
+   */
+  const restore = useCallback((item: QueuedMessage) => {
+    if (queueRef.current.some(existing => existing.id === item.id)) {
+      commitQueue(queueRef.current.map(existing => (
+        existing.id === item.id ? withoutStatus(existing) : existing
+      )));
+      return;
+    }
+    commitQueue([withoutStatus(item), ...queueRef.current]);
+  }, [commitQueue]);
+
+  /** Whether the row has an unsettled steer in flight. */
+  const isSteering = useCallback(
+    (id: string) => queueRef.current.some(item => item.id === id && item.status === 'steering'),
+    [],
+  );
 
   const prioritizeForSend = useCallback((id: string) => {
     const item = peekQueuedMessage(id);
-    if (!item) return false;
+    // A steering or settled row is no longer a pending send.
+    if (!item || item.dispatching || (item.status !== undefined && item.status !== 'queued')) return false;
     // A click explicitly retries this row, even if readiness hasn't changed.
     // Leave dispatch and removal to the same single-flight drain as usual.
     bridgeRefusals.current.delete(item);
@@ -199,39 +484,58 @@ export function useMessageQueue({
       queuedRefusals.current = new WeakMap();
       return;
     }
-    if (dispatchedAtRef.current !== null) return;
+    if (paused || restoringRef.current || dispatchingRef.current || dispatchedAtRef.current !== null) return;
+    if (backend.enabled && !backend.ready && (backend.status !== 'error' || recoveryScope?.transitioning)) return;
     const pending = queueRef.current;
-    for (const item of pending) {
-      // A refused direct send stays editable without blocking later work.
-      // A normal queued send holds its place at the head of the queue.
+    const nextMessage = pending.find(item => {
+      if (item.status && item.status !== 'queued') return false;
       const refusal = directRefusals.current.get(item);
-      const direct = refusal !== undefined;
-      if (bridgeRefusals.current.has(item)) {
-        if (direct) continue;
+      return !refusal || (!bridgeRefusals.current.has(item)
+        && refusal.epoch === directSendEpoch.current && !Object.is(refusal.retryKey, retryKey));
+    });
+    if (!nextMessage || nextMessage.dispatching || bridgeRefusals.current.has(nextMessage)) return;
+    if (queuedRefusals.current.has(nextMessage) && Object.is(queuedRefusals.current.get(nextMessage), retryKey)) return;
+
+    const execute = () => {
+      restoreQuotes(nextMessage.quotes);
+      if (backend.enabled) setQueuePending(nextMessage.id, false);
+      const result = latest.current.onExecute(nextMessage.content, nextMessage.attachments, nextMessage.fileReferences ?? {});
+      if (result !== 'started' && result !== 'handled') {
+        if (backend.enabled) setQueuePending(nextMessage.id, true);
+        if (result === 'refused') bridgeRefusals.current.add(nextMessage);
+        const refusal = directRefusals.current.get(nextMessage);
+        if (refusal) {
+          directRefusals.current.set(nextMessage, { retryKey, epoch: refusal.epoch });
+          if (!backend.enabled && pending === queueRef.current) setQueue([...pending]);
+        } else {
+          queuedRefusals.current.set(nextMessage, retryKey);
+        }
         return;
       }
-      if (refusal && (refusal.epoch !== directSendEpoch.current || Object.is(refusal.retryKey, retryKey))) continue;
-      if (queuedRefusals.current.has(item) && Object.is(queuedRefusals.current.get(item), retryKey)) return;
-
-      restoreQuotes(item.quotes);
-      const result = onExecute(item.content, item.attachments);
-      if (result !== 'started' && result !== 'handled') {
-        if (result === 'refused') bridgeRefusals.current.add(item);
-        if (!direct) {
-          queuedRefusals.current.set(item, retryKey);
-          return;
-        }
-        directRefusals.current.set(item, { retryKey, epoch: refusal.epoch });
-        // A retry can edit or clear the queue. Its commit schedules a fresh scan.
-        if (pending !== queueRef.current) return;
-        continue;
-      }
       if (result === 'started') dispatchedAtRef.current = Date.now();
-      // Remove only the accepted item, preserving changes made by the callback.
-      commitQueue(queueRef.current.filter(queued => queued !== item));
-      return;
-    }
-  }, [isLoading, queue, onExecute, commitQueue, retryKey]);
+      commitQueue(queueRef.current.filter(item => item !== nextMessage), !backend.enabled);
+    };
+    if (!backend.enabled) { execute(); return; }
+    const binding = latest.current.backend;
+    dispatchingRef.current = true;
+    void (async () => {
+      if (binding.ready) await binding.request('markDispatch', undefined, undefined, nextMessage.id).catch(() => {});
+      if (latest.current.backend.token !== binding.token) return;
+      if (!latest.current.isLoading && !latest.current.paused && !restoringRef.current
+          && pending === queueRef.current && Object.is(latest.current.retryKey, retryKey)) {
+        try {
+          execute();
+        } catch {
+          commitQueue(queueRef.current.map(item => item === nextMessage ? { ...item, dispatching: true } : item), false);
+        }
+      }
+      if (latest.current.backend.token !== binding.token) return;
+      dispatchingRef.current = false;
+      // Later edits enqueue their own ordered snapshots. Do not hold up the next turn for this acknowledgement.
+      save(queueRef.current);
+      setQueue([...queueRef.current]);
+    })();
+  }, [isLoading, queue, paused, busy, onExecute, commitQueue, save, retryKey, backend.enabled, backend.ready, backend.status, backend.generation, recoveryScope?.transitioning]);
 
   const noteDirectSend = useCallback(() => { directSendEpoch.current += 1; }, []);
 
@@ -243,8 +547,30 @@ export function useMessageQueue({
     peekQueuedMessage,
     clearQueue,
     reorder,
+    markSteering,
+    markSteered,
+    markSteeredFailed,
+    requeue,
+    restore,
+    isSteering,
     prioritizeForSend,
     noteDirectSend,
     hasQueuedMessages: queue.length > 0,
+    shouldEnqueue: () => restoredIdsRef.current.size > 0 || dispatchingRef.current || restoringRef.current
+      || queueRef.current.some(item => !directRefusals.current.has(item) && (!item.status || item.status === 'queued')),
+    recovery: { status: recoveryScope?.sessionId || backend.status === 'error' ? backend.status : 'unbound',
+      candidates: backend.candidates, paused, busy, writeFailed: backend.writeFailed, unconfirmed: unresolvedRestoreRef.current !== null,
+      restore: (owner, itemId) => { void recover(itemId ? 'retryItem' : 'restore', owner, itemId); },
+      discard: (owner, itemId) => { void recover('discard', owner, itemId); },
+      resume: () => {
+        restoredIdsRef.current.clear();
+        setQueue([...queueRef.current]);
+      },
+      retry: () => {
+        if (!backend.ready) backend.retry();
+        else if (unresolvedRestoreRef.current) void recover('list');
+        else save(queueRef.current);
+      },
+    },
   };
 }

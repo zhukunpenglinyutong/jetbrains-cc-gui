@@ -36,6 +36,7 @@ import { projectCodexItemMessages } from './codex-item-projection.js';
 import { ASYNC_QUESTION_METHOD, normalizeAsyncQuestions, asyncQuestionAnswer, asyncQuestionDismissal }
   from './codex-async-questions.js';
 import { CodexAppServerClient, ClassifiedError } from './codex-appserver-client.js';
+import { matchesEffectiveThreadSettings, nativeSandboxPolicy, toNativeThreadSettings } from './codex-thread-settings.js';
 import { buildProjectDocFallbackConfig } from './codex-native-runtime-config.js';
 import { CODEX_CLI_RECOMMENDED_MIN_VERSION, isCodexCliOutdated, parseCodexCliVersion } from './codex-utils.js';
 
@@ -1959,7 +1960,11 @@ export class CodexAppServerService extends EventEmitter {
    */
   updateSettings(desired) {
     this.settingsRevision += 1;
-    this.desiredSettings = { ...(this.desiredSettings || {}), ...desired, revision: this.settingsRevision };
+    const next = { ...(this.desiredSettings || {}), ...desired, revision: this.settingsRevision };
+    if (desired && Object.hasOwn(desired, 'sandbox') && !Object.hasOwn(desired, 'sandboxPolicy')) {
+      delete next.sandboxPolicy;
+    }
+    this.desiredSettings = next;
     return { revision: this.settingsRevision, applied: false };
   }
 
@@ -2006,36 +2011,7 @@ export class CodexAppServerService extends EventEmitter {
   }
 
   settingsMatchesEffective(settings) {
-    if (!this.effectiveSettings || !settings) {
-      return false;
-    }
-    // Compare the subset the plugin manages. The native notification exposes
-    // sandboxPolicy while the UI stores the compact sandbox mode string.
-    const collaborationMode = settings.collaborationMode ? structuredClone(settings.collaborationMode) : undefined;
-    // Native null selects the mode's built-in instructions, whose echoed text is intentionally different.
-    if (collaborationMode?.settings?.developer_instructions === null) {
-      delete collaborationMode.settings.developer_instructions;
-    }
-    const expected = {
-      model: settings.model,
-      effort: settings.effort,
-      approvalPolicy: settings.approvalPolicy,
-      approvalsReviewer: settings.approvalsReviewer,
-      collaborationMode,
-      cwd: settings.cwd,
-      serviceTier: settings.serviceTier,
-      sandboxPolicy: settings.sandboxPolicy
-        ?? (settings.sandbox ? nativeSandboxPolicy(settings.sandbox) : undefined),
-    };
-    for (const [key, value] of Object.entries(expected)) {
-      const actual = this.effectiveSettings[key];
-      if (value !== undefined
-          && !(key === 'serviceTier' ? normalizedServiceTier(actual) === normalizedServiceTier(value)
-            : matchesManagedValues(actual, value))) {
-        return false;
-      }
-    }
-    return true;
+    return matchesEffectiveThreadSettings(this.effectiveSettings, settings);
   }
 
   // ==========================================================================
@@ -2646,21 +2622,6 @@ function normalizeUsage(usage) {
   };
 }
 
-function matchesManagedValues(actual, expected) {
-  if (!expected || typeof expected !== 'object') return actual === expected;
-  if (Array.isArray(expected)) {
-    return Array.isArray(actual) && expected.length === actual.length
-      && expected.every((value, index) => matchesManagedValues(actual[index], value));
-  }
-  return actual && typeof actual === 'object' && Object.entries(expected)
-    .every(([key, value]) => matchesManagedValues(actual[key], value));
-}
-
-function normalizedServiceTier(tier) {
-  // Native snapshots echo these two request values as their explicit routing sentinels.
-  return tier === 'fast' ? 'priority' : tier === null ? 'default' : tier;
-}
-
 function subtractUsage(total, baseline) {
   return Object.fromEntries(Object.entries(total).map(([key, value]) => [key,
     Math.max(0, value - (baseline?.[key] ?? 0)),
@@ -2679,47 +2640,6 @@ function normalizeFileChanges(changes) {
     ...(change && typeof change === 'object' ? change : { diff: change }),
     path: change?.path ?? path,
   }));
-}
-
-/**
- * Convert plugin settings into the strict thread/settings/update contract.
- * Internal revision metadata and UI-only developerInstructions are never sent
- * as unknown top-level protocol fields.
- */
-function toNativeThreadSettings(settings, threadId) {
-  if (!threadId) {
-    throw new ClassifiedError('NO_THREAD', 'thread/settings/update requires a thread id');
-  }
-  const native = { threadId };
-  for (const key of [
-    'model', 'effort', 'serviceTier', 'approvalPolicy', 'approvalsReviewer', 'collaborationMode', 'cwd',
-  ]) {
-    if (settings[key] !== undefined) {
-      native[key] = settings[key];
-    }
-  }
-  if (settings.sandboxPolicy !== undefined) {
-    native.sandboxPolicy = settings.sandboxPolicy;
-  } else if (settings.sandbox !== undefined) {
-    native.sandboxPolicy = nativeSandboxPolicy(settings.sandbox);
-  }
-  return native;
-}
-
-function nativeSandboxPolicy(mode) {
-  if (mode === 'danger-full-access') {
-    return { type: 'dangerFullAccess' };
-  }
-  if (mode === 'read-only') {
-    return { type: 'readOnly', networkAccess: false };
-  }
-  return {
-    type: 'workspaceWrite',
-    writableRoots: [],
-    networkAccess: false,
-    excludeTmpdirEnvVar: false,
-    excludeSlashTmp: false,
-  };
 }
 
 function validateInteractionResult(method, result) {

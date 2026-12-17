@@ -123,6 +123,9 @@ interface Window {
   codexHistoryPageRenderComplete?: () => void;
   __codexHistoryPageInfo?: import('./types').CodexHistoryPageInfo;
 
+  /** Ordered chunks of a prompt index or one independently read historical turn. */
+  receiveHistoryDirectory?: (id: string, index: string, count: string, chunk: string) => void;
+
   // Claude history pagination callbacks
   claudeHistoryPageInfo?: (json: string) => void;
   claudeHistoryPageError?: (json: string) => void;
@@ -178,6 +181,16 @@ interface Window {
 
   /** Native inter-turn work begins with main-session output and ends on result or runtime disposal. */
   onClaudeFollowUpActivity?: (sessionId: string, active: 'true' | 'false') => void;
+
+  /**
+   * Authoritative steer receipt: { steerId, sessionId, status, steerUuid?,
+   * rowUuid?, atResult?, reason? }. status is accepted | folded | undelivered |
+   * rejected; it is the only signal that settles a steered queue row.
+   */
+  onSteerReceipt?: (json: string) => void;
+
+  /** Live runtime steer capability: { sessionId, steer }. */
+  onSteerCapabilities?: (json: string) => void;
 
   /** Structured native Codex app-server event envelope. */
   onCodexRuntimeEvent?: (eventJson: string) => void;
@@ -570,10 +583,8 @@ interface Window {
    */
   skillToggleResult?: (json: string) => void;
 
-  /**
-   * TokenTracker bridge response callback (correlated by requestId)
-   */
-  onTokenTrackerResponse?: (json: string) => void;
+  onUsageStatistics?: (id: string, update: import('./components/UsageStatistics/data').Update) => void;
+  onUsageExport?: (id: string, success: boolean | null) => void;
 
   /**
    * Update slash commands list (from SDK)
@@ -722,6 +733,9 @@ interface Window {
    */
   onIdeThemeChanged?: (json: string) => void;
 
+  /** The IDE sends an empty URL when there is no wallpaper for this panel. */
+  onIdeBackgroundChanged?: (enabled: boolean, url: string) => void;
+
   /**
    * Update agents list
    */
@@ -831,9 +845,12 @@ interface Window {
   // ============================================================================
 
   /**
-   * Stream start callback - called when streaming begins
+   * Starts streaming. Replay may carry pre-boundary text, thinking and block offsets for delta providers.
+   * The optional stream ID lets a replay reuse the reply an ordinary start created on this page.
    */
-  onStreamStart?: (mode?: string | boolean, prefixLength?: string | number) => void;
+  onStreamStart?: (
+    mode?: string | boolean, replayBaseline?: string | number, replaySequence?: string | number, streamId?: string,
+  ) => void;
   __seedStreamingReplay?: (snapshot: import('./types').ClaudeMessage[]) => void;
 
   /**
@@ -1028,6 +1045,8 @@ interface Window {
    * Payload is a map of tool id → { id, name, binaryName, installed, version?, path?, error? }.
    */
   updateCliStatus?: (json: string) => void;
+  onCliUpdateInstall?: (json: string) => void;
+  onCliUpdateCheck?: (json: string) => void;
 
   /**
    * Dependency install progress callback

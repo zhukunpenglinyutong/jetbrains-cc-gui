@@ -6,6 +6,7 @@ import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.grok.GrokSDKBridge;
 import com.github.claudecodegui.provider.zcode.ZcodeSDKBridge;
 import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.ui.IdeBackground;
 import com.github.claudecodegui.util.NotificationSource;
 import com.intellij.openapi.project.Project;
 import com.intellij.ui.jcef.JBCefBrowser;
@@ -33,6 +34,7 @@ public class HandlerContext {
     private final Supplier<String> contentTitleSupplier;
     private volatile Runnable contentActivator = () -> { };
     private volatile Runnable sessionPreferencesChanged = () -> { };
+    private volatile Runnable sessionChanged = () -> { };
 
     public void setSessionPreferencesChanged(Runnable callback) {
         this.sessionPreferencesChanged = callback;
@@ -45,6 +47,7 @@ public class HandlerContext {
     // Mutable state accessed via getters/setters — volatile for thread safety
     private volatile ClaudeSession session;
     private volatile JBCefBrowser browser;
+    private volatile IdeBackground ideBackground;
     private volatile String currentModel = DEFAULT_MODEL;
     private volatile String currentProvider = DEFAULT_PROVIDER;
     private volatile boolean disposed = false;
@@ -192,6 +195,17 @@ public class HandlerContext {
         return browser;
     }
 
+    public IdeBackground getIdeBackground() {
+        return ideBackground;
+    }
+
+    public void syncIdeBackground(Boolean choice) {
+        IdeBackground background = ideBackground;
+        if (!disposed && background != null) {
+            background.sync(choice, captureJavaScriptExecutor());
+        }
+    }
+
     public String getCurrentModel() {
         return currentModel;
     }
@@ -236,10 +250,24 @@ public class HandlerContext {
 
     // Setters
     public void setSession(ClaudeSession session) {
-        this.session = session;
+        if (this.session != session) {
+            this.session = session;
+            sessionChanged.run();
+        }
+    }
+
+    public void setSessionChanged(Runnable callback) {
+        sessionChanged = callback == null ? () -> { } : callback;
     }
 
     public void setBrowser(JBCefBrowser browser) {
+        if (this.browser == browser) {
+            return;
+        }
+        if (ideBackground != null) {
+            ideBackground.dispose();
+        }
+        ideBackground = browser == null ? null : new IdeBackground(project, browser.getComponent());
         this.browser = browser;
     }
 

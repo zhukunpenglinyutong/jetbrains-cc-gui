@@ -93,7 +93,7 @@
     border: none;
     outline: none;
   }
-  .turn-directory-list { overflow-y: auto; overscroll-behavior: contain; }
+  .turn-directory-list { overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
   [role="status"] { padding: 12px; text-align: center; }
   .turn-directory-item {
     width: 100%;
@@ -116,5 +116,29 @@
       background: color-mix(in srgb, var(--accent-primary) 20%, var(--bg-elevated));
       small { color: inherit; }
     }
+  }
+}
+
+.turn-directory-panel .turn-directory-retry {
+  padding: 5px 9px;
+  color: var(--accent-secondary);
+}
+
+.directory-history-turn {
+  border-bottom: 1px dashed var(--border-secondary);
+  margin-bottom: 6px;
+
+  > button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 6px auto 10px;
+    background: transparent;
+    color: var(--text-secondary);
+    border: none;
+    cursor: pointer;
+    font-size: 12px;
+
+    &:hover { text-decoration: underline; }
   }
 }

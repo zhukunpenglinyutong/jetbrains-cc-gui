@@ -74,7 +74,6 @@ public class ClaudeConfigDirHandler {
 
                 boolean providerSkipped = false;
                 if (failure == null) {
-                    TokenTrackerScanRoots.syncFromSettings();
                     providerSkipped = applyActiveProviderToNewDirectory();
                     // CLAUDE_CONFIG_DIR is injected at daemon spawn: other chat tabs replace their
                     // daemon on their next idle request, this tab restarts now.

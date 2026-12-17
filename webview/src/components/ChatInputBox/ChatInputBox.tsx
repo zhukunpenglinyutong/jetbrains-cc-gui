@@ -89,6 +89,9 @@ export const ChatInputBox = memo(forwardRef<ChatInputBoxHandle, ChatInputBoxProp
       onSendFromQueue,
       onEditFromQueue,
       onReorderQueue,
+      onRequeue,
+      onSteer,
+      canSteer = false,
       autoOpenFileEnabled,
       onAutoOpenFileEnabledChange,
       longContextEnabled = true,
@@ -231,6 +234,9 @@ export const ChatInputBox = memo(forwardRef<ChatInputBoxHandle, ChatInputBoxProp
           onSendFromQueue={onSendFromQueue}
           onEditFromQueue={onEditFromQueue}
           onReorderQueue={onReorderQueue}
+          onRequeue={onRequeue}
+          onSteer={onSteer}
+          canSteer={canSteer}
           showOpenSourceBanner={showOpenSourceBanner}
           onDismissOpenSourceBanner={handleDismissOpenSourceBanner}
           autoOpenFileEnabled={autoOpenFileEnabled}

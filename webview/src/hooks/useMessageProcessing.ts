@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import { createLocalizeMessage } from '../utils/localizationUtils';
+import { projectSteerTranscript } from '../utils/steerTranscript';
 import { projectCodexQuestionTranscript } from '../utils/codexQuestionTranscript';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import { clearStaleStreamEndedMarker } from '../utils/streamMarkers';
@@ -41,13 +42,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     visible: new WeakMap<ClaudeMessage, ClaudeMessage | null>(),
     merged: new Map<string, { source: ClaudeMessage[]; merged: ClaudeMessage }>(),
   }), [currentSessionId, t]);
-  // Persistent storage: non-image attachment metadata from sent messages
-  const sentAttachmentsRef = useRef(new Map<string, Array<{ fileName: string; mediaType: string }>>());
   const questionProjectionCache = useRef<Parameters<typeof projectCodexQuestionTranscript>[1]>(new WeakMap());
-
-  useEffect(() => {
-    sentAttachmentsRef.current.clear();
-  }, [t, currentSessionId]);
 
   const normalizeBlocks = useCallback(
     (raw?: ClaudeRawMessage | string) => {
@@ -72,22 +67,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
   );
 
   const getContentBlocks = useCallback(
-    (message: ClaudeMessage) => {
-      const blocks = getContentBlocksUtil(message, normalizeBlocks, localizeMessage);
-      // Inject attachment blocks from persistent storage
-      if (message.type === 'user' && !blocks.some(b => b.type === 'attachment')) {
-        const meta = sentAttachmentsRef.current.get(message.content || '');
-        if (meta && meta.length > 0) {
-          const attachmentBlocks: ClaudeContentBlock[] = meta.map(a => ({
-            type: 'attachment' as const,
-            fileName: a.fileName,
-            mediaType: a.mediaType,
-          }));
-          return [...attachmentBlocks, ...blocks];
-        }
-      }
-      return blocks;
-    },
+    (message: ClaudeMessage) => getContentBlocksUtil(message, normalizeBlocks, localizeMessage),
     [normalizeBlocks, localizeMessage]
   );
 
@@ -148,7 +128,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     });
     // Merge before filtering so hidden boundaries still separate turns.
     const merged = mergeConsecutiveAssistantMessages(
-      withBoundaries,
+      projectSteerTranscript(withBoundaries),
       normalizeBlocks,
       cache.merged
     );
@@ -200,6 +180,5 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     getMessageText,
     getContentBlocks,
     mergedMessages: projection.visible,
-    sentAttachmentsRef,
   };
 }

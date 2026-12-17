@@ -16,6 +16,31 @@ on:
   workflow_call:
 
 jobs:
+  source-size:
+    name: Source size reminders
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # A pull_request checkout is the merge commit. Its first parent is the base.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compare the merge result using only the base branch reporter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          reporter="$RUNNER_TEMP/changed-source-size.mjs"
+          if [[ -n "$BASE_SHA" && "$BASE_SHA" == "$(git rev-parse --verify HEAD^1 2>/dev/null)" ]] &&
+             git cat-file blob "$BASE_SHA:scripts/changed-source-size.mjs" > "$reporter" 2>/dev/null; then
+            node "$reporter" "$BASE_SHA" HEAD >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Skipped size reminders because the base reporter is unavailable.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # ai-bridge tests use Node's built-in test runner (node:test). They are
   # invoked from the repository root because api-config.test.js resolves modules
   # via path.resolve('ai-bridge/...') relative to the working directory.

@@ -1,12 +1,4 @@
-/*
- * TokenTracker 仪表盘豁免：vendored 仪表盘（.tt-dashboard 子树）的 Tailwind
- * 样式位于 cascade layer 内，优先级低于未分层的全局规则。下面的全局重置
- * 通过 :not(:where(...)) 排除该子树（:where 使选择器特异性保持为 0，
- * 与应用内原有 * 规则完全一致），避免覆盖仪表盘的分层样式。
- */
-@tt-exclude: ~"*:not(:where(.tt-dashboard, .tt-dashboard *))";
-
-@{tt-exclude} {
+* {
     margin: 0;
     padding: 0;
     box-sizing: border-box;
@@ -57,28 +49,52 @@ html {
     zoom: var(--font-scale, 1);
 }
 
+/* Paint the IDE crop once across the viewport. The transcript scrolls over it. */
+html[data-ide-background] #app:has(.messages-shell) {
+    background-image: var(--ide-background);
+    background-size: 100% 100%;
+    background-origin: border-box;
+    background-repeat: no-repeat;
+
+    .messages-container, .input-area {
+        background-color: transparent;
+    }
+
+    .chat-input-box {
+        background-color: color-mix(in srgb, var(--input-bg) 72%, transparent);
+    }
+
+    .messages-container .markdown-content pre {
+        background-color: color-mix(in srgb, var(--color-code-block-bg) 85%, transparent);
+    }
+
+    .header, .status-panel-tabs {
+        background-color: color-mix(in srgb, var(--color-chat-bars-bg, var(--bg-secondary)) 80%, transparent);
+    }
+}
+
 /* Global Scrollbar Styles - Force Override */
-@{tt-exclude}::-webkit-scrollbar {
+*::-webkit-scrollbar {
     width: 10px !important;
     height: 10px !important;
 }
 
-@{tt-exclude}::-webkit-scrollbar-track {
+*::-webkit-scrollbar-track {
     background: transparent !important;
 }
 
-@{tt-exclude}::-webkit-scrollbar-thumb {
+*::-webkit-scrollbar-thumb {
     background-color: var(--scrollbar-thumb) !important;
     border-radius: 5px !important;
     border: 2px solid transparent !important;
     background-clip: content-box !important;
 }
 
-@{tt-exclude}::-webkit-scrollbar-thumb:hover {
+*::-webkit-scrollbar-thumb:hover {
     background-color: var(--scrollbar-thumb-hover) !important;
 }
 
-@{tt-exclude}::-webkit-scrollbar-corner {
+*::-webkit-scrollbar-corner {
     background: transparent !important;
 }
 
@@ -86,9 +102,8 @@ html {
  * 注意：该通配选择器会直接命中每一个元素，从而截断 font-family 的继承链——
  * 任何“父容器设字体、子元素靠继承”的写法都会失效（子元素会拿到这里的 UI 字体）。
  * 因此代码/等宽区域必须把 font-family 直接声明在承载文本的元素自身上
- * （参考 .bash-command-block / .bash-output-text），不能依赖从父容器继承。
- * TokenTracker 仪表盘子树豁免，使用其自带的 --oai-font-sans 字体栈。 */
-@{tt-exclude} {
+ * （参考 .bash-command-block / .bash-output-text），不能依赖从父容器继承。 */
+* {
     font-family: var(--cc-gui-ui-font-family, 'Inter', system-ui, sans-serif);
 }
 

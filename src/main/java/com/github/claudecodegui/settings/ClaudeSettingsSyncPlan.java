@@ -256,7 +256,14 @@ public final class ClaudeSettingsSyncPlan {
                 return true;
             }
         }
-        // Match the cloud provider switches honored by ai-bridge/config/api-config.js.
+        return usesCloudProvider(env);
+    }
+
+    /** Match the cloud provider switches honored by ai-bridge/config/api-config.js. */
+    public static boolean usesCloudProvider(JsonObject env) {
+        if (env == null) {
+            return false;
+        }
         for (String key : Set.of("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")) {
             JsonElement flag = env.get(key);
             if (flag != null && flag.isJsonPrimitive()

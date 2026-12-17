@@ -84,6 +84,11 @@ public final class CliStatusDetector {
         return cached.result;
     }
 
+    /** Invalidate even an in-flight scan before reporting an upgrade to the settings panel. */
+    public static synchronized void invalidateCache() {
+        detectAllCache = null;
+    }
+
     private static void refreshDetectAllAsync() {
         if (!detectAllRefreshRunning.compareAndSet(false, true)) {
             return;

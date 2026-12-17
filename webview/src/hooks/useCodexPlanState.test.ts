@@ -143,4 +143,27 @@ describe('useCodexPlanState', () => {
     expect(result.current.plan?.text).toBe('ready');
     act(() => { expect(result.current.executePlan()).toBe(true); });
   });
+
+  it('includes the active permissionMode when executing a plan', () => {
+    const { result } = renderHook(() => useCodexPlanState({
+      provider: 'codex',
+      threadId: 'thread-1',
+      cwd: '/tmp/project',
+      permissionMode: 'default',
+    }));
+    act(() => window.dispatchEvent(new CustomEvent('codex-runtime-event', { detail: {
+      kind: 'planUpdated', threadId: 'thread-1', turnId: 'turn-1', payload: {
+        item: { id: 'plan-1', threadId: 'thread-1', turnId: 'turn-1', text: 'Create a.txt', authoritative: true },
+        authoritative: true,
+      },
+    } })));
+    act(() => { expect(result.current.executePlan()).toBe(true); });
+    const payload = JSON.parse(vi.mocked(sendBridgeEvent).mock.calls.at(-1)![1]!);
+    expect(payload).toMatchObject({
+      threadId: 'thread-1',
+      planItemId: 'plan-1',
+      planText: 'Create a.txt',
+      permissionMode: 'default',
+    });
+  });
 });

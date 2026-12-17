@@ -11,6 +11,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -23,7 +24,7 @@ import static org.junit.Assert.assertTrue;
  * Tests the real-frame OSR fence, content-revision publication watermark, acknowledged
  * phase-A/phase-B ordering, request/attempt isolation, full-frame forwarding, delegate
  * preservation, and runtimes lacking the remote handler API. Paints arriving before an exact
- * frontend acknowledgment must remain transparent.
+ * frontend acknowledgment must not advance the fence.
  */
 public class SurfaceFrameFenceTest {
 
@@ -273,9 +274,51 @@ public class SurfaceFrameFenceTest {
         assertTrue(fence.hasPending());
     }
 
-    /** Verifies remote shared-memory final frames force a full raster copy and preserve disposal. */
+    /** Swing can consume only the latest shared raster, even outside a publication request. */
     @Test
-    public void remoteHandlerForcesZeroDirtyCountOnlyForFinalNonPopupFrame() throws Exception {
+    public void coalescedSharedMemoryPaintRetainsInputAndToolbarChanges() throws Exception {
+        ClassLoader loader = CefRenderHandler.class.getClassLoader();
+        Class<?> nativeInterface = SurfaceFrameFence.resolveNativeRenderHandlerInterface(loader);
+        assertNotNull(nativeInterface);
+        // Each pixel represents a region: placeholder, toolbar position, caret.
+        int[] displayed = {1, 1, 0};
+        int[][] rasters = {{0, 1, 0}, {0, 2, 0}, {0, 2, 1}};
+        // Use the shared memory handle as an index into the test rasters.
+        record Frame(int index, int dirtyCount) { }
+        AtomicReference<Frame> latest = new AtomicReference<>();
+        CefRenderHandler delegate = (CefRenderHandler) Proxy.newProxyInstance(
+                loader, new Class<?>[]{CefRenderHandler.class, nativeInterface},
+                (proxy, method, args) -> {
+                    if ("onPaintWithSharedMem".equals(method.getName())) {
+                        latest.set(new Frame(Math.toIntExact((Long) args[4]), (Integer) args[2]));
+                    }
+                    return defaultValue(method.getReturnType());
+                });
+        SurfaceFrameFence fence = new SurfaceFrameFence(new RecordingListener());
+        CefRenderHandler wrapped = SurfaceFrameFence.wrapRenderHandler(delegate, fence, loader);
+        CefBrowser browser = createCefBrowser();
+        Method paint = sharedMemoryPaint(nativeInterface);
+        paint.invoke(wrapped, browser, false, 1, "input", 0L, 3, 1);
+        paint.invoke(wrapped, browser, false, 1, "resize", 1L, 3, 1);
+        paint.invoke(wrapped, browser, false, 1, "caret", 2L, 3, 1);
+
+        // The EDT was busy throughout the burst. Only the last frame is still available.
+        Frame frame = latest.get();
+        assertEquals(2, frame.index());
+        int[] raster = rasters[frame.index()];
+        if (frame.dirtyCount() == 0) {
+            System.arraycopy(raster, 0, displayed, 0, displayed.length);
+        } else {
+            // In this sequence, frame N changes only pixel N.
+            displayed[frame.index()] = raster[frame.index()];
+        }
+        assertArrayEquals(rasters[2], displayed);
+        assertFalse(fence.hasPending());
+    }
+
+    /** Full copies must not bypass phase acknowledgments, alter popups or swallow disposal. */
+    @Test
+    public void sharedMemoryMainFramesAreCompleteIndependentlyOfFenceStage() throws Exception {
         ClassLoader loader = CefRenderHandler.class.getClassLoader();
         Class<?> nativeInterface = SurfaceFrameFence.resolveNativeRenderHandlerInterface(loader);
         assertNotNull(nativeInterface);
@@ -301,24 +344,31 @@ public class SurfaceFrameFenceTest {
         fence.requestForTest(browserIdentity, cefBrowser, 8, 9L, "test");
         SurfaceFrameFence.Attempt attempt = fence.armForTest(
                 browserIdentity, cefBrowser, 8, 9L);
+        Method remotePaint = sharedMemoryPaint(nativeInterface);
+        remotePaint.invoke(wrapped, cefBrowser, false, 3, "before-ack", 0L, 1200, 900);
+        assertTrue(listener.drained.isEmpty());
         assertTrue(fence.acknowledgePhaseApplied(
                 attempt, SurfaceFrameFence.DamagePhase.A));
-        Method remotePaint = nativeInterface.getMethod(
-                "onPaintWithSharedMem", CefBrowser.class, boolean.class, int.class,
-                String.class, long.class, int.class, int.class);
 
         remotePaint.invoke(wrapped, cefBrowser, false, 4, "first", 1L, 1200, 900);
         assertTrue(fence.beginPhaseBApply(listener.drained.get(0)));
         assertTrue(fence.acknowledgePhaseApplied(
                 attempt, SurfaceFrameFence.DamagePhase.B));
         remotePaint.invoke(wrapped, cefBrowser, true, 5, "popup", 2L, 1200, 900);
+        assertTrue(listener.finalFrames.isEmpty());
         remotePaint.invoke(wrapped, cefBrowser, false, 6, "final", 3L, 1200, 900);
         nativeInterface.getMethod("disposeNativeResources").invoke(wrapped);
 
-        assertEquals(List.of(4, 5, 0), forwardedDirtyCounts);
+        assertEquals(List.of(0, 0, 5, 0), forwardedDirtyCounts);
         assertEquals(1, listener.drained.size());
         assertEquals(1, listener.finalFrames.size());
         assertEquals(1, disposeCount.get());
+    }
+
+    private static Method sharedMemoryPaint(Class<?> nativeInterface) throws NoSuchMethodException {
+        return nativeInterface.getMethod(
+                "onPaintWithSharedMem", CefBrowser.class, boolean.class, int.class,
+                String.class, long.class, int.class, int.class);
     }
 
     /** Verifies an old runtime without the remote interface resolves to the classic path. */

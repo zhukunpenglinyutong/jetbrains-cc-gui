@@ -1,9 +1,5 @@
 import { resetChatZoom, stepChatZoom } from './chatZoomPreference';
 
-// Ctrl+wheel and trackpad pinch zoom the conversation area only. Chromium's default
-// action for both is whole-page zoom, which rescales the input box and every other
-// control along with the messages, so the gesture is intercepted here instead.
-//
 // One mouse-wheel notch reports ~100 delta; trackpad and hi-res wheel deltas accumulate to a notch.
 const WHEEL_STEP_THRESHOLD = 100;
 // Chromium sends a trackpad pinch as Ctrl+wheel (Ctrl not pressed) with deltaY = -100*ln(scale),
@@ -24,39 +20,37 @@ function wheelDelta(event: WheelEvent): number {
 }
 
 export function createChatZoomWheelHandler(
-  onStep: (direction: 1 | -1) => void = stepChatZoom,
-  isControlPressed: () => boolean = () => true,
+  onStep: (steps: number) => void = stepChatZoom,
+  controlPressed = true,
 ) {
   let accumulatedDelta = 0;
+  let previousThreshold = 0;
 
   return (event: WheelEvent): void => {
     if (!event.ctrlKey || event.altKey || event.metaKey || event.deltaY === 0) {
       accumulatedDelta = 0;
       return;
     }
-    // Cancel Chromium's whole-page zoom; the gesture belongs to the conversation area.
-    event.preventDefault();
+    // Without a physical Control key this is a passive listener. The page guard
+    // handles native pinch zoom. Neither path should pause chat scroll-follow.
+    if (controlPressed && event.cancelable) event.preventDefault();
     event.stopPropagation();
 
     const delta = wheelDelta(event);
-    // shortcut: a hi-res wheel over an unfocused chat (no Control key event) also takes the
-    // pinch rate; refine if reports of too-fast zoom come in.
-    const pinch = !isControlPressed() && event.deltaMode === 0 && !Number.isInteger(event.deltaY);
+    const pinch = !controlPressed && event.deltaMode === 0 && !Number.isInteger(event.deltaY);
     const threshold = pinch ? PINCH_WHEEL_STEP : WHEEL_STEP_THRESHOLD;
-    // Reversing direction must answer at once, so leftover credit from the old direction is dropped.
-    if (accumulatedDelta !== 0 && Math.sign(delta) !== Math.sign(accumulatedDelta)) {
+    // Never carry a partial wheel notch into a pinch or a direction reversal.
+    if (threshold !== previousThreshold || Math.sign(delta) !== Math.sign(accumulatedDelta)) {
       accumulatedDelta = 0;
     }
+    previousThreshold = threshold;
     accumulatedDelta += delta;
     const steps = Math.trunc(accumulatedDelta / threshold);
     if (steps === 0) return;
     accumulatedDelta -= steps * threshold;
 
-    // Scroll up = zoom in, scroll down = zoom out (same as IDE editors).
-    const direction = steps < 0 ? 1 : -1;
-    for (let notch = 0; notch < Math.abs(steps); notch += 1) {
-      onStep(direction);
-    }
+    // Apply coalesced notches with one layout change and one preference write.
+    onStep(-steps);
   };
 }
 
@@ -95,21 +89,42 @@ export function createChatZoomPinchHandlers(onStep: (direction: 1 | -1) => void 
 }
 
 let installed: (() => void) | null = null;
+let lastImplicitZoom = -Infinity;
 
 export function isChatZoomActive(): boolean {
   return installed !== null;
 }
 
+// A native page zoom can arrive via DPR change just after its passive wheel.
+export function shouldReplayPageZoom(): boolean {
+  return isChatZoomActive() && performance.now() - lastImplicitZoom > 250;
+}
+
 export function installChatZoomGestures(target: Window = window): () => void {
   if (installed) return installed;
-  // A pinch carries ctrlKey without any Control key event. The chat can get wheels while unfocused,
-  // so the handler also requires the fractional deltas pinches produce.
+  // Chromium must wait for any non-passive wheel listener, even if it returns
+  // immediately. Only opt into that cost while Control is physically held.
   let controlPressed = false;
-  const syncControl = (event: KeyboardEvent) => {
-    controlPressed = event.ctrlKey || (event.type === 'keydown' && event.key === 'Control');
+  const implicitZoom = (steps: number) => {
+    lastImplicitZoom = performance.now();
+    stepChatZoom(steps);
   };
-  const releaseControl = () => { controlPressed = false; };
-  const onWheel = createChatZoomWheelHandler(stepChatZoom, () => controlPressed);
+  let handleWheel = createChatZoomWheelHandler(implicitZoom, false);
+  const onWheel = (event: WheelEvent) => {
+    if (controlPressed && !event.ctrlKey) setControl(false); // Missed keyup in the IDE.
+    handleWheel(event);
+  };
+  const setControl = (pressed: boolean) => {
+    if (pressed === controlPressed) return;
+    controlPressed = pressed;
+    handleWheel = pressed ? createChatZoomWheelHandler() : createChatZoomWheelHandler(implicitZoom, false);
+    target.removeEventListener('wheel', onWheel, true);
+    target.addEventListener('wheel', onWheel, { passive: !pressed, capture: true });
+  };
+  const syncControl = (event: KeyboardEvent) => {
+    setControl(event.ctrlKey || (event.type === 'keydown' && event.key === 'Control'));
+  };
+  const releaseControl = () => setControl(false);
   const onKeydown = createChatZoomKeyHandler();
   const pinch = createChatZoomPinchHandlers();
 
@@ -117,7 +132,8 @@ export function installChatZoomGestures(target: Window = window): () => void {
   target.addEventListener('keydown', syncControl, { capture: true });
   target.addEventListener('keyup', syncControl, { capture: true });
   target.addEventListener('blur', releaseControl);
-  target.addEventListener('wheel', onWheel, { passive: false, capture: true });
+  target.document.addEventListener('visibilitychange', releaseControl);
+  target.addEventListener('wheel', onWheel, { passive: true, capture: true });
   target.addEventListener('keydown', onKeydown, { capture: true });
   target.addEventListener('gesturestart', pinch.start, { passive: false, capture: true });
   target.addEventListener('gesturechange', pinch.change, { passive: false, capture: true });
@@ -126,10 +142,12 @@ export function installChatZoomGestures(target: Window = window): () => void {
     target.removeEventListener('keydown', syncControl, true);
     target.removeEventListener('keyup', syncControl, true);
     target.removeEventListener('blur', releaseControl);
+    target.document.removeEventListener('visibilitychange', releaseControl);
     target.removeEventListener('wheel', onWheel, true);
     target.removeEventListener('keydown', onKeydown, true);
     target.removeEventListener('gesturestart', pinch.start, true);
     target.removeEventListener('gesturechange', pinch.change, true);
+    lastImplicitZoom = -Infinity;
     installed = null;
   };
   installed = uninstall;

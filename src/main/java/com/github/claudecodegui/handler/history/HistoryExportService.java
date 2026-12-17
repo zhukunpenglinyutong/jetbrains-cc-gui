@@ -2,17 +2,9 @@ package com.github.claudecodegui.handler.history;
 
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.handler.core.HandlerContext;
-
-import com.github.claudecodegui.provider.claude.ClaudeHistoryReader;
-import com.github.claudecodegui.provider.codex.CodexHistoryReader;
-import com.github.claudecodegui.provider.grok.GrokHistoryReader;
-import com.github.claudecodegui.provider.kimi.KimiHistoryReader;
-import com.github.claudecodegui.provider.minimax.MiniMaxHistoryReader;
-import com.github.claudecodegui.provider.opencode.OpenCodeHistoryReader;
-import com.github.claudecodegui.provider.pi.PiHistoryReader;
-import com.github.claudecodegui.provider.omp.OmpHistoryReader;
-import com.github.claudecodegui.provider.zcode.ZcodeHistoryReader;
+import com.github.claudecodegui.handler.file.FileExportHandler;
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -20,8 +12,6 @@ import com.google.gson.JsonParser;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -33,34 +23,22 @@ class HistoryExportService {
     private static final Logger LOG = Logger.getInstance(HistoryExportService.class);
 
     private final HandlerContext context;
-    private final Gson gson = new Gson();
+    private final Gson gson = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
+
+    private final HistoryReaders readers;
 
     HistoryExportService(HandlerContext context) {
+        this(context, new HistoryReaders());
+    }
+
+    HistoryExportService(HandlerContext context, HistoryReaders readers) {
+        this.readers = readers;
         this.context = context;
     }
 
-    /**
-     * Export session data.
-     * Reads all messages of the session and returns them to the frontend.
-     */
     void handleExportSession(String content, String currentProvider) {
         CompletableFuture.runAsync(() -> {
-            LOG.info("[HistoryHandler] ========== 开始导出会话 ==========");
-
             try {
-                // Parse JSON from frontend to extract sessionId and title
-                JsonObject exportRequest = gson.fromJson(content, JsonObject.class);
-                String sessionId = exportRequest.get("sessionId").getAsString();
-                String title = exportRequest.get("title").getAsString();
-                // Prefer provider embedded in the export request (history row) when present.
-                String provider = currentProvider;
-                if (exportRequest.has("provider") && !exportRequest.get("provider").isJsonNull()) {
-                    String fromRequest = exportRequest.get("provider").getAsString();
-                    if (fromRequest != null && !fromRequest.trim().isEmpty()) {
-                        provider = fromRequest.trim();
-                    }
-                }
-
                 String rawPath = context.resolveEffectiveWorkingDirectory();
                 String nodePath = NodeDetector.getInstance().getCachedNodePath();
                 String projectPath = NodeDetector.isWslPath(nodePath) ? NodeDetector.convertToWslPath(rawPath) : rawPath;
@@ -68,112 +46,76 @@ class HistoryExportService {
                     LOG.warn("[HistoryHandler] Project base path is null");
                     return;
                 }
-                LOG.info("[HistoryHandler] SessionId: " + sessionId);
-                LOG.info("[HistoryHandler] Title: " + title);
-                LOG.info("[HistoryHandler] ProjectPath: " + projectPath);
-                LOG.info("[HistoryHandler] CurrentProvider: " + provider);
-
-                JsonElement messagesElement = loadMessagesForExport(provider, sessionId, projectPath);
-
-                // Wrap messages into an object containing sessionId and title
-                JsonObject exportData = new JsonObject();
-                exportData.addProperty("sessionId", sessionId);
-                exportData.addProperty("title", title);
-                exportData.addProperty("provider", provider != null ? provider : "claude");
-                exportData.add("messages", messagesElement);
-
-                String wrappedJson = gson.toJson(exportData);
-
-                LOG.info("[HistoryHandler] 读取到会话消息，准备注入到前端");
-
-                // Use Base64 encoding to avoid JavaScript string escaping issues
-                String base64Json = Base64.getEncoder().encodeToString(
-                        wrappedJson.getBytes(StandardCharsets.UTF_8));
-
-                ApplicationManager.getApplication().invokeLater(() -> {
-                    String jsCode = "console.log('[Backend->Frontend] Starting to inject export data');" +
-                                            "if (window.onExportSessionData) { " +
-                                            "  try { " +
-                                            "    var base64Str = '" + base64Json + "'; " +
-                                            "    var binaryStr = atob(base64Str); " +
-                                            "    var bytes = new Uint8Array(binaryStr.length); " +
-                                            "    for (var i = 0; i < binaryStr.length; i++) { bytes[i] = binaryStr.charCodeAt(i); } " +
-                                            "    var jsonStr = new TextDecoder('utf-8').decode(bytes); " +
-                                            "    window.onExportSessionData(jsonStr); " +
-                                            "    console.log('[Backend->Frontend] Export data injected successfully'); " +
-                                            "  } catch(e) { " +
-                                            "    console.error('[Backend->Frontend] Failed to inject export data:', e); " +
-                                            "  } " +
-                                            "} else { " +
-                                            "  console.error('[Backend->Frontend] onExportSessionData not available!'); " +
-                                            "}";
-
-                    context.executeJavaScriptQueued(jsCode);
-                });
-
-                LOG.info("[HistoryHandler] ========== 导出会话完成 ==========");
-
+                exportSession(content, currentProvider, projectPath, new FileExportHandler(context));
             } catch (Exception e) {
-                LOG.error("[HistoryHandler] 导出会话失败: " + e.getMessage(), e);
-
+                LOG.warn("[HistoryHandler] Session export failed", e);
                 ApplicationManager.getApplication().invokeLater(() -> {
-                    String jsCode = "if (window.addToast) { " +
-                                            "  window.addToast('导出失败: " + context.escapeJs(e.getMessage() != null ? e.getMessage() : "未知错误") + "', 'error'); " +
-                                            "}";
-                    context.executeJavaScriptQueued(jsCode);
+                    String message = com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("file.saveFailed");
+                    context.executeJavaScriptQueued("if (window.addToast) window.addToast('"
+                            + context.escapeJs(message) + "', 'error');");
                 });
             }
         });
     }
 
-    private JsonElement loadMessagesForExport(String provider, String sessionId, String projectPath)
+    void exportSession(String content, String currentProvider, String projectPath, FileExportHandler files)
             throws Exception {
-        if ("codex".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 CodexHistoryReader 读取 Codex 会话消息");
-            CodexHistoryReader codexReader = new CodexHistoryReader();
-            String messagesJson = codexReader.getSessionMessagesAsJson(sessionId);
-            return JsonParser.parseString(messagesJson != null ? messagesJson : "[]");
+        JsonObject request = gson.fromJson(content, JsonObject.class);
+        String sessionId = request.get("sessionId").getAsString();
+        if (sessionId.isEmpty()) {
+            throw new IllegalArgumentException("Missing session ID");
         }
-        if ("grok".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 GrokHistoryReader 导出 Grok 会话");
-            return toJsonArray(new GrokHistoryReader().getSessionMessages(sessionId, projectPath));
+        String title = request.get("title").getAsString();
+        JsonElement rowProvider = request.get("provider");
+        String provider = rowProvider == null || rowProvider.isJsonNull() ? "" : rowProvider.getAsString().trim();
+        if (provider.isEmpty()) {
+            provider = currentProvider == null || currentProvider.isBlank() ? "claude" : currentProvider;
         }
-        if ("opencode".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 OpenCodeHistoryReader 导出 OpenCode 会话");
-            return toJsonArray(new OpenCodeHistoryReader().getSessionMessages(sessionId, projectPath));
+
+        JsonObject data = new JsonObject();
+        data.addProperty("sessionId", sessionId);
+        data.addProperty("title", title);
+        data.addProperty("provider", provider);
+        JsonElement messages = loadMessagesForExport(provider, sessionId, projectPath);
+        if (messages == null || messages.isJsonNull()) {
+            throw new IllegalStateException("Missing session messages");
         }
-        if ("kimi".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 KimiHistoryReader 导出 Kimi 会话");
-            return toJsonArray(new KimiHistoryReader().getSessionMessages(sessionId, projectPath));
+        data.add("messages", messages);
+        files.saveJson(exportFilename(title, sessionId), gson.toJson(data));
+    }
+
+    private static String exportFilename(String title, String sessionId) {
+        String invalid = "[<>:\"/\\\\|?*\\x00]";
+        String name = (title.isEmpty() ? "session" : title).replaceAll(invalid, "_")
+                .replaceAll("[\\p{Z}\\t-\\r\\uFEFF]+", "_");
+        String prefix = sessionId.substring(0, Math.min(8, sessionId.length())).replaceAll(invalid, "_");
+        return name.substring(0, Math.min(50, name.length())) + "_" + prefix + ".json";
+    }
+
+    JsonElement loadMessagesForExport(String provider, String sessionId, String projectPath) throws Exception {
+        var cli = HistoryReaders.resolveCli(provider);
+        if (cli == null) {
+            var reader = readers.claude();
+            String projectRoot = context.getProject() == null ? projectPath : context.getProject().getBasePath();
+            String cwd = reader.resolveRepositoryHistoryCwd(sessionId, projectPath, projectRoot, context.getSettingsService());
+            return parseMessages(reader.getSessionMessagesAsJson(cwd, sessionId));
         }
-        if ("minimax".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 MiniMaxHistoryReader 导出 MiniMax 会话");
-            return toJsonArray(new MiniMaxHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("gemini".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 GeminiHistoryReader 导出 Gemini 会话");
-            return toJsonArray(
-                    new com.github.claudecodegui.provider.gemini.GeminiHistoryReader()
-                            .getSessionMessages(sessionId, projectPath));
-        }
-        if ("zcode".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 ZcodeHistoryReader 导出 ZCode 会话");
-            return toJsonArray(new ZcodeHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("pi".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 PiHistoryReader 导出 PI 会话");
-            return toJsonArray(new PiHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        if ("omp".equals(provider)) {
-            LOG.info("[HistoryHandler] 使用 OmpHistoryReader 导出 OMP 会话");
-            return toJsonArray(new OmpHistoryReader().getSessionMessages(sessionId, projectPath));
-        }
-        LOG.info("[HistoryHandler] 使用 ClaudeHistoryReader 读取 Claude 会话消息");
-        ClaudeHistoryReader historyReader = new ClaudeHistoryReader();
-        String projectRoot = context.getProject() == null ? projectPath : context.getProject().getBasePath();
-        String historyCwd = historyReader.resolveRepositoryHistoryCwd(sessionId, projectPath, projectRoot, context.getSettingsService());
-        String messagesJson = historyReader.getSessionMessagesAsJson(historyCwd, sessionId);
-        return JsonParser.parseString(messagesJson != null ? messagesJson : "[]");
+        return switch (cli) {
+            case CODEX -> parseMessages(readers.codex().getSessionMessagesAsJson(sessionId));
+            case DSH -> toJsonArray(readers.dsh().getSessionMessages(sessionId, projectPath, () -> false));
+            case GEMINI -> toJsonArray(readers.gemini().getSessionMessages(sessionId, projectPath));
+            case GROK -> toJsonArray(readers.grok().getSessionMessages(sessionId, projectPath));
+            case KIMI -> toJsonArray(readers.kimi().getSessionMessages(sessionId, projectPath));
+            case MINIMAX -> toJsonArray(readers.minimax().getSessionMessages(sessionId, projectPath));
+            case OMP -> toJsonArray(readers.omp().getSessionMessages(sessionId, projectPath));
+            case OPENCODE -> toJsonArray(readers.opencode().getSessionMessages(sessionId, projectPath));
+            case PI -> toJsonArray(readers.pi().getSessionMessages(sessionId, projectPath));
+            case ZCODE -> toJsonArray(readers.zcode().getSessionMessages(sessionId, projectPath));
+        };
+    }
+
+    private static JsonElement parseMessages(String json) {
+        return JsonParser.parseString(json != null ? json : "[]");
     }
 
     private JsonElement toJsonArray(List<JsonObject> messages) {

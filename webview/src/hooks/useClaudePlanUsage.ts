@@ -29,7 +29,8 @@ function applySnapshot(
   if (!prev.snapshot?.present) {
     return EMPTY;
   }
-  return { status: 'unavailable', snapshot: snap };
+  // Let PlanUsageIndicator localize the tooltip, including for older bridge replies.
+  return { status: 'unavailable', snapshot: { present: false } };
 }
 
 /**
@@ -70,8 +71,7 @@ export function useClaudePlanUsage(currentProvider: string) {
         if (echoed != null && String(echoed) !== requestId) return;
         setState((prev) => applySnapshot(prev, parseCapacityPayload(data)));
       } catch {
-        setState((prev) =>
-          applySnapshot(prev, { present: false, message: 'Usage unavailable' }));
+        setState((prev) => applySnapshot(prev, { present: false }));
       }
     };
 
@@ -81,8 +81,7 @@ export function useClaudePlanUsage(currentProvider: string) {
       w.sendToJava?.(`get_claude_plan_usage:${requestId}`);
     } catch {
       if (gen === genRef.current) {
-        setState((prev) =>
-          applySnapshot(prev, { present: false, message: 'Usage unavailable' }));
+        setState((prev) => applySnapshot(prev, { present: false }));
       }
     }
   }, [currentProvider]);

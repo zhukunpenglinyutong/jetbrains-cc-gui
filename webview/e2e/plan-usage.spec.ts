@@ -99,6 +99,16 @@ for (const variant of [
   });
 }
 
+test('Claude usage falls back to the localized tooltip after losing its reading', async ({ page }) => {
+  await openUsage(page, 'zh');
+  await page.evaluate(() => {
+    const bridge = window as unknown as { updateClaudePlanUsage: (json: string) => void };
+    bridge.updateClaudePlanUsage(JSON.stringify({ present: false, unavailable: true, provider: 'claude' }));
+  });
+  await page.getByText('额度 —', { exact: true }).hover();
+  await expect(page.getByRole('tooltip')).toHaveText('额度暂不可用');
+});
+
 test('clicking the remaining quota keeps the details open until dismissed', async ({ page }) => {
   await openUsage(page);
   const summary = page.locator('.plan-usage-toggle');

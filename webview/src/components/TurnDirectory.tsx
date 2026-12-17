@@ -4,13 +4,17 @@ import { useTranslation } from 'react-i18next';
 import type { ClaudeMessage } from '../types';
 import { getLogicalOffsetTop } from '../utils/viewport';
 import type { MessageListRevealHandle } from './ConversationSearch/types';
+import type { HistoryDirectory } from '../hooks/useHistoryDirectory';
 import type { TurnWindow } from './MessageList';
 import './TurnDirectory.less';
 
 const HOVER_CLOSE_DELAY = 180;
+const ROW_HEIGHT = 56;
+const OVERSCAN = 12;
 
 interface TurnDirectoryProps {
   turns: TurnWindow;
+  directory: HistoryDirectory;
   messages: ClaudeMessage[];
   messageKeys: readonly string[];
   getMessageText: (message: ClaudeMessage) => string;
@@ -38,7 +42,7 @@ function startsConversation(node: HTMLElement) {
 }
 
 export const TurnDirectory = memo(function TurnDirectory({
-  turns: { startIndexes, hiddenTurns }, messages, messageKeys, getMessageText,
+  turns: { startIndexes, hiddenTurns }, directory, messages, messageKeys, getMessageText,
   containerRef, messageNodeMap, messageListRef, isUserAtBottomRef,
 }: TurnDirectoryProps) {
   const { t } = useTranslation();
@@ -48,13 +52,16 @@ export const TurnDirectory = memo(function TurnDirectory({
   const bottomTarget = useRef<number | null>(null);
   const panelId = useId();
   const total = startIndexes.length;
+  const offset = directory.earlier.length;
+  const [inHistory, setInHistory] = useState(false);
   const [active, setActive] = useState(total - 1);
   const [mode, setMode] = useState<'hover' | 'pinned' | null>(null);
   const leaveTimer = useRef<number | undefined>(undefined);
   const open = mode !== null;
   const [inline, setInline] = useState(false);
   const [clear, setClear] = useState(false);
-  const current = Math.min(total - 1, Math.max(hiddenTurns, active));
+  const current = inHistory && directory.selectedIndex >= 0 ? directory.selectedIndex
+    : offset + Math.min(total - 1, Math.max(hiddenTurns, active));
 
   function nodeAt(turn: number) {
     return messageNodeMap.current.get(messageKeys[startIndexes[turn]]);
@@ -68,6 +75,8 @@ export const TurnDirectory = memo(function TurnDirectory({
     const button = buttonRef.current;
     if (!container || !bar || !button || !container.clientHeight) return;
     const bounds = bar.getBoundingClientRect();
+    const preview = directory.selection && container.querySelector('.directory-history-turn');
+    setInHistory(!!preview && preview.getBoundingClientRect().bottom > bounds.bottom + 2);
     let lo = hiddenTurns;
     let hi = total;
     while (lo + 1 < hi) {
@@ -129,6 +138,7 @@ export const TurnDirectory = memo(function TurnDirectory({
     isUserAtBottomRef.current = endsHere;
     bottomTarget.current = endsHere ? turn : null;
     container.scrollTop = top;
+    setInHistory(false);
     setActive(turn);
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       node.querySelector('.message-content')?.animate(
@@ -143,29 +153,50 @@ export const TurnDirectory = memo(function TurnDirectory({
     bottomTarget.current = null;
     if (pending.current) {
       const turn = startIndexes.findIndex(index => messageKeys[index] === pending.current);
-      pending.current = null;
+      if (turn < 0 || turn >= hiddenTurns) pending.current = null;
       if (turn >= hiddenTurns) navigate(turn);
     }
     measure();
   });
-  useLayoutEffect(() => { onWindowChange(); }, [startIndexes, hiddenTurns]);
-  useLayoutEffect(() => { measure(); }, [inline]);
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (directory.selection && container) {
+      isUserAtBottomRef.current = false;
+      container.scrollTop = 0;
+    }
+  }, [directory.selection, containerRef, isUserAtBottomRef]);
+  useLayoutEffect(() => { onWindowChange(); }, [startIndexes, hiddenTurns, directory.selection]);
+  useLayoutEffect(() => { measure(); }, [inline, offset]);
 
   function close() {
     setMode(null);
     buttonRef.current?.focus({ preventScroll: true });
   }
 
-  function select(turn: number) {
+  function select(ordinal: number) {
     close();
-    if (turn < hiddenTurns) {
+    if (ordinal < offset) {
+      pending.current = null;
+      directory.open(ordinal);
+      return;
+    }
+    const turn = ordinal - offset;
+    if (turn < hiddenTurns || directory.selection) {
+      // Resolve the destination after removing the preview changes the layout.
       pending.current = messageKeys[startIndexes[turn]];
       isUserAtBottomRef.current = false;
-      messageListRef.current?.revealTurn(turn);
+      directory.clear();
+      if (turn < hiddenTurns) messageListRef.current?.revealTurn(turn);
     } else {
+      directory.cancel();
       navigate(turn);
     }
   }
+
+  const { load } = directory;
+  useEffect(() => {
+    if (open) load();
+  }, [open, load]);
 
   useEffect(() => {
     if (!open) return;
@@ -192,6 +223,9 @@ export const TurnDirectory = memo(function TurnDirectory({
   }, [open]);
 
   const title = t('chat.directory.title');
+  const count = Math.max(current + 1, 0) + ' / ' + (offset + total);
+  const icon = directory.status === 'failed' ? 'codicon-warning'
+    : directory.status ? 'codicon-loading codicon-modifier-spin' : 'codicon-list-unordered';
   return (
     <nav ref={barRef} aria-label={title}
       className={`turn-directory${inline ? ' is-inline' : ''}${clear ? ' is-clear' : ''}`}
@@ -210,15 +244,15 @@ export const TurnDirectory = memo(function TurnDirectory({
         if (event.target !== buttonRef.current) setMode('pinned');
       }}>
       <button ref={buttonRef} type="button" className="turn-directory-trigger"
-        aria-label={`${title} ${current + 1} / ${total}`}
+        aria-label={`${title} ${count}`} aria-busy={directory.status === 'index' || directory.status === 'turn'}
         aria-expanded={open} aria-controls={open ? panelId : undefined}
         onClick={() => setMode(mode === 'pinned' ? null : 'pinned')}>
-        <span className="codicon codicon-list-unordered" aria-hidden="true" />
-        {current + 1} / {total}
+        <span className={`codicon ${icon}`} aria-hidden="true" />
+        {count}
         <span className="codicon codicon-chevron-down" aria-hidden="true" />
       </button>
       {open && <DirectoryPanel id={panelId} focusSearch={mode === 'pinned'} current={current} indexes={startIndexes}
-        messages={messages} getMessageText={getMessageText} onSelect={select} />}
+        directory={directory} messages={messages} getMessageText={getMessageText} onSelect={select} onClose={close} />}
     </nav>
   );
 });
@@ -228,32 +262,63 @@ interface DirectoryPanelProps {
   focusSearch: boolean;
   current: number;
   indexes: readonly number[];
+  directory: HistoryDirectory;
   messages: ClaudeMessage[];
   getMessageText: TurnDirectoryProps['getMessageText'];
   onSelect: (turn: number) => void;
+  onClose: () => void;
 }
 
-function DirectoryPanel({ id, focusSearch, current, indexes, messages, getMessageText, onSelect }: DirectoryPanelProps) {
+function DirectoryPanel({ id, focusSearch, current, indexes, directory, messages, getMessageText, onSelect, onClose }: DirectoryPanelProps) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
-  const entries = useMemo(() => indexes.flatMap((index, turn) => {
-    const message = messages[index];
-    if (!message) return [];
-    const text = getMessageText(message).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').replace(/\s+/g, ' ').trim();
-    return { turn, text: text || t('chat.attachmentsUploaded') };
-  }), [indexes, messages, getMessageText, t]);
+  // Assistant-only revisions reuse the exact turn starts. Do not rescan
+  // the entire directory while a reply streams under the open panel.
+  const entries = useMemo(() => {
+    function entry(turn: number, message: ClaudeMessage) {
+      const text = getMessageText(message).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').replace(/\s+/g, ' ').trim();
+      const label = text || t('chat.attachmentsUploaded');
+      return { turn, text: label, search: label.toLowerCase() };
+    }
+    const rows = directory.earlier.map(({ text }, turn) =>
+      entry(turn, { type: 'user', content: text, raw: { content: text } }));
+    indexes.forEach((index, turn) => {
+      if (messages[index]) rows.push(entry(directory.earlier.length + turn, messages[index]));
+    });
+    return rows;
+  }, [directory.earlier, indexes, getMessageText, t]);
   const needle = query.trim().toLowerCase();
-  const results = needle ? entries.filter(entry => entry.text.toLowerCase().includes(needle)) : entries;
+  const results = useMemo(() => needle ? entries.filter(entry => entry.search.includes(needle)) : entries, [entries, needle]);
+  // Keep small menus naturally sized. A fixed two-line slot lets large menus
+  // seek directly to any question without measuring the preceding entries.
+  const windowed = results.length > 300;
+  const [firstRow, setFirstRow] = useState(0);
+  const focusRow = useRef<number | null>(null);
+  const start = windowed ? Math.max(0, firstRow - OVERSCAN) : 0;
+  const end = windowed ? Math.min(results.length, firstRow + 2 * OVERSCAN) : results.length;
 
   useLayoutEffect(() => {
     if (focusSearch && !list.current?.contains(document.activeElement)) input.current?.focus({ preventScroll: true });
   }, [focusSearch]);
 
   useLayoutEffect(() => {
-    list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
-  }, []);
+    const node = list.current;
+    if (!node) return;
+    if (windowed || needle) {
+      node.scrollTop = needle ? 0 : Math.max(0, current * ROW_HEIGHT - (node.clientHeight - ROW_HEIGHT) / 2);
+      setFirstRow(Math.floor(node.scrollTop / ROW_HEIGHT));
+    } else {
+      node.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [directory.earlier.length, needle, windowed]);
+
+  useLayoutEffect(() => {
+    if (focusRow.current === null) return;
+    list.current?.querySelector<HTMLButtonElement>(`[data-row="${focusRow.current}"]`)?.focus();
+    focusRow.current = null;
+  }, [firstRow]);
 
   function handleKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing) return;
@@ -264,12 +329,19 @@ function DirectoryPanel({ id, focusSearch, current, indexes, messages, getMessag
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();
-    const buttons = list.current?.querySelectorAll('button');
-    if (!buttons?.length) return;
+    if (!list.current || !results.length) return;
     const down = event.key === 'ArrowDown';
-    const index = Array.from(buttons).findIndex(button => button === event.target);
-    const next = index < 0 ? (down ? 0 : buttons.length - 1) : index + (down ? 1 : -1);
-    (buttons[next] ?? input.current)?.focus();
+    const index = Number((event.target as HTMLElement).dataset.row ?? -1);
+    const next = index < 0 ? (down ? 0 : results.length - 1) : index + (down ? 1 : -1);
+    if (next < 0 || next >= results.length) {
+      input.current?.focus();
+    } else if (next < start || next >= end) {
+      focusRow.current = next;
+      list.current.scrollTop = next * ROW_HEIGHT;
+      setFirstRow(Math.floor(list.current.scrollTop / ROW_HEIGHT));
+    } else {
+      list.current.querySelector<HTMLButtonElement>(`[data-row="${next}"]`)?.focus();
+    }
   }
 
   return (
@@ -280,15 +352,28 @@ function DirectoryPanel({ id, focusSearch, current, indexes, messages, getMessag
         <input ref={input} value={query} aria-label={t('chat.directory.search')}
           placeholder={t('chat.directory.search')} onChange={event => setQuery(event.target.value)} />
       </label>
-      <div className="turn-directory-list" ref={list}>
-        {results.length === 0 && <div role="status">{t('chat.search.noResults')}</div>}
-        {results.map(({ turn, text }) => (
-          <button key={turn} type="button" className="turn-directory-item"
+      {directory.status === 'failed' && (
+        <button type="button" className="turn-directory-retry" onClick={() => {
+          if (directory.earlier.length) onClose();
+          directory.retry();
+        }}>
+          {t('chat.loadingFailed')} · {t('startupHistory.retry')}
+        </button>
+      )}
+      {directory.status === 'index' && <div role="status">{t('chat.loadingEarlierTurns')}</div>}
+      <div className="turn-directory-list" ref={list}
+        onScroll={windowed ? event => setFirstRow(Math.floor(event.currentTarget.scrollTop / ROW_HEIGHT)) : undefined}>
+        {results.length === 0 && !directory.status && <div role="status">{t('chat.search.noResults')}</div>}
+        {windowed && <div aria-hidden="true" style={{ height: start * ROW_HEIGHT }} />}
+        {results.slice(start, end).map(({ turn, text }, index) => (
+          <button key={turn} type="button" className="turn-directory-item" data-row={start + index}
+            style={windowed ? { height: ROW_HEIGHT } : undefined}
             aria-current={turn === current ? 'location' : undefined} onClick={() => onSelect(turn)}>
             <small>{String(turn + 1).padStart(2, '0')}</small>
             <span>{text.slice(0, 300)}</span>
           </button>
         ))}
+        {windowed && <div aria-hidden="true" style={{ height: (results.length - end) * ROW_HEIGHT }} />}
       </div>
     </div>
   );

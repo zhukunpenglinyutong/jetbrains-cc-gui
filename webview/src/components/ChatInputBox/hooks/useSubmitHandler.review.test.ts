@@ -39,10 +39,12 @@ describe('review submission snapshot', () => {
     const config = options();
     const token = makeQuoteToken(registerQuote('quoted source'));
     config.getTextContent = () => token + ' explain';
+    config.clearInput = () => pruneQuoteRegistry(new Set());
     const { result } = renderHook(() => useSubmitHandler(config));
     result.current();
     vi.advanceTimersByTime(20);
-    expect(config.onSubmit).toHaveBeenCalledWith(token + ' explain', undefined);
+    expect(config.onSubmit).toHaveBeenCalledWith(token + ' explain', undefined,
+      { quotes: expect.objectContaining({ [token.slice(1, -1)]: 'quoted source' }), fileReferences: {} });
   });
 
   it('sends a slash command on its own and keeps review drafts for the next message', () => {

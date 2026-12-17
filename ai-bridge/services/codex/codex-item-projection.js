@@ -1,5 +1,14 @@
 import { normalizeAsyncQuestions } from './codex-async-questions.js';
 
+/** Dynamic calls can carry the same wrapped or flat MCP input as a recorded tool. */
+export function isMcpInvocation(name, input) {
+  return typeof name === 'string' && (
+    /^(?:(?:tools|functions|collaboration)\.)?(?:mcp__|create_new_file$|replace_text_in_file$)/i.test(name.trim())
+    || typeof input?.server === 'string' && input.arguments != null
+      && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
+  );
+}
+
 /** Shared native item projection for live streaming and persisted history. */
 export function projectCodexItemMessages(item, { threadId = null, turnId = null, authoritative = false, kind = null } = {}) {
   const messages = [];
@@ -147,7 +156,8 @@ export function projectCodexItemMessages(item, { threadId = null, turnId = null,
           arguments: item.arguments ?? item.input ?? {},
         },
       }]);
-      if (isTerminalTool(item, authoritative) || !item.status && (item.result != null || item.error != null)) {
+      // A saved MCP request can predate its receipt, even in an authoritative history page.
+      if (isTerminalTool(item, false) || !item.status && (item.result != null || item.error != null)) {
         emitToolResult(toolId, item.error?.message ?? projectMcpResult(item.result) ?? '',
           Boolean(item.error) || item.result?.isError === true || ['failed', 'declined', 'interrupted'].includes(item.status));
       }
@@ -157,13 +167,14 @@ export function projectCodexItemMessages(item, { threadId = null, turnId = null,
       const toolId = itemId ?? `codex-dynamic-${Date.now()}`;
       const input = item.arguments && typeof item.arguments === 'object' && !Array.isArray(item.arguments)
         ? item.arguments : { patch: item.arguments ?? '' };
-      emitAssistant([{ type: 'tool_use', id: toolId,
-        name: item.namespace ? `${item.namespace}.${item.tool}` : item.tool, input }]);
-      if (isTerminalTool(item, authoritative)) {
+      const name = item.namespace ? `${item.namespace}.${item.tool}` : item.tool;
+      emitAssistant([{ type: 'tool_use', id: toolId, name, input }]);
+      const hasReceipt = isMcpInvocation(name, input) ? typeof item.success === 'boolean' : authoritative;
+      if (isTerminalTool(item, hasReceipt)) {
         const content = (item.contentItems ?? []).map((entry) => entry.type === 'inputText'
           ? { type: 'text', text: entry.text }
           : entry.type === 'inputImage' ? { type: 'image', source: { type: 'url', url: entry.imageUrl } } : entry);
-        emitToolResult(toolId, content, item.status === 'failed' || item.status === 'interrupted' || item.success === false);
+        emitToolResult(toolId, content, ['failed', 'declined', 'interrupted'].includes(item.status) || item.success === false);
       }
       return messages;
     }

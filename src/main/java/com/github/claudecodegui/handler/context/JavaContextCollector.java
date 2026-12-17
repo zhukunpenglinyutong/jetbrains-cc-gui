@@ -6,6 +6,7 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.SelectionModel;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -18,9 +19,9 @@ import com.intellij.util.Query;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Java-specific context collection.
@@ -35,111 +36,180 @@ public class JavaContextCollector {
 
     /**
      * Collect all Java-specific semantic context.
-     * Called via reflection from ContextCollector.
+     *
+     * <p>Called via reflection from {@link ContextCollector}. Section work stops once
+     * the monotonic {@code deadlineNanos} timestamp has passed; partial data is kept.
+     *
+     * @param semanticData  target JSON object to populate
+     * @param editor        active text editor
+     * @param project       current project
+     * @param psiFile       active PSI file
+     * @param document      active document
+     * @param deadlineNanos monotonic {@link System#nanoTime()} deadline
      */
     public static void collectJavaContext(
             @NotNull JsonObject semanticData,
             @NotNull Editor editor,
             @NotNull Project project,
             @NotNull PsiFile psiFile,
-            @NotNull Document document) {
+            @NotNull Document document,
+            long deadlineNanos) {
 
         int offset = editor.getCaretModel().getOffset();
 
         // 1. Current Scope
         try {
+            if (ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                return;
+            }
+            ProgressManager.checkCanceled();
             JsonObject scopeInfo = getCurrentScope(psiFile, offset);
             if (scopeInfo != null && scopeInfo.size() > 0) {
                 semanticData.add("scope", scopeInfo);
             }
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.debug("Failed to collect scope info: " + t.getMessage());
         }
 
         // 2. References
         try {
-            SelectionModel selectionModel = editor.getSelectionModel();
-            JsonArray references = selectionModel.hasSelection() ?
-                getReferences(psiFile, selectionModel.getSelectionStart(), selectionModel.getSelectionEnd()) :
-                getReferences(psiFile, offset, offset);
+            if (ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                return;
+            }
+            ProgressManager.checkCanceled();
+            SelectionModel selection = editor.getSelectionModel();
+            JsonArray references = getReferences(psiFile, selection.hasSelection() ? selection.getSelectionStart() : offset, deadlineNanos);
             if (references.size() > 0) {
                 semanticData.add("references", references);
             }
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.debug("Failed to collect references: " + t.getMessage());
         }
 
         // 3. Class Hierarchy, Fields, Annotations
         try {
+            if (ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                return;
+            }
+            ProgressManager.checkCanceled();
             PsiClass cls = getContainingClass(psiFile, offset);
             if (cls != null) {
                 JsonObject hierarchy = getClassHierarchy(cls);
                 if (hierarchy.size() > 0) { semanticData.add("classHierarchy", hierarchy); }
-                JsonArray fields = getClassFields(cls);
+                if (ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                    return;
+                }
+                JsonArray fields = getClassFields(cls, deadlineNanos);
                 if (fields.size() > 0) { semanticData.add("fields", fields); }
-                JsonArray annotations = getAnnotations(cls);
+                if (ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                    return;
+                }
+                JsonArray annotations = getAnnotations(cls, deadlineNanos);
                 if (annotations.size() > 0) { semanticData.add("annotations", annotations); }
             }
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.debug("Failed to collect class info: " + t.getMessage());
         }
 
         // 4. Method Calls
         try {
-            JsonArray methodCalls = getMethodCalls(psiFile, offset);
+            if (ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                return;
+            }
+            ProgressManager.checkCanceled();
+            JsonArray methodCalls = getMethodCalls(psiFile, offset, deadlineNanos);
             if (methodCalls.size() > 0) {
                 semanticData.add("methodCalls", methodCalls);
             }
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.debug("Failed to collect method calls: " + t.getMessage());
         }
 
         // 5. Imports
         try {
-            JsonArray imports = getImports(psiFile);
+            if (ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                return;
+            }
+            ProgressManager.checkCanceled();
+            JsonArray imports = getImports(psiFile, deadlineNanos);
             if (imports.size() > 0) {
                 semanticData.add("imports", imports);
             }
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.debug("Failed to collect imports: " + t.getMessage());
         }
 
         // 6. Package Info
         try {
+            if (ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                return;
+            }
             String pkg = getPackageName(psiFile);
             if (pkg != null) {
                 semanticData.addProperty("package", pkg);
             }
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.debug("Failed to collect package info: " + t.getMessage());
         }
     }
 
     /**
      * Collect focused context (selected functions, dependencies, usages).
-     * Returns true if focused context was collected, false to use fallback.
+     *
+     * @param semanticData  target JSON object to populate
+     * @param editor        active text editor
+     * @param project       current project
+     * @param psiFile       active PSI file
+     * @param deadlineNanos monotonic {@link System#nanoTime()} deadline
+     * @return {@code true} if focused context was collected, {@code false} to use fallback
      */
     public static boolean collectFocusedContext(
             @NotNull JsonObject semanticData,
             @NotNull Editor editor,
             @NotNull Project project,
-            @NotNull PsiFile psiFile) {
+            @NotNull PsiFile psiFile,
+            long deadlineNanos) {
 
         try {
-            JsonArray selectedFunctions = collectSelectedFunctions(psiFile, editor);
-            if (selectedFunctions.size() > 0) {
+            if (ContextCollector.shouldStop(deadlineNanos)) { return false; }
+            // A forward selection can leave the caret outside the selected method.
+            SelectionModel selection = editor.getSelectionModel();
+            int offset = selection.hasSelection() ? selection.getSelectionStart() : editor.getCaretModel().getOffset();
+            PsiElement element = psiFile.findElementAt(offset);
+            PsiMethod method = PsiTreeUtil.getParentOfType(element, PsiMethod.class);
+            if (method != null) {
+                JsonArray selectedFunctions = new JsonArray();
+                selectedFunctions.add(buildFunctionJson(method, true));
                 semanticData.add("selectedFunctions", selectedFunctions);
-                semanticData.add("externalDependencies",
-                    collectExternalDependencies(psiFile, selectedFunctions, project, editor));
-                semanticData.add("usages",
-                    collectUsages(psiFile, selectedFunctions, project, editor));
+                if (!ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                    JsonObject externalDeps = getRelatedDefinitions(psiFile, offset, project, deadlineNanos);
+                    if (externalDeps.size() > 0) {
+                        semanticData.add("externalDependencies", externalDeps);
+                    }
+                }
+                if (!ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                    JsonArray usages = collectUsages(psiFile, method, project, deadlineNanos);
+                    if (usages.size() > 0) {
+                        semanticData.add("usages", usages);
+                    }
+                }
                 return true;
-            } else {
-                int offset = editor.getCaretModel().getOffset();
-                semanticData.add("relatedDefinitions", getRelatedDefinitions(psiFile, offset, project));
+            } else if (!ContextCollector.isDeadlineExceeded(deadlineNanos)) {
+                JsonObject relatedDefinitions = getRelatedDefinitions(psiFile, offset, project, deadlineNanos);
+                if (relatedDefinitions.size() > 0) {
+                    semanticData.add("relatedDefinitions", relatedDefinitions);
+                }
                 return false;
             }
+            return false;
         } catch (Throwable t) {
+            ContextCollector.rethrowIfCanceled(t);
             LOG.debug("Failed to collect focused context: " + t.getMessage());
             return false;
         }
@@ -191,6 +261,7 @@ public class JavaContextCollector {
             sig.append(")");
             return sig.toString();
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.warn("Failed to get method signature: " + e.getMessage());
             return null;
         }
@@ -221,9 +292,10 @@ public class JavaContextCollector {
         return hierarchy;
     }
 
-    private static JsonArray getClassFields(PsiClass psiClass) {
+    private static JsonArray getClassFields(PsiClass psiClass, long deadlineNanos) {
         JsonArray fields = new JsonArray();
         for (PsiField field : psiClass.getFields()) {
+            if (ContextCollector.shouldStop(deadlineNanos)) { break; }
             JsonObject info = new JsonObject();
             info.addProperty("name", field.getName());
             info.addProperty("type", field.getType().getPresentableText());
@@ -240,9 +312,10 @@ public class JavaContextCollector {
         return fields;
     }
 
-    private static JsonArray getAnnotations(PsiClass psiClass) {
+    private static JsonArray getAnnotations(PsiClass psiClass, long deadlineNanos) {
         JsonArray annotations = new JsonArray();
         for (PsiAnnotation ann : psiClass.getAnnotations()) {
+            if (ContextCollector.shouldStop(deadlineNanos)) { break; }
             String qName = ann.getQualifiedName();
             if (qName != null) {
                 annotations.add(qName);
@@ -251,7 +324,7 @@ public class JavaContextCollector {
         return annotations;
     }
 
-    private static JsonArray getMethodCalls(PsiFile psiFile, int offset) {
+    private static JsonArray getMethodCalls(PsiFile psiFile, int offset, long deadlineNanos) {
         JsonArray calls = new JsonArray();
         PsiElement element = psiFile.findElementAt(offset);
         if (element == null) { return calls; }
@@ -259,10 +332,11 @@ public class JavaContextCollector {
         PsiMethod containingMethod = PsiTreeUtil.getParentOfType(element, PsiMethod.class);
         PsiElement scope = containingMethod != null ? containingMethod : psiFile;
 
-        Collection<PsiMethodCallExpression> methodCalls = PsiTreeUtil.findChildrenOfType(scope, PsiMethodCallExpression.class);
-        for (PsiMethodCallExpression call : methodCalls) {
+        PsiTreeUtil.processElements(scope, candidate -> {
+            if (ContextCollector.shouldStop(deadlineNanos)) { return false; }
+            if (!(candidate instanceof PsiMethodCallExpression call)) { return true; }
             PsiMethod resolved = call.resolveMethod();
-            if (resolved == null) { continue; }
+            if (resolved == null) { return true; }
 
             JsonObject info = new JsonObject();
             info.addProperty("name", resolved.getName());
@@ -276,11 +350,12 @@ public class JavaContextCollector {
             }
 
             calls.add(info);
-        }
+            return true;
+        });
         return calls;
     }
 
-    private static JsonArray getImports(PsiFile psiFile) {
+    private static JsonArray getImports(PsiFile psiFile, long deadlineNanos) {
         JsonArray imports = new JsonArray();
         if (!(psiFile instanceof PsiJavaFile)) { return imports; }
 
@@ -288,6 +363,7 @@ public class JavaContextCollector {
         PsiImportList importList = javaFile.getImportList();
         if (importList != null) {
             for (PsiImportStatement stmt : importList.getImportStatements()) {
+                if (ContextCollector.shouldStop(deadlineNanos)) { break; }
                 String qName = stmt.getQualifiedName();
                 if (qName != null) {
                     imports.add(qName);
@@ -304,21 +380,22 @@ public class JavaContextCollector {
         return null;
     }
 
-    private static JsonArray getReferences(PsiFile psiFile, int start, int end) {
+    private static JsonArray getReferences(PsiFile psiFile, int start, long deadlineNanos) {
         JsonArray refs = new JsonArray();
         PsiElement element = psiFile.findElementAt(start);
         if (element == null) { return refs; }
 
         Set<String> seen = new HashSet<>();
-        collectReferences(element, refs, seen);
+        collectReferences(element, refs, seen, deadlineNanos);
         if (element.getParent() != null) {
-            collectReferences(element.getParent(), refs, seen);
+            collectReferences(element.getParent(), refs, seen, deadlineNanos);
         }
         return refs;
     }
 
-    private static void collectReferences(PsiElement element, JsonArray refs, Set<String> seen) {
+    private static void collectReferences(PsiElement element, JsonArray refs, Set<String> seen, long deadlineNanos) {
         for (PsiReference ref : element.getReferences()) {
+            if (ContextCollector.shouldStop(deadlineNanos)) { break; }
             PsiElement resolved = ref.resolve();
             if (resolved instanceof PsiNamedElement) {
                 PsiNamedElement named = (PsiNamedElement) resolved;
@@ -365,25 +442,6 @@ public class JavaContextCollector {
         }
     }
 
-    private static JsonArray collectSelectedFunctions(PsiFile psiFile, Editor editor) {
-        JsonArray functions = new JsonArray();
-        try {
-            SelectionModel selectionModel = editor.getSelectionModel();
-            int startOffset = selectionModel.hasSelection() ? selectionModel.getSelectionStart() : editor.getCaretModel().getOffset();
-
-            PsiElement startElem = psiFile.findElementAt(startOffset);
-            if (startElem == null) { return functions; }
-
-            PsiMethod startMethod = PsiTreeUtil.getParentOfType(startElem, PsiMethod.class);
-            if (startMethod != null) {
-                functions.add(buildFunctionJson(startMethod, true));
-            }
-        } catch (Exception e) {
-            LOG.warn("Failed to collect functions: " + e.getMessage());
-        }
-        return functions;
-    }
-
     private static JsonObject buildFunctionJson(PsiMethod method, boolean isPrimary) {
         JsonObject json = new JsonObject();
         json.addProperty("name", method.getName());
@@ -403,40 +461,38 @@ public class JavaContextCollector {
         return json;
     }
 
-    private static JsonObject collectExternalDependencies(PsiFile psiFile, JsonArray functions, Project project, Editor editor) {
-        int offset = editor.getCaretModel().getOffset();
-        PsiElement elem = psiFile.findElementAt(offset);
-        return getRelatedDefinitions(psiFile, elem != null ? elem.getTextOffset() : 0, project);
-    }
-
-    private static JsonArray collectUsages(PsiFile psiFile, JsonArray functions, Project project, Editor editor) {
+    private static JsonArray collectUsages(PsiFile psiFile, PsiMethod method, Project project, long deadlineNanos) {
         JsonArray usages = new JsonArray();
         try {
-            if (functions == null || functions.size() == 0) { return usages; }
-
-            var firstFunction = functions.get(0);
-            if (firstFunction == null || !firstFunction.isJsonObject()) { return usages; }
-            var nameElement = firstFunction.getAsJsonObject().get("name");
-            if (nameElement == null || nameElement.isJsonNull()) { return usages; }
-
-            int offset = editor.getCaretModel().getOffset();
-            PsiElement element = psiFile.findElementAt(offset);
-            PsiMethod method = PsiTreeUtil.getParentOfType(element, PsiMethod.class);
-
-            if (method != null) {
+            // Stream references lazily via forEach instead of findAll() so the limit and
+            // deadline stop the search early instead of scanning the whole project first.
+            if (!ContextCollector.shouldStop(deadlineNanos)) {
                 SearchScope scope = GlobalSearchScope.projectScope(project);
                 Query<PsiReference> query = ReferencesSearch.search(method, scope);
+                AtomicInteger scanned = new AtomicInteger(0);
+                final int maxScanned = MAX_USAGES_LIMIT * 10;
 
-                int count = 0;
-                for (PsiReference ref : query.findAll()) {
-                    if (count++ > MAX_USAGES_LIMIT) { break; }
+                query.forEach(ref -> {
+                    ProgressManager.checkCanceled();
+                    if (ContextCollector.isDeadlineExceeded(deadlineNanos)
+                            || scanned.incrementAndGet() > maxScanned) {
+                        return false;
+                    }
+
+                    if (usages.size() >= MAX_USAGES_LIMIT) {
+                        return false;
+                    }
 
                     PsiElement refElem = ref.getElement();
                     PsiFile refFile = refElem.getContainingFile();
-                    if (refFile == null || refFile.equals(psiFile)) { continue; }
+                    if (refFile == null || refFile.equals(psiFile)) {
+                        return true;
+                    }
 
                     VirtualFile vRefFile = refFile.getVirtualFile();
-                    if (vRefFile == null) { continue; }
+                    if (vRefFile == null) {
+                        return true;
+                    }
 
                     JsonObject usage = new JsonObject();
                     usage.addProperty("file", formatPath(vRefFile.getPath()));
@@ -451,16 +507,25 @@ public class JavaContextCollector {
                         usage.addProperty("code", doc.getText(new TextRange(lineStart, lineEnd)).trim());
                     }
 
+                    if (usages.size() >= MAX_USAGES_LIMIT) {
+                        return false;
+                    }
                     usages.add(usage);
-                }
+                    return usages.size() < MAX_USAGES_LIMIT
+                            && !ContextCollector.isDeadlineExceeded(deadlineNanos);
+                });
             }
         } catch (Exception e) {
-            LOG.warn("Failed to collect usages: " + e.getMessage());
+            ContextCollector.rethrowIfCanceled(e);
+            // Include the stack: the previous message-only warn logged "null" for NPEs,
+            // hiding where the failure actually happened.
+            LOG.warn("Failed to collect usages", e);
         }
         return usages;
     }
 
-    private static JsonObject getRelatedDefinitions(PsiFile psiFile, int offset, Project project) {
+    private static JsonObject getRelatedDefinitions(PsiFile psiFile, int offset, Project project,
+                                                    long deadlineNanos) {
         JsonObject definitions = new JsonObject();
         try {
             PsiElement element = psiFile.findElementAt(offset);
@@ -472,6 +537,8 @@ public class JavaContextCollector {
             PsiMethod method = PsiTreeUtil.getParentOfType(element, PsiMethod.class);
             if (method != null) {
                 for (PsiParameter param : method.getParameterList().getParameters()) {
+                    ProgressManager.checkCanceled();
+                    if (ContextCollector.isDeadlineExceeded(deadlineNanos)) { return definitions; }
                     addClassFromType(param.getType(), classesToResolve, project);
                 }
             }
@@ -479,16 +546,21 @@ public class JavaContextCollector {
             // 2. Check variables in scope
             PsiElement scope = PsiTreeUtil.getParentOfType(element, PsiCodeBlock.class);
             if (scope != null) {
-                Collection<PsiVariable> vars = PsiTreeUtil.findChildrenOfType(scope, PsiVariable.class);
-                for (PsiVariable var : vars) {
-                    addClassFromType(var.getType(), classesToResolve, project);
-                }
+                PsiTreeUtil.processElements(scope, candidate -> {
+                    if (ContextCollector.shouldStop(deadlineNanos)) { return false; }
+                    if (candidate instanceof PsiVariable variable) {
+                        addClassFromType(variable.getType(), classesToResolve, project);
+                    }
+                    return true;
+                });
             }
 
             // 3. Check class fields
             PsiClass containingClass = PsiTreeUtil.getParentOfType(element, PsiClass.class);
             if (containingClass != null) {
                 for (PsiField field : containingClass.getFields()) {
+                    ProgressManager.checkCanceled();
+                    if (ContextCollector.isDeadlineExceeded(deadlineNanos)) { return definitions; }
                     addClassFromType(field.getType(), classesToResolve, project);
                 }
             }
@@ -496,16 +568,19 @@ public class JavaContextCollector {
             // 4. Limit results
             int count = 0;
             for (PsiClass cls : classesToResolve) {
-                if (count >= MAX_RELATED_DEFINITIONS) { break; }
-                if (definitions.has(cls.getQualifiedName())) { continue; }
+                ProgressManager.checkCanceled();
+                if (count >= MAX_RELATED_DEFINITIONS || ContextCollector.isDeadlineExceeded(deadlineNanos)) { break; }
+                String name = cls.getQualifiedName();
+                if (name == null || definitions.has(name)) { continue; }
 
-                JsonObject def = collectClassDetails(cls);
+                JsonObject def = collectClassDetails(cls, deadlineNanos);
                 if (def.size() > 0) {
-                    definitions.add(cls.getQualifiedName(), def);
+                    definitions.add(name, def);
                     count++;
                 }
             }
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             LOG.warn("Failed to get related definitions: " + e.getMessage());
         }
         return definitions;
@@ -527,7 +602,7 @@ public class JavaContextCollector {
         return com.intellij.openapi.roots.ProjectFileIndex.getInstance(project).isInContent(vFile);
     }
 
-    private static JsonObject collectClassDetails(PsiClass cls) {
+    private static JsonObject collectClassDetails(PsiClass cls, long deadlineNanos) {
         JsonObject details = new JsonObject();
         try {
             details.addProperty("name", cls.getQualifiedName());
@@ -559,6 +634,7 @@ public class JavaContextCollector {
             // Fields
             JsonArray fields = new JsonArray();
             for (PsiField field : cls.getFields()) {
+                if (ContextCollector.shouldStop(deadlineNanos)) { break; }
                 if (!field.hasModifierProperty(PsiModifier.STATIC)) {
                     StringBuilder sb = new StringBuilder();
                     if (field.getModifierList() != null) {
@@ -578,6 +654,7 @@ public class JavaContextCollector {
             // Methods
             JsonArray methods = new JsonArray();
             for (PsiMethod m : cls.getMethods()) {
+                if (ContextCollector.shouldStop(deadlineNanos)) { break; }
                 if (m.isConstructor()) { continue; }
                 if (m.hasModifierProperty(PsiModifier.PUBLIC)) {
                     methods.add(getMethodSignature(m));
@@ -586,6 +663,7 @@ public class JavaContextCollector {
             if (methods.size() > 0) { details.add("methods", methods); }
 
         } catch (Exception e) {
+            ContextCollector.rethrowIfCanceled(e);
             // Ignore individual class failures
         }
         return details;

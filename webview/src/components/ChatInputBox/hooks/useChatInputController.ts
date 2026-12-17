@@ -236,6 +236,7 @@ export function useChatInputController({
 
   const handleSubmit = useSubmitHandler({
     getTextContent,
+    extractFileTags,
     captureReviewSubmission: artifactReviews.captureSubmission,
     invalidateCache,
     attachments,
@@ -312,6 +313,12 @@ export function useChatInputController({
     canApplyAttachments: canApplyDraftAttachments,
     hasPendingImagePastes,
     renderTags: renderTagsNowIfSafe,
+    restoreFileReferences: references => {
+      for (const [display, absolute] of Object.entries(references)) {
+        pathMappingRef.current.set(display, absolute);
+        pathMappingRef.current.set(display.replace(/#L\d+(?:-L?\d+)?$/, ''), absolute);
+      }
+    },
     inlineCompletion,
     handleInput,
     ctxMenu,

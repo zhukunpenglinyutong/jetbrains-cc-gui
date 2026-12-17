@@ -20,6 +20,43 @@ import static org.junit.Assert.assertTrue;
 
 public class MessageJsonConverterTest {
 
+    /** A tool-only prefix still separates the next thought from the previous tool. */
+    @Test
+    public void replayKeepsZeroOffsetsAfterToolOnlyPrefix() {
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "", JsonParser.parseString("""
+                {"message":{"content":[{"type":"tool_use","id":"t"}]}}
+                """).getAsJsonObject());
+        JsonObject baseline = MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant), true);
+        assertEquals(JsonParser.parseString("""
+                [{"contentLength":0,"thinkingLength":0}]
+                """), baseline.get("boundaries"));
+    }
+
+    /** A steer continues the current reply while a deferred prompt starts a new one. */
+    @Test
+    public void replayBaselineSkipsOnlySteersInsertedIntoTheCurrentTurn() {
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "Opening");
+        var steer = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Keep going",
+                JsonParser.parseString("{\"steered\":true,\"steerId\":\"s1\"}").getAsJsonObject());
+        assertEquals("Opening", MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant, steer), false).get("content").getAsString());
+
+        steer.raw.addProperty("steered", false);
+        assertEquals("", MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant, steer), false).get("content").getAsString());
+    }
+
+    /** History rows with a display label or an assistant-role summary do not start another turn. */
+    @Test
+    public void replayIgnoresStructuredResultsAndAssistantSummaries() {
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "Opening");
+        var result = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Result", JsonParser.parseString("""
+                {"message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"done"}]}}
+                """).getAsJsonObject());
+        var summary = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "Summary",
+                JsonParser.parseString("{\"isCompactSummary\":true}").getAsJsonObject());
+        JsonObject baseline = MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant, result, summary), false);
+        assertEquals("Opening", baseline.get("content").getAsString());
+    }
+
     @Rule
     public final TemporaryFolder temporaryFolder = new TemporaryFolder();
 
@@ -56,6 +93,40 @@ public class MessageJsonConverterTest {
         } finally {
             CustomModelContextWindowProvider.setInstanceForTests(null);
         }
+    }
+
+    /** A replay starts after the active assistant's text, reasoning and closed blocks. */
+    @Test
+    public void replayBaselineUsesActiveAssistantAcrossToolResults() {
+        JsonObject raw = JsonParser.parseString("""
+                {"message":{"content":[
+                  {"type":"thinking","thinking":"Plan"},
+                  {"type":"text","text":"Checking"},
+                  {"type":"tool_use","id":"tool-1","name":"Read"},
+                  {"type":"thinking","text":"Next"}
+                ]}}
+                """).getAsJsonObject();
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "Checking", raw);
+        var toolResult = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "[tool_result]");
+        var summary = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Compact summary",
+                JsonParser.parseString("{\"isCompactSummary\":true}").getAsJsonObject());
+        var question = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Next question");
+
+        var messages = List.of(assistant, toolResult, summary);
+        JsonObject baseline = MessageJsonConverter.buildStreamingReplayBaseline(messages, false);
+        assertEquals("Checking", baseline.get("content").getAsString());
+        assertEquals("PlanNext", baseline.get("thinking").getAsString());
+        assertEquals(JsonParser.parseString("""
+                [{"contentLength":0,"thinkingLength":4},{"contentLength":8,"thinkingLength":4}]
+                """), baseline.get("boundaries"));
+
+        JsonArray closed = MessageJsonConverter.buildStreamingReplayBaseline(messages, true).getAsJsonArray("boundaries");
+        assertEquals(JsonParser.parseString("{\"contentLength\":8,\"thinkingLength\":8}"), closed.get(2));
+
+        JsonObject nextTurn = MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant, toolResult, summary, question), false);
+        assertEquals("", nextTurn.get("content").getAsString());
+        assertEquals("", nextTurn.get("thinking").getAsString());
+        assertTrue(nextTurn.getAsJsonArray("boundaries").isEmpty());
     }
 
     @Test
@@ -175,7 +246,9 @@ public class MessageJsonConverterTest {
         assertEquals("uuid-1", transportRaw.get("uuid").getAsString());
         assertEquals("assistant", transportRaw.get("type").getAsString());
         assertFalse(transportRaw.has("sessionId"));
-        assertFalse(transportRaw.has("parentUuid"));
+        // The daemon's steered-row rewrite keeps uuid/parentUuid/timestamp
+        // together; the transport must not cut parentUuid out of that set.
+        assertEquals("parent-1", transportRaw.get("parentUuid").getAsString());
         // Top-level usage is session-cumulative status-bar data, never per message.
         assertFalse(transportRaw.has("usage"));
         // The transcript timestamp lets the webview rebuild a restored turn's duration.
@@ -219,7 +292,7 @@ public class MessageJsonConverterTest {
         JsonObject transportRaw = MessageJsonConverter.truncateRawForTransport(raw);
 
         assertFalse(transportRaw.has("cwd"));
-        assertFalse(transportRaw.has("parentUuid"));
+        assertEquals("parent-2", transportRaw.get("parentUuid").getAsString());
 
         JsonObject transportToolResult = transportRaw
                 .getAsJsonObject("message")
@@ -229,5 +302,21 @@ public class MessageJsonConverterTest {
 
         assertEquals("tool-1", transportToolResult.get("tool_use_id").getAsString());
         assertTrue(transportToolResult.get("content").getAsString().contains("truncated"));
+    }
+
+    /** A steered user row keeps its provenance so the webview can render it. */
+    @Test
+    public void steeredRowKeepsProvenanceFieldsThroughTransport() {
+        JsonObject raw = JsonParser.parseString("""
+                {"type":"user","uuid":"user-uuid","steered":true,"steerId":"steer-1","rowUuid":"row-1",
+                 "message":{"role":"user","content":[{"type":"text","text":"use the other file"}]}}
+                """).getAsJsonObject();
+
+        JsonObject transportRaw = MessageJsonConverter.truncateRawForTransport(raw);
+
+        assertTrue(transportRaw.get("steered").getAsBoolean());
+        assertEquals("steer-1", transportRaw.get("steerId").getAsString());
+        assertEquals("row-1", transportRaw.get("rowUuid").getAsString());
+        assertEquals("user-uuid", transportRaw.get("uuid").getAsString());
     }
 }

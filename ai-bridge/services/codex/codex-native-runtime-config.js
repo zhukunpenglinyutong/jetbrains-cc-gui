@@ -255,6 +255,7 @@ export function computeCodexRuntimeFingerprint({
   headers = null,
   codexHome = null,
   cliSource = null,
+  cliTarget = null,
   developerInstructions = null,
   providerRevision = null,
   projectDocFallbackFilenames = null,
@@ -268,6 +269,7 @@ export function computeCodexRuntimeFingerprint({
       ? canonicalize(headers) : null,
     codexHome: hasValue(codexHome) ? codexHome.trim() : null,
     cliSource: hasValue(cliSource) ? cliSource.trim() : null,
+    cliTarget: hasValue(cliTarget) ? cliTarget : null,
     developerInstructionsHash: hashCredential(developerInstructions),
     providerRevision,
     projectDocFallbackFilenames: Array.isArray(projectDocFallbackFilenames)

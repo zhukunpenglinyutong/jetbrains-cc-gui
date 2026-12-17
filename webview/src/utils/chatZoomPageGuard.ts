@@ -1,6 +1,6 @@
 import { sendBridgeEvent } from './bridge';
 import { BRIDGE_READY_EVENT } from './bridgeStartup';
-import { isChatZoomActive } from './chatZoomGesture';
+import { isChatZoomActive, shouldReplayPageZoom } from './chatZoomGesture';
 import { stepChatZoom } from './chatZoomPreference';
 
 // Second line of defence behind the wheel interception in chatZoomGesture. Should a
@@ -59,7 +59,7 @@ function syncTrackedDpr(): boolean {
 function onDprSignal(): void {
   // Resizes also fire for plain window drags; only a real ratio change counts.
   if (syncTrackedDpr()) {
-    pendingReplay = isChatZoomActive();
+    pendingReplay = shouldReplayPageZoom();
     flushReset();
   }
 }
@@ -96,10 +96,22 @@ export function installChatZoomPageGuard(target: Window = window): () => void {
   syncTrackedDpr();
   target.addEventListener('resize', onDprSignal);
 
+  // Chromium's trackpad pinch changes the visual viewport without changing DPR
+  // or CefBrowser.getZoomLevel(). Its passive wheel already zoomed the messages.
+  const viewport = target.visualViewport;
+  const resetPinch = () => {
+    if (isChatZoomActive() && viewport && viewport.scale > 1 + ZOOM_EPSILON) {
+      sendBridgeEvent('reset_pinch_zoom');
+    }
+  };
+  viewport?.addEventListener('resize', resetPinch);
+  target.addEventListener(BRIDGE_READY_EVENT, resetPinch);
   target.addEventListener(BRIDGE_READY_EVENT, flushReset);
 
   const uninstall = () => {
     target.removeEventListener('resize', onDprSignal);
+    viewport?.removeEventListener('resize', resetPinch);
+    target.removeEventListener(BRIDGE_READY_EVENT, resetPinch);
     target.removeEventListener(BRIDGE_READY_EVENT, flushReset);
     mediaQuery?.removeEventListener('change', onDprSignal);
     mediaQuery = null;

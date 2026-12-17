@@ -1,0 +1,685 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>CC GUI · CLI 一键更新交互稿</title>
+<style>
+:root{--ink:#20232a;--sub:#656b77;--blue:#245bce;--line:#dcdfe5;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:#f5f6f8;-webkit-font-smoothing:antialiased}
+*{box-sizing:border-box}
+body,h1,h2,h3,p{margin:0}
+button,textarea,select{font:inherit;color:inherit;border:0;padding:0;background:none}
+button,select,summary{cursor:pointer}
+button,.row{display:flex;align-items:center;gap:8px}
+button{justify-content:center;white-space:nowrap;border-radius:6px;transition:background .14s ease-out,color .14s ease-out}
+button:active:not(:disabled){transform:scale(.98)}
+button:disabled{cursor:default;opacity:.62}
+button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #6099ff;outline-offset:2px}
+[hidden]{display:none!important}
+::selection{background:#3765b8;color:white}
+svg{flex-shrink:0;display:block;width:16px;height:16px;pointer-events:none}
+.defs{width:0;height:0;position:absolute}
+.push{margin-left:auto}
+.mono,code{font-family:var(--mono);font-size:.92em;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;display:grid;grid-template-columns:318px minmax(0,560px);justify-content:center;align-items:center;gap:clamp(32px,7vw,100px);min-height:100vh;min-height:100dvh;padding:32px 30px}
+.brand{gap:10px;font-weight:670;font-size:15px}
+.brand svg{width:25px;height:25px;border-radius:7px}
+.brand span{color:var(--sub);font-weight:450;font-size:13px;border-left:1px solid #cfd3db;padding-left:12px;margin-left:2px}
+h1{font-size:36px;font-weight:680;letter-spacing:-1px;line-height:1.3;margin:34px 0 10px}
+.lead{color:#586170;font-size:15px;line-height:1.75;text-wrap:pretty}
+.options{display:grid;gap:9px;margin:25px 0 24px}
+.options button{width:100%;border:1px solid var(--line);padding:10px 14px 10px 11px;gap:14px;text-align:left;justify-content:flex-start;background:white;border-radius:12px}
+.options button:hover{border-color:#96a9c9}
+.options button[aria-pressed=true]{border-color:#376ce6;box-shadow:inset 0 0 0 .5px #376ce6;background:#fbfdff}
+.choice strong{font-size:14px;font-weight:610}
+.choice small{display:block;margin-top:2px;font-size:12px;color:var(--sub)}
+.radio{width:15px;height:15px;border:1px solid #bec5d1;border-radius:50%;margin-left:auto;flex:none}
+[aria-pressed=true] .radio{border:4px solid #2e64db}
+.mini{width:66px;height:51px;display:block;border-radius:6px;background:#24252a;position:relative;flex:none}
+.mini:before{content:"";position:absolute;inset:7px 6px auto;height:2px;width:32px;background:#757980;box-shadow:0 5px #5d6066,0 10px #47494e}
+.mini:after{content:"";position:absolute;inset:auto 5px 5px;height:11px;border-radius:3px;border:1px solid #65676d;background:#34353a}
+.mini i{position:absolute;z-index:1;left:5px;bottom:17px;width:56px;height:10px;background:#314773;border-radius:3px 3px 0 0}
+.mini i:after{content:"";position:absolute;right:3px;top:3px;width:12px;height:4px;border-radius:2px;background:#76a8ff}
+.mini i:before{content:"";position:absolute;left:4px;top:4px;width:21px;height:2px;background:#b5cefb}
+.mini.top i{top:4px;bottom:auto;border-radius:3px;height:12px;box-shadow:0 3px 8px #0007}
+.mini.top:before{top:20px}
+.mini.quiet i{bottom:8px;left:9px;width:22px;height:7px;background:#446197;border-radius:2px}
+.mini.quiet i:before{width:14px;top:3px}
+.mini.quiet i:after{width:5px;height:5px;top:-2px;right:-2px;border-radius:50%;background:#82bcff}
+.controls{border-top:1px solid var(--line);padding-top:18px;display:grid;gap:15px;font-size:13px;font-weight:550}
+.controls .row{justify-content:space-between}
+.group{display:flex;gap:3px;background:#e5e8ee;border-radius:8px;padding:3px}
+.group button{height:29px;padding:0 12px;font-size:13px;font-weight:480;color:#565d68}
+.group button[aria-pressed=true]{background:white;color:var(--ink);box-shadow:0 1px 3px #131e361a;font-weight:600}
+.group button:hover{color:var(--blue)}
+.controls select{background:white;border:1px solid #d6dae1;padding:6px 26px 6px 11px;border-radius:7px;font-size:13px;font-weight:480;appearance:none;width:100%}
+.select{position:relative;width:182px}
+.select svg{position:absolute;right:10px;top:9px;width:14px}
+.controls .size{gap:10px;justify-content:flex-end;flex:1}
+input[type=range]{width:118px;min-width:0;accent-color:#3766cf;margin:0;cursor:pointer}
+output{font:12px var(--mono);color:#545c6b}
+.foot{color:var(--sub);font-size:12px;margin-top:23px}
+.foot button{font-size:13px;color:var(--blue);gap:5px;padding:5px 0}
+.foot button:hover{text-decoration:underline}
+.foot button svg{width:14px}
+.stage{width:100%;display:grid;justify-items:center;min-width:0}
+#ide{width:min(100%,var(--width,460px));height:clamp(620px,calc(100dvh - 84px),800px);border-radius:14px;background:#1e1f22;color:#e5e6e9;overflow:hidden;box-shadow:0 22px 56px -15px #15223847,0 5px 14px -5px #16213a26;display:flex;flex-direction:column;position:relative;container-type:inline-size;--dim:#a9adb7;--line:#393b41;--link:#8fbaff;--hover:#383a40;--surface:#292b30;font-size:13px;color-scheme:dark}
+#ide button:hover,#ide summary:hover{background:var(--hover);color:#fff}
+#ide .icon{width:27px;height:27px;flex-shrink:0;color:#b3b7c0}
+#ide header{padding:9px 12px 9px 17px;background:#27282c;border-bottom:1px solid var(--line);min-height:48px;gap:4px}
+#title{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:560;font-size:13px}
+#ide header .push{gap:3px;flex:none}
+#ide header .logo{width:17px;height:17px;color:#c2c6cf;margin-right:5px}
+#chat{flex:1;min-height:0;display:flex;flex-direction:column}
+.feed,#settings{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#50535a transparent}
+.feed{padding:20px 18px 8px;flex:1;line-height:1.78;font-size:14px;overflow-wrap:anywhere}
+.question{background:#303238;border-radius:13px 13px 4px 13px;padding:10px 14px;max-width:90%;margin:0 0 22px auto;width:fit-content}
+.agent{color:#d9dce2;gap:7px;font-size:13px;font-weight:580;margin:0 0 9px}
+.agent svg{width:18px;height:18px}
+.agent small{color:var(--dim);font-weight:400;font-size:12px;margin-left:2px}
+.feed p{margin:9px 0;color:#dddfe5}
+.feed code{background:#303137;padding:1px 5px;border-radius:4px;font-size:12px;color:#dddfe8}
+.feed details{margin:14px 0 12px;background:#25272b;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+summary{list-style:none}
+summary::-webkit-details-marker{display:none}
+summary .chev{transition:transform 150ms ease-out}
+details[open] summary .chev{transform:rotate(90deg)}
+.feed summary{padding:7px 10px;font-size:12px;color:#d4d5da}
+.feed summary svg{width:14px;color:var(--dim)}
+.feed summary .file{color:#76a9f8}
+.diff{font:12px/2 var(--mono);padding:6px 0 8px;border-top:1px solid var(--line);background:#1b1d20}
+.diff div{padding:0 10px;display:flex;gap:10px;white-space:pre-wrap;word-break:break-word}
+.diff span{color:#a8acb5;flex-shrink:0;font-size:11px}
+.add{color:#8ed7a0}.remove{color:#f69c99}
+.diff .add{background:#23392d}.diff .remove{background:#402a2d}
+.test{font-size:12px;color:var(--dim);gap:6px}
+.test svg{width:14px;color:#7bc590}
+.test button{color:var(--dim);padding:3px 6px;margin-left:auto}
+#extra{margin-top:18px}
+#composer{margin:10px 12px 12px;position:relative}
+.composeBox{background:#292b30;border:1px solid #55585f;position:relative;border-radius:13px;padding:12px 10px 9px;z-index:1}
+.composeBox:focus-within{border-color:#7095d3}
+textarea{display:block;resize:none;width:100%;outline:0;line-height:1.65;font-size:14px;min-height:65px;padding:1px 4px 0;caret-color:#a2c8ff}
+textarea::placeholder{color:#a4a7b0}
+.toolbar{gap:5px;color:#c4c7cf;font-size:12px}
+.toolbar button{padding:5px;gap:5px}
+.toolbar .mode{padding:4px 6px}
+.toolbar .mode svg{width:13px}
+.toolbar .ico{width:15px;height:15px}
+#ide .send{width:27px;height:27px;background:#ebecf0;color:#282b31;border-radius:50%;padding:0}
+#ide .send:disabled{background:#45474e;color:#c4c7cd}
+#ide .send:not(:disabled):hover{background:white}
+#ide .primary{background:#2d68cd;color:white;font-weight:540;font-size:12px;padding:0 12px;min-height:29px}
+#ide .primary:hover{background:#316dd3}
+#ide .subtle{color:var(--link);font-size:12px;padding:5px 7px}
+#ide .subtle:hover{background:#32425b}
+.update{position:relative;display:flex;align-items:center;gap:10px;color:#f5f7fa;padding:12px;isolation:isolate}
+.update .mark{height:26px;width:26px;color:#e4ecfc}
+.update .meta{min-width:0;flex:1;line-height:1.5}
+.update strong{font-size:13px;font-weight:610}
+.update .caption{font-size:11.5px;color:#b5c2d7;margin-top:2px;display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.caption svg{width:13px;height:13px}
+.update .caption .mono{font-size:11.5px}
+#rail:not(:empty){border:1px solid #3b4d69;border-bottom:0;background:#29354a;border-radius:13px 13px 0 0;padding-bottom:12px;margin-bottom:-12px}
+#rail .update{padding:10px 8px 10px 13px}
+#top:not(:empty){background:#252e3d;border-bottom:1px solid #364863}
+#top .update{padding:6px 12px 6px 16px;gap:8px}
+#top .update .mark{width:17px;height:17px}
+#top .update strong{font-size:12px;font-weight:500}
+#ide #top .primary{background:none;color:#9cc6ff;border:0;min-height:26px;padding:0 5px}
+#ide #top .primary:hover{background:#354761}
+#top .caption:empty{display:none}
+.channel{font-size:11px;margin-left:2px}
+@container(max-width:412px){.channel{display:none}}
+@container(max-width:350px){#top .update{padding-inline:8px}}
+
+#top .update .mark{color:var(--link)}
+#top .caption{color:#bdc3ce}
+#chat:has(#popover:not(:empty)) .feed:has([data-act=finish]){padding-bottom:100px}
+#popover:not(:empty){position:absolute;bottom:calc(100% + 8px);left:0;z-index:4;width:min(100%,400px);background:#32343a;border-radius:11px;box-shadow:0 8px 24px #0005}
+#ide #badge{color:#a4c9ff;background:#314768;padding:4px 7px}
+#badge svg{width:14px}
+.actions{gap:5px;flex:none}
+.split{display:flex}
+#ide .split .primary:first-child{border-radius:6px 0 0 6px;padding:0 10px}
+#ide .split .primary:last-child{border-radius:0 6px 6px 0;padding:0 5px;border-left:1px solid #ffffff40}
+.split svg{width:13px}
+#ide .update .icon{width:21px;color:#c3cede}
+#ide .update .icon:hover{background:#ffffff15}
+.update.success .mark{color:#8ee0ac}
+.update.error .mark{color:#ffb88e}
+.progress{height:3px;background:#ffffff25;overflow:hidden;border-radius:2px;margin:7px 0 3px;max-width:200px}
+.progress i{display:block;height:100%;background:#88b8ff;transform-origin:left;transition:transform .2s linear}
+.menu{position:absolute;background:#34363c;box-shadow:0 7px 22px #0006;padding:5px;border-radius:9px;z-index:10;max-width:calc(100% - 16px);width:204px}
+#ide .menu button{width:100%;justify-content:flex-start;padding:7px 9px;font-size:13px;gap:9px}
+#ide .menu button:hover{background:#3f5d8c}
+.menu svg{color:#bcc4d2;width:15px}
+.menu hr{border:0;border-top:1px solid #4b4e56;margin:4px}
+#details{position:absolute;z-index:12;inset:0;background:#11131888;display:flex;align-items:flex-end;padding:11px}
+.sheet{width:100%;padding:17px;border-radius:13px;background:#2d2f35;box-shadow:0 12px 30px #0006;animation:show .18s ease-out;max-height:100%;overflow:auto}
+.sheet h3{font-size:15px}
+.sheet p{color:#c5c9d2;margin:12px 0;line-height:1.7}
+.sheet code{font-size:12px;display:block;padding:10px;background:#202125;border-radius:6px;overflow-wrap:anywhere}
+.sheet footer{margin-top:18px;justify-content:flex-end}
+#toast{z-index:14;position:absolute;bottom:14px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);background:#42454e;border-radius:8px;box-shadow:0 4px 14px #0005;padding:8px 13px;font-size:12px;gap:12px}
+#ide #toast button{color:#afd0ff;padding:1px 5px}
+#settings{padding:20px 18px 26px;flex:1}
+h2{font-size:19px;letter-spacing:-.35px}
+.note{color:var(--dim);font-size:12px;margin-top:4px;line-height:1.7}
+.toggle{margin:19px 0;padding:14px 0;border-block:1px solid var(--line);gap:14px}
+.switch{flex:none;background:#51545c;width:32px;height:18px;padding:3px;justify-content:start;border-radius:10px}
+.switch:after{content:"";width:12px;height:12px;border-radius:50%;background:white;transition:transform .16s ease-out}
+#ide .switch[aria-checked=true]{background:#3878de}
+.switch[aria-checked=true]:after{transform:translateX(14px)}
+.section{margin:18px 0 7px;font-size:12px;color:#b8bdc9;font-weight:520}
+.tools{background:#25262b;border-radius:10px;border:1px solid var(--line);overflow:hidden}
+.tool+.tool{border-top:1px solid var(--line)}
+.toolLine{gap:8px;padding:11px}
+.toolLine svg{height:19px;width:19px}
+.toolLine .name{min-width:0;flex:1}
+.toolLine .name strong{font-weight:570}
+.toolLine .note{margin-top:2px;font-size:11.5px}
+.toolLine .chev{width:14px;height:14px}
+.toolLine .version{color:var(--dim);font-size:11px}
+@keyframes show{from{opacity:0;transform:translateY(8px)}}
+@container (max-width:380px){
+  .feed{padding:16px 13px 6px;font-size:13px}
+  #settings{padding:15px 12px}
+  #composer{margin-inline:8px}
+  .update{gap:6px;padding:10px 7px}
+  #rail .update{padding-left:8px;padding-right:5px}
+  .update .mark{width:19px;height:19px}
+  .update strong{font-size:12px}
+  .update .caption{gap:3px;font-size:11px}
+  .update .caption .mono{font-size:10.5px}
+  .actions{gap:2px}
+  #ide .split .primary:first-child{padding:0 7px}
+  #ide .split .primary:last-child{padding:0 3px}
+  .toolbar{gap:3px}
+  .optional{display:none}
+  .toolLine{padding:9px}
+  .question{max-width:96%}
+}
+@media(max-width:830px){
+  main{grid-template-columns:minmax(0,560px);gap:16px;padding:22px 14px}
+  .brand,.lead,.choice small,.radio,.size,.mini,.foot span{display:none!important}
+  .controls .width{display:none}
+  .foot .push{font-size:12px}
+  .config{display:grid;grid-template-columns:1fr auto;gap:12px}
+  .foot{grid-row:1;grid-column:2;margin:0}
+  h1{font-size:23px;letter-spacing:-.35px;margin:0}
+  .foot span{display:block!important;font-size:11px}
+  .foot{flex-direction:column-reverse;gap:0;align-items:flex-end}
+  .foot button{padding:0}
+  .options,.controls{margin:0;grid-column:1 / -1;display:flex;gap:6px}
+  .options button{padding:8px 3px;justify-content:center;border-radius:8px}
+  .choice strong{font-size:12px}
+  .controls{border:0;padding:0;justify-content:space-between}
+  .controls label>span:first-child,.controls .row>b{display:none}
+  .group button{padding:0 9px;font-size:12px}
+  .select{width:116px}
+  .select select{font-size:12px}
+  #ide{width:100%;height:clamp(490px,calc(100dvh - 182px),780px)}
+}
+@media(max-width:380px){main{padding:14px 7px}#ide{height:clamp(460px,calc(100dvh - 170px),700px)}}
+@media(prefers-reduced-motion:reduce){*,*:after,*:before{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<svg class="defs" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="i-ChevronDown" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></symbol>
+<symbol id="i-ChevronRight" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></symbol>
+
+<symbol id="i-ArrowRight" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+<symbol id="i-ArrowLeft" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></symbol>
+<symbol id="i-ArrowUp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></symbol>
+<symbol id="i-ArrowUpCircle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m16 12-4-4-4 4"></path><path d="M12 16V8"></path></symbol>
+<symbol id="i-RotateCcw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></symbol>
+
+<symbol id="i-Settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+<symbol id="i-History" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></symbol>
+<symbol id="i-Plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol>
+<symbol id="i-MessageSquare" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"></path></symbol>
+<symbol id="i-Clock3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v6h4"></path><circle cx="12" cy="12" r="10"></circle></symbol>
+<symbol id="i-CircleCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol id="i-Check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></symbol>
+
+
+<symbol id="i-X" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></symbol>
+<symbol id="i-BellOff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"></path><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"></path><path d="m2 2 20 20"></path><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"></path></symbol>
+
+<symbol id="i-Download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path></symbol>
+<symbol id="i-CircleAlert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" x2="12" y1="8" y2="12"></line><line x1="12" x2="12.01" y1="16" y2="16"></line></symbol>
+
+<symbol id="i-RefreshCw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></symbol>
+
+
+
+
+
+<symbol id="i-FileCode2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.15V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-3.35"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="m5 16-3 3 3 3"></path><path d="m9 22 3-3-3-3"></path></symbol>
+<symbol id="i-Square" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" rx="2"></rect></symbol>
+
+<symbol id="i-Activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></symbol>
+
+<symbol id="i-Info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></symbol>
+<symbol id="i-Zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"></path></symbol>
+
+<symbol id="i-Bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"></path><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"></path></symbol>
+
+
+
+
+
+<symbol id="i-Ban" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.929 4.929 19.07 19.071"></path><circle cx="12" cy="12" r="10"></circle></symbol>
+
+<symbol id="i-CircleHelp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></symbol>
+
+
+
+
+
+<symbol id="i-Kimi" viewBox="0 0 24 24"><path d="M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z" fill="#1783FF"></path><path d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z" fill="#fff"></path></symbol>
+<symbol id="i-OpenAI" fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></symbol>
+<symbol id="i-OpenCode" fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M16 6H8v12h8V6zm4 16H4V2h16v20z"></path></symbol>
+<symbol id="i-Gemini" viewBox="0 0 24 24"><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="#3186FF"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-0-_R_0_)"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-1-_R_0_)"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-2-_R_0_)"></path><defs><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-0-_R_0_" x1="7" x2="11" y1="15.5" y2="12"><stop stop-color="#08B962"></stop><stop offset="1" stop-color="#08B962" stop-opacity="0"></stop></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-1-_R_0_" x1="8" x2="11.5" y1="5.5" y2="11"><stop stop-color="#F94543"></stop><stop offset="1" stop-color="#F94543" stop-opacity="0"></stop></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-2-_R_0_" x1="3.5" x2="17.5" y1="13.5" y2="12"><stop stop-color="#FABC12"></stop><stop offset=".46" stop-color="#FABC12" stop-opacity="0"></stop></linearGradient></defs></symbol>
+<symbol id="i-Brand" viewBox="0 0 497 497" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#clip0_331_340)">
+<rect width="496.468" height="496.468" fill="#C66F4F"/>
+<path d="M224.217 195.714L255.96 250.854H130.17L99.0654 195.714H224.217Z" fill="#E8C5B9"/>
+<path d="M382.133 141.281L350.727 195.714H287.812L319.218 141.281H382.133Z" fill="#9D4C2F"/>
+<path d="M413.896 305.993H287.812L319.626 250.854H444.999L413.896 305.993Z" fill="#9D4C2F"/>
+<path d="M318.779 360.425L287.322 414.858L256.001 360.451L287.433 305.974L318.779 360.425Z" fill="white"/>
+<path d="M287.58 305.992H287.559L224.543 415.211H161.628L224.644 305.992H99.0654L130.17 250.854H255.838L287.58 305.992Z" fill="#9D4C2F"/>
+<path d="M224.096 195.714H161.302L130.17 141.635L161.628 87.2026L224.096 195.714Z" fill="white"/>
+<path d="M319.93 141.281L256.71 250.853H193.085L288.119 86.1421L319.93 141.281Z" fill="white"/>
+<path d="M224.896 87.2026L256.012 141.254L224.52 195.837L161.98 87.2026H224.896Z" fill="#E8C5B9"/>
+<path d="M161.981 415.21L130.17 360.072L161.373 305.992H224.997L161.981 415.21Z" fill="white"/>
+<path d="M413.496 195.714L444.601 250.853H318.606L381.686 360.425H318.77L256.001 251.392L288.126 195.714H413.496Z" fill="#E8C5B9"/>
+<path d="M287.812 86.1421H350.727L382.538 141.281H319.623L287.812 86.1421Z" fill="#E8C5B9"/>
+<path d="M381.832 360.425H318.917L287.105 415.565H350.021L381.832 360.425Z" fill="#9D4C2F"/>
+<path d="M99.0654 195.714L67.6077 250.2L99.4542 305.319L130.912 250.833L99.0654 195.714Z" fill="white"/>
+</g>
+<defs>
+<clipPath id="clip0_331_340">
+<rect width="496.468" height="496.468" rx="80" fill="white"/>
+</clipPath>
+</defs>
+</symbol>
+
+
+<symbol id="i-PI" viewBox="0 0 800 800" fill="currentColor"><path fill-rule="evenodd" d="M165.29 165.29H517.36V400H400V517.36H282.65V634.72H165.29ZM282.65 282.65V400H400V282.65Z"/><path d="M517.36 400H634.72V634.72H517.36Z"/></symbol>
+<symbol id="i-OMP" viewBox="0 0 64 64"><linearGradient id="omp"><stop stop-color="#ed4abf"/><stop offset="0.5" stop-color="#9b4dff"/><stop offset="1" stop-color="#5ad8e6"/></linearGradient><path fill="url(#omp)" d="M14 16h36v8H40v32h-8V24h-6v22h-8V24h-4z"/></symbol>
+</svg>
+<!-- lucide-react
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2025.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+—-
+
+The MIT License (MIT) (for portions derived from Feather)
+
+Copyright (c) 2013-2023 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+ -->
+<!-- @lobehub/icons
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+ -->
+
+<main>
+<section class="config" aria-label="交互稿控制">
+  <div class="brand row"><svg><use href="#i-Brand"/></svg> CC GUI <span>交互设计稿</span></div>
+  <h1>CLI 一键更新</h1>
+  <p class="lead">发现新版本时，直接在对话里更新。<br>如果正在回答，可以等这次任务结束再更新。</p>
+  <div class="options" aria-label="提醒位置">
+    <button data-place="rail" aria-pressed="true"><span aria-hidden="true" class="mini"><i></i></span><span class="choice"><strong>输入框上沿</strong><small>紧贴输入框，随手就能更新</small></span><span class="radio"></span></button>
+    <button data-place="top" aria-pressed="false"><span aria-hidden="true" class="mini top"><i></i></span><span class="choice"><strong>对话顶部</strong><small>提醒固定在标题下，留出输入区</small></span><span class="radio"></span></button>
+    <button data-place="quiet" aria-pressed="false"><span aria-hidden="true" class="mini quiet"><i></i></span><span class="choice"><strong>模型旁提示</strong><small>只显示小入口，点开再看详情</small></span><span class="radio"></span></button>
+  </div>
+  <div class="controls">
+    <div class="row"><b>预览位置</b><div class="group"><button data-view="chat" aria-pressed="true">聊天</button><button data-view="settings" aria-pressed="false">CLI 设置</button></div></div>
+    <label class="row"><span>模拟场景</span><span class="select"><select id="scenario" aria-label="模拟场景"><option value="ready">发现新版本</option><option value="busy">正在回答</option><option value="error">更新失败</option><option value="unknown">来源未知</option><option value="done">更新完成</option></select><svg><use href="#i-ChevronDown"/></svg></span></label>
+    <label class="row width"><span>侧栏宽度</span><span class="row size"><input id="width" type="range" min="320" max="560" value="460" step="10"><output for="width">460 px</output></span></label>
+  </div>
+  <div class="foot row"><span>仅演示，不会更新本机软件</span><button data-act="reset" class="push"><svg><use href="#i-RotateCcw"/></svg>重置演示</button></div>
+</section>
+<div class="stage">
+<section id="ide" aria-label="CC GUI 侧栏预览">
+  <header class="row"><div id="back"></div><span id="title">修复搜索列表闪烁</span><div class="push row" id="headerTools"></div></header>
+  <section id="chat">
+    <div id="top"></div>
+    <div class="feed">
+      <div id="sample">
+        <div class="question">搜索框快速输入时列表会闪一下，帮我修复，保留上一次的搜索结果。</div>
+        <div class="agent row"><svg><use href="#i-OpenAI"/></svg>Codex <small>已用时 18 秒</small></div>
+        <p>找到原因了。每次输入都会先清空列表，等新请求返回后才重新填充，所以中间会短暂显示空状态。</p>
+        <details open>
+          <summary class="row"><svg class="chev"><use href="#i-ChevronRight"/></svg><svg class="file"><use href="#i-FileCode2"/></svg><span class="mono">SearchPanel.tsx</span><span class="add push mono">+1</span><span class="remove mono">−1</span></summary>
+          <div class="diff"><div><span>42</span>const query = useQuery({</div><div class="remove"><span>43</span>- placeholderData: [],</div><div class="add"><span>43</span>+ placeholderData: keepPreviousData,</div><div><span>44</span>});</div></div>
+        </details>
+        <p>现在会保留上次的结果，等新数据到齐再替换。清空关键词时仍会恢复默认列表。</p>
+        <div class="test row"><svg><use href="#i-CircleCheck"/></svg>6 项测试通过</div>
+      </div>
+      <div id="extra"></div>
+    </div>
+    <div id="composer">
+      <div id="rail"></div>
+      <div class="composeBox">
+        <textarea id="draft" rows="2" placeholder="继续提问，@ 引用文件" aria-label="输入消息"></textarea>
+        <div class="row toolbar"><span id="model"></span><span id="quiet"></span><span class="push row" id="sendTools"></span></div>
+      </div>
+      <div id="popover"></div>
+    </div>
+  </section>
+  <section id="settings" hidden></section>
+  <div id="menu" class="menu" hidden></div>
+  <div id="details" hidden></div>
+  <div id="toast" role="status" class="row" hidden></div>
+  <span id="live" role="status" style="position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden"></span>
+</section>
+</div>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const all = selector => [...document.querySelectorAll(selector)];
+const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const button = (action,label,cls='',title='') => `<button data-act="${action}" class="${cls}" ${title?`aria-label="${title}" title="${title}"`:''}>${label}</button>`;
+const ic = (action,name,title) => button(action,icon(name),'icon',title);
+const safe = s => {const el=document.createElement('div'); el.textContent=s; return el.innerHTML};
+const current='0.177.1', latest='0.177.4';
+const placeKeys=['rail','top','quiet'];
+const scenarios=['ready','busy','error','unknown','done'];
+let place='rail',view='chat',state='ready',busy=false,auto=true,muted='',queued=false,unknown=false,opened=false,progress=0;
+let timer,toastTimer,replyTimer,menuAnchor,sheetAnchor;
+let transcript='',submitted=false,history=false,mode='自动';
+function closeLayers(){
+  $('menu').hidden=true;
+  $('details').hidden=true;
+  $('toast').hidden=true;
+  clearTimeout(toastTimer);
+  menuAnchor?.setAttribute('aria-expanded','false');
+}
+function toast(text,undo=false){
+  clearTimeout(toastTimer);
+  $('toast').innerHTML=text+(undo?button('undo','撤销'):'');
+  $('toast').hidden=false;
+  toastTimer=setTimeout(()=>{$('toast').hidden=true},3500);
+}
+function menu(anchor,content){
+  const m=$('menu');
+  if(!m.hidden&&anchor===menuAnchor){closeLayers();return}
+  closeLayers();
+  menuAnchor=anchor;
+  anchor.setAttribute('aria-expanded','true');
+  m.innerHTML=content;m.hidden=false;
+  const parent=$('ide').getBoundingClientRect(), rect=anchor.getBoundingClientRect();
+  const left=Math.min(parent.width-m.offsetWidth-9, Math.max(9,rect.right-parent.left-m.offsetWidth+4));
+  const below=rect.bottom-parent.top+6;
+  m.style.left=left+'px';
+  m.style.top=(below+m.offsetHeight>parent.height-10?Math.max(8,rect.top-parent.top-m.offsetHeight-6):below)+'px';
+  m.querySelector('button')?.focus();
+}
+const item = (act,ic,text) => button(act,icon(ic)+text);
+function details(trigger){
+  closeLayers();sheetAnchor=trigger;
+  const modal=$('details');
+  modal.innerHTML=`<div role="dialog" aria-modal="true" aria-label="更新详情" class="sheet">
+    <div class="row">${icon('OpenAI')}<h3>Codex CLI 更新详情</h3><div class="push">${ic('close','X','关闭详情')}</div></div>
+    <p class="row mono">${current} ${icon('ArrowRight')} ${latest}</p>
+    ${unknown?`<p>未识别安装来源。请先在终端确认 Codex 的位置，再使用原安装方式更新。</p><code>which codex</code><p>如果通过官方安装器安装，可在终端尝试以下命令。</p><code>codex update</code>`:
+      `<p>已识别 Homebrew 安装，更新将使用原渠道。当前对话和草稿会保留，新版本在下次启动 CLI 时生效。</p><code>brew upgrade --cask codex</code>`}
+    <p>这是交互演示，不会执行任何命令。</p>
+    <footer class="row">${button('close','关闭','subtle')}${!unknown&&state!=='done'&&state!=='installing'?button('install',actionLabel(),'primary'):''}</footer></div>`;
+  modal.hidden=false;modal.querySelector('button').focus();
+}
+function actionLabel(){
+  return state==='error'?'重试':queued?'取消排队':busy?'完成后更新':unknown?'查看方法':'立即更新';
+}
+function updateBlock(compact=false){
+  const done=state==='done',error=state==='error',working=state==='installing';
+  const slim=compact&&!working&&!done&&!error&&!queued&&!busy&&!unknown;
+  const mark=slim?'ArrowUpCircle':working?'Download':done?'CircleCheck':error?'CircleAlert':queued?'Clock3':'OpenAI';
+  const heading=slim?'Codex CLI '+latest+' 已发布':done?'Codex CLI 已更新':working?(progress<70?'正在更新 Codex CLI':'正在验证新版本'):error?'Codex CLI 更新失败':queued?'已安排更新':'Codex CLI 有新版本';
+  const caption=slim?'':working?`Homebrew · ${progress}%`:done?`v${latest} · 下次启动生效`:error?'无法连接 Homebrew，请重试':queued?'回答结束后自动开始':unknown?`v${latest} · 来源未知`:
+    `<span class="mono">${current}</span>${icon('ArrowRight')}<span class="mono">${latest}</span>${view==='chat'?'<span class="channel">· Homebrew</span>':''}`;
+  const split=`<div class="split">${button('install',actionLabel(),'primary',!unknown&&!busy&&!error?'立即更新':'')}${button('more',icon('ChevronDown'),'primary','更多更新选项')}</div>`;
+  return `<div class="update ${done?'success':error?'error':''}">
+    <svg class="mark" aria-hidden="true"><use href="#i-${mark}"/></svg>
+    <div class="meta"><strong>${heading}</strong><div class="caption">${caption}</div>
+    ${working?`<div class="progress" role="progressbar" aria-label="更新进度" aria-valuenow="${progress}"><i style="transform:scaleX(${progress/100})"></i></div>`:''}</div>
+    <div class="actions row">${working?'':done?ic('dismiss','X','关闭提示'):queued?button('install',actionLabel(),'subtle'):split+ic('dismiss','X','24 小时后再提醒')}</div></div>`;
+}
+function renderNotice(){
+  const show = (!muted && auto) || state==='installing'||queued;
+  $('rail').innerHTML=show&&place==='rail'?updateBlock():'';
+  $('top').innerHTML=show&&place==='top'?updateBlock(true):'';
+  $('quiet').innerHTML=show&&place==='quiet'?`<button id="badge" data-act="open" aria-expanded="${opened}">${icon(state==='done'?'CircleCheck':'ArrowUpCircle')}${state==='installing'?progress+'%':state==='done'?'已更新':queued?'已排队':state==='error'?'更新失败':'有更新'}</button>`:'';
+  $('popover').innerHTML=show&&place==='quiet'&&opened?updateBlock():'';
+}
+function drawSettings(){
+  const others=[['Kimi','Kimi CLI','2.5.2'],['OpenCode','OpenCode','2.2.5'],['PI','PI CLI','1.3.0'],['OMP','OMP CLI','19.6.0'],['Gemini','Antigravity CLI','1.5.31']];
+  const done=state==='done';
+  const reminder=muted==='skip'?`已跳过 v${latest}`:muted==='later'?'24 小时后再提醒':'';
+  const channel=unknown?'未识别安装来源':'Homebrew';
+  $('settings').innerHTML=`
+    <div class="row"><h2>本地 CLI 工具</h2><div class="push">${button('refresh',icon('RefreshCw')+'检查更新','subtle')}</div></div>
+    <p class="note">已安装 6 个工具</p>
+    <div class="toggle row"><div><strong>在聊天中提醒更新</strong><p class="note">每 6 小时自动检查当前使用的 CLI。</p></div><button class="push switch" role="switch" aria-checked="${auto}" aria-label="在聊天中提醒更新" data-act="toggle"></button></div>
+    <div class="section row">${done?'最近更新':state==='installing'?'正在更新':'可用更新'}<span class="push">${channel}</span></div>
+    <div class="tools">${updateBlock()}
+    ${reminder&&!done?`<div class="row" style="padding:0 12px 10px;color:var(--dim)">${reminder}${button('undo','恢复提醒','subtle push')}</div>`:''}
+    ${!done&&state!=='installing'?`<div class="row" style="padding:0 10px 8px">${button('details',icon('Info')+'更新详情','subtle')}</div>`:''}</div>
+    <div class="section">其他已安装工具</div><div class="tools">
+    ${others.map(([i,name,v])=>`<div class="tool"><div class="row toolLine">${icon(i)}<div class="name"><strong>${name}</strong></div><span class="mono version">v${v}</span></div></div>`).join('')}</div>`;
+  $('settings').querySelector('[data-act="dismiss"]')?.remove();
+  if(reminder)$('settings').querySelector('[data-act="more"]')?.remove();
+}
+function drawComposer(){
+  $('model').innerHTML=button('models',icon('OpenAI')+'GPT-5.5'+icon('ChevronDown'),'mode','模型与 CLI 设置');
+  $('sendTools').innerHTML=button('mode',icon(mode==='自动'?'Zap':'CircleHelp')+`<span class="optional">${mode}</span>`,'mode','权限模式')+
+    `<button id="send" data-act="${busy?'finish':'send'}" aria-label="${busy?'结束本轮演示':'发送演示消息'}" class="send" ${busy||$('draft').value.trim()?'':'disabled'}>${icon(busy?'Square':'ArrowUp')}</button>`;
+  $('draft').placeholder=busy?'等待回答完成…':'继续提问，@ 引用文件';
+  $('draft').readOnly=busy;
+}
+function draw(){
+  closeLayers();
+  all('[data-place]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.place===place));
+  all('[data-view]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===view));
+  const settings=view==='settings';
+  $('chat').hidden=settings;$('settings').hidden=!settings;
+  $('title').textContent=settings?'供应商管理  /  CLI':history?'新会话':'修复搜索列表闪烁';
+  $('back').innerHTML=settings?ic('back','ArrowLeft','返回聊天'):'<svg class="logo"><use href="#i-MessageSquare"/></svg>';
+  $('headerTools').innerHTML=settings?ic('back','X','关闭设置'):ic('new','Plus','新会话')+ic('history','History','查看历史会话')+ic('settings','Settings','CLI 设置');
+  $('sample').hidden=history;
+  if(!settings)$('settings').innerHTML='';
+  $('extra').innerHTML=transcript+(busy?`<div class="agent row">${icon('Activity')}正在回答… ${button('finish','模拟回答结束','subtle push')}</div>`:'');
+  drawComposer();renderNotice();
+  if(settings)drawSettings();
+  if(busy||transcript)all('.feed')[0].scrollTop=all('.feed')[0].scrollHeight;
+  window.history.replaceState(null,"","#"+[place,view,$('scenario').value].join('-'));
+}
+function scene(value){
+  clearInterval(timer);clearTimeout(replyTimer);
+  $('scenario').value=value;
+  state=value==='busy'||value==='unknown'?'ready':value;
+  busy=value==='busy';unknown=value==='unknown';queued=false;muted='';auto=true;opened=false;submitted=false;
+  transcript=busy?'<div class="question">再补一个慢网络下的测试。</div>':'';
+  history=false;
+  draw();
+}
+function install(trigger){
+  if(unknown){details(trigger);return}
+  if(state==='installing'||state==='done')return;
+  if(busy){queued=!queued;draw();return}
+  muted='';state='installing';progress=0;draw();
+  $('live').textContent='正在通过 Homebrew 更新 Codex CLI';
+  timer=setInterval(()=>{
+    progress+=5;
+    if(progress>=100){
+      clearInterval(timer);state='done';
+      $('scenario').value=state;
+      $('live').textContent='Codex CLI 已更新';
+      draw();return;
+    }
+    renderNotice();
+    if(view==='settings')drawSettings();
+  },150);
+}
+function finish(){
+  clearTimeout(replyTimer);busy=false;
+  transcript+=`<div class="agent row">${icon('OpenAI')} Codex</div><p>${submitted?'本轮演示已完成。':'已补上慢网络测试，旧结果会保留到请求完成。'}</p>`;
+  if(queued){queued=false;install()}else draw();
+}
+function setView(v){view=v;draw()}
+function dismiss(kind){
+  muted=kind;opened=false;draw();
+  if(kind!=='done')toast(kind==='later'?'24 小时后再提醒':`已跳过 v${latest}`,true);
+}
+function reset(){
+  $('width').value=460;resize();
+  $('draft').value='';mode='自动';view='chat';place='rail';scene('ready');
+  all('.feed')[0].scrollTop=0;
+}
+function resize(){
+  $('ide').style.setProperty('--width',$('width').value+'px');
+  all('output')[0].textContent=$('width').value+' px';closeLayers();
+}
+$('width').oninput=resize;
+$('scenario').onchange=()=>scene($('scenario').value);
+$('draft').oninput=()=>{$('send').disabled=!$('draft').value.trim()};
+$('draft').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('send').click()}};
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');
+  if(!b||b.disabled){
+    if(e.target===$('details'))closeLayers();
+    if(!e.target.closest('#menu'))$('menu').hidden=true;
+    if(!e.target.closest('#popover')&&$('details').hidden&&!e.target.closest('#menu')){opened=false;renderNotice()}
+    return;
+  }
+  const {act,view:v,place:p}=b.dataset;
+  if(act!=='open'&&opened&&!b.closest('#popover')&&!b.closest('#menu')&&!b.closest('#details')){
+    opened=false;renderNotice();
+  }
+  if(v){setView(v);return}
+  if(p){
+    place=p;view='chat';opened=false;
+    if(muted||!auto){muted='';auto=true}
+    draw();
+    return;
+  }
+  if(act==='more'){
+    menu(b,item('details','Info','更新详情')+'<hr>'+item('later','Clock3','24 小时后再提醒')+item('skip','Ban','跳过此版本')+item('disable','BellOff','关闭更新提醒')+'<hr>'+item('settings','Settings','CLI 设置'));
+    return;
+  }
+  if(act==='models'){menu(b,item('settings','Settings','管理本地 CLI')+(state==='done'?'':item('details','Info','查看更新信息')));return}
+  if(act==='mode'){menu(b,item('auto','Zap','自动')+item('ask','CircleHelp','每次询问'));return}
+  if(act==='history'){menu(b,item('restore','MessageSquare','修复搜索列表闪烁'));return}
+  closeLayers();
+  switch(act){
+    case 'reset':reset();break;
+    case 'back':setView('chat');break;
+    case 'settings':setView('settings');break;
+    case 'install':install(b);break;
+    case 'later':dismiss('later');break;
+    case 'dismiss':dismiss(state==='done'?'done':'later');break;
+    case 'skip':dismiss('skip');break;
+    case 'undo':muted='';auto=true;draw();break;
+    case 'disable':auto=false;draw();toast('已关闭聊天更新提醒',true);break;
+    case 'toggle':auto=!auto;draw();$('settings').querySelector('.switch').focus();break;
+    case 'open':
+      opened=!opened;renderNotice();
+      if(busy)all('.feed')[0].scrollTop=all('.feed')[0].scrollHeight;
+      break;
+    case 'details':details(b);break;
+    case 'close':sheetAnchor?.focus();break;
+    case 'refresh':
+      b.disabled=true;b.textContent='检查中…';
+      setTimeout(()=>{if(b.isConnected){drawSettings();toast(state==='done'?'已是最新版本':'发现 1 个可用更新')}},650);
+      break;
+    case 'finish':finish();break;
+    case 'send':{
+      const text=$('draft').value.trim();if(!text||busy)return;
+      transcript+=`<div class="question">${safe(text)}</div>`;
+      $('draft').value='';busy=true;submitted=true;
+      draw();replyTimer=setTimeout(finish,4500);break;
+    }
+    case 'new':case 'restore':
+      if(busy){toast('请先结束本轮演示');break}
+      history=act==='new';transcript='';draw();$('draft').focus();break;
+    case 'auto':case 'ask':
+      mode=act==='auto'?'自动':'询问';drawComposer();break;
+  }
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    if(!$('details').hidden){closeLayers();sheetAnchor?.focus()}
+    else if(!$('menu').hidden){closeLayers();menuAnchor?.focus()}
+    else if(opened){opened=false;renderNotice();$('badge')?.focus()}
+    else if(view==='settings')setView('chat');
+  }
+  if(e.key==='Tab'&&!$('details').hidden){
+    const buttons=all('#details button'),first=buttons[0],last=buttons.at(-1);
+    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}
+    else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}
+  }
+});
+window.addEventListener('resize',closeLayers);
+const [initial,section,scenario]=location.hash.slice(1).split('-');
+if(placeKeys.includes(initial))place=initial;
+if(section==='settings')view='settings';
+scene(scenarios.includes(scenario)?scenario:'ready');
+</script>
+</body>
+</html>

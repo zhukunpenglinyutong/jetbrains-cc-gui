@@ -455,7 +455,7 @@ function decodeHrefRepeatedly(value: string, maxPasses = 3): string {
   let current = value;
   for (let pass = 0; pass < maxPasses; pass += 1) {
     try {
-      const decoded = decodeURIComponent(current.replace(/\+/g, ' '));
+      const decoded = decodeURIComponent(current);
       if (decoded === current) {
         break;
       }
@@ -545,7 +545,7 @@ export function normalizeFileLinkHref(value: string | null | undefined): string 
     return null;
   }
 
-  // Decoding turns `+` into a space, which hides a scheme such as `web+foo:`.
+  // Check both raw and decoded forms so percent-encoded schemes such as `web%2Bfoo%3A` cannot bypass detection.
   const customProtocol = hasCustomProtocol(trimmedValue) || hasCustomProtocol(decodedValue);
 
   // Matched before decoding: an encoded # is part of the file name, not a line fragment.

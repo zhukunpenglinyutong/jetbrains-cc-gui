@@ -52,6 +52,19 @@ public class SessionSendService {
     private final SessionContextService contextService;
     private final MarkdownReviewPrompt.SessionContext markdownReviewContext = new MarkdownReviewPrompt.SessionContext();
 
+    // Guarded by the message lock. A Stop before dispatch is local to this turn.
+    private static final class PendingSend {
+        final Object owner;
+        CompletableFuture<?> read;
+        boolean cancelled;
+
+        PendingSend(Object owner) {
+            this.owner = owner;
+        }
+    }
+
+    private PendingSend pending;
+
     public SessionSendService(
             Project project,
             SessionState state,
@@ -118,32 +131,86 @@ public class SessionSendService {
         contextCollector.setAutoOpenFileEnabled(readAutoOpenFileEnabled());
     }
 
+    /** Publish the new turn with its prompt fallback while keeping the first send as the status summary. */
     public Object updateSessionStateForSend(ClaudeSession.Message userMessage, String normalizedInput) {
+        String prompt = userMessage.content != null && !userMessage.content.isEmpty()
+                ? userMessage.content
+                : (normalizedInput != null ? normalizedInput : "");
+        String reviewSummary = MarkdownReviewPrompt.displaySummary(prompt);
+        String text = reviewSummary != null ? reviewSummary : prompt;
+        String promptSummary = text.codePointCount(0, text.length()) > 45 ? text.substring(0, text.offsetByCodePoints(0, 45)) + "..." : text;
         Object turnOwner;
+        boolean firstSend;
         // Fence previous callbacks before publishing the new question and busy state.
-        synchronized (state.getMessageStateLock()) {
-            turnOwner = state.beginTurn();
-            state.addMessage(userMessage);
-            callbackFacade.notifyMessageUpdate(state.getMessages());
-        }
-
-        if (state.getSummary() == null) {
-            String baseSummary = (userMessage.content != null && !userMessage.content.isEmpty())
-                    ? userMessage.content
-                    : normalizedInput;
-            String reviewSummary = MarkdownReviewPrompt.displaySummary(baseSummary);
-            if (reviewSummary != null) {
-                baseSummary = reviewSummary;
+        synchronized (this.state.getMessageStateLock()) {
+            turnOwner = this.state.beginTurn(promptSummary);
+            this.pending = new PendingSend(turnOwner);
+            firstSend = this.state.getSummary() == null;
+            if (firstSend) {
+                this.state.setSummary(promptSummary);
             }
-            String newSummary = baseSummary.length() > 45 ? baseSummary.substring(0, 45) + "..." : baseSummary;
-            state.setSummary(newSummary);
-            callbackFacade.notifySummaryReceived(newSummary);
+            this.state.addMessage(userMessage);
+            this.callbackFacade.notifyMessageUpdate(this.state.getMessages());
         }
 
-        state.updateLastModifiedTime();
-        ClaudeNotifier.setWaiting(project);
-        callbackFacade.notifyStateChange(state.isBusy(), state.isLoading(), state.getError());
+        if (firstSend) {
+            this.callbackFacade.notifySummaryReceived(promptSummary);
+        }
+
+        this.state.updateLastModifiedTime();
+        ClaudeNotifier.setWaiting(this.project);
+        this.callbackFacade.notifyStateChange(this.state.isBusy(), this.state.isLoading(), this.state.getError());
         return turnOwner;
+    }
+
+    boolean canSend(Object owner) {
+        synchronized (state.getMessageStateLock()) {
+            return state.isCurrentTurn(owner) && (pending == null || pending.owner != owner || !pending.cancelled);
+        }
+    }
+
+    void trackEditorRead(Object owner, CompletableFuture<JsonObject> read) {
+        synchronized (state.getMessageStateLock()) {
+            if (pending != null && pending.owner == owner && canSend(owner)) {
+                pending.read = read;
+                state.getExecutionState().bindBackendFuture(state.executionTurnForOwner(owner), read);
+                return;
+            }
+        }
+        read.cancel(false);
+    }
+
+    boolean cancelPendingSend(Object owner) {
+        synchronized (state.getMessageStateLock()) {
+            if (pending == null || pending.owner != owner || !state.isCurrentTurn(owner)) {
+                return false;
+            }
+            pending.cancelled = true;
+            if (pending.read != null) {
+                pending.read.cancel(false);
+                pending.read = null;
+            }
+            return true;
+        }
+    }
+
+    void finishPendingSend(Object owner) {
+        synchronized (state.getMessageStateLock()) {
+            if (pending != null && pending.owner == owner) {
+                pending = null;
+            }
+        }
+    }
+
+    // Race Stop against the handoff after provider-specific setup, without holding the lock during SDK I/O.
+    private boolean claimDispatch(Object owner) {
+        synchronized (state.getMessageStateLock()) {
+            if (!canSend(owner)) {
+                return false;
+            }
+            pending = null;
+            return true;
+        }
     }
 
     public CompletableFuture<Void> sendMessageToProvider(
@@ -319,7 +386,7 @@ public class SessionSendService {
             String externalAgentPrompt, List<String> fileTagPaths, TurnSendPreferences preferences,
             Object expectedTurnOwner
     ) {
-        if (!state.isCurrentTurn(expectedTurnOwner)) {
+        if (!canSend(expectedTurnOwner)) {
             return CompletableFuture.completedFuture(null);
         }
         TurnSendPreferences prefs = preferences != null ? preferences : TurnSendPreferences.EMPTY;
@@ -647,6 +714,9 @@ public class SessionSendService {
         String configuredModel = codexSDKBridge.hasSessionSupplier() && !SessionSupplierCatalog.isNativeMode(supplier) ? this.state.getModel()
                 : new CodexSettingsManager(this.gson).resolveModelAlias(this.state.getModel());
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return settleFromResult(expectedTurnOwner, codexSDKBridge.sendMessage(
                 channelId,
                 input != null ? input : "",
@@ -709,6 +779,9 @@ public class SessionSendService {
                 + ", model=" + currentModel
                 + ", fileTags=" + (fileTagPaths != null ? fileTagPaths.size() : 0));
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return settleFromResult(expectedTurnOwner, grokSDKBridge.sendMessage(
                 channelId,
                 input,
@@ -763,6 +836,9 @@ public class SessionSendService {
                 + ", model=" + currentModel
                 + ", fileTags=" + (fileTagPaths != null ? fileTagPaths.size() : 0));
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return settleFromResult(expectedTurnOwner, zcodeSDKBridge.sendMessage(
                 channelId,
                 input,
@@ -886,6 +962,9 @@ public class SessionSendService {
                 + ", thinking=" + (thinking == null || thinking)
                 + ", attachments=" + attachmentCount);
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         if (PROVIDER_GEMINI.equals(provider) && bridge instanceof GeminiCliBridge geminiBridge) {
             GeminiCliBridge.TurnRequest request = new GeminiCliBridge.TurnRequest(
                     channelId,
@@ -1072,6 +1151,9 @@ public class SessionSendService {
                 + ", cwd=" + state.getCwd()
                 + ", model=" + currentModel);
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return settleFromResult(expectedTurnOwner, claudeSDKBridge.sendMessage(
                         channelId,
                         input,

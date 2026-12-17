@@ -1,0 +1,213 @@
+.usageRoot dialog.usageShare {
+  width: min(926px, 100%);
+  height: min(704px, 100%);
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 18px;
+  background: white;
+  color: #202023;
+  color-scheme: light;
+  overflow: hidden;
+  container: share / size;
+}
+.usageRoot dialog.usageShare::backdrop {background: #101114a3; backdrop-filter: blur(4px)}
+.usageShare .poster {position: relative; height: 100%; font-size: 14px; line-height: 1.45}
+.usageShare .poster button {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  min-width: 0;
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.usageShare .poster button:disabled {opacity: .55}
+.usageShare .posterMain {height: 100%; display: grid; grid-template-rows: auto minmax(0,1fr) auto}
+.usageShare .posterHeading {
+  display: grid;
+  grid-template-columns: 46px 1fr 46px;
+  align-items: center;
+  padding: 3px 4px;
+  border-bottom: 1px solid #0000000a;
+}
+.usageShare .posterHeading h3 {font-size: 17px; text-align: center; padding-inline: 44px; grid-area: 1 / 2}
+.usageShare .posterHeading button {grid-row: 1; width: 46px}
+.usageShare .posterHeading svg {width: 20px; height: 20px}
+.usageShare .posterClose {grid-column: 1}
+.usageShare .posterFit {grid-column: 2; justify-self: end}
+.usageShare .posterMore {grid-column: 3}
+.usageShare .posterPreview {
+  display: grid;
+  grid-template-rows: auto minmax(0,1fr);
+  min-height: 0;
+  min-width: 0;
+  padding: 4px clamp(10px,3.5cqw,22px) clamp(8px,2cqh,18px);
+  background: #f2f2f4;
+}
+.usageShare .posterPeriods {
+  display: flex;
+  align-items: stretch;
+  justify-self: end;
+  max-width: 100%;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  position: relative;
+}
+.usageShare .posterPeriods::before {
+  content: "";
+  position: absolute;
+  inset: 5px 0;
+  background: #e5e5e9;
+  border-radius: inherit;
+}
+.usageShare .posterPeriods button {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 auto;
+  min-width: 44px;
+  padding: 0 10px;
+  color: #62636b;
+  font-size: 13px;
+  font-weight: 500;
+}
+.usageShare .posterPeriods button[aria-pressed=true] {color: #202023; font-weight: 600}
+.usageShare .posterPeriods button[aria-pressed=true]::before {
+  content: "";
+  position: absolute;
+  inset: 8px 3px;
+  z-index: -1;
+  background: white;
+  border-radius: 7px;
+  box-shadow: 0 1px 3px #0002;
+}
+.usageShare .posterCanvas {
+  display: grid;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  place-items: center;
+  touch-action: pan-y pinch-zoom;
+}
+.usageShare .poster .posterCanvas button {
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  touch-action: pan-y pinch-zoom;
+  cursor: zoom-in;
+}
+.usageShare .poster .posterCanvas button:disabled {
+  cursor: progress;
+  transition: opacity .12s ease-out .12s;
+}
+.usageShare .posterPreview img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(420px,100%);
+  max-height: 100%;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px #2623340c, 0 6px 20px -4px #2e233420;
+}
+.usageShare .posterControls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px clamp(12px,4cqw,22px);
+  border-top: 1px solid #e6e6e9;
+}
+.usageShare .posterStyles {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px}
+.usageShare .posterStyles button {
+  gap: 6px;
+  padding: 4px;
+  font-weight: 500;
+  color: #44454b;
+  background: #f4f4f6;
+  border: 1.5px solid transparent;
+  border-radius: 12px;
+}
+.usageShare .posterStyles button[aria-pressed=true] {color: #a34f30; background: #fff6ef; border-color: #c66f4f}
+.usageShare .posterStyles img {
+  width: clamp(26px,8cqw,38px);
+  height: 28px;
+  border-radius: 6px;
+  object-fit: cover;
+  object-position: 85% 86%;
+  image-rendering: pixelated;
+}
+.usageShare .posterActions {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px}
+.usageShare .posterActions button {
+  min-height: 48px;
+  font-size: 15px;
+  font-weight: 550;
+  background: #f1f1f3;
+  padding: 5px;
+  border-radius: 15px;
+}
+.usageShare .posterActions button:last-child {background: #1d1d1f; color: white}
+.usageShare .posterWide {display: none}
+.usageShare .posterOverlay, .usageShare .posterViewer {position: absolute; inset: 0; background: #12131630; overflow: auto; overscroll-behavior: contain}
+.usageShare .posterOverlay {padding: 48px 10px 6px}
+.usageShare .posterMenu {
+  padding: 6px;
+  width: min(268px,100%);
+  margin-left: auto;
+  border-radius: 16px;
+  background: white;
+  box-shadow: 0 5px 26px #0e101528;
+}
+.usageShare .posterMenu button {width: 100%; justify-content: flex-start; padding-inline: 12px}
+.usageShare .posterMenu p,.usageShare .posterWide p {padding: 10px; color: #65666d; font-size: 12px; line-height: 1.7}
+.usageShare .posterViewer {background: #151517; color: white; display: flex; flex-direction: column}
+.usageShare .posterViewer button {padding: 0 12px; min-width: 46px}
+.usageShare .posterViewer span {font-size: 12px; white-space: nowrap}
+.usageShare .posterScroll {flex: 1; display: flex; overflow: auto; overscroll-behavior: contain; user-select: none}
+.usageShare .posterScroll img {margin: auto; flex: none; max-width: none; width: clamp(600px,180cqw,1260px); cursor: grab}
+.usageShare .posterScroll[data-fit=true] img {max-width: 100%; max-height: 100%; width: auto; height: auto; cursor: zoom-in}
+.usageShare .posterToast {
+  position: absolute;
+  top: 106px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 94%;
+  padding: 9px 14px;
+  background: #232325;
+  color: white;
+  border-radius: 12px;
+  font-size: 13px;
+  pointer-events: none;
+}
+@media (max-width: 720px) {
+  .usageRoot dialog.usageShare {height: 100%; border-radius: 0}
+}
+@media (hover:hover) and (pointer:fine) {
+  .usageShare .poster button:hover:not(:disabled) {filter: brightness(.95)}
+  .usageShare .poster :is(.posterHeading,.posterMenu) button:hover:not(:disabled) {background: #f1f1f3}
+}
+@container share (max-width: 360px) {
+  .usageShare .posterStyles button,.usageShare .posterActions button {font-size: 13px; gap: 4px}
+}
+@container share (max-height: 550px) {
+  .usageShare .posterPeriods {margin-bottom: 0}
+  .usageShare .posterControls {gap: 8px; padding-block: 8px}
+  .usageShare .posterHeading {padding-block: 0}
+}
+@container share (min-width: 721px) or ((min-width: 480px) and (max-height: 475px)) {
+  .usageShare .posterMain {grid-template-columns: minmax(0,1fr) clamp(268px,43cqw,320px); grid-template-rows: auto 1fr}
+  .usageShare .posterPreview {grid-column: 1; grid-row: 1 / 3}
+  .usageShare .posterHeading {grid-column: 2; grid-row: 1}
+  .usageShare .posterControls {grid-column: 2; border: none; overflow: auto; justify-content: safe center}
+  .usageShare .posterStyles button {flex-direction: column; font-size: 13px; border-radius: 10px}
+  .usageShare .posterStyles img {width: 100%; height: 42px}
+  .usageShare .posterActions button {font-size: 14px}
+}
+@container share (min-width: 721px) and (min-height: 460px) {
+  .usageShare .posterActions {grid-template-columns: 1fr; margin-top: auto}
+  .usageShare .posterActions button:last-child {order: -1}
+  .usageShare .posterWide {display: flex; justify-content: space-around; flex-wrap: wrap; color: #65666d; font-size: 13px}
+  .usageShare .posterWide p {padding: 0 0 8px; width: 100%}
+  .usageShare .posterMore {display: none}
+  .usageShare .posterFit {grid-column: 3}
+  .usageShare .posterHeading h3 {padding-inline: 0}
+}

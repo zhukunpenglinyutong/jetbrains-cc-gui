@@ -1,3 +1,4 @@
+import { QueueRecoveryNotice } from './QueueRecoveryNotice';
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatInputBox } from './ChatInputBox';
@@ -8,6 +9,8 @@ import type {
   ChatInputBoxProps,
 } from './ChatInputBox/types';
 import { TurnDirectory } from './TurnDirectory';
+import { HistoryTurn } from './HistoryTurn';
+import { useHistoryDirectory } from '../hooks/useHistoryDirectory';
 import { MessageList, type TurnWindow } from './MessageList';
 import { ScrollControl } from './ScrollControl';
 import { StatusPanel, StatusPanelErrorBoundary } from './StatusPanel';
@@ -23,6 +26,7 @@ import {
 } from '../contexts/SubagentContext';
 import { useMessages } from '../contexts/MessagesContext';
 import { useSession } from '../contexts/SessionContext';
+import { CliUpdateNotice } from './CliUpdate';
 import { useUIState } from '../contexts/UIStateContext';
 import { extractMarkdownContent } from '../utils/copyUtils';
 import type { ClaudeMessage, TodoItem, ToolResultBlock } from '../types';
@@ -131,12 +135,19 @@ export interface ChatScreenProps {
 
   // Message queue
   messageQueue: MessageQueueValue;
+  queueRecovery?: ReturnType<typeof useMessageQueue>['recovery'];
   onRemoveFromQueue: (id: string) => void;
   onSendFromQueue?: (id: string) => void;
   /** Edit queued message: dequeue it and restore its draft into the input */
   onEditFromQueue: (id: string) => void;
   /** Drag-sort callback; orderedIds[0] is the next message to execute */
   onReorderQueue?: (orderedIds: string[]) => void;
+  /** Put a `steered-failed` row back in the queue as `queued` (in place) */
+  onRequeue?: (id: string) => void;
+  /** Inject a queued row into the running turn */
+  onSteer?: (id: string) => void;
+  /** Whether the live runtime accepts steers (capability gate) */
+  canSteer?: boolean;
 
   // Native Codex plan actions
   codexPlan?: CodexPlanItem | null;
@@ -178,7 +189,8 @@ export const ChatScreen = ({
   onModeSelect, onModelSelect, onAgentSelect, onReasoningChange, onCodexFastModeChange, onDshPresetChange, onOmpApprovalModeChange, onToggleThinking,
   onStreamingEnabledChange,
   onAutoOpenFileEnabledChange, onLongContextChange,
-  messageQueue, onRemoveFromQueue, onSendFromQueue, onEditFromQueue, onReorderQueue,
+  messageQueue, queueRecovery, onRemoveFromQueue, onSendFromQueue, onEditFromQueue, onReorderQueue, onRequeue, onSteer,
+  canSteer = false,
   codexPlan = null, codexPlanExecutionPending = false,
   codexCompactionPending = false,
   codexCompactionStartedAt = null,
@@ -203,6 +215,13 @@ export const ChatScreen = ({
     loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
   const sessionThinking = sessionSuppliers.thinkingSettings;
   const [turns, setTurns] = useState<TurnWindow>({ startIndexes: [], hiddenTurns: 0 });
+  const directory = useHistoryDirectory(currentProvider, currentSessionId, turns.page);
+  const returnToLatest = useCallback(() => {
+    directory.clear();
+    isUserAtBottomRef.current = true;
+    const container = messagesContainerRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
+  }, [directory.clear, isUserAtBottomRef, messagesContainerRef]);
   const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
   const messageKeySnapshot = useMemo(
     () => reconcileMessageKeys(
@@ -216,7 +235,7 @@ export const ChatScreen = ({
     previousMessageKeySnapshotRef.current = messageKeySnapshot;
   }, [messageKeySnapshot]);
   const {
-    setSettingsInitialTab, setCurrentView, setSettingsProviderSubTab,
+    currentView, setSettingsInitialTab, setCurrentView, setSettingsProviderSubTab,
     contextInfo, setContextInfo,
     setAddModelDialogOpen,
     addToast,
@@ -224,12 +243,17 @@ export const ChatScreen = ({
     openChangelogDialog,
     searchOpen, setSearchOpen,
   } = useUIState();
+  const openCliSettings = useCallback(() => {
+    setSettingsInitialTab('providers');
+    setSettingsProviderSubTab('cli');
+    setCurrentView('settings');
+  }, [setSettingsInitialTab, setSettingsProviderSubTab, setCurrentView]);
   const { enabled: petEnabled, toggle: togglePet } = useCodexPetPreference();
   const codexPetErrorCount = useMemo(
     () => messages.reduce((count, message) => count + (message.type === 'error' ? 1 : 0), 0),
     [messages],
   );
-  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, target) => {
+  const handleSubmit = useCallback<ChatScreenProps['onSubmit']>((content, attachments, metadata, target) => {
     if (shouldToggleCodexPet(currentProvider, content, attachments?.length ?? 0)) {
       togglePet();
       setDraftInput('');
@@ -239,7 +263,7 @@ export const ChatScreen = ({
       );
       return;
     }
-    onSubmit(content, attachments, target);
+    onSubmit(content, attachments, metadata, target);
   }, [addToast, currentProvider, onSubmit, petEnabled, setDraftInput, t, togglePet]);
 
   // Signal that the search hook can listen to for re-scanning. Combines
@@ -295,10 +319,12 @@ export const ChatScreen = ({
   return (
     <>
       <div className="messages-shell">
-        {!searchOpen && turns.startIndexes.length > 1 && (
+        {!searchOpen && (turns.startIndexes.length + directory.earlier.length > 1 || !!directory.status
+          || directory.available) && (
           <TurnDirectory
             key={messageKeySnapshot.scope}
             turns={turns}
+            directory={directory}
             messages={mergedMessages}
             messageKeys={messageKeySnapshot.keys}
             getMessageText={getMessageText}
@@ -347,6 +373,12 @@ export const ChatScreen = ({
                   messagesEndRef={messagesEndRef}
                   onMessageNodeRef={onMessageNodeRef}
                   onTurnWindowChange={setTurns}
+                  earlierPromptCount={directory.earlier.length || undefined}
+                  historyTurn={currentSessionId && directory.selection && (
+                    <HistoryTurn key={directory.selection.prompt.id} selection={directory.selection}
+                      provider={currentProvider} sessionId={currentSessionId}
+                      ordinal={directory.selectedIndex + 1} onReturn={returnToLatest} />
+                  )}
                   onNavigateToProviderSettings={onNavigateToProviderSettings}
                   onNavigateToDependencySettings={handleNavigateToDependencySettings}
                   currentProvider={currentProvider}
@@ -402,6 +434,10 @@ export const ChatScreen = ({
       )}
 
       <div className="input-area" ref={inputAreaRef}>
+        {currentView === 'chat' && (
+          <CliUpdateNotice onOpenSettings={openCliSettings} />
+        )}
+        {queueRecovery && <QueueRecoveryNotice recovery={queueRecovery} queue={messageQueue} />}
         <SessionSupplierContext.Provider value={sessionSuppliers}>
           <ChatInputBox
             ref={chatInputRef}
@@ -459,11 +495,7 @@ export const ChatScreen = ({
               setSettingsInitialTab('agents');
               setCurrentView('settings');
             }}
-            onOpenCliSettings={() => {
-              setSettingsInitialTab('providers');
-              setSettingsProviderSubTab('cli');
-              setCurrentView('settings');
-            }}
+            onOpenCliSettings={openCliSettings}
             onOpenPromptSettings={() => {
               setSettingsInitialTab('prompts');
               setCurrentView('settings');
@@ -484,6 +516,9 @@ export const ChatScreen = ({
             onSendFromQueue={onSendFromQueue}
             onEditFromQueue={onEditFromQueue}
             onReorderQueue={onReorderQueue}
+            onRequeue={onRequeue}
+            onSteer={onSteer}
+            canSteer={canSteer}
             autoOpenFileEnabled={autoOpenFileEnabled}
             onAutoOpenFileEnabledChange={onAutoOpenFileEnabledChange}
             longContextEnabled={longContextEnabled}

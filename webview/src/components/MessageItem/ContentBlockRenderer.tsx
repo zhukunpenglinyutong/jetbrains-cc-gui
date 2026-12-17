@@ -1,3 +1,4 @@
+import type { ToolBlock } from './groupBlocks';
 import type { TFunction } from 'i18next';
 import type { ClaudeContentBlock, ToolResultBlock } from '../../types';
 
@@ -21,7 +22,7 @@ export interface ContentBlockRendererProps {
   isLastBlock?: boolean;
   t: TFunction;
   onToggleThinking: () => void;
-  findToolResult: (toolId: string | undefined, messageIndex: number) => ToolResultBlock | null | undefined;
+  findToolResult: (toolId: string | undefined, messageIndex: number, block?: ToolBlock) => ToolResultBlock | null | undefined;
 }
 
 export function ContentBlockRenderer({

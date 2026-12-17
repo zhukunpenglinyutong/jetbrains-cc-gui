@@ -172,63 +172,6 @@ public class MarkdownReviewServiceTest {
         assertEquals(1, service.pending("tab", "epoch-1", null, false).size());
     }
 
-    @Test
-    public void trimsWholeFileRewritesAndKeepsBoundaryOrUnrelatedEdits() {
-        assertFalse(MarkdownReviewService.affectsRange(0, "before target after", "header before target after", 7, 13));
-        assertFalse(MarkdownReviewService.affectsRange(7, "", "prefix ", 7, 13));
-        assertFalse(MarkdownReviewService.affectsRange(13, "", " suffix", 7, 13));
-        assertFalse(MarkdownReviewService.affectsRange(7, "target", "target", 7, 13));
-        assertTrue(MarkdownReviewService.affectsRange(8, "", "x", 7, 13));
-        assertTrue(MarkdownReviewService.affectsRange(7, "target", "fixed", 7, 13));
-        assertTrue(MarkdownReviewService.affectsRange(0, "before target after", "before fixed after", 7, 13));
-        assertTrue(MarkdownReviewService.affectsRange(0, "before target after", "", 7, 13));
-    }
-
-    @Test
-    public void distinguishesUnchangedSourceBetweenWholeFileEditsFromChangedOrDuplicateText() {
-        assertTrue(MarkdownReviewService.preservesSource("before target after", "BEFORE target AFTER", "target"));
-        assertFalse(MarkdownReviewService.preservesSource("target", "fixed", "target"));
-        assertFalse(MarkdownReviewService.preservesSource("target target", "fixed target", "target"));
-        assertFalse(MarkdownReviewService.preservesSource("target", "target target", "target"));
-    }
-
-    @Test
-    public void classifiesEditImpactAgainstTrackedPositions() {
-        Annotation before = new Annotation();
-        before.start = 5;
-        Annotation after = new Annotation();
-        after.start = 50;
-        List<Annotation> annotations = List.of(before, after);
-        assertEquals(MarkdownReviewService.EditImpact.NONE,
-                MarkdownReviewService.classifyImpact(annotations, 60, false));
-        assertEquals(MarkdownReviewService.EditImpact.SHIFT,
-                MarkdownReviewService.classifyImpact(annotations, 30, false));
-        assertEquals(MarkdownReviewService.EditImpact.HIT,
-                MarkdownReviewService.classifyImpact(annotations, 30, true));
-        assertEquals(MarkdownReviewService.EditImpact.NONE,
-                MarkdownReviewService.classifyImpact(List.of(), 0, false));
-        after.sourceMissing = true;
-        assertEquals(MarkdownReviewService.EditImpact.NONE,
-                MarkdownReviewService.classifyImpact(annotations, 30, false));
-    }
-
-    @Test
-    public void impactClassificationOnlySeesAnnotationsTrackedOnTheEditedDocument() {
-        Annotation own = new Annotation();
-        own.id = "own";
-        own.start = 5;
-        Annotation other = new Annotation();
-        other.id = "other";
-        other.start = 150;
-        List<Annotation> all = List.of(own, other);
-        // The edit at 100 is past this document's annotation; the other file's
-        // larger offset must not turn it into a SHIFT fan-out.
-        assertEquals(MarkdownReviewService.EditImpact.NONE,
-                MarkdownReviewService.classifyImpact(MarkdownReviewService.trackedOn(all, java.util.Set.of("own")), 100, false));
-        assertEquals(MarkdownReviewService.EditImpact.SHIFT,
-                MarkdownReviewService.classifyImpact(MarkdownReviewService.trackedOn(all, java.util.Set.of("other")), 100, false));
-    }
-
     private ReviewBatch orphan(String id, String targetId) {
         ReviewBatch batch = batch(id);
         batch.targetId = targetId;

@@ -1,10 +1,21 @@
 ### Language norms（语言规范）
 
-In order to ensure the continuous development of this project, English will be the main development language for international communication
-The original Chinese annotations, PR submission records, etc. will gradually be changed to English in the future
+Use English for new code comments, PR titles and PR descriptions. Gradually translate existing Chinese comments as you update the code.
 
-为了本项目持续发展，后续开发统一使用英文为主要开发语言，以进行国际交流
-原有中文注释，PR提交记录等，后续逐渐变更为英文
+新增代码注释、PR 标题和描述请使用英文。修改代码时，请逐步将原有中文注释译成英文。
+
+#### Commit messages（提交信息规范）
+
+Every new commit message must be **entirely in English**, including the subject, body and any footer notes. Before committing, review AI-generated drafts and translate any Chinese text. When squashing or merging a PR, check the final message for text copied from the PR or earlier commits.
+
+新提交的标题、正文和尾部说明**必须全部使用英文**。提交前请检查 AI 生成的草稿，将中文内容译成英文。合并 PR 或压缩提交时，也要检查从 PR 或历史提交中自动带入的文字。
+
+Prefer `type(scope): summary` with a short imperative summary. An English prefix alone is insufficient.
+
+推荐使用 `type(scope): summary` 格式，用简短的英文祈使句概括改动。仅用英文写类型和范围、用中文写摘要，仍不符合规范。
+
+- ✅ `fix(remote): sync sessions after reconnecting`
+- ❌ `fix(remote): 重连后同步会话`
 
 ---
 
