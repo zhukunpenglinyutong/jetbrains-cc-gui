@@ -104,21 +104,30 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
   await draft.fill('second with attachment');
   await draft.press('Enter');
   await expect(first.locator('.message-queue-item')).toHaveCount(2);
-  await expect(first.getByText('Queue backed up', { exact: true })).toBeVisible();
+  // Wait for the IDE write itself. A normal backup has no visible acknowledgement.
+  await expect.poll(() => [...snapshots.values()].flat().map(item => item.content))
+    .toEqual([expect.stringContaining('first'), 'second with attachment']);
+  await expect(first.locator('.queue-recovery')).toHaveCount(0);
   expect(sent).toEqual([]);
   await first.close();
   const reopened = await context.newPage();
   await openHistory(reopened, true);
+  await expect(reopened.locator('.chat-input-box .queue-recovery')).toBeVisible();
+  await expect(reopened.getByText('Queue backed up', { exact: true })).toHaveCount(0);
   await reopened.getByRole('button', { name: 'Restore to queue', exact: true }).click();
   await expect(reopened.locator('.message-queue-item')).toHaveCount(2);
+  await expect(reopened.locator('.queue-recovery + .message-queue')).toBeVisible();
+  await expect(reopened.locator('.queue-recovery')).toContainText('Paused · 2 pending');
   await expect(reopened.locator('.message-queue-send-now')).toHaveCount(0);
   expect(sent).toEqual([]);
   await reopened.locator('.message-queue-item').filter({ hasText: 'second with attachment' }).locator('.message-queue-edit').click();
+  await expect(reopened.locator('.queue-recovery')).toContainText('Paused · 1 pending');
   await expect(reopened.locator('.input-editable')).toContainText('second with attachment');
   await expect(reopened.locator('.attachment-tag, .attachment-item').first()).toBeVisible();
   await reopened.evaluate(value => window.insertCodeSnippetAtCursor?.('@' + value), draftReference);
   await expect(reopened.locator('.input-editable .file-tag')).toHaveAttribute('data-file-path', draftReference);
   await reopened.getByRole('button', { name: 'Continue sending', exact: true }).click();
+  await expect(reopened.locator('.queue-recovery')).toHaveCount(0);
   await expect.poll(() => sent).toEqual([{
     text: 'first @' + reference,
     fileTags: [{ displayPath: reference, absolutePath: originalPath }],
@@ -127,14 +136,22 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
 
 test('a long list of uncertain deliveries leaves the composer and controls accessible', async ({ page }) => {
   await page.addInitScript(version => {
+    localStorage.setItem('language', 'en');
     localStorage.setItem('lastSeenChangelogVersion', version);
+    const pending = Array.from({ length: 2 }, (_, index) => ({
+      id: 'pending-' + index, content: 'pending ' + index, queuedAt: index,
+    }));
+    let restored = false;
     window.sendToJava = line => {
       if (line.startsWith('queue_recovery:')) {
-        const { requestId } = JSON.parse(line.slice('queue_recovery:'.length));
-        const items = Array.from({ length: 10 }, (_, index) => ({
+        const { requestId, action } = JSON.parse(line.slice('queue_recovery:'.length));
+        if (action === 'restore') restored = true;
+        const uncertain = Array.from({ length: 10 }, (_, index) => ({
           id: String(index), content: 'uncertain ' + index, queuedAt: index, dispatching: true,
         }));
-        const detail = { requestId, ok: true, owner: 'current', candidates: [{ owner: 'old', revision: 1, items }] };
+        const items = restored ? uncertain : [...pending, ...uncertain];
+        const detail = { requestId, ok: true, owner: 'current', items: restored ? pending : [],
+          candidates: [{ owner: 'old', revision: 1, items }] };
         queueMicrotask(() => window.dispatchEvent(new CustomEvent('queue-recovery-response', { detail })));
       }
       if (line.startsWith('get_dependency_status:')) setTimeout(() => window.updateDependencyStatus?.(JSON.stringify({
@@ -151,4 +168,19 @@ test('a long list of uncertain deliveries leaves the composer and controls acces
   await expect(page.locator('.queue-recovery-review').last()).toBeInViewport();
   await expect(page.locator('.queue-recovery-toolbar')).toBeInViewport();
   await expect(page.locator('.input-editable')).toBeInViewport();
+  await page.locator('.queue-recovery-review').last().getByRole('button', { name: 'Requeue' }).click();
+  await expect(page.getByRole('dialog')).toContainText('may already have been executed');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.message-queue-item')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Restore to queue' }).click();
+  await expect(page.locator('.message-queue-item')).toHaveCount(2);
+  await expect(page.locator('.queue-recovery-review')).toHaveCount(10);
+  await page.setViewportSize({ width: 320, height: 365 });
+  await page.locator('.queue-recovery-review').last().scrollIntoViewIfNeeded();
+  await expect(page.getByRole('button', { name: 'Continue sending' })).toBeInViewport();
+  await expect(page.locator('.queue-recovery-review').last()).toBeInViewport();
+  await expect(page.locator('.message-queue')).toBeInViewport();
+  await expect(page.locator('.input-editable')).toBeInViewport();
+  await expect(page.locator('.button-area')).toBeInViewport({ ratio: 1 });
 });

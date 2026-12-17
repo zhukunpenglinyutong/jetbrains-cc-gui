@@ -20,6 +20,55 @@ function recovery(overrides: Partial<UseMessageQueueReturn['recovery']> = {}): U
 
 beforeEach(() => { request.mockReset(); });
 
+it.each(['unbound', 'saving', 'saved'])('leaves no notice or live region for a normal %s queue', status => {
+  const { container } = render(<QueueRecoveryNotice queue={[item]} recovery={recovery({ status })} />);
+  expect(container.firstChild).toBeNull();
+});
+
+it('keeps a failed backup visible during retry and removes the notice after success', () => {
+  const retry = vi.fn();
+  const { rerender, container } = render(
+    <QueueRecoveryNotice queue={[item]} recovery={recovery({ status: 'error', writeFailed: true, retry })} />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'chat.queueRecovery.retry' }));
+  expect(retry).toHaveBeenCalledOnce();
+  rerender(<QueueRecoveryNotice queue={[item]} recovery={recovery({ status: 'saving', writeFailed: true })} />);
+  expect(screen.getByText('chat.queueRecovery.retrying')).toBeTruthy();
+  rerender(<QueueRecoveryNotice queue={[item]} recovery={recovery()} />);
+  expect(container.firstChild).toBeNull();
+});
+
+it('shows the recovery decision without announcing background saves and confirms discarding', () => {
+  const discard = vi.fn();
+  const candidates = [{ owner: 'old', revision: 1, items: [item] }];
+  const { rerender } = render(<QueueRecoveryNotice queue={[]} recovery={recovery({ candidates, discard })} />);
+  expect(screen.getByText('chat.queueRecovery.available')).toBeTruthy();
+  expect(screen.queryByText('chat.queueRecovery.saved')).toBeNull();
+  rerender(<QueueRecoveryNotice queue={[]} recovery={recovery({ candidates, discard, status: 'saving' })} />);
+  expect(screen.queryByText('chat.queueRecovery.saving')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'chat.queueRecovery.discard' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'common.cancel' }));
+  expect(discard).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'chat.queueRecovery.discard' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'chat.queueRecovery.discard' }));
+  expect(discard).toHaveBeenCalledExactlyOnceWith();
+});
+
+it('keeps pause and backup failure actionable together, then goes silent after resume', () => {
+  const resume = vi.fn();
+  const { rerender, container } = render(
+    <QueueRecoveryNotice queue={[item]} recovery={recovery({ paused: true, status: 'error', resume })} />,
+  );
+  expect(screen.getByRole('button', { name: 'chat.queueRecovery.retry' })).toBeTruthy();
+  expect(screen.getByText('chat.queueRecovery.paused')).toBeTruthy();
+  rerender(<QueueRecoveryNotice queue={[item]} recovery={recovery({ paused: true, resume })} />);
+  expect(screen.queryByText('chat.queueRecovery.saved')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'chat.queueRecovery.resume' }));
+  expect(resume).toHaveBeenCalledOnce();
+  rerender(<QueueRecoveryNotice queue={[item]} recovery={recovery()} />);
+  expect(container.firstChild).toBeNull();
+});
+
 it('does not show a queue backup error for an empty new chat without a session ID', () => {
   const { container } = render(<QueueRecoveryNotice queue={[]} recovery={recovery({ status: 'error' })} />);
   expect(container.firstChild).toBeNull();
@@ -82,9 +131,25 @@ it('requeues only the reviewed uncertain task and leaves unrelated candidates al
   const preview = screen.getByText('uncertain screenshot.png');
   const row = preview.closest('.queue-recovery-review')! as HTMLElement;
   fireEvent.click(within(row).getByRole('button', { name: 'chat.queueRecovery.requeue' }));
+  expect(restore).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'chat.queueRecovery.requeue' }));
   expect(restore).toHaveBeenCalledExactlyOnceWith('closed-page', 'uncertain');
   fireEvent.click(within(row).getByRole('button', { name: 'chat.queueRecovery.remove' }));
+  expect(discard).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'chat.queueRecovery.remove' }));
   expect(discard).toHaveBeenCalledExactlyOnceWith('closed-page', 'uncertain');
+});
+
+it('separates uncertain deliveries in the live queue from unavailable attachments', () => {
+  const damaged = { ...item, id: 'damaged', content: 'missing image', error: 'INVALID_ATTACHMENT' };
+  const candidates = [{ owner: 'closed-page', revision: 2, items: [damaged] }];
+  render(<QueueRecoveryNotice queue={[{ ...item, dispatching: true }]} recovery={recovery({ candidates })} />);
+  expect(screen.getByText('chat.queueRecovery.review')).toBeTruthy();
+  expect(screen.queryByText('chat.queueRecovery.saved')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'chat.queueRecovery.restore' })).toBeNull();
+  expect(screen.getByText('chat.queueRecovery.uncertain')).toBeTruthy();
+  expect(screen.getByText('chat.queueRecovery.damaged')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'chat.queueRecovery.requeue' })).toHaveLength(1);
 });
 
 it('keeps recovery and continue actions disabled while a restore is being committed', () => {

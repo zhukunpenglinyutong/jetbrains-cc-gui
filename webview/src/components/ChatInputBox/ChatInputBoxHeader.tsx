@@ -32,6 +32,7 @@ export function ChatInputBoxHeader({
   statusPanelExpanded,
   onToggleStatusPanel,
   messageQueue,
+  queueNotice,
   onRemoveFromQueue,
   onSendFromQueue,
   onEditFromQueue,
@@ -69,6 +70,7 @@ export function ChatInputBoxHeader({
   statusPanelExpanded: boolean;
   onToggleStatusPanel?: () => void;
   messageQueue?: QueuedMessage[];
+  queueNotice?: React.ReactNode;
   onRemoveFromQueue?: (id: string) => void;
   onSendFromQueue?: (id: string) => void;
   onEditFromQueue?: (id: string) => void;
@@ -102,6 +104,7 @@ export function ChatInputBoxHeader({
       />
 
       {/* Message queue */}
+      {queueNotice}
       {messageQueue && messageQueue.length > 0 && (
         <MessageQueue
           queue={messageQueue}

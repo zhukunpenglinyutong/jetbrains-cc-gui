@@ -85,6 +85,7 @@ export const ChatInputBox = memo(forwardRef<ChatInputBoxHandle, ChatInputBoxProp
       onInstallSdk,
       addToast,
       messageQueue,
+      queueNotice,
       onRemoveFromQueue,
       onSendFromQueue,
       onEditFromQueue,
@@ -230,6 +231,7 @@ export const ChatInputBox = memo(forwardRef<ChatInputBoxHandle, ChatInputBoxProp
           statusPanelExpanded={statusPanelExpanded}
           onToggleStatusPanel={onToggleStatusPanel}
           messageQueue={messageQueue}
+          queueNotice={queueNotice}
           onRemoveFromQueue={onRemoveFromQueue}
           onSendFromQueue={onSendFromQueue}
           onEditFromQueue={onEditFromQueue}

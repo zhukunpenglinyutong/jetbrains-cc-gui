@@ -437,7 +437,6 @@ export const ChatScreen = ({
         {currentView === 'chat' && (
           <CliUpdateNotice onOpenSettings={openCliSettings} />
         )}
-        {queueRecovery && <QueueRecoveryNotice recovery={queueRecovery} queue={messageQueue} />}
         <SessionSupplierContext.Provider value={sessionSuppliers}>
           <ChatInputBox
             ref={chatInputRef}
@@ -512,6 +511,9 @@ export const ChatScreen = ({
             }}
             addToast={addToast}
             messageQueue={messageQueue}
+            queueNotice={queueRecovery && (
+              <QueueRecoveryNotice key={`${currentProvider}:${currentSessionId}`} recovery={queueRecovery} queue={messageQueue} />
+            )}
             onRemoveFromQueue={onRemoveFromQueue}
             onSendFromQueue={onSendFromQueue}
             onEditFromQueue={onEditFromQueue}

@@ -1149,6 +1149,8 @@ export interface ChatInputBoxProps {
 
   /** Message queue items */
   messageQueue?: QueuedMessage[];
+  /** Recovery actions can be available before any messages are queued. */
+  queueNotice?: React.ReactNode;
   /** Remove message from queue callback */
   onRemoveFromQueue?: (id: string) => void;
   /** Send the selected message now, interrupting any active turn. */
