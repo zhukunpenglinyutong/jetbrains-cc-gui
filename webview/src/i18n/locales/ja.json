@@ -203,6 +203,8 @@
     "disabled": "無効",
     "sdkNotInstalled": "{{provider}} SDKがインストールされていません。チャットを開始するにはSDKをインストールしてください。",
     "codexUltraCapabilitiesLoading": "Ultra が利用可能か確認中です。モデルの読み込みが完了したら、もう一度送信してください。",
+    "claudeCapabilitiesLoading": "メッセージをキューに追加しました。モデル設定の読み込み後に自動送信します。",
+    "claudeCapabilitiesFailed": "モデル設定を読み込めませんでした。メッセージはキューに残っています。",
     "codexUltraCapabilitiesUnavailable": "Ultra の利用可否を確認できませんでした。モデルを再読み込みするか、別の推論レベルを選択してください。",
     "sessionTransitionTakingLonger": "セッションの切り替えに時間がかかっています。もう一度開くことができます。待機中のメッセージの送信は一時停止しています。",
     "sessionTransitionInProgress": "セッションの切り替え中です。しばらくお待ちください。",

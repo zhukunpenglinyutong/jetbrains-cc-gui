@@ -10,6 +10,7 @@ import { MessagesProvider, useMessages } from './contexts/MessagesContext';
 import { TaskEventProvider } from './contexts/SubagentContext';
 import { DialogProvider } from './contexts/DialogContext';
 import { updateCodexReasoningCapabilities } from './utils/codexReasoningCapabilities';
+import { setSessionClaudeModelMappingPending } from './utils/claudeModelMapping';
 import { finishSessionTransition, getSessionTransitionPending, getSessionTransitionToken } from './utils/sessionTransitionState';
 import { clearPendingStreamStart } from './utils/streamLifecycle';
 import { bindSideQuestionSession, getSideQuestionState, resetSideQuestionState } from './utils/sideQuestionStore';
@@ -40,6 +41,7 @@ function useController(provider: 'claude' | 'codex' = 'codex') {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  act(() => setSessionClaudeModelMappingPending(false));
   localStorage.clear();
   finishSessionTransition();
   clearPendingStreamStart();

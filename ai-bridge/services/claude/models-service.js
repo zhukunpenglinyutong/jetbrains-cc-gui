@@ -12,6 +12,7 @@ export function parseClaudeModelMapping(settings) {
     }
   };
   copy('main', 'ANTHROPIC_MODEL');
+  copy('modelCapabilities', 'CLAUDE_CODE_MODEL_CAPABILITIES');
   for (const role of ['sonnet', 'opus', 'fable', 'haiku']) {
     const envKey = `ANTHROPIC_DEFAULT_${role.toUpperCase()}_MODEL`;
     copy(role, envKey);

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { writeClaudeModelMapping } from '../../../utils/claudeModelMapping';
+import { setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../../../utils/claudeModelMapping';
 import { ReasoningSelect } from './ReasoningSelect';
 
 vi.mock('react-i18next', () => ({
@@ -10,7 +10,10 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('ReasoningSelect', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    setSessionClaudeModelMappingPending(false);
+  });
   it('shows and selects effort for a cc-switch aggregate route', () => {
     const onChange = vi.fn();
     render(<ReasoningSelect value="high" onChange={onChange} currentProvider="claude" selectedModel="ccs-claude-provider-a--glm-pro[1M]" />);

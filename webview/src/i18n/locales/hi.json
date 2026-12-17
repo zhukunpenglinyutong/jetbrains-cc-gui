@@ -205,6 +205,8 @@
     "disabled": "अक्षम",
     "sdkNotInstalled": "{{provider}} SDK इंस्टॉल नहीं है। चैट शुरू करने के लिए कृपया SDK इंस्टॉल करें।",
     "codexUltraCapabilitiesLoading": "Ultra की उपलब्धता जाँची जा रही है। मॉडल लोड होने के बाद फिर से भेजें।",
+    "claudeCapabilitiesLoading": "संदेश कतार में है। मॉडल की सेटिंग लोड होने पर यह अपने आप भेज दिया जाएगा।",
+    "claudeCapabilitiesFailed": "मॉडल की सेटिंग लोड नहीं हो सकी। आपका संदेश अभी भी कतार में है।",
     "codexUltraCapabilitiesUnavailable": "Ultra की उपलब्धता की पुष्टि नहीं हो सकी। मॉडल दोबारा लोड करें या दूसरा प्रयास स्तर चुनें।",
     "sessionTransitionTakingLonger": "सत्र बदलने में अपेक्षा से अधिक समय लग रहा है। आप इसे फिर से खोलने का प्रयास कर सकते हैं; कतार के संदेश रुके हुए हैं।",
     "sessionTransitionInProgress": "सत्र बदलना पहले से जारी है। कृपया कुछ क्षण प्रतीक्षा करें।",

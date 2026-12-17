@@ -18,6 +18,13 @@ describe('writeClaudeModelMapping', () => {
     expect(parseClaudeModelMappingEnv(null)).toEqual({});
   });
 
+  it('forwards gateway model capabilities without credentials', () => {
+    expect(parseClaudeModelMappingEnv({
+      CLAUDE_CODE_MODEL_CAPABILITIES: ' auto/glm=effort,xhigh_effort;star-ai/qwen=effort ',
+      ANTHROPIC_AUTH_TOKEN: 'secret',
+    })).toEqual({ modelCapabilities: 'auto/glm=effort,xhigh_effort;star-ai/qwen=effort' });
+  });
+
   it('prefers the display name while preserving the selectable model id', () => {
     expect(applyClaudeModelMapping({ id: 'claude-sonnet-5', label: 'Sonnet 5' }, { sonnet: 'claude-sonnet-5[1M]', sonnetName: 'GLM Flash' }))
       .toEqual({ id: 'claude-sonnet-5', label: 'GLM Flash' });

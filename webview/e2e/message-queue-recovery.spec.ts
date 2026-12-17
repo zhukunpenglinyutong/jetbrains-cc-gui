@@ -66,6 +66,11 @@ test('recovers mixed tasks after closing the page and waits for explicit resume'
     localStorage.setItem('lastSeenChangelogVersion', version);
     localStorage.setItem('model-selection-state', JSON.stringify({ provider: 'claude', claudeModel: 'claude-sonnet-4-6' }));
     window.sendToJava = line => {
+      if (line.startsWith('get_session_suppliers:')) {
+        const request = JSON.parse(line.slice('get_session_suppliers:'.length));
+        window.onSessionSuppliers?.(JSON.stringify({ ...request, bindingToken: 'recovered-chat', modelMappingEnv: {} }));
+        return;
+      }
       const host = window as typeof window & { queueTestHost: (raw: string) => Promise<unknown> };
       void host.queueTestHost(line).then(reply => {
         if (line.startsWith('queue_recovery:')) window.dispatchEvent(new CustomEvent('queue-recovery-response', { detail: reply }));

@@ -3,7 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
 import { isLocalContextCommand, useMessageSender } from './useMessageSender';
 import type { UseMessageSenderOptions } from './useMessageSender';
-import { writeClaudeModelMapping } from '../utils/claudeModelMapping';
+import { setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../utils/claudeModelMapping';
 import { updateCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { useMessageQueue } from './useMessageQueue';
 import {
@@ -59,6 +59,7 @@ describe('useMessageSender - /context command', () => {
     updateClaudeModelCapabilities([]);
     updateCodexReasoningCapabilities([], true);
     localStorage.clear();
+    act(() => setSessionClaudeModelMappingPending(false));
     window.sendToJava = vi.fn();
   });
 
@@ -126,6 +127,83 @@ describe('useMessageSender - /context command', () => {
     expect(options.setLoading).not.toHaveBeenCalled();
     expect(options.addToast).toHaveBeenCalledWith(expect.stringContaining('Checking Ultra availability'), 'info');
     expect(result.current.reasoningCapabilitiesUnconfirmed).toBe(true);
+  });
+
+  it('rechecks Claude capabilities at dispatch in both readiness directions', () => {
+    const attachments = [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }];
+    const options = createOptions({ reasoningEffort: 'max' });
+    const { result } = renderHook(() => useMessageSender(options));
+    try {
+      act(() => setSessionClaudeModelMappingPending(true));
+      act(() => result.current.handleSubmit('wait for capabilities', attachments));
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(options.setMessages).not.toHaveBeenCalled();
+      expect(options.addToast).not.toHaveBeenCalled();
+      expect(result.current.reasoningCapabilitiesUnconfirmed).toBe(true);
+
+      act(() => setSessionClaudeModelMappingPending(false));
+      act(() => result.current.handleSubmit('ready now', attachments));
+      expect(getBridgePayload('send_message_with_attachments')).toMatchObject({
+        text: 'ready now', reasoningEffort: 'max',
+        attachments: [{ fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }],
+      });
+
+      window.sendToJava = vi.fn();
+      vi.mocked(options.setMessages).mockClear();
+      act(() => setSessionClaudeModelMappingPending(true));
+      act(() => result.current.handleSubmit('pending again', attachments));
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(options.setMessages).not.toHaveBeenCalled();
+    } finally {
+      act(() => setSessionClaudeModelMappingPending(false));
+    }
+  });
+
+  it.each([false, true])('sends only the routed model effort and explicitly disables per turn (attachments: %s)', withFiles => {
+    const files = withFiles ? [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }] : undefined;
+    const { result } = renderHook(() => useMessageSender(createOptions({
+      reasoningEffort: 'max', selectedModel: 'claude-sonnet-5[1M]',
+    })));
+    for (const [flags, expected] of [['effort,-max_effort', 'high'], ['-effort', 'disabled'], ['effort,max_effort', 'max']]) {
+      window.sendToJava = vi.fn();
+      writeClaudeModelMapping({ sonnet: 'auto/glm', main: 'other',
+        modelCapabilities: `auto/glm=${flags};other=effort,max_effort;claude-sonnet-5=effort,max_effort` });
+      act(() => result.current.handleSubmit('test', files));
+      expect(getBridgePayload(withFiles ? 'send_message_with_attachments' : 'send_message').reasoningEffort).toBe(expected);
+    }
+  });
+
+  it('retries a blocked Claude draft once with its quotes and attachments intact', () => {
+    const quoteId = registerQuote('the complete quoted source');
+    const attachments = [{ id: 'a', fileName: 'notes.txt', mediaType: 'text/plain', data: 'bm90ZXM=' }];
+    const options = createOptions({ reasoningEffort: 'max' });
+    const { result } = renderHook(() => {
+      const sender = useMessageSender(options);
+      const queue = useMessageQueue({ isLoading: sender.reasoningCapabilitiesUnconfirmed,
+        onExecute: sender.handleSubmit, retryKey: sender.queueRetryKey });
+      return { sender, queue };
+    });
+    try {
+      act(() => setSessionClaudeModelMappingPending(true));
+      act(() => {
+        expect(result.current.sender.handleSubmit(`inspect ${makeQuoteToken(quoteId)}`, attachments)).toBe('blocked');
+        result.current.queue.enqueue(`inspect ${makeQuoteToken(quoteId)}`, attachments);
+      });
+      expect(result.current.queue.queue).toHaveLength(1);
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      pruneQuoteRegistry(new Set());
+
+      act(() => setSessionClaudeModelMappingPending(false));
+      expect(result.current.queue.queue).toHaveLength(0);
+      expect(getBridgePayload('send_message_with_attachments')).toMatchObject({
+        text: 'inspect > the complete quoted source',
+        reasoningEffort: 'max',
+        attachments: [{ fileName: 'notes.txt', mediaType: 'text/plain', data: 'bm90ZXM=' }],
+      });
+      expect(vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line.startsWith('send_message'))).toHaveLength(1);
+    } finally {
+      act(() => setSessionClaudeModelMappingPending(false));
+    }
   });
 
   it('retains queued attachments while Ultra is unconfirmed, then sends after native confirmation', () => {
@@ -792,6 +870,7 @@ describe('useMessageSender - steerMessage', () => {
     updateCodexReasoningCapabilities([], true);
     localStorage.clear();
     pruneQuoteRegistry(new Set());
+    act(() => setSessionClaudeModelMappingPending(false));
     window.sendToJava = vi.fn();
   });
 

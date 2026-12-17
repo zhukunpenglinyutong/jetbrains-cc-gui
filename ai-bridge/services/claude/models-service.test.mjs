@@ -19,6 +19,13 @@ test('route mode reads display names separately from client-side model aliases w
   });
 });
 
+test('forwards gateway model capabilities without credentials', () => {
+  assert.deepEqual(parseClaudeModelMapping({ env: {
+    CLAUDE_CODE_MODEL_CAPABILITIES: ' auto/glm=effort,xhigh_effort;star-ai/qwen=effort ',
+    ANTHROPIC_AUTH_TOKEN: 'secret',
+  } }), { modelCapabilities: 'auto/glm=effort,xhigh_effort;star-ai/qwen=effort' });
+});
+
 test('direct mode reads upstream ids and optional names; missing settings clear the mapping', () => {
   assert.deepEqual(parseClaudeModelMapping({ env: {
     ANTHROPIC_MODEL: ' glm-pro ', ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-flash',

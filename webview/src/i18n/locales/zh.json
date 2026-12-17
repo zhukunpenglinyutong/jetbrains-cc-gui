@@ -262,6 +262,8 @@
     "disabled": "已停用",
     "sdkNotInstalled": "{{provider}} SDK 尚未安装，请先安装 SDK 才能开始对话",
     "codexUltraCapabilitiesLoading": "正在确认 Ultra 是否可用。模型加载完成后请重试发送。",
+    "claudeCapabilitiesLoading": "消息已排队，模型配置加载完成后会自动发送。",
+    "claudeCapabilitiesFailed": "模型配置加载失败，消息已保留在队列中。",
     "codexUltraCapabilitiesUnavailable": "无法确认 Ultra 是否可用。请重新加载模型或选择其他推理强度。",
     "sessionTransitionTakingLonger": "切换会话耗时较长。您可以再次尝试打开；排队的消息已暂停发送。",
     "sessionTransitionInProgress": "正在切换会话，请稍候。",

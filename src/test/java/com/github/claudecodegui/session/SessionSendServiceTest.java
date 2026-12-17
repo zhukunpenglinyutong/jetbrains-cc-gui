@@ -154,6 +154,31 @@ public class SessionSendServiceTest {
     }
 
     @Test
+    public void omittedEffortFallsBackToTheStoredSessionLevel() {
+        assertEquals("max", SessionSendService.resolveEffectiveReasoningEffort("claude", null, "max"));
+        assertEquals("high", SessionSendService.resolveEffectiveReasoningEffort("claude", "high", "max"));
+    }
+
+    @Test
+    public void disabledClaudeEffortSkipsTheStoredLevelForOnlyThatTurn() {
+        SessionState state = new SessionState();
+        state.setReasoningEffort("max");
+        CapturingClaudeBridge bridge = new CapturingClaudeBridge();
+        SessionSendService service = new SessionSendService(null, state, new SessionCallbackFacade(null),
+                new MessageParser(), new MessageMerger(), new Gson(), bridge, null, null, null);
+        List<ClaudeSession.Attachment> files = List.of(new ClaudeSession.Attachment("a.png", "image/png", ""));
+        for (boolean withFiles : new boolean[]{false, true}) {
+            service.sendMessageToProvider("channel", "inherit", null, null, "", null,
+                    "default", null, null, null).join();
+            assertEquals("max", bridge.lastEffort);
+            service.sendMessageToProvider("channel", "disable", withFiles ? files : null, null, "", null,
+                    "default", "disabled", null, null).join();
+            assertNull(bridge.lastEffort);
+            assertEquals("max", state.getReasoningEffort());
+        }
+    }
+
+    @Test
     public void normalizeRequestedPermissionModeRejectsBlankAndUnknownValues() {
         assertNull(SessionSendService.normalizeRequestedPermissionMode(null));
         assertNull(SessionSendService.normalizeRequestedPermissionMode(" "));
@@ -765,6 +790,7 @@ public class SessionSendServiceTest {
 
     private static final class CapturingClaudeBridge extends ClaudeSDKBridge {
         boolean sendCalled = false;
+        String lastEffort;
 
         @Override
         public CompletableFuture<SDKResult> sendMessage(
@@ -785,6 +811,7 @@ public class SessionSendServiceTest {
                 MessageCallback callback
         ) {
             this.sendCalled = true;
+            this.lastEffort = reasoningEffort;
             return CompletableFuture.completedFuture(new SDKResult());
         }
     }

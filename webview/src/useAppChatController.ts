@@ -27,6 +27,7 @@ import { isLocalSideQuestionCommand } from './utils/sideQuestion';
 import { useCodexQuestionResponses } from './hooks/useCodexQuestionResponses';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from './hooks/codexCommandDispatcher';
 import { isCodexUltraCapabilityUnconfirmed } from './utils/codexReasoningCapabilities';
+import { getClaudeModelMappingPending } from './utils/claudeModelMapping';
 import { useCodexTurnActivity } from './hooks/useCodexTurnActivity';
 import { useClaudeFollowUpActivity } from './hooks/useClaudeFollowUpActivity';
 import { useCodexCompactionStatus } from './hooks/useCodexCompactionStatus';
@@ -555,7 +556,8 @@ export const useAppChatController = ({
     }
     // The input defers dispatch after clearing its draft. If capabilities were
     // invalidated in that gap, preserve this submission in the paused queue.
-    const capabilitiesPending = currentProvider === 'codex'
+    const capabilitiesPending = (currentProvider === 'claude' && getClaudeModelMappingPending())
+      || currentProvider === 'codex'
       && !isCodexEffortIndependentCommand(parseCodexCommand(text))
       && isCodexUltraCapabilityUnconfirmed(selectedModel, reasoningEffort);
     if (shouldEnqueue() || turnBlocksSend || capabilitiesPending) {

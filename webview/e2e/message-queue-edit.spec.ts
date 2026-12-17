@@ -108,6 +108,10 @@ test.beforeEach(async ({ page }) => {
         bridge.__sentMessages.push(payload.text);
         bridge.__sentAttachments.push(payload.attachments);
       }
+      if (message.startsWith('get_session_suppliers:')) {
+        const request = JSON.parse(message.slice('get_session_suppliers:'.length));
+        window.onSessionSuppliers?.(JSON.stringify({ ...request, bindingToken: 'test-chat', modelMappingEnv: {} }));
+      }
       if (message.startsWith('get_dependency_status:')) {
         setTimeout(() => {
           window.updateDependencyStatus?.(JSON.stringify({

@@ -264,6 +264,8 @@
     "disabled": "Disabled",
     "sdkNotInstalled": "{{provider}} SDK is not installed. Please install the SDK to start chatting.",
     "codexUltraCapabilitiesLoading": "Checking Ultra availability. Try sending again when model loading finishes.",
+    "claudeCapabilitiesLoading": "Message queued. It will send automatically when model settings load.",
+    "claudeCapabilitiesFailed": "Could not load model settings. Your message is still queued.",
     "codexUltraCapabilitiesUnavailable": "Could not verify Ultra availability. Retry loading models or choose another effort.",
     "sessionTransitionTakingLonger": "The session change is taking longer than expected. You can try opening it again; queued messages are paused.",
     "sessionTransitionInProgress": "A session change is already in progress. Please wait a moment.",

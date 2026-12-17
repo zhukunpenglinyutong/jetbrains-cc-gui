@@ -4,7 +4,7 @@ import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTran
 import { useSession } from '../contexts/SessionContext';
 import { useUIState } from '../contexts/UIStateContext';
 import { sendBridgeEvent } from '../utils/bridge';
-import { parseClaudeModelMappingEnv, setSessionClaudeModelMapping } from '../utils/claudeModelMapping';
+import { parseClaudeModelMappingEnv, setSessionClaudeModelMapping, setSessionClaudeModelMappingPending } from '../utils/claudeModelMapping';
 import { setSessionClaudeModelCatalog, type SessionClaudeModelCatalog } from '../utils/sessionClaudeModelCatalog';
 
 export interface SupplierEntry {
@@ -65,6 +65,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const requestRef = useRef('');
+  const selectionBinding = useRef<string | undefined>(undefined);
   const completeRequest = useRef<((success: boolean) => void) | null>(null);
   const responseTimer = useRef<number | undefined>(undefined);
   const snapshotRef = useRef<SupplierSnapshot | null>(null);
@@ -75,6 +76,8 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
 
   const finishRequest = useCallback((success: boolean) => {
     window.clearTimeout(responseTimer.current);
+    requestRef.current = '';
+    selectionBinding.current = undefined;
     pendingRef.current = false;
     setPending(false);
     completeRequest.current?.(success);
@@ -99,12 +102,14 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     const result = new Promise<boolean>(resolve => { completeRequest.current = resolve; });
     const requestId = crypto.randomUUID();
     requestRef.current = requestId;
+    selectionBinding.current = supplierId === undefined ? undefined : snapshotRef.current?.bindingToken;
     window.clearTimeout(responseTimer.current);
     setPending(true);
     pendingRef.current = true;
+    // A send can run in the same event as a supplier change, before React renders.
+    if (provider === 'claude') setSessionClaudeModelMappingPending(true);
     const sent = sendBridgeEvent(supplierId === undefined ? 'get_session_suppliers' : 'set_session_supplier', JSON.stringify({
-      provider, requestId, supplierId, thinkingEnabled,
-      ...(supplierId === undefined ? {} : { sessionId: snapshotRef.current?.sessionId ?? null, bindingToken: snapshotRef.current?.bindingToken }),
+      provider, requestId, supplierId, thinkingEnabled, sessionId: currentSessionId, bindingToken: selectionBinding.current,
     }));
     if (sent === false) {
       finishRequest(false);
@@ -112,14 +117,13 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     } else if (pendingRef.current) {
       responseTimer.current = window.setTimeout(() => {
         if (requestRef.current === requestId) {
-          requestRef.current = '';
           finishRequest(false);
           setError(true);
         }
       }, 10000);
     }
     return result;
-  }, [provider, supported, finishRequest]);
+  }, [provider, currentSessionId, supported, finishRequest]);
 
   useEffect(() => {
     if (!pending && refreshAfterPending.current) {
@@ -136,12 +140,20 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     setPending(false);
     setError(false);
     const receive = (payload: string) => {
+      if (!pendingRef.current) return;
       let reply: SupplierSnapshot;
       try { reply = JSON.parse(payload) as SupplierSnapshot; } catch { return; }
       if (transcript !== getTranscriptIdentity() || reply.provider !== provider || reply.requestId !== requestRef.current) return;
       setError(Boolean(reply.error));
       if (reply.error) {
         finishRequest(false);
+        return;
+      }
+      // Validate ownership before publishing any catalog or unblocking queued work.
+      if (provider === 'claude' && ((reply.sessionId ?? null) !== currentSessionId
+        || !reply.bindingToken || (selectionBinding.current && selectionBinding.current !== reply.bindingToken))) {
+        finishRequest(false);
+        setError(true);
         return;
       }
       setSnapshot(reply);
@@ -169,6 +181,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
         if (!pendingRef.current) request();
       }
       else if (++attempts < 20) timer = window.setTimeout(load, 100);
+      else setError(true);
     };
     let timer = window.setTimeout(load, 0);
     const refresh = () => request();

@@ -5,6 +5,7 @@ import { ContextBar } from './ContextBar.js';
 import { MessageQueue } from './MessageQueue.js';
 import { OpenSourceBanner } from './OpenSourceBanner.js';
 import { SdkStatusBar } from './SdkStatusBar.js';
+import { useSessionSupplier } from '../../contexts/SessionSupplierContext';
 
 export function ChatInputBoxHeader({
   sdkStatusLoading,
@@ -83,6 +84,9 @@ export function ChatInputBoxHeader({
   autoOpenFileEnabled?: boolean;
   onRequestEnableFileContext?: () => void;
 }) {
+  const supplier = useSessionSupplier();
+  const waitingForClaude = currentProvider === 'claude' && !!messageQueue?.length
+    && supplier?.provider === 'claude' && (supplier.pending || supplier.error);
   return (
     <>
       {/* Open source banner */}
@@ -102,6 +106,19 @@ export function ChatInputBoxHeader({
         onInstallSdk={onInstallSdk}
         t={t}
       />
+
+      {waitingForClaude && (
+        <div className={`sdk-warning-bar${supplier.pending ? ' sdk-loading' : ''}`} role="status">
+          <span className="sdk-warning-text">
+            {supplier.pending ? t('chat.claudeCapabilitiesLoading') : t('chat.claudeCapabilitiesFailed')}
+          </span>
+          {!supplier.pending && (
+            <button type="button" className="sdk-install-btn" onClick={supplier.refresh}>
+              {t('chat.retrySdkStatus')}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Message queue */}
       {queueNotice}

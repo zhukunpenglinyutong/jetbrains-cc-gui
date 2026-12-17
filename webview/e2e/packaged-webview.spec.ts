@@ -82,6 +82,10 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
     bridge.__packagedBridgeEvents = [];
     localStorage.setItem('language', 'en');
     bridge.sendToJava = (message) => {
+      if (message.startsWith('get_session_suppliers:')) {
+        const request = JSON.parse(message.slice('get_session_suppliers:'.length));
+        window.onSessionSuppliers?.(JSON.stringify({ ...request, bindingToken: 'test-chat', modelMappingEnv: {} }));
+      }
       bridge.__packagedBridgeEvents.push(message);
       if (message.startsWith('usage_sync:')) {
         const { id, source } = JSON.parse(message.slice(message.indexOf(':') + 1));

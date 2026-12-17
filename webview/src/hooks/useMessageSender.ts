@@ -15,7 +15,7 @@ import {
   OMP_APPROVAL_DEFAULT,
   apply1MContextSuffix,
 } from '../components/ChatInputBox/types';
-import { claudeModelAllowsEffort, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
+import { claudeEffortSupport, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
 import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent, CodexFastMode } from '../components/ChatInputBox/types';
 import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { encodeReviewMessage, parseReviewMessage } from '../utils/markdownReviewMessage';
@@ -28,6 +28,7 @@ import {
   isCodexUltraCapabilityUnconfirmed,
   subscribeCodexReasoningCapabilities,
 } from '../utils/codexReasoningCapabilities';
+import { getClaudeModelMappingPending, subscribeClaudeModelMappingPending } from '../utils/claudeModelMapping';
 
 /**
  * Command sets for local handling (shared with App.tsx to avoid duplication)
@@ -55,16 +56,16 @@ function createContextUsageRequestId(): string {
   return `context-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function shouldSendReasoningEffort(provider: string, model: string): boolean {
-  // Gemini never carries a separate effort value: the tier is baked into the
-  // full model slug and some catalog slugs reject a dedicated effort flag.
-  if (provider === 'gemini') {
-    return false;
+function effortPayload(provider: string, model: string, effort: ReasoningEffort | undefined) {
+  // Gemini encodes the tier in the model slug. Claude omission inherits the
+  // session preference, so an explicit per-turn disable must survive the bridge.
+  if (provider === 'gemini') return {};
+  if (provider === 'claude') {
+    const support = claudeEffortSupport(model);
+    if (support === 'disabled') return { reasoningEffort: 'disabled' };
+    if (support === 'unknown') return {};
   }
-  if (provider !== 'claude') {
-    return true;
-  }
-  return claudeModelAllowsEffort(model);
+  return { reasoningEffort: effort };
 }
 
 /**
@@ -165,10 +166,13 @@ export function useMessageSender({
   const codexApprovalPreset = codexRequiresManualFileReview(permissionMode) ? 'request' : savedCodexPreset;
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
-  const reasoningCapabilitiesUnconfirmed = currentProvider === 'codex' && reasoningEffort === 'ultra'
-    && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra');
-  // Unconfirmed Ultra is already a queue gate. Refreshing its catalog does
-  // not restore a refused bridge handoff, even if the snapshot is new.
+  const claudeMappingPending = useSyncExternalStore(subscribeClaudeModelMappingPending, getClaudeModelMappingPending);
+  const claudeCapabilitiesPending = currentProvider === 'claude' && claudeMappingPending;
+  const reasoningCapabilitiesUnconfirmed = (currentProvider === 'codex' && reasoningEffort === 'ultra'
+    && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra'))
+    || claudeCapabilitiesPending;
+  // Pending capabilities pause the queue. A refresh must not retry an
+  // unrelated refusal (e.g. a missing SDK or a refused bridge handoff).
   const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
     reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
   /**
@@ -439,9 +443,7 @@ export function useMessageSender({
         ? reasoningEffort
         : resolveCurrentReasoningLevel(reasoningEffort,
           getAvailableReasoningLevels(currentProvider, selectedModel, undefined, codexEfforts))?.id;
-    const reasoningEffortPayload = shouldSendReasoningEffort(currentProvider, selectedModel)
-      ? { reasoningEffort: effectiveEffort }
-      : {};
+    const reasoningEffortPayload = effortPayload(currentProvider, selectedModel, effectiveEffort);
     // A reloaded page can still display the initial HTML value before Java
     // replays its settings. Omit the switch so that send uses the current tab value.
     const awaitingTabRecovery = window.__CCGUI_RECOVERY_RELOAD__ === true
@@ -510,6 +512,12 @@ export function useMessageSender({
           ? 'Could not verify Ultra availability. Retry loading models or choose another effort.'
           : 'Checking Ultra availability. Try sending again when model loading finishes.',
       }), 'info');
+      return 'blocked';
+    }
+
+    // Read the live state: a queued or edited draft can be dispatched after
+    // the render that captured `claudeCapabilitiesPending` went stale.
+    if (currentProvider === 'claude' && getClaudeModelMappingPending()) {
       return 'blocked';
     }
 

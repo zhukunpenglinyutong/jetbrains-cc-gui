@@ -95,6 +95,12 @@ async function openChat(page: Page) {
     bridge.__nativePasteScope = '';
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
+      if (message.startsWith('get_session_suppliers:')) {
+        const request = JSON.parse(message.slice('get_session_suppliers:'.length));
+        window.onSessionSuppliers?.(JSON.stringify({
+          ...request, bindingToken: 'epoch-a', supplierId: 'a', activeSupplierId: 'a', suppliers: [], modelMappingEnv: {},
+        }));
+      }
       bridge.__bridgeMessages.push(message);
       if (message.startsWith('create_new_session:')) {
         // A provider change only commits when Java accepts the matching session transition.
@@ -3323,14 +3329,6 @@ test('bottom requests mark expired approvals separately and keep decisions in th
 test('/btw protects follow-ups during a session switch and restores keyboard focus', async ({ page }) => {
   await page.waitForFunction(() => (window as InputTestWindow).__bridgeMessages
     .some(message => message.startsWith('get_session_suppliers:')));
-  await page.evaluate(() => {
-    const request = (window as InputTestWindow).__bridgeMessages
-      .filter(message => message.startsWith('get_session_suppliers:')).at(-1)!;
-    window.onSessionSuppliers!(JSON.stringify({
-      ...JSON.parse(request.slice('get_session_suppliers:'.length)),
-      sessionId: null, bindingToken: 'epoch-a', supplierId: 'a', activeSupplierId: 'a', suppliers: [],
-    }));
-  });
   const asks = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
     .filter(message => message.startsWith('ask_side_question:'))
     .map(message => JSON.parse(message.slice('ask_side_question:'.length))));

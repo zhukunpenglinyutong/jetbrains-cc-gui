@@ -272,6 +272,18 @@ describe('useCliModels', () => {
     expect(readClaudeModelMapping()).toEqual({});
   });
 
+  it('retains validated model capabilities across a global catalog refresh', () => {
+    writeClaudeModelMapping({ modelCapabilities: 'auto/glm=effort,xhigh_effort,max_effort' });
+    renderHook(() => useCliModels('claude'));
+    emitCliModels({ success: true, provider: 'claude', models: [], modelMapping: {
+      modelCapabilities: ' auto/glm=effort,xhigh_effort;star-ai/qwen=effort ',
+      ANTHROPIC_AUTH_TOKEN: 'secret',
+    } });
+    expect(readClaudeModelMapping()).toEqual({ modelCapabilities: 'auto/glm=effort,xhigh_effort;star-ai/qwen=effort' });
+    emitCliModels({ success: true, provider: 'claude', models: [], modelMapping: { modelCapabilities: 42 } });
+    expect(readClaudeModelMapping()).toEqual({});
+  });
+
   it('keeps the last mapping on failed loads and drops unrecognized bridge fields', () => {
     writeClaudeModelMapping({ sonnet: 'glm-flash' });
     renderHook(() => useCliModels('claude'));
