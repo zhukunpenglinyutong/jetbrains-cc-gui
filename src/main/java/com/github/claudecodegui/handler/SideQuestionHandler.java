@@ -35,7 +35,9 @@ public class SideQuestionHandler extends BaseMessageHandler {
 
     @Override
     public boolean handle(String type, String content) {
-        if (!"ask_side_question".equals(type) && !"cancel_side_question".equals(type)) return false;
+        if (!"ask_side_question".equals(type) && !"cancel_side_question".equals(type)) {
+            return false;
+        }
         JsonObject request;
         try {
             request = gson.fromJson(content, JsonObject.class);
@@ -43,17 +45,23 @@ public class SideQuestionHandler extends BaseMessageHandler {
             return true;
         }
         String id = text(request, "requestId");
-        if (id == null) return true;
+        if (id == null) {
+            return true;
+        }
         if ("cancel_side_question".equals(type)) {
             CompletableFuture<Void> cancellation = pending.get(id);
-            if (cancellation != null) cancellation.complete(null);
+            if (cancellation != null) {
+                cancellation.complete(null);
+            }
             return true;
         }
 
         HandlerContext.JsSender sender = context.captureJavaScriptExecutor();
         ClaudeSession session = context.getSession();
         CompletableFuture<Void> cancelled = new CompletableFuture<>();
-        if (pending.putIfAbsent(id, cancelled) != null) return true;
+        if (pending.putIfAbsent(id, cancelled) != null) {
+            return true;
+        }
         SessionExecutionState execution = session == null ? null : session.getState().getExecutionState();
         BooleanSupplier current = () -> !cancelled.isDone() && matches(session, execution, request, false);
         // Starting a cold daemon can block for seconds. Never wait on the JCEF callback thread.
@@ -61,9 +69,13 @@ public class SideQuestionHandler extends BaseMessageHandler {
                 .thenComposeAsync(json -> dispatch(session, json, current, cancelled), ClaudeSDKBridge.claudeExecutor())
                 .whenComplete((result, error) -> {
                     pending.remove(id, cancelled);
-                    if (cancelled.isDone() || context.isDisposed()) return;
+                    if (cancelled.isDone() || context.isDisposed()) {
+                        return;
+                    }
                     JsonObject response = result != null ? result : failure("side_question_failed");
-                    if (!matches(session, execution, request, true)) response = failure("side_question_stale");
+                    if (!matches(session, execution, request, true)) {
+                        response = failure("side_question_stale");
+                    }
                     response.addProperty("requestId", id);
                     sender.send("window.onSideQuestionResult?.(" + gson.toJson(gson.toJson(response)) + ");");
                 });
@@ -72,7 +84,9 @@ public class SideQuestionHandler extends BaseMessageHandler {
 
     private boolean matches(ClaudeSession session, SessionExecutionState execution, JsonObject request,
                             boolean deliveringReply) {
-        if (session == null || context.isDisposed()) return false;
+        if (session == null || context.isDisposed()) {
+            return false;
+        }
         SessionState state = session.getState();
         synchronized (state.getMessageStateLock()) {
             String originalId = text(request, "sessionId");
@@ -91,13 +105,19 @@ public class SideQuestionHandler extends BaseMessageHandler {
     private CompletableFuture<JsonObject> dispatch(ClaudeSession session, JsonObject request,
                                                     BooleanSupplier current, CompletableFuture<Void> cancelled) {
         String question = text(request, "question");
-        if (question == null) return CompletableFuture.completedFuture(failure("side_question_empty"));
-        if (!current.getAsBoolean()) return CompletableFuture.completedFuture(failure("side_question_stale"));
+        if (question == null) {
+            return CompletableFuture.completedFuture(failure("side_question_empty"));
+        }
+        if (!current.getAsBoolean()) {
+            return CompletableFuture.completedFuture(failure("side_question_stale"));
+        }
 
         Boolean streaming = null;
         try {
             String path = context.getProject() != null ? context.getProject().getBasePath() : null;
-            if (path != null) streaming = context.getSettingsService().getStreamingEnabled(path);
+            if (path != null) {
+                streaming = context.getSettingsService().getStreamingEnabled(path);
+            }
         } catch (java.io.IOException | RuntimeException e) {
             LOG.warn("Could not read streaming settings for /btw", e);
         }
@@ -105,7 +125,9 @@ public class SideQuestionHandler extends BaseMessageHandler {
         ClaudeSDKBridge.SideQuestion params;
         SessionState state = session.getState();
         synchronized (state.getMessageStateLock()) {
-            if (!current.getAsBoolean()) return CompletableFuture.completedFuture(failure("side_question_stale"));
+            if (!current.getAsBoolean()) {
+                return CompletableFuture.completedFuture(failure("side_question_stale"));
+            }
             params = new ClaudeSDKBridge.SideQuestion(question.trim(),
                     request.has("history") && request.get("history").isJsonArray() ? request.getAsJsonArray("history") : null,
                     state.getSessionId(), state.getCwd(), text(request, "model"), state.getRuntimeSessionEpoch(),

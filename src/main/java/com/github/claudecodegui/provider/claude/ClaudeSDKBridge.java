@@ -727,11 +727,15 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
 
             @Override
             public void onResult(JsonObject envelope) {
-                if (envelope == null) return;
+                if (envelope == null) {
+                    return;
+                }
                 JsonObject payload = envelope.has("result") && envelope.get("result").isJsonObject()
                         ? envelope.getAsJsonObject("result") : envelope;
                 JsonObject result = payload.deepCopy();
-                if (!result.has("success")) result.addProperty("success", true);
+                if (!result.has("success")) {
+                    result.addProperty("success", true);
+                }
                 // Preserve the daemon's error code before its generic onError callback.
                 answer.complete(result);
             }
@@ -740,7 +744,9 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
                 answer.complete(sideQuestionError("daemon_error", error));
             }
             @Override public void onComplete(boolean success) {
-                if (!answer.isDone()) answer.complete(sideQuestionError("daemon_no_response", "No response received"));
+                if (!answer.isDone()) {
+                    answer.complete(sideQuestionError("daemon_no_response", "No response received"));
+                }
             }
         };
 
@@ -762,7 +768,9 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
         };
         cancelled.thenRunAsync(cancelRequest, claudeExecutor());
         return answer.orTimeout(180, TimeUnit.SECONDS).exceptionally(ex -> {
-            if (!cancelled.isDone()) claudeExecutor().execute(cancelRequest);
+            if (!cancelled.isDone()) {
+                claudeExecutor().execute(cancelRequest);
+            }
             return sideQuestionError("daemon_timeout", "Side question timed out");
         });
     }
