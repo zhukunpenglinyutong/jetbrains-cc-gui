@@ -97,7 +97,7 @@ public record FilePreview(
             require(kind != Kind.DELETE || after.isEmpty(),
                     "Delete patch does not remove the entire file");
         }
-        String relativePath = normalizedRoot.relativize(path).toString().replace('\\', '/');
+        String relativePath = formatRelativePath(normalizedRoot.relativize(path));
         return new FilePreview(
                 path,
                 relativePath,
@@ -191,30 +191,56 @@ public record FilePreview(
     }
 
     /**
+     * Joins relative path components with {@code /} while preserving literal
+     * characters (such as backslashes on POSIX filesystems) inside each component.
+     */
+    static String formatRelativePath(Path relative) {
+        if (relative == null) {
+            return "";
+        }
+        int count = relative.getNameCount();
+        if (count == 0) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                out.append('/');
+            }
+            out.append(relative.getName(i).toString());
+        }
+        return out.toString();
+    }
+
+    /**
      * Applies unified hunks only when coordinates and source context match,
-     * preserving each individual line's original line ending (LF vs CRLF).
+     * preserving each source line's original line ending and each added line's
+     * actual terminator from the diff.
      */
     public static String apply(String before, String patch) {
         List<String> sourceLines = new ArrayList<>();
         List<String> sourceEndings = new ArrayList<>();
         splitLinesPreservingEndings(before, sourceLines, sourceEndings);
 
+        List<String> patchLines = new ArrayList<>();
+        List<String> patchEndings = new ArrayList<>();
+        splitLinesPreservingEndings(patch, patchLines, patchEndings);
+
         List<String> outLines = new ArrayList<>();
         List<String> outEndings = new ArrayList<>();
-        String[] changes = patch.replace("\r\n", "\n").split("\n", -1);
         int cursor = 0;
         boolean found = false;
-        String fallbackEnding = firstNonEmptyEnding(sourceEndings);
 
-        for (int i = 0; i < changes.length; i++) {
-            Matcher hunk = HUNK.matcher(changes[i]);
+        for (int i = 0; i < patchLines.size(); i++) {
+            String header = patchLines.get(i);
+            Matcher hunk = HUNK.matcher(header);
             if (!hunk.matches()) {
-                if (!found && (changes[i].startsWith("--- ") || changes[i].startsWith("+++ ")
-                        || changes[i].startsWith("diff ") || changes[i].startsWith("index ")
-                        || changes[i].isEmpty())) {
+                if (!found && (header.startsWith("--- ") || header.startsWith("+++ ")
+                        || header.startsWith("diff ") || header.startsWith("index ")
+                        || header.isEmpty())) {
                     continue;
                 }
-                if (changes[i].isEmpty() && i == changes.length - 1) {
+                if (header.isEmpty() && i == patchLines.size() - 1) {
                     continue;
                 }
                 throw new IllegalArgumentException("Unrecognized patch header or line");
@@ -235,13 +261,11 @@ public record FilePreview(
                     "Target hunk line number mismatch");
             int oldRead = 0;
             int newRead = 0;
-            String preferredAddEnding = previousNonEmptyEnding(outEndings, fallbackEnding);
-            while (i + 1 < changes.length && !changes[i + 1].startsWith("@@")) {
-                String line = changes[++i];
+            while (i + 1 < patchLines.size() && !patchLines.get(i + 1).startsWith("@@")) {
+                i++;
+                String line = patchLines.get(i);
+                String patchEnding = patchEndings.get(i);
                 if (line.isEmpty()) {
-                    if (i == changes.length - 1) {
-                        break;
-                    }
                     // Unified diffs sometimes omit the leading space on blank context lines.
                     if (oldRead < oldCount && newRead < newCount
                             && cursor < sourceLines.size() && sourceLines.get(cursor).isEmpty()) {
@@ -251,10 +275,10 @@ public record FilePreview(
                         outLines.add("");
                         outEndings.add(ending);
                         newRead++;
-                        if (!ending.isEmpty()) {
-                            preferredAddEnding = ending;
-                        }
                         continue;
+                    }
+                    if (i == patchLines.size() - 1 && oldRead == oldCount && newRead == newCount) {
+                        break;
                     }
                 }
                 if (line.equals("\\ No newline at end of file")) {
@@ -263,8 +287,8 @@ public record FilePreview(
                 require(!line.isEmpty() && " +-".indexOf(line.charAt(0)) >= 0, "Invalid hunk line");
                 char prefix = line.charAt(0);
                 String value = line.substring(1);
-                boolean noNewlineNext = i + 1 < changes.length
-                        && changes[i + 1].equals("\\ No newline at end of file");
+                boolean noNewlineNext = i + 1 < patchLines.size()
+                        && patchLines.get(i + 1).equals("\\ No newline at end of file");
                 if (prefix == ' ') {
                     require(cursor < sourceLines.size() && sourceLines.get(cursor).equals(value),
                             "Hunk context does not match source file");
@@ -274,21 +298,15 @@ public record FilePreview(
                     outLines.add(value);
                     outEndings.add(noNewlineNext ? "" : ending);
                     newRead++;
-                    if (!ending.isEmpty()) {
-                        preferredAddEnding = ending;
-                    }
                 } else if (prefix == '-') {
                     require(cursor < sourceLines.size() && sourceLines.get(cursor).equals(value),
                             "Hunk context does not match source file");
-                    String removedEnding = sourceEndings.get(cursor);
-                    if (!removedEnding.isEmpty()) {
-                        preferredAddEnding = removedEnding;
-                    }
                     cursor++;
                     oldRead++;
                 } else {
                     outLines.add(value);
-                    outEndings.add(noNewlineNext ? "" : preferredAddEnding);
+                    String addEnding = noNewlineNext ? "" : (patchEnding.isEmpty() ? "\n" : patchEnding);
+                    outEndings.add(addEnding);
                     newRead++;
                 }
             }
@@ -329,24 +347,6 @@ public record FilePreview(
             lines.add(text.substring(start));
             endings.add("");
         }
-    }
-
-    private static String firstNonEmptyEnding(List<String> endings) {
-        for (String ending : endings) {
-            if (!ending.isEmpty()) {
-                return ending;
-            }
-        }
-        return "\n";
-    }
-
-    private static String previousNonEmptyEnding(List<String> endings, String fallback) {
-        for (int i = endings.size() - 1; i >= 0; i--) {
-            if (!endings.get(i).isEmpty()) {
-                return endings.get(i);
-            }
-        }
-        return fallback;
     }
 
     static String text(JsonObject object, String field) {

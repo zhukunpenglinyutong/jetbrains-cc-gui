@@ -54,7 +54,8 @@ public class FilePreviewTest {
         assertEquals("a\nc\n", FilePreview.apply("a\nb\n", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"));
         assertEquals("new\n", FilePreview.apply("", "@@ -0,0 +1,1 @@\n+new\n"));
         assertEquals("", FilePreview.apply("a\n", "@@ -1,1 +0,0 @@\n-a\n"));
-        assertEquals("a\r\nc\r\n", FilePreview.apply("a\r\nb\r\n", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"));
+        assertEquals("a\r\nc\r\n", FilePreview.apply("a\r\nb\r\n", "@@ -1,2 +1,2 @@\r\n a\r\n-b\r\n+c\r\n"));
+        assertEquals("a\r\nc\n", FilePreview.apply("a\r\nb\r\n", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"));
         assertEquals("b", FilePreview.apply(
                 "a",
                 "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file"));
@@ -68,9 +69,44 @@ public class FilePreviewTest {
         assertEquals("first\nsecond\r\nafter\n", FilePreview.apply(
                 "first\nsecond\r\nbefore\n",
                 "@@ -1,3 +1,3 @@\n first\n second\n-before\n+after\n"));
-        assertEquals("first\nchanged\r\nthird\n", FilePreview.apply(
+        // Replacing a CRLF line with an LF-terminated diff line preserves the added line's LF terminator.
+        assertEquals("first\nchanged\nthird\n", FilePreview.apply(
                 "first\nsecond\r\nthird\n",
                 "@@ -1,3 +1,3 @@\n first\n-second\n+changed\n third\n"));
+        // Replacing a line with a CRLF-terminated diff line preserves the added line's CRLF terminator.
+        assertEquals("first\nchanged\r\nthird\n", FilePreview.apply(
+                "first\nsecond\r\nthird\n",
+                "@@ -1,3 +1,3 @@\n first\n-second\r\n+changed\r\n third\n"));
+    }
+
+    @Test
+    public void preservesLiteralBackslashInRelativePathComponents() throws Exception {
+        assertEquals("folder/example.txt", FilePreview.formatRelativePath(Path.of("folder", "example.txt")));
+
+        Path folder = root.resolve("folder");
+        Files.createDirectories(folder);
+        Path nestedFile = folder.resolve("example.txt");
+        Files.writeString(nestedFile, "nested\n");
+
+        FilePreview nestedPreview = FilePreview.read(
+                root,
+                change("folder/example.txt", "update", "@@ -1 +1 @@\n-nested\n+nested2\n"),
+                false,
+                p -> null);
+        assertEquals("folder/example.txt", nestedPreview.relativePath());
+
+        // On POSIX filesystems (macOS/Linux), backslash is a legal character in a single filename component.
+        if (!"\\".equals(root.getFileSystem().getSeparator())) {
+            Path literalBackslashFile = root.resolve("folder\\example.txt");
+            Files.writeString(literalBackslashFile, "literal\n");
+            FilePreview literalPreview = FilePreview.read(
+                    root,
+                    change("folder\\example.txt", "update", "@@ -1 +1 @@\n-literal\n+literal2\n"),
+                    false,
+                    p -> null);
+            assertEquals("folder\\example.txt", literalPreview.relativePath());
+            assertNotEquals(nestedPreview.relativePath(), literalPreview.relativePath());
+        }
     }
 
     @Test

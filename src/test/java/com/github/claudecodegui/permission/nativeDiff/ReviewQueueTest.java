@@ -1,8 +1,11 @@
 package com.github.claudecodegui.permission.nativeDiff;
 
+import com.github.claudecodegui.provider.codex.CodexInteractionRegistry;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -10,6 +13,7 @@ import org.junit.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,8 +21,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -63,6 +69,7 @@ public class ReviewQueueTest {
         boolean active = true;
         boolean ownsSession = true;
         boolean unchangedOverride = true;
+        Predicate<FilePreview> unchangedHook;
         ReviewQueue.ReplyResult replyResult = ReviewQueue.ReplyResult.deliveredOk();
         Function<JsonObject, ReviewQueue.ReplyResult> respondHandler;
         int closed;
@@ -89,6 +96,9 @@ public class ReviewQueueTest {
 
         @Override
         public boolean unchanged(FilePreview file) {
+            if (unchangedHook != null) {
+                return unchangedHook.test(file);
+            }
             return unchangedOverride && file.unchanged();
         }
 
@@ -285,7 +295,10 @@ public class ReviewQueueTest {
         assertTrue(queue.handle(badOld.toString()));
         env.drain();
         assertEquals(1, env.fallbacks.size());
-        assertFalse(queue.handle(badOld.toString()));
+        // Delegated replay is re-forwarded with its original deadline preserved, without opening a native dialog.
+        assertTrue(queue.handle(badOld.toString()));
+        assertEquals(2, env.fallbacks.size());
+        assertEquals(2, env.buttons.size());
 
         JsonObject validNew = request("delegated-key", 15L, 1);
         assertTrue(queue.handle(validNew.toString()));
@@ -409,7 +422,7 @@ public class ReviewQueueTest {
                 refreshed.addProperty("dialogToken", "fresh-token");
                 staleQueue.handle(refreshed.toString());
                 return ReviewQueue.ReplyResult.fromAcknowledgement(
-                        ackError("Unknown or stale Codex interaction", null, false, null));
+                        ackError("Unknown or stale Codex interaction", CodexSDKBridge.STALE_DIALOG_TOKEN, false, null));
             }
             return ReviewQueue.ReplyResult.deliveredOk();
         };
@@ -423,6 +436,315 @@ public class ReviewQueueTest {
                 staleEnv.responses);
         assertTrue(staleEnv.fallbacks.isEmpty());
         assertTrue(staleEnv.notices.isEmpty());
+
+        // 4. Retired interaction ("Unknown or stale" WITHOUT STALE_DIALOG_TOKEN) closes immediately without waiting
+        FakeEnv retiredEnv = new FakeEnv(root);
+        ReviewQueue retiredQueue = new ReviewQueue(retiredEnv);
+        JsonObject retiredEvent = request("retired-unknown", 4L, 1);
+        retiredEnv.replyResult = ReviewQueue.ReplyResult.fromAcknowledgement(
+                ackError("Unknown or stale Codex interaction", null, false, null));
+        assertTrue(retiredQueue.handle(retiredEvent.toString()));
+        retiredEnv.drain();
+        retiredEnv.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        retiredEnv.drain();
+        assertEquals(1, retiredEnv.responses.size());
+        assertTrue(retiredEnv.fallbacks.isEmpty());
+        // Later refresh with a new token must NOT retry a retired interaction
+        retiredEvent.addProperty("dialogToken", "later-token");
+        assertTrue(retiredQueue.handle(retiredEvent.toString()));
+        retiredEnv.drain();
+        assertEquals(1, retiredEnv.responses.size());
+    }
+
+    @Test
+    public void retainsDecisionAcrossPreDispatchTokenRotationUntilFreshTokenArrivesAndRetriesAtMostOnce()
+            throws Exception {
+        // Opposite order: queued Accept runs after bridge rotates token, BEFORE replay reaches ReviewQueue.handle.
+        AtomicLong clock = new AtomicLong(1_000_000L);
+        FakeEnv env = new FakeEnv(root);
+        ReviewQueue queue = new ReviewQueue(env, clock::get);
+        JsonObject event = request("rotate-before-replay", 7L, 1);
+
+        env.respondHandler = current -> {
+            if ("first-token".equals(FilePreview.text(current, "dialogToken"))) {
+                return ReviewQueue.ReplyResult.fromAcknowledgement(
+                        ackError("Unknown or stale Codex interaction", CodexSDKBridge.STALE_DIALOG_TOKEN, false, null));
+            }
+            return ReviewQueue.ReplyResult.deliveredOk();
+        };
+
+        assertTrue(queue.handle(event.toString()));
+        env.drain();
+        env.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT_FOR_SESSION);
+        env.drain();
+
+        // Rejected before dispatch with no replacement token yet: retained, not completed, no fallback/notice.
+        assertEquals(List.of("first-token"), env.tokens);
+        assertTrue(env.fallbacks.isEmpty());
+        assertTrue(env.notices.isEmpty());
+
+        // Duplicate replay with the same stale token does not trigger a retry.
+        assertTrue(queue.handle(event.toString()));
+        env.drain();
+        assertEquals(List.of("first-token"), env.tokens);
+
+        // Fresh token arrives for the same key and sequence -> revalidates and retries once with retained decision.
+        JsonObject freshReplay = event.deepCopy();
+        freshReplay.addProperty("dialogToken", "second-token");
+        assertTrue(queue.handle(freshReplay.toString()));
+        env.drain();
+
+        assertEquals(List.of("first-token", "second-token"), env.tokens);
+        assertEquals(
+                List.of(ReviewQueue.Decision.ACCEPT_FOR_SESSION, ReviewQueue.Decision.ACCEPT_FOR_SESSION),
+                env.responses);
+        assertTrue(env.fallbacks.isEmpty());
+        assertTrue(env.notices.isEmpty());
+
+        // Subsequent refresh after successful retry stays completed.
+        JsonObject thirdReplay = event.deepCopy();
+        thirdReplay.addProperty("dialogToken", "third-token");
+        assertTrue(queue.handle(thirdReplay.toString()));
+        env.drain();
+        assertEquals(2, env.responses.size());
+
+        // Verify at-most-once retry: if the single retry also gets STALE_DIALOG_TOKEN, do NOT retry a third time.
+        FakeEnv maxOnceEnv = new FakeEnv(root);
+        ReviewQueue maxOnceQueue = new ReviewQueue(maxOnceEnv, clock::get);
+        JsonObject maxOnceEvent = request("rotate-twice", 8L, 1);
+        maxOnceEnv.replyResult = ReviewQueue.ReplyResult.fromAcknowledgement(
+                ackError("Unknown or stale Codex interaction", CodexSDKBridge.STALE_DIALOG_TOKEN, false, null));
+        assertTrue(maxOnceQueue.handle(maxOnceEvent.toString()));
+        maxOnceEnv.drain();
+        maxOnceEnv.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        maxOnceEnv.drain();
+        assertEquals(1, maxOnceEnv.responses.size());
+
+        JsonObject retryReplay = maxOnceEvent.deepCopy();
+        retryReplay.addProperty("dialogToken", "second-token");
+        assertTrue(maxOnceQueue.handle(retryReplay.toString()));
+        maxOnceEnv.drain();
+        assertEquals("Must retry at most once", 2, maxOnceEnv.responses.size());
+        assertEquals(1, maxOnceEnv.fallbacks.size());
+
+        // Verify real CodexSDKBridge distinguishes rotated token on pending entry from retired entry.
+        CodexSDKBridge bridge = new CodexSDKBridge();
+        Field registryField = CodexSDKBridge.class.getDeclaredField("interactionRegistry");
+        registryField.setAccessible(true);
+        CodexInteractionRegistry registry = (CodexInteractionRegistry) registryField.get(bridge);
+        CodexInteractionRegistry.Entry registered = registry.register(
+                new JsonPrimitive(42),
+                "item/fileChange/requestApproval",
+                "chat-1",
+                "epoch-1",
+                "1",
+                "thread-1",
+                "thread-1",
+                "turn-1",
+                "item-1",
+                new JsonObject(),
+                clock.get() + 60_000L);
+        String oldToken = registry.pageToken(registered.interactionKey());
+        String rotatedToken = registry.issuePageToken(registered.interactionKey());
+        assertFalse(oldToken.equals(rotatedToken));
+
+        JsonObject pendingMismatchAck = bridge.respondCodexInteraction(
+                "chat-1", root.toString(), registered.interactionKey(), oldToken, new JsonObject());
+        ReviewQueue.ReplyResult mismatchResult = ReviewQueue.ReplyResult.fromAcknowledgement(pendingMismatchAck);
+        assertTrue("Pending entry with rotated token must be classified as stale before dispatch",
+                mismatchResult.staleTokenBeforeDispatch());
+        assertFalse(mismatchResult.retired());
+
+        registry.resolve(registered.interactionKey());
+        JsonObject retiredAck = bridge.respondCodexInteraction(
+                "chat-1", root.toString(), registered.interactionKey(), rotatedToken, new JsonObject());
+        ReviewQueue.ReplyResult retiredResult = ReviewQueue.ReplyResult.fromAcknowledgement(retiredAck);
+        assertFalse("Retired entry must not be classified as stale token mismatch",
+                retiredResult.staleTokenBeforeDispatch());
+        assertTrue(retiredResult.retired());
+    }
+
+    @Test
+    public void preservesOriginalDeadlineAcrossDelegatedWebviewReplaysAndDeclinesWhenExpired() throws IOException {
+        Files.writeString(root.resolve("rename-src.txt"), "old\n");
+        JsonObject renameChange = FilePreviewTest.change("rename-src.txt", "update", "@@ -1 +1 @@\n-old\n+new\n");
+        JsonObject renameKind = new JsonObject();
+        renameKind.addProperty("type", "update");
+        renameKind.addProperty("move_path", "rename-dst.txt");
+        renameChange.add("kind", renameKind);
+
+        // 1. Rename fallback: reloading with 1s left preserves original deadline; reloading 1s past sends DECLINE.
+        AtomicLong clock = new AtomicLong(1_000_000L);
+        FakeEnv env = new FakeEnv(root);
+        ReviewQueue queue = new ReviewQueue(env, clock::get);
+        JsonObject renameEvent = request("rename-deadline", 1L, arrayOf(renameChange));
+        long expectedDeadline = clock.get() + env.timeoutMillis();
+
+        assertTrue(queue.handle(renameEvent.toString()));
+        env.drain();
+        assertEquals(1, env.fallbacks.size());
+        assertEquals(expectedDeadline, deadlineOf(env.fallbacks.get(0)));
+
+        // Reload 1 second before original deadline (replay omits deadlineAt): deadline must NOT reset to +180s.
+        clock.set(expectedDeadline - 1_000L);
+        JsonObject reloadBeforeExpiry = renameEvent.deepCopy();
+        reloadBeforeExpiry.addProperty("dialogToken", "reload-1");
+        assertTrue(queue.handle(reloadBeforeExpiry.toString()));
+        assertEquals(2, env.fallbacks.size());
+        assertEquals(expectedDeadline, deadlineOf(env.fallbacks.get(1)));
+        assertEquals("reload-1", FilePreview.text(JsonParser.parseString(env.fallbacks.get(1)).getAsJsonObject(), "dialogToken"));
+        assertTrue(env.responses.isEmpty());
+
+        // Reload 1 second past original deadline: must NOT reopen web card; sends exactly one DECLINE.
+        clock.set(expectedDeadline + 1_000L);
+        JsonObject reloadAfterExpiry = renameEvent.deepCopy();
+        reloadAfterExpiry.addProperty("dialogToken", "reload-expired");
+        assertTrue(queue.handle(reloadAfterExpiry.toString()));
+        env.drain();
+        assertEquals("Expired replay must not forward to webview", 2, env.fallbacks.size());
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), env.responses);
+        assertEquals(List.of("reload-expired"), env.tokens);
+
+        // 2. Retryable delivery failure fallback: reload preserves original deadline and declines after expiry.
+        AtomicLong retryClock = new AtomicLong(2_000_000L);
+        FakeEnv retryEnv = new FakeEnv(root);
+        retryEnv.replyResult = ReviewQueue.ReplyResult.retryableFailure("transient");
+        ReviewQueue retryQueue = new ReviewQueue(retryEnv, retryClock::get);
+        JsonObject retryEvent = request("retry-deadline", 2L, 1);
+        long retryDeadline = retryClock.get() + retryEnv.timeoutMillis();
+
+        assertTrue(retryQueue.handle(retryEvent.toString()));
+        retryEnv.drain();
+        retryEnv.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        retryEnv.drain();
+        assertEquals(1, retryEnv.fallbacks.size());
+        assertEquals(retryDeadline, deadlineOf(retryEnv.fallbacks.get(0)));
+
+        retryClock.set(retryDeadline - 1_000L);
+        JsonObject retryReload = retryEvent.deepCopy();
+        retryReload.addProperty("dialogToken", "retry-reload-1");
+        assertTrue(retryQueue.handle(retryReload.toString()));
+        assertEquals(2, retryEnv.fallbacks.size());
+        assertEquals(retryDeadline, deadlineOf(retryEnv.fallbacks.get(1)));
+
+        retryClock.set(retryDeadline + 1_000L);
+        retryEnv.replyResult = ReviewQueue.ReplyResult.deliveredOk();
+        JsonObject retryExpiredReload = retryEvent.deepCopy();
+        retryExpiredReload.addProperty("dialogToken", "retry-reload-expired");
+        assertTrue(retryQueue.handle(retryExpiredReload.toString()));
+        retryEnv.drain();
+        assertEquals(2, retryEnv.fallbacks.size());
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT, ReviewQueue.Decision.DECLINE), retryEnv.responses);
+        assertEquals(List.of("first-token", "retry-reload-expired"), retryEnv.tokens);
+    }
+
+    @Test
+    public void sendsSingleDeclineWhenPreviewFailsAtExpiryInEitherEventOrderAndKeepsResolvedClosed() {
+        // Order A: missing preview data on an expired request -> fallback runs BEFORE timer.
+        AtomicLong clockA = new AtomicLong(1_000_000L);
+        FakeEnv envA = new FakeEnv(root);
+        ReviewQueue queueA = new ReviewQueue(envA, clockA::get);
+        JsonObject expiredEventA = request("expired-preview-a", 1L, new JsonArray());
+        expiredEventA.getAsJsonObject("payload").getAsJsonObject("params")
+                .addProperty("deadlineAt", clockA.get() - 50L);
+
+        assertTrue(queueA.handle(expiredEventA.toString()));
+        envA.drain();
+        // Timer firing afterwards must not send a second decline.
+        envA.timeout.run();
+        envA.drain();
+
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), envA.responses);
+        assertTrue(envA.fallbacks.isEmpty());
+        // Replay stays swallowed after decline completed.
+        assertTrue(queueA.handle(expiredEventA.toString()));
+        envA.drain();
+        assertEquals(1, envA.responses.size());
+
+        // Order B: timer runs BEFORE fallback (e.g. prepare throws after timer fires).
+        AtomicLong clockB = new AtomicLong(1_000_000L);
+        FakeEnv envB = new FakeEnv(root);
+        ReviewQueue queueB = new ReviewQueue(envB, clockB::get);
+        JsonObject expiredEventB = request("expired-preview-b", 2L, 1);
+        long deadlineB = clockB.get() + envB.timeoutMillis();
+        envB.unchangedHook = file -> {
+            clockB.set(deadlineB + 50L);
+            envB.timeout.run();
+            return false;
+        };
+        assertTrue(queueB.handle(expiredEventB.toString()));
+        envB.drain();
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), envB.responses);
+        assertTrue(envB.fallbacks.isEmpty());
+
+        // Order C: already resolved request at expiry stays closed with zero declines.
+        AtomicLong clockC = new AtomicLong(1_000_000L);
+        FakeEnv envC = new FakeEnv(root);
+        ReviewQueue queueC = new ReviewQueue(envC, clockC::get);
+        JsonObject resolvedEvent = request("expired-resolved", 3L, new JsonArray());
+        resolvedEvent.getAsJsonObject("payload").getAsJsonObject("params")
+                .addProperty("deadlineAt", clockC.get() - 50L);
+        assertTrue(queueC.handle(resolvedEvent.toString()));
+        JsonObject resolvedNotice = resolvedEvent.deepCopy();
+        resolvedNotice.addProperty("kind", "interactionResolved");
+        assertFalse(queueC.handle(resolvedNotice.toString()));
+        envC.drain();
+        assertTrue(envC.responses.isEmpty());
+        assertTrue(envC.fallbacks.isEmpty());
+    }
+
+    @Test
+    public void rechecksDeadlineImmediatelyAfterValidationOnFirstAttemptAndRetry() {
+        // 1. First attempt: clicked before deadline, final file validation finishes 50 ms past expiry -> DECLINE.
+        AtomicLong clock1 = new AtomicLong(1_000_000L);
+        FakeEnv env1 = new FakeEnv(root);
+        ReviewQueue queue1 = new ReviewQueue(env1, clock1::get);
+        JsonObject event1 = request("cutoff-first", 1L, 1);
+        long deadline1 = clock1.get() + env1.timeoutMillis();
+
+        assertTrue(queue1.handle(event1.toString()));
+        env1.drain();
+        clock1.set(deadline1 - 10L);
+        env1.unchangedHook = file -> {
+            clock1.set(deadline1 + 50L);
+            return file.unchanged();
+        };
+        env1.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT_FOR_SESSION);
+        env1.drain();
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), env1.responses);
+
+        // 2. Fresh-token retry: first attempt rejected with STALE_DIALOG_TOKEN before expiry;
+        //    on retry, final file validation finishes 50 ms past expiry -> retry sends DECLINE.
+        AtomicLong clock2 = new AtomicLong(2_000_000L);
+        FakeEnv env2 = new FakeEnv(root);
+        ReviewQueue queue2 = new ReviewQueue(env2, clock2::get);
+        JsonObject event2 = request("cutoff-retry", 2L, 1);
+        long deadline2 = clock2.get() + env2.timeoutMillis();
+        env2.respondHandler = current -> {
+            if ("first-token".equals(FilePreview.text(current, "dialogToken"))) {
+                return ReviewQueue.ReplyResult.fromAcknowledgement(
+                        ackError("Unknown or stale Codex interaction", CodexSDKBridge.STALE_DIALOG_TOKEN, false, null));
+            }
+            return ReviewQueue.ReplyResult.deliveredOk();
+        };
+
+        assertTrue(queue2.handle(event2.toString()));
+        env2.drain();
+        env2.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT_FOR_SESSION);
+        env2.drain();
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT_FOR_SESSION), env2.responses);
+
+        clock2.set(deadline2 - 10L);
+        env2.unchangedHook = file -> {
+            clock2.set(deadline2 + 50L);
+            return file.unchanged();
+        };
+        JsonObject fresh = event2.deepCopy();
+        fresh.addProperty("dialogToken", "fresh-retry-token");
+        assertTrue(queue2.handle(fresh.toString()));
+        env2.drain();
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT_FOR_SESSION, ReviewQueue.Decision.DECLINE), env2.responses);
+        assertEquals(List.of("first-token", "fresh-retry-token"), env2.tokens);
     }
 
     @Test
@@ -503,7 +825,9 @@ public class ReviewQueueTest {
         assertTrue(deadlineAt >= before + 170_000L && deadlineAt <= System.currentTimeMillis() + 185_000L);
 
         event.addProperty("dialogToken", "retry-token");
-        assertFalse(queue.handle(event.toString()));
+        assertTrue(queue.handle(event.toString()));
+        assertEquals(2, env.fallbacks.size());
+        assertEquals(deadlineAt, deadlineOf(env.fallbacks.get(1)));
     }
 
     @Test
@@ -629,7 +953,10 @@ public class ReviewQueueTest {
             assertTrue(fallback.getAsJsonObject("payload").getAsJsonObject("params").has("deadlineAt"));
 
             event.addProperty("dialogToken", "replayed-token");
-            assertFalse("Replayed fallback key should pass straight to webview", queue.handle(event.toString()));
+            assertTrue("Replayed fallback key should forward with original deadline", queue.handle(event.toString()));
+            assertEquals(2, env.fallbacks.size());
+            assertEquals(deadlineOf(env.fallbacks.get(0)), deadlineOf(env.fallbacks.get(1)));
+            assertTrue(env.buttons.isEmpty());
         }
 
         FakeEnv unsavedEnv = new FakeEnv(root);
@@ -640,7 +967,9 @@ public class ReviewQueueTest {
         unsavedEnv.drain();
         assertTrue(unsavedEnv.responses.isEmpty());
         assertEquals(1, unsavedEnv.fallbacks.size());
-        assertFalse(unsavedQueue.handle(unsavedEvent.toString()));
+        assertTrue(unsavedQueue.handle(unsavedEvent.toString()));
+        assertEquals(2, unsavedEnv.fallbacks.size());
+        assertEquals(deadlineOf(unsavedEnv.fallbacks.get(0)), deadlineOf(unsavedEnv.fallbacks.get(1)));
     }
 
     @Test
@@ -698,6 +1027,13 @@ public class ReviewQueueTest {
                 assertFalse("Blank key " + key + " in " + resource, value.isBlank());
             }
         }
+    }
+
+    private static long deadlineOf(String eventJson) {
+        return JsonParser.parseString(eventJson).getAsJsonObject()
+                .getAsJsonObject("payload")
+                .getAsJsonObject("params")
+                .get("deadlineAt").getAsLong();
     }
 
     private static JsonArray arrayOf(JsonObject change) {
