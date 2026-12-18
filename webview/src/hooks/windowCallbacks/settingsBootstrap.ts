@@ -8,112 +8,51 @@
 
 import { sendBridgeEvent } from '../../utils/bridge';
 
-const MAX_RETRIES = 30;
+import { BRIDGE_READY_EVENT } from '../../utils/bridgeStartup';
 
-/**
- * Fire the three settings queries to the backend.  Retries up to MAX_RETRIES
- * times (at 100 ms intervals) if window.sendToJava is not yet available.
- */
-export const startInitialSettingsRequest = (): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
+const preloaded = new Set<string>();
+const scheduled = new Map<string, () => void>();
 
-  let settingsRetryCount = 0;
-  const requestInitialSettings = () => {
-    if (typeof window === 'undefined') {
-      return;
-    }
+function scheduleRequest(type: string) {
+  if (typeof window === 'undefined' || scheduled.has(type) || preloaded.delete(type)) return;
+  let attempts = 0;
+  let timer: number;
+  const cancel = () => {
+    window.clearTimeout(timer);
+    window.removeEventListener(BRIDGE_READY_EVENT, check);
+    window.removeEventListener('pagehide', cancel);
+    scheduled.delete(type);
+  };
+  const check = () => {
+    window.clearTimeout(timer);
     if (window.sendToJava) {
-      window.sendToJava('get_streaming_enabled:');
-      window.sendToJava('get_send_shortcut:');
-      window.sendToJava('get_auto_open_file_enabled:');
-      window.sendToJava('get_permission_dialog_timeout:');
-    } else {
-      settingsRetryCount++;
-      if (settingsRetryCount < MAX_RETRIES) {
-        setTimeout(requestInitialSettings, 100);
-      }
+      cancel();
+      sendBridgeEvent(type);
+    } else if (++attempts < 30) {
+      timer = window.setTimeout(check, 100);
     }
   };
-  setTimeout(requestInitialSettings, 200);
-};
+  scheduled.set(type, cancel);
+  window.addEventListener(BRIDGE_READY_EVENT, check);
+  window.addEventListener('pagehide', cancel);
+  timer = window.setTimeout(check, 200);
+}
 
-/**
- * Request the active provider configuration.  Retries until sendToJava is
- * available.
- */
-export const startActiveProviderRequest = (): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
+export function cancelSettingsRequests() {
+  scheduled.forEach(cancel => cancel());
+  preloaded.clear();
+}
 
-  let retryCount = 0;
-  const requestActiveProvider = () => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-    if (window.sendToJava) {
-      sendBridgeEvent('get_active_provider');
-    } else {
-      retryCount++;
-      if (retryCount < MAX_RETRIES) {
-        setTimeout(requestActiveProvider, 100);
-      }
-    }
-  };
-  setTimeout(requestActiveProvider, 200);
-};
+export function startInitialSettingsRequest() {
+  scheduleRequest('get_streaming_enabled');
+  scheduleRequest('get_send_shortcut');
+  scheduleRequest('get_auto_open_file_enabled');
+  scheduleRequest('get_permission_dialog_timeout');
+}
 
-/**
- * Request the current permission mode from the backend.
- */
-export const startModeRequest = (): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  let modeRetryCount = 0;
-  const requestMode = () => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-    if (window.sendToJava) {
-      sendBridgeEvent('get_mode');
-    } else {
-      modeRetryCount++;
-      if (modeRetryCount < MAX_RETRIES) {
-        setTimeout(requestMode, 100);
-      }
-    }
-  };
-  setTimeout(requestMode, 200);
-};
-
-/**
- * Request the thinking-enabled setting from the backend.
- */
-export const startThinkingEnabledRequest = (): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  let thinkingRetryCount = 0;
-  const requestThinkingEnabled = () => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-    if (window.sendToJava) {
-      sendBridgeEvent('get_thinking_enabled');
-    } else {
-      thinkingRetryCount++;
-      if (thinkingRetryCount < MAX_RETRIES) {
-        setTimeout(requestThinkingEnabled, 100);
-      }
-    }
-  };
-  setTimeout(requestThinkingEnabled, 200);
-};
+export const startActiveProviderRequest = () => scheduleRequest('get_active_provider');
+export const startModeRequest = () => scheduleRequest('get_mode');
+export const startThinkingEnabledRequest = () => scheduleRequest('get_thinking_enabled');
 
 /**
  * Drain any pending window.__pending* values captured by main.tsx before
@@ -129,30 +68,35 @@ export const drainPendingSettings = (): void => {
 
   if (w.__pendingStreamingEnabled) {
     const pending = w.__pendingStreamingEnabled as string;
+    preloaded.add('get_streaming_enabled');
     delete w.__pendingStreamingEnabled;
     window.updateStreamingEnabled?.(pending);
   }
 
   if (w.__pendingSendShortcut) {
     const pending = w.__pendingSendShortcut as string;
+    preloaded.add('get_send_shortcut');
     delete w.__pendingSendShortcut;
     window.updateSendShortcut?.(pending);
   }
 
   if (w.__pendingAutoOpenFileEnabled) {
     const pending = w.__pendingAutoOpenFileEnabled as string;
+    preloaded.add('get_auto_open_file_enabled');
     delete w.__pendingAutoOpenFileEnabled;
     window.updateAutoOpenFileEnabled?.(pending);
   }
 
   if (w.__pendingPermissionDialogTimeout) {
     const pending = w.__pendingPermissionDialogTimeout as string;
+    preloaded.add('get_permission_dialog_timeout');
     delete w.__pendingPermissionDialogTimeout;
     window.updatePermissionDialogTimeout?.(pending);
   }
 
   if (w.__pendingModeReceived) {
     const pending = w.__pendingModeReceived as string;
+    preloaded.add('get_mode');
     delete w.__pendingModeReceived;
     window.onModeReceived?.(pending);
   }

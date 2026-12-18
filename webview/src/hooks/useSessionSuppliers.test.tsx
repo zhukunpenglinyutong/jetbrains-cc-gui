@@ -302,3 +302,18 @@ describe('session supplier selection', () => {
     expect(window.onSessionSuppliers).toBeUndefined();
   });
 });
+
+it('rejects another session before publishing and bounds corrective reloads', async () => {
+  const publish = vi.fn();
+  window.addEventListener('session-supplier-snapshot', publish);
+  try {
+    renderHook(() => useSessionSuppliers('claude', false));
+    await waitFor(() => expect(bridge).toHaveBeenCalledTimes(1));
+    reply({ sessionId: 'other' });
+    reply({ sessionId: 'other' });
+    expect(publish).not.toHaveBeenCalled();
+    expect(bridge).toHaveBeenCalledTimes(2);
+  } finally {
+    window.removeEventListener('session-supplier-snapshot', publish);
+  }
+});

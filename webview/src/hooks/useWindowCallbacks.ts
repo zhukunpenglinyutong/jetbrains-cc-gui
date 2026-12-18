@@ -16,6 +16,7 @@ import type { AskUserQuestionRequest } from '../components/AskUserQuestionDialog
 import type { PlanApprovalRequest } from '../components/PlanApprovalDialog';
 import type { RewindRequest } from '../components/RewindDialog';
 import type { RestoredSessionTitle } from '../contexts/SessionContext';
+import { cancelSettingsRequests } from './windowCallbacks/settingsBootstrap';
 import { registerWindowCallbacks } from './windowCallbacks/registerCallbacks';
 import type {
   SteerCallbacksApi,
@@ -195,7 +196,11 @@ export function useWindowCallbacks(options: UseWindowCallbacksOptions): void {
   useEffect(() => {
     // Callbacks are registered once on mount; re-registration would cause duplicate handlers.
     // Options object reference is intentionally excluded from deps.
-    return registerWindowCallbacks(options, tRef, setHistoryRenderCommitEpoch);
+    const disposeCallbacks = registerWindowCallbacks(options, tRef, setHistoryRenderCommitEpoch);
+    return () => {
+      cancelSettingsRequests();
+      disposeCallbacks();
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // This signal means only that React committed the restored message tree. Native OSR
