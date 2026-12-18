@@ -118,15 +118,20 @@ export function useCodexNativeCatalog(
       const pending = pendingRef.current.get(envelope.requestType);
       if (!pending || pending.requestId !== envelope.requestId
           || (cwd && envelope.cwd && cwd !== envelope.cwd)) return;
+      let failed = Boolean(envelope.error);
       if (envelope.error) setError(envelope.error);
       const rows = records(envelope.data);
       if (envelope.requestType === 'codex_native_list_skills') {
         const errors = rows.flatMap((row) => records(row.errors)).map((entry) => entry.message).filter(Boolean);
-        if (errors.length) setError(errors.join('\n'));
+        if (errors.length) {
+          failed = true;
+          setError(errors.join('\n'));
+        }
       }
       pending.rows.push(...(envelope.requestType === 'codex_native_list_skills'
         ? rows.flatMap((entry) => Array.isArray(entry.skills) ? records(entry.skills) : [entry]) : rows));
-      if (!envelope.error && envelope.nextCursor != null) {
+      if (!failed && envelope.nextCursor != null) {
+        failed = true;
         if (pending.cursors.has(envelope.nextCursor)) {
           setError('Native catalog repeated its pagination cursor');
         } else if (pending.cursors.size >= 100) {
@@ -141,7 +146,7 @@ export function useCodexNativeCatalog(
       pendingRef.current.delete(envelope.requestType);
       clearTimeout(pending.timeout);
       if (envelope.requestType === 'codex_native_list_models') setModels(pending.rows);
-      if (envelope.requestType === 'codex_native_list_skills') setSkills(pending.rows);
+      if (!failed && envelope.requestType === 'codex_native_list_skills') setSkills(pending.rows);
       if (envelope.requestType === 'codex_native_mcp_status') setMcpServers(pending.rows);
       setLoading(pendingRef.current.size > 0);
       if (envelope.requestType === 'codex_native_mcp_reload' && !envelope.error) refresh();

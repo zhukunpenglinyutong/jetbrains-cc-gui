@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Skill, SkillsConfig, SkillScope, SkillFilter, SkillEnabledFilter } from '../../types/skill';
-import { sendToJava } from '../../utils/bridge';
+import { sendBridgeEvent, sendToJava } from '../../utils/bridge';
 import { SkillHelpDialog } from './SkillHelpDialog';
 import { SkillConfirmDialog } from './SkillConfirmDialog';
 import { SkillToolbar } from './SkillToolbar';
@@ -57,17 +57,39 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
   const isCodex = currentProvider === 'codex';
   const nativeCatalog = useCodexNativeCatalog(currentProvider, '', isCodex, 'skills');
 
+  const translate = useRef(t);
+  translate.current = t;
+  const pending = useRef<string | null>(null);
+  const refreshRequested = useRef(false);
+  const timeout = useRef<number | undefined>(undefined);
+  const finish = useCallback((ok: boolean) => {
+    window.clearTimeout(timeout.current);
+    pending.current = null;
+    setLoading(false);
+    if (!ok) addToast(translate.current('toast.operationFailed'), 'error');
+    else if (refreshRequested.current) addToast(translate.current('skills.refreshed'), 'success');
+    refreshRequested.current = false;
+  }, [addToast]);
+
   const loadSkills = useCallback(() => {
     setLoading(true);
-    if (isCodex) nativeCatalog.refresh();
-    else sendToJava('get_all_skills', {});
-  }, [isCodex, nativeCatalog.refresh]);
+    if (isCodex) {
+      nativeCatalog.refresh();
+      return;
+    }
+    window.clearTimeout(timeout.current);
+    const requestId = crypto.randomUUID();
+    pending.current = requestId;
+    timeout.current = window.setTimeout(() => finish(false), 15000);
+    if (!sendBridgeEvent('get_all_skills', JSON.stringify({ requestId }))) finish(false);
+  }, [isCodex, nativeCatalog.refresh, finish]);
 
   useEffect(() => {
     if (!isCodex) return;
     setSkills(projectNativeSkills(nativeCatalog.skills));
     setLoading(nativeCatalog.loading);
-  }, [isCodex, nativeCatalog.skills, nativeCatalog.loading]);
+    if (!nativeCatalog.loading && (refreshRequested.current || nativeCatalog.error)) finish(!nativeCatalog.error);
+  }, [isCodex, nativeCatalog.skills, nativeCatalog.loading, nativeCatalog.error, finish]);
 
   // Enable/disable toggle state machine
   const { togglingSkills, handleToggle, handleToggleResult } = useSkillToggle(currentProvider, loadSkills, addToast);
@@ -88,13 +110,17 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     window.updateSkills = (jsonStr: string) => {
       if (isCodex) return;
       try {
-        const data: SkillsConfig = JSON.parse(jsonStr);
+        const data: SkillsConfig & { requestId?: string; ok?: boolean } = JSON.parse(jsonStr);
+        if (!pending.current || (data.requestId && data.requestId !== pending.current)) return;
+        if (data.ok === false || !data.global || !data.local
+          || (!data.requestId && !Object.keys(data.global).length && !Object.keys(data.local).length)) {
+          finish(false);
+          return;
+        }
         setSkills(data);
-        setLoading(false);
-
-      } catch (error) {
-        console.error('[SkillsSettings] Failed to parse skills:', error);
-        setLoading(false);
+        finish(true);
+      } catch {
+        if (pending.current) finish(false);
       }
     };
 
@@ -152,6 +178,9 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     document.addEventListener('click', handleClickOutside);
 
     return () => {
+      window.clearTimeout(timeout.current);
+      pending.current = null;
+      refreshRequested.current = false;
       window.updateSkills = undefined;
       window.skillImportResult = undefined;
       window.skillDeleteResult = undefined;
@@ -160,16 +189,10 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     };
   }, [isCodex, loadSkills, addToast, handleToggleResult]);
 
-  // Auto-refresh when provider changes (skip initial mount — handled by init useEffect above)
-  const isInitialMount = useRef(true);
   useEffect(() => {
-    if (isInitialMount.current) {
-      isInitialMount.current = false;
-      return;
-    }
     setCurrentFilter('all');
-    loadSkills();
-  }, [currentProvider, loadSkills]);
+    if (!isCodex) setSkills({ global: {}, local: {}, user: {}, repo: {} });
+  }, [currentProvider, isCodex]);
 
   // Toggle expand state (accordion behavior)
   const toggleExpand = (skillId: string) => {
@@ -182,8 +205,8 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
 
   // Refresh
   const handleRefresh = () => {
+    refreshRequested.current = true;
     loadSkills();
-    addToast(t('skills.refreshed'), 'success');
   };
 
   // Import Skill
