@@ -54,6 +54,7 @@ function messageText(content: string, references?: Record<string, string>): stri
     const parts: string[] = [];
     let cursor = 0;
     for (let at = input.indexOf('@'); at !== -1; at = input.indexOf('@', at + 1)) {
+      if (at > 0 && /[a-zA-Z0-9._%+\-]/.test(input[at - 1])) continue;
       const display = paths.find(path => path && input.startsWith(path, at + 1)
         && (at + 1 + path.length === input.length || /\s/.test(input[at + 1 + path.length])));
       if (!display) continue;
