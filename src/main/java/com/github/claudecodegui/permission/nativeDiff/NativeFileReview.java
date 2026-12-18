@@ -143,7 +143,7 @@ public final class NativeFileReview {
                 result.addProperty("decision", decision.wireValue());
                 JsonObject response = context.getCodexSDKBridge().respondCodexInteraction(
                         FilePreview.text(event, "channelId"),
-                        root.toString(),
+                        root == null ? "" : root.toString(),
                         FilePreview.text(event, "interactionKey"),
                         FilePreview.text(event, "dialogToken"),
                         result);
