@@ -544,7 +544,7 @@ const MARKER_RE = /^\[(MESSAGE_START|STREAM_START|STREAM_END|MESSAGE_END|SESSION
 
 /** Protocol lines only: markers and the final bare-JSON payload. */
 function protocolLines(stdout) {
-  return stdout.split('\n').filter((l) => MARKER_RE.test(l) || l.startsWith('{'));
+  return stdout.split(/\r?\n/).filter((l) => MARKER_RE.test(l) || l.startsWith('{'));
 }
 
 function markers(stdout, name) {

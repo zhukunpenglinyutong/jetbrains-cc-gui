@@ -1492,10 +1492,16 @@ test('compaction flushes held text before the row and accepts identical text in 
         processStreamEvent({ event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } }, state);
       }
     });
-    assert.deepEqual(before, ['[CONTENT_DELTA] "a"\n', '[CONTENT_DELTA] "b"\n']);
-    assert.deepEqual(captureStdout(() => prepareMessageOutput(row, state)), ['[CONTENT_DELTA] "abc"\n']);
+    assert.deepEqual(before.map(line => line.trim()), ['[CONTENT_DELTA] "a"', '[CONTENT_DELTA] "b"']);
+    assert.deepEqual(
+      captureStdout(() => prepareMessageOutput(row, state)).map(line => line.trim()),
+      ['[CONTENT_DELTA] "abc"'],
+    );
     const next = { type: 'assistant', message: { id: 'next', content: 'ababc' } };
-    assert.deepEqual(captureStdout(() => processMessageContent(next, state)), ['[CONTENT_DELTA] "ababc"\n']);
+    assert.deepEqual(
+      captureStdout(() => processMessageContent(next, state)).map(line => line.trim()),
+      ['[CONTENT_DELTA] "ababc"'],
+    );
   }
 });
 
