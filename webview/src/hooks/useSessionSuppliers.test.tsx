@@ -303,6 +303,18 @@ describe('session supplier selection', () => {
   });
 });
 
+it('coalesces manual refreshes while a corrective supplier read is in flight', async () => {
+  const { result } = renderHook(() => useSessionSuppliers('codex', false));
+  await waitFor(() => expect(bridge).toHaveBeenCalledTimes(1));
+  reply({ sessionId: 'another' });
+  expect(bridge).toHaveBeenCalledTimes(2);
+  act(() => result.current.refresh());
+  reply({ supplierId: 'b' });
+  expect(result.current.supplierId).toBe('b');
+  expect(result.current.pending).toBe(false);
+  expect(bridge).toHaveBeenCalledTimes(2);
+});
+
 it('rejects another session before publishing and bounds corrective reloads', async () => {
   const publish = vi.fn();
   window.addEventListener('session-supplier-snapshot', publish);
