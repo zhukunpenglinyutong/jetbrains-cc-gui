@@ -22,6 +22,9 @@ export function registerHistoryPageCallbacks({
     turnAtStart: number;
     sequenceAtStart: number;
     batches: ClaudeMessage[][];
+    indexed: Map<number, string>;
+    chunkInfo: Map<string, { batch: string; count: number; received: number }>;
+    receivedChars: number;
     chunks: Map<string, string[]>;
     timeoutId: ReturnType<typeof setTimeout>;
   }>();
@@ -64,6 +67,9 @@ export function registerHistoryPageCallbacks({
         turnAtStart: turnIdCounterRef.current,
         sequenceAtStart: window.__minAcceptedUpdateSequence ?? 0,
         batches: [],
+        indexed: new Map(),
+        chunkInfo: new Map(),
+        receivedChars: 0,
         chunks: new Map(),
         timeoutId: setTimeout(() => {
           failCodexHistoryPage(info.pageId, 'Timed out while loading the Codex history page');
@@ -75,31 +81,69 @@ export function registerHistoryPageCallbacks({
     }
   };
 
-  window.appendCodexHistoryPageBatch = (pageId: string, json: string) => {
+  window.appendCodexHistoryPageBatch = (pageId, json, batchIndex) => {
     const pending = pendingCodexHistoryPages.get(pageId);
     if (!pending) return;
+    const index = batchIndex === undefined ? pending.batches.length : Number(batchIndex);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 100000) {
+      failCodexHistoryPage(pageId, 'Invalid Codex history batch index');
+      return;
+    }
+    const previous = pending.indexed.get(index);
+    if (previous !== undefined) {
+      if (previous !== json) failCodexHistoryPage(pageId, 'Conflicting Codex history batch');
+      return;
+    }
     try {
+      pending.receivedChars += json.length;
+      if (pending.receivedChars > 64 * 1024 * 1024) throw new Error('Page too large');
       const batch = JSON.parse(json) as ClaudeMessage[];
-      if (Array.isArray(batch) && batch.length > 0) {
-        pending.batches.push(batch);
-      }
-    } catch (error) {
-      console.error('[Frontend] Failed to parse Codex history page batch:', error);
+      if (!Array.isArray(batch)) throw new Error('Invalid batch');
+      pending.batches[index] = batch;
+      pending.indexed.set(index, json);
+    } catch {
       failCodexHistoryPage(pageId, 'Failed to parse the Codex history page');
     }
   };
 
-  window.appendCodexHistoryPageChunk = (pageId, chunk, transferId, isFinal) => {
+  window.appendCodexHistoryPageChunk = (pageId, chunk, transferId, isFinal, batchIndex, chunkIndex, chunkCount) => {
     const pending = pendingCodexHistoryPages.get(pageId);
     if (!pending || !transferId) return;
     const chunks = pending.chunks.get(transferId) ?? [];
-    chunks.push(chunk);
-    if (isFinal !== true && isFinal !== 'true') {
-      pending.chunks.set(transferId, chunks);
+    const index = chunkIndex === undefined ? chunks.length : Number(chunkIndex);
+    const count = Number(chunkCount);
+    let info = pending.chunkInfo.get(transferId);
+    if (batchIndex !== undefined) {
+      if (!Number.isSafeInteger(count) || count <= 0 || count > 100000 || !Number.isSafeInteger(index)
+        || index < 0 || index >= count || (isFinal === true || isFinal === 'true') !== (index === count - 1)
+        || (info && (info.batch !== batchIndex || info.count !== count))) {
+        failCodexHistoryPage(pageId, 'Invalid Codex history fragment');
+        return;
+      }
+      info ??= { batch: batchIndex, count, received: 0 };
+      pending.chunkInfo.set(transferId, info);
+    } else if (info) {
+      failCodexHistoryPage(pageId, 'Mixed Codex history fragment formats');
       return;
     }
+    if (chunks[index] !== undefined) {
+      if (chunks[index] !== chunk) failCodexHistoryPage(pageId, 'Conflicting Codex history fragment');
+      return;
+    }
+    pending.receivedChars += chunk.length;
+    if (pending.receivedChars > 64 * 1024 * 1024) {
+      failCodexHistoryPage(pageId, 'Codex history page too large');
+      return;
+    }
+    chunks[index] = chunk;
+    pending.chunks.set(transferId, chunks);
+    if (info) info.received++;
+    if (info ? info.received !== count : !(isFinal === true || isFinal === 'true')) return;
+    const json = chunks.join('');
+    pending.receivedChars -= json.length;
     pending.chunks.delete(transferId);
-    window.appendCodexHistoryPageBatch?.(pageId, chunks.join(''));
+    pending.chunkInfo.delete(transferId);
+    window.appendCodexHistoryPageBatch?.(pageId, json, batchIndex);
   };
 
   window.completeCodexHistoryPage = (json: string) => {
@@ -132,6 +176,11 @@ export function registerHistoryPageCallbacks({
         return;
       }
 
+      const { batchCount } = info;
+      if (batchCount !== undefined && (batchCount !== pending.indexed.size || batchCount !== pending.batches.length)) {
+        failCodexHistoryPage(info.pageId, 'Incomplete Codex history page. Please retry.');
+        return;
+      }
       const pageMessages = pending.batches.flat();
       if (pending.chunks.size > 0 || (info.loadedMessageCount != null && pageMessages.length !== info.loadedMessageCount)) {
         failCodexHistoryPage(info.pageId, 'Incomplete Codex history page. Please retry.');

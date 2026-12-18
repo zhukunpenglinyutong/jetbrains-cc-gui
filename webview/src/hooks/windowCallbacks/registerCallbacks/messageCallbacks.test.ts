@@ -245,6 +245,25 @@ it('reuses the unchanged trailing row on an identical snapshot', () => {
 });
 
 describe('native Codex opaque history pages', () => {
+  it('orders numbered batches, deduplicates identical retries and rejects gaps', () => {
+    const harness = createHarness('s1');
+    harness.provider.current = 'codex';
+    const page = { pageId: 'indexed', sessionId: 's1', mode: 'replace', source: 'native', batchCount: 2,
+      cursor: null, hasMore: false, loadedMessageCount: 2 };
+    const batch = (id: string) => JSON.stringify([{ type: 'user', content: id, raw: { uuid: id } }]);
+    window.beginCodexHistoryPage?.(JSON.stringify(page));
+    window.appendCodexHistoryPageBatch?.('indexed', batch('second'), '1');
+    window.appendCodexHistoryPageBatch?.('indexed', batch('second'), '1');
+    window.appendCodexHistoryPageBatch?.('indexed', batch('first'), '0');
+    window.completeCodexHistoryPage?.(JSON.stringify(page));
+    expect(harness.getMessages().map(message => message.content)).toEqual(['first', 'second']);
+    const missing = { ...page, pageId: 'missing' };
+    window.beginCodexHistoryPage?.(JSON.stringify(missing));
+    window.appendCodexHistoryPageBatch?.('missing', batch('bad'), '1');
+    window.appendCodexHistoryPageBatch?.('missing', batch('bad'), '1');
+    window.completeCodexHistoryPage?.(JSON.stringify(missing));
+    expect(harness.getMessages().map(message => message.content)).toEqual(['first', 'second']);
+  });
   it('restores the native thread name when the history page commits', () => {
     const harness = createHarness('s1');
     harness.provider.current = 'codex';

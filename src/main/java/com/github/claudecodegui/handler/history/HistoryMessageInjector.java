@@ -2076,7 +2076,7 @@ public class HistoryMessageInjector {
         int batchCount = 0;
         int largestBatchChars = 0;
         for (List<JsonObject> batch : HistoryPayloadSplitter.partitionHistoryMessages(page.messages)) {
-            largestBatchChars = Math.max(largestBatchChars, sendCodexHistoryPageBatch(gson, pageId, batch));
+            largestBatchChars = Math.max(largestBatchChars, sendCodexHistoryPageBatch(gson, pageId, batch, batchCount));
             batchCount++;
         }
 
@@ -2101,6 +2101,7 @@ public class HistoryMessageInjector {
             pageInfo.add("requestCursor", page.requestCursor);
             pageInfo.addProperty("hasMore", page.partial);
         }
+        pageInfo.addProperty("batchCount", batchCount);
         pageInfo.addProperty("loadedMessageCount", page.messages.size());
         pageInfo.addProperty("cursorReset", page.cursorReset);
         context.callJavaScript("completeCodexHistoryPage", context.escapeJs(gson.toJson(pageInfo)));
@@ -2132,11 +2133,11 @@ public class HistoryMessageInjector {
         context.callJavaScript("codexHistoryPageError", context.escapeJs(new Gson().toJson(error)));
     }
 
-    private int sendCodexHistoryPageBatch(Gson gson, String pageId, List<JsonObject> batch) {
+    private int sendCodexHistoryPageBatch(Gson gson, String pageId, List<JsonObject> batch, int batchIndex) {
         String batchJson = gson.toJson(batch);
         String escapedBatch = JsUtils.escapeJs(batchJson);
         if (escapedBatch.length() <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT) {
-            context.callJavaScript("appendCodexHistoryPageBatch", pageId, escapedBatch);
+            context.callJavaScript("appendCodexHistoryPageBatch", pageId, escapedBatch, String.valueOf(batchIndex));
             return escapedBatch.length();
         }
 
@@ -2150,7 +2151,8 @@ public class HistoryMessageInjector {
                     pageId,
                     escapedChunk,
                     transferId,
-                    String.valueOf(i == chunks.size() - 1));
+                    String.valueOf(i == chunks.size() - 1), String.valueOf(batchIndex),
+                    String.valueOf(i), String.valueOf(chunks.size()));
             largestChunkChars = Math.max(largestChunkChars, escapedChunk.length());
         }
         return largestChunkChars;
