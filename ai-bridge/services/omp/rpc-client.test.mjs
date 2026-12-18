@@ -138,7 +138,8 @@ test('close without a grace period waits for omp to finish what it still does', 
 });
 
 test('close with a grace period kills an omp that is still busy', async () => {
-  const omp = fakeOmp({ onClose: [{ delay: 300 }] });
+  // Windows starts taskkill asynchronously. Keep the fake busy past process startup.
+  const omp = fakeOmp({ onClose: [{ delay: 10_000 }] });
   const client = omp.createClient();
   try {
     await client.start();

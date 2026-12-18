@@ -8,6 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import test from 'node:test';
 
 import { safeKillProcess } from './process-manager.js';
@@ -18,14 +19,24 @@ import { safeKillProcess } from './process-manager.js';
  * exits when its stdin reaches EOF - exactly like a dockerised MCP server
  * whose CLI client closed the stream (which makes --rm fire).
  */
-function spawnStdinDrivenChild() {
-  return spawn(process.execPath, ['-e', `
+async function spawnStdinDrivenChild() {
+  const child = spawn(process.execPath, ['-e', `
     process.on('SIGTERM', () => { /* ignore: mimic docker client dying */ });
     process.stdin.on('end', () => process.exit(0));
     process.stdin.on('data', () => { /* keep reading */ });
+    process.stdout.write('ready');
     // Stay alive until stdin EOF
     setInterval(() => {}, 1000);
   `], { stdio: ['pipe', 'pipe', 'pipe'] });
+  // Measure EOF handling only after the child has installed its stdin listeners.
+  try {
+    const [ready] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(10000) });
+    assert.equal(ready.toString(), 'ready');
+    return child;
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
 }
 
 /**
@@ -43,7 +54,7 @@ function waitForExit(child, timeoutMs) {
 }
 
 test('safeKillProcess closes stdin so stdin-driven children exit gracefully', async () => {
-  const child = spawnStdinDrivenChild();
+  const child = await spawnStdinDrivenChild();
   assert.ok(child.stdin, 'child should have a piped stdin');
 
   const exited = waitForExit(child, 10000);
@@ -60,14 +71,14 @@ test('safeKillProcess is a no-op for null/already-dead children', async () => {
   safeKillProcess(null, 'null-server');
 
   // stdin already destroyed must not throw
-  const child = spawnStdinDrivenChild();
+  const child = await spawnStdinDrivenChild();
   child.stdin.destroy();
   safeKillProcess(child, 'dead-server');
   assert.ok(true);
 });
 
 test('safeKillProcess is idempotent when called twice', async () => {
-  const child = spawnStdinDrivenChild();
+  const child = await spawnStdinDrivenChild();
   const exited = waitForExit(child, 10000);
   safeKillProcess(child, 'double-server');
   safeKillProcess(child, 'double-server');

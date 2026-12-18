@@ -4521,11 +4521,14 @@ test('Story 012 AC-2: isTurnActivityLive detects parent DB/WAL, brain transcript
   );
   const { isTurnActivityLive } = messageService;
 
+  // Keep ignored parent repositories from hiding the temporary workspace from Git.
+  const previousCeiling = process.env.GIT_CEILING_DIRECTORIES;
   const tempCliHome = mkdtempSync(join(tmpdir(), 'gemini-turn-activity-home-'));
   const tempWorkCwd = mkdtempSync(join(tmpdir(), 'gemini-turn-activity-work-'));
   const convId = '12345678-1234-4234-8234-123456789012';
 
   try {
+    process.env.GIT_CEILING_DIRECTORIES = tmpdir();
     const convDir = join(tempCliHome, '.gemini', 'antigravity-cli', 'conversations');
     const brainLogsDir = join(tempCliHome, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'logs');
     const brainTasksDir = join(tempCliHome, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'tasks');
@@ -4674,6 +4677,8 @@ test('Story 012 AC-2: isTurnActivityLive detects parent DB/WAL, brain transcript
       'rejects invalid sessionId path traversal attempts'
     );
   } finally {
+    if (previousCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+    else process.env.GIT_CEILING_DIRECTORIES = previousCeiling;
     rmSync(tempCliHome, { recursive: true, force: true });
     rmSync(tempWorkCwd, { recursive: true, force: true });
   }
@@ -4685,7 +4690,7 @@ test('Story 012 AC-2: reapHungTurn defers killing agy when workCwd files are mod
     const { stdout, timedOut } = await runService({
       mode: 'tool-cwd-activity',
       cwd: tempWorkDir,
-      extraEnv: { GEMINI_IDLE_REAP_MINUTES: '0.05' }, // 3.0s window
+      extraEnv: { GEMINI_IDLE_REAP_MINUTES: '0.05', GIT_CEILING_DIRECTORIES: tmpdir() }, // 3.0s window
       timeoutMs: 8000,
     });
 
@@ -4704,7 +4709,7 @@ test('reapHungTurn stops deferring on project file changes after two silent wind
     const { stdout, timedOut } = await runService({
       mode: 'cwd-churn-hang',
       cwd: tempWorkDir,
-      extraEnv: { GEMINI_IDLE_REAP_MINUTES: '0.05' }, // 3.0s window
+      extraEnv: { GEMINI_IDLE_REAP_MINUTES: '0.05', GIT_CEILING_DIRECTORIES: tmpdir() }, // 3.0s window
       timeoutMs: 20000,
     });
     const elapsedMs = Date.now() - startedAt;
