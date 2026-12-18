@@ -189,6 +189,14 @@ describe('useMessageProcessing', () => {
     expect(result.current.getContentBlocks(message).at(-1)).toEqual({ type: 'text', text: 'The visible reply' });
   });
 
+  it('keeps restored replies apart when only the Claude boundary was saved', () => {
+    const before = makeMessage('assistant', 'before');
+    const after = makeMessage('assistant', 'after');
+    const messages = [before, makeMessage('system', '', { raw: { subtype: 'compact_boundary' } }), after];
+    const { result } = renderHook(() => useMessageProcessing({ messages, currentSessionId: 't', t }));
+    expect(result.current.mergedMessages).toEqual([before, after]);
+  });
+
   it('keeps summary-less native compaction boundaries between assistant fragments', () => {
     const messages = [makeMessage('assistant', 'before'),
       makeMessage('assistant', '', { raw: { uuid: 'cmp', isCompactSummary: true,

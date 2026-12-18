@@ -62,8 +62,16 @@ public class MessageJsonConverter {
         ClaudeSession.Message assistant = null;
         for (int i = messages.size() - 1; i >= 0; i--) {
             ClaudeSession.Message message = messages.get(i);
-            // Persisted summaries can use either role and never own live deltas.
-            if (message.raw != null && new JsonPrimitive(true).equals(message.raw.get("isCompactSummary"))) {
+            if (message.type == ClaudeSession.Message.Type.SYSTEM && MessageParser.isCompactBoundaryRaw(message.raw)) {
+                break;
+            }
+            if (MessageParser.isCompactSummaryRaw(message.raw)) {
+                // Claude partial summaries also carry summarizeMetadata, without the native checkpoint flag.
+                boolean nativeCheckpoint = message.raw.get("summarizeMetadata") instanceof JsonObject metadata
+                        && new JsonPrimitive(true).equals(metadata.get("native"));
+                if (message.type == ClaudeSession.Message.Type.USER && !nativeCheckpoint) {
+                    break;
+                }
                 continue;
             }
             if (message.type == ClaudeSession.Message.Type.ASSISTANT) {

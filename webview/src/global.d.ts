@@ -874,6 +874,13 @@ interface Window {
   onBlockReset?: () => void;
 
   /**
+   * Compaction boundary callback - fired when a compaction splits the live
+   * assistant transcript. Deltas before it close the previous assistant row;
+   * deltas after it begin a new row following the compaction rows.
+   */
+  onCompactionBoundary?: () => void;
+
+  /**
    * Stream end callback - called when streaming ends
    */
   onStreamEnd?: (sequence?: string | number) => void;
@@ -998,7 +1005,7 @@ interface Window {
   __messageBaseIndex?: number;
   /** Cancel the pending deferred updateMessages (set by messageCallbacks, called by stream lifecycle guards). */
     __cancelPendingUpdateMessages?: () => void;
-    /** Commit the pending complete transcript before native stream finalization. */
+    /** Commit the complete transcript before a stream boundary can discard buffered text. */
     __flushPendingUpdateMessages?: () => void;
 
   /**

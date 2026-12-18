@@ -9,10 +9,14 @@
 import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
 import { parseRawMessage } from '../../utils/rawMessage';
-import { findLatestConversationTurnStart, findStreamingAssistantIndex, isSteeredUserMessage, isToolResultOnlyUserMessage } from '../../utils/turnScope';
+import {
+  findLatestConversationTurnStart, findStreamingAssistantIndex, getStreamingTurnRole,
+  isCompactionRow, isSteeredUserMessage, isToolResultOnlyUserMessage,
+} from '../../utils/turnScope';
 import {
   getRawBlocks,
   mergeRawBlocksDuringStreaming,
+  mergeRawBlocksForFinalization,
   setRawBlocks,
   structuralBlockKey,
 } from './rawMessageBlocks';
@@ -542,10 +546,51 @@ const getSteerOrderTimestampMs = (message: ClaudeMessage): number | undefined =>
   return Math.min(created, block);
 };
 
-/**
- * Preserve the identity (timestamp / uuid) of the last assistant message
- * across list updates.
- */
+function hasCompactionInTurn(messages: ClaudeMessage[], turnId: number): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i];
+    if (isCompactionRow(row) || (row.__compactClosed && row.__turnId === turnId)) return true;
+    if (getStreamingTurnRole(row) === 'user') break;
+  }
+  return false;
+}
+
+export function reconcileCompactionRows(prev: ClaudeMessage[], rows: ClaudeMessage[], turnId: number, source: 'full' | 'tail') {
+  const afterCompaction = hasCompactionInTurn(prev, turnId);
+  // Only full snapshots omit local steer bubbles. Tails have already been spliced into the visible list.
+  const previousRows = afterCompaction && source === 'full' && prev.some(isWebviewOnlySteerRow)
+    ? prev.filter(row => !isWebviewOnlySteerRow(row)) : prev;
+  let next = rows;
+  let beforeBoundary = false;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (isCompactionRow(row)) {
+      beforeBoundary = true;
+      continue;
+    }
+    const role = getStreamingTurnRole(row);
+    if (role === 'user') break;
+    if (role !== 'assistant' || row.__compactClosed) continue;
+    const previous = previousRows[i];
+    if (previous === row && !beforeBoundary) continue;
+    // The boundary callback can precede its snapshot. Keep the old slot closed until the snapshot catches up.
+    const sameRow = afterCompaction && previous?.type === 'assistant' && previous.__turnId === turnId;
+    const closed = beforeBoundary || (sameRow && previous.__compactClosed);
+    if (!closed && !sameRow) continue;
+    const raw = sameRow ? mergeRawBlocksForFinalization(previous.raw, row.raw) as ClaudeMessage['raw'] : row.raw;
+    if (!closed && raw === row.raw) continue;
+    if (next === rows) next = rows.slice();
+    next[i] = {
+      ...row,
+      raw,
+      content: sameRow && previous.content?.startsWith(row.content ?? '') ? previous.content : row.content,
+      ...(closed ? { isStreaming: false, __compactClosed: true, __turnId: turnId } : {}),
+    };
+  }
+  return { rows: next, afterCompaction };
+}
+
+/** Preserve the timestamp and UUID only within the same assistant segment. */
 export const preserveLastAssistantIdentity = (
   prevList: ClaudeMessage[],
   nextList: ClaudeMessage[],
@@ -557,10 +602,7 @@ export const preserveLastAssistantIdentity = (
 
   const prevAssistant = prevList[prevAssistantIdx];
   const nextAssistant = nextList[nextAssistantIdx];
-  // Guard: do not merge identity across different streaming turns
-  // Block when either side has __turnId and they differ
-  if ((prevAssistant.__turnId !== undefined || nextAssistant.__turnId !== undefined) &&
-      prevAssistant.__turnId !== nextAssistant.__turnId) {
+  if (prevAssistant.__turnId !== nextAssistant.__turnId || prevAssistant.__compactClosed !== nextAssistant.__compactClosed) {
     return nextList;
   }
   // Without a turn ID only stabilize an in-place update. A new question
@@ -623,12 +665,7 @@ export const preserveStreamingAssistantContent = (
   if (prevAssistant.type !== 'assistant' || nextAssistant.type !== 'assistant') {
     return nextList;
   }
-  if (isCodexMessageSnapshot(nextAssistant)) return nextList;
-
-  // Guard: do not merge content across different streaming turns
-  // Block when either side has __turnId and they differ
-  if ((prevAssistant.__turnId !== undefined || nextAssistant.__turnId !== undefined) &&
-      prevAssistant.__turnId !== nextAssistant.__turnId) {
+  if (isCodexMessageSnapshot(nextAssistant) || prevAssistant.__compactClosed || prevAssistant.__turnId !== nextAssistant.__turnId) {
     return nextList;
   }
 
@@ -885,9 +922,10 @@ export const preserveLatestMessagesOnShrink = (
   const hasStreamingTail = preservedTail.some((msg) => msg.type === 'assistant' && (msg.isStreaming || !!msg.__turnId));
   const hasUserTail = preservedTail.some((msg) => msg.type === 'user');
 
-  // A known prompt or tool result can be ahead of the persisted answer,
-  // even after the streaming marker has been cleared.
-  const awaitingReply = localPromptIndex >= 0 && nextList[nextList.length - 1].type === 'user'
+  // Restored replies have no turn stamp. The cut may be on either side of a summary-less boundary.
+  const last = nextList[nextList.length - 1];
+  const awaitingReply = localPromptIndex >= 0
+    && (last.type === 'user' || isCompactionRow(last) || isCompactionRow(preservedTail[0]))
     && preservedTail.some(msg => msg.type === 'assistant');
   if (provider !== 'codex' && !hasStreamingTail && !hasUserTail && !awaitingReply) {
     return result;
@@ -899,6 +937,13 @@ export const preserveLatestMessagesOnShrink = (
   const prevUserTextCounts = countUserTexts(prevList);
   const nextListAssistantTurnIds = new Set<number>();
   const nextListAssistantTexts = new Set<string>();
+  // Closed rows never match the live continuation they split from.
+  const closedAssistantMatches = new Set<number | string>();
+  const resetAssistantMatches = () => {
+    nextListAssistantTexts.clear();
+    nextListAssistantTurnIds.clear();
+    closedAssistantMatches.clear();
+  };
   const records = preservedTail.some(msg => msg.__interTurn) ? new Set<string>() : undefined;
   const toolEvents = new Map<string, number>();
   // Assistant text is a weak identity — two distinct turns can share short text like "Done." or
@@ -911,28 +956,36 @@ export const preserveLatestMessagesOnShrink = (
   );
   for (let i = 0; i < nextList.length; i++) {
     const msg = nextList[i];
-    // A repeated answer after a steer is a separate visible segment even
+    // A repeated answer after a steer or compaction is a separate segment even
     // though both segments share the same conversation turn.
-    if (getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
-      nextListAssistantTexts.clear();
-      nextListAssistantTurnIds.clear();
+    if (isCompactionRow(msg) || getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
+      resetAssistantMatches();
     }
     if (i > promptIndex) {
       for (const key of getMessageToolEventKeys(msg)) toolEvents.set(key, i + result.length - nextList.length);
     }
     if (msg.type === 'assistant') {
       if (records) for (const key of assistantRecordKeys(msg)) records.add(key);
-      if (typeof msg.__turnId === 'number' && msg.__turnId > 0) {
-        nextListAssistantTurnIds.add(msg.__turnId);
-      }
-      if (i >= assistantTextWindowStart) {
-        const text = getAssistantComparableContent(msg);
-        if (text) nextListAssistantTexts.add(text);
+      // Keep closed pre-compaction segments isolated from post-compaction rows even before the boundary row arrives.
+      if (msg.__compactClosed) {
+        if (typeof msg.__turnId === 'number' && msg.__turnId > 0) closedAssistantMatches.add(msg.__turnId);
+        if (i >= assistantTextWindowStart) {
+          const text = getAssistantComparableContent(msg);
+          if (text) closedAssistantMatches.add(text);
+        }
+      } else {
+        if (typeof msg.__turnId === 'number' && msg.__turnId > 0) nextListAssistantTurnIds.add(msg.__turnId);
+        if (i >= assistantTextWindowStart) {
+          const text = getAssistantComparableContent(msg);
+          if (text) nextListAssistantTexts.add(text);
+        }
       }
     }
   }
 
   const filteredTail = preservedTail.filter((msg) => {
+    // The cut can be in the retained suffix instead of the incoming prefix.
+    if (isCompactionRow(msg)) resetAssistantMatches();
     // One turn can contain several calls with the same label and turn id.
     // Key pure event rows by the call or result they represent.
     const keys = getMessageToolEventKeys(msg);
@@ -962,6 +1015,7 @@ export const preserveLatestMessagesOnShrink = (
       // A later turn can legitimately repeat the exact same answer.
       if (!isToolResultOnlyUserMessage(msg)) {
         nextListAssistantTexts.clear();
+        closedAssistantMatches.clear();
         toolEvents.clear();
         if (getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
           nextListAssistantTurnIds.clear();
@@ -980,15 +1034,13 @@ export const preserveLatestMessagesOnShrink = (
         const ids = assistantRecordKeys(msg);
         if (ids.length) return !ids.some(id => records.has(id));
       }
+      const closed = msg.__compactClosed;
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0
-          && nextListAssistantTurnIds.has(msg.__turnId)) {
+          && (closed ? closedAssistantMatches.has(msg.__turnId) : nextListAssistantTurnIds.has(msg.__turnId))) {
         return false;
       }
       const text = getAssistantComparableContent(msg);
-      if (text && nextListAssistantTexts.has(text)) {
-        return false;
-      }
-      return true;
+      return !text || !(closed ? closedAssistantMatches.has(text) : nextListAssistantTexts.has(text));
     }
     // Preserve all other message types (tool results, notifications, …).
     return true;
@@ -1023,6 +1075,11 @@ export const ensureStreamingAssistantInList = (
     let streamingAssistant: ClaudeMessage | undefined;
     for (let i = prevList.length - 1; i >= 0; i--) {
       if (prevList[i].__turnId === streamingTurnId && prevList[i].type === 'assistant') {
+        // A structural snapshot can precede its boundary callback. Never
+        // re-append a closed row or the placeholder replaced by the boundary.
+        if (prevList[i].__compactClosed || resultList[i]?.__compactClosed) break;
+        if (resultList[i] && isCompactionRow(resultList[i])
+            && !prevList[i].content && !getMessageContentArray(prevList[i]).length) break;
         streamingAssistant = prevList[i];
         break;
       }
@@ -1033,7 +1090,7 @@ export const ensureStreamingAssistantInList = (
     // no __turnId). Identical text before the current prompt belongs to an earlier reply.
     const streamingText = streamingAssistant ? getAssistantComparableContent(streamingAssistant) : '';
     let existingIdx = resultList.findIndex(
-      (m) => m.type === 'assistant' && m.__turnId === streamingTurnId,
+      (m) => m.type === 'assistant' && m.__turnId === streamingTurnId && m.__compactClosed !== true,
     );
     if (existingIdx < 0 && streamingText) {
       const candidate = findStreamingAssistantIndex(resultList);

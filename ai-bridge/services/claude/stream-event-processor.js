@@ -59,6 +59,21 @@ export function flushPendingStreamDelta(turnState, next) {
   if (pending) emitLiveDelta(turnState, pending);
 }
 
+function resetAssistantMessage(turnState) {
+  resetTurnBlockState(turnState);
+  turnState.streamedKindsThisMessage = new Set();
+}
+
+/** A compaction may separate two snapshots without an intervening message_start. */
+export function prepareMessageOutput(msg, turnState) {
+  const compaction = (msg?.type === 'system' && msg.subtype === 'compact_boundary')
+    || (msg?.type === 'user' && msg.isCompactSummary === true);
+  if (compaction || msg?.type === 'assistant' || msg?.type === 'result') {
+    flushPendingStreamDelta(turnState);
+  }
+  if (compaction) resetAssistantMessage(turnState);
+}
+
 export function processStreamEvent(msg, turnState) {
   const event = msg.event;
   if (!event) return;
@@ -86,8 +101,7 @@ export function processStreamEvent(msg, turnState) {
     // so the prior turn's accumulator / locked stream-mode cannot corrupt or
     // duplicate this turn's index-0 block (see resetTurnBlockState). Usage still
     // accumulates across turns.
-    resetTurnBlockState(turnState);
-    turnState.streamedKindsThisMessage = new Set();
+    resetAssistantMessage(turnState);
     // Emit BLOCK_RESET before subsequent deltas so the frontend can record the
     // new block's offset while retaining cumulative buffers for earlier blocks.
     // Emit it here, rather than in a delta handler, to guarantee ordering.

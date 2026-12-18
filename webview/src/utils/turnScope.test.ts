@@ -108,6 +108,14 @@ describe('selectLatestSubagentTurn', () => {
   });
 });
 
+it.each([undefined, { messagesSummarized: 4 }])('retains the original prompt across Claude summary metadata %o', summarizeMetadata => {
+  const summary: ClaudeMessage = { type: 'user', raw: { isCompactSummary: true, summarizeMetadata } };
+  const rows = [userMsg('prompt'), assistantMsg(), summary, assistantMsg()];
+  const agents = [subagent({ messageIndex: 1 }), subagent({ id: 'second', messageIndex: 3 })];
+  expect(sliceLatestConversationTurn(rows)).toEqual(rows);
+  expect(selectLatestSubagentTurn(rows, agents)).toEqual(agents);
+});
+
 describe('steered rows are not turn starts', () => {
   const steeredUser = (content: string, steerId = 'steer-1'): ClaudeMessage => ({
     type: 'user',

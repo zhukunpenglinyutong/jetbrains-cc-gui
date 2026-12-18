@@ -50,6 +50,8 @@ public class ClaudeMessageHandler implements MessageCallback {
 
     // Current assistant message object being processed
     private Message currentAssistantMessage = null;
+    // A result can arrive before any output in the next segment.
+    private Message lastClosedAssistantMessage;
 
     // Whether the AI is currently in thinking mode
     private boolean isThinking = false;
@@ -251,11 +253,7 @@ public class ClaudeMessageHandler implements MessageCallback {
             lastReportedError = error;
             resetSegmentState();
 
-            // Reset thinking state if still active — same as onComplete() and handleStreamEnd()
-            if (isThinking) {
-                isThinking = false;
-                callbackHandler.notifyThinkingStatusChanged(false);
-            }
+            this.finishThinking();
 
             state.setError(error);
             state.setBusy(false);
@@ -328,11 +326,7 @@ public class ClaudeMessageHandler implements MessageCallback {
             isStreaming = false;
             resetSegmentState();
 
-            // Reset thinking state if still active
-            if (isThinking) {
-                isThinking = false;
-                callbackHandler.notifyThinkingStatusChanged(false);
-            }
+            this.finishThinking();
 
             errorReportedThisTurn = false;
             lastReportedError = null;
@@ -520,11 +514,8 @@ public class ClaudeMessageHandler implements MessageCallback {
      * Handle complete content in non-streaming mode.
      */
     private void handleContent(String content) {
-        // If previously thinking, content output means thinking is complete
-        if (isThinking) {
-            isThinking = false;
-            callbackHandler.notifyThinkingStatusChanged(false);
-            ClaudeNotifier.setGenerating(project);
+        if (this.finishThinking()) {
+            ClaudeNotifier.setGenerating(this.project);
             LOG.debug("Thinking completed, generating response");
         }
 
@@ -559,12 +550,8 @@ public class ClaudeMessageHandler implements MessageCallback {
             LOG.debug("Skipping replayed content delta (len=" + content.length() + ")");
             return;
         }
-        // If previously thinking, content output means thinking is complete
-        if (isThinking) {
-            isThinking = false;
-            callbackHandler.notifyThinkingStatusChanged(false);
-            // Update StatusBar to show generating status
-            ClaudeNotifier.setGenerating(project);
+        if (this.finishThinking()) {
+            ClaudeNotifier.setGenerating(this.project);
             LOG.debug("Thinking completed, generating response");
         }
 
@@ -671,20 +658,40 @@ public class ClaudeMessageHandler implements MessageCallback {
         }
     }
 
-    /**
-     * Publish a compaction row while holding the message lock. History may
-     * already contain this UUID if a reload raced with the SDK callbacks.
-     */
+    /** A concurrent history reload may have published the same UUID before the SDK callback. */
     private void appendCompactionRow(Message row) {
+        List<Message> messages = this.state.getMessagesReference();
         JsonElement uuid = row.raw.get("uuid");
         if (uuid != null && !uuid.isJsonNull()
-                && this.state.getMessagesReference().stream()
-                .anyMatch(message -> message.raw != null && uuid.equals(message.raw.get("uuid")))) {
+                && messages.stream().anyMatch(message -> message.raw != null && uuid.equals(message.raw.get("uuid")))) {
             return;
+        }
+        // Only an adjacent boundary and summary describe the same split.
+        Message previous = messages.isEmpty() ? null : messages.get(messages.size() - 1);
+        boolean pairedSummary = row.type == Message.Type.USER && previous != null
+                && previous.type == Message.Type.SYSTEM && MessageParser.isCompactBoundaryRaw(previous.raw);
+        if (!pairedSummary) {
+            this.closeAssistantSegment();
+            if (this.isStreaming) {
+                // Publish the reset before the coalescer can deliver the new rows.
+                this.callbackHandler.notifyCompactionBoundary();
+            }
         }
         this.state.addMessage(row);
         // Local commands can finish without assistant content or a stream-end flush.
         this.callbackHandler.notifyMessageUpdate(this.state.getMessages());
+    }
+
+    private void closeAssistantSegment() {
+        this.flushPendingDelta();
+        this.ensureRawBlocksConsistency();
+        this.resetSegmentState();
+        this.finishThinking();
+        this.assistantContent.setLength(0);
+        if (this.currentAssistantMessage != null) {
+            this.lastClosedAssistantMessage = this.currentAssistantMessage;
+        }
+        this.currentAssistantMessage = null;
     }
 
     /**
@@ -767,14 +774,17 @@ public class ClaudeMessageHandler implements MessageCallback {
         }
     }
 
-    /**
-     * Handle the end of a message.
-     */
-    private void handleMessageEnd() {
-        if (isThinking) {
-            isThinking = false;
-            callbackHandler.notifyThinkingStatusChanged(false);
+    private boolean finishThinking() {
+        if (!this.isThinking) {
+            return false;
         }
+        this.isThinking = false;
+        this.callbackHandler.notifyThinkingStatusChanged(false);
+        return true;
+    }
+
+    private void handleMessageEnd() {
+        this.finishThinking();
         ClaudeNotifier.clearStatus(project);
 
         // FIX: handleMessageEnd should not reset loading/busy state.
@@ -837,9 +847,9 @@ public class ClaudeMessageHandler implements MessageCallback {
                 return;
             }
             JsonObject turnUsage = resultJson.getAsJsonObject("usage");
-            // Cheap handler-thread check first: with no live assistant message the
-            // result is discarded anyway, so skip the settings.json disk read too.
-            if (currentAssistantMessage == null || currentAssistantMessage.raw == null) {
+            // Only the final result can target a closed row. Deltas must never reopen it.
+            Message resultOwner = this.currentAssistantMessage != null ? this.currentAssistantMessage : this.lastClosedAssistantMessage;
+            if (resultOwner == null || resultOwner.raw == null) {
                 return;
             }
             // Resolving the billing model reads ~/.claude/settings.json. Do it
@@ -852,23 +862,18 @@ public class ClaudeMessageHandler implements MessageCallback {
                     return;
                 }
                 flushPendingDelta();
-                if (currentAssistantMessage == null || currentAssistantMessage.raw == null) {
-                    return;
-                }
                 // SDKResultMessage.usage aggregates every API call of the turn. Stamp it as the
                 // top-level turnUsage field for the per-turn token display in the webview.
                 // Distinct from message.usage below, which tracks per-call context occupancy
                 // for the status bar and must keep its semantics.
-                currentAssistantMessage.raw.add("turnUsage", turnUsage.deepCopy());
+                resultOwner.raw.add("turnUsage", turnUsage.deepCopy());
                 Double turnCostUsd = UsageCostCalculator.calculateTurnCostUsd(state.getProvider(), turnUsage, pricingModel);
                 if (turnCostUsd != null) {
-                    currentAssistantMessage.raw.addProperty("turnCostUsd", turnCostUsd);
+                    resultOwner.raw.addProperty("turnCostUsd", turnCostUsd);
                 }
 
                 // Fallback: only update usage from result if no usage was received via [USAGE] tag or assistant message
-                JsonObject msg = currentAssistantMessage.raw.has("message")
-                        && currentAssistantMessage.raw.get("message").isJsonObject()
-                        ? currentAssistantMessage.raw.getAsJsonObject("message") : null;
+                JsonObject msg = resultOwner.raw.get("message") instanceof JsonObject message ? message : null;
                 boolean hasExistingUsage = msg != null && msg.has("usage") && msg.get("usage").isJsonObject();
                 if (!hasExistingUsage) {
                     JsonObject usageJson = resultJson.getAsJsonObject("usage");
@@ -1014,14 +1019,7 @@ public class ClaudeMessageHandler implements MessageCallback {
         streamEndedThisTurn = true;
         resetSegmentState();
 
-        // Reset thinking state — stream end is the definitive boundary for a turn.
-        // If thinking was active when the stream ended (e.g., extended thinking without
-        // subsequent content), it must be cleared here to prevent the frontend from being
-        // stuck in "thinking" state.
-        if (isThinking) {
-            isThinking = false;
-            callbackHandler.notifyThinkingStatusChanged(false);
-        }
+        this.finishThinking();
 
         // Ensure raw blocks are consistent with the accumulated content before sending the final update.
         // Conservative sync may leave raw text/thinking blocks shorter than assistantContent

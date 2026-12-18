@@ -148,6 +148,15 @@ public class CallbackHandler {
     }
 
     /**
+     * Notify that compaction split the live assistant stream.
+     */
+    public void notifyCompactionBoundary() {
+        if (this.callback != null) {
+            this.callback.onCompactionBoundary();
+        }
+    }
+
+    /**
      * Notify of a usage update.
      */
     public void notifyUsageUpdate(int usedTokens, int maxTokens) {

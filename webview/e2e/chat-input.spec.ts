@@ -790,6 +790,35 @@ for (const includesReply of [false, true]) {
   });
 }
 
+test('Claude compaction keeps identical answers separate through stop and history replay', async ({ page }) => {
+  const question = { type: 'user', content: 'Check twice' };
+  const reply = (content: string) => ({ type: 'assistant', content, raw: { message: { content: [{ type: 'text', text: content }] } } });
+  const answer = reply('Checked.');
+  const boundary = { type: 'system', content: '', raw: { subtype: 'compact_boundary' } };
+  await page.evaluate(prompt => {
+    window.updateMessages!(JSON.stringify([prompt]), 1);
+    window.onStreamStart!();
+    window.onContentDelta!('Checked.');
+  }, question);
+  const replies = page.locator('.message.assistant .message-content');
+  await expect(replies).toHaveText(['Checked.']);
+  await page.evaluate(rows => {
+    window.onCompactionBoundary!();
+    window.updateMessageTail!(JSON.stringify(rows), 1, 2);
+    window.onContentDelta!('Checked.');
+  }, [answer, boundary]);
+  await expect(replies).toHaveText(['Checked.', 'Checked.']);
+  await page.evaluate(rows => {
+    window.updateMessages!(JSON.stringify(rows), 3);
+    window.onStreamEnd!('3');
+  }, [question, answer, boundary, reply('Checked. Again.')]);
+  await expect(replies).toHaveText(['Checked.', 'Checked. Again.']);
+  await page.evaluate(rows => window.updateMessages!(JSON.stringify(rows), 4),
+    [question, answer, boundary, answer, { type: 'user', content: 'Next question' }]);
+  await expect(page.locator('.message.user').last()).toContainText('Next question');
+  await expect(replies).toHaveText(['Checked.', 'Checked.']);
+});
+
 test('Claude follow-up keeps Stop and holds queued input until the runtime is idle', async ({ page }) => {
   await page.evaluate(() => {
     window.setSessionId?.('claude-follow-up');

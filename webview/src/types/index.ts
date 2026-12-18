@@ -103,6 +103,8 @@ export interface ClaudeMessage {
    * be merged. Undefined for history messages loaded from JSONL files.
    */
   __turnId?: number;
+  /** Runtime-only: a live Claude assistant row closed by a compaction boundary. */
+  __compactClosed?: boolean;
   /**
    * Runtime-only: marks assistant fragments received via window.onInterTurnMessage
    * during a background follow-up turn so multi-step tool loops share one bubble

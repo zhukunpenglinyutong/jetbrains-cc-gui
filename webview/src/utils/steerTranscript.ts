@@ -1,12 +1,14 @@
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../types';
 import { assistantRaw } from './rawMessage';
-import { isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
+import { isCompactionRow, isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
 
 type Boundary = NonNullable<ClaudeMessage['steerBoundary']>;
 
 function precedingAssistant(messages: ClaudeMessage[], end: number): number {
   for (let i = end - 1; i >= 0; i--) {
     const row = messages[i];
+    // After projection a summary is a notification, not a user row.
+    if (isCompactionRow(row)) break;
     if (row.type === 'assistant') return i;
     if (row.type !== 'user') continue;
     const continuesTurn = isToolResultOnlyUserMessage(row)
@@ -78,9 +80,10 @@ function textSeparator(content: string, blocks: ClaudeContentOrResultBlock[]): s
 }
 
 /**
- * Java extends one assistant row throughout a turn. It may append blocks or
- * extend the same text block. Split both representations at the same position,
- * leaving tool calls intact and turn metadata on the final segment only.
+ * Java extends one assistant row across a steer inside the same live segment.
+ * It may append blocks or extend the same text block. Split both representations
+ * at the same position, leaving tool calls intact and turn metadata on the final
+ * segment only.
  */
 export function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
   const source = assistantRaw(row.raw);

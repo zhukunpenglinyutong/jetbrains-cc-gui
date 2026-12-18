@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createTurnState,
+  prepareMessageOutput,
   processMessageContent,
   processStreamEvent,
   shouldOutputMessage,
@@ -1481,6 +1482,21 @@ test('a held delta is emitted before the next block reset and cannot set the new
     '[CONTENT_DELTA] "a"', '[CONTENT_DELTA] "b"', '[CONTENT_DELTA] "abc"',
     '[BLOCK_RESET]', '[CONTENT_DELTA] "a"', '[CONTENT_DELTA] "b"', '[CONTENT_DELTA] "c"',
   ]);
+});
+
+test('compaction flushes held text before the row and accepts identical text in the next snapshot', () => {
+  for (const row of [{ type: 'system', subtype: 'compact_boundary' }, { type: 'user', isCompactSummary: true }]) {
+    const state = makeTurnState();
+    const before = captureStdout(() => {
+      for (const text of ['a', 'b', 'abc']) {
+        processStreamEvent({ event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } }, state);
+      }
+    });
+    assert.deepEqual(before, ['[CONTENT_DELTA] "a"\n', '[CONTENT_DELTA] "b"\n']);
+    assert.deepEqual(captureStdout(() => prepareMessageOutput(row, state)), ['[CONTENT_DELTA] "abc"\n']);
+    const next = { type: 'assistant', message: { id: 'next', content: 'ababc' } };
+    assert.deepEqual(captureStdout(() => processMessageContent(next, state)), ['[CONTENT_DELTA] "ababc"\n']);
+  }
 });
 
 test('an interim assistant tail-fill does not change how live fragments are interpreted', () => {

@@ -13,6 +13,16 @@ const steer = (id: string, rows: ClaudeMessage[]): ClaudeMessage => ({
 const blocks = (row: ClaudeMessage) => typeof row.raw === 'object' && row.raw?.message?.content;
 
 describe('steer transcript projection', () => {
+  it('does not split a closed assistant for a steer after compaction', () => {
+    const before = assistant('before', [text('before')]);
+    const boundary: ClaudeMessage = { type: 'system', raw: { subtype: 'compact_boundary' } };
+    const summary: ClaudeMessage = { type: 'notification', raw: { isCompactSummary: true } };
+    const fold = steer('continue', [before, boundary]);
+    expect(fold.steerBoundary).toEqual({ text: '', blockCount: 0 });
+    const rows = [before, summary, fold];
+    expect(projectSteerTranscript(rows)).toEqual(rows);
+  });
+
   it('splits serialized assistant blocks and keeps the original metadata on the continuation', () => {
     const serialized = (value: string): ClaudeMessage => ({
       type: 'assistant', content: '', raw: JSON.stringify(assistant(value, [text(value)]).raw),

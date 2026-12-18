@@ -1678,6 +1678,27 @@ test('indexed steps bypass the unnamed queue and terminal-only tools retain arri
   ]);
 });
 
+test('tool thinking precedes the call and ignores stale activity after completion', async () => {
+  const step = (state, thinking_delta) => ({ event: 'step_update', step_update: {
+    step_type: 'tool', step_index: 1, tool_name: 'read_file', state, thinking_delta,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 0, text_delta: 'Checking.' } },
+      step('ACTIVE', 'reading'), step('DONE'),
+      { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 2, text_delta: 'Done' } },
+      step('ACTIVE', 'stale'), step('DONE', 'reading'),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['reading']);
+  const lines = protocolLines(stdout);
+  const call = lines.findIndex(line => line.startsWith('[MESSAGE]')
+    && decodeStringMarker(line).message.content.some(block => block.type === 'tool_use' && block.id === '1'));
+  assert.ok(lines.findIndex(line => line.startsWith('[THINKING_DELTA]')) < call);
+});
+
 test('cancelling an active print tool closes it before the stream ends', async () => {
   const { stdout, timedOut } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
     extraEnv: { SVC_ABORT_ON_TOOL: '1' }, customLines: [
@@ -3305,52 +3326,22 @@ test('thinkingSummaryDelta returns only the grown suffix', () => {
   assert.equal(thinkingSummaryDelta('Care', ''), '');
 });
 
-test('Thinking on: a stream thinking snapshot emits only the new suffix', async () => {
-  const tempDir = mkdtempSync(join(tmpdir(), 'gemini-think-snap-'));
-  try {
-    const convId = 'c0170000-0000-4000-8000-000000000017';
-    const fixturePath = writeTempFixture(tempDir, 'think-snap.jsonl', [
-      { event: 'init', conversation_id: convId, init: { cwd: '/tmp', tools: [], permission_mode: 'default' } },
-      {
-        event: 'step_update',
-        step_update: {
-          conversation_id: convId,
-          step_index: 1,
-          state: 'ACTIVE',
-          step_type: 'agent_response',
-          thinking: 'Care',
-        },
-      },
-      {
-        event: 'step_update',
-        step_update: {
-          conversation_id: convId,
-          step_index: 1,
-          state: 'ACTIVE',
-          step_type: 'agent_response',
-          thinking: 'Carefully reviewing the file.',
-          text_delta: 'Done.',
-        },
-      },
-      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.', duration_seconds: 1, num_turns: 1 } },
-    ]);
-
-    const { stdout } = await runService({
-      fixture: fixturePath,
-      cliHome: tempDir,
-      sessionId: convId,
-      exitCode: 0,
-    });
-
-    assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Done.']);
-    assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), [
-      'Care',
-      'fully reviewing the file.',
-    ]);
-    assert.equal(finalPayload(stdout).success, true);
-  } finally {
-    removeTempDir(tempDir);
-  }
+test('Thinking on: interleaved steps emit only their own new thinking suffix before the answer', async () => {
+  const agent = { step_type: 'agent_response', step_index: 1, state: 'ACTIVE' };
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      { event: 'step_update', step_update: { ...agent, thinking: 'Care' } },
+      { event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'read_file', thinking: 'Careful' } },
+      { event: 'step_update', step_update: { ...agent, thinking: 'Carefully reviewing the file.', text_delta: 'Done.' } },
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  const deltas = protocolLines(stdout).filter(line => /^\[(THINKING|CONTENT)_DELTA\]/.test(line));
+  assert.deepEqual(deltas, [
+    '[THINKING_DELTA] "Care"', '[THINKING_DELTA] "Careful"',
+    '[THINKING_DELTA] "fully reviewing the file."', '[CONTENT_DELTA] "Done."',
+  ]);
+  assert.equal(finalPayload(stdout).success, true);
 });
 
 test('Thinking on: a stored narration that grows while the turn is quiet is streamed before the answer', async () => {

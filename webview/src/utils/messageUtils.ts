@@ -541,6 +541,8 @@ export function mergeConsecutiveAssistantMessages(
   };
 
   const shouldMergeAssistantMessage = (previous: ClaudeMessage, next: ClaudeMessage): boolean => {
+    // The boundary callback can precede the snapshot containing its row.
+    if (previous.__compactClosed) return false;
     const previousRaw = typeof previous.raw === 'object' ? previous.raw : null;
     const nextRaw = typeof next.raw === 'object' ? next.raw : null;
     const previousNativeTurn = previousRaw?.codexTurnId;

@@ -69,11 +69,14 @@ describe('reconstructTurnMetadata', () => {
     expect(getTurnUsage(other[2])?.input_tokens).toBe(190031);
   });
 
-  it('combines usage across a folded steer and measures from the original prompt', () => {
+  it.each([
+    { steered: true, steerId: 'attempt' },
+    { isCompactSummary: true },
+  ])('combines usage across %o and measures from the original prompt', marker => {
     const messages = [
       userPrompt('question', '2026-07-08T10:00:00Z'),
       assistantMsg({ id: 'a', timestamp: '2026-07-08T10:00:01Z', usage: { output_tokens: 2 } }),
-      { ...userPrompt('steer'), raw: { steered: true, steerId: 'attempt', timestamp: '2026-07-08T10:00:02Z' } },
+      { ...userPrompt('steer'), raw: { ...marker, timestamp: '2026-07-08T10:00:02Z' } },
       assistantMsg({ id: 'b', timestamp: '2026-07-08T10:00:03Z', usage: { output_tokens: 3 } }),
     ];
     const result = reconstructTurnMetadata(messages);

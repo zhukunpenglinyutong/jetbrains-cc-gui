@@ -30,6 +30,7 @@ import {
   getRawUuid,
   getSteerIdOfMessage,
   isCodexMessageSnapshot,
+  reconcileCompactionRows,
   preserveLastAssistantIdentity,
   preserveLatestMessagesOnShrink,
   preserveStreamingAssistantContent,
@@ -237,10 +238,7 @@ export function registerMessageCallbacks(
       ? count
       : 0;
   };
-  // Expose a cancellation function so onStreamEnd can cancel stale timer-deferred
-  // updateMessages calls, preventing them from overwriting the final state after
-  // streaming refs are cleared.
-  const cancelPendingUpdateMessages = () => {
+  const clearPendingSnapshot = () => {
     if (pendingUpdateTimer !== null) {
       clearTimeout(pendingUpdateTimer);
     }
@@ -250,9 +248,11 @@ export function registerMessageCallbacks(
     window.__pendingUpdateTimer = null;
     window.__pendingUpdateJson = null;
     window.__pendingUpdateSequence = null;
+  };
+  window.__cancelPendingUpdateMessages = () => {
+    clearPendingSnapshot();
     window.__streamingDeltaRenderDeferred = false;
   };
-  window.__cancelPendingUpdateMessages = cancelPendingUpdateMessages;
 
   const requestNativeHistoryRefresh = () => {
     const refreshEpoch = (window.__historySurfaceRefreshEpoch ?? 0) + 1;
@@ -322,7 +322,18 @@ export function registerMessageCallbacks(
     return stamped;
   };
 
-  const processUpdateMessages = (json: string, sequence: number | null = null) => {
+  // React can batch a snapshot, compaction and the next delta. Both the
+  // prefix check and raw block patch must use the snapshot's own segment.
+  const captureAssistantSegment = () => {
+    const patch = isStreamingRef.current && options.currentProviderRef.current === 'claude'
+      ? options.captureStreamingAssistantPatch?.() : undefined;
+    return {
+      content: patch ? { current: streamingContentRef.current } : streamingContentRef,
+      patch: patch ?? patchAssistantForStreaming,
+    };
+  };
+
+  const processUpdateMessages = (json: string, sequence: number | null = null, forceSnapshot = false) => {
     // Re-check the session-transition guard inside processUpdateMessages so the
     // timer-deferred path (window.updateMessages → setTimeout → processUpdateMessages)
     // cannot resurrect cleared messages when a transition starts between the
@@ -357,6 +368,7 @@ export function registerMessageCallbacks(
 
       const streamingAtDispatch = isStreamingRef.current;
       const turnAtDispatch = streamingTurnIdRef.current;
+      const segment = captureAssistantSegment();
       const replayState = options.replaySnapshotStateRef?.current;
       // A new prompt can arrive before its stream start. Only the outstanding
       // replay or final sequence can still need the previous turn's deltas.
@@ -387,16 +399,21 @@ export function registerMessageCallbacks(
       }
 
       setMessages((prev) => {
+        // React can batch the final snapshot, stream end and the next start.
+        const active = streamingAtDispatch && isStreamingRef.current && turnAtDispatch === streamingTurnIdRef.current;
         const prependedCount = getPrependedHistoryMessageCount(prev.length);
-        const parsed = reconstructTurnMetadata(
+        const rows = reconstructTurnMetadata(
           prependedCount > 0
             ? [...prev.slice(0, prependedCount), ...replayMessages]
             : replayMessages,
           {
-            skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : isStreamingRef.current,
+            skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : active,
             provider: options.currentProviderRef.current,
           },
         );
+        const compaction = streamingAtDispatch && options.currentProviderRef.current === 'claude'
+          ? reconcileCompactionRows(prev, rows, turnAtDispatch, 'full') : undefined;
+        const parsed = compaction?.rows ?? rows;
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(parsed[findLastAssistantIndex(parsed)])) {
           return acceptNativeSnapshots(prev, parsed, streamingAtDispatch, turnAtDispatch);
@@ -405,13 +422,12 @@ export function registerMessageCallbacks(
           const replayed = stripDuplicateTrailingToolMessages(
             appendOptimisticMessageIfMissing(prev, parsed), options.currentProviderRef.current,
           );
-          if (isStreamingRef.current && turnAtDispatch === streamingTurnIdRef.current) {
+          if (active) {
             streamingMessageIndexRef.current = findStreamingAssistantIndex(replayed);
           }
           return replayed;
         }
-        // Non-streaming case (or streaming hasn't started yet)
-        if (!isStreamingRef.current) {
+        if (!active) {
           const { previousRows, localRows } = alignSteerRows(prev, parsed);
           // Synthetic rows created by alignSteerRows lack persisted raw metadata
           // (uuid, usage), so never let smartMerged return them instead of newMsg.
@@ -470,30 +486,32 @@ export function registerMessageCallbacks(
           prev,
           patched,
           isStreamingRef,
-          streamingContentRef,
+          segment.content,
           findStreamingAssistantIndex,
-          patchAssistantForStreaming,
+          segment.patch,
         );
         patched = preserveLatestMessagesOnShrink(prev, patched, options.currentProviderRef.current);
 
         const patchedAssistantIdx = findStreamingAssistantIndex(patched);
         if (patchedAssistantIdx >= 0 && patched[patchedAssistantIdx]?.type === 'assistant') {
           const patchedAssistant = patched[patchedAssistantIdx];
-          const currentTurnId = streamingTurnIdRef.current;
-          // Stale: backend snapshot hasn't caught up — findLastAssistantIndex returns prior turn's assistant
-          const isStaleSnapshot = currentTurnId > 0 && patchedAssistant.__turnId !== undefined
-            && patchedAssistant.__turnId !== currentTurnId;
+          const isStaleSnapshot = turnAtDispatch > 0 && patchedAssistant.__turnId !== undefined
+            && patchedAssistant.__turnId !== turnAtDispatch;
           if (!isStaleSnapshot) {
             streamingMessageIndexRef.current = patchedAssistantIdx;
-            patched[patchedAssistantIdx] = patchAssistantForStreaming({
+            patched[patchedAssistantIdx] = segment.patch({
               ...patchedAssistant,
-              __turnId: currentTurnId,
+              __turnId: turnAtDispatch,
             });
           }
         }
 
-        if (!hasStreamingStructureChanged(prev, patched, extractRawBlocks)) {
-          return prev;
+        if (!forceSnapshot) {
+          // A final snapshot can beat stream-end by a timer tick and supply text never sent as a delta.
+          const answer = patched[patchedAssistantIdx]?.content;
+          const snapshotAhead = compaction?.afterCompaction && answer && answer !== prev[patchedAssistantIdx]?.content
+            && answer.length > segment.content.current.length && answer.startsWith(segment.content.current);
+          if (!snapshotAhead && !hasStreamingStructureChanged(prev, patched, extractRawBlocks)) return prev;
         }
 
         return finalizeMessageList(prev, patched);
@@ -505,11 +523,13 @@ export function registerMessageCallbacks(
     }
   };
 
-  const flushPendingUpdateMessages = () => {
+  const flushPendingUpdateMessages = (forceSnapshot = true) => {
     const json = pendingUpdateJson;
     const sequence = pendingUpdateSequence;
-    cancelPendingUpdateMessages();
-    if (json) processUpdateMessages(json, sequence);
+    clearPendingSnapshot();
+    if (json) processUpdateMessages(json, sequence, forceSnapshot);
+    // A tail can flush a boundary-only snapshot before its timer resumes the continuation.
+    window.__flushDeferredStreamingRenders?.();
   };
 
   const processMessageTail = (
@@ -544,6 +564,7 @@ export function registerMessageCallbacks(
 
       const streamingAtDispatch = isStreamingRef.current;
       const turnAtDispatch = streamingTurnIdRef.current;
+      const segment = captureAssistantSegment();
 
       setMessages((prev) => {
         const prependedCount = getPrependedHistoryMessageCount(prev.length);
@@ -564,10 +585,10 @@ export function registerMessageCallbacks(
         // A nonempty reply cannot be a duplicate tool-only tail. Leave
         // optimistic sends, structural changes and deferred end updates to
         // the full reconciliation path.
+        const active = streamingAtDispatch && isStreamingRef.current && turnAtDispatch === streamingTurnIdRef.current;
         if (options.currentProviderRef.current === 'codex' && fullPrefix
           && tail.length === 1 && prefixLength === prev.length - 1
-          && streamingAtDispatch && isStreamingRef.current && turnAtDispatch > 0
-          && streamingTurnIdRef.current === turnAtDispatch) {
+          && active && turnAtDispatch > 0) {
           const previous = prev[prefixLength];
           const item = tail[0];
           const id = getRawUuid(item);
@@ -588,28 +609,24 @@ export function registerMessageCallbacks(
         const localRows = tail.some(row => getSteerIdOfMessage(row))
           ? alignSteerRows(prev, merged).localRows : prev;
         merged = appendOptimisticMessageIfMissing(localRows, merged);
-        if (streamingAtDispatch && !isStreamingRef.current) {
+        if (streamingAtDispatch && options.currentProviderRef.current === 'claude') {
+          merged = reconcileCompactionRows(prev, merged, turnAtDispatch, 'tail').rows;
+        }
+        if (streamingAtDispatch && !active) {
           merged = stampPendingAssistant(merged, turnAtDispatch);
         }
         merged = preserveLastAssistantIdentity(prev, merged, findLastAssistantIndex);
-        merged = preserveStreamingAssistantContent(
-          prev,
-          merged,
-          isStreamingRef,
-          streamingContentRef,
-          findStreamingAssistantIndex,
-          patchAssistantForStreaming,
-        );
-
-        if (isStreamingRef.current) {
+        if (active) {
+          merged = preserveStreamingAssistantContent(
+            prev, merged, isStreamingRef, segment.content, findStreamingAssistantIndex, segment.patch,
+          );
           const assistantIndex = findStreamingAssistantIndex(merged);
           if (assistantIndex >= 0 && merged[assistantIndex]?.type === 'assistant') {
             streamingMessageIndexRef.current = assistantIndex;
-            const currentTurnId = streamingTurnIdRef.current;
-            if (currentTurnId > 0 && merged[assistantIndex].__turnId !== currentTurnId) {
-              merged[assistantIndex] = patchAssistantForStreaming({
+            if (turnAtDispatch > 0 && merged[assistantIndex].__turnId !== turnAtDispatch) {
+              merged[assistantIndex] = segment.patch({
                 ...merged[assistantIndex],
-                __turnId: currentTurnId,
+                __turnId: turnAtDispatch,
               });
             }
           }
@@ -617,7 +634,7 @@ export function registerMessageCallbacks(
 
         merged = reconstructTurnMetadata(
           merged,
-          { skipTrailingTurn: isStreamingRef.current, provider: options.currentProviderRef.current },
+          { skipTrailingTurn: active, provider: options.currentProviderRef.current },
         );
         return finalizeMessageList(prev, merged);
       });
@@ -658,23 +675,7 @@ export function registerMessageCallbacks(
       window.__pendingUpdateJson = json;
       window.__pendingUpdateSequence = sequence;
       if (pendingUpdateTimer === null) {
-        const timerId = setTimeout(() => {
-          pendingUpdateTimer = null;
-          window.__pendingUpdateTimer = null;
-          const latestJson = pendingUpdateJson;
-          const latestSequence = pendingUpdateSequence;
-          pendingUpdateJson = null;
-          pendingUpdateSequence = null;
-          window.__pendingUpdateJson = null;
-          window.__pendingUpdateSequence = null;
-          // A session transition may have begun while this update was buffered.
-          // processUpdateMessages re-checks the transition guard and stashes
-          // when needed; do not drop the payload entirely.
-          if (latestJson) {
-            processUpdateMessages(latestJson, latestSequence);
-          }
-          window.__flushDeferredStreamingRenders?.();
-        }, 16);
+        const timerId = setTimeout(() => flushPendingUpdateMessages(false), 16);
         pendingUpdateTimer = timerId as unknown as number;
         window.__pendingUpdateTimer = timerId as unknown as number;
       }
@@ -887,15 +888,7 @@ export function registerMessageCallbacks(
     }
     // Cancel any pending deferred updateMessages to prevent stale data from
     // being applied after messages are cleared.
-    if (pendingUpdateTimer !== null) {
-      clearTimeout(pendingUpdateTimer);
-      pendingUpdateTimer = null;
-      pendingUpdateJson = null;
-      pendingUpdateSequence = null;
-      window.__pendingUpdateTimer = null;
-      window.__pendingUpdateJson = null;
-      window.__pendingUpdateSequence = null;
-    }
+    clearPendingSnapshot();
     window.__deniedToolIds?.clear();
     resetHistoryPages();
     window.__messageBaseIndex = 0;

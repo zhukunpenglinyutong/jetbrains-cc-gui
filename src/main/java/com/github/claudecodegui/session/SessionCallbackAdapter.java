@@ -419,13 +419,28 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         // content-block edge, not just per tool-loop turn), so deltas buffered in
         // the throttlers belong to the ending block. reset() alone would silently
         // drop them and force the frontend to fall back to updateMessages snapshots.
-        contentDeltaThrottler.flushNow();
-        thinkingDeltaThrottler.flushNow();
-        contentDeltaThrottler.reset();
-        thinkingDeltaThrottler.reset();
+        this.flushBlockDeltas();
         this.awaitingBlockDelta = true;
         jsTarget.callJavaScript("onBlockReset");
         LOG.debug("Block reset sent to frontend - boundary recorded");
+    }
+
+    /** Flush the closed row before starting a fresh replay baseline. */
+    @Override
+    public void onCompactionBoundary() {
+        if (this.isInactive()) {
+            return;
+        }
+        this.flushBlockDeltas();
+        this.awaitingBlockDelta = false;
+        this.jsTarget.callJavaScript("onCompactionBoundary");
+    }
+
+    private void flushBlockDeltas() {
+        this.contentDeltaThrottler.flushNow();
+        this.thinkingDeltaThrottler.flushNow();
+        this.contentDeltaThrottler.reset();
+        this.thinkingDeltaThrottler.reset();
     }
 
     @Override

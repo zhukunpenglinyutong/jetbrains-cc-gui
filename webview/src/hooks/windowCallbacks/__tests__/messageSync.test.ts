@@ -1292,6 +1292,32 @@ describe('preserveStreamingAssistantContent', () => {
 });
 
 describe('preserveLatestMessagesOnShrink', () => {
+  it('keeps an unstamped history continuation when replay stops at or just before the boundary', () => {
+    const rows = [makeUserMsg('question'), makeAssistantMsg('ok'),
+      makeMsg('system', '', { raw: { subtype: 'compact_boundary' } }), makeAssistantMsg('ok')];
+    for (const count of [2, 3]) {
+      expect(preserveLatestMessagesOnShrink(rows, rows.slice(0, count), 'claude')).toEqual(rows);
+    }
+  });
+
+  it('keeps a repeated reply after a compaction missing from the snapshot', () => {
+    const before = makeAssistantMsg('ok', { __turnId: 7, __compactClosed: true });
+    const after = makeAssistantMsg('ok', { __turnId: 7 });
+    const prefix = [makeUserMsg('question'), before];
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const summary = makeUserMsg('summary', { raw: { isCompactSummary: true } });
+    for (const row of [boundary, summary]) {
+      const prev = [...prefix, row, after];
+      expect(preserveLatestMessagesOnShrink(prev, prefix, 'claude')).toEqual(prev);
+    }
+    const prevWithoutBoundaryRow = [...prefix, after];
+    expect(preserveLatestMessagesOnShrink(prevWithoutBoundaryRow, prefix, 'claude')).toEqual(prevWithoutBoundaryRow);
+
+    const snapshot = [makeUserMsg('question'), makeAssistantMsg('ok')];
+    const prev = [makeUserMsg('question'), makeAssistantMsg('older'), before, boundary, after];
+    expect(preserveLatestMessagesOnShrink(prev, snapshot, 'claude')).toEqual([...snapshot, before, boundary, after]);
+  });
+
   it('preserves shrink tail when list shrinks for codex', () => {
     const oldAssistant = makeAssistantMsg('old response');
     const optimistic = makeUserMsg('new question', { isOptimistic: true });
