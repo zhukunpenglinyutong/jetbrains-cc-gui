@@ -21,6 +21,53 @@ import static org.junit.Assert.assertTrue;
 public class CodexPetFloatingServiceTest {
 
     @Test
+    public void changingFromStaticImageToSpriteRestartsOnlyTheVisibleTimer() throws Exception {
+        CodexPetFloatingService service = createService();
+        Class<?> type = CodexPetFloatingService.class;
+        Field componentField = type.getDeclaredField("petComponent");
+        componentField.setAccessible(true);
+        var componentConstructor = componentField.getType().getDeclaredConstructor(type);
+        componentConstructor.setAccessible(true);
+        Class<?> petType = type.getDeclaredField("loadedPet").getType();
+        var petConstructor = petType.getDeclaredConstructor(java.awt.Image.class, int.class, int.class, boolean.class);
+        petConstructor.setAccessible(true);
+        Method install = type.getDeclaredMethod("installLoadedPet", petType);
+        install.setAccessible(true);
+        Field timerField = type.getDeclaredField("animationTimer");
+        timerField.setAccessible(true);
+        var timer = (javax.swing.Timer) timerField.get(service);
+        var image = new java.awt.image.BufferedImage(8, 9, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        var still = petConstructor.newInstance(image, 8, 9, false);
+        var sprite = petConstructor.newInstance(image, 8, 9, true);
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            var parent = new javax.swing.JPanel();
+            try {
+                var view = (javax.swing.JComponent) componentConstructor.newInstance(service);
+                componentField.set(service, view);
+                parent.add(view);
+                parent.addNotify();
+                assertTrue(view.isShowing());
+                install.invoke(service, still);
+                org.junit.Assert.assertFalse(timer.isRunning());
+                install.invoke(service, sprite);
+                assertTrue(timer.isRunning());
+                org.junit.Assert.assertFalse(timer.isRepeats());
+                parent.setVisible(false);
+                install.invoke(service, sprite);
+                org.junit.Assert.assertFalse(timer.isRunning());
+                parent.setVisible(true);
+                install.invoke(service, new Object[]{null});
+                assertTrue(timer.isRunning());
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            } finally {
+                timer.stop();
+                parent.removeNotify();
+            }
+        });
+    }
+
+    @Test
     public void rejectsUnsafeSelectedPetIds() {
         assertEquals("builtin", CodexPetFloatingService.sanitizePetId("../outside.webp"));
         assertEquals("builtin", CodexPetFloatingService.sanitizePetId("C:/outside.webp"));

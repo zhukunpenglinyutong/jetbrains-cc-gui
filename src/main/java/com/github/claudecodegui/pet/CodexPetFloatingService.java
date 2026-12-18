@@ -146,7 +146,7 @@ public final class CodexPetFloatingService
     public CodexPetFloatingService(@NotNull Project project) {
         this.project = Objects.requireNonNull(project, "project");
         this.animationTimer = new Timer(140, event -> advanceAnimation());
-        this.animationTimer.setRepeats(true);
+        this.animationTimer.setRepeats(false);
         this.paneResizeListener = new ComponentAdapter() {
             @Override
             public void componentResized(ComponentEvent event) {
@@ -165,6 +165,9 @@ public final class CodexPetFloatingService
             }
         };
         this.frameActivationListener = new WindowAdapter() {
+            @Override public void windowIconified(java.awt.event.WindowEvent event) { schedulePetUpdate(); }
+            @Override public void windowDeiconified(java.awt.event.WindowEvent event) { schedulePetUpdate(); }
+
             @Override
             public void windowActivated(WindowEvent event) {
                 updateOverlayZOrder(true);
@@ -583,9 +586,7 @@ public final class CodexPetFloatingService
                 petComponent.setVisible(true);
                 petComponent.repaint();
             }
-            if (!animationTimer.isRunning()) {
-                animationTimer.start();
-            }
+            schedulePetUpdate();
         });
     }
 
@@ -611,6 +612,11 @@ public final class CodexPetFloatingService
         attachedFrame = frame;
         removePreviouslyAttachedPet(targetPane);
         petComponent = new PetComponent();
+        petComponent.addHierarchyListener(event -> {
+            if ((event.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) != 0) {
+                schedulePetUpdate();
+            }
+        });
         overlayWindow = createOverlayWindow(frame, petComponent);
         resizePetSurface();
         if (overlayWindow == null) {
@@ -830,11 +836,46 @@ public final class CodexPetFloatingService
         }
         ApplicationManager.getApplication().invokeLater(() -> {
             if (generation == assetGeneration.get()) {
-                loadedPet = candidate;
-                animationFrame = 0;
-                repaintPet();
+                installLoadedPet(candidate);
             }
         });
+    }
+
+    private void installLoadedPet(LoadedPet candidate) {
+        loadedPet = candidate;
+        animationFrame = 0;
+        schedulePetUpdate();
+        repaintPet();
+    }
+
+    private boolean needsAnimation() {
+        if (petComponent == null || !petComponent.isShowing()) {
+            return false;
+        }
+        java.awt.Window window = attachedFrame;
+        if (window instanceof JFrame frame && (frame.getExtendedState() & JFrame.ICONIFIED) != 0) {
+            return false;
+        }
+        return loadedPet == null || loadedPet.spriteSheet;
+    }
+
+    private synchronized void schedulePetUpdate() {
+        animationTimer.stop();
+        if (petComponent == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long delay = needsAnimation() ? 140 : Long.MAX_VALUE;
+        if (activeBubble != null) {
+            delay = Math.min(delay, activeBubble.expiresAtMillis - now);
+        }
+        if (!sourceLastSeen.isEmpty()) {
+            delay = Math.min(delay, lastSourcePrune + SOURCE_PRUNE_INTERVAL_MILLIS - now);
+        }
+        if (delay != Long.MAX_VALUE) {
+            animationTimer.setInitialDelay((int) Math.max(1, Math.min(delay, Integer.MAX_VALUE)));
+            animationTimer.start();
+        }
     }
 
     private void advanceAnimation() {
@@ -842,7 +883,9 @@ public final class CodexPetFloatingService
         boolean bubbleExpired = false;
         long now = System.currentTimeMillis();
         synchronized (this) {
-            animationFrame++;
+            if (needsAnimation()) {
+                animationFrame++;
+            }
             if (activeBubble != null && now >= activeBubble.expiresAtMillis) {
                 activeBubble = null;
                 bubbleExpired = true;
@@ -866,11 +909,20 @@ public final class CodexPetFloatingService
         if (sourceExpired || bubbleExpired) {
             syncComponent();
         } else {
-            repaintPet();
+            if (needsAnimation()) {
+                repaintPet();
+            }
+            schedulePetUpdate();
         }
     }
 
     private void repaintPet() {
+        if (SwingUtilities.isEventDispatchThread()) {
+            if (petComponent != null) {
+                petComponent.repaint();
+            }
+            return;
+        }
         ApplicationManager.getApplication().invokeLater(() -> {
             if (petComponent != null) {
                 petComponent.repaint();
