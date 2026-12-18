@@ -50,6 +50,11 @@ export interface McpApps {
  * MCP server full configuration
  */
 export interface McpServer {
+  sourceScope?: 'global' | 'project';
+  shadowedGlobal?: McpServer['server'];
+  editShadowedGlobal?: boolean;
+  globalDisabled?: boolean;
+  projectDisabled?: boolean;
   /** Unique identifier (key in config file) */
   id: string;
   /** Display name */

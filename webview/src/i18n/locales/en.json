@@ -2220,6 +2220,14 @@
     "firstHint": "History is processed locally. Progress is saved when you leave."
   },
   "mcp": {
+    "syncPending": "Configuration saved. Synchronizing settings.json failed.",
+    "retrySync": "Retry sync",
+    "checkResult": "No response. Check the refreshed list before retrying.",
+    "source": "Edit scope",
+    "projectSource": "Project",
+    "globalSource": "Global",
+    "globalDisabled": "Disabled globally",
+    "projectDisabled": "Disabled in this project",
     "nativeToolCount": "{{count}} tools",
     "nativeRuntime": {
       "notStarted": "Not started",

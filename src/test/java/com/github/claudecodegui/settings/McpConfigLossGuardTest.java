@@ -385,6 +385,50 @@ public class McpConfigLossGuardTest {
         assertEquals("legacy-srv", servers.get(0).get("id").getAsString());
     }
 
+    @Test
+    public void editProjectOnlyServerWithoutCreatingGlobalEntry() throws Exception {
+        Files.writeString(claudeJsonPath, """
+                {"projects":{"/proj":{"mcpServers":{"a":{"command":"old"}},"disabledMcpServers":["a"]}}}
+                """);
+        JsonObject edit = manager.getMcpServersWithProjectPath("/proj").get(0);
+        assertEquals("project", edit.get("sourceScope").getAsString());
+        edit.addProperty("oldId", "a");
+        edit.addProperty("id", "b");
+        edit.addProperty("originalEnabled", false);
+        edit.add("originalSpec", edit.getAsJsonObject("server").deepCopy());
+        edit.getAsJsonObject("server").addProperty("command", "new");
+        manager.upsertMcpServer(edit, "/proj");
+        assertTrue(manager.getMcpServers().isEmpty());
+        JsonObject renamed = manager.getMcpServersWithProjectPath("/proj").get(0);
+        assertEquals("b", renamed.get("id").getAsString());
+        assertEquals("new", renamed.getAsJsonObject("server").get("command").getAsString());
+        assertFalse(renamed.get("enabled").getAsBoolean());
+    }
+
+    @Test
+    public void projectEditPreservesGlobalAndConcurrentFieldsAndRejectsCollisions() throws Exception {
+        String initial = """
+                {"mcpServers":{"a":{"command":"global"},"taken":{"command":"keep"}},
+                 "projects":{"/proj":{"mcpServers":{"a":{"command":"old","future":1}}}}}
+                """;
+        Files.writeString(claudeJsonPath, initial);
+        JsonObject edit = manager.getMcpServersWithProjectPath("/proj").get(0);
+        edit.addProperty("oldId", "a");
+        edit.addProperty("originalEnabled", true);
+        edit.add("originalSpec", edit.getAsJsonObject("server").deepCopy());
+        edit.getAsJsonObject("server").addProperty("command", "changed");
+        Files.writeString(claudeJsonPath, initial.replace("1", "2"));
+        manager.upsertMcpServer(edit, "/proj");
+        assertEquals("global", manager.getMcpServers().get(0).getAsJsonObject("server").get("command").getAsString());
+        assertEquals(2, manager.getMcpServersWithProjectPath("/proj").get(0).getAsJsonObject("server").get("future").getAsInt());
+        String saved = Files.readString(claudeJsonPath);
+        edit.getAsJsonObject("server").addProperty("command", "conflicting");
+        org.junit.Assert.assertThrows(IllegalStateException.class, () -> manager.upsertMcpServer(edit, "/proj"));
+        edit.addProperty("id", "taken");
+        org.junit.Assert.assertThrows(IllegalStateException.class, () -> manager.upsertMcpServer(edit, "/proj"));
+        assertEquals(saved, Files.readString(claudeJsonPath));
+    }
+
     /** Project-level servers override global ones with the same name. */
     @Test
     public void projectServersOverrideGlobalOnes() throws Exception {
@@ -639,5 +683,20 @@ public class McpConfigLossGuardTest {
         assertEquals("an unchanged document must keep its content", content,
                 Files.readString(settingsPath, StandardCharsets.UTF_8));
         assertFalse("a no-op write must not create a backup", Files.exists(backup));
+    }
+    @Test
+    public void retrySyncReadsLatestSourceWithoutRewritingIt() throws Exception {
+        writeClaudeJson("{}");
+        Files.writeString(settingsPath, "{broken");
+        JsonObject server = new Gson().fromJson("{id:'alpha',server:{command:'one'}}", JsonObject.class);
+        manager.upsertMcpServer(server, null);
+        assertTrue(manager.syncPending());
+        writeClaudeJson("{\"beta\":{\"command\":\"two\"}}");
+        String primary = Files.readString(claudeJsonPath);
+        Files.writeString(settingsPath, "{}");
+        assertTrue(manager.retryPendingSync());
+        assertFalse(manager.syncPending());
+        assertEquals(primary, Files.readString(claudeJsonPath));
+        assertTrue(Files.readString(settingsPath).contains("beta"));
     }
 }

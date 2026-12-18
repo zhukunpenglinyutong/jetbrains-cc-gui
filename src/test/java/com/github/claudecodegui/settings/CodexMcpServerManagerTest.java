@@ -31,6 +31,24 @@ public class CodexMcpServerManagerTest {
     }
 
     @Test
+    public void shouldKeepUnmodelledSettingsOnEditAndRename() throws Exception {
+        CodexSettingsManager settings = settingsWithConfig(
+                "[mcp_servers.old]\ncommand = 'old'\nfuture_option = 'preserve'\nenabled = false\n");
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        JsonObject edit = manager.getMcpServers().get(0);
+        edit.getAsJsonObject("server").addProperty("command", "changed");
+        manager.upsertMcpServer(edit);
+        Map<?, ?> updated = (Map<?, ?>) mcpServers(settings).get("old");
+        assertEquals("preserve", updated.get("future_option"));
+        assertEquals(false, updated.get("enabled"));
+        edit.addProperty("id", "new");
+        manager.renameMcpServer("old", edit);
+        Map<?, ?> renamed = (Map<?, ?>) mcpServers(settings).get("new");
+        assertEquals("preserve", renamed.get("future_option"));
+        assertEquals("changed", renamed.get("command"));
+    }
+
+    @Test
     public void shouldRenameServerAtomically() throws Exception {
         CodexSettingsManager settings = settingsWithConfig(
                 "[mcp_servers.old]\ncommand = \"old-command\"\n"

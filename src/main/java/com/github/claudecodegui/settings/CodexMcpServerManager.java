@@ -192,6 +192,52 @@ public class CodexMcpServerManager {
         return server;
     }
 
+    private static final Set<String> EDITABLE_FIELDS = Set.of(
+            "command", "args", "env", "cwd", "env_vars", "url", "bearer_token_env_var",
+            "http_headers", "env_http_headers", "enabled", "startup_timeout_sec", "tool_timeout_sec",
+            "enabled_tools", "disabled_tools");
+
+    // Only replace fields represented by the editor. Preserve future TOML options verbatim.
+    private Map<String, Object> mergeEditedConfig(Object previous, Map<String, Object> edited,
+                                                   JsonObject request) throws IOException {
+        if (!(previous instanceof Map<?, ?> original)) {
+            if (request.has("originalConfig")) {
+                throw new IOException("MCP server no longer exists");
+            }
+            return edited;
+        }
+        if (request.has("createOnly")) {
+            throw new IOException("MCP server already exists");
+        }
+        Map<String, Object> merged = new LinkedHashMap<>();
+        original.forEach((key, value) -> {
+            if (key instanceof String field) {
+                merged.put(field, value);
+            }
+        });
+        Map<String, Object> baseline = request.has("originalConfig")
+                ? buildServerConfigMap(request.getAsJsonObject("originalConfig")) : null;
+        for (String key : EDITABLE_FIELDS) {
+            Object value = edited.get(key);
+            if (baseline != null) {
+                Object before = baseline.get(key);
+                if (Objects.equals(before, value)) {
+                    continue;
+                }
+                Object current = merged.getOrDefault(key, "enabled".equals(key) ? Boolean.TRUE : null);
+                if (!Objects.equals(before, current) && !Objects.equals(current, value)) {
+                    throw new IOException("MCP field changed in another window: " + key);
+                }
+            }
+            if (value == null) {
+                merged.remove(key);
+            } else {
+                merged.put(key, value);
+            }
+        }
+        return merged;
+    }
+
     /**
      * Upsert (add or update) an MCP server
      */
@@ -206,7 +252,7 @@ public class CodexMcpServerManager {
             @SuppressWarnings("unchecked")
             Map<String, Object> mcpServers = (Map<String, Object>) config.computeIfAbsent(
                     "mcp_servers", key -> new LinkedHashMap<String, Object>());
-            mcpServers.put(serverId, serverConfig);
+            mcpServers.put(serverId, mergeEditedConfig(mcpServers.get(serverId), serverConfig, server));
             return true;
         });
         LOG.info("[CodexMcpServerManager] Upserted MCP server: " + serverId);
@@ -232,8 +278,8 @@ public class CodexMcpServerManager {
             if (!oldServerId.equals(newServerId) && mcpServers.containsKey(newServerId)) {
                 throw new IOException("MCP server '" + newServerId + "' already exists");
             }
-            mcpServers.remove(oldServerId);
-            mcpServers.put(newServerId, serverConfig);
+            Object original = mcpServers.remove(oldServerId);
+            mcpServers.put(newServerId, mergeEditedConfig(original, serverConfig, server));
             return true;
         });
         LOG.info("[CodexMcpServerManager] Renamed MCP server: " + oldServerId + " -> " + newServerId);
