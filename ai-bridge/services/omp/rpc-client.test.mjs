@@ -137,8 +137,33 @@ test('close without a grace period waits for omp to finish what it still does', 
   }
 });
 
+for (const [options, graceMs] of [[{ graceMs: 100 }, 100], [{}, 5_000]]) {
+  test(`close starts termination after ${graceMs} ms`, async t => {
+    const omp = fakeOmp({});
+    const client = omp.createClient();
+    try {
+      await client.start();
+      // Advance only the client clock. The separate busy-process test exercises taskkill.
+      const kill = t.mock.method(client, 'kill', () => {});
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const closing = client.close(options);
+      t.mock.timers.tick(graceMs - 1);
+      assert.equal(kill.mock.callCount(), 0);
+      t.mock.timers.tick(1);
+      assert.equal(kill.mock.callCount(), 1);
+      await closing;
+    } finally {
+      t.mock.reset();
+      client.kill();
+      await client.exited;
+      omp.cleanup();
+    }
+  });
+}
+
 test('close with a grace period kills an omp that is still busy', async () => {
-  const omp = fakeOmp({ onClose: [{ delay: 300 }] });
+  // Windows starts taskkill asynchronously. Keep the fake busy past process startup.
+  const omp = fakeOmp({ onClose: [{ delay: 10_000 }] });
   const client = omp.createClient();
   try {
     await client.start();
