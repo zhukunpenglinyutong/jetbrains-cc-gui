@@ -4512,6 +4512,38 @@ test('Story 007 AC-3: idleReapMinutes > 35791 does not overflow 32-bit timer lim
 
 // ── Story 012: Idle reaper activity checks & safe process termination ──
 
+// A discovery ceiling cannot override an explicit GIT_DIR or GIT_INDEX_FILE.
+// Keep both the fixture's writes and the service's reads inside the temporary repo.
+function isolateActivityGit(env) {
+  const inherited = Object.entries(env).filter(([key]) => /^GIT_/i.test(key));
+  for (const [key] of inherited) delete env[key];
+  env.GIT_CEILING_DIRECTORIES = tmpdir();
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = join(TMP_DIR, 'empty.gitconfig');
+  return () => {
+    delete env.GIT_CEILING_DIRECTORIES;
+    delete env.GIT_CONFIG_NOSYSTEM;
+    delete env.GIT_CONFIG_GLOBAL;
+    for (const [key, value] of inherited) env[key] = value;
+  };
+}
+
+test('activity fixtures isolate inherited Git paths and restore them afterwards', () => {
+  const inherited = {
+    GIT_DIR: 'another/.git', GIT_COMMON_DIR: 'another/.git',
+    GIT_INDEX_FILE: 'another/index', GIT_WORK_TREE: 'another',
+    GIT_CEILING_DIRECTORIES: 'outer', GIT_CONFIG_GLOBAL: 'global', PATH: 'bin',
+  };
+  const env = { ...inherited };
+  const restore = isolateActivityGit(env);
+  assert.deepEqual(env, {
+    GIT_CEILING_DIRECTORIES: tmpdir(), GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: join(TMP_DIR, 'empty.gitconfig'), PATH: 'bin',
+  });
+  restore();
+  assert.deepEqual(env, inherited);
+});
+
 test('Story 012 AC-2: isTurnActivityLive detects parent DB/WAL, brain transcript/task logs, and workCwd file modifications within silenceMs', async () => {
   const messageService = await import('./message-service.js');
   assert.equal(
@@ -4521,14 +4553,12 @@ test('Story 012 AC-2: isTurnActivityLive detects parent DB/WAL, brain transcript
   );
   const { isTurnActivityLive } = messageService;
 
-  // Keep ignored parent repositories from hiding the temporary workspace from Git.
-  const previousCeiling = process.env.GIT_CEILING_DIRECTORIES;
   const tempCliHome = mkdtempSync(join(tmpdir(), 'gemini-turn-activity-home-'));
   const tempWorkCwd = mkdtempSync(join(tmpdir(), 'gemini-turn-activity-work-'));
   const convId = '12345678-1234-4234-8234-123456789012';
 
+  const restoreGit = isolateActivityGit(process.env);
   try {
-    process.env.GIT_CEILING_DIRECTORIES = tmpdir();
     const convDir = join(tempCliHome, '.gemini', 'antigravity-cli', 'conversations');
     const brainLogsDir = join(tempCliHome, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'logs');
     const brainTasksDir = join(tempCliHome, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'tasks');
@@ -4624,14 +4654,14 @@ test('Story 012 AC-2: isTurnActivityLive detects parent DB/WAL, brain transcript
     const gitSession = 'git01200-0000-4000-8000-000000000012';
     try {
       execFileSync('git', ['init'], { cwd: gitRoot, stdio: 'ignore' });
-      execFileSync('git', ['config', 'user.email', 'story012@example.com'], { cwd: gitRoot, stdio: 'ignore' });
-      execFileSync('git', ['config', 'user.name', 'story012'], { cwd: gitRoot, stdio: 'ignore' });
       const nestedDir = join(gitRoot, 'src', 'main', 'java');
       mkdirSync(nestedDir, { recursive: true });
       const nestedFile = join(nestedDir, 'App.java');
       writeFileSync(nestedFile, 'class App {}\n');
-      execFileSync('git', ['add', '.'], { cwd: gitRoot, stdio: 'ignore' });
-      execFileSync('git', ['commit', '-m', 'init'], { cwd: gitRoot, stdio: 'ignore' });
+      execFileSync('git', ['add', '--', 'src/main/java/App.java'], { cwd: gitRoot, stdio: 'ignore' });
+      execFileSync('git', [
+        '-c', 'user.email=story012@example.com', '-c', 'user.name=story012', 'commit', '-m', 'Initialize fixture',
+      ], { cwd: gitRoot, stdio: 'ignore' });
       const gitNow = Date.now();
       const oldSeconds = (gitNow - 90_000) / 1000;
       for (const path of [join(gitRoot, 'src'), join(gitRoot, 'src', 'main'), nestedDir, nestedFile]) {
@@ -4677,8 +4707,7 @@ test('Story 012 AC-2: isTurnActivityLive detects parent DB/WAL, brain transcript
       'rejects invalid sessionId path traversal attempts'
     );
   } finally {
-    if (previousCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
-    else process.env.GIT_CEILING_DIRECTORIES = previousCeiling;
+    restoreGit();
     rmSync(tempCliHome, { recursive: true, force: true });
     rmSync(tempWorkCwd, { recursive: true, force: true });
   }

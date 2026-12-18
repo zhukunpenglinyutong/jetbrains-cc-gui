@@ -68,7 +68,8 @@ function terminateWithSignals(child, serverName) {
       // Use unref() so this timer won't prevent the parent process from exiting
       const killTimer = setTimeout(() => {
         try {
-          if (child.exitCode === null && child.signalCode === null && !child.killed) {
+          // child.killed records signal delivery even when SIGTERM was ignored.
+          if (child.exitCode === null && child.signalCode === null) {
             child.kill('SIGKILL');
             log('debug', `Force killed process for ${serverName}`);
           }
