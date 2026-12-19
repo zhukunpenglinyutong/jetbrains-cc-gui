@@ -1,3 +1,4 @@
+import { cancelSettingsRequests } from '../settingsBootstrap';
 /**
  * usageModeCallbacks.test.ts
  *
@@ -174,3 +175,5 @@ describe('Gemini sandbox recovery', () => {
     }
   });
 });
+
+afterEach(cancelSettingsRequests);
