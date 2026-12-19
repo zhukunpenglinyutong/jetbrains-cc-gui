@@ -1,6 +1,8 @@
+import { queueCodexModelRestore } from '../utils/codexModelSwitch';
 import { act, cleanup, fireEvent, renderHook, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isCodexModelSwitchPending, setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { useSessionSuppliers } from './useSessionSuppliers';
 import { getClaudeModelMappingPending, readClaudeModelMapping, readGlobalClaudeModelMapping,
   setSessionClaudeModelMapping, writeClaudeModelMapping } from '../utils/claudeModelMapping';
@@ -33,12 +35,86 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setCodexModelSwitchPending(false);
   vi.useRealTimers();
   delete window.sendToJava;
+  delete window.onModelConfirmed;
   localStorage.clear();
 });
 
+it('restores the model and its supplier together before enabling sends', async () => {
+  window.onModelConfirmed = vi.fn();
+  const { result } = renderHook(() => useSessionSuppliers('codex', false));
+  await waitFor(() => expect(bridge).toHaveBeenCalledOnce());
+  act(() => queueCodexModelRestore('flash', 'b'));
+  reply({ supplierId: 'a' });
+  expect(bridge.mock.lastCall?.[0]).toBe('set_session_supplier');
+  expect(JSON.parse(bridge.mock.lastCall?.[1] as string)).toMatchObject({ modelId: 'flash', supplierId: 'b' });
+  expect(isCodexModelSwitchPending()).toBe(true);
+  reply({ modelId: 'flash', supplierId: 'b' });
+  expect(isCodexModelSwitchPending()).toBe(false);
+  expect(result.current.supplierId).toBe('b');
+});
+
 describe('session supplier selection', () => {
+  it('sends the model with its supplier and waits for the matching confirmation', async () => {
+    window.onModelConfirmed = vi.fn();
+    const { result } = renderHook(() => useSessionSuppliers('codex', false));
+    await waitFor(() => expect(bridge).toHaveBeenCalled());
+    reply();
+    act(() => { void result.current.selectSupplier('b', 'deepseek-v4.1-flash'); });
+    const [type, payload] = bridge.mock.lastCall ?? [];
+    expect(type).toBe('set_session_supplier');
+    expect(JSON.parse(payload as string)).toMatchObject({
+      supplierId: 'b', modelId: 'deepseek-v4.1-flash', sessionId: 'history-a', bindingToken: 'binding-a',
+    });
+    reply({ requestId: 'older', modelId: 'older-model' });
+    expect(window.onModelConfirmed).not.toHaveBeenCalled();
+    reply({ supplierId: 'b', modelId: 'deepseek-v4.1-flash' });
+    expect(window.onModelConfirmed).toHaveBeenCalledExactlyOnceWith('deepseek-v4.1-flash', 'codex');
+    expect(result.current.supplierId).toBe('b');
+  });
+
+  it('rejects a bound model reply from a different conversation and refreshes the active one', async () => {
+    window.onModelConfirmed = vi.fn();
+    const { result } = renderHook(() => useSessionSuppliers('codex', false));
+    await waitFor(() => expect(bridge).toHaveBeenCalled());
+    reply();
+    act(() => { void result.current.selectSupplier('b', 'flash'); });
+    reply({ supplierId: 'b', modelId: 'flash', sessionId: 'history-b' });
+    expect(window.onModelConfirmed).not.toHaveBeenCalled();
+    expect(isCodexModelSwitchPending()).toBe(true);
+    expect(bridge.mock.lastCall![0]).toBe('get_session_suppliers');
+    reply({ supplierId: 'a', modelId: 'original' });
+    expect(window.onModelConfirmed).toHaveBeenCalledExactlyOnceWith('original', 'codex');
+    expect(isCodexModelSwitchPending()).toBe(false);
+  });
+
+  it('recovers both fields after a lost bound choice reply and fences late callbacks', async () => {
+    vi.useFakeTimers();
+    window.onModelConfirmed = vi.fn();
+    const { result } = renderHook(() => useSessionSuppliers('codex', false));
+    act(() => vi.advanceTimersByTime(0));
+    reply();
+    let outcome!: Promise<boolean>;
+    act(() => { outcome = result.current.selectSupplier('b', 'flash'); });
+    const old = JSON.parse(bridge.mock.lastCall![1]);
+    expect(isCodexModelSwitchPending()).toBe(true);
+    act(() => vi.advanceTimersByTime(10000));
+    expect(await outcome).toBe(false);
+    expect(bridge.mock.lastCall![0]).toBe('get_session_suppliers');
+    expect(JSON.parse(bridge.mock.lastCall![1]).syncModel).toBe(true);
+    act(() => window.onSessionSuppliers?.(JSON.stringify(old)));
+    expect(window.onModelConfirmed).not.toHaveBeenCalled();
+    reply({ error: 'offline' });
+    expect(isCodexModelSwitchPending()).toBe(true);
+    act(() => result.current.refresh());
+    reply({ supplierId: 'b', modelId: 'flash' });
+    expect(result.current.supplierId).toBe('b');
+    expect(window.onModelConfirmed).toHaveBeenCalledExactlyOnceWith('flash', 'codex');
+    expect(isCodexModelSwitchPending()).toBe(false);
+  });
+
   it('hides the previous binding on the first commit of a Codex history switch', async () => {
     const committedBindings: Array<string | undefined> = [];
     const view = renderHook(() => {

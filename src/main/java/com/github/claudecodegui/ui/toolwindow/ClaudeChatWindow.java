@@ -1775,7 +1775,10 @@ public class ClaudeChatWindow {
 
     static void copySessionPreferences(SessionState source, SessionState target) {
         target.setProvider(source.getProvider());
-        target.setModel(source.getModel());
+        target.setModelVerbatim(source.getModel());
+        if ("codex".equals(source.getProvider()) && source.getSupplierId("codex") != null) {
+            target.setSupplierId("codex", source.getSupplierId("codex"));
+        }
         target.setPermissionMode(source.getPermissionMode());
         target.setReasoningEffort(source.getReasoningEffort());
         target.setClaudeUltracode(source.isClaudeUltracode());

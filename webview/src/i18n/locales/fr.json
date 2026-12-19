@@ -602,6 +602,17 @@
       "cli": "CLI"
     },
     "pluginModels": {
+      "supplierLabel": "Fournisseur associé",
+      "supplierNone": "Aucun fournisseur",
+      "supplierHint": "Ce modèle utilise son fournisseur associé pour la conversation.",
+      "supplierSummary": "Fournisseur : {{name}}",
+      "supplierUnsupported": "Les configurations TOML invalides ou contenant mcp_servers ou skills sont incompatibles.",
+      "supplierLoadFailed": "Chargement impossible. Rouvrez cette boîte de dialogue.",
+      "supplierSyncing": "Vérification du modèle et du fournisseur. Renvoyez après confirmation.",
+      "supplierUnavailable": "Fournisseur indisponible",
+      "supplierPending": "Chargement des fournisseurs",
+      "supplierBusy": "Attendez la fin du tour en cours",
+      "supplierSwitchFailed": "Impossible de sélectionner le fournisseur associé",
       "title": "Modèles personnalisés",
       "description": "Les modèles personnalisés ajoutés ici seront visibles sous tous les fournisseurs, affichés en haut de la liste de sélection de modèles",
       "dialogTitle": "Gérer les modèles personnalisés",

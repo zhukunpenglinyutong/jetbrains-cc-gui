@@ -11,7 +11,7 @@ const STORAGE_KEY_TO_PROVIDER: Partial<Record<string, 'claude' | 'codex'>> = {
 /**
  * Read plugin-level custom models from localStorage
  */
-function stripContextWindowMetadata(value: unknown): unknown {
+function stripCodexMetadata(value: unknown): unknown {
   if (!Array.isArray(value)) {
     return value;
   }
@@ -20,14 +20,14 @@ function stripContextWindowMetadata(value: unknown): unknown {
       return model;
     }
     return Object.fromEntries(
-      Object.entries(model).filter(([key]) => key !== 'contextWindowTokens'),
+      Object.entries(model).filter(([key]) => key !== 'contextWindowTokens' && key !== 'supplierId'),
     );
   });
 }
 
 function validatePluginModels(storageKey: string, value: unknown): CodexCustomModel[] {
   const candidate = storageKey === STORAGE_KEYS.CLAUDE_CUSTOM_MODELS
-    ? stripContextWindowMetadata(value)
+    ? stripCodexMetadata(value)
     : value;
   return validateCodexCustomModels(candidate);
 }
@@ -119,6 +119,11 @@ interface LocalStorageChangeDetail {
  */
 export function usePluginModels(storageKey: string) {
   const [models, setModels] = useState<CodexCustomModel[]>(() => readPluginModels(storageKey));
+  const [loadedKey, setLoadedKey] = useState(storageKey);
+  if (loadedKey !== storageKey) {
+    setLoadedKey(storageKey);
+    setModels(readPluginModels(storageKey));
+  }
 
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {

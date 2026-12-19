@@ -38,6 +38,81 @@ public class SessionSupplierOperationsTest {
     }
 
     @Test
+    public void modelSupplierOptionsAreSafeAndIndependentOfTheCurrentEngine() {
+        Fixture fixture = new Fixture();
+        fixture.settings.a.addProperty("authJson", "secret-fixture");
+        fixture.settings.b.addProperty("configToml", "[mcp_servers.test]");
+        fixture.operations.listCodexModelSuppliers("options");
+        JsonObject reply = fixture.reply.get();
+        assertEquals("options", reply.get("requestId").getAsString());
+        var entries = reply.getAsJsonArray("suppliers");
+        assertEquals(2, entries.size());
+        assertEquals(3, entries.get(0).getAsJsonObject().size());
+        assertTrue(entries.get(0).getAsJsonObject().get("available").getAsBoolean());
+        assertFalse(entries.get(1).getAsJsonObject().get("available").getAsBoolean());
+        assertFalse(reply.toString().contains("secret-fixture"));
+        assertFalse(reply.toString().contains("mcp_servers"));
+    }
+
+    @Test
+    public void boundCodexModelAndSupplierAreSelectedTogether() {
+        Fixture fixture = new Fixture();
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        state.setSupplierId("codex", "a");
+        state.setModelVerbatim("gpt-existing");
+        JsonObject request = fixture.request("b");
+        request.addProperty("provider", "codex");
+        request.addProperty("modelId", "deepseek-v4.1-flash");
+        fixture.operations.handle(request.toString(), true);
+
+        assertEquals("b", state.getSupplierId("codex"));
+        assertEquals("deepseek-v4.1-flash", state.getModel());
+        assertEquals("deepseek-v4.1-flash", fixture.reply.get().get("modelId").getAsString());
+        assertEquals("a", fixture.settings.getActiveCodexProvider().get("id").getAsString());
+        request.remove("modelId");
+        request.addProperty("syncModel", true);
+        fixture.operations.handle(request.toString(), false);
+        assertEquals("b", fixture.reply.get().get("supplierId").getAsString());
+        assertEquals("deepseek-v4.1-flash", fixture.reply.get().get("modelId").getAsString());
+    }
+
+    @Test
+    public void boundModelDoesNotChangeTheSessionAfterRejectedSelection() {
+        Fixture fixture = new Fixture();
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        state.setSupplierId("codex", "a");
+        state.setModelVerbatim("gpt-existing");
+        JsonObject request = fixture.request("b");
+        request.addProperty("provider", "codex");
+        request.addProperty("modelId", " ");
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+
+        request.addProperty("modelId", "deepseek-v4.1-flash");
+        state.beginTurn();
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+
+        state.setRestoredSessionId("other-session");
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+        assertEquals("a", state.getSupplierId("codex"));
+        assertEquals("gpt-existing", state.getModel());
+    }
+
+    @Test
+    public void missingModelProviderDoesNotChangeTheSessionRoute() {
+        JsonObject provider = new JsonObject();
+        provider.addProperty("id", "b");
+        provider.addProperty("configToml", "model_provider = \"missing\"");
+        assertFalse(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+        provider.addProperty("configToml", "model_provider = \"managed\"\n[model_providers.managed]\nenv_key = \"TEST_KEY\"");
+        assertTrue(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+    }
+
+    @Test
     public void thinkingUpdatesOnlyTheBoundSupplierAndKeepsItsCredentials() {
         Fixture fixture = new Fixture();
         JsonObject request = fixture.request("b");
@@ -162,7 +237,7 @@ public class SessionSupplierOperationsTest {
             HandlerContext context = new HandlerContext(null, null, null, settings, new HandlerContext.JsCallback() {
                 @Override
                 public void callJavaScript(String functionName, String... args) {
-                    assertEquals("window.onSessionSuppliers", functionName);
+                    assertTrue("window.onSessionSuppliers".equals(functionName) || "window.onCodexModelSuppliers".equals(functionName));
                     reply.set(JsonParser.parseString(args[0]).getAsJsonObject());
                 }
 

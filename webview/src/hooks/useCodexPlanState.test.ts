@@ -1,17 +1,36 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCodexPlanState } from './useCodexPlanState';
+import { setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { sendBridgeEvent } from '../utils/bridge';
 
 vi.mock('../utils/bridge', () => ({ sendBridgeEvent: vi.fn(() => true) }));
 const originalToast = window.addToast;
 
 afterEach(() => {
+  setCodexModelSwitchPending(false);
   vi.clearAllMocks();
   window.addToast = originalToast;
 });
 
 describe('useCodexPlanState', () => {
+  it('blocks execution synchronously without starting a turn while switching models', () => {
+    const { result } = renderHook(() => useCodexPlanState({ provider: 'codex', threadId: 'active' }));
+    act(() => window.dispatchEvent(new CustomEvent('codex-runtime-event', { detail: {
+      kind: 'planUpdated', threadId: 'active', payload: {
+        item: { id: 'plan', threadId: 'active', text: 'fixture', authoritative: true },
+      },
+    } })));
+    act(() => {
+      setCodexModelSwitchPending(true);
+      expect(result.current.executePlan()).toBe(false);
+    });
+    expect(result.current.executionPending).toBe(false);
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
+    act(() => setCodexModelSwitchPending(false));
+    act(() => { expect(result.current.executePlan()).toBe(true); });
+    expect(sendBridgeEvent).toHaveBeenCalledTimes(1);
+  });
   it('keeps the current execution pending when an older chat result arrives', () => {
     const addToast = vi.fn();
     window.addToast = addToast;
@@ -166,4 +185,25 @@ describe('useCodexPlanState', () => {
       permissionMode: 'default',
     });
   });
+});
+
+it('retires a reviewed plan synchronously when the supplier changes', () => {
+  const { result } = renderHook(() => useCodexPlanState({ provider: 'codex', threadId: 'active' }));
+  const select = (supplierId: string) => window.dispatchEvent(new CustomEvent('session-supplier-snapshot', {
+    detail: { provider: 'codex', supplierId },
+  }));
+  act(() => {
+    select('a');
+    window.dispatchEvent(new CustomEvent('codex-runtime-event', { detail: {
+      kind: 'planUpdated', threadId: 'active', payload: {
+        item: { id: 'plan', threadId: 'active', text: 'fixture', authoritative: true },
+      },
+    } }));
+  });
+  act(() => {
+    select('b');
+    expect(result.current.executePlan()).toBe(false);
+  });
+  expect(result.current.plan).toBeNull();
+  expect(sendBridgeEvent).not.toHaveBeenCalled();
 });

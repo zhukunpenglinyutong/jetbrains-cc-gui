@@ -987,6 +987,18 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String planText,
             String permissionMode
     ) {
+        return this.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode, null);
+    }
+
+    public CompletableFuture<JsonObject> executeCodexPlan(
+            String channelId,
+            String cwd,
+            String threadId,
+            String planItemId,
+            String planText,
+            String permissionMode,
+            String model
+    ) {
         if (!this.isCodexRuntimeAccessAllowed()) {
             return CompletableFuture.completedFuture(interactionError("Codex runtime access is inactive"));
         }
@@ -1003,6 +1015,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
         params.addProperty("threadId", threadId == null ? "" : threadId);
         params.addProperty("planItemId", planItemId == null ? "" : planItemId);
         params.addProperty("planText", planText == null ? "" : planText);
+        if (model != null && !model.isBlank()) {
+            params.addProperty("model", model.trim());
+        }
         if (permissionMode != null && !permissionMode.trim().isEmpty()) {
             params.addProperty("permissionMode", permissionMode.trim());
         }

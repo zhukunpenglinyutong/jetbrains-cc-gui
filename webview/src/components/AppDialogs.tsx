@@ -249,6 +249,7 @@ export const AppDialogs = ({
         entries={CHANGELOG_DATA}
       />
       <AddModelDialogWrapper
+        key={currentProvider}
         isOpen={addModelDialogOpen}
         onClose={() => setAddModelDialogOpen(false)}
         currentProvider={currentProvider}

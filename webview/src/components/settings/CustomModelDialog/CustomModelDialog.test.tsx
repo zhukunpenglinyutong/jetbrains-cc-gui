@@ -1,6 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import CustomModelDialog from './index';
+
+const send = vi.hoisted(() => vi.fn((_event: string, _requestId: string) => true));
+vi.mock('../../../utils/bridge', () => ({ sendBridgeEvent: send }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -9,6 +12,47 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('CustomModelDialog', () => {
+  it('changes or clears the supplier of an existing Codex model', () => {
+    const onModelsChange = vi.fn();
+    const model = { id: 'deepseek-v4.1-flash', label: 'DeepSeek', contextWindowTokens: 500000, supplierId: 'relay' };
+    render(<CustomModelDialog isOpen contextWindowEnabled models={[model]} onModelsChange={onModelsChange}
+      onClose={vi.fn()} />);
+    expect(send).toHaveBeenLastCalledWith('get_codex_model_suppliers', expect.any(String));
+    const requestId = send.mock.lastCall?.[1];
+    act(() => window.onCodexModelSuppliers?.(JSON.stringify({ requestId, suppliers: [
+      { id: 'relay', name: 'Relay DS', available: true }, { id: 'direct', name: 'Official DS', available: true },
+    ] })));
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.edit deepseek-v4.1-flash' }));
+    const supplier = screen.getByRole<HTMLSelectElement>('combobox', { name: 'settings.pluginModels.supplierLabel' });
+    expect(supplier.value).toBe('relay');
+    fireEvent.change(supplier, { target: { value: 'direct' } });
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+    expect(onModelsChange.mock.lastCall?.[0]).toMatchObject([{ ...model, supplierId: 'direct' }]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.edit deepseek-v4.1-flash' }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+    expect(onModelsChange.mock.lastCall?.[0][0]).not.toHaveProperty('supplierId');
+  });
+
+  it('disables unsupported suppliers and requires a stale binding to be repaired or cleared', () => {
+    const onModelsChange = vi.fn();
+    render(<CustomModelDialog isOpen contextWindowEnabled models={[{ id: 'flash', label: 'Flash', supplierId: 'gone' }]}
+      onModelsChange={onModelsChange} onClose={vi.fn()} />);
+    const requestId = send.mock.lastCall?.[1];
+    act(() => window.onCodexModelSuppliers?.(JSON.stringify({ requestId, suppliers: [
+      { id: 'invalid', name: 'Unsupported', available: false },
+    ] })));
+    fireEvent.click(screen.getByRole('button', { name: 'common.edit flash' }));
+    expect(screen.getByRole<HTMLOptionElement>('option', { name: /Unsupported/ }).disabled).toBe(true);
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'common.save' });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } });
+    fireEvent.click(save);
+    expect(onModelsChange.mock.lastCall?.[0][0]).not.toHaveProperty('supplierId');
+  });
+
   it('adds a custom model with optional context window and pricing', () => {
     const onModelsChange = vi.fn();
 

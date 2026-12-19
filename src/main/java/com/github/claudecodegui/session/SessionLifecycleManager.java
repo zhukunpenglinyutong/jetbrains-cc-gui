@@ -122,6 +122,8 @@ public class SessionLifecycleManager {
         String previousPermissionMode = (oldSession != null) ? oldSession.getPermissionMode() : defaultSession.getPermissionMode();
         String previousProvider = (oldSession != null) ? oldSession.getProvider() : defaultSession.getProvider();
         String previousModel = (oldSession != null) ? oldSession.getModel() : defaultSession.getModel();
+        String previousCodexSupplier = oldSession != null && "codex".equals(previousProvider)
+                ? oldSession.getState().getSupplierId("codex") : null;
         String previousEffort = oldSession != null ? oldSession.getReasoningEffort() : null;
         boolean previousUltracode = oldSession != null && oldSession.isClaudeUltracode();
         Boolean previousGeminiSandbox = oldSession != null ? oldSession.getGeminiSandbox() : null;
@@ -142,6 +144,9 @@ public class SessionLifecycleManager {
             // on restore, or an explicit custom id via set_model), so re-migrating
             // here could only rewrite a user's custom model behind their back.
             newSession.setModelVerbatim(previousModel);
+            if (previousCodexSupplier != null && "codex".equals(newSession.getProvider())) {
+                newSession.getState().setSupplierId("codex", previousCodexSupplier);
+            }
             newSession.setReasoningEffort(previousEffort);
             newSession.setClaudeUltracode(previousUltracode);
             if (previousGeminiSandbox != null) {

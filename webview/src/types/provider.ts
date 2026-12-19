@@ -104,6 +104,9 @@ export function isValidCodexCustomModel(model: unknown): model is CodexCustomMod
   // description is optional, but must be a string if present
   if (obj.description !== undefined && typeof obj.description !== 'string') return false;
 
+  if (obj.supplierId !== undefined && (typeof obj.supplierId !== 'string'
+    || !obj.supplierId.trim() || obj.supplierId !== obj.supplierId.trim() || isSpecialProviderId(obj.supplierId))) return false;
+
   // contextWindowTokens is optional, but must fit the Java int-based usage pipeline
   if (obj.contextWindowTokens !== undefined) {
     if (
@@ -230,6 +233,7 @@ export interface CodexCustomModel {
   description?: string;
   /** Optional context window size in tokens for plugin usage display */
   contextWindowTokens?: number;
+  supplierId?: string;
   /** Optional per-million-token pricing for cost calculation */
   pricing?: ModelPricing;
 }

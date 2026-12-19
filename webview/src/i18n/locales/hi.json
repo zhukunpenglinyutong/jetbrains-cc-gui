@@ -602,6 +602,17 @@
       "cli": "CLI"
     },
     "pluginModels": {
+      "supplierLabel": "लिंक किया गया प्रदाता",
+      "supplierNone": "कोई प्रदाता नहीं",
+      "supplierHint": "इस मॉडल को चुनने पर बातचीत लिंक किए गए प्रदाता पर चली जाएगी।",
+      "supplierSummary": "प्रदाता: {{name}}",
+      "supplierUnsupported": "अमान्य TOML या mcp_servers अथवा skills वाले प्रदाता नहीं चुन सकते।",
+      "supplierLoadFailed": "प्रदाता लोड नहीं हुए। संवाद फिर खोलें।",
+      "supplierSyncing": "मॉडल और प्रदाता की जाँच जारी है। पुष्टि के बाद फिर भेजें।",
+      "supplierUnavailable": "प्रदाता उपलब्ध नहीं है",
+      "supplierPending": "प्रदाता लोड हो रहे हैं",
+      "supplierBusy": "मौजूदा बारी पूरी होने दें",
+      "supplierSwitchFailed": "लिंक किए गए प्रदाता पर नहीं जा सके",
       "title": "कस्टम मॉडल",
       "description": "यहाँ जोड़े गए कस्टम मॉडल सभी प्रदाताओं के अंतर्गत दिखाई देंगे, मॉडल चयन सूची में सबसे ऊपर प्रदर्शित होंगे",
       "dialogTitle": "कस्टम मॉडल प्रबंधन",

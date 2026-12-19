@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore, type RefObject } from 'react';
 import type { MessageDispatchResult, QueuedMessage } from './useMessageQueue';
 import { hasNativeSideQuestionCommand } from '../components/ChatInputBox/providers/slashCommandProvider';
+import { isCodexModelSwitchPending, subscribeCodexModelSwitch } from '../utils/codexModelSwitch';
 import { getSessionTransitionPending } from '../utils/sessionTransitionState';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import type { TFunction } from 'i18next';
@@ -166,6 +167,7 @@ export function useMessageSender({
   const codexApprovalPreset = codexRequiresManualFileReview(permissionMode) ? 'request' : savedCodexPreset;
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
+  const modelSwitchPending = useSyncExternalStore(subscribeCodexModelSwitch, isCodexModelSwitchPending);
   const claudeMappingPending = useSyncExternalStore(subscribeClaudeModelMappingPending, getClaudeModelMappingPending);
   const claudeCapabilitiesPending = currentProvider === 'claude' && claudeMappingPending;
   const reasoningCapabilitiesUnconfirmed = (currentProvider === 'codex' && reasoningEffort === 'ultra'
@@ -173,7 +175,7 @@ export function useMessageSender({
     || claudeCapabilitiesPending;
   // Pending capabilities pause the queue. A refresh must not retry an
   // unrelated refusal (e.g. a missing SDK or a refused bridge handoff).
-  const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
+  const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel, modelSwitchPending,
     reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
   /**
    * Check if the input is a new session command
@@ -496,7 +498,7 @@ export function useMessageSender({
     fileReferences?: Record<string, string>,
     permissionModeOverride?: PermissionMode,
   ): MessageDispatchResult => {
-    if (getSessionTransitionPending()) return 'blocked';
+    if (getSessionTransitionPending() || (currentProvider === 'codex' && isCodexModelSwitchPending())) return 'blocked';
     // Expand inline quote chips (tokens) into their full Markdown blockquotes.
     const review = parseReviewMessage(content);
     const text = review ? encodeReviewMessage(review.batches, expandQuoteTokens(review.userText))
@@ -698,6 +700,11 @@ export function useMessageSender({
     // Native commands such as /review bypass executeMessage, so guard their
     // dispatch too while Java is deciding whether a session swap can commit.
     if (getSessionTransitionPending()) return 'blocked';
+    if (currentProvider === 'codex' && isCodexModelSwitchPending()) {
+      window.dispatchEvent(new Event('session-suppliers-refresh'));
+      addToast(t('settings.pluginModels.supplierSyncing'), 'info');
+      return 'blocked';
+    }
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 
@@ -740,7 +747,7 @@ export function useMessageSender({
 
     // Execute message
     return executeMessage(content, attachments, fileReferences);
-  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect]);
+  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect, addToast, t]);
 
   /**
    * Interrupt the current session

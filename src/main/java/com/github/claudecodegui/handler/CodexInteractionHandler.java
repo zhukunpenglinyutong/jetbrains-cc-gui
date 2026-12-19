@@ -335,10 +335,13 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         }
         String permissionMode = nonEmpty(stringValue(payload, "permissionMode"),
                 session == null ? null : session.getPermissionMode());
+        String model = session == null ? null : session.getModel();
         // The synchronous prologue of executeCodexPlan may cold-start the daemon
         // (up to ~40s); that must never run on the JCEF message-dispatch thread.
         java.util.concurrent.CompletableFuture
-                .supplyAsync(() -> permissionMode == null
+                .supplyAsync(() -> model != null && !model.isBlank()
+                        ? bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode, model)
+                        : permissionMode == null
                                 ? bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText)
                                 : bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode),
                         CodexSDKBridge.codexControlExecutor())

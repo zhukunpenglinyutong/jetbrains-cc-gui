@@ -606,6 +606,17 @@
       "cli": "CLI"
     },
     "pluginModels": {
+      "supplierLabel": "綁定供應商",
+      "supplierNone": "不綁定",
+      "supplierHint": "選擇此模型時，對話會切換到綁定的供應商。",
+      "supplierSummary": "供應商：{{name}}",
+      "supplierUnsupported": "無效的 TOML 或包含 mcp_servers、skills 的設定無法用於對話。",
+      "supplierLoadFailed": "無法載入供應商，請重新開啟此視窗。",
+      "supplierSyncing": "正在確認模型與供應商，請在確認後重新傳送。",
+      "supplierUnavailable": "供應商無法使用",
+      "supplierPending": "正在載入供應商",
+      "supplierBusy": "請等待本輪結束",
+      "supplierSwitchFailed": "無法切換到綁定的供應商",
       "title": "自訂模型",
       "description": "在此新增的自訂模型將在所有供應商下可見，顯示在模型選擇清單的最前面",
       "dialogTitle": "管理自訂模型",

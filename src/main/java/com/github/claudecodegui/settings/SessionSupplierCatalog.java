@@ -80,7 +80,15 @@ public final class SessionSupplierCatalog {
         }
         try {
             var parsed = Toml.parse(text(entry, "configToml"));
-            return !parsed.hasErrors() && !parsed.keySet().contains("mcp_servers") && !parsed.keySet().contains("skills");
+            if (parsed.hasErrors() || parsed.keySet().contains("mcp_servers") || parsed.keySet().contains("skills")) {
+                return false;
+            }
+            String name = parsed.getString("model_provider");
+            if (name == null || name.isBlank() || "openai".equals(name)) {
+                return true;
+            }
+            var providers = parsed.getTable("model_providers");
+            return providers != null && providers.getTable(java.util.List.of(name)) != null;
         } catch (RuntimeException | StackOverflowError error) {
             // Parser diagnostics can contain supplier credentials; expose availability only.
             return false;
