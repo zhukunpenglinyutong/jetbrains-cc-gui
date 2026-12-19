@@ -12,8 +12,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -43,7 +45,6 @@ public class McpServerManager {
     /** Read/re-apply rounds for one mutation before it fails explicitly. */
     private static final int MUTATION_ATTEMPTS = 3;
     /** Fields the UI owns on a server entry; everything else moves into its {@code server} spec. */
-    private static final Set<String> SERVER_UI_FIELDS = Set.of("id", "name", "enabled", "apps", "server");
 
     private final Gson gson;
     private final Function<Void, JsonObject> configReader;
@@ -119,6 +120,11 @@ public class McpServerManager {
         return servers;
     }
 
+    private static JsonObject objectOrEmpty(JsonObject owner, String key) {
+        return key != null && owner.has(key) && owner.get(key).isJsonObject()
+                ? owner.getAsJsonObject(key) : new JsonObject();
+    }
+
     /**
      * Build the UI list from a parsed ~/.claude.json document.
      *
@@ -128,12 +134,9 @@ public class McpServerManager {
      */
     private List<JsonObject> buildServerList(JsonObject claudeJson, String projectPath) {
         List<JsonObject> result = new ArrayList<>();
-        if (!claudeJson.has("mcpServers") || !claudeJson.get("mcpServers").isJsonObject()) {
-            return result;
-        }
-
         JsonObject mergedServers = new JsonObject();
-        JsonObject globalMcpServers = claudeJson.getAsJsonObject("mcpServers");
+        JsonObject globalMcpServers = objectOrEmpty(claudeJson, "mcpServers");
+        Set<String> projectIds = new HashSet<>();
         for (String key : globalMcpServers.keySet()) {
             mergedServers.add(key, globalMcpServers.get(key));
         }
@@ -145,6 +148,7 @@ public class McpServerManager {
                 if (projectConfig.has("mcpServers") && projectConfig.get("mcpServers").isJsonObject()) {
                     JsonObject projectMcpServers = projectConfig.getAsJsonObject("mcpServers");
                     for (String key : projectMcpServers.keySet()) {
+                        projectIds.add(key);
                         mergedServers.add(key, projectMcpServers.get(key));
                     }
                     LOG.info("[McpServerManager] Merged project-level MCP servers from: " + projectPath);
@@ -153,27 +157,35 @@ public class McpServerManager {
         }
 
         Set<String> disabledServers = collectDisabledServers(claudeJson, projectPath);
+        Set<String> globalDisabled = collectDisabledServers(claudeJson, null);
+        JsonObject project = objectOrEmpty(objectOrEmpty(claudeJson, "projects"), projectPath);
+        Set<String> projectDisabled = collectDisabledServers(project, null);
 
         for (String serverId : mergedServers.keySet()) {
             JsonElement serverElem = mergedServers.get(serverId);
             if (!serverElem.isJsonObject()) {
                 continue;
             }
-            JsonObject server = serverElem.getAsJsonObject();
-            if (!server.has("id")) {
-                server.addProperty("id", serverId);
-            }
+            JsonObject raw = serverElem.getAsJsonObject();
+            JsonObject server = raw.deepCopy();
+            server.addProperty("id", serverId);
+            server.remove("createOnly");
+            server.remove("deleteOnly");
+            server.remove("oldId");
+            server.remove("editShadowedGlobal");
+            server.remove("shadowedGlobal");
             if (!server.has("name")) {
                 server.addProperty("name", serverId);
             }
             if (!server.has("server")) {
-                JsonObject serverSpec = new JsonObject();
-                for (String key : server.keySet()) {
-                    if (!SERVER_UI_FIELDS.contains(key)) {
-                        serverSpec.add(key, server.get(key));
-                    }
-                }
-                server.add("server", serverSpec);
+                server.add("server", raw.deepCopy());
+            }
+            boolean projectSource = projectIds.contains(serverId);
+            server.addProperty("sourceScope", projectSource ? "project" : "global");
+            server.addProperty("globalDisabled", globalDisabled.contains(serverId));
+            server.addProperty("projectDisabled", projectDisabled.contains(serverId));
+            if (projectSource && hasServer(claudeJson, serverId)) {
+                server.add("shadowedGlobal", claudeJson.getAsJsonObject("mcpServers").get(serverId).deepCopy());
             }
             server.addProperty("enabled", !disabledServers.contains(serverId));
             result.add(server);
@@ -272,16 +284,49 @@ public class McpServerManager {
         Path claudeJsonPath = claudeJsonPath();
         if (!Files.exists(claudeJsonPath)) {
             // Legacy installs: the CLI never created its store, keep using codemoss config.
+            if (server.has("sourceScope")) {
+                throw new IOException("MCP configuration source changed. Reload before editing.");
+            }
+            if (server.has("createOnly")) {
+                server.remove("createOnly");
+                if (readFromCodemossConfig().stream().anyMatch(item -> item.has("id")
+                        && serverId.equals(item.get("id").getAsString()))) {
+                    throw new IOException("MCP server already exists");
+                }
+            }
+            if (server.has("oldId")) {
+                editLegacyServer(server, serverId);
+                return;
+            }
             upsertIntoCodemossConfig(server, serverId);
             return;
         }
 
+        SyncPaths paths = syncPaths(claudeJsonPath);
+        JsonObject deleted = new JsonObject();
         try {
             SafeJsonFileOps.withLock(lockPath(claudeJsonPath), LOCK_TIMEOUT_MS,
                     () -> SafeJsonFileOps.mutateJsonAtomically(claudeJsonPath, MUTATION_ATTEMPTS, READ_RETRY_DELAY_MS,
                             current -> {
                                 JsonObject document = current != null ? current : new JsonObject();
-                                applyUpsert(document, server, serverId, isEnabled, projectPath);
+                                if (server.has("createOnly")) {
+                                    JsonObject project = objectOrEmpty(objectOrEmpty(document, "projects"), projectPath);
+                                    if (hasServer(document, serverId) || hasServer(project, serverId)) {
+                                        throw new IllegalStateException("MCP server already exists");
+                                    }
+                                    applyUpsert(document, server, serverId, isEnabled, null);
+                                } else if (server.has("oldId")) {
+                                    deleted.entrySet().clear();
+                                    String originalId = server.get("oldId").getAsString();
+                                    JsonObject globals = objectOrEmpty(document, "mcpServers");
+                                    JsonElement previous = globals.get(originalId);
+                                    editExisting(document, server, projectPath);
+                                    if (previous != null && globals.size() == 0) {
+                                        deleted.add(originalId, previous);
+                                    }
+                                } else {
+                                    applyUpsert(document, server, serverId, isEnabled, projectPath);
+                                }
                                 return writer -> gson.toJson(document, writer);
                             }));
         } catch (IOException e) {
@@ -292,7 +337,112 @@ public class McpServerManager {
 
         LOG.info("[McpServerManager] Upserted MCP server in ~/.claude.json: " + serverId
                 + " (enabled: " + isEnabled + ", projectPath: " + (projectPath != null ? projectPath : "(global)") + ")");
-        syncAfterMutation(false);
+        syncAfterMutation(paths, deleted);
+    }
+
+    private static void editExisting(JsonObject document, JsonObject request, String projectPath) {
+        String oldId = request.get("oldId").getAsString();
+        String newId = request.get("id").getAsString();
+        JsonObject project = objectOrEmpty(objectOrEmpty(document, "projects"), projectPath);
+        JsonObject globalServers = objectOrEmpty(document, "mcpServers");
+        JsonObject projectServers = objectOrEmpty(project, "mcpServers");
+        boolean explicitGlobal = request.has("editShadowedGlobal") && request.get("editShadowedGlobal").getAsBoolean();
+        if (explicitGlobal && (!projectServers.has(oldId) || !globalServers.has(oldId))) {
+            throw new IllegalStateException("MCP configuration source changed. Reload before editing.");
+        }
+        boolean local = !explicitGlobal && projectServers.has(oldId);
+        String scope = local ? "project" : "global";
+        if (oldId.isBlank() || newId.isBlank() || !request.has("sourceScope")
+                || !scope.equals(request.get("sourceScope").getAsString())) {
+            throw new IllegalStateException("MCP configuration source changed. Reload before editing.");
+        }
+        JsonObject servers = local ? projectServers : globalServers;
+        if (!servers.has(oldId) || !servers.get(oldId).isJsonObject()) {
+            throw new IllegalStateException("MCP server no longer exists");
+        }
+        boolean rename = !oldId.equals(newId);
+        if (rename && (globalServers.has(newId) || projectServers.has(newId))) {
+            throw new IllegalStateException("MCP server already exists");
+        }
+        JsonObject current = servers.getAsJsonObject(oldId);
+        if (request.has("deleteOnly")) {
+            JsonObject baseline = request.getAsJsonObject("originalSpec");
+            if (baseline == null || !current.equals(baseline)) {
+                throw new IllegalStateException("MCP server changed before deletion");
+            }
+            servers.remove(oldId);
+            removeFromDisabledList(local ? project : document, oldId);
+            return;
+        }
+        JsonObject edited = request.getAsJsonObject("server");
+        if (edited == null || (!hasEndpoint(edited, "command") && !hasEndpoint(edited, "url"))) {
+            throw new IllegalArgumentException("An MCP command or URL is required");
+        }
+        JsonObject original = request.getAsJsonObject("originalSpec");
+        Set<String> keys = new HashSet<>(original.keySet());
+        keys.addAll(edited.keySet());
+        for (String key : keys) {
+            JsonElement before = original.get(key);
+            JsonElement after = edited.get(key);
+            if (java.util.Objects.equals(before, after)) {
+                continue;
+            }
+            if (!java.util.Objects.equals(current.get(key), before)
+                    && !java.util.Objects.equals(current.get(key), after)) {
+                throw new IllegalStateException("MCP field changed in another window: " + key);
+            }
+            if (after == null) {
+                current.remove(key);
+            } else {
+                current.add(key, after.deepCopy());
+            }
+        }
+        JsonObject owner = local ? project : document;
+        boolean wasDisabled = collectDisabledServers(owner, null).contains(oldId);
+        boolean enabled = request.get("enabled").getAsBoolean();
+        boolean originalEnabled = request.get("originalEnabled").getAsBoolean();
+        if (rename && !local) {
+            for (JsonElement entry : objectOrEmpty(document, "projects").asMap().values()) {
+                if (!entry.isJsonObject()) {
+                    continue;
+                }
+                JsonObject other = entry.getAsJsonObject();
+                JsonObject definitions = objectOrEmpty(other, "mcpServers");
+                if (definitions.has(oldId) || !collectDisabledServers(other, null).contains(oldId)) {
+                    continue;
+                }
+                if (definitions.has(newId)) {
+                    throw new IllegalStateException("Rename conflicts with a project MCP definition");
+                }
+                rebuildDisabledList(other, oldId, false);
+                rebuildDisabledList(other, newId, true);
+            }
+        }
+        if (rename) {
+            servers.remove(oldId);
+            servers.add(newId, current);
+            if (wasDisabled) {
+                rebuildDisabledList(owner, oldId, false);
+            }
+        }
+        if (rename && wasDisabled) {
+            rebuildDisabledList(owner, newId, true);
+        }
+        if (enabled != originalEnabled) {
+            JsonObject switchScope = owner;
+            if (projectPath != null && !projectPath.isBlank() && !explicitGlobal) {
+                JsonObject projects = objectOrEmpty(document, "projects");
+                document.add("projects", projects);
+                projects.add(projectPath, project);
+                switchScope = project;
+            }
+            rebuildDisabledList(switchScope, newId, !enabled);
+        }
+    }
+
+    private static boolean hasEndpoint(JsonObject server, String key) {
+        return server.has(key) && server.get(key).isJsonPrimitive() && server.getAsJsonPrimitive(key).isString()
+                && !server.get(key).getAsString().isBlank();
     }
 
     /**
@@ -374,11 +524,15 @@ public class McpServerManager {
         Path claudeJsonPath = claudeJsonPath();
 
         if (Files.exists(claudeJsonPath)) {
+            SyncPaths paths = syncPaths(claudeJsonPath);
+            JsonObject deleted = new JsonObject();
             AtomicBoolean removed = new AtomicBoolean(false);
             try {
                 SafeJsonFileOps.withLock(lockPath(claudeJsonPath), LOCK_TIMEOUT_MS,
                         () -> SafeJsonFileOps.mutateJsonAtomically(claudeJsonPath, MUTATION_ATTEMPTS,
                                 READ_RETRY_DELAY_MS, current -> {
+                                    removed.set(false);
+                                    deleted.entrySet().clear();
                                     if (!hasServer(current, serverId)) {
                                         // Nothing to delete (or the key is absent):
                                         // leave the file untouched instead of
@@ -386,7 +540,10 @@ public class McpServerManager {
                                         return null;
                                     }
                                     JsonObject mcpServers = current.getAsJsonObject("mcpServers");
-                                    mcpServers.remove(serverId);
+                                    JsonElement previous = mcpServers.remove(serverId);
+                                    if (mcpServers.size() == 0) {
+                                        deleted.add(serverId, previous);
+                                    }
                                     removeFromDisabledList(current, serverId);
                                     removed.set(true);
                                     return writer -> gson.toJson(current, writer);
@@ -397,10 +554,7 @@ public class McpServerManager {
 
             if (removed.get()) {
                 LOG.info("[McpServerManager] Deleted MCP server from ~/.claude.json: " + serverId);
-                // allowEmptyOverwrite: the user deleted intentionally, so an
-                // empty source must propagate — otherwise settings.json keeps
-                // a ghost the UI no longer shows.
-                syncAfterMutation(true);
+                syncAfterMutation(paths, deleted);
                 return true;
             }
         }
@@ -439,20 +593,47 @@ public class McpServerManager {
         document.add("disabledMcpServers", rebuilt);
     }
 
-    /**
-     * Sync the MCP view of settings.json after a successful ~/.claude.json mutation.
-     *
-     * <p>A sync failure is logged, not escalated: the primary store is already
-     * updated and reporting the whole operation as failed would invite a retry
-     * that duplicates work.
-     *
-     * @param allowEmptyOverwrite whether an intentionally emptied source may clear settings.json
-     */
-    private void syncAfterMutation(boolean allowEmptyOverwrite) {
+    private record SyncPaths(Path source, Path destination) {}
+
+    private final Map<SyncPaths, JsonObject> pendingSyncs = new HashMap<>();
+
+    private SyncPaths syncPaths(Path source) {
+        return new SyncPaths(source.toAbsolutePath().normalize(),
+                claudeSettingsManager.mcpSettingsPath().toAbsolutePath().normalize());
+    }
+
+    private synchronized void syncAfterMutation(SyncPaths paths, JsonObject deleted) {
+        JsonObject previous = pendingSyncs.get(paths);
+        if (previous != null && !deleted.isEmpty()) {
+            for (Map.Entry<String, JsonElement> entry : previous.entrySet()) {
+                if (!deleted.has(entry.getKey())) {
+                    deleted.add(entry.getKey(), entry.getValue().deepCopy());
+                }
+            }
+        }
+        pendingSyncs.put(paths, deleted);
+        if (paths.equals(syncPaths(ClaudeConfigDir.claudeJson()))) {
+            retryPendingSync();
+        }
+    }
+
+    public synchronized boolean syncPending() {
+        return pendingSyncs.containsKey(syncPaths(ClaudeConfigDir.claudeJson()));
+    }
+
+    public synchronized boolean retryPendingSync() {
+        SyncPaths paths = syncPaths(ClaudeConfigDir.claudeJson());
+        JsonObject deleted = pendingSyncs.get(paths);
+        if (deleted == null) {
+            return pendingSyncs.isEmpty();
+        }
         try {
-            claudeSettingsManager.syncMcpToClaudeSettings(allowEmptyOverwrite);
-        } catch (Exception syncError) {
-            LOG.warn("[McpServerManager] Failed to sync MCP to settings.json: " + syncError.getMessage());
+            claudeSettingsManager.syncMcpToClaudeSettings(paths.source(), paths.destination(), deleted.size() > 0, deleted);
+            pendingSyncs.remove(paths);
+            return true;
+        } catch (IOException | RuntimeException error) {
+            LOG.warn("[McpServerManager] Failed to sync MCP to settings.json", error);
+            return false;
         }
     }
 
@@ -462,6 +643,46 @@ public class McpServerManager {
      * @param server   the server payload
      * @param serverId its id
      */
+    private synchronized void editLegacyServer(JsonObject request, String newId) throws IOException {
+        JsonObject config = configReader.apply(null);
+        if (config == null || !config.has("mcpServers") || !config.get("mcpServers").isJsonArray()) {
+            throw new IOException("MCP configuration source changed");
+        }
+        String oldId = request.get("oldId").getAsString();
+        JsonObject match = null;
+        for (JsonElement entry : config.getAsJsonArray("mcpServers")) {
+            if (!entry.isJsonObject() || !entry.getAsJsonObject().has("id")) {
+                continue;
+            }
+            JsonObject item = entry.getAsJsonObject();
+            String id = item.get("id").getAsString();
+            if (oldId.equals(id)) {
+                if (match != null || !java.util.Objects.equals(item.get("server"), request.get("originalSpec"))) {
+                    throw new IOException("MCP server changed or is ambiguous");
+                }
+                match = item;
+            } else if (newId.equals(id)) {
+                throw new IOException("MCP server already exists");
+            }
+        }
+        if (match == null || newId.isBlank() || Files.exists(claudeJsonPath())) {
+            throw new IOException("MCP configuration source changed");
+        }
+        JsonObject spec = request.getAsJsonObject("server");
+        if (spec == null || (!hasEndpoint(spec, "command") && !hasEndpoint(spec, "url"))) {
+            throw new IOException("MCP configuration requires a command or URL");
+        }
+        match.addProperty("id", newId);
+        match.add("server", spec.deepCopy());
+        if (request.has("name")) {
+            match.add("name", request.get("name"));
+        }
+        if (!java.util.Objects.equals(request.get("enabled"), request.get("originalEnabled"))) {
+            match.add("enabled", request.get("enabled"));
+        }
+        configWriter.accept(config);
+    }
+
     private void upsertIntoCodemossConfig(JsonObject server, String serverId) {
         JsonObject config = configReader.apply(null);
         if (config == null) {

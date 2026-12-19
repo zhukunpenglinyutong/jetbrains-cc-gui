@@ -184,6 +184,8 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     handleAddFromMarket,
     handleImportFromCopilot,
     handleImportServers,
+    syncPending,
+    retrySync,
     handleSaveServer,
     handleSelectPreset,
     handleCopyUrl,
@@ -233,6 +235,9 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
 
   return (
     <div className="mcp-settings-section">
+      {syncPending && <div role="alert">
+        {t('mcp.syncPending')} <button type="button" onClick={() => void retrySync()}>{t('mcp.retrySync')}</button>
+      </div>}
       {/* Header */}
       <McpHeader
         t={t}

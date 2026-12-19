@@ -277,19 +277,44 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
         return false;
     }
 
+    private void notifyMutation(String content, boolean ok) {
+        JsonObject request;
+        try {
+            request = new Gson().fromJson(content, JsonObject.class);
+        } catch (RuntimeException ignored) {
+            return;
+        }
+        if (request == null || !request.has("requestId")) {
+            return;
+        }
+        JsonObject result = new JsonObject();
+        result.add("requestId", request.get("requestId"));
+        result.addProperty("ok", ok);
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (!context.isDisposed()) {
+                callJavaScript("window.onMcpMutationResult", escapeJs(result.toString()));
+            }
+        });
+    }
+
     /**
      * Add a new Codex MCP server
      */
     private void handleAddMcpServer(String content) {
         try {
             if (!requireCodexConfigManagement()) {
+                notifyMutation(content, false);
                 return;
             }
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
+            if (server.has("requestId")) {
+                server.addProperty("createOnly", true);
+            }
             codexMcpServerManager.upsertMcpServer(server);
 
+            notifyMutation(content, true);
             String serverId = server.has("id") ? server.get("id").getAsString() : "unknown";
             LOG.info("[CodexMcpServerHandler] Added Codex MCP server: " + serverId);
 
@@ -297,6 +322,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 callJavaScript("window.codexMcpServerAdded", escapeJs(content));
             });
         } catch (Exception e) {
+            notifyMutation(content, false);
             LOG.error("[CodexMcpServerHandler] Failed to add Codex MCP server: " + e.getMessage(), e);
             ApplicationManager.getApplication().invokeLater(() -> {
                 String errorMsg = escapeJs("Failed to add Codex MCP server: " + e.getMessage());
@@ -311,6 +337,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
     private void handleUpdateMcpServer(String content) {
         try {
             if (!requireCodexConfigManagement()) {
+                notifyMutation(content, false);
                 return;
             }
             Gson gson = new Gson();
@@ -325,6 +352,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 codexMcpServerManager.upsertMcpServer(server);
             }
 
+            notifyMutation(content, true);
             String serverId = server.has("id") ? server.get("id").getAsString() : "unknown";
             LOG.info("[CodexMcpServerHandler] Updated Codex MCP server: " + serverId);
 
@@ -332,6 +360,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 callJavaScript("window.codexMcpServerUpdated", escapeJs(content));
             });
         } catch (Exception e) {
+            notifyMutation(content, false);
             LOG.error("[CodexMcpServerHandler] Failed to update Codex MCP server: " + e.getMessage(), e);
             ApplicationManager.getApplication().invokeLater(() -> {
                 String errorMsg = escapeJs("Failed to update Codex MCP server: " + e.getMessage());
@@ -346,14 +375,16 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
     private void handleDeleteMcpServer(String content) {
         try {
             if (!requireCodexConfigManagement()) {
+                notifyMutation(content, false);
                 return;
             }
             Gson gson = new Gson();
             JsonObject json = gson.fromJson(content, JsonObject.class);
             String serverId = json.get("id").getAsString();
 
-            boolean success = codexMcpServerManager.deleteMcpServer(serverId);
+            boolean success = codexMcpServerManager.deleteMcpServer(serverId, json.getAsJsonObject("originalConfig"));
 
+            notifyMutation(content, success);
             if (success) {
                 LOG.info("[CodexMcpServerHandler] Deleted Codex MCP server: " + serverId);
                 ApplicationManager.getApplication().invokeLater(() -> {
@@ -367,6 +398,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 });
             }
         } catch (Exception e) {
+            notifyMutation(content, false);
             LOG.error("[CodexMcpServerHandler] Failed to delete Codex MCP server: " + e.getMessage(), e);
             ApplicationManager.getApplication().invokeLater(() -> {
                 String errorMsg = escapeJs("Failed to delete Codex MCP server: " + e.getMessage());
@@ -386,6 +418,9 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
+            JsonObject original = server.deepCopy();
+            original.addProperty("enabled", !server.get("enabled").getAsBoolean());
+            server.add("originalConfig", original);
             codexMcpServerManager.upsertMcpServer(server);
 
             boolean isEnabled = !server.has("enabled") || server.get("enabled").getAsBoolean();

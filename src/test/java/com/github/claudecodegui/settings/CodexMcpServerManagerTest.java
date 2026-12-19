@@ -31,6 +31,48 @@ public class CodexMcpServerManagerTest {
     }
 
     @Test
+    public void shouldKeepUnmodelledSettingsOnEditAndRename() throws Exception {
+        CodexSettingsManager settings = settingsWithConfig(
+                "[mcp_servers.old]\ncommand = 'old'\nfuture_option = 'preserve'\nenabled = false\n");
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        JsonObject edit = manager.getMcpServers().get(0);
+        edit.getAsJsonObject("server").addProperty("command", "changed");
+        manager.upsertMcpServer(edit);
+        Map<?, ?> updated = (Map<?, ?>) mcpServers(settings).get("old");
+        assertEquals("preserve", updated.get("future_option"));
+        assertEquals(false, updated.get("enabled"));
+        edit.addProperty("id", "new");
+        manager.renameMcpServer("old", edit);
+        Map<?, ?> renamed = (Map<?, ?>) mcpServers(settings).get("new");
+        assertEquals("preserve", renamed.get("future_option"));
+        assertEquals("changed", renamed.get("command"));
+    }
+
+    @Test
+    public void shouldCompareFractionalTimeoutsAndRejectInvalidFiltersBeforeWriting() throws Exception {
+        CodexSettingsManager settings = settingsWithConfig(
+                "[mcp_servers.old]\ncommand = 'old'\ntool_timeout_sec = 2.5\ndisabled_tools = ['keep']\n");
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        for (double value : new double[]{10, 1.75}) {
+            JsonObject edit = manager.getMcpServers().get(0);
+            edit.add("originalConfig", edit.deepCopy());
+            edit.addProperty("tool_timeout_sec", value);
+            manager.upsertMcpServer(edit);
+            assertEquals(value, manager.getMcpServers().get(0).get("tool_timeout_sec").getAsDouble(), 0);
+        }
+        JsonObject invalid = manager.getMcpServers().get(0);
+        invalid.add("originalConfig", invalid.deepCopy());
+        invalid.addProperty("disabled_tools", "wrong type");
+        assertThrows(IllegalArgumentException.class, () -> manager.upsertMcpServer(invalid));
+        assertEquals("keep", manager.getMcpServers().get(0).getAsJsonArray("disabled_tools").get(0).getAsString());
+        JsonObject clear = manager.getMcpServers().get(0);
+        clear.add("originalConfig", clear.deepCopy());
+        clear.remove("tool_timeout_sec");
+        manager.upsertMcpServer(clear);
+        assertFalse(manager.getMcpServers().get(0).has("tool_timeout_sec"));
+    }
+
+    @Test
     public void shouldRenameServerAtomically() throws Exception {
         CodexSettingsManager settings = settingsWithConfig(
                 "[mcp_servers.old]\ncommand = \"old-command\"\n"

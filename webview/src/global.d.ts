@@ -107,6 +107,7 @@ interface Window {
   /** Answer (or error) for a /btw side question, correlated by requestId. */
   onSideQuestionResult?: (json: string) => void;
 
+  onMcpMutationResult?: (json: string) => void;
   onSubagentHistoryChunk?: (transferId: string, chunk: string, isFinal: string | boolean) => void;
   beginCodexHistoryPage?: (json: string) => void;
   appendCodexHistoryPageBatch?: (pageId: string, json: string) => void;

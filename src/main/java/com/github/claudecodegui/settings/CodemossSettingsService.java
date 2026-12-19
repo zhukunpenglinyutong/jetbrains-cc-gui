@@ -1571,6 +1571,14 @@ public class CodemossSettingsService {
         runConfigTransaction(() -> mcpServerManager.upsertMcpServer(server, projectPath));
     }
 
+    public boolean isMcpSyncPending() {
+        return mcpServerManager.syncPending();
+    }
+
+    public boolean retryMcpSync() throws IOException {
+        return withConfigTransaction(mcpServerManager::retryPendingSync);
+    }
+
     public boolean deleteMcpServer(String serverId) throws IOException {
         return withConfigTransaction(() -> mcpServerManager.deleteMcpServer(serverId));
     }
