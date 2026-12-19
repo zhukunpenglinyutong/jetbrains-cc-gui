@@ -206,6 +206,7 @@ async function collectFromStreamingCli({
   shouldTerminate,
   stdinData,
   resolveError,
+  frameStderr,
 }) {
   let text = '';
   let streamError = '';
@@ -220,12 +221,13 @@ async function collectFromStreamingCli({
     env: buildCliEnv(),
     label,
     emitEndStream: false,
+    frameStderr,
     shouldTerminate,
     onError: (message) => {
       streamError = message;
     },
-    onLine: (line) => {
-      const delta = onLine(line, { resetText });
+    onLine: (line, resetStderrTail) => {
+      const delta = onLine(line, { resetText, resetStderrTail });
       if (typeof delta === 'string' && delta) {
         text += delta;
         if (typeof onDelta === 'function') onDelta(delta);
@@ -233,19 +235,15 @@ async function collectFromStreamingCli({
     },
   });
 
-  if (result.hadError) {
-    const fallback = streamError || result.errorMessage || `${label} CLI failed`;
-    throw new Error(resolveError?.(fallback, result.stderrTail) || fallback);
-  }
+  const fallback = result.hadError ? streamError || result.errorMessage || `${label} CLI failed` : '';
+  const resolvedError = resolveError?.(fallback, result.stderrTail);
+  if (resolvedError) throw resolvedError;
+  if (fallback) throw new Error(fallback);
   // Never treat unexpected signal termination as a successful one-shot reply
   // (intentional early shutdown via shouldTerminate, e.g. MiniMax exec.result,
   // is allowed).
   if (result.signal && !result.intentionallyTerminated) {
     throw new Error(`${label} CLI terminated by signal ${result.signal}`);
-  }
-  const structuredError = resolveError?.('', result.stderrTail);
-  if (structuredError) {
-    throw new Error(structuredError);
   }
   const finalText = text.trim();
   if (!finalText) {
@@ -443,18 +441,20 @@ async function askPiJsonCli({ bin, label, prompt, model, cwd, onDelta }) {
     cwd: buildWorkCwd(cwd),
     label,
     onDelta,
+    frameStderr: true,
     resolveError: (cliError, stderrTail) => {
-      const resolved = processor.resolveError(cliError, stderrTail);
-      if (!resolved) return '';
-      if (label !== 'PI' && resolved.startsWith('PI ')) {
-        return `${label} ${resolved.slice(3)}`;
+      if (processor.isAborted()) {
+        const error = new Error(`${label} request cancelled`);
+        error.name = 'AbortError';
+        return error;
       }
-      return resolved;
+      const resolved = processor.resolveError(cliError, stderrTail);
+      return resolved ? new Error(resolved.replace(/^PI /, `${label} `)) : null;
     },
-    onLine: (line, { resetText }) => {
+    onLine: (line, { resetText, resetStderrTail }) => {
       resetCurrentText = resetText;
       lineDelta = '';
-      processor.processLine(line);
+      processor.processLine(line, resetStderrTail);
       return lineDelta;
     },
   });

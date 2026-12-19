@@ -5,6 +5,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 
 import com.github.claudecodegui.bridge.EnvironmentConfigurator;
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.bridge.ProcessErrorMarker;
 import com.github.claudecodegui.bridge.ProcessManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -594,6 +595,7 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             final Object streamLock = new Object();
             final AtomicReference<String> latestPreview = new AtomicReference<>("");
             final AtomicBoolean progressScheduled = new AtomicBoolean(false);
+            final AtomicBoolean cancelled = new AtomicBoolean(false);
             // Set once the process run ends (success/timeout/failure); late reader
             // output after drain timeout must not overwrite the final result.
             final AtomicBoolean finished = new AtomicBoolean(false);
@@ -622,10 +624,11 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
                                     scheduleEnhanceProgress(latestPreview, progressScheduled, finished, usageMeta);
                                 }
                             } else if (line.startsWith("[ENHANCED_ERROR]")) {
-                                String err = line.substring("[ENHANCED_ERROR]".length()).trim();
-                                if (!err.isEmpty()) {
-                                    synchronized (streamLock) {
-                                        errorMessage.append(err);
+                                ProcessErrorMarker error = ProcessErrorMarker.decodePayload(line.substring("[ENHANCED_ERROR]".length()));
+                                synchronized (streamLock) {
+                                    errorMessage.append(error.message());
+                                    if (error.cancelled()) {
+                                        cancelled.set(true);
                                     }
                                 }
                             } else if (line.startsWith("[ENHANCED]")) {
@@ -645,18 +648,17 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
                 final String finalText;
                 final String errorText;
                 final String outputSnapshot;
+                final boolean wasCancelled;
                 synchronized (streamLock) {
                     finalText = response.length() > 0
                             ? response.toString()
                             : streamed.toString();
                     errorText = errorMessage.toString();
                     outputSnapshot = allOutput.toString();
+                    wasCancelled = cancelled.get();
                 }
-                if (errorText.length() > 0) {
-                    if (finalText != null && !finalText.isEmpty()) {
-                        return new EnhanceOutcome(false, true, finalText, errorText);
-                    }
-                    return new EnhanceOutcome(false, false, null, errorText);
+                if (wasCancelled || !errorText.isEmpty()) {
+                    return failureOutcome(finalText, errorText, wasCancelled);
                 }
                 if (finalText == null || finalText.isEmpty()) {
                     if (!outputSnapshot.isEmpty()) {
@@ -685,6 +687,11 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             LOG.error("[PromptEnhancer] AI service call failed: " + e.getMessage(), e);
             return new EnhanceOutcome(false, false, null, e.getMessage());
         }
+    }
+
+    static EnhanceOutcome failureOutcome(String finalText, String errorText, boolean cancelled) {
+        boolean partial = !cancelled && !finalText.isEmpty();
+        return new EnhanceOutcome(false, partial, partial ? finalText : null, errorText);
     }
 
     /**

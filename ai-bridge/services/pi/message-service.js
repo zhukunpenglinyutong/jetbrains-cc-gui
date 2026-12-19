@@ -186,6 +186,8 @@ export function createPiEventProcessor(emit = {}) {
   let truncatedByLength = false;
   let emittedError = false;
   let lastAssistantStopReason = '';
+  let retryOutstanding = false;
+  let aborted = false;
 
   const recordError = (text) => {
     hasPendingError = true;
@@ -206,6 +208,20 @@ export function createPiEventProcessor(emit = {}) {
     truncatedByLength = false;
   };
 
+  const startRetry = (event, resetStderrTail) => {
+    clearAttemptState();
+    lastAssistantStopReason = '';
+    retryOutstanding = true;
+    resetStderrTail?.();
+    emit.retryStart?.(event);
+  };
+
+  const abort = () => {
+    clearAttemptState();
+    retryOutstanding = false;
+    aborted = true;
+  };
+
   const emitErrorOnce = (message) => {
     if (emittedError) return false;
     const text = extractErrorText(message) || 'Unknown PI error';
@@ -217,12 +233,15 @@ export function createPiEventProcessor(emit = {}) {
   const observeAssistantMessage = (msg, { emitUsageOnSuccess = false } = {}) => {
     if (!msg || typeof msg !== 'object' || msg.role !== 'assistant') return;
     lastAssistantStopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
+    if (lastAssistantStopReason && lastAssistantStopReason !== 'pending') {
+      retryOutstanding = false;
+    }
     if (msg.stopReason === 'error') {
       recordError(msg.errorMessage);
       return;
     }
     if (msg.stopReason === 'aborted') {
-      clearAttemptState();
+      abort();
       return;
     }
     if (msg.stopReason === 'pending') {
@@ -236,8 +255,8 @@ export function createPiEventProcessor(emit = {}) {
   };
 
   return {
-    processLine(line) {
-      if (!line || !line.trim()) return;
+    processLine(line, resetStderrTail) {
+      if (aborted || !line || !line.trim()) return;
       let event;
       try {
         event = JSON.parse(line);
@@ -273,7 +292,7 @@ export function createPiEventProcessor(emit = {}) {
             emit.thinkingDelta?.(update.delta);
           } else if (update.type === 'error') {
             if (update.reason === 'aborted') {
-              clearAttemptState();
+              abort();
             } else {
               recordError(extractEventErrorText(update));
             }
@@ -309,23 +328,22 @@ export function createPiEventProcessor(emit = {}) {
           break;
         }
         case 'auto_retry_start': {
-          // Clear previous attempt error detail before the next attempt runs
-          // so the final attempt's own diagnostics (JSON or stderr) win.
-          clearAttemptState();
-          emit.retryStart?.(event);
+          startRetry(event, resetStderrTail);
           break;
         }
         case 'auto_retry_end': {
           if (event.success === true) {
+            retryOutstanding = false;
             clearPendingError();
           } else if (event.success === false) {
+            retryOutstanding = false;
             recordError(event.finalError);
           }
           break;
         }
         case 'agent_settled': {
           if (event.aborted === true) {
-            clearAttemptState();
+            abort();
           }
           break;
         }
@@ -337,8 +355,7 @@ export function createPiEventProcessor(emit = {}) {
             break;
           }
           if (event.willRetry === true) {
-            clearAttemptState();
-            emit.retryStart?.(event);
+            startRetry(event, resetStderrTail);
             break;
           }
           // Background auto-compaction (threshold or post-stop overflow) runs
@@ -361,8 +378,12 @@ export function createPiEventProcessor(emit = {}) {
       }
     },
 
+    isAborted() {
+      return aborted;
+    },
+
     hasPendingError() {
-      return hasPendingError || truncatedByLength;
+      return hasPendingError || truncatedByLength || retryOutstanding;
     },
 
     getPendingError() {
@@ -371,22 +392,25 @@ export function createPiEventProcessor(emit = {}) {
     },
 
     resolveError(cliError = '', stderrTail = '') {
+      if (aborted) return '';
       const cliText = extractErrorText(cliError);
       const stderrText = extractErrorText(stderrTail);
       if (pendingErrorText) return pendingErrorText;
+      if (hasPendingError) return stderrText || cliText || 'PI request failed';
+      if (retryOutstanding) return 'PI response stream ended before the retry completed';
       if (cliText) return cliText;
-      if (hasPendingError) return stderrText || 'PI request failed';
       if (truncatedByLength) return 'PI response truncated due to output token limit (stopReason=length)';
       return '';
     },
 
     reportCliError(message, stderrTail = '') {
+      if (aborted) return false;
       return emitErrorOnce(this.resolveError(message, stderrTail) || 'PI request failed');
     },
 
     flush(stderrTail = '') {
-      if (!hasPendingError && !truncatedByLength) return false;
-      return emitErrorOnce(this.resolveError('', stderrTail));
+      const error = this.resolveError('', stderrTail);
+      return error ? emitErrorOnce(error) : false;
     },
   };
 }
@@ -489,7 +513,8 @@ export async function sendMessage(
       env,
       label: 'PI',
       emitEndStream: false,
-      onLine: (line) => processor.processLine(line),
+      frameStderr: true,
+      onLine: (line, resetStderrTail) => processor.processLine(line, resetStderrTail),
       onError: (errorMessage) => {
         cliError = errorMessage;
       },
@@ -529,6 +554,14 @@ export async function sendMessage(
     if (!interrupted && isDirectCancelExit) {
       interrupted = true;
       interruptExitCode = childNumericSignalCode ?? SIGNAL_EXIT_CODES[childSignal] ?? 143;
+    }
+
+    if (processor.isAborted()) {
+      console.log('[SEND_CANCELLED]');
+      if (!interrupted) {
+        interrupted = true;
+        interruptExitCode = 130;
+      }
     }
 
     if (!interrupted) {
