@@ -280,8 +280,11 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
     }
   };
 
-  // Drain any pending settings that arrived before callback registration
+  // Apply an early mode to the restored tab, then reconcile after hydration.
+  const restoredProvider = window.__INITIAL_TAB_PROVIDER__?.trim();
+  window.onModeReceived = (mode) => updateMode(mode as PermissionMode, restoredProvider);
   drainPendingSettings();
+  window.onModeReceived = (mode) => updateMode(mode as PermissionMode);
   // Kick off initial settings requests
   startInitialSettingsRequest();
 }

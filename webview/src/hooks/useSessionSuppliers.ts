@@ -60,7 +60,7 @@ export interface SessionSupplierState {
 /** Backend owns the binding; menu choices never write a global supplier default. */
 export function useSessionSuppliers(provider: string, busy: boolean): SessionSupplierState {
   const transcript = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
-  const { currentSessionId } = useSession();
+  const { currentSessionId, currentSessionIdRef } = useSession();
   const { currentView } = useUIState();
   const [snapshot, setSnapshot] = useState<SupplierSnapshot | null>(null);
   const [pending, setPending] = useState(false);
@@ -73,6 +73,8 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const pendingRef = useRef(false);
   const refreshAfterPending = useRef(false);
   const previousBusy = useRef(busy);
+  const retryTimer = useRef<number | undefined>(undefined);
+  const refusedReads = useRef(0);
   const supported = provider === 'claude' || provider === 'codex';
 
   const finishRequest = useCallback((success: boolean) => {
@@ -103,6 +105,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       return Promise.resolve(false);
     }
     const result = new Promise<boolean>(resolve => { completeRequest.current = resolve; });
+    window.clearTimeout(retryTimer.current);
     const requestId = crypto.randomUUID();
     requestRef.current = requestId;
     selectionBinding.current = supplierId === undefined ? undefined : snapshotRef.current?.bindingToken;
@@ -117,7 +120,12 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     if (sent === false) {
       finishRequest(false);
       setError(true);
+      if (supplierId === undefined && refusedReads.current < 4) {
+        const delay = 100 * 2 ** refusedReads.current++;
+        retryTimer.current = window.setTimeout(() => { void request(); }, delay);
+      }
     } else if (pendingRef.current) {
+      refusedReads.current = 0;
       responseTimer.current = window.setTimeout(() => {
         if (requestRef.current === requestId) {
           finishRequest(false);
@@ -144,6 +152,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     setError(false);
     let retriedMismatch = false;
     const receive = (payload: string) => {
+      if (currentSessionIdRef && currentSessionIdRef.current !== currentSessionId) return;
       if (!pendingRef.current) return;
       let reply: SupplierSnapshot;
       try { reply = JSON.parse(payload) as SupplierSnapshot; } catch { return; }
@@ -203,7 +212,11 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       window.clearTimeout(timer);
       if (!snapshotRef.current && !pendingRef.current) load();
     };
-    const refresh = () => {
+    const refresh = (event: Event) => {
+      if (pendingRef.current && event.type === 'session-suppliers-refresh') {
+        refreshAfterPending.current = true;
+        return;
+      }
       retriedMismatch = false;
       void request();
     };
@@ -221,6 +234,8 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       setSessionClaudeModelCatalog(null);
       request();
     };
+    const cancelRetry = () => window.clearTimeout(retryTimer.current);
+    window.addEventListener('pagehide', cancelRetry);
     window.addEventListener(BRIDGE_READY_EVENT, onReady);
     window.addEventListener('focus', refresh);
     window.addEventListener('session-suppliers-refresh', refresh);
@@ -228,6 +243,9 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     return () => {
       window.clearTimeout(timer);
       window.clearTimeout(responseTimer.current);
+      cancelRetry();
+      refusedReads.current = 0;
+      window.removeEventListener('pagehide', cancelRetry);
       window.removeEventListener(BRIDGE_READY_EVENT, onReady);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('session-suppliers-refresh', refresh);
@@ -253,7 +271,9 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   useEffect(() => {
     const changed = previousBusy.current !== busy;
     previousBusy.current = busy;
-    if (changed && window.sendToJava) request();
+    if (!changed || !window.sendToJava) return;
+    if (pendingRef.current) refreshAfterPending.current = true;
+    else void request();
   }, [busy, request]);
 
   const refresh = useCallback(() => { void request(); }, [request]);

@@ -15,21 +15,25 @@ const scheduled = new Map<string, () => void>();
 
 function scheduleRequest(type: string) {
   if (typeof window === 'undefined' || scheduled.has(type) || preloaded.delete(type)) return;
+  const host = window;
   let attempts = 0;
   let timer: number;
   const cancel = () => {
-    window.clearTimeout(timer);
-    window.removeEventListener(BRIDGE_READY_EVENT, check);
-    window.removeEventListener('pagehide', cancel);
+    host.clearTimeout(timer);
+    host.removeEventListener(BRIDGE_READY_EVENT, check);
+    host.removeEventListener('pagehide', cancel);
     scheduled.delete(type);
   };
   const check = () => {
-    window.clearTimeout(timer);
-    if (window.sendToJava) {
+    host.clearTimeout(timer);
+    if (typeof window === 'undefined' || window !== host) {
       cancel();
-      sendBridgeEvent(type);
+      return;
+    }
+    if (host.sendToJava && sendBridgeEvent(type)) {
+      cancel();
     } else if (++attempts < 30) {
-      timer = window.setTimeout(check, 100);
+      timer = window.setTimeout(check, Math.min(100 * attempts, 500));
     }
   };
   scheduled.set(type, cancel);
@@ -66,37 +70,30 @@ export const drainPendingSettings = (): void => {
 
   const w = window as unknown as Record<string, unknown>;
 
-  if (w.__pendingStreamingEnabled) {
-    const pending = w.__pendingStreamingEnabled as string;
-    preloaded.add('get_streaming_enabled');
-    delete w.__pendingStreamingEnabled;
-    window.updateStreamingEnabled?.(pending);
-  }
-
-  if (w.__pendingSendShortcut) {
-    const pending = w.__pendingSendShortcut as string;
-    preloaded.add('get_send_shortcut');
-    delete w.__pendingSendShortcut;
-    window.updateSendShortcut?.(pending);
-  }
-
-  if (w.__pendingAutoOpenFileEnabled) {
-    const pending = w.__pendingAutoOpenFileEnabled as string;
-    preloaded.add('get_auto_open_file_enabled');
-    delete w.__pendingAutoOpenFileEnabled;
-    window.updateAutoOpenFileEnabled?.(pending);
-  }
-
-  if (w.__pendingPermissionDialogTimeout) {
-    const pending = w.__pendingPermissionDialogTimeout as string;
-    preloaded.add('get_permission_dialog_timeout');
-    delete w.__pendingPermissionDialogTimeout;
-    window.updatePermissionDialogTimeout?.(pending);
-  }
+  const drain = (slot: string, request: string, key: string, apply?: (data: string) => void) => {
+    const pending = w[slot];
+    delete w[slot];
+    if (typeof pending !== 'string' || !apply) return;
+    try {
+      const value = JSON.parse(pending)?.[key];
+      const valid = key === 'sendShortcut' ? value === 'enter' || value === 'cmdEnter'
+        : key === 'permissionDialogTimeoutSeconds' ? Number.isFinite(value) : typeof value === 'boolean';
+      if (!valid) return;
+      apply(pending);
+      preloaded.add(request);
+    } catch {
+      // Malformed startup data must not suppress a fresh host read.
+    }
+  };
+  drain('__pendingStreamingEnabled', 'get_streaming_enabled', 'streamingEnabled', window.updateStreamingEnabled);
+  drain('__pendingSendShortcut', 'get_send_shortcut', 'sendShortcut', window.updateSendShortcut);
+  drain('__pendingAutoOpenFileEnabled', 'get_auto_open_file_enabled', 'autoOpenFileEnabled', window.updateAutoOpenFileEnabled);
+  drain('__pendingPermissionDialogTimeout', 'get_permission_dialog_timeout', 'permissionDialogTimeoutSeconds',
+    window.updatePermissionDialogTimeout);
 
   if (w.__pendingModeReceived) {
     const pending = w.__pendingModeReceived as string;
-    preloaded.add('get_mode');
+    // The restored provider may still change before the first host read.
     delete w.__pendingModeReceived;
     window.onModeReceived?.(pending);
   }
