@@ -790,6 +790,100 @@ for (const includesReply of [false, true]) {
   });
 }
 
+test('Claude compaction keeps identical answers separate through stop and history replay', async ({ page }) => {
+  const question = { type: 'user', content: 'Check twice' };
+  const reply = (content: string) => ({ type: 'assistant', content, raw: { message: { content: [{ type: 'text', text: content }] } } });
+  const answer = reply('Checked.');
+  const boundary = { type: 'system', content: '', raw: { subtype: 'compact_boundary' } };
+  await page.evaluate(prompt => {
+    window.updateMessages!(JSON.stringify([prompt]), 1);
+    window.onStreamStart!();
+    window.onContentDelta!('Checked.');
+  }, question);
+  const replies = page.locator('.message.assistant .message-content');
+  await expect(replies).toHaveText(['Checked.']);
+  await page.evaluate(rows => {
+    window.onCompactionBoundary!();
+    window.updateMessageTail!(JSON.stringify(rows), 1, 2);
+    window.onContentDelta!('Checked.');
+  }, [answer, boundary]);
+  await expect(replies).toHaveText(['Checked.', 'Checked.']);
+  await page.evaluate(rows => {
+    window.updateMessages!(JSON.stringify(rows), 3);
+    window.onStreamEnd!('3');
+  }, [question, answer, boundary, reply('Checked. Again.')]);
+  await expect(replies).toHaveText(['Checked.', 'Checked. Again.']);
+  await page.evaluate(rows => window.updateMessages!(JSON.stringify(rows), 4),
+    [question, answer, boundary, answer, { type: 'user', content: 'Next question' }]);
+  await expect(page.locator('.message.user').last()).toContainText('Next question');
+  await expect(replies).toHaveText(['Checked.', 'Checked.']);
+});
+
+test('Claude compaction replays a multi-row segment once when the final snapshot and stop arrive together', async ({ page }) => {
+  const reply = (uuid: string, text: string) => ({
+    type: 'assistant', content: text, raw: { uuid, message: { content: [{ type: 'text', text }] } },
+  });
+  const snapshot = JSON.stringify([
+    { type: 'user', content: 'Question' }, reply('a', 'A'), reply('b', 'B'),
+    { type: 'system', raw: { subtype: 'compact_boundary', uuid: 'cut' } },
+    { type: 'user', content: 'Summary', raw: { isCompactSummary: true, uuid: 'summary' } },
+    reply('final', 'Result.'),
+  ]);
+  await page.evaluate(json => {
+    window.onStreamStart!('replay', JSON.stringify({ content: 'Result.' }), '40');
+    window.updateMessages!(json, 40);
+  }, snapshot);
+  const replies = page.locator('.message.assistant .message-content');
+  await expect(replies.last()).toHaveText('Result.');
+  await page.evaluate(json => {
+    window.updateMessages!(json, 41);
+    window.onStreamEnd!('41');
+  }, snapshot);
+  await expect(page.locator('.message-duration-value')).toHaveCount(1);
+  expect((await replies.allTextContents()).join('')).toBe('ABResult.');
+});
+
+test('Claude compaction retains a single final reply and footer after regrouping and repeated prefixes', async ({ page }) => {
+  const question = { type: 'user', content: 'Check', raw: { timestamp: 1000 } };
+  const answer = (uuid: string, content: string, timestamp = 2000) => ({
+    type: 'assistant', content, raw: { uuid, timestamp, message: {
+      id: uuid, usage: { output_tokens: 1 }, content: [{ type: 'text', text: content }],
+    } },
+  });
+  const cut = [
+    { type: 'system', raw: { subtype: 'compact_boundary' } },
+    { type: 'user', content: 'Summary', raw: { isCompactSummary: true } },
+  ];
+  const final = answer('final', 'Result.', 4000);
+  const deliver = (rows: unknown[]) => page.evaluate(list => window.updateMessages!(JSON.stringify(list)), rows);
+  const replies = page.locator('.message.assistant .message-content');
+  await deliver([question, answer('a', 'A'), answer('b', 'B'), answer('c', 'C'), ...cut, final]);
+  await expect(replies.last()).toHaveText('Result.');
+  const prefix = [question, answer('a', 'ABC'), ...cut];
+  await deliver([...prefix, final]);
+  await expect(replies).toHaveText(['ABC', 'Result.']);
+  for (let i = 0; i < 2; i++) {
+    await deliver(prefix);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(replies).toHaveText(['ABC', 'Result.']);
+    await expect(page.locator('.message-duration-value')).toHaveText(['0:03']);
+    await expect(page.locator('.message.assistant').last().locator('.message-duration-tokens')).toHaveText('0 in / 2 out');
+  }
+
+  // The prefix grows past the old row count but still ends one answer early.
+  const toolRows = [
+    { type: 'assistant', raw: { message: { content: [{ type: 'tool_use', id: 't', name: 'Read', input: {} }] } } },
+    { type: 'user', raw: { message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } } },
+  ];
+  await deliver([...prefix, ...toolRows, final]);
+  await expect(replies.getByText('Read', { exact: true })).toHaveCount(1);
+  await expect(page.locator('.message-duration-value')).toHaveText(['0:03']);
+  await deliver([question, answer('a', 'A'), answer('b', 'B'), answer('c', 'C'), ...cut, ...toolRows]);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(replies.getByText('Result.', { exact: true })).toHaveCount(1);
+  await expect(page.locator('.message-duration-value')).toHaveText(['0:03']);
+});
+
 test('Claude follow-up keeps Stop and holds queued input until the runtime is idle', async ({ page }) => {
   await page.evaluate(() => {
     window.setSessionId?.('claude-follow-up');

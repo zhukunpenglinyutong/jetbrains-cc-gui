@@ -544,7 +544,7 @@ const MARKER_RE = /^\[(MESSAGE_START|STREAM_START|STREAM_END|MESSAGE_END|SESSION
 
 /** Protocol lines only: markers and the final bare-JSON payload. */
 function protocolLines(stdout) {
-  return stdout.split('\n').filter((l) => MARKER_RE.test(l) || l.startsWith('{'));
+  return stdout.split(/\r?\n/).filter((l) => MARKER_RE.test(l) || l.startsWith('{'));
 }
 
 function markers(stdout, name) {
@@ -1676,6 +1676,174 @@ test('indexed steps bypass the unnamed queue and terminal-only tools retain arri
     use('tool-5', 'c'), result('tool-5', '  '), use('tool-6', 'c'), result('tool-6', '  '),
     '[STREAM_END]', '[MESSAGE_END]',
   ]);
+});
+
+test('tool thinking precedes the call and ignores stale activity after completion', async () => {
+  const step = (state, thinking_delta) => ({ event: 'step_update', step_update: {
+    step_type: 'tool', step_index: 1, tool_name: 'read_file', state, thinking_delta,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 0, text_delta: 'Checking.' } },
+      step('ACTIVE', 'reading'), step('DONE'),
+      { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 2, text_delta: 'Done' } },
+      step('ACTIVE', 'stale'), step('DONE', 'reading'),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['reading']);
+  const lines = protocolLines(stdout);
+  const call = lines.findIndex(line => line.startsWith('[MESSAGE]')
+    && decodeStringMarker(line).message.content.some(block => block.type === 'tool_use' && block.id === '1'));
+  assert.ok(lines.findIndex(line => line.startsWith('[THINKING_DELTA]')) < call);
+});
+
+for (const late of ['DONE', 'ERROR', 'ACTIVE']) {
+  test(`late first tool ${late} preserves the newer agent response`, async () => {
+    const tool = state => ({ event: 'step_update', step_update: {
+      step_type: 'tool', step_index: 1, tool_name: 'read_file', state, tool_info: { output: 'file' },
+    } });
+    const { stdout } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
+      postResultKillDelayMs: 100, customLines: [
+        { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 0, text_delta: 'Checking.' } },
+        tool('ACTIVE'),
+        { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 2, text_delta: 'Done' } },
+        tool(late), ...(late === 'ACTIVE' ? [tool('DONE')] : []),
+        { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
+    assert.deepEqual(toolTimeline(stdout).filter(b => b.type === 'tool_result').map(b => b.tool_use_id), ['1']);
+  });
+}
+
+test('an unindexed tool finishing after the answer preserves its streamed prefix', async () => {
+  const tool = state => ({ event: 'step_update', step_update: { step_type: 'tool', tool_name: 'read_file', state } });
+  const agent = (step_index, text_delta) => ({ event: 'step_update', step_update: {
+    step_type: 'agent_response', step_index, text_delta,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      agent(0, 'Checking.'), tool('ACTIVE'), agent(2, 'Done'), tool('DONE'),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
+});
+
+test('unindexed agent thinking is deduplicated within each step and can repeat after completion', async () => {
+  const agent = state => ({ event: 'step_update', step_update: { step_type: 'agent_response', state, thinking: 'Check' } });
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      agent('ACTIVE'), agent('DONE'),
+      { event: 'step_update', step_update: {
+        step_type: 'tool', step_index: 1, tool_name: 'read_file', state: 'DONE', thinking: 'Read',
+      } },
+      agent('ACTIVE'), agent('ERROR'), agent('DONE'),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Check', 'Read', 'Check', 'Check']);
+});
+
+for (const late of ['unindexed tool', 'earlier agent']) {
+  test(`a late terminal-only ${late} preserves the final answer prefix`, async () => {
+    const agent = (step_index, text_delta) => ({ event: 'step_update', step_update: {
+      step_type: 'agent_response', step_index, text_delta, state: text_delta ? 'ACTIVE' : 'DONE',
+    } });
+    const tool = (step_index, state) => ({ event: 'step_update', step_update: {
+      step_type: 'tool', step_index, tool_name: 'read_file', state, tool_info: { output: 'file' },
+    } });
+    const { stdout } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
+      postResultKillDelayMs: 100, customLines: [
+        agent(0, 'Checking.'), ...(late === 'earlier agent' ? [tool(1, 'ACTIVE')] : []), agent(2, 'Done'),
+        ...(late === 'earlier agent' ? [tool(1, 'DONE'), agent(0)] : [tool(undefined, 'DONE')]),
+        { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
+    assert.equal(toolTimeline(stdout).filter(b => b.type === 'tool_result').length, 1);
+  });
+}
+
+for (const interleaved of [false, true]) {
+  test(`unindexed tools track thinking by paired call (interleaved=${interleaved})`, async () => {
+    const tool = state => ({ event: 'step_update', step_update: {
+      step_type: 'tool', tool_name: 'read_file', state, thinking: 'Read',
+    } });
+    const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+      postResultKillDelayMs: 100, customLines: [
+        tool('ACTIVE'), ...(!interleaved ? [tool('DONE')] : []),
+        { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 2, thinking: 'Plan' } },
+        tool('ACTIVE'), ...(interleaved ? [tool('DONE')] : []), tool('DONE'),
+        { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Read', 'Plan', 'Read']);
+  });
+}
+
+for (const storedFirst of [true, false]) {
+  test(`SQLite and stdout share thinking progress only for the same step (stored first=${storedFirst})`, async t => {
+    const home = mkdtempSync(join(tmpdir(), 'gemini-thinking-order-'));
+    t.after(() => removeTempDir(home));
+    const convId = 'c0190000-0000-4000-8000-000000000019';
+    const payload = buildStepPayload({ field3: 'Reading.' });
+    createConversationDb(home, convId, storedFirst ? payload : null);
+    const agent = (step_index, fields) => ({ event: 'step_update', step_update: {
+      step_type: 'agent_response', step_index, state: 'ACTIVE', ...fields,
+    } });
+    const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, sessionId: '', thinking: true,
+      postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+        { event: 'init', conversation_id: convId },
+        agent(1, { thinking: 'Reading.' }),
+        ...(!storedFirst ? [{ __sleepMs: 200 }, { __dbInsert: {
+          convId, idx: 1, stepType: 15, payloadB64: payload.toString('base64'),
+        } }] : []),
+        agent(1, { thinking_delta: ' More.' }), agent(2, { thinking: 'Reading.' }),
+        { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Reading.', ' More.', 'Reading.']);
+  });
+}
+
+test('divergent SQLite summary and stdout thinking keep separate cursors and a newline separator', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'gemini-thinking-diverge-'));
+  t.after(() => removeTempDir(home));
+  const convId = 'c0200000-0000-4000-8000-000000000020';
+  const payload = buildStepPayload({ field3: 'Summary.' });
+  createConversationDb(home, convId, null);
+  const agent = (step_index, fields) => ({ event: 'step_update', step_update: {
+    step_type: 'agent_response', step_index, state: 'ACTIVE', ...fields,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, sessionId: '', thinking: true,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: convId },
+      agent(1, { thinking_delta: 'Plan' }),
+      { __sleepMs: 200 },
+      { __dbInsert: { convId, idx: 1, stepType: 15, payloadB64: payload.toString('base64') } },
+      { __sleepMs: 600 },
+      agent(1, { thinking_delta: ' more' }),
+      { __sleepMs: 600 },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Plan', '\nSummary.', ' more']);
+});
+
+test('divergent stdout thinking after an earlier SQLite summary starts on a new line', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'gemini-thinking-diverge-stored-first-'));
+  t.after(() => removeTempDir(home));
+  const convId = 'c0210000-0000-4000-8000-000000000021';
+  const payload = buildStepPayload({ field3: 'Summary.' });
+  createConversationDb(home, convId, payload);
+  const agent = (step_index, fields) => ({ event: 'step_update', step_update: {
+    step_type: 'agent_response', step_index, state: 'ACTIVE', ...fields,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, sessionId: '', thinking: true,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: convId },
+      { __sleepMs: 200 },
+      agent(1, { thinking_delta: 'Plan' }),
+      { __sleepMs: 600 },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Summary.', '\nPlan']);
 });
 
 test('cancelling an active print tool closes it before the stream ends', async () => {
@@ -3305,52 +3473,34 @@ test('thinkingSummaryDelta returns only the grown suffix', () => {
   assert.equal(thinkingSummaryDelta('Care', ''), '');
 });
 
-test('Thinking on: a stream thinking snapshot emits only the new suffix', async () => {
-  const tempDir = mkdtempSync(join(tmpdir(), 'gemini-think-snap-'));
-  try {
-    const convId = 'c0170000-0000-4000-8000-000000000017';
-    const fixturePath = writeTempFixture(tempDir, 'think-snap.jsonl', [
-      { event: 'init', conversation_id: convId, init: { cwd: '/tmp', tools: [], permission_mode: 'default' } },
-      {
-        event: 'step_update',
-        step_update: {
-          conversation_id: convId,
-          step_index: 1,
-          state: 'ACTIVE',
-          step_type: 'agent_response',
-          thinking: 'Care',
-        },
-      },
-      {
-        event: 'step_update',
-        step_update: {
-          conversation_id: convId,
-          step_index: 1,
-          state: 'ACTIVE',
-          step_type: 'agent_response',
-          thinking: 'Carefully reviewing the file.',
-          text_delta: 'Done.',
-        },
-      },
-      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.', duration_seconds: 1, num_turns: 1 } },
-    ]);
+test('a shorter thinking snapshot cannot rewind the next delta of the same step', async () => {
+  const update = fields => ({ event: 'step_update', step_update: {
+    step_type: 'agent_response', step_index: 1, state: 'ACTIVE', ...fields,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      update({ thinking: 'Reading.' }), update({ thinking: 'Read' }), update({ thinking_delta: ' More.' }),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Reading.', ' More.']);
+});
 
-    const { stdout } = await runService({
-      fixture: fixturePath,
-      cliHome: tempDir,
-      sessionId: convId,
-      exitCode: 0,
-    });
-
-    assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Done.']);
-    assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), [
-      'Care',
-      'fully reviewing the file.',
-    ]);
-    assert.equal(finalPayload(stdout).success, true);
-  } finally {
-    removeTempDir(tempDir);
-  }
+test('Thinking on: interleaved steps emit only their own new thinking suffix before the answer', async () => {
+  const agent = { step_type: 'agent_response', step_index: 1, state: 'ACTIVE' };
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      { event: 'step_update', step_update: { ...agent, thinking: 'Care' } },
+      { event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'read_file', thinking: 'Careful' } },
+      { event: 'step_update', step_update: { ...agent, thinking: 'Carefully reviewing the file.', text_delta: 'Done.' } },
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ],
+  });
+  const deltas = protocolLines(stdout).filter(line => /^\[(THINKING|CONTENT)_DELTA\]/.test(line));
+  assert.deepEqual(deltas, [
+    '[THINKING_DELTA] "Care"', '[THINKING_DELTA] "Careful"',
+    '[THINKING_DELTA] "fully reviewing the file."', '[CONTENT_DELTA] "Done."',
+  ]);
+  assert.equal(finalPayload(stdout).success, true);
 });
 
 test('Thinking on: a stored narration that grows while the turn is quiet is streamed before the answer', async () => {

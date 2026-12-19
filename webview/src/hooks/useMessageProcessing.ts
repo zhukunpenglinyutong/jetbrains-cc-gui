@@ -115,10 +115,8 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
       }
     }
 
-    // Pair compact_boundary system lines with their compact-summary user line
-    // (attaches compactMetadata, drops the metadata-only boundary line).
     const withQuestions = projectCodexQuestionTranscript(messages, questionProjectionCache.current);
-    const withBoundaries = attachCompactBoundaryMetadata(withQuestions, cache.compact).map((message) => {
+    const withSummaries = withQuestions.map((message) => {
       if (typeof message.raw !== 'object' || !message.raw?.isCompactSummary) return message;
       const cached = cache.visible.get(message);
       if (cached) return cached;
@@ -128,14 +126,16 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     });
     // Merge before filtering so hidden boundaries still separate turns.
     const merged = mergeConsecutiveAssistantMessages(
-      projectSteerTranscript(withBoundaries),
+      projectSteerTranscript(withSummaries),
       normalizeBlocks,
       cache.merged
     );
 
     const visible: ClaudeMessage[] = [];
 
-    for (const message of merged) {
+    // A saved boundary can be the only evidence of a split. Hide it only
+    // after steer projection and assistant grouping have used it.
+    for (const message of attachCompactBoundaryMetadata(merged, cache.compact)) {
       const row = visibleRow(message);
       if (row) visible.push(row);
     }

@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createTurnState,
+  prepareMessageOutput,
   processMessageContent,
   processStreamEvent,
   shouldOutputMessage,
 } from './stream-event-processor.js';
+
+import { __testing as sender } from './message-sender.js';
 
 function makeTurnState(streamingEnabled = true) {
   return createTurnState(
@@ -1483,6 +1486,27 @@ test('a held delta is emitted before the next block reset and cannot set the new
   ]);
 });
 
+test('compaction flushes held text before the row and accepts identical text in the next snapshot', () => {
+  for (const row of [{ type: 'system', subtype: 'compact_boundary' }, { type: 'user', isCompactSummary: true }]) {
+    const state = makeTurnState();
+    const before = captureStdout(() => {
+      for (const text of ['a', 'b', 'abc']) {
+        processStreamEvent({ event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } }, state);
+      }
+    });
+    assert.deepEqual(before.map(line => line.trim()), ['[CONTENT_DELTA] "a"', '[CONTENT_DELTA] "b"']);
+    assert.deepEqual(
+      captureStdout(() => prepareMessageOutput(row, state)).map(line => line.trim()),
+      ['[CONTENT_DELTA] "abc"'],
+    );
+    const next = { type: 'assistant', message: { id: 'next', content: 'ababc' } };
+    assert.deepEqual(
+      captureStdout(() => processMessageContent(next, state)).map(line => line.trim()),
+      ['[CONTENT_DELTA] "ababc"'],
+    );
+  }
+});
+
 test('an interim assistant tail-fill does not change how live fragments are interpreted', () => {
   const state = makeTurnState();
   const output = captureStdout(() => {
@@ -1513,5 +1537,30 @@ test('other block indexes and channels cannot confirm a pending format change', 
     });
     assert.equal(output.map(line => JSON.parse(line.slice(line.indexOf(']') + 1))).join(''), 'ababcabcd');
     assert.equal(state.blockStreamModeByKey.get('text:0'), 'incremental');
+  }
+});
+
+test('replaying a compact record resets snapshot progress only once in either send path', () => {
+  for (const persistent of [true, false]) {
+    for (const cut of [{ type: 'system', subtype: 'compact_boundary' }, { type: 'user', isCompactSummary: true }]) {
+      const state = makeTurnState();
+      state.streamStarted = true;
+      const send = msg => {
+        if (!persistent) return sender.processStreamMessage(msg, state);
+        if (prepareMessageOutput(msg, state)) processMessageContent(msg, state, shouldOutputMessage(msg, state));
+      };
+      const output = captureStdout(() => {
+        for (const uuid of ['first', 'first', 'second', 'third', 'first']) {
+          send({ ...cut, uuid });
+          // First and second are distinct cuts even though the SDK reuses the message ID.
+          const id = uuid === 'third' ? 'new' : 'shared';
+          send({ type: 'assistant', uuid: 'reply-' + uuid, message: { id, content: 'After.' } });
+        }
+        // Replaying the first pair must not reset the cursor for a correction to the third.
+        send({ type: 'assistant', uuid: 'reply-third', message: { id: 'new', content: 'After. More.' } });
+      });
+      assert.deepEqual(output.filter(line => line.startsWith('[CONTENT_DELTA]')).map(line => line.trim()),
+        ['[CONTENT_DELTA] "After."', '[CONTENT_DELTA] "After."', '[CONTENT_DELTA] "After."', '[CONTENT_DELTA] " More."']);
+    }
   }
 });

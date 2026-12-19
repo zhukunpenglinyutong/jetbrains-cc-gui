@@ -16,7 +16,7 @@ import { canUseTool } from '../../permission-handler.js';
 import { buildContentBlocks, loadAttachments } from './attachment-service.js';
 import { buildIDEContextPrompt } from '../system-prompts.js';
 import { buildQuickFixPrompt } from '../quickfix-prompts.js';
-import { flushPendingStreamDelta, processStreamEvent } from './stream-event-processor.js';
+import { flushPendingStreamDelta, prepareMessageOutput, processStreamEvent } from './stream-event-processor.js';
 import {
   buildClaudeChatEnv,
   ensureClaudeSdk,
@@ -186,7 +186,8 @@ function processStreamMessage(msg, state, logPrefix) {
     return;
   }
 
-  if (msg.type === 'assistant' || msg.type === 'result') flushPendingStreamDelta(state);
+  const outputMessage = normalizeSdkCompactSummary(msg);
+  if (!prepareMessageOutput(outputMessage, state)) return;
 
   // Assistant messages can represent one normalized content block rather than
   // one cumulative response. Prepare the boundary before emitting [MESSAGE] so
@@ -213,7 +214,7 @@ function processStreamMessage(msg, state, logPrefix) {
     const c = msg.message?.content;
     if (!Array.isArray(c) || !c.some(b => b.type === 'tool_use')) shouldOutput = false;
   }
-  if (shouldOutput) console.log('[MESSAGE]', JSON.stringify(normalizeSdkCompactSummary(msg)));
+  if (shouldOutput) console.log('[MESSAGE]', JSON.stringify(outputMessage));
 
   // Process assistant content blocks
   if (msg.type === 'assistant') {
@@ -436,7 +437,7 @@ function handleSendError(error, streamState, sdkStderrLines) {
   console.error('[SEND_ERROR]', JSON.stringify(payload));
 }
 
-export const __testing = { handleSendError, buildQueryOptions };
+export const __testing = { processStreamMessage, handleSendError, buildQueryOptions };
 
 // ========== Exported send functions ==========
 

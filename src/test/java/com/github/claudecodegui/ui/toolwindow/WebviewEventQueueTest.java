@@ -528,7 +528,7 @@ public class WebviewEventQueueTest {
 
     @Test
     public void preservesSnapshotsAcrossStreamAndHistoryBoundaries() {
-        for (String boundary : List.of("onStreamStart", "onStreamEnd", "clearMessages", "historyLoadComplete", "onBlockReset")) {
+        for (String boundary : List.of("onStreamStart", "onStreamEnd", "clearMessages", "historyLoadComplete", "onBlockReset", "onCompactionBoundary")) {
             List<Runnable> scheduled = new ArrayList<>();
             List<String> scripts = new ArrayList<>();
             WebviewEventQueue<Object> queue = newQueue(new AtomicReference<>(new Object()), new AtomicBoolean(), scheduled, scripts);

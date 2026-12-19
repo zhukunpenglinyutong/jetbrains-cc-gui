@@ -490,6 +490,7 @@ final class WebviewEventQueue<T> {
         classes.put("onStreamEnd", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("notifySessionSupplierBindingChanged", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("onBlockReset", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
+        classes.put("onCompactionBoundary", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("onTaskEvent", EnumSet.of(EventClass.LIFECYCLE));
         // A steer receipt is the only signal that settles a queue row. Losing an
         // undelivered receipt loses the message, so it must survive backpressure

@@ -75,6 +75,7 @@ import {
   createTurnState,
   emitUsageTag,
   flushPendingStreamDelta,
+  prepareMessageOutput,
   processMessageContent,
   processStreamEvent,
   processToolResultMessages,
@@ -489,9 +490,9 @@ _runtimeCleanupTimer.unref();
         continue;
       }
 
+      if (!prepareMessageOutput(msg, turnState)) continue;
       const outputMessage = shouldOutputMessage(msg, turnState);
       if (outputMessage) {
-        if (msg?.type === 'assistant' || msg?.type === 'result') flushPendingStreamDelta(turnState);
         console.log('[MESSAGE]', JSON.stringify(msg));
       }
 
