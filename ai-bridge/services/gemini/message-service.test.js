@@ -1699,6 +1699,120 @@ test('tool thinking precedes the call and ignores stale activity after completio
   assert.ok(lines.findIndex(line => line.startsWith('[THINKING_DELTA]')) < call);
 });
 
+for (const late of ['DONE', 'ERROR', 'ACTIVE']) {
+  test(`late first tool ${late} preserves the newer agent response`, async () => {
+    const tool = state => ({ event: 'step_update', step_update: {
+      step_type: 'tool', step_index: 1, tool_name: 'read_file', state, tool_info: { output: 'file' },
+    } });
+    const { stdout } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
+      postResultKillDelayMs: 100, customLines: [
+        { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 0, text_delta: 'Checking.' } },
+        tool('ACTIVE'),
+        { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 2, text_delta: 'Done' } },
+        tool(late), ...(late === 'ACTIVE' ? [tool('DONE')] : []),
+        { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
+    assert.deepEqual(toolTimeline(stdout).filter(b => b.type === 'tool_result').map(b => b.tool_use_id), ['1']);
+  });
+}
+
+test('an unindexed tool finishing after the answer preserves its streamed prefix', async () => {
+  const tool = state => ({ event: 'step_update', step_update: { step_type: 'tool', tool_name: 'read_file', state } });
+  const agent = (step_index, text_delta) => ({ event: 'step_update', step_update: {
+    step_type: 'agent_response', step_index, text_delta,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      agent(0, 'Checking.'), tool('ACTIVE'), agent(2, 'Done'), tool('DONE'),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
+});
+
+for (const interleaved of [false, true]) {
+  test(`unindexed tools track thinking by paired call (interleaved=${interleaved})`, async () => {
+    const tool = state => ({ event: 'step_update', step_update: {
+      step_type: 'tool', tool_name: 'read_file', state, thinking: 'Read',
+    } });
+    const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+      postResultKillDelayMs: 100, customLines: [
+        tool('ACTIVE'), ...(!interleaved ? [tool('DONE')] : []),
+        { event: 'step_update', step_update: { step_type: 'agent_response', step_index: 2, thinking: 'Plan' } },
+        tool('ACTIVE'), ...(interleaved ? [tool('DONE')] : []), tool('DONE'),
+        { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Read', 'Plan', 'Read']);
+  });
+}
+
+for (const storedFirst of [true, false]) {
+  test(`SQLite and stdout share thinking progress only for the same step (stored first=${storedFirst})`, async t => {
+    const home = mkdtempSync(join(tmpdir(), 'gemini-thinking-order-'));
+    t.after(() => removeTempDir(home));
+    const convId = 'c0190000-0000-4000-8000-000000000019';
+    const payload = buildStepPayload({ field3: 'Reading.' });
+    createConversationDb(home, convId, storedFirst ? payload : null);
+    const agent = (step_index, fields) => ({ event: 'step_update', step_update: {
+      step_type: 'agent_response', step_index, state: 'ACTIVE', ...fields,
+    } });
+    const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, sessionId: '', thinking: true,
+      postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+        { event: 'init', conversation_id: convId },
+        agent(1, { thinking: 'Reading.' }),
+        ...(!storedFirst ? [{ __sleepMs: 200 }, { __dbInsert: {
+          convId, idx: 1, stepType: 15, payloadB64: payload.toString('base64'),
+        } }] : []),
+        agent(1, { thinking_delta: ' More.' }), agent(2, { thinking: 'Reading.' }),
+        { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Reading.', ' More.', 'Reading.']);
+  });
+}
+
+test('divergent SQLite summary and stdout thinking keep separate cursors and a newline separator', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'gemini-thinking-diverge-'));
+  t.after(() => removeTempDir(home));
+  const convId = 'c0200000-0000-4000-8000-000000000020';
+  const payload = buildStepPayload({ field3: 'Summary.' });
+  createConversationDb(home, convId, null);
+  const agent = (step_index, fields) => ({ event: 'step_update', step_update: {
+    step_type: 'agent_response', step_index, state: 'ACTIVE', ...fields,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, sessionId: '', thinking: true,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: convId },
+      agent(1, { thinking_delta: 'Plan' }),
+      { __sleepMs: 200 },
+      { __dbInsert: { convId, idx: 1, stepType: 15, payloadB64: payload.toString('base64') } },
+      { __sleepMs: 600 },
+      agent(1, { thinking_delta: ' more' }),
+      { __sleepMs: 600 },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Plan', '\nSummary.', ' more']);
+});
+
+test('divergent stdout thinking after an earlier SQLite summary starts on a new line', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'gemini-thinking-diverge-stored-first-'));
+  t.after(() => removeTempDir(home));
+  const convId = 'c0210000-0000-4000-8000-000000000021';
+  const payload = buildStepPayload({ field3: 'Summary.' });
+  createConversationDb(home, convId, payload);
+  const agent = (step_index, fields) => ({ event: 'step_update', step_update: {
+    step_type: 'agent_response', step_index, state: 'ACTIVE', ...fields,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', cliHome: home, sessionId: '', thinking: true,
+    postResultKillDelayMs: 100, timeoutMs: 8000, customLines: [
+      { event: 'init', conversation_id: convId },
+      { __sleepMs: 200 },
+      agent(1, { thinking_delta: 'Plan' }),
+      { __sleepMs: 600 },
+      { event: 'result', result: { conversation_id: convId, status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Summary.', '\nPlan']);
+});
+
 test('cancelling an active print tool closes it before the stream ends', async () => {
   const { stdout, timedOut } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
     extraEnv: { SVC_ABORT_ON_TOOL: '1' }, customLines: [
@@ -3324,6 +3438,18 @@ test('thinkingSummaryDelta returns only the grown suffix', () => {
   assert.equal(thinkingSummaryDelta('Care', 'Carefully reviewing the file.'), 'fully reviewing the file.');
   assert.equal(thinkingSummaryDelta('Care', 'A different paragraph.'), 'A different paragraph.');
   assert.equal(thinkingSummaryDelta('Care', ''), '');
+});
+
+test('a shorter thinking snapshot cannot rewind the next delta of the same step', async () => {
+  const update = fields => ({ event: 'step_update', step_update: {
+    step_type: 'agent_response', step_index: 1, state: 'ACTIVE', ...fields,
+  } });
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      update({ thinking: 'Reading.' }), update({ thinking: 'Read' }), update({ thinking_delta: ' More.' }),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Reading.', ' More.']);
 });
 
 test('Thinking on: interleaved steps emit only their own new thinking suffix before the answer', async () => {
