@@ -1,3 +1,4 @@
+import i18next from 'i18next';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage, CodexHistoryPageInfo } from '../../../types';
 import { mergeCodexHistory } from '../../codexHistoryMerge';
@@ -5,6 +6,9 @@ import {
   deferSessionHistoryTitle, isCurrentSessionTransitionCallback, isSessionTransitionPreparing,
 } from '../../../utils/sessionTransitionState';
 import { appendOptimisticMessageIfMissing } from '../messageSync';
+
+const transferError = (key: string, fallback: string) =>
+  i18next.t('codexHistoryTransfer.' + key, { defaultValue: fallback }) || fallback;
 
 type PageOptions = Pick<UseWindowCallbacksOptions,
   'currentProviderRef' | 'currentSessionIdRef' | 'turnIdCounterRef' | 'isStreamingRef' | 'streamingMessageIndexRef'
@@ -24,7 +28,10 @@ export function registerHistoryPageCallbacks({
     batches: ClaudeMessage[][];
     indexed: Map<number, string>;
     chunkInfo: Map<string, { batch: string; count: number; received: number }>;
+    numbered?: boolean;
+    serializedChars?: number;
     receivedChars: number;
+    completed: Map<string, { batch: string; offsets: number[] }>;
     chunks: Map<string, string[]>;
     timeoutId: ReturnType<typeof setTimeout>;
   }>();
@@ -49,6 +56,7 @@ export function registerHistoryPageCallbacks({
     try {
       const info = JSON.parse(json) as {
         pageId?: string;
+        serializedChars?: number;
         sessionId?: string;
         mode?: 'replace' | 'prepend';
         transitionToken?: string;
@@ -60,7 +68,13 @@ export function registerHistoryPageCallbacks({
       }
       // A duplicate start must not discard received chunks or leave two timers.
       if (pendingCodexHistoryPages.has(info.pageId)) return;
+      if (info.serializedChars !== undefined && (!Number.isSafeInteger(info.serializedChars) || info.serializedChars < 0)) {
+        failCodexHistoryPage(info.pageId, 'Invalid Codex history page metadata');
+        return;
+      }
       pendingCodexHistoryPages.set(info.pageId, {
+        serializedChars: info.serializedChars,
+        completed: new Map(),
         sessionId: info.sessionId,
         mode: info.mode,
         transitionToken: info.transitionToken,
@@ -84,31 +98,47 @@ export function registerHistoryPageCallbacks({
   window.appendCodexHistoryPageBatch = (pageId, json, batchIndex) => {
     const pending = pendingCodexHistoryPages.get(pageId);
     if (!pending) return;
+    const numbered = batchIndex !== undefined;
+    if (pending.numbered !== undefined && pending.numbered !== numbered) {
+      failCodexHistoryPage(pageId, transferError('mixed', 'Mixed Codex history fragment formats'));
+      return;
+    }
+    pending.numbered = numbered;
     const index = batchIndex === undefined ? pending.batches.length : Number(batchIndex);
     if (!Number.isSafeInteger(index) || index < 0 || index >= 100000) {
-      failCodexHistoryPage(pageId, 'Invalid Codex history batch index');
+      failCodexHistoryPage(pageId, transferError('invalidIndex', 'Invalid Codex history batch index'));
       return;
     }
     const previous = pending.indexed.get(index);
     if (previous !== undefined) {
-      if (previous !== json) failCodexHistoryPage(pageId, 'Conflicting Codex history batch');
+      if (previous !== json) failCodexHistoryPage(pageId, transferError('conflict', 'Conflicting Codex history batch'));
+      return;
+    }
+    pending.receivedChars += json.length;
+    if (pending.receivedChars > (pending.serializedChars ?? 64 * 1024 * 1024)) {
+      failCodexHistoryPage(pageId, transferError('tooLarge', 'Codex history page too large'));
       return;
     }
     try {
-      pending.receivedChars += json.length;
-      if (pending.receivedChars > 64 * 1024 * 1024) throw new Error('Page too large');
       const batch = JSON.parse(json) as ClaudeMessage[];
       if (!Array.isArray(batch)) throw new Error('Invalid batch');
       pending.batches[index] = batch;
       pending.indexed.set(index, json);
     } catch {
-      failCodexHistoryPage(pageId, 'Failed to parse the Codex history page');
+      failCodexHistoryPage(pageId, transferError('parse', 'Failed to parse the Codex history page'));
     }
   };
 
   window.appendCodexHistoryPageChunk = (pageId, chunk, transferId, isFinal, batchIndex, chunkIndex, chunkCount) => {
     const pending = pendingCodexHistoryPages.get(pageId);
     if (!pending || !transferId) return;
+    const numbered = batchIndex !== undefined;
+    if ((pending.numbered !== undefined && pending.numbered !== numbered)
+      || numbered !== (chunkIndex !== undefined) || numbered !== (chunkCount !== undefined)) {
+      failCodexHistoryPage(pageId, transferError('mixed', 'Mixed Codex history fragment formats'));
+      return;
+    }
+    pending.numbered = numbered;
     const chunks = pending.chunks.get(transferId) ?? [];
     const index = chunkIndex === undefined ? chunks.length : Number(chunkIndex);
     const count = Number(chunkCount);
@@ -117,28 +147,44 @@ export function registerHistoryPageCallbacks({
       if (!Number.isSafeInteger(count) || count <= 0 || count > 100000 || !Number.isSafeInteger(index)
         || index < 0 || index >= count || (isFinal === true || isFinal === 'true') !== (index === count - 1)
         || (info && (info.batch !== batchIndex || info.count !== count))) {
-        failCodexHistoryPage(pageId, 'Invalid Codex history fragment');
+        failCodexHistoryPage(pageId, transferError('invalidFragment', 'Invalid Codex history fragment'));
+        return;
+      }
+      // Keep only offsets into the canonical batch after assembly. A replay must not
+      // consume the page budget again, or create another unfinished transfer.
+      const completed = pending.completed.get(transferId);
+      if (completed) {
+        const json = pending.indexed.get(Number(completed.batch));
+        if (completed.batch !== batchIndex || completed.offsets.length !== count + 1
+          || json?.slice(completed.offsets[index], completed.offsets[index + 1]) !== chunk) {
+          failCodexHistoryPage(pageId, transferError('fragmentConflict', 'Conflicting Codex history fragment'));
+        }
         return;
       }
       info ??= { batch: batchIndex, count, received: 0 };
       pending.chunkInfo.set(transferId, info);
     } else if (info) {
-      failCodexHistoryPage(pageId, 'Mixed Codex history fragment formats');
+      failCodexHistoryPage(pageId, transferError('mixed', 'Mixed Codex history fragment formats'));
       return;
     }
     if (chunks[index] !== undefined) {
-      if (chunks[index] !== chunk) failCodexHistoryPage(pageId, 'Conflicting Codex history fragment');
+      if (chunks[index] !== chunk) failCodexHistoryPage(pageId, transferError('fragmentConflict', 'Conflicting Codex history fragment'));
       return;
     }
     pending.receivedChars += chunk.length;
-    if (pending.receivedChars > 64 * 1024 * 1024) {
-      failCodexHistoryPage(pageId, 'Codex history page too large');
+    if (pending.receivedChars > (pending.serializedChars ?? 64 * 1024 * 1024)) {
+      failCodexHistoryPage(pageId, transferError('tooLarge', 'Codex history page too large'));
       return;
     }
     chunks[index] = chunk;
     pending.chunks.set(transferId, chunks);
     if (info) info.received++;
     if (info ? info.received !== count : !(isFinal === true || isFinal === 'true')) return;
+    if (info) {
+      const offsets = [0];
+      for (const part of chunks) offsets.push(offsets[offsets.length - 1] + part.length);
+      pending.completed.set(transferId, { batch: info.batch, offsets });
+    }
     const json = chunks.join('');
     pending.receivedChars -= json.length;
     pending.chunks.delete(transferId);
@@ -177,13 +223,15 @@ export function registerHistoryPageCallbacks({
       }
 
       const { batchCount } = info;
-      if (batchCount !== undefined && (batchCount !== pending.indexed.size || batchCount !== pending.batches.length)) {
-        failCodexHistoryPage(info.pageId, 'Incomplete Codex history page. Please retry.');
+      if ((pending.numbered && batchCount === undefined)
+        || (pending.serializedChars !== undefined && pending.receivedChars !== pending.serializedChars)
+        || (batchCount !== undefined && (batchCount !== pending.indexed.size || batchCount !== pending.batches.length))) {
+        failCodexHistoryPage(info.pageId, transferError('missing', 'Incomplete Codex history page. Please retry.'));
         return;
       }
       const pageMessages = pending.batches.flat();
       if (pending.chunks.size > 0 || (info.loadedMessageCount != null && pageMessages.length !== info.loadedMessageCount)) {
-        failCodexHistoryPage(info.pageId, 'Incomplete Codex history page. Please retry.');
+        failCodexHistoryPage(info.pageId, transferError('missing', 'Incomplete Codex history page. Please retry.'));
         return;
       }
       clearTimeout(pending.timeoutId);

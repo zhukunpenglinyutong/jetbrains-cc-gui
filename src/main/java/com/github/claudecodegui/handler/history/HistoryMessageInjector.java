@@ -2069,13 +2069,22 @@ public class HistoryMessageInjector {
             startInfo.addProperty("transitionToken", transitionToken);
         }
 
+        // String.length and JavaScript string length both count UTF-16 code units.
+        // Announce the exact unescaped payload before sending independently bounded fragments.
+        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(page.messages);
+        long serializedChars = 0;
+        for (List<JsonObject> batch : batches) {
+            serializedChars += gson.toJson(batch).length();
+        }
+        startInfo.addProperty("serializedChars", serializedChars);
+
         // A same-thread cursor reset commits in completeCodexHistoryPage once every batch arrived.
         // Only loadCodexSession clears the previous transcript on a tokened session switch.
         context.callJavaScript("beginCodexHistoryPage", context.escapeJs(gson.toJson(startInfo)));
 
         int batchCount = 0;
         int largestBatchChars = 0;
-        for (List<JsonObject> batch : HistoryPayloadSplitter.partitionHistoryMessages(page.messages)) {
+        for (List<JsonObject> batch : batches) {
             largestBatchChars = Math.max(largestBatchChars, sendCodexHistoryPageBatch(gson, pageId, batch, batchCount));
             batchCount++;
         }
