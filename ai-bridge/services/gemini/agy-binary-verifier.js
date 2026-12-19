@@ -4,6 +4,7 @@ import {
   resolveCliSpawn,
   resolveGeminiCliPath,
 } from '../../utils/cli-path.js';
+import { applyAgyNoAutoUpdate } from './agy-env.js';
 
 export const AGY_MIN_VERSION = '1.1.15';
 export const AGY_REQUIRED_HELP_FLAGS = ['--conversation', '--effort', '--sandbox', 'models'];
@@ -112,6 +113,8 @@ export function verifyAgyBinary(bin, options = {}) {
     };
   }
 
+  const probeEnv = applyAgyNoAutoUpdate(opts.env || process.env);
+
   // 1. Probe version: <bin> --version
   let versionProc;
   try {
@@ -119,7 +122,7 @@ export function verifyAgyBinary(bin, options = {}) {
       resolvedBin,
       ['--version'],
       {
-        env: opts.env || process.env,
+        env: probeEnv,
         timeout: probeTimeout,
         encoding: 'utf8',
       },
@@ -210,7 +213,7 @@ export function verifyAgyBinary(bin, options = {}) {
       resolvedBin,
       ['--help'],
       {
-        env: opts.env || process.env,
+        env: probeEnv,
         timeout: probeTimeout,
         encoding: 'utf8',
       },

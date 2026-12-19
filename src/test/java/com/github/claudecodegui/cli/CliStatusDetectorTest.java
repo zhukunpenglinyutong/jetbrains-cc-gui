@@ -5,6 +5,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -91,5 +92,19 @@ public class CliStatusDetectorTest {
     public void homeBinDirs_blankHomeYieldsNoDirs() {
         assertEquals(List.of(), CliStatusDetector.homeBinDirs(CliToolId.GEMINI, " "));
         assertEquals(List.of(), CliStatusDetector.homeBinDirs(CliToolId.GEMINI, null));
+    }
+
+    @Test
+    public void extraEnvFor_disablesAgyAutoUpdateForGeminiOnly() {
+        assertEquals(
+                Map.of("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+                CliStatusDetector.extraEnvFor(CliToolId.GEMINI)
+        );
+        for (CliToolId tool : CliToolId.values()) {
+            if (tool == CliToolId.GEMINI) {
+                continue;
+            }
+            assertEquals(tool + " should not set agy auto-update env", Map.of(), CliStatusDetector.extraEnvFor(tool));
+        }
     }
 }

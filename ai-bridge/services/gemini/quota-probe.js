@@ -3,6 +3,7 @@ import { buildCliSpawnEnv, decodeCliOutput, resolveCliSpawn, resolveGeminiCliPat
 import { killChildTree } from '../../utils/cli-spawn.js';
 import { isMainEntryModule } from '../../utils/path-utils.js';
 import { compareSemver, parseSemver } from './agy-binary-verifier.js';
+import { applyAgyNoAutoUpdate } from './agy-env.js';
 
 const MIN_VERSION = '1.1.11';
 const MAX_OUTPUT_BYTES = 256 * 1024;
@@ -66,7 +67,7 @@ export function parseUsageOutput(stdout) {
 export async function probeAntigravityQuota({ findCli = resolveGeminiCliPath, run = capture } = {}) {
   try {
     const bin = findCli();
-    const env = buildCliSpawnEnv(bin);
+    const env = applyAgyNoAutoUpdate(buildCliSpawnEnv(bin));
     // Query only the CLI login, not an API key or custom endpoint inherited from the IDE.
     for (const key of Object.keys(env)) {
       if (/^(GEMINI_API_KEY|GOOGLE_GEMINI_BASE_URL)$/i.test(key)) delete env[key];

@@ -281,6 +281,7 @@ public class GeminiCliBridgeTest {
                     "GEMINI_IDLE_REAP_MINUTES must be forwarded on every send (story 1.10 Task 2)",
                     env.containsKey("GEMINI_IDLE_REAP_MINUTES"));
             assertEquals("30", env.get("GEMINI_IDLE_REAP_MINUTES"));
+            assertEquals("true", env.get(GeminiCliBridge.AGY_DISABLE_AUTO_UPDATE_ENV));
         } finally {
             if (originalHomeDir != null) {
                 homeField.set(null, originalHomeDir);
