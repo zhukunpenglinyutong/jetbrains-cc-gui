@@ -600,6 +600,17 @@
       "cli": "CLI"
     },
     "pluginModels": {
+      "supplierLabel": "연결된 공급자",
+      "supplierNone": "공급자 없음",
+      "supplierHint": "이 모델을 선택하면 연결된 공급자로 대화가 전환됩니다.",
+      "supplierSummary": "공급자: {{name}}",
+      "supplierUnsupported": "잘못된 TOML 또는 mcp_servers, skills 항목이 있는 공급자는 선택할 수 없습니다.",
+      "supplierLoadFailed": "공급자를 불러오지 못했습니다. 대화 상자를 다시 여세요.",
+      "supplierSyncing": "모델과 공급자를 확인 중입니다. 확인 후 다시 전송하세요.",
+      "supplierUnavailable": "공급자를 사용할 수 없음",
+      "supplierPending": "공급자를 불러오는 중",
+      "supplierBusy": "현재 턴이 끝날 때까지 기다리세요",
+      "supplierSwitchFailed": "연결된 공급자로 전환할 수 없습니다",
       "title": "사용자 지정 모델",
       "description": "여기에 추가된 사용자 지정 모델은 모든 제공자에 표시되며, 모델 선택기 상단에 나타납니다",
       "dialogTitle": "사용자 지정 모델 관리",

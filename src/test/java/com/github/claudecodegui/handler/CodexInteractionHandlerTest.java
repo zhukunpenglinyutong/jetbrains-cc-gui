@@ -154,6 +154,7 @@ public class CodexInteractionHandlerTest {
     public void forwardsActivePermissionModeOnSettingsUpdatesAndPlanExecution() throws Exception {
         LinkedBlockingQueue<JsonObject> settingsCalls = new LinkedBlockingQueue<>();
         LinkedBlockingQueue<String> planModes = new LinkedBlockingQueue<>();
+        LinkedBlockingQueue<String> planModels = new LinkedBlockingQueue<>();
         CodexSDKBridge bridge = new CodexSDKBridge() {
             @Override
             public JsonObject updateCodexSettings(String channel, String cwd, JsonObject settings) {
@@ -171,8 +172,10 @@ public class CodexInteractionHandlerTest {
                     String threadId,
                     String planItemId,
                     String planText,
-                    String permissionMode
+                    String permissionMode,
+                    String model
             ) {
+                planModels.add(model);
                 planModes.add(permissionMode == null ? "" : permissionMode);
                 JsonObject result = new JsonObject();
                 result.addProperty("success", true);
@@ -212,6 +215,7 @@ public class CodexInteractionHandlerTest {
         handler.handle("execute_codex_plan",
                 "{\"requestId\":\"plan-1\",\"threadId\":\"root\",\"planItemId\":\"plan-item\",\"planText\":\"Create a.txt\"}");
         assertEquals("default", planModes.poll(5, TimeUnit.SECONDS));
+        assertEquals(session.getModel(), planModels.poll(5, TimeUnit.SECONDS));
         assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
 
         handler.handle("execute_codex_plan",

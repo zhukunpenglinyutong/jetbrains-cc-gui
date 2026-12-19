@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { sendBridgeEvent } from '../utils/bridge';
 
 export interface CodexPlanItem {
@@ -31,12 +32,16 @@ export function useCodexPlanState({ provider, threadId, cwd = '', permissionMode
   const [plan, setPlan] = useState<CodexPlanItem | null>(null);
   const [executionPending, setExecutionPending] = useState(false);
   const executionPendingRef = useRef<string | null>(null);
+  const supplier = useRef<string | undefined>(undefined);
+  const planSupplier = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     // Binding the first native root can share a React batch with its plan.
     setPlan(current => provider === 'codex' && current?.threadId === threadId ? current : null);
     executionPendingRef.current = null;
     setExecutionPending(false);
+    supplier.current = undefined;
+    planSupplier.current = undefined;
   }, [provider, threadId]);
 
   useEffect(() => {
@@ -60,6 +65,7 @@ export function useCodexPlanState({ provider, threadId, cwd = '', permissionMode
       const text = typeof item.text === 'string' ? item.text.trim() : '';
       const resolvedThreadId = detail.threadId ?? item.threadId;
       if (!item.id || !text || !resolvedThreadId) return;
+      planSupplier.current = supplier.current;
       setPlan({
         ...item,
         threadId: resolvedThreadId,
@@ -81,16 +87,27 @@ export function useCodexPlanState({ provider, threadId, cwd = '', permissionMode
       setExecutionPending(false);
       if (typeof result.error === 'string' && result.error) window.addToast?.(result.error, 'error');
     };
+    const onSupplier = (event: Event) => {
+      const detail = (event as CustomEvent<{ provider: string; supplierId?: string }>).detail;
+      if (detail?.provider !== 'codex') return;
+      supplier.current = detail.supplierId;
+      if (planSupplier.current && planSupplier.current !== detail.supplierId) setPlan(null);
+      else if (!planSupplier.current) planSupplier.current = detail.supplierId;
+    };
+    window.addEventListener('session-supplier-snapshot', onSupplier);
     window.addEventListener('codex-runtime-event', handleRuntimeEvent);
     window.addEventListener('codex-interaction-response', handleCommandResult);
     return () => {
+      window.removeEventListener('session-supplier-snapshot', onSupplier);
       window.removeEventListener('codex-runtime-event', handleRuntimeEvent);
       window.removeEventListener('codex-interaction-response', handleCommandResult);
     };
   }, [provider, threadId]);
 
   const executePlan = useCallback(() => {
-    if (provider !== 'codex' || !threadId || !plan?.authoritative || executionPendingRef.current || turnActive) {
+    if (provider !== 'codex' || !threadId || !plan?.authoritative || plan.threadId !== threadId
+      || planSupplier.current !== supplier.current
+      || executionPendingRef.current || turnActive || isCodexModelSwitchPending()) {
       return false;
     }
     const requestId = `execute-plan-${crypto.randomUUID()}`;

@@ -103,6 +103,16 @@ public class SessionSupplierOperationsTest {
     }
 
     @Test
+    public void missingModelProviderDoesNotChangeTheSessionRoute() {
+        JsonObject provider = new JsonObject();
+        provider.addProperty("id", "b");
+        provider.addProperty("configToml", "model_provider = \"missing\"");
+        assertFalse(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+        provider.addProperty("configToml", "model_provider = \"managed\"\n[model_providers.managed]\nenv_key = \"TEST_KEY\"");
+        assertTrue(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+    }
+
+    @Test
     public void thinkingUpdatesOnlyTheBoundSupplierAndKeepsItsCredentials() {
         Fixture fixture = new Fixture();
         JsonObject request = fixture.request("b");

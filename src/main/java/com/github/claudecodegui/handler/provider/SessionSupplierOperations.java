@@ -173,6 +173,10 @@ final class SessionSupplierOperations {
                     }
                 }
                 reply.add("modelMappingEnv", modelEnv);
+                // The provider list is a snapshot captured before the write.
+                if (selecting && request.has("thinkingEnabled")) {
+                    thinking = request.get("thinkingEnabled").getAsBoolean();
+                }
                 reply.addProperty("thinkingEnabled", thinking);
                 reply.add("modelCatalog", modelCatalog(settings));
             }

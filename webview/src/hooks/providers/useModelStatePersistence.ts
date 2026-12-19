@@ -1,3 +1,5 @@
+import { queueCodexModelRestore } from '../../utils/codexModelSwitch';
+import { STORAGE_KEYS, validateCodexCustomModels } from '../../types/provider';
 import { useEffect } from 'react';
 import { sendBridgeEvent } from '../../utils/bridge';
 import {
@@ -620,7 +622,17 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
                         : restoredProvider === 'gemini'
                           ? restoredGeminiModel
                           : apply1MContextSuffix(restoredClaudeModel, restoredLongContextEnabled);
-          sendBridgeEvent('set_model', modelToSync);
+          let restoredSupplier: string | undefined;
+          if (restoredProvider === 'codex' && !hasBackendModel) {
+            try {
+              const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS) ?? '[]');
+              restoredSupplier = validateCodexCustomModels(saved).find(item => item.id === modelToSync)?.supplierId;
+            } catch {
+              // Invalid local catalog data cannot supply a route.
+            }
+          }
+          if (restoredSupplier) queueCodexModelRestore(modelToSync, restoredSupplier);
+          else sendBridgeEvent('set_model', modelToSync);
           // Import a saved Gemini choice when the active tab needs it.
           if (restoredProvider === 'gemini'
             && window.__INITIAL_TAB_GEMINI_SANDBOX__ === undefined

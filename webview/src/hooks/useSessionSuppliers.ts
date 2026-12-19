@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { bindSideQuestionSession } from '../utils/sideQuestionStore';
 import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
-import { isCodexModelSwitchPending, setCodexModelSwitchPending } from '../utils/codexModelSwitch';
+import { isCodexModelSwitchPending, setCodexModelSwitchPending, takeCodexModelRestore } from '../utils/codexModelSwitch';
 import { useSession } from '../contexts/SessionContext';
 import { useUIState } from '../contexts/UIStateContext';
 import { sendBridgeEvent } from '../utils/bridge';
@@ -168,6 +168,27 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
         || !reply.bindingToken || (selectionBinding.current && selectionBinding.current !== reply.bindingToken))) {
         finishRequest(false);
         setError(true);
+        return;
+      }
+      if (provider === 'codex' && (reply.sessionId ?? null) !== currentSessionId) {
+        refreshAfterPending.current = Boolean(boundSelection.current);
+        finishRequest(false);
+        setError(true);
+        return;
+      }
+      const restoring = provider === 'codex' && !boundSelection.current ? takeCodexModelRestore() : undefined;
+      if (restoring && reply.bindingToken && (reply.sessionId ?? null) === currentSessionId) {
+        snapshotRef.current = reply;
+        setSnapshot(reply);
+        finishRequest(true);
+        refreshAfterPending.current = false;
+        setCodexModelSwitchPending(false);
+        if (!reply.suppliers?.some(entry => entry.id === restoring.supplierId && entry.available)) {
+          setError(true);
+          setCodexModelSwitchPending(true);
+          return;
+        }
+        void request(restoring.supplierId, undefined, restoring.modelId);
         return;
       }
       const selection = boundSelection.current;

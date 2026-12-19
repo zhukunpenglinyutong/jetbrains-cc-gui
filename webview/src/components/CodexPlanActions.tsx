@@ -1,4 +1,6 @@
+import { useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isCodexModelSwitchPending, subscribeCodexModelSwitch } from '../utils/codexModelSwitch';
 import type { CodexPlanItem } from '../hooks/useCodexPlanState';
 
 interface CodexPlanActionsProps {
@@ -16,6 +18,7 @@ export function CodexPlanActions({
   onContinue,
 }: CodexPlanActionsProps) {
   const { t } = useTranslation();
+  const switching = useSyncExternalStore(subscribeCodexModelSwitch, isCodexModelSwitchPending);
   if (!plan?.authoritative || !plan.text) return null;
   return (
     <div className="codex-plan-actions" role="region" aria-label={t('codex.plan.title', 'Codex plan')}>
@@ -24,7 +27,7 @@ export function CodexPlanActions({
         <span>{plan.text}</span>
       </div>
       <div className="codex-plan-actions__buttons">
-        <button type="button" onClick={onExecute} disabled={executionPending}>
+        <button type="button" onClick={onExecute} disabled={executionPending || switching}>
           {executionPending
             ? t('codex.plan.executing', 'Executing…')
             : t('codex.plan.execute', 'Execute plan')}

@@ -1,3 +1,4 @@
+import { queueCodexModelRestore } from '../utils/codexModelSwitch';
 import { act, cleanup, fireEvent, renderHook, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,6 +40,20 @@ afterEach(() => {
   delete window.sendToJava;
   delete window.onModelConfirmed;
   localStorage.clear();
+});
+
+it('restores the model and its supplier together before enabling sends', async () => {
+  window.onModelConfirmed = vi.fn();
+  const { result } = renderHook(() => useSessionSuppliers('codex', false));
+  await waitFor(() => expect(bridge).toHaveBeenCalledOnce());
+  act(() => queueCodexModelRestore('flash', 'b'));
+  reply({ supplierId: 'a' });
+  expect(bridge.mock.lastCall?.[0]).toBe('set_session_supplier');
+  expect(JSON.parse(bridge.mock.lastCall?.[1] as string)).toMatchObject({ modelId: 'flash', supplierId: 'b' });
+  expect(isCodexModelSwitchPending()).toBe(true);
+  reply({ modelId: 'flash', supplierId: 'b' });
+  expect(isCodexModelSwitchPending()).toBe(false);
+  expect(result.current.supplierId).toBe('b');
 });
 
 describe('session supplier selection', () => {

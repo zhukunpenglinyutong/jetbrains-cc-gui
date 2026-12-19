@@ -163,6 +163,43 @@ export const ButtonArea = ({
   }, [availableModels, currentProvider, suppliers, t]);
 
   // When a dynamic model catalog arrives, ensure selection is a real entry.
+  /**
+   * Handle model selection
+   */
+  const handleModelSelect = useCallback((modelId: string) => {
+    const supplierId = currentProvider === 'codex'
+      ? availableModels.find(model => model.id === modelId)?.supplierId
+      : undefined;
+    if (currentProvider === 'codex' && isCodexModelSwitchPending()) {
+      codexSupplier?.refresh();
+      addToast?.(t('settings.pluginModels.supplierSyncing'), 'warning');
+      return;
+    }
+    if (supplierId && codexSupplier?.pending) {
+      addToast?.(t('settings.pluginModels.supplierPending'), 'warning');
+      return;
+    }
+    if (!supplierId) {
+      onModelSelect?.(modelId);
+      return;
+    }
+    const supplier = codexSupplier?.suppliers.find(entry => entry.id === supplierId);
+    if (!codexSupplier || !supplier?.available) {
+      addToast?.(t('settings.pluginModels.supplierUnavailable'), 'warning');
+      return;
+    }
+    if (isLoading || codexSupplier.busy) {
+      addToast?.(t('settings.pluginModels.supplierBusy'), 'warning');
+      return;
+    }
+    void codexSupplier.selectSupplier(supplierId, modelId).then(applied => {
+      if (!applied) {
+        const key = isCodexModelSwitchPending() ? 'settings.pluginModels.supplierSyncing' : 'settings.pluginModels.supplierSwitchFailed';
+        addToast?.(t(key), 'warning');
+      }
+    });
+  }, [currentProvider, availableModels, codexSupplier, onModelSelect, addToast, t, isLoading]);
+
   useEffect(() => {
     if (currentProvider === 'claude' && cliModelsLoaded && !cliModelsLoading && !cliModelsError
       && selectedModel.startsWith('ccs-claude-')
@@ -222,11 +259,12 @@ export const ButtonArea = ({
         }
         return;
       }
-      onModelSelect(cliDefaultModel ?? availableModels[0].id);
+      handleModelSelect(cliDefaultModel ?? availableModels[0].id);
     }
   }, [
     availableModels,
     codexSupplier?.pending,
+    handleModelSelect,
     currentProvider,
     onModelSelect,
     selectedModel,
@@ -264,39 +302,6 @@ export const ButtonArea = ({
     onModeSelect?.(mode);
   }, [onModeSelect]);
 
-  /**
-   * Handle model selection
-   */
-  const handleModelSelect = useCallback((modelId: string) => {
-    const supplierId = currentProvider === 'codex'
-      ? availableModels.find(model => model.id === modelId)?.supplierId
-      : undefined;
-    if (currentProvider === 'codex' && isCodexModelSwitchPending()) {
-      codexSupplier?.refresh();
-      addToast?.(t('settings.pluginModels.supplierSyncing'), 'warning');
-      return;
-    }
-    if (supplierId && codexSupplier?.pending) {
-      addToast?.(t('settings.pluginModels.supplierPending'), 'warning');
-      return;
-    }
-    if (!supplierId) {
-      onModelSelect?.(modelId);
-      return;
-    }
-    const supplier = codexSupplier?.suppliers.find(entry => entry.id === supplierId);
-    if (!codexSupplier || !supplier?.available) {
-      addToast?.(t('settings.pluginModels.supplierUnavailable'), 'warning');
-      return;
-    }
-    if (isLoading || codexSupplier.busy) {
-      addToast?.(t('settings.pluginModels.supplierBusy'), 'warning');
-      return;
-    }
-    void codexSupplier.selectSupplier(supplierId, modelId).then(applied => {
-      if (!applied) addToast?.(t('settings.pluginModels.supplierSwitchFailed'), 'warning');
-    });
-  }, [currentProvider, availableModels, codexSupplier, onModelSelect, addToast, t, isLoading]);
 
   /**
    * Handle provider selection
