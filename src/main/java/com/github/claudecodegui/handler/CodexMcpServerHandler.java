@@ -382,7 +382,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             JsonObject json = gson.fromJson(content, JsonObject.class);
             String serverId = json.get("id").getAsString();
 
-            boolean success = codexMcpServerManager.deleteMcpServer(serverId);
+            boolean success = codexMcpServerManager.deleteMcpServer(serverId, json.getAsJsonObject("originalConfig"));
 
             notifyMutation(content, success);
             if (success) {
@@ -418,6 +418,9 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
+            JsonObject original = server.deepCopy();
+            original.addProperty("enabled", !server.get("enabled").getAsBoolean());
+            server.add("originalConfig", original);
             codexMcpServerManager.upsertMcpServer(server);
 
             boolean isEnabled = !server.has("enabled") || server.get("enabled").getAsBoolean();

@@ -37,18 +37,25 @@ export function useServerActions({
   const [deletingServer, setDeletingServer] = useState<McpServer | null>(null);
 
   const [syncPending, setSyncPending] = useState(false);
+  const generation = useRef(0);
   const inFlight = useRef(new Map<string, Promise<boolean>>());
   const pending = useRef(new Map<string, (ok: boolean, syncFailed?: boolean, timedOut?: boolean) => void>());
   useEffect(() => {
+    setSyncPending(false);
     const requests = pending.current;
     const receive = (json: string) => {
       try {
         const result = JSON.parse(json);
+        if (!isCodexMode && !result.requestId && typeof result.syncPending === 'boolean') {
+          setSyncPending(result.syncPending);
+          return;
+        }
         requests.get(result.requestId)?.(result.ok === true, result.syncPending);
       } catch { /* A malformed response is resolved by the timeout. */ }
     };
     window.onMcpMutationResult = receive;
     return () => {
+      generation.current++;
       if (window.onMcpMutationResult === receive) delete window.onMcpMutationResult;
       requests.forEach(resolve => resolve(false));
     };
@@ -56,7 +63,7 @@ export function useServerActions({
 
   const mutate = useCallback((operation: 'add' | 'update' | 'delete' | 'retry', server: Pick<McpServer, 'id'> & Partial<McpServer>) => {
     const command = `${operation}_${messagePrefix}mcp_server`;
-    const key = `${command}:${server.id}`;
+    const key = JSON.stringify([generation.current, command, server]);
     const existing = inFlight.current.get(key);
     if (existing) return existing;
     const result = new Promise<boolean>(resolve => {
@@ -84,25 +91,33 @@ export function useServerActions({
 
   // Edit server
   const handleEdit = useCallback((server: McpServer) => {
+    generation.current++;
     setEditingServer(server);
     setShowServerDialog(true);
   }, []);
 
   // Delete server
   const handleDelete = useCallback((server: McpServer) => {
+    generation.current++;
     setDeletingServer(server);
     setShowConfirmDialog(true);
   }, []);
 
   // Confirm deletion
   const confirmDelete = useCallback(async () => {
-    if (deletingServer && !await mutate('delete', { id: deletingServer.id, sourceScope: deletingServer.sourceScope, originalSpec: deletingServer.server })) return;
+    const operation = generation.current;
+    if (deletingServer && !await mutate('delete', {
+      id: deletingServer.id, sourceScope: deletingServer.sourceScope, originalSpec: deletingServer.server,
+      ...(isCodexMode ? { originalConfig: deletingServer } : {}),
+    })) return;
+    if (generation.current !== operation) return;
     setShowConfirmDialog(false);
     setDeletingServer(null);
-  }, [deletingServer, mutate]);
+  }, [deletingServer, isCodexMode, mutate]);
 
   // Cancel deletion
   const cancelDelete = useCallback(() => {
+    generation.current++;
     setShowConfirmDialog(false);
     setDeletingServer(null);
   }, []);
@@ -110,6 +125,7 @@ export function useServerActions({
   // Add server manually
   const handleAddManual = useCallback(() => {
     closeDropdown();
+    generation.current++;
     setEditingServer(null);
     setShowServerDialog(true);
   }, [closeDropdown]);
@@ -128,7 +144,10 @@ export function useServerActions({
 
   // Persist imported servers via the same save path as handleSaveServer
   const handleImportServers = useCallback(async (importedServers: McpServer[]) => {
-    for (const server of importedServers) await mutate('add', server);
+    const batch = ++generation.current;
+    for (const server of importedServers) {
+      if (batch !== generation.current || !await mutate('add', server)) return;
+    }
   }, [mutate]);
 
   // Save server
@@ -142,18 +161,18 @@ export function useServerActions({
         editShadowedGlobal: !!shadowed,
         originalEnabled: editingServer.enabled ?? true,
       } : {};
-      if (!isCodexMode && !editingServer.sourceScope && editingServer.id !== server.id) {
-        addToast(t('mcp.serverDialog.errors.unrecognizedFormat'), 'error');
-        return false;
-      }
+      const legacyEdit = !isCodexMode && !editingServer.sourceScope
+        ? { oldId: editingServer.id, originalSpec: editingServer.server, originalEnabled: editingServer.enabled ?? true }
+        : {};
       return mutate('update', {
         ...server,
         ...edit,
+        ...legacyEdit,
         ...(isCodexMode ? { oldId: editingServer.id, originalConfig: editingServer } : {}),
       });
     }
     return mutate('add', server);
-  }, [editingServer, isCodexMode, addToast, t, mutate]);
+  }, [editingServer, isCodexMode, mutate]);
 
   // Select preset
   const handleSelectPreset = useCallback((preset: McpPreset) => {

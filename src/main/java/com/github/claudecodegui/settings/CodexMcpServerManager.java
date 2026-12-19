@@ -197,6 +197,27 @@ public class CodexMcpServerManager {
             "http_headers", "env_http_headers", "enabled", "startup_timeout_sec", "tool_timeout_sec",
             "enabled_tools", "disabled_tools");
 
+    private static boolean sameValue(Object left, Object right) {
+        if (left instanceof Number a && right instanceof Number b) {
+            return new java.math.BigDecimal(a.toString()).compareTo(new java.math.BigDecimal(b.toString())) == 0;
+        }
+        return Objects.equals(left, right);
+    }
+
+    private static Number readTimeout(JsonObject server, String key) {
+        if (!server.get(key).isJsonPrimitive() || !server.getAsJsonPrimitive(key).isNumber()) {
+            throw new IllegalArgumentException("Invalid numeric MCP option: " + key);
+        }
+        double value = server.get(key).getAsDouble();
+        if (!Double.isFinite(value) || value <= 0) {
+            throw new IllegalArgumentException("Invalid positive MCP timeout: " + key);
+        }
+        if (value == Math.rint(value) && value < Long.MAX_VALUE) {
+            return (long) value;
+        }
+        return value;
+    }
+
     // Only replace fields represented by the editor. Preserve future TOML options verbatim.
     private Map<String, Object> mergeEditedConfig(Object previous, Map<String, Object> edited,
                                                    JsonObject request) throws IOException {
@@ -221,11 +242,11 @@ public class CodexMcpServerManager {
             Object value = edited.get(key);
             if (baseline != null) {
                 Object before = baseline.get(key);
-                if (Objects.equals(before, value)) {
+                if (sameValue(before, value)) {
                     continue;
                 }
                 Object current = merged.getOrDefault(key, "enabled".equals(key) ? Boolean.TRUE : null);
-                if (!Objects.equals(before, current) && !Objects.equals(current, value)) {
+                if (!sameValue(before, current) && !sameValue(current, value)) {
                     throw new IOException("MCP field changed in another window: " + key);
                 }
             }
@@ -337,13 +358,26 @@ public class CodexMcpServerManager {
 
         // Timeout fields
         if (server.has("startup_timeout_sec")) {
-            config.put("startup_timeout_sec", server.get("startup_timeout_sec").getAsLong());
+            config.put("startup_timeout_sec", readTimeout(server, "startup_timeout_sec"));
         }
         if (server.has("tool_timeout_sec")) {
-            config.put("tool_timeout_sec", server.get("tool_timeout_sec").getAsLong());
+            config.put("tool_timeout_sec", readTimeout(server, "tool_timeout_sec"));
         }
 
-        // Tool filtering
+        // Malformed filters must not be interpreted as an instruction to remove restrictions.
+        for (String key : List.of("enabled_tools", "disabled_tools")) {
+            if (!server.has(key)) {
+                continue;
+            }
+            if (!server.get(key).isJsonArray()) {
+                throw new IllegalArgumentException("Expected an array for " + key);
+            }
+            for (var tool : server.getAsJsonArray(key)) {
+                if (!tool.isJsonPrimitive() || !tool.getAsJsonPrimitive().isString() || tool.getAsString().isBlank()) {
+                    throw new IllegalArgumentException("Invalid tool in " + key);
+                }
+            }
+        }
         if (server.has("enabled_tools") && server.get("enabled_tools").isJsonArray()) {
             config.put("enabled_tools", jsonArrayToList(server.getAsJsonArray("enabled_tools")));
         }
@@ -358,6 +392,10 @@ public class CodexMcpServerManager {
      * Delete an MCP server by ID
      */
     public boolean deleteMcpServer(String serverId) throws IOException {
+        return deleteMcpServer(serverId, null);
+    }
+
+    public boolean deleteMcpServer(String serverId, JsonObject original) throws IOException {
         AtomicBoolean deleted = new AtomicBoolean();
         settingsManager.updateConfigToml(accessGuard, config -> {
             Object mcpServersObj = config.get("mcp_servers");
@@ -366,6 +404,15 @@ public class CodexMcpServerManager {
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> mcpServers = (Map<String, Object>) mcpServersObj;
+            if (original != null && mcpServers.get(serverId) instanceof Map<?, ?> current) {
+                Map<String, Object> baseline = buildServerConfigMap(original);
+                for (String key : EDITABLE_FIELDS) {
+                    Object actual = current.containsKey(key) ? current.get(key) : "enabled".equals(key) ? Boolean.TRUE : null;
+                    if (!sameValue(baseline.get(key), actual)) {
+                        throw new IOException("MCP configuration changed before deletion: " + key);
+                    }
+                }
+            }
             deleted.set(mcpServers.remove(serverId) != null);
             return deleted.get();
         });

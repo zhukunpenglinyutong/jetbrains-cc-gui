@@ -88,12 +88,15 @@ public class McpServerHandler extends BaseMessageHandler {
             List<JsonObject> servers = context.getSettingsService().getMcpServersWithProjectPath(projectPath);
             Gson gson = new Gson();
             String serversJson = gson.toJson(servers);
+            JsonObject syncStatus = new JsonObject();
+            syncStatus.addProperty("syncPending", context.getSettingsService().isMcpSyncPending());
 
             LOG.info("[McpServerHandler] Loaded " + servers.size() + " MCP servers for project: "
                 + (projectPath != null ? projectPath : "(no project)"));
 
             ApplicationManager.getApplication().invokeLater(() -> {
                 callJavaScript("window.updateMcpServers", escapeJs(serversJson));
+                callJavaScript("window.onMcpMutationResult", escapeJs(syncStatus.toString()));
             });
         } catch (Exception e) {
             String reason = Objects.toString(e.getMessage(), e.getClass().getSimpleName());
@@ -291,8 +294,12 @@ public class McpServerHandler extends BaseMessageHandler {
             String id = server.get("id").getAsString();
             reply.addProperty("id", id);
             String project = context.getProject() == null ? null : context.getProject().getBasePath();
+            server.remove("deleteOnly");
+            server.remove("createOnly");
             if ("retry".equals(operation)) {
-                context.getSettingsService().retryMcpSync();
+                if (!context.getSettingsService().retryMcpSync()) {
+                    throw new IOException("MCP synchronization is still pending");
+                }
             } else if ("delete".equals(operation)) {
                 if (server.has("sourceScope")) {
                     server.addProperty("oldId", id);
@@ -333,6 +340,8 @@ public class McpServerHandler extends BaseMessageHandler {
         try {
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
+            server.remove("deleteOnly");
+            server.remove("createOnly");
 
             if (server.has("sourceScope")) {
                 server.add("oldId", server.get("id"));

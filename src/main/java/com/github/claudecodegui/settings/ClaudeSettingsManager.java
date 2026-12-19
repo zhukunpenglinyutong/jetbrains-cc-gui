@@ -116,7 +116,10 @@ public class ClaudeSettingsManager {
      *                     from a fallback would overwrite the user's real file
      */
     public JsonObject readClaudeSettingsForUpdate() throws IOException {
-        Path settingsPath = pathManager.getClaudeSettingsPath();
+        return readSettingsAt(pathManager.getClaudeSettingsPath());
+    }
+
+    private JsonObject readSettingsAt(Path settingsPath) throws IOException {
         if (!Files.exists(settingsPath)) {
             return createDefaultClaudeSettings();
         }
@@ -148,11 +151,14 @@ public class ClaudeSettingsManager {
      * @throws IOException when the file stays unreadable or keeps changing
      */
     private void mutateClaudeSettings(SettingsMutation planner) throws IOException {
-        Path settingsPath = pathManager.getClaudeSettingsPath();
+        mutateClaudeSettings(pathManager.getClaudeSettingsPath(), planner);
+    }
+
+    private void mutateClaudeSettings(Path settingsPath, SettingsMutation planner) throws IOException {
         IOException lastError = null;
         for (int attempt = 1; attempt <= MUTATION_ATTEMPTS; attempt++) {
             SafeJsonFileOps.ContentSnapshot expected = SafeJsonFileOps.snapshot(settingsPath);
-            JsonObject current = readClaudeSettingsForUpdate();
+            JsonObject current = readSettingsAt(settingsPath);
             JsonObject next = planner.plan(current);
             if (next == null) {
                 LOG.debug("[ClaudeSettingsManager] settings.json needs no update");
@@ -269,26 +275,42 @@ public class ClaudeSettingsManager {
      * @throws IOException on read/write failures
      */
     public void syncMcpToClaudeSettings(boolean allowEmptyOverwrite) throws IOException {
-        Path claudeJsonPath = ClaudeConfigDir.claudeJson();
-        if (!Files.exists(claudeJsonPath)) {
-            LOG.info("[ClaudeSettingsManager] " + claudeJsonPath + " not found, skipping MCP sync");
-            return;
-        }
+        syncMcpToClaudeSettings(ClaudeConfigDir.claudeJson(), mcpSettingsPath(), allowEmptyOverwrite, null);
+    }
 
-        // Strict reads on both sides: a sync derived from unreadable content
-        // would push a fabricated (empty or stale) server list into
-        // settings.json. The source is re-read on every conflict retry so the
-        // sync always speaks about the latest state, never an old snapshot.
-        mutateClaudeSettings(settings -> {
-            JsonObject claudeJson = SafeJsonFileOps.readJsonObjectStrict(
-                    claudeJsonPath, READ_ATTEMPTS, READ_RETRY_DELAY_MS);
-            if (claudeJson == null) {
-                LOG.info("[ClaudeSettingsManager] ~/.claude.json disappeared, skipping MCP sync");
+    Path mcpSettingsPath() {
+        return pathManager.getClaudeSettingsPath();
+    }
+
+    void syncMcpToClaudeSettings(Path source, Path destination, boolean intentionalEmpty,
+                                 JsonObject deletedServers) throws IOException {
+        mutateClaudeSettings(destination, settings -> {
+            JsonObject document = SafeJsonFileOps.readJsonObjectStrict(source, READ_ATTEMPTS, READ_RETRY_DELAY_MS);
+            if (document == null) {
+                if (deletedServers != null) {
+                    throw new IOException("MCP source is missing");
+                }
                 return null;
             }
-            return applyMcpServers(claudeJson, settings, allowEmptyOverwrite) ? settings : null;
+            if (deletedServers != null) {
+                if (document.has("mcpServers") && !document.get("mcpServers").isJsonObject()) {
+                    throw new IOException("Invalid MCP source");
+                }
+                JsonObject servers = document.getAsJsonObject("mcpServers");
+                if ((servers == null || servers.size() == 0) && settings.has("mcpServers")) {
+                    if (!settings.get("mcpServers").isJsonObject()) {
+                        throw new IOException("Invalid MCP destination");
+                    }
+                    JsonObject target = settings.getAsJsonObject("mcpServers");
+                    for (String id : target.keySet()) {
+                        if (!intentionalEmpty || !target.get(id).equals(deletedServers.get(id))) {
+                            throw new IOException("MCP destination changed. Reload before syncing.");
+                        }
+                    }
+                }
+            }
+            return applyMcpServers(document, settings, intentionalEmpty) ? settings : null;
         });
-        LOG.info("[ClaudeSettingsManager] Successfully synced MCP configuration to ~/.claude/settings.json");
     }
 
     /**
