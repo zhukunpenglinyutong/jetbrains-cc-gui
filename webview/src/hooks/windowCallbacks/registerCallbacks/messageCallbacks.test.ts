@@ -245,6 +245,25 @@ it('reuses the unchanged trailing row on an identical snapshot', () => {
 });
 
 describe('native Codex opaque history pages', () => {
+  it('orders numbered batches, deduplicates identical retries and rejects gaps', () => {
+    const harness = createHarness('s1');
+    harness.provider.current = 'codex';
+    const page = { pageId: 'indexed', sessionId: 's1', mode: 'replace', source: 'native', batchCount: 2,
+      cursor: null, hasMore: false, loadedMessageCount: 2 };
+    const batch = (id: string) => JSON.stringify([{ type: 'user', content: id, raw: { uuid: id } }]);
+    window.beginCodexHistoryPage?.(JSON.stringify(page));
+    window.appendCodexHistoryPageBatch?.('indexed', batch('second'), '1');
+    window.appendCodexHistoryPageBatch?.('indexed', batch('second'), '1');
+    window.appendCodexHistoryPageBatch?.('indexed', batch('first'), '0');
+    window.completeCodexHistoryPage?.(JSON.stringify(page));
+    expect(harness.getMessages().map(message => message.content)).toEqual(['first', 'second']);
+    const missing = { ...page, pageId: 'missing' };
+    window.beginCodexHistoryPage?.(JSON.stringify(missing));
+    window.appendCodexHistoryPageBatch?.('missing', batch('bad'), '1');
+    window.appendCodexHistoryPageBatch?.('missing', batch('bad'), '1');
+    window.completeCodexHistoryPage?.(JSON.stringify(missing));
+    expect(harness.getMessages().map(message => message.content)).toEqual(['first', 'second']);
+  });
   it('restores the native thread name when the history page commits', () => {
     const harness = createHarness('s1');
     harness.provider.current = 'codex';
@@ -765,4 +784,50 @@ describe('onInterTurnMessage increment folding', () => {
       expect(messages[0].__turnId).not.toBe(messages[1].__turnId);
     },
   );
+});
+
+it.each([0, 1])('accepts numbered fragment %i replayed after assembly', replay => {
+  const harness = createHarness('s1');
+  harness.provider.current = 'codex';
+  const page = { pageId: 'replay', sessionId: 's1', mode: 'replace', source: 'native', batchCount: 1,
+    cursor: null, hasMore: false, loadedMessageCount: 1 };
+  const chunks = ['[{"type":"user",', '"content":"one"}]'];
+  window.beginCodexHistoryPage?.(JSON.stringify(page));
+  for (const index of [0, 0, 1, replay, 0, 1]) {
+    window.appendCodexHistoryPageChunk?.('replay', chunks[index], 'tx', index === 1, '0', String(index), '2');
+  }
+  window.completeCodexHistoryPage?.(JSON.stringify(page));
+  expect(harness.getMessages().map(row => row.content)).toEqual(['one']);
+});
+
+it.each([['0', undefined], ['0', '2']])('rejects inconsistent batch numbering %s %s', (first, second) => {
+  const harness = createHarness('s1');
+  harness.provider.current = 'codex';
+  const page = { pageId: 'gap', sessionId: 's1', mode: 'replace', source: 'native', batchCount: 2,
+    cursor: null, hasMore: false, loadedMessageCount: 2 };
+  const before = harness.getMessages();
+  window.beginCodexHistoryPage?.(JSON.stringify(page));
+  for (const index of [first, second]) {
+    window.appendCodexHistoryPageBatch?.('gap', '[{"type":"user","content":"dup"}]', index);
+  }
+  window.completeCodexHistoryPage?.(JSON.stringify(page));
+  expect(harness.getMessages()).toEqual(before);
+});
+
+it('accepts a host-sized single turn over 64 Mi UTF-16 units and counts retries once', () => {
+  const harness = createHarness('s1');
+  harness.provider.current = 'codex';
+  const text = 'x'.repeat(64 * 1024 * 1024);
+  const first = '[{"type":"user","content":"' + text;
+  const last = '"}]';
+  const page = { pageId: 'large', sessionId: 's1', mode: 'replace', source: 'native', batchCount: 1,
+    cursor: null, hasMore: false, loadedMessageCount: 1, serializedChars: first.length + last.length };
+  window.beginCodexHistoryPage?.(JSON.stringify(page));
+  for (let i = 0; i < 2; i++) {
+    window.appendCodexHistoryPageChunk?.('large', first, 'transfer', false, '0', '0', '2');
+    window.appendCodexHistoryPageChunk?.('large', last, 'transfer', true, '0', '1', '2');
+  }
+  window.completeCodexHistoryPage?.(JSON.stringify(page));
+  expect(harness.getMessages()).toHaveLength(1);
+  expect(harness.getMessages()[0]?.content?.length).toBe(text.length);
 });

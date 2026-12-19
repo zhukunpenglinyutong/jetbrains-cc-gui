@@ -1,4 +1,14 @@
 {
+  "codexHistoryTransfer": {
+    "mixed": "Mixed Codex history fragment formats",
+    "invalidIndex": "Invalid Codex history batch index",
+    "conflict": "Conflicting Codex history batch",
+    "tooLarge": "Codex history page too large",
+    "parse": "Failed to parse the Codex history page",
+    "invalidFragment": "Invalid Codex history fragment",
+    "fragmentConflict": "Conflicting Codex history fragment",
+    "missing": "Incomplete Codex history page. Please retry."
+  },
   "sessionSupplier": {
     "label": "Supplier",
     "choose": "Select a supplier",

@@ -131,6 +131,7 @@ export interface ClaudeMessage {
 }
 
 export interface CodexHistoryPageInfo {
+  batchCount?: number;
   transitionToken?: string;
   pageId: string;
   sessionId: string;
