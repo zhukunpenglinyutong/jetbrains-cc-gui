@@ -14,7 +14,7 @@
  * stdout markers:
  *   [CONTENT_DELTA] <json-text>  — streamed token chunk
  *   [COMMIT]<text>               — success (newlines encoded as {{NEWLINE}})
- *   [COMMIT_ERROR]<msg>          — failure
+ *   [COMMIT_ERROR] {"error":"<msg>"}          — failure
  */
 
 import {
@@ -407,9 +407,10 @@ async function main() {
     console.log(`[COMMIT]${encoded}`);
     process.exit(0);
   } catch (error) {
-    console.error('[CommitMessage] Error:', error && error.message ? error.message : String(error));
-    console.log(`[COMMIT_ERROR]${error && error.message ? error.message : String(error)}`);
-    process.exit(1);
+    const message = error && error.message ? error.message : String(error);
+    const payload = { error: message };
+    if (error?.name === 'AbortError') payload.cancelled = true;
+    process.stdout.write(`[COMMIT_ERROR] ${JSON.stringify(payload)}\n`, () => process.exit(1));
   }
 }
 

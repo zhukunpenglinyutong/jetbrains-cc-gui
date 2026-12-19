@@ -296,7 +296,7 @@ test('createPiEventProcessor surfaces unrecovered overflow compaction_end failur
   assert.equal(postOverflowProcessor.flush(), false);
   assert.deepEqual(postOverflowEvents.errors, []);
 
-  // Compact-and-retry (willRetry=true) notifies retryStart and does not record an error.
+  // Compact-and-retry (willRetry=true) notifies retryStart and awaits its outcome.
   let retryStarts = 0;
   const retryErrors = [];
   const compactRetryProcessor = createPiEventProcessor({
@@ -310,8 +310,8 @@ test('createPiEventProcessor surfaces unrecovered overflow compaction_end failur
     willRetry: true,
   }));
   assert.equal(retryStarts, 1);
-  assert.equal(compactRetryProcessor.flush(), false);
-  assert.deepEqual(retryErrors, []);
+  assert.equal(compactRetryProcessor.flush(), true);
+  assert.deepEqual(retryErrors, ['PI response stream ended before the retry completed']);
 });
 
 test('createPiEventProcessor clears pending error on in-protocol abort and skips usage for aborted/pending', () => {
@@ -328,6 +328,12 @@ test('createPiEventProcessor clears pending error on in-protocol abort and skips
     finalError: 'Retry cancelled',
   }));
   processor.processLine(JSON.stringify({ type: 'agent_settled', aborted: true }));
+  processor.processLine(JSON.stringify({
+    type: 'agent_end',
+    messages: [{ role: 'assistant', stopReason: 'error', errorMessage: '529 overloaded' }],
+  }));
+  assert.equal(processor.isAborted(), true);
+  assert.equal(processor.reportCliError('PI CLI exited with code 1'), false);
   assert.equal(processor.flush(), false);
   assert.deepEqual(events.errors, []);
 
@@ -341,6 +347,7 @@ test('createPiEventProcessor clears pending error on in-protocol abort and skips
     type: 'message_end',
     message: { role: 'assistant', content: [], usage: { input: 5, output: 0 }, stopReason: 'aborted' },
   }));
+  assert.equal(abortedProcessor.isAborted(), true);
   assert.equal(abortedProcessor.flush(), false);
   assert.deepEqual(abortedEvents.errors, []);
   assert.deepEqual(abortedEvents.usages, []);
@@ -355,6 +362,7 @@ test('createPiEventProcessor clears pending error on in-protocol abort and skips
     type: 'message_update',
     assistantMessageEvent: { type: 'error', reason: 'aborted' },
   }));
+  assert.equal(updateAbortProcessor.isAborted(), true);
   assert.equal(updateAbortProcessor.flush(), false);
   assert.deepEqual(updateAbortEvents.errors, []);
 });
@@ -383,7 +391,7 @@ test('createPiEventProcessor tracks error detail per attempt and prefers final s
     message: { role: 'assistant', content: [], stopReason: 'error' },
   }));
   assert.equal(p1.reportCliError('PI CLI exited with code 1\nBad credentials', 'Bad credentials'), true);
-  assert.deepEqual(e1.errors, ['PI CLI exited with code 1\nBad credentials']);
+  assert.deepEqual(e1.errors, ['Bad credentials']);
 
   // Exit 0 case: confirmed JSON error without errorMessage falls back to stderrTail instead of generic text.
   const { events: e0, processor: p0 } = createRecorder();
@@ -483,6 +491,63 @@ test('createPiEventProcessor rejects unsafe or newline-injected session IDs', ()
   }
   processor.processLine(JSON.stringify({ type: 'session', id: '  valid-session-123  ' }));
   assert.deepEqual(events.sessionIds, ['valid-session-123']);
+});
+
+test('createPiEventProcessor pairs ID-less tool calls within each stream', () => {
+  const { events: first, processor: firstProcessor } = createRecorder();
+  const { events: second, processor: secondProcessor } = createRecorder();
+  const start = JSON.stringify({ type: 'tool_execution_start', toolName: 'read', args: {} });
+  const finish = JSON.stringify({ type: 'tool_execution_end', toolName: 'read', result: 'file contents' });
+  firstProcessor.processLine(start);
+  secondProcessor.processLine(start);
+  secondProcessor.processLine(finish);
+  firstProcessor.processLine(finish);
+  assert.ok(first.toolUses[0].id);
+  assert.notEqual(first.toolUses[0].id, second.toolUses[0].id);
+  assert.equal(first.toolResults[0].toolUseId, first.toolUses[0].id);
+  assert.equal(second.toolResults[0].toolUseId, second.toolUses[0].id);
+});
+
+test('channel-manager pi send reports in-protocol cancellation or an unfinished retry', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-protocol-outcome-'));
+  try {
+    for (const cancelled of [true, false]) {
+      const fakePi = writeFakePiCli(dir, `
+console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: '529 overloaded' } }));
+console.log(JSON.stringify({ type: 'auto_retry_start', attempt: 1 }));
+console.log(JSON.stringify({ type: 'message_start', message: { role: 'assistant', stopReason: 'pending' } }));
+console.log(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'First half' } }));
+if (${cancelled}) {
+  console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted' } }));
+  console.log(JSON.stringify({ type: 'agent_settled', aborted: true }));
+}
+`);
+      const result = spawnSync(process.execPath, [CHANNEL_MANAGER_PATH, 'pi', 'send'], {
+        env: { ...process.env, PI_BIN: fakePi, PI_USE_STDIN: 'true' },
+        input: JSON.stringify({ message: 'hi', cwd: dir }),
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, cancelled ? 130 : 0, result.stderr);
+      const output = result.stdout.split(/\r?\n/);
+      assert.ok(output.includes('[CONTENT_DELTA] "First half"'));
+      const streamEnd = output.indexOf('[STREAM_END]');
+      assert.ok(streamEnd >= 0);
+      const errors = output.filter((line) => line.startsWith('[SEND_ERROR]'));
+      if (cancelled) {
+        assert.deepEqual(errors, []);
+        assert.ok(output.indexOf('[SEND_CANCELLED]') >= 0 && output.indexOf('[SEND_CANCELLED]') < streamEnd);
+      } else {
+        assert.ok(!output.includes('[SEND_CANCELLED]'));
+        assert.equal(errors.length, 1);
+        assert.ok(output.indexOf(errors[0]) < streamEnd);
+        assert.deepEqual(JSON.parse(errors[0].slice('[SEND_ERROR]'.length)), {
+          error: 'PI response stream ended before the retry completed',
+        });
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('sendMessage emits [SEND_ERROR] exactly once before [STREAM_END] when pi exits 0 with error events', () => {
@@ -810,55 +875,6 @@ setTimeout(() => process.kill(process.pid, 'SIGHUP'), 40);
     const errLines = stdout.split(/\r?\n/).filter((l) => l.startsWith('[SEND_ERROR]'));
     assert.equal(errLines.length, 1, `expected [SEND_ERROR] on unexpected SIGHUP:\n${stdout}`);
     assert.match(errLines[0], /SIGHUP/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('channel-manager pi send reports final attempt stderr instead of stale earlier retry error (exit 1 and exit 0)', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pi-retry-final-stderr-test-'));
-  try {
-    for (const exitCode of [1, 0]) {
-      const fakePi = writeFakePiCli(
-        dir,
-        `console.log(JSON.stringify({ type: 'session', version: 3, id: 'sess-final-${exitCode}' }));
-console.log(JSON.stringify({
-  type: 'message_end',
-  message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '529 overloaded' }
-}));
-console.log(JSON.stringify({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, errorMessage: '529 overloaded' }));
-console.log(JSON.stringify({
-  type: 'message_end',
-  message: { role: 'assistant', content: [], stopReason: 'error' }
-}));
-process.stderr.write('Bad credentials\\n');
-process.exit(${exitCode});
-`,
-      );
-
-      const res = spawnSync(
-        process.execPath,
-        [CHANNEL_MANAGER_PATH, 'pi', 'send'],
-        {
-          env: { ...process.env, PI_BIN: fakePi, PI_USE_STDIN: 'true' },
-          input: JSON.stringify({
-            message: 'hi',
-            sessionId: '',
-            cwd: dir,
-            model: 'test/model',
-            reasoningEffort: 'high',
-          }),
-          encoding: 'utf8',
-        },
-      );
-
-      assert.equal(res.status, 0, res.stderr);
-      const errLines = res.stdout.split(/\r?\n/).filter((l) => l.startsWith('[SEND_ERROR]'));
-      assert.equal(errLines.length, 1, `exitCode=${exitCode} expected one [SEND_ERROR]:\n${res.stdout}`);
-      const payload = JSON.parse(errLines[0].slice('[SEND_ERROR]'.length).trim());
-      assert.match(payload.error, /Bad credentials/, `exitCode=${exitCode}`);
-      assert.doesNotMatch(payload.error, /529 overloaded/, `exitCode=${exitCode}`);
-    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

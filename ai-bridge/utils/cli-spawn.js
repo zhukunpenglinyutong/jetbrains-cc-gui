@@ -164,7 +164,8 @@ export function killChildTree(child, label) {
  * @param {string} options.cwd
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {string} options.label - log / error label
- * @param {(line: string) => void} options.onLine
+ * @param {(line: string, resetStderrTail: () => void) => void} options.onLine
+ *   Call resetStderrTail at a retry boundary to discard earlier diagnostics.
  * @param {(line: string) => boolean} [options.shouldTerminate] - when set and it
  *   returns true for a parsed stdout line, the child tree is killed and the
  *   stream is finished as a success (for CLIs that keep running after emitting
@@ -176,9 +177,10 @@ export function killChildTree(child, label) {
  * @param {(child: import('child_process').ChildProcess) => void} [options.onSpawn] - called
  *   once right after a successful spawn, with the child handle. Callers that need to act
  *   on the live process (watchdogs) get their only access to it here.
+ * @param {boolean} [options.frameStderr=false] - encode each logged stderr chunk
+ *   as a diagnostic record for consumers that merge stderr and stdout.
  * @param {(text: string) => void} [options.onStderr] - called with each stderr chunk
- *   after it is mirrored to this process's stderr. The rolling tail used for
- *   nonzero-exit errors is unchanged.
+ *   after it is logged to this process's stderr. The callback receives decoded text.
  * @param {string} [options.stdinData] - when set, piped to the child's stdin
  *   (and stdio[0] becomes 'pipe'). For payloads that cannot ride argv: Windows
  *   cmd.exe command lines truncate at the first newline and cap near 32k chars,
@@ -197,6 +199,7 @@ export function runCliStreaming({
   onError,
   emitEndStream = true,
   onSpawn,
+  frameStderr = false,
   onStderr,
   stdinData,
 }) {
@@ -291,9 +294,14 @@ export function runCliStreaming({
     // sequences so a character split across chunks survives.
     const stderrDecoder = new StringDecoder('utf8');
 
+    const resetStderrTail = () => {
+      stderrTailBytes = Buffer.alloc(0);
+      stderrTailTruncated = false;
+    };
+
     stdoutRl.on('line', (line) => {
       try {
-        onLine(line);
+        onLine(line, resetStderrTail);
       } catch (error) {
         console.error(`[WARN][${label}] onLine failed:`, error?.message || error);
       }
@@ -317,7 +325,11 @@ export function runCliStreaming({
       const merged = Buffer.concat([stderrTailBytes, chunk]);
       stderrTailBytes = overCap ? merged.subarray(-STDERR_TAIL_MAX_BYTES) : merged;
       stderrTailTruncated = stderrTailTruncated || overCap;
-      process.stderr.write(text);
+      // Java can merge stderr and stdout before reading marker lines. Frame
+      // diagnostics so even a partial stderr line stays out of the protocol.
+      if (text) {
+        process.stderr.write(frameStderr ? `[CLI_STDERR] ${label} ${JSON.stringify(text)}\n` : text);
+      }
       if (typeof onStderr === 'function') {
         try {
           onStderr(text);
