@@ -5,6 +5,12 @@ import CollapsibleTextBlock from './CollapsibleTextBlock';
 import { convertAtFileRefsToLinks } from './convertAtFileRefsToLinks';
 
 describe('convertAtFileRefsToLinks', () => {
+  it('keeps a scoped directory inside a single absolute file link', () => {
+    const html = convertAtFileRefsToLinks('inspect @/a/@team/app.ts');
+    expect(html.match(/<a /g)).toHaveLength(1);
+    expect(html).toContain('/a/@team/app.ts');
+  });
+
   // ── 基本路径匹配 ──────────────────────────────────
 
   it('converts Windows absolute paths', () => {

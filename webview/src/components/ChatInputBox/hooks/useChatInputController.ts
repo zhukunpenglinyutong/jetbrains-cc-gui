@@ -132,7 +132,10 @@ export function useChatInputController({
   useEffect(() => {
     const next = sessionCtx?.currentSessionId ?? null;
     // null -> first assigned ID is the same conversation, not a session reset.
-    if (reviewSessionRef.current !== null && reviewSessionRef.current !== next) artifactReviews.reset();
+    if (reviewSessionRef.current !== null && reviewSessionRef.current !== next) {
+      pathMappingRef.current.clear();
+      artifactReviews.reset();
+    }
     reviewSessionRef.current = next;
   }, [sessionCtx?.currentSessionId, artifactReviews.reset]);
   const clearInternalAttachments = useCallback(() => {

@@ -911,6 +911,34 @@ describe('useMessageSender - steerMessage', () => {
     expect(options.setMessages).not.toHaveBeenCalled();
   });
 
+  it('resolves the same selected file and line range for a normal Claude turn and a steer', () => {
+    const { result } = renderHook(() => useMessageSender(createOptions()));
+    const quoteId = registerQuote('keep @app.ts');
+    const content = `inspect @app.ts @other/app.ts#L3-L5 @a b.ts @src/user@host.ts @app.tsx ${makeQuoteToken(quoteId)}`;
+    const fileReferences = { 'app.ts': '/one/app.ts', 'other/app.ts#L3-L5': '/two/app.ts', 'a b.ts': '/external/a b.ts',
+      'src/user@host.ts': '/one/src/user@host.ts' };
+    act(() => {
+      result.current.handleSubmit(content, undefined, fileReferences);
+      result.current.steerMessage({ id: 'file', content, fileReferences, queuedAt: 1 }, { steerId: 'steer-file' });
+    });
+    const expected = 'inspect @/one/app.ts @/two/app.ts#L3-L5 @/external/a b.ts @/one/src/user@host.ts @app.tsx > keep @app.ts';
+    expect(getBridgePayload('send_message').text).toBe(expected);
+    expect(getBridgePayload('steer_message').text).toBe(expected);
+  });
+
+  it('preserves email addresses alongside a selected Windows file', () => {
+    const { result } = renderHook(() => useMessageSender(createOptions()));
+    const content = 'ask dev@app.ts about @app.ts';
+    const fileReferences = { 'app.ts': 'C:\\work tree\\app.ts' };
+    act(() => {
+      result.current.handleSubmit(content, undefined, fileReferences);
+      result.current.steerMessage({ id: 'win', content, fileReferences, queuedAt: 1 }, { steerId: 'steer-win' });
+    });
+    const expected = 'ask dev@app.ts about @C:\\work tree\\app.ts';
+    expect(getBridgePayload('send_message').text).toBe(expected);
+    expect(getBridgePayload('steer_message').text).toBe(expected);
+  });
+
   it('passes attachments and leaves the send_message path untouched', () => {
     const attachment = { id: 'a', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' };
     const { result } = renderHook(() => useMessageSender(createOptions()));

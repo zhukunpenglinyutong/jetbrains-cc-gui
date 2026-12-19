@@ -28,6 +28,9 @@ export interface QueuedMessage {
    */
   quotes?: QuoteSnapshot;
   fileReferences?: Record<string, string>;
+  /** Display text and chip targets for re-editing a resolved Claude submission. */
+  draftContent?: string;
+  draftFileReferences?: Record<string, string>;
   dispatching?: boolean;
   queuedAt: number;
   /**
@@ -253,6 +256,10 @@ export function useMessageQueue({
       content,
       attachments,
       ...(quotes ? { quotes } : {}),
+      ...(metadata?.draftContent !== undefined ? {
+        draftContent: metadata.draftContent,
+        draftFileReferences: { ...metadata.draftFileReferences },
+      } : {}),
       ...(metadata?.fileReferences ? { fileReferences: metadata.fileReferences } : {}),
       queuedAt: Date.now(),
     };
@@ -355,6 +362,9 @@ export function useMessageQueue({
             for (const [id, text] of Object.entries(item.quotes)) {
               const nextId = registerQuote(text);
               item.content = item.content.split(makeQuoteToken(id)).join(makeQuoteToken(nextId));
+              if (item.draftContent !== undefined) {
+                item.draftContent = item.draftContent.split(makeQuoteToken(id)).join(makeQuoteToken(nextId));
+              }
               quotes[nextId] = text;
             }
             item.quotes = quotes;

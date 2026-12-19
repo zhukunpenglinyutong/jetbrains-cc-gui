@@ -17,8 +17,8 @@ import {
 } from '../components/ChatInputBox/types';
 import { claudeEffortSupport, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
 import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent, CodexFastMode } from '../components/ChatInputBox/types';
+import { messageText } from '../utils/claudeMessageText';
 import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
-import { encodeReviewMessage, parseReviewMessage } from '../utils/markdownReviewMessage';
 import type { ViewMode } from './useModelProviderState';
 import { codexRequiresManualFileReview } from './modelProviderStateHelpers';
 import { parseCodexCommand } from './codexCommandDispatcher';
@@ -42,6 +42,7 @@ export const CODEX_REVIEW_COMMANDS = new Set(['/review']);
 
 // Hoisted regex to avoid creating new RegExp on every call
 const WHITESPACE_REGEX = /\s+/;
+
 
 /** Whether `/context` is answered by the plugin itself. OMP has a `/context` of its own. */
 export function isLocalContextCommand(text: string, provider: string): boolean {
@@ -498,9 +499,7 @@ export function useMessageSender({
   ): MessageDispatchResult => {
     if (getSessionTransitionPending()) return 'blocked';
     // Expand inline quote chips (tokens) into their full Markdown blockquotes.
-    const review = parseReviewMessage(content);
-    const text = review ? encodeReviewMessage(review.batches, expandQuoteTokens(review.userText))
-      : expandQuoteTokens(content).replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const text = messageText(content, currentProvider === 'claude' ? fileReferences : undefined);
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 
     if (!text && !hasAttachments) return 'handled';
@@ -658,9 +657,7 @@ export function useMessageSender({
     // tokens are expanded or the quote text becomes an empty string (R2-4).
     restoreQuotes(item.quotes);
     // Same text construction as executeMessage (see above).
-    const review = parseReviewMessage(item.content);
-    const text = review ? encodeReviewMessage(review.batches, expandQuoteTokens(review.userText))
-      : expandQuoteTokens(item.content).replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const text = messageText(item.content, item.fileReferences);
     const attachments = item.attachments;
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 

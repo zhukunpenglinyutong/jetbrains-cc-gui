@@ -15,7 +15,7 @@ interface CompletionLike {
 }
 
 export interface UseSubmitHandlerOptions {
-  getTextContent: () => string;
+  getTextContent: (resolveFiles?: boolean) => string;
   extractFileTags?: () => FileTagInfo[];
   captureReviewSubmission?: () => { text: string; onSubmitted: () => void; isCurrent?: () => boolean };
   attachments: Attachment[];
@@ -104,7 +104,8 @@ export function useSubmitHandler({
     const reviews = reviewSubmission?.text ?? '';
     // Review handoffs freeze quote text before the deferred clear; ordinary messages keep
     // the chip tokens so a queued message restores its chips when edited.
-    const input = reviews ? expandQuoteTokens(rawInput) : rawInput;
+    const taggedInput = currentProvider === 'claude' ? getTextContent(true) : rawInput;
+    const input = reviews ? expandQuoteTokens(taggedInput) : taggedInput;
     const content = reviews ? [reviews, input.trim() ? input : ''].filter(Boolean).join('\n\n') : input;
     const cleanContent = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
 
@@ -191,11 +192,17 @@ export function useSubmitHandler({
     dollarCommandCompletion.close();
 
     // Record input history
-    if (!isClaudeSideQuestion && (!reviews || input.trim())) recordInputHistory(reviews ? input : content);
+    if (!isClaudeSideQuestion && (!reviews || input.trim())) recordInputHistory(rawInput);
 
+    const references = Object.fromEntries((extractFileTags?.() ?? []).map(tag => [tag.displayPath, tag.absolutePath]));
+    const resolved = currentProvider === 'claude' && taggedInput !== rawInput;
     const metadata: QueueMessageMetadata = {
       quotes: snapshotQuotes(content),
-      fileReferences: Object.fromEntries((extractFileTags?.() ?? []).map(tag => [tag.displayPath, tag.absolutePath])),
+      fileReferences: resolved ? {} : references,
+      ...(resolved ? {
+        draftContent: reviews ? [reviews, expandQuoteTokens(rawInput)].join('\n\n') : rawInput,
+        draftFileReferences: references,
+      } : {}),
     };
     const attachmentsToSend = attachments.length > 0 ? [...attachments] : undefined;
 
@@ -225,7 +232,7 @@ export function useSubmitHandler({
         || (isClaudeSideQuestion && (getSessionTransitionPending() || getSideQuestionBinding() !== binding))) {
         if (!reviews) {
           restoreQuotes(quotes);
-          restoreText?.(content);
+          restoreText?.(rawInput);
         }
         return;
       }
@@ -235,7 +242,7 @@ export function useSubmitHandler({
         if (!reviews) submit(content, attachmentsToSend, metadata, 'outgoing');
         return;
       }
-      if (metadata.quotes || Object.keys(metadata.fileReferences ?? {}).length) submit(content, attachmentsToSend, metadata);
+      if (metadata.draftContent || metadata.quotes || Object.keys(metadata.fileReferences ?? {}).length) submit(content, attachmentsToSend, metadata);
       else submit(content, attachmentsToSend);
       reviewSubmission?.onSubmitted();
       if (reviews) clearSubmittedDraft();
