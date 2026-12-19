@@ -1,3 +1,4 @@
+import { getMessageTimestampMs } from '../../hooks/windowCallbacks/messageSync';
 import { useState, useCallback, useMemo, memo, useEffect, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, ToolResultBlock } from '../../types';
@@ -263,7 +264,7 @@ export const MessageItem = memo(function MessageItem({
     >
       <UserMessageHeader
         messageType={message.type}
-        timestamp={message.timestamp}
+        timestamp={getMessageTimestampMs(message)}
         hasCopyableText={hasCopyableText}
         isQuoted={quotedMessageIndex === messageIndex}
         isCopied={copiedMessageIndex === messageIndex}

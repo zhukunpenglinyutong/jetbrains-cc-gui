@@ -24,3 +24,19 @@ it('renders the date and time of an older chat message without changing its inst
   expect(container.querySelector('time')).toBeNull();
   expect(screen.getByRole('button', { name: 'markdown.copyMessage' })).toBeTruthy();
 });
+
+it('keeps actions and steer status available with missing or numeric timestamps', () => {
+  const props = {
+    messageType: 'user' as const, hasCopyableText: true, isQuoted: false, isCopied: false,
+    isSteerPending: true, onQuote: vi.fn(), onCopy: vi.fn(), t,
+  };
+  const { container, rerender } = render(<UserMessageHeader {...props} />);
+  for (const timestamp of [undefined, '', 'invalid', 0, 1707139440000]) {
+    rerender(<UserMessageHeader {...props} timestamp={timestamp} />);
+    expect(container.querySelector('time')?.dateTime).toBe(
+      typeof timestamp === 'number' ? new Date(timestamp).toISOString() : undefined,
+    );
+    expect(screen.getAllByRole('button')).toHaveLength(2);
+    expect(container.querySelector('.message-steer-badge-pending')).toBeTruthy();
+  }
+});

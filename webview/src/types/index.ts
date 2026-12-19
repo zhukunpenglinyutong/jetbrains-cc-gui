@@ -93,7 +93,7 @@ export interface ClaudeMessage {
   type: ClaudeRole;
   content?: string;
   raw?: ClaudeRawMessage | string;
-  timestamp?: string;
+  timestamp?: string | number;
   isStreaming?: boolean;
   isOptimistic?: boolean;
   /**

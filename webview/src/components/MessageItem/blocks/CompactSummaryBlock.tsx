@@ -71,7 +71,7 @@ export const CompactSummaryBlock = memo(function CompactSummaryBlock({ block, t 
         <span className="compact-summary-title-text">{titleText}</span>
         {hasSummary && <span className="compact-summary-toggle" aria-hidden="true">{expanded ? '▼' : '▶'}</span>}
       </button>
-      {meta?.native && <div className="compact-boundary-time">
+      {meta && (meta.native || validDate) && <div className="compact-boundary-time">
         {validDate ? <time dateTime={validDate.toISOString()} title={validDate.toLocaleString()}>
           {formatTime(validDate)}
           {meta.timestampSource === 'turn' ? ` · ${t('chat.compactSummary.turnTime')}` : ''}

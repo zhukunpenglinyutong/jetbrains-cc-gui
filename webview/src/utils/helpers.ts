@@ -48,16 +48,15 @@ export const truncatePathFromStart = (path: string, maxLength = 36) => {
   return `…${separator}${tail}${trailingSeparator}`;
 };
 
-const messageDateTime = new Intl.DateTimeFormat(undefined, {
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
-
-/** Format an ISO timestamp or Date in the local time zone. */
-export const formatTime = (timestamp?: string | Date): string => {
-  if (!timestamp) return '';
-  const date = typeof timestamp === 'string' ? new Date(timestamp) : timestamp;
-  return Number.isFinite(date.getTime()) ? messageDateTime.format(date) : '';
+/** Format SDK timestamps and Java epoch milliseconds in the current local time zone. */
+export const formatTime = (timestamp?: string | number | Date): string => {
+  if (timestamp == null || timestamp === '') return '';
+  const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
 };
 
 /**
