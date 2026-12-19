@@ -83,7 +83,7 @@ const QuoteButton = memo(function QuoteButton({
 
 interface UserMessageHeaderProps {
   messageType: ClaudeMessage['type'];
-  timestamp?: string;
+  timestamp?: string | number;
   hasCopyableText: boolean;
   isQuoted: boolean;
   isCopied: boolean;
@@ -117,12 +117,12 @@ export const UserMessageHeader = memo(function UserMessageHeader({
   onCopy,
   t,
 }: UserMessageHeaderProps) {
-  if (messageType !== 'user' || !timestamp) return null;
+  if (messageType !== 'user') return null;
+  const date = new Date(timestamp ?? NaN);
+  const displayTime = formatTime(date);
   return (
     <div className="message-header-row">
-      <div className="message-timestamp-header">
-        {formatTime(timestamp)}
-      </div>
+      {displayTime && <time className="message-timestamp-header" dateTime={date.toISOString()} title={date.toLocaleString()}>{displayTime}</time>}
       {isSteered && !isSteerUnconfirmed && (
         <span className="message-steer-badge message-steer-badge-delivered">
           {t('chat.steer.badgeSteered', { defaultValue: 'Inserted into this turn' })}

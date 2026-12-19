@@ -1,3 +1,4 @@
+import { getMessageTimestampMs } from './windowCallbacks/messageSync';
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import type {
@@ -420,7 +421,7 @@ export function useChatComputations({
       if (!canRewindFromMessageIndex(i)) continue;
       const message = visibleToolMessages[i];
       const content = message.content || getMessageText(message);
-      const timestamp = message.timestamp ? formatTime(message.timestamp) : undefined;
+      const timestamp = formatTime(getMessageTimestampMs(message)) || undefined;
       const messagesAfterCount = visibleToolMessages.length - i - 1;
       result.push({ messageIndex: i, message, displayContent: content, timestamp, messagesAfterCount });
     }

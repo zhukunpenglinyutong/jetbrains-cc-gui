@@ -1,3 +1,4 @@
+import { getMessageTimestampMs } from './windowCallbacks/messageSync';
 import { useCallback } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage } from '../types';
@@ -90,7 +91,7 @@ export function useRewindHandlers(options: UseRewindHandlersOptions): UseRewindH
 
     // Get display content for the dialog
     const content = targetMessage.content || getMessageText(targetMessage);
-    const timestamp = targetMessage.timestamp ? formatTime(targetMessage.timestamp) : undefined;
+    const timestamp = formatTime(getMessageTimestampMs(targetMessage)) || undefined;
 
     setCurrentRewindRequest({
       sessionId: currentSessionId,

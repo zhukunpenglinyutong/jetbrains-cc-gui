@@ -10,7 +10,7 @@ const answer = (content: string): ClaudeMessage => ({ type: 'assistant', content
 
 describe('transcript invariants', () => {
   it.each(['clientMessageId', 'uuid', 'timestamp'])('retains confirmed files on repeated snapshots by %s', key => {
-    const user = (id: string, file?: string): ClaudeMessage => ({
+    const user = (id: string, file?: string): ClaudeMessage & { timestamp: string } => ({
       type: 'user', content: 'read', timestamp: id,
       raw: {
         ...(key === 'timestamp' ? {} : { [key]: id }),

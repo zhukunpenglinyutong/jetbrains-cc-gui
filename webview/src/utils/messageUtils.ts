@@ -289,6 +289,11 @@ export function attachCompactBoundaryMetadata(
       const meta = rawObj.compactMetadata;
       // A newer boundary without stats must supersede an older unpaired one.
       pendingMetadata = isCompactSummaryMetadata(meta) ? meta : null;
+      const timestamp = rawObj.timestamp;
+      if ((typeof timestamp === 'string' || typeof timestamp === 'number')
+        && Number.isFinite(new Date(timestamp).getTime())) {
+        pendingMetadata = { ...(isCompactSummaryMetadata(meta) ? meta : {}), timestamp };
+      }
       continue; // boundary line carries no user-visible content
     }
 

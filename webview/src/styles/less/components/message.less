@@ -113,9 +113,20 @@
 
 .message-header-row {
     display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     align-items: center;
     gap: 6px;
     margin-bottom: 2px;
+}
+
+// Keep actions reachable without reserving an empty row for undated messages.
+.message-header-row:not(:has(time, .message-steer-badge)) {
+    position: absolute;
+    top: 0;
+    right: 20px;
+    gap: 4px;
 }
 
 .message-timestamp-header {
