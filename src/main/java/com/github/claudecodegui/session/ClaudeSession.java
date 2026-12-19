@@ -159,6 +159,14 @@ public class ClaudeSession {
         default void onBlockReset() {
         }
 
+        /**
+         * Called when the assistant transcript is divided by a compaction boundary.
+         * Deltas received before this callback belong to the previous assistant row;
+         * deltas after it start a new row following the compaction rows.
+         */
+        default void onCompactionBoundary() {
+        }
+
         default void onUsageUpdate(int usedTokens, int maxTokens) {
         }
 

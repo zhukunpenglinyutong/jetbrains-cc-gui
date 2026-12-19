@@ -69,9 +69,7 @@ public class ClaudeMessageHandlerDedupTest {
         handler.onMessage("block_reset", "");
         handler.onMessage("thinking_delta", "second thought");
 
-        List<ClaudeSession.Message> messages = callbackHandler.messageUpdates.get(
-                callbackHandler.messageUpdates.size() - 1
-        );
+        List<ClaudeSession.Message> messages = this.callbackHandler.lastUpdate();
         JsonArray content = messages.get(0).raw.getAsJsonObject("message").getAsJsonArray("content");
 
         assertEquals("Independent thinking turns must remain separate blocks", 2, content.size());
@@ -97,7 +95,7 @@ public class ClaudeMessageHandlerDedupTest {
                 """);
         compactHandler.onComplete(SDKResult.success(""));
 
-        List<ClaudeSession.Message> messages = this.callbackHandler.messageUpdates.get(this.callbackHandler.messageUpdates.size() - 1);
+        List<ClaudeSession.Message> messages = this.callbackHandler.lastUpdate();
         assertEquals(state.getMessages(), messages);
         assertEquals(2, messages.size());
 
@@ -115,6 +113,50 @@ public class ClaudeMessageHandlerDedupTest {
         assertEquals(ClaudeSession.Message.Type.USER, summary.type);
         assertEquals("summary-uuid", summary.raw.get("uuid").getAsString());
         assertTrue(summary.raw.get("isCompactSummary").getAsBoolean());
+    }
+
+    /** A compaction mid-turn closes the assistant row and starts a new one after the summary. */
+    @Test
+    public void compactionSplitsAssistantRowsAroundTheSummary() {
+        this.handler.onMessage("stream_start", "");
+        this.handler.onMessage("content_delta", "be");
+        this.handler.onMessage("content_delta", "fore");
+        this.handler.onMessage("system", "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}");
+        this.handler.onMessage("user", """
+                {"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Summary"}}
+                """);
+        this.handler.onMessage("content_delta", "after");
+        this.handler.onMessage("stream_end", "");
+
+        List<ClaudeSession.Message> messages = this.callbackHandler.lastUpdate();
+        assertEquals(1, this.callbackHandler.compactionBoundaryCount);
+        assertEquals(List.of("before", "", "Summary", "after"), messages.stream().map(message -> message.content).toList());
+        for (var answer : List.of(messages.get(0), messages.get(3))) {
+            assertEquals(ClaudeSession.Message.Type.ASSISTANT, answer.type);
+            JsonArray blocks = answer.raw.getAsJsonObject("message").getAsJsonArray("content");
+            assertEquals(1, blocks.size());
+            assertEquals(answer.content, blocks.get(0).getAsJsonObject().get("text").getAsString());
+        }
+    }
+
+    /** A boundary without a summary must not suppress a later standalone summary. */
+    @Test
+    public void independentSummarySplitsTheNextSegment() {
+        this.handler.onMessage("stream_start", "");
+        this.handler.onMessage("content_delta", "first");
+        this.handler.onMessage("system", """
+                {"type":"system","subtype":"compact_boundary","uuid":"first-boundary"}
+                """);
+        this.handler.onMessage("content_delta", "second");
+        this.handler.onMessage("user", """
+                {"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Summary"}}
+                """);
+        this.handler.onMessage("content_delta", "third");
+        this.handler.onMessage("stream_end", "");
+        assertEquals(2, this.callbackHandler.compactionBoundaryCount);
+        List<ClaudeSession.Message> messages = this.callbackHandler.lastUpdate();
+        assertEquals(List.of("first", "", "second", "Summary", "third"), messages.stream().map(message -> message.content).toList());
+        assertTrue(messages.get(3).raw.get("isCompactSummary").getAsBoolean());
     }
 
     /** A live frame can repeat a row that a history load already displayed. */
@@ -483,8 +525,14 @@ public class ClaudeMessageHandlerDedupTest {
         final List<List<ClaudeSession.Message>> messageUpdates = new ArrayList<>();
         int streamStartCount = 0;
         int streamEndCount = 0;
+        int compactionBoundaryCount = 0;
+
+        List<ClaudeSession.Message> lastUpdate() {
+            return this.messageUpdates.get(this.messageUpdates.size() - 1);
+        }
 
         void clear() {
+            this.compactionBoundaryCount = 0;
             contentDeltas.clear();
             thinkingDeltas.clear();
         }
@@ -512,6 +560,11 @@ public class ClaudeMessageHandlerDedupTest {
         @Override
         public void notifyStreamEnd() {
             streamEndCount++;
+        }
+
+        @Override
+        public void notifyCompactionBoundary() {
+            this.compactionBoundaryCount++;
         }
     }
 }

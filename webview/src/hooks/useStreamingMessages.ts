@@ -28,6 +28,8 @@ export type ReplaySnapshotState = 'waiting' | 'timedOut' | {
   turnId: number;
   sequence: number;
   durationMs?: number;
+  /** The replay baseline was cut before its numbered snapshot arrived. */
+  closed?: boolean;
   patchAssistant: (assistant: ClaudeMessage) => ClaudeMessage;
 } | null;
 
@@ -84,7 +86,8 @@ export const findLastAssistantIndex = (list: ClaudeMessage[]): number => {
 /** Mutates `list` by appending a placeholder when it has no assistant; pass a copy. */
 export function resolveStreamingAssistantIndex(list: ClaudeMessage[], indexRef: { current: number }): number {
   const currentIdx = indexRef.current;
-  if (currentIdx >= 0 && currentIdx < list.length && list[currentIdx]?.type === 'assistant') {
+  if (currentIdx >= 0 && currentIdx < list.length && list[currentIdx]?.type === 'assistant'
+      && list[currentIdx].__compactClosed !== true) {
     return currentIdx;
   }
   const lastAssistantIdx = findStreamingAssistantIndex(list);
@@ -247,7 +250,7 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     return Array.isArray(blocks) ? blocks : [];
   };
 
-  // Both delta buffers cover the entire turn. Match each segment in order so
+  // Both delta buffers cover one assistant row. Match each segment in order so
   // a delayed delta or an earlier backend revision cannot rewrite a closed block.
   const syncStreamingBlocks = (
     blocks: ContentBlock[],

@@ -44,6 +44,23 @@ public class MessageJsonConverterTest {
         assertEquals("", MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant, steer), false).get("content").getAsString());
     }
 
+    /** Reloading between compaction and the next delta must not replay the closed text. */
+    @Test
+    public void replayStopsAtCompactionEvenBeforeTheSummary() {
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "before");
+        var boundary = new ClaudeSession.Message(ClaudeSession.Message.Type.SYSTEM, "",
+                JsonParser.parseString("{\"subtype\":\"compact_boundary\"}").getAsJsonObject());
+        var summary = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "summary",
+                JsonParser.parseString("{\"isCompactSummary\":true}").getAsJsonObject());
+        var partialSummary = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "partial", JsonParser.parseString("""
+                {"isCompactSummary":true,"summarizeMetadata":{"messagesSummarized":4}}
+                """).getAsJsonObject());
+        for (var row : List.of(boundary, summary, partialSummary)) {
+            var baseline = MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant, row), false);
+            assertEquals("", baseline.get("content").getAsString());
+        }
+    }
+
     /** History rows with a display label or an assistant-role summary do not start another turn. */
     @Test
     public void replayIgnoresStructuredResultsAndAssistantSummaries() {
@@ -109,7 +126,7 @@ public class MessageJsonConverterTest {
         var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "Checking", raw);
         var toolResult = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "[tool_result]");
         var summary = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Compact summary",
-                JsonParser.parseString("{\"isCompactSummary\":true}").getAsJsonObject());
+                JsonParser.parseString("{\"isCompactSummary\":true,\"summarizeMetadata\":{\"native\":true}}").getAsJsonObject());
         var question = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "Next question");
 
         var messages = List.of(assistant, toolResult, summary);

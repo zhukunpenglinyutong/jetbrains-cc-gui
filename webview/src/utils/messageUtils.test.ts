@@ -271,6 +271,12 @@ describe('isSyntheticToolMessageContent', () => {
 // ---------------------------------------------------------------------------
 
 describe('mergeConsecutiveAssistantMessages', () => {
+  it('keeps adjacent replies separate before the compaction rows arrive', () => {
+    const first = makeMsg('assistant', 'before', { __turnId: 2, __compactClosed: true });
+    const next = makeMsg('assistant', 'after', { __turnId: 2, isStreaming: true });
+    expect(mergeConsecutiveAssistantMessages([first, next], normalizeBlocks)).toEqual([first, next]);
+  });
+
   it('merges native Codex fragments despite a runtime turn marker on only the last item', () => {
     const native = (item: string, turn = 'turn-1', thread = 'thread-1') => ({
       codexThreadId: thread, codexTurnId: turn, uuid: item,
