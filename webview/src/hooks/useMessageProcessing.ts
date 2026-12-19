@@ -116,7 +116,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     }
 
     const withQuestions = projectCodexQuestionTranscript(messages, questionProjectionCache.current);
-    const withBoundaries = withQuestions.map((message) => {
+    const withSummaries = withQuestions.map((message) => {
       if (typeof message.raw !== 'object' || !message.raw?.isCompactSummary) return message;
       const cached = cache.visible.get(message);
       if (cached) return cached;
@@ -126,7 +126,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
     });
     // Merge before filtering so hidden boundaries still separate turns.
     const merged = mergeConsecutiveAssistantMessages(
-      projectSteerTranscript(withBoundaries),
+      projectSteerTranscript(withSummaries),
       normalizeBlocks,
       cache.merged
     );

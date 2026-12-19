@@ -13,7 +13,7 @@ function sameBlock(previous: Block, next: Block, assistant: boolean): boolean {
     case 'text':
       return true;
     case 'thinking':
-      return !assistant || (previous.thinking ?? previous.text) === (next.thinking ?? next.text);
+      return !assistant || (previous.thinking ?? previous.text ?? '') === (next.thinking ?? next.text ?? '');
     case 'tool_use':
       return previous.id === next.id && previous.name === next.name && deepEqual(previous.input, next.input);
     case 'tool_result':

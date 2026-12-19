@@ -247,11 +247,12 @@ public class ClaudeMessageHandler implements MessageCallback {
                 return;
             }
 
-            isStreaming = false;
-            streamEndedThisTurn = false;
-            errorReportedThisTurn = true;
-            lastReportedError = error;
-            resetSegmentState();
+            this.isStreaming = false;
+            this.streamEndedThisTurn = false;
+            this.errorReportedThisTurn = true;
+            this.lastReportedError = error;
+            this.lastClosedAssistantMessage = null;
+            this.resetSegmentState();
 
             this.finishThinking();
 
@@ -301,6 +302,7 @@ public class ClaudeMessageHandler implements MessageCallback {
                         result.processExited);
             }
             flushPendingDelta();
+            this.lastClosedAssistantMessage = null;
             if (streamEndedThisTurn) {
                 streamEndedThisTurn = false;
                 errorReportedThisTurn = false;
@@ -383,9 +385,10 @@ public class ClaudeMessageHandler implements MessageCallback {
             String previousThinkingContent = ReplayDeduplicator.extractThinkingContent(previousRaw);
             JsonObject mergedRaw = messageMerger.mergeAssistantMessage(previousRaw, messageJson);
 
-            if (currentAssistantMessage == null) {
-                currentAssistantMessage = new Message(Message.Type.ASSISTANT, "", mergedRaw);
-                state.addMessage(currentAssistantMessage);
+            if (this.currentAssistantMessage == null) {
+                this.currentAssistantMessage = new Message(Message.Type.ASSISTANT, "", mergedRaw);
+                this.lastClosedAssistantMessage = null;
+                this.state.addMessage(this.currentAssistantMessage);
             } else {
                 currentAssistantMessage.raw = mergedRaw;
             }
@@ -521,9 +524,10 @@ public class ClaudeMessageHandler implements MessageCallback {
 
         assistantContent.append(content);
 
-        if (currentAssistantMessage == null) {
-            currentAssistantMessage = new Message(Message.Type.ASSISTANT, assistantContent.toString());
-            state.addMessage(currentAssistantMessage);
+        if (this.currentAssistantMessage == null) {
+            this.currentAssistantMessage = new Message(Message.Type.ASSISTANT, this.assistantContent.toString());
+            this.lastClosedAssistantMessage = null;
+            this.state.addMessage(this.currentAssistantMessage);
         } else {
             currentAssistantMessage.content = assistantContent.toString();
         }
@@ -862,6 +866,10 @@ public class ClaudeMessageHandler implements MessageCallback {
                     return;
                 }
                 flushPendingDelta();
+                resultOwner = this.currentAssistantMessage != null ? this.currentAssistantMessage : this.lastClosedAssistantMessage;
+                if (resultOwner == null || resultOwner.raw == null) {
+                    return;
+                }
                 // SDKResultMessage.usage aggregates every API call of the turn. Stamp it as the
                 // top-level turnUsage field for the per-turn token display in the webview.
                 // Distinct from message.usage below, which tracks per-call context occupancy
@@ -1002,11 +1010,12 @@ public class ClaudeMessageHandler implements MessageCallback {
      */
     private void handleStreamStart() {
         LOG.debug("Stream started");
-        isStreaming = true;  // Mark streaming as active
-        streamEndedThisTurn = false;
-        errorReportedThisTurn = false;
-        lastReportedError = null;
-        resetSegmentState();
+        this.isStreaming = true;  // Mark streaming as active
+        this.streamEndedThisTurn = false;
+        this.errorReportedThisTurn = false;
+        this.lastReportedError = null;
+        this.lastClosedAssistantMessage = null;
+        this.resetSegmentState();
         callbackHandler.notifyStreamStart();
     }
 
@@ -1015,9 +1024,10 @@ public class ClaudeMessageHandler implements MessageCallback {
      */
     private void handleStreamEnd() {
         LOG.debug("Stream ended");
-        isStreaming = false;  // Mark streaming as inactive
-        streamEndedThisTurn = true;
-        resetSegmentState();
+        this.isStreaming = false;  // Mark streaming as inactive
+        this.streamEndedThisTurn = true;
+        this.lastClosedAssistantMessage = null;
+        this.resetSegmentState();
 
         this.finishThinking();
 
@@ -1121,14 +1131,15 @@ public class ClaudeMessageHandler implements MessageCallback {
     }
 
     private void ensureCurrentAssistantMessageExists() {
-        if (currentAssistantMessage == null) {
+        if (this.currentAssistantMessage == null) {
             JsonObject raw = new JsonObject();
             raw.addProperty("type", "assistant");
             JsonObject messageObj = new JsonObject();
             messageObj.add("content", new JsonArray());
             raw.add("message", messageObj);
-            currentAssistantMessage = new Message(Message.Type.ASSISTANT, "", raw);
-            state.addMessage(currentAssistantMessage);
+            this.currentAssistantMessage = new Message(Message.Type.ASSISTANT, "", raw);
+            this.lastClosedAssistantMessage = null;
+            this.state.addMessage(this.currentAssistantMessage);
         }
         if (currentAssistantMessage.raw == null) {
             JsonObject raw = new JsonObject();

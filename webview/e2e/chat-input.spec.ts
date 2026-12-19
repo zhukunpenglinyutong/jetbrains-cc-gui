@@ -819,6 +819,34 @@ test('Claude compaction keeps identical answers separate through stop and histor
   await expect(replies).toHaveText(['Checked.', 'Checked.']);
 });
 
+test('Claude compaction retains a single final reply and footer after regrouping and repeated prefixes', async ({ page }) => {
+  const question = { type: 'user', content: 'Check', raw: { timestamp: 1000 } };
+  const answer = (uuid: string, content: string, timestamp = 2000) => ({
+    type: 'assistant', content, raw: { uuid, timestamp, message: {
+      id: uuid, usage: { output_tokens: 1 }, content: [{ type: 'text', text: content }],
+    } },
+  });
+  const cut = [
+    { type: 'system', raw: { subtype: 'compact_boundary' } },
+    { type: 'user', content: 'Summary', raw: { isCompactSummary: true } },
+  ];
+  const final = answer('final', 'Result.', 4000);
+  const deliver = (rows: unknown[]) => page.evaluate(list => window.updateMessages!(JSON.stringify(list)), rows);
+  const replies = page.locator('.message.assistant .message-content');
+  await deliver([question, answer('a', 'A'), answer('b', 'B'), answer('c', 'C'), ...cut, final]);
+  await expect(replies.last()).toHaveText('Result.');
+  const prefix = [question, answer('a', 'ABC'), ...cut];
+  await deliver([...prefix, final]);
+  await expect(replies).toHaveText(['ABC', 'Result.']);
+  for (let i = 0; i < 2; i++) {
+    await deliver(prefix);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(replies).toHaveText(['ABC', 'Result.']);
+    await expect(page.locator('.message-duration-value')).toHaveText(['0:03']);
+    await expect(page.locator('.message.assistant').last().locator('.message-duration-tokens')).toHaveText('0 in / 2 out');
+  }
+});
+
 test('Claude follow-up keeps Stop and holds queued input until the runtime is idle', async ({ page }) => {
   await page.evaluate(() => {
     window.setSessionId?.('claude-follow-up');

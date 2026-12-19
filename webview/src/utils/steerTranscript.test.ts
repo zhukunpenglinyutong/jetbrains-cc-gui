@@ -19,6 +19,8 @@ describe('steer transcript projection', () => {
     const summary: ClaudeMessage = { type: 'notification', raw: { isCompactSummary: true } };
     const fold = steer('continue', [before, boundary]);
     expect(fold.steerBoundary).toEqual({ text: '', blockCount: 0 });
+    const closedFold = steer('after-close', [{ ...before, __compactClosed: true }]);
+    expect(closedFold.steerBoundary).toEqual({ text: '', blockCount: 0 });
     const rows = [before, summary, fold];
     expect(projectSteerTranscript(rows)).toEqual(rows);
   });

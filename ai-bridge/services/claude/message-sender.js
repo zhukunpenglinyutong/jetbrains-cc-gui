@@ -437,7 +437,7 @@ function handleSendError(error, streamState, sdkStderrLines) {
   console.error('[SEND_ERROR]', JSON.stringify(payload));
 }
 
-export const __testing = { handleSendError, buildQueryOptions };
+export const __testing = { processStreamMessage, handleSendError, buildQueryOptions };
 
 // ========== Exported send functions ==========
 

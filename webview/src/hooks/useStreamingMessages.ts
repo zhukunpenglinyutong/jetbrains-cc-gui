@@ -28,6 +28,8 @@ export type ReplaySnapshotState = 'waiting' | 'timedOut' | {
   turnId: number;
   sequence: number;
   durationMs?: number;
+  /** The replay baseline was cut before its numbered snapshot arrived. */
+  closed?: boolean;
   patchAssistant: (assistant: ClaudeMessage) => ClaudeMessage;
 } | null;
 

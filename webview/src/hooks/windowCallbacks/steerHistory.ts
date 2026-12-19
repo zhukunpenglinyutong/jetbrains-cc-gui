@@ -13,6 +13,7 @@ function savedReplies(history: ClaudeMessage[], end: number, localIds: Map<strin
     const row = history[i];
     if (isCompactionRow(row)) break;
     if (row.type === 'assistant') {
+      if (row.__compactClosed) break;
       rows.push(row);
     } else if (row.type === 'user' && !isToolResultOnlyUserMessage(row)
       && !(isSteeredUserMessage(row) && localIds.has(getSteerIdOfMessage(row) ?? ''))) {

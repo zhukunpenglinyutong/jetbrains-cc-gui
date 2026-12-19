@@ -9,7 +9,7 @@ function precedingAssistant(messages: ClaudeMessage[], end: number): number {
     const row = messages[i];
     // After projection a summary is a notification, not a user row.
     if (isCompactionRow(row)) break;
-    if (row.type === 'assistant') return i;
+    if (row.type === 'assistant') return row.__compactClosed ? -1 : i;
     if (row.type !== 'user') continue;
     const continuesTurn = isToolResultOnlyUserMessage(row)
       || (!row.steerDeferred && (!!row.steerId || isSteeredUserMessage(row)));

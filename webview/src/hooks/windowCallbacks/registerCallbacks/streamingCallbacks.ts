@@ -11,7 +11,6 @@ import { startTransition } from 'react';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage, ClaudeRawMessage } from '../../../types';
 import { sendBridgeEvent } from '../../../utils/bridge';
-import { isCompactBoundaryMessage } from '../../../utils/messageUtils';
 import {
   clearPendingStreamStart,
   isPendingStreamStartActive,
@@ -23,7 +22,7 @@ import { createStreamingAssistantMessage, THROTTLE_INTERVAL } from '../../useStr
 import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { parseSequence } from '../parseSequence';
 import { resolveReplayContent } from '../rawMessageBlocks';
-import { chooseEndedStreamingContent, ensureRawTextCovers, getStreamEndHandlingMode, getRawUuid, isCodexMessageSnapshot, mergeRawBlocksForFinalization } from '../messageSync';
+import { chooseEndedStreamingContent, countCompactionCutsInTurn, ensureRawTextCovers, getStreamEndHandlingMode, getRawUuid, isCodexMessageSnapshot, mergeRawBlocksForFinalization } from '../messageSync';
 
 export function collectUnresolvedToolUseIds(
   messages: ClaudeMessage[],
@@ -145,7 +144,7 @@ function readPendingSnapshot(messages: readonly ClaudeMessage[], provider: strin
       // Only native Gemini checkpoints need their own row flushed before the batch is cancelled.
       const raw = typeof message.raw === 'object' ? message.raw : undefined;
       const compactRow = provider === 'claude'
-        ? isCompactBoundaryMessage(message) || raw?.isCompactSummary
+        ? isCompactionRow(message)
         : raw?.isCompactSummary && (raw.summarizeMetadata as { native?: boolean } | undefined)?.native === true;
       if (compactRow) {
         hasCompaction = true;
@@ -809,7 +808,12 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
 
     // Index, content and thinking refs stay cleared before the updater runs.
     resetAssistantSegment();
-    if (options.replaySnapshotStateRef) {
+    const pendingReplay = options.replaySnapshotStateRef?.current;
+    // A late baseline still belongs to the closed segment. The final updater
+    // below owns the continuation and its duration.
+    const waitingForClosedSegment = pendingReplay && typeof pendingReplay === 'object' && pendingReplay.closed
+      && (parsedSequence == null || parsedSequence < 0 || parsedSequence === pendingReplay.sequence);
+    if (options.replaySnapshotStateRef && !waitingForClosedSegment) {
       // The replay snapshot may still contain only the baseline. Reapply the
       // captured suffix when it eventually supplies the transcript structure.
       options.replaySnapshotStateRef.current = replaySnapshotMissing && patchEndedAssistant && hasReplayDeltas
@@ -1073,15 +1077,27 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     // would otherwise fire after the next segment's first delta or stop.
     window.__flushPendingUpdateMessages?.();
     const currentTurnId = streamingTurnIdRef.current;
-    segmentIndex++;
+    const currentSegmentIndex = ++segmentIndex;
     const patchSegment = options.captureStreamingAssistantPatch?.();
-    const buffered = segmentIndex > 1 && patchSegment && (streamingContentRef.current || streamingThinkingRef.current)
+    // The replay may have seeded buffers without mounting an assistant yet.
+    // Only its original sequence may use this patch, even after another cut.
+    const pendingReplay = options.replaySnapshotStateRef;
+    const closingReplay = pendingReplay && typeof pendingReplay.current === 'string';
+    if (closingReplay && activeReplaySequence != null && patchSegment) {
+      pendingReplay.current = {
+        sequence: activeReplaySequence, turnId: currentTurnId, closed: true, patchAssistant: patchSegment,
+      };
+    }
+    const buffered = patchSegment && (streamingContentRef.current || streamingThinkingRef.current)
       ? createStreamingAssistantMessage() : undefined;
     setMessages((prev) => {
       const target = findStreamingAssistantIndex(prev);
-      // A second boundary can beat the first render of the continuation.
+      // A second boundary can beat the first render of the continuation, and
+      // the first boundary can beat segment 0's transition. Skip the fallback
+      // only when a snapshot already committed this cut for the turn.
       const live = target >= 0 && prev[target]?.__turnId === currentTurnId ? prev[target] : undefined;
-      const existing = live ?? buffered;
+      const shouldCreateBuffered = closingReplay || countCompactionCutsInTurn(prev, currentTurnId) < currentSegmentIndex;
+      const existing = live ?? (shouldCreateBuffered ? buffered : undefined);
       if (!existing) return prev;
       const patched = patchSegment ? patchSegment(existing) : existing;
       if (!streamingBubbleHasContent(patched)) {

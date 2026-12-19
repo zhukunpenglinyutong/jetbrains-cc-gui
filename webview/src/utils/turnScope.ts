@@ -1,12 +1,13 @@
-import type { ClaudeMessage, TodoItem, SubagentInfo } from '../types';
+import type { ClaudeMessage, ClaudeRawMessage, TodoItem, SubagentInfo } from '../types';
+import { parseRawMessage } from './rawMessage';
 import { isCompactBoundaryMessage } from './messageUtils';
 
 export function isToolResultOnlyUserMessage(message: ClaudeMessage): boolean {
   if (message.type !== 'user') return false;
   if ((message.content ?? '').trim() === '[tool_result]') return true;
 
-  const raw = message.raw;
-  if (!raw || typeof raw === 'string') return false;
+  const raw = parseRawMessage(message.raw) as ClaudeRawMessage | null;
+  if (!raw) return false;
 
   const content = raw.content ?? raw.message?.content;
   if (!Array.isArray(content)) return false;
@@ -32,7 +33,7 @@ export function isSteeredUserMessage(message: ClaudeMessage): boolean {
   return raw.steered === true;
 }
 
-export function findLatestConversationTurnStart(messages: ClaudeMessage[]): number {
+export function findLatestConversationTurnStart(messages: readonly ClaudeMessage[]): number {
   return findConversationTurnStartAt(messages, messages.length - 1);
 }
 
@@ -93,7 +94,7 @@ export function computeStatusScopeMessages(
   return latestTurnMessages.length > 0 && latestTurnHasToolUse ? latestTurnMessages : messages;
 }
 
-function findConversationTurnStartAt(messages: ClaudeMessage[], messageIndex: number): number {
+function findConversationTurnStartAt(messages: readonly ClaudeMessage[], messageIndex: number): number {
   for (let i = Math.min(messageIndex, messages.length - 1); i >= 0; i -= 1) {
     const message = messages[i];
     if (message.type !== 'user' || isToolResultOnlyUserMessage(message)) continue;

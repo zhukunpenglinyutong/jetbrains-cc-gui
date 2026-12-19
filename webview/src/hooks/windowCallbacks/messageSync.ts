@@ -8,6 +8,8 @@
 
 import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
+import { deepEqual } from '../../utils/deepEqual';
+import { isCompactBoundaryMessage } from '../../utils/messageUtils';
 import { parseRawMessage } from '../../utils/rawMessage';
 import {
   findLatestConversationTurnStart, findStreamingAssistantIndex, getStreamingTurnRole,
@@ -546,46 +548,194 @@ const getSteerOrderTimestampMs = (message: ClaudeMessage): number | undefined =>
   return Math.min(created, block);
 };
 
-function hasCompactionInTurn(messages: ClaudeMessage[], turnId: number): boolean {
+export function hasCompactionInTurn(messages: ClaudeMessage[], turnId?: number): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const row = messages[i];
-    if (isCompactionRow(row) || (row.__compactClosed && row.__turnId === turnId)) return true;
+    if (isCompactionRow(row) || (row.__compactClosed && (turnId == null || row.__turnId === turnId))) return true;
     if (getStreamingTurnRole(row) === 'user') break;
   }
   return false;
 }
 
-export function reconcileCompactionRows(prev: ClaudeMessage[], rows: ClaudeMessage[], turnId: number, source: 'full' | 'tail') {
-  const afterCompaction = hasCompactionInTurn(prev, turnId);
-  // Only full snapshots omit local steer bubbles. Tails have already been spliced into the visible list.
-  const previousRows = afterCompaction && source === 'full' && prev.some(isWebviewOnlySteerRow)
-    ? prev.filter(row => !isWebviewOnlySteerRow(row)) : prev;
-  let next = rows;
-  let beforeBoundary = false;
-  for (let i = rows.length - 1; i >= 0; i--) {
+function countPromptTextsMatching(
+  list: ClaudeMessage[],
+  text: string,
+  pendingRaw: Record<string, unknown> | null,
+  hasId: boolean,
+): number {
+  let count = 0;
+  for (const row of list) {
+    if (row.type !== 'user' || isToolResultOnlyUserMessage(row) || isCompactionRow(row)
+        || isSteeredUserMessage(row) || getSteerIdOfMessage(row)) continue;
+    if (hasId && sameUserIdentity(pendingRaw, parseRawMessage(row.raw)) === false) continue;
+    if (getUserMessageComparableContent(row) === text) count += 1;
+  }
+  return count;
+}
+
+function hasUnmatchedOptimisticPrompt(prev: ClaudeMessage[], rows: ClaudeMessage[]): boolean {
+  const index = findLatestConversationTurnStart(prev);
+  if (index < 0) return false;
+  const pending = prev[index];
+  if (!pending.isOptimistic || isSteerPendingMessage(pending)) return false;
+  const pendingRaw = parseRawMessage(pending.raw);
+  const hasId = Boolean(pendingRaw?.clientMessageId || pendingRaw?.uuid);
+  if (hasId && rows.some(row =>
+    row.type === 'user' && !isToolResultOnlyUserMessage(row) && !isCompactionRow(row) && !getSteerIdOfMessage(row)
+      && sameUserIdentity(pendingRaw, parseRawMessage(row.raw)) === true,
+  )) {
+    return false;
+  }
+  const text = getUserMessageComparableContent(pending);
+  if (!text) return hasId;
+  return countPromptTextsMatching(rows, text, pendingRaw, hasId)
+    < countPromptTextsMatching(prev, text, pendingRaw, hasId);
+}
+
+// A boundary followed immediately by its summary is one cut. Before the
+// marker arrives, the callback has already closed the preceding assistant.
+function compactionSegments(rows: readonly ClaudeMessage[], start: number) {
+  const segments = [{ start, end: start, assistants: [] as number[] }];
+  let segment = segments[0];
+  for (let i = start; i < rows.length; i++) {
     const row = rows[i];
+    if (getStreamingTurnRole(row) === 'user') break;
     if (isCompactionRow(row)) {
-      beforeBoundary = true;
+      if (isCompactBoundaryMessage(row) && rows[i + 1] && isCompactionRow(rows[i + 1])
+          && !isCompactBoundaryMessage(rows[i + 1])) i++;
+      segment = { start: i + 1, end: i + 1, assistants: [] };
+      segments.push(segment);
       continue;
     }
-    const role = getStreamingTurnRole(row);
-    if (role === 'user') break;
-    if (role !== 'assistant' || row.__compactClosed) continue;
-    const previous = previousRows[i];
-    if (previous === row && !beforeBoundary) continue;
-    // The boundary callback can precede its snapshot. Keep the old slot closed until the snapshot catches up.
-    const sameRow = afterCompaction && previous?.type === 'assistant' && previous.__turnId === turnId;
-    const closed = beforeBoundary || (sameRow && previous.__compactClosed);
-    if (!closed && !sameRow) continue;
-    const raw = sameRow ? mergeRawBlocksForFinalization(previous.raw, row.raw) as ClaudeMessage['raw'] : row.raw;
-    if (!closed && raw === row.raw) continue;
-    if (next === rows) next = rows.slice();
-    next[i] = {
-      ...row,
-      raw,
-      content: sameRow && previous.content?.startsWith(row.content ?? '') ? previous.content : row.content,
-      ...(closed ? { isStreaming: false, __compactClosed: true, __turnId: turnId } : {}),
-    };
+    if (row.type === 'assistant') {
+      const prior = segment.assistants.at(-1);
+      if (prior != null && rows[prior].__compactClosed) {
+        segment = { start: i, end: i, assistants: [] };
+        segments.push(segment);
+      }
+      segment.assistants.push(i);
+    }
+    segment.end = i + 1;
+  }
+  return segments;
+}
+
+/** Count compaction cuts in the latest turn, returning 0 when it belongs to another turn ID. */
+export function countCompactionCutsInTurn(messages: readonly ClaudeMessage[], turnId?: number): number {
+  const start = findLatestConversationTurnStart(messages) + 1;
+  if (turnId != null) {
+    for (let i = start; i < messages.length; i++) {
+      const row = messages[i];
+      if (row.type === 'assistant' && row.__turnId != null && row.__turnId !== turnId) return 0;
+    }
+  }
+  return compactionSegments(messages, start).length - 1;
+}
+
+function endsClosedSegment(rows: readonly ClaudeMessage[], end: number): boolean {
+  for (let i = end - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.type === 'assistant') return row.__compactClosed === true;
+    if (isCompactionRow(row) || getStreamingTurnRole(row) === 'user') return false;
+  }
+  return false;
+}
+
+// A prefix can end between a boundary and its summary. If only one copy
+// contains the summary, compare the boundary UUIDs instead of unlike records.
+function matchingMarkerEnd(
+  local: ClaudeMessage[], previous: ReturnType<typeof compactionSegments>, snapshot: ClaudeMessage[], index: number,
+) {
+  const last = snapshot.at(-1);
+  if (!last || !isCompactionRow(last) || index < 1 || !previous[index]) return;
+  const marker = isCompactBoundaryMessage(last) ? previous[index - 1].end : previous[index].start - 1;
+  const saved = local[marker];
+  if (!saved || !isCompactionRow(saved)) return;
+  const incoming = isCompactBoundaryMessage(saved) && !isCompactBoundaryMessage(last) ? snapshot.at(-2) : last;
+  if (!incoming || isCompactBoundaryMessage(saved) !== isCompactBoundaryMessage(incoming)) return;
+  const uuid = getRawUuid(saved);
+  const incomingUuid = getRawUuid(incoming);
+  if (uuid && incomingUuid && uuid !== incomingUuid) return;
+  // Un-UUID'd summaries paired with distinct boundaries still belong to different cuts.
+  if (!isCompactBoundaryMessage(saved) && !isCompactBoundaryMessage(incoming)) {
+    const savedBoundary = local[marker - 1];
+    const incomingBoundary = snapshot.at(-2);
+    if (savedBoundary && incomingBoundary && isCompactBoundaryMessage(savedBoundary) && isCompactBoundaryMessage(incomingBoundary)) {
+      const savedBoundaryUuid = getRawUuid(savedBoundary);
+      const incomingBoundaryUuid = getRawUuid(incomingBoundary);
+      if (savedBoundaryUuid && incomingBoundaryUuid && savedBoundaryUuid !== incomingBoundaryUuid) return;
+    }
+  }
+  return marker + 1;
+}
+
+export function reconcileCompactionRows(prev: ClaudeMessage[], rows: ClaudeMessage[], turnId: number) {
+  const afterCompaction = hasCompactionInTurn(prev, turnId);
+  if (!afterCompaction && (!hasCompactionInTurn(rows, turnId) || hasUnmatchedOptimisticPrompt(prev, rows))) {
+    return { rows, afterCompaction };
+  }
+  const previous = compactionSegments(prev, findLatestConversationTurnStart(prev) + 1);
+  const incoming = compactionSegments(rows, findLatestConversationTurnStart(rows) + 1);
+  let next = rows;
+  incoming.forEach((segment, index) => {
+    const local = previous[index]?.assistants;
+    segment.assistants.forEach((i, offset) => {
+      const row = rows[i];
+      if (row.__compactClosed) return;
+      const uuid = getRawUuid(row);
+      const slot = local?.[offset];
+      const candidate = slot == null ? undefined : prev[slot];
+      const sameRow = afterCompaction && candidate?.__turnId === turnId
+        && (!uuid || !getRawUuid(candidate) || uuid === getRawUuid(candidate));
+      const closed = index < incoming.length - 1 || (sameRow && candidate.__compactClosed);
+      if (!closed && (!sameRow || candidate === row)) return;
+      const raw = sameRow ? mergeRawBlocksForFinalization(candidate.raw, row.raw) as ClaudeMessage['raw'] : row.raw;
+      const content = sameRow && candidate.content?.startsWith(row.content ?? '') ? candidate.content : row.content;
+      if (!closed && raw === row.raw && content === row.content) return;
+      if (next === rows) next = rows.slice();
+      next[i] = {
+        ...row, raw, content,
+        ...(closed ? { isStreaming: false, __compactClosed: true, __turnId: turnId } : {}),
+      };
+    });
+  });
+  // A delayed marker can occupy the array slot of an already rendered
+  // continuation. Restore by segment before either full or tail reconciliation.
+  const last = incoming.length - 1;
+  const missing = previous[last]?.assistants[incoming[last].assistants.length];
+  const continuation = missing ?? previous[last + 1]?.assistants[0];
+  if (continuation != null && prev[continuation].__turnId === turnId) {
+    const endsWithMarker = rows.length > 0 && isCompactionRow(rows.at(-1)!);
+    const markerEnd = matchingMarkerEnd(prev, previous, rows, last);
+    const missingMarkerInPrev = endsWithMarker && markerEnd == null
+      && previous[last] != null && previous[last].start === previous[last - 1]?.end;
+    if (markerEnd != null || !endsWithMarker || missingMarkerInPrev) {
+      const sliceStart = markerEnd ?? (missingMarkerInPrev ? missing ?? previous[last].start : missing ?? previous[last].end);
+      // Keep tool_result rows between the last matched assistant and the restored continuation.
+      let retainedPrefix: ClaudeMessage[] | undefined;
+      if (markerEnd == null && !endsWithMarker && !missingMarkerInPrev && missing != null) {
+        const lastIncoming = incoming[last].assistants.at(-1);
+        const prevLastMatched = lastIncoming != null
+          ? previous[last]?.assistants[incoming[last].assistants.length - 1]
+          : undefined;
+        if (lastIncoming != null && prevLastMatched != null && prevLastMatched + 1 < missing) {
+          const trailingStart = lastIncoming + 1;
+          const hasTrailingRows = trailingStart < incoming[last].end;
+          const existingKeys = new Set<string>();
+          for (let i = trailingStart; i < incoming[last].end; i++) {
+            for (const key of getMessageToolEventKeys(rows[i])) existingKeys.add(key);
+          }
+          retainedPrefix = prev.slice(prevLastMatched + 1, missing).filter((row) => {
+            if (!hasTrailingRows) return true;
+            const keys = getMessageToolEventKeys(row);
+            return keys.length > 0 && !keys.every(key => existingKeys.has(key));
+          });
+        }
+      }
+      next = retainedPrefix?.length
+        ? next.concat(retainedPrefix, prev.slice(sliceStart))
+        : next.concat(prev.slice(sliceStart));
+    }
   }
   return { rows: next, afterCompaction };
 }
@@ -873,6 +1023,68 @@ function assistantRecordKeys(row: ClaudeMessage): string[] {
   return keys;
 }
 
+/** Find the local end of a compacted prefix even when earlier rows split or coalesced. */
+function compactedPrefixEnd(local: ClaudeMessage[], start: number, snapshot: ClaudeMessage[], prompt: number) {
+  const segments = compactionSegments(snapshot, prompt + 1);
+  const last = snapshot.at(-1)!;
+  const incoming = segments.at(-1)!;
+  const previous = compactionSegments(local, start);
+  if (segments.length === 1 && previous.length === 1) return;
+  const segment = previous[segments.length - 1];
+  if (!segment) return;
+  if (isCompactionRow(last)) return matchingMarkerEnd(local, previous, snapshot, segments.length - 1);
+  if (last.type !== 'assistant') return;
+  const uuid = getRawUuid(last);
+  const match = uuid ? segment.assistants.find(i => getRawUuid(local[i]) === uuid) : undefined;
+  if (match != null && match + 1 === segment.end) return segment.end;
+  // A merged row may inherit its first fragment's UUID. Count the other
+  // fragments only when the complete segment contains the same plain text.
+  const plain = (rows: ClaudeMessage[], from: number, to: number) => {
+    let text = '';
+    for (let i = from; i < to; i++) {
+      const row = rows[i];
+      if (row.type !== 'assistant' || !row.content || getMessageContentArray(row).some(b => b.type !== 'text')) return;
+      text += row.content;
+    }
+    return text;
+  };
+  const text = plain(snapshot, incoming.start, incoming.end);
+  if (text && text === plain(local, segment.start, segment.end)) return segment.end;
+  // Without a UUID, match a closed segment carrying non-text blocks (tool_use, thinking) directly.
+  if (!uuid && endsClosedSegment(local, segment.end)
+      && segment.end - segment.start === incoming.end - incoming.start) {
+    let matches = true;
+    for (let offset = 0; offset < incoming.end - incoming.start; offset++) {
+      const incomingRow = snapshot[incoming.start + offset];
+      const localRow = local[segment.start + offset];
+      if (incomingRow.type !== localRow.type || getRawUuid(incomingRow) || getRawUuid(localRow)) {
+        matches = false;
+        break;
+      }
+      if (incomingRow.type === 'assistant') {
+        if (getAssistantComparableContent(incomingRow) !== getAssistantComparableContent(localRow)
+            || !deepEqual(getMessageContentArray(incomingRow), getMessageContentArray(localRow))) {
+          matches = false;
+          break;
+        }
+      } else if (incomingRow !== localRow) {
+        const incomingBlocks = getMessageContentArray(incomingRow);
+        const localBlocks = getMessageContentArray(localRow);
+        const sameNonAssistant = (incomingRow.content ?? '') === (localRow.content ?? '')
+          && (incomingBlocks.length || localBlocks.length
+            ? deepEqual(incomingBlocks, localBlocks)
+            : deepEqual(incomingRow.raw, localRow.raw));
+        if (!sameNonAssistant) {
+          matches = false;
+          break;
+        }
+      }
+    }
+    if (matches) return segment.end;
+  }
+  return match == null ? undefined : match + 1;
+}
+
 /**
  * When backend snapshots briefly shrink (e.g., Codex compaction or Claude
  * conversation summarization), preserve the newest in-memory turn locally
@@ -887,9 +1099,11 @@ export const preserveLatestMessagesOnShrink = (
   nextList: ClaudeMessage[],
   provider: string,
 ): ClaudeMessage[] => {
-  // Always check for shrink regardless of provider
-  if (nextList.length >= prevList.length) return nextList;
-  if (prevList.length === 0 || nextList.length === 0) return nextList;
+  if (!prevList.length || !nextList.length) return nextList;
+  // Splitting earlier fragments can increase the row count of a stale prefix.
+  const shorter = nextList.length < prevList.length;
+  if (!shorter && (provider !== 'claude'
+      || (!hasCompactionInTurn(nextList) && !hasCompactionInTurn(prevList)))) return nextList;
 
   const resultUserTextCounts = countUserTexts(nextList);
   const promptIndex = findLatestConversationTurnStart(nextList);
@@ -898,9 +1112,18 @@ export const preserveLatestMessagesOnShrink = (
   // A positional slice alone can start inside an already merged reply, or
   // at an earlier send with the same text as the missing one.
   let localStart = localPromptIndex + 1;
-  if (localPromptIndex >= 0 && promptIndex === nextList.length - 2) {
+  const compactEnd = provider === 'claude' && localPromptIndex >= 0
+    ? compactedPrefixEnd(prevList, localStart, nextList, promptIndex) : undefined;
+  if (!shorter && compactEnd == null) return nextList;
+  let result = restorePreviousToolResults(prevList, localPromptIndex, nextList, promptIndex);
+  // Do not fall back to a positional slice when an explicit compaction marker failed to match.
+  if (provider === 'claude' && localPromptIndex >= 0 && compactEnd == null
+      && isCompactionRow(nextList[nextList.length - 1])) {
+    return result;
+  }
+  if (compactEnd == null && localPromptIndex >= 0 && promptIndex === nextList.length - 2) {
     localStart = endOfMergedReply(prevList, localStart, nextList[promptIndex + 1]);
-  } else if (localPromptIndex >= 0 && promptIndex >= 0 && promptIndex < nextList.length - 2) {
+  } else if (compactEnd == null && localPromptIndex >= 0 && promptIndex < nextList.length - 2) {
     // Tool rows can sit between the prompt and the merged reply; find the local fragments
     // that compose it within the same turn, so they are not kept as a tail beside it.
     const reply = nextList[nextList.length - 1];
@@ -914,8 +1137,7 @@ export const preserveLatestMessagesOnShrink = (
       }
     }
   }
-  let result = restorePreviousToolResults(prevList, localPromptIndex, nextList, promptIndex);
-  const preservedTail = prevList.slice(Math.max(nextList.length, localStart));
+  const preservedTail = prevList.slice(compactEnd ?? Math.max(nextList.length, localStart));
   if (preservedTail.length === 0) return result;
 
   // Check if the preserved tail contains streaming/recent assistant messages
@@ -981,6 +1203,12 @@ export const preserveLatestMessagesOnShrink = (
         }
       }
     }
+  }
+
+  // When nextList ends at a segment that prevList already closed, preservedTail
+  // starts after the cut even if trailing tool results sit before the marker row.
+  if (compactEnd != null && endsClosedSegment(prevList, compactEnd)) {
+    resetAssistantMatches();
   }
 
   const filteredTail = preservedTail.filter((msg) => {
@@ -1075,12 +1303,29 @@ export const ensureStreamingAssistantInList = (
     let streamingAssistant: ClaudeMessage | undefined;
     for (let i = prevList.length - 1; i >= 0; i--) {
       if (prevList[i].__turnId === streamingTurnId && prevList[i].type === 'assistant') {
+        const candidate = prevList[i];
+        const candidateUuid = getRawUuid(candidate);
+        const slotRow = resultList[i];
+        const slotClosed = slotRow?.__compactClosed && slotRow.__turnId === streamingTurnId
+          && (!candidateUuid || !getRawUuid(slotRow) || candidateUuid === getRawUuid(slotRow));
         // A structural snapshot can precede its boundary callback. Never
         // re-append a closed row or the placeholder replaced by the boundary.
-        if (prevList[i].__compactClosed || resultList[i]?.__compactClosed) break;
-        if (resultList[i] && isCompactionRow(resultList[i])
-            && !prevList[i].content && !getMessageContentArray(prevList[i]).length) break;
-        streamingAssistant = prevList[i];
+        if (candidate.__compactClosed || slotClosed) break;
+        const gainedCompaction = countCompactionCutsInTurn(resultList, streamingTurnId)
+          > countCompactionCutsInTurn(prevList, streamingTurnId);
+        if (gainedCompaction) {
+          if (!candidate.content && !getMessageContentArray(candidate).length) break;
+          const candidateText = getAssistantComparableContent(candidate);
+          const matchedClosed = resultList.some((row) => {
+            if (row.type !== 'assistant' || !row.__compactClosed || row.__turnId !== streamingTurnId) return false;
+            const rowUuid = getRawUuid(row);
+            if (candidateUuid && rowUuid) return candidateUuid === rowUuid;
+            return getAssistantComparableContent(row) === candidateText
+              && deepEqual(getMessageContentArray(row), getMessageContentArray(candidate));
+          });
+          if (matchedClosed) break;
+        }
+        streamingAssistant = candidate;
         break;
       }
     }

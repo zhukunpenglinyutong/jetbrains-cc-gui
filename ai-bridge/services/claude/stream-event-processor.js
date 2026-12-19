@@ -68,6 +68,12 @@ function resetAssistantMessage(turnState) {
 export function prepareMessageOutput(msg, turnState) {
   const compaction = (msg?.type === 'system' && msg.subtype === 'compact_boundary')
     || (msg?.type === 'user' && msg.isCompactSummary === true);
+  // Java discards replayed marker UUIDs. Keep the matching snapshot cursor intact too.
+  if (compaction && msg.uuid) {
+    const seen = turnState.compactionIds ??= new Set();
+    if (seen.has(msg.uuid)) return;
+    seen.add(msg.uuid);
+  }
   if (compaction || msg?.type === 'assistant' || msg?.type === 'result') {
     flushPendingStreamDelta(turnState);
   }

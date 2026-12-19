@@ -8,6 +8,8 @@ import {
   shouldOutputMessage,
 } from './stream-event-processor.js';
 
+import { __testing as sender } from './message-sender.js';
+
 function makeTurnState(streamingEnabled = true) {
   return createTurnState(
     { streamingEnabled, requestedSessionId: 'sess-test' },
@@ -1535,5 +1537,27 @@ test('other block indexes and channels cannot confirm a pending format change', 
     });
     assert.equal(output.map(line => JSON.parse(line.slice(line.indexOf(']') + 1))).join(''), 'ababcabcd');
     assert.equal(state.blockStreamModeByKey.get('text:0'), 'incremental');
+  }
+});
+
+test('replaying a compact record resets snapshot progress only once in either send path', () => {
+  for (const persistent of [true, false]) {
+    for (const cut of [{ type: 'system', subtype: 'compact_boundary' }, { type: 'user', isCompactSummary: true }]) {
+      const state = makeTurnState();
+      state.streamStarted = true;
+      const send = msg => {
+        if (!persistent) return sender.processStreamMessage(msg, state);
+        if (shouldOutputMessage(msg, state)) prepareMessageOutput(msg, state);
+        processMessageContent(msg, state);
+      };
+      const output = captureStdout(() => {
+        for (const uuid of ['b', 'b', 'second']) {
+          send({ ...cut, uuid });
+          send({ type: 'assistant', uuid: uuid === 'b' ? 'a' : 'next', message: { id: 'm', content: 'After.' } });
+        }
+      });
+      assert.deepEqual(output.filter(line => line.startsWith('[CONTENT_DELTA]')).map(line => line.trim()),
+        ['[CONTENT_DELTA] "After."', '[CONTENT_DELTA] "After."']);
+    }
   }
 });
