@@ -189,7 +189,7 @@ public class SkillService {
 
         File[] entries = dir.listFiles();
         if (entries == null) {
-            return skills;
+            throw new IllegalStateException("Cannot read " + scope + " skills directory");
         }
 
         for (File entry : entries) {
