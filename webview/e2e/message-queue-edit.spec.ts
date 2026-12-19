@@ -155,7 +155,7 @@ test('a submission made while the chat is busy is queued instead of sent', async
   await expect(page.locator('.input-editable')).toHaveText('');
 });
 
-test('a mid-turn steer leaves the queue and splits the live assistant before stream end', async ({ page }) => {
+async function foldSteerIntoReply(page: Page) {
   const timestamp = await page.evaluate(() => {
     const sessionId = 'steer-session';
     window.setSessionId!(sessionId);
@@ -185,6 +185,26 @@ test('a mid-turn steer leaves the queue and splits the live assistant before str
   await expect(page.locator('.message-steer-badge-delivered')).toHaveCount(1);
   const expected = ['Question', 'Preparing.', 'Use B', 'Answer to B.'];
   await expect(rows).toHaveText(expected);
+  return { rows, expected, timestamp };
+}
+
+test('a mid-turn steer stays before its answer across Claude compaction', async ({ page }) => {
+  const { rows, expected, timestamp } = await foldSteerIntoReply(page);
+  await page.evaluate(timestamp => {
+    window.onCompactionBoundary!();
+    window.updateMessages!(JSON.stringify([
+      { type: 'user', content: 'Question' },
+      { type: 'assistant', content: 'Preparing. Answer to B.', timestamp },
+      { type: 'system', timestamp: Date.now(), raw: { subtype: 'compact_boundary' } },
+      { type: 'user', content: 'Summary', timestamp: Date.now(), raw: { isCompactSummary: true } },
+    ]));
+  }, timestamp);
+  await expect(rows.last()).toContainText('Compact summary');
+  await expect(rows).toHaveText([...expected, /Compact summary/]);
+});
+
+test('a mid-turn steer leaves the queue and splits the live assistant before stream end', async ({ page }) => {
+  const { rows, expected } = await foldSteerIntoReply(page);
   await page.evaluate(() => window.onStreamEnd!());
   await endTurn(page);
   await expect(rows).toHaveText(expected);

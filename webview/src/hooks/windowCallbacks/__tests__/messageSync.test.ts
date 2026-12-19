@@ -1300,6 +1300,16 @@ describe('preserveLatestMessagesOnShrink', () => {
     expect(reconcileCompactionRows(previous, incoming, 2).rows).toEqual(incoming);
   });
 
+  it('does not attach a continuation to a different closed record with the same text', () => {
+    const question = makeUserMsg('Check');
+    const saved = makeAssistantMsg('same', { raw: { uuid: 'original' }, __turnId: 2, __compactClosed: true });
+    const prev = [question, saved, makeAssistantMsg('after', { __turnId: 2 })];
+    const other = makeAssistantMsg('same', { raw: { uuid: 'other' } });
+    const incoming = [question, other, makeMsg('system', '', { raw: { subtype: 'compact_boundary' } })];
+    expect(preserveLatestMessagesOnShrink(prev, incoming, 'claude')).toEqual(incoming);
+    expect(reconcileCompactionRows(prev, incoming, 2).rows).toMatchObject(incoming);
+  });
+
   it('rejects conflicting boundary UUIDs even when both summaries lack UUIDs', () => {
     const question = makeUserMsg('Check');
     const before = makeAssistantMsg('before');
@@ -1463,6 +1473,11 @@ describe('preserveLatestMessagesOnShrink', () => {
     const live = makeAssistantMsg('after', { __turnId: 2, isStreaming: true });
     const result1 = toolResult('call-1');
     const result2 = toolResult('call-2');
+
+    const otherTool = [question, closed, boundary, summary, { ...toolCall, __turnId: undefined }, result2];
+    expect(preserveLatestMessagesOnShrink(
+      [question, closed, boundary, summary, toolCall, result1, live], otherTool, 'claude',
+    )).toEqual(otherTool);
 
     expect(reconcileCompactionRows(
       [question, closed, boundary, summary, toolCall, result1, live],

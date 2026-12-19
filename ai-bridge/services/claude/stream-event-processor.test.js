@@ -1547,17 +1547,20 @@ test('replaying a compact record resets snapshot progress only once in either se
       state.streamStarted = true;
       const send = msg => {
         if (!persistent) return sender.processStreamMessage(msg, state);
-        if (shouldOutputMessage(msg, state)) prepareMessageOutput(msg, state);
-        processMessageContent(msg, state);
+        if (prepareMessageOutput(msg, state)) processMessageContent(msg, state, shouldOutputMessage(msg, state));
       };
       const output = captureStdout(() => {
-        for (const uuid of ['b', 'b', 'second']) {
+        for (const uuid of ['first', 'first', 'second', 'third', 'first']) {
           send({ ...cut, uuid });
-          send({ type: 'assistant', uuid: uuid === 'b' ? 'a' : 'next', message: { id: 'm', content: 'After.' } });
+          // First and second are distinct cuts even though the SDK reuses the message ID.
+          const id = uuid === 'third' ? 'new' : 'shared';
+          send({ type: 'assistant', uuid: 'reply-' + uuid, message: { id, content: 'After.' } });
         }
+        // Replaying the first pair must not reset the cursor for a correction to the third.
+        send({ type: 'assistant', uuid: 'reply-third', message: { id: 'new', content: 'After. More.' } });
       });
       assert.deepEqual(output.filter(line => line.startsWith('[CONTENT_DELTA]')).map(line => line.trim()),
-        ['[CONTENT_DELTA] "After."', '[CONTENT_DELTA] "After."']);
+        ['[CONTENT_DELTA] "After."', '[CONTENT_DELTA] "After."', '[CONTENT_DELTA] "After."', '[CONTENT_DELTA] " More."']);
     }
   }
 });

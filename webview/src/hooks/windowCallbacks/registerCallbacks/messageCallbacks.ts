@@ -26,6 +26,7 @@ import {
 } from '../../../utils/streamLifecycle';
 import {
   appendOptimisticMessageIfMissing,
+  endsAtCompactionMarkerOrResult,
   ensureStreamingAssistantInList,
   getRawUuid,
   getSteerIdOfMessage,
@@ -636,8 +637,13 @@ export function registerMessageCallbacks(
         const localRows = tail.some(row => getSteerIdOfMessage(row))
           ? alignSteerRows(prev, merged).localRows : prev;
         merged = appendOptimisticMessageIfMissing(localRows, merged);
-        if (streamingAtDispatch && options.currentProviderRef.current === 'claude') {
-          merged = reconcileCompactionRows(prev, merged, turnAtDispatch).rows;
+        if (options.currentProviderRef.current === 'claude') {
+          if (streamingAtDispatch) {
+            merged = reconcileCompactionRows(prev, merged, turnAtDispatch).rows;
+          } else if (tail.length && endsAtCompactionMarkerOrResult(merged)) {
+            // A marker or tool result can arrive after stop, before the persisted reply.
+            merged = preserveLatestMessagesOnShrink(prev, merged, 'claude');
+          }
         }
         if (streamingAtDispatch && !active) {
           merged = stampPendingAssistant(merged, turnAtDispatch);

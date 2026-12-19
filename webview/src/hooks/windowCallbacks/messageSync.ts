@@ -644,10 +644,32 @@ function endsClosedSegment(rows: readonly ClaudeMessage[], end: number): boolean
 // A prefix can end between a boundary and its summary. If only one copy
 // contains the summary, compare the boundary UUIDs instead of unlike records.
 function matchingMarkerEnd(
-  local: ClaudeMessage[], previous: ReturnType<typeof compactionSegments>, snapshot: ClaudeMessage[], index: number,
+  local: ClaudeMessage[], previous: ReturnType<typeof compactionSegments>,
+  snapshot: ClaudeMessage[], segments: ReturnType<typeof compactionSegments>,
 ) {
+  const index = segments.length - 1;
   const last = snapshot.at(-1);
   if (!last || !isCompactionRow(last) || index < 1 || !previous[index]) return;
+  // The boundary callback can be the only evidence of this cut, even after stop.
+  // The incoming marker then consumes no local rows. Check the closed record
+  // before restoring its continuation, since different prompts can share text.
+  const prior = previous[index - 1];
+  if (prior.end === previous[index].start) {
+    const savedIndex = prior.assistants.at(-1);
+    const incomingIndex = segments[index - 1].assistants.at(-1);
+    if (savedIndex == null || incomingIndex == null) return;
+    const closed = local[savedIndex];
+    const row = snapshot[incomingIndex];
+    const continuation = local[previous[index].assistants[0]];
+    if (!closed.__compactClosed || closed.__turnId == null || closed.__turnId !== continuation?.__turnId) return;
+    const uuid = getRawUuid(row);
+    const savedUuid = getRawUuid(closed);
+    if (uuid && savedUuid) return uuid === savedUuid ? prior.end : undefined;
+    const text = getAssistantComparableContent(row);
+    if (text !== getAssistantComparableContent(closed)) return;
+    if (!text && !deepEqual(getMessageContentArray(row), getMessageContentArray(closed))) return;
+    return prior.end;
+  }
   const marker = isCompactBoundaryMessage(last) ? previous[index - 1].end : previous[index].start - 1;
   const saved = local[marker];
   if (!saved || !isCompactionRow(saved)) return;
@@ -685,9 +707,13 @@ export function reconcileCompactionRows(prev: ClaudeMessage[], rows: ClaudeMessa
       const uuid = getRawUuid(row);
       const slot = local?.[offset];
       const candidate = slot == null ? undefined : prev[slot];
+      // A segment can have several persisted fragments. Only its last
+      // assistant is a cut, otherwise the next replay splits every fragment.
+      const lastAssistant = i === segment.assistants.at(-1);
       const sameRow = afterCompaction && candidate?.__turnId === turnId
+        && (!candidate.__compactClosed || lastAssistant)
         && (!uuid || !getRawUuid(candidate) || uuid === getRawUuid(candidate));
-      const closed = index < incoming.length - 1 || (sameRow && candidate.__compactClosed);
+      const closed = lastAssistant && (index < incoming.length - 1 || (sameRow && candidate.__compactClosed));
       if (!closed && (!sameRow || candidate === row)) return;
       const raw = sameRow ? mergeRawBlocksForFinalization(candidate.raw, row.raw) as ClaudeMessage['raw'] : row.raw;
       const content = sameRow && candidate.content?.startsWith(row.content ?? '') ? candidate.content : row.content;
@@ -706,14 +732,12 @@ export function reconcileCompactionRows(prev: ClaudeMessage[], rows: ClaudeMessa
   const continuation = missing ?? previous[last + 1]?.assistants[0];
   if (continuation != null && prev[continuation].__turnId === turnId) {
     const endsWithMarker = rows.length > 0 && isCompactionRow(rows.at(-1)!);
-    const markerEnd = matchingMarkerEnd(prev, previous, rows, last);
-    const missingMarkerInPrev = endsWithMarker && markerEnd == null
-      && previous[last] != null && previous[last].start === previous[last - 1]?.end;
-    if (markerEnd != null || !endsWithMarker || missingMarkerInPrev) {
-      const sliceStart = markerEnd ?? (missingMarkerInPrev ? missing ?? previous[last].start : missing ?? previous[last].end);
+    const markerEnd = matchingMarkerEnd(prev, previous, rows, incoming);
+    if (markerEnd != null || !endsWithMarker) {
+      const sliceStart = markerEnd ?? missing ?? previous[last].end;
       // Keep tool_result rows between the last matched assistant and the restored continuation.
       let retainedPrefix: ClaudeMessage[] | undefined;
-      if (markerEnd == null && !endsWithMarker && !missingMarkerInPrev && missing != null) {
+      if (!endsWithMarker && missing != null) {
         const lastIncoming = incoming[last].assistants.at(-1);
         const prevLastMatched = lastIncoming != null
           ? previous[last]?.assistants[incoming[last].assistants.length - 1]
@@ -1023,6 +1047,12 @@ function assistantRecordKeys(row: ClaudeMessage): string[] {
   return keys;
 }
 
+/** A partial compacted turn must match its marker or tool result before restoring a reply. */
+export function endsAtCompactionMarkerOrResult(rows: ClaudeMessage[]): boolean {
+  const last = rows.at(-1);
+  return !!last && (isCompactionRow(last) || (isToolResultOnlyUserMessage(last) && hasCompactionInTurn(rows)));
+}
+
 /** Find the local end of a compacted prefix even when earlier rows split or coalesced. */
 function compactedPrefixEnd(local: ClaudeMessage[], start: number, snapshot: ClaudeMessage[], prompt: number) {
   const segments = compactionSegments(snapshot, prompt + 1);
@@ -1032,7 +1062,19 @@ function compactedPrefixEnd(local: ClaudeMessage[], start: number, snapshot: Cla
   if (segments.length === 1 && previous.length === 1) return;
   const segment = previous[segments.length - 1];
   if (!segment) return;
-  if (isCompactionRow(last)) return matchingMarkerEnd(local, previous, snapshot, segments.length - 1);
+  if (isCompactionRow(last)) return matchingMarkerEnd(local, previous, snapshot, segments);
+  if (isToolResultOnlyUserMessage(last)) {
+    // A split earlier in history can make a partial snapshot longer than
+    // the local transcript. Locate its final result by call ID, not position.
+    const keys = getMessageToolEventKeys(last);
+    if (!keys.length) return;
+    for (let i = segment.start; i < segment.end; i++) {
+      if (!isToolResultOnlyUserMessage(local[i])) continue;
+      const saved = getMessageToolEventKeys(local[i]);
+      if (keys.length === saved.length && keys.every(key => saved.includes(key))) return i + 1;
+    }
+    return;
+  }
   if (last.type !== 'assistant') return;
   const uuid = getRawUuid(last);
   const match = uuid ? segment.assistants.find(i => getRawUuid(local[i]) === uuid) : undefined;
@@ -1116,9 +1158,9 @@ export const preserveLatestMessagesOnShrink = (
     ? compactedPrefixEnd(prevList, localStart, nextList, promptIndex) : undefined;
   if (!shorter && compactEnd == null) return nextList;
   let result = restorePreviousToolResults(prevList, localPromptIndex, nextList, promptIndex);
-  // Do not fall back to a positional slice when an explicit compaction marker failed to match.
+  // A positional slice can attach another tool call's answer to an unmatched record.
   if (provider === 'claude' && localPromptIndex >= 0 && compactEnd == null
-      && isCompactionRow(nextList[nextList.length - 1])) {
+      && endsAtCompactionMarkerOrResult(nextList)) {
     return result;
   }
   if (compactEnd == null && localPromptIndex >= 0 && promptIndex === nextList.length - 2) {

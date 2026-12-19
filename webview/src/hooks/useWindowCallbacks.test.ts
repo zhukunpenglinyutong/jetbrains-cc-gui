@@ -2917,7 +2917,7 @@ describe('useWindowCallbacks integration', () => {
       vi.advanceTimersToNextTimer();
     });
 
-    const sendSnapshot = (mode: 'full' | 'tail', rows: ClaudeMessage[], baseIndex: number, sequence: number) => {
+    const sendSnapshot = (mode: 'full' | 'tail', rows: ClaudeMessage[], baseIndex: number, sequence?: number) => {
       if (mode === 'full') window.updateMessages!(JSON.stringify(rows), sequence);
       else window.updateMessageTail!(JSON.stringify(rows.slice(baseIndex)), baseIndex, sequence);
     };
@@ -2943,6 +2943,57 @@ describe('useWindowCallbacks integration', () => {
         uuid, ...(timestamp ? { timestamp } : {}), ...(total ? { turnUsage: { output_tokens: total } } : {}),
         message: { content: [text(content)], id: uuid, usage: { output_tokens: 1 } },
       } as ClaudeMessage['raw'],
+    });
+
+    it.each(['full', 'prefix', 'tail'] as const)('replays a multi-row segment once on a %s update', mode => {
+      const { result } = renderStreamingCallbacks();
+      const prefix = [question, record('a', 'A'), record('b', 'B'), boundary, summary];
+      const rows = [...prefix, record('final', 'Result.')];
+      act(() => {
+        window.onStreamStart!('replay', JSON.stringify({ content: 'Result.' }), '40');
+        window.updateMessages!(JSON.stringify(rows), 40);
+        vi.advanceTimersByTime(50);
+      });
+      for (const sequence of [40, 41]) {
+        act(() => {
+          sendSnapshot(mode === 'tail' ? 'tail' : 'full', mode === 'prefix' ? prefix : rows, 1, sequence);
+          if (sequence === 41) window.onStreamEnd!('41');
+          else vi.advanceTimersByTime(50);
+        });
+        expect(result.current).toMatchObject(rows);
+      }
+    });
+
+    it.each(['full', 'tail'] as const)('keeps a stopped continuation when the first marker arrives by %s', mode => {
+      const result = startWithReply();
+      act(() => window.onCompactionBoundary!());
+      renderDelta('after');
+      act(() => window.onStreamEnd!('4'));
+      const final = result.current.at(-1)!;
+      expect(final).toMatchObject({ content: 'after', isStreaming: false, durationMs: expect.any(Number) });
+      for (const sequence of [undefined, 4]) {
+        act(() => sendSnapshot(mode, compacted, 2, sequence));
+        expect(result.current).toMatchObject([...compacted, { content: 'after' }]);
+        expect(result.current.at(-1)?.durationMs).toBe(final.durationMs);
+      }
+      act(() => sendSnapshot(mode, [...compacted, assistant('after')], 2, 5));
+      expect(result.current).toMatchObject([...compacted, { content: 'after' }]);
+    });
+
+    it.each(['full', 'tail'] as const)('keeps the answer when a longer %s prefix stops at a tool result', mode => {
+      const { result } = renderStreamingCallbacks();
+      const output: ClaudeMessage = { type: 'user', content: '[tool_result]', raw: { message: {
+        content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'ok' }],
+      } } };
+      const suffix = [boundary, summary, toolOnly, output];
+      const final = record('final', 'Result.');
+      const joined = [question, record('a', 'ABC'), ...suffix];
+      const split = [question, record('a', 'A'), record('b', 'B'), record('c', 'C'), ...suffix];
+      act(() => window.updateMessages!(JSON.stringify([...joined, final]), 1));
+      for (const rows of [split, split, joined]) {
+        act(() => sendSnapshot(mode, rows, 1));
+        expect(result.current).toMatchObject([...rows, final]);
+      }
     });
 
     it('aligns a regrouped prefix by segment and record before restoring later rows', () => {

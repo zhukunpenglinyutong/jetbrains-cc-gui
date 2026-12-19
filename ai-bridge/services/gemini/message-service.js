@@ -1386,6 +1386,7 @@ export async function sendMessage({
   const emittedTextByStep = new Map();
   let lastAgentStepIndex = null;
   let lastAgentStepText = '';
+  let unindexedToolPrefix = '';
   // Print mode writes the soft-deny explanation only on stderr, then reports
   // SUCCESS with an empty response. Hold that tail until the result (or the
   // process close, if the notice arrives after the result line).
@@ -1942,6 +1943,7 @@ export async function sendMessage({
         if (!keepStreamedText) {
           emittedAgentText = '';
           lastAgentStepText = '';
+          unindexedToolPrefix = '';
         }
         lastWatchedStepKey = '';
         thinkingByStep.clear();
@@ -2175,21 +2177,31 @@ export async function sendMessage({
 
           // Emit thinking before the answer, but check tool completion before accepting tool deltas.
           if (step.step_type !== 'tool') {
-            emitStepThinking(`${step.step_type}:${step.step_index ?? ''}`, step.thinking, step.thinking_delta);
+            const key = `${step.step_type}:${step.step_index ?? ''}`;
+            emitStepThinking(key, step.thinking, step.thinking_delta);
+            // Without an index the next agent step reuses this key, even if
+            // its first thinking snapshot is identical to the previous one.
+            if (terminal && step.step_type === 'agent_response' && step.step_index == null) {
+              thinkingByStep.delete(key);
+            }
           }
 
           if (step.step_type === 'agent_response') {
             const hasStepIndex = step.step_index !== undefined && step.step_index !== null;
-            if (hasStepIndex && step.step_index !== lastAgentStepIndex) {
+            // Late usage or thinking from an earlier step must not replace
+            // the text used to fill the final response suffix.
+            const olderStep = numericIdx !== null && lastAgentStepIndex !== null && numericIdx < lastAgentStepIndex;
+            if (!olderStep && hasStepIndex && step.step_index !== lastAgentStepIndex) {
               lastAgentStepIndex = step.step_index;
               lastAgentStepText = emittedTextByStep.get(step.step_index) || '';
             }
             if (typeof step.text_delta === 'string' && step.text_delta) {
               emittedAgentText += step.text_delta;
-              lastAgentStepText += step.text_delta;
-              if (hasStepIndex) {
-                emittedTextByStep.set(step.step_index, lastAgentStepText);
-              }
+              unindexedToolPrefix = '';
+              const prefix = olderStep ? (emittedTextByStep.get(step.step_index) || '') : lastAgentStepText;
+              const text = prefix + step.text_delta;
+              if (!olderStep) lastAgentStepText = text;
+              if (hasStepIndex) emittedTextByStep.set(step.step_index, text);
               emitJsonStringMarker('[CONTENT_DELTA]', step.text_delta);
             }
             if (terminal && usageStepKey !== null) {
@@ -2209,6 +2221,9 @@ export async function sendMessage({
             if (!completed) {
               // Only the first frame starts a tool. Even unindexed calls can finish after the answer.
               if (!previousTool && (numericIdx === null || lastAgentStepIndex === null || numericIdx >= lastAgentStepIndex)) {
+                // A terminal-only, unnumbered tool has no ordering evidence.
+                // Keep the possible prefix until the result confirms it.
+                unindexedToolPrefix = terminal && numericIdx === null ? lastAgentStepText || unindexedToolPrefix : '';
                 lastAgentStepIndex = null;
                 lastAgentStepText = '';
               }
@@ -2336,6 +2351,9 @@ export async function sendMessage({
           // the latest step in `message.usage` and the context ring.
           const convIdForUsage = polledSessionId;
           const responseText = res.response == null ? '' : String(res.response);
+          if (!lastAgentStepText && unindexedToolPrefix && responseText.startsWith(unindexedToolPrefix)) {
+            lastAgentStepText = unindexedToolPrefix;
+          }
           const dbTurnSnapshot = convIdForUsage
             ? pollStoredThinking(convIdForUsage, responseText || emittedAgentText, true, true)
             : null;

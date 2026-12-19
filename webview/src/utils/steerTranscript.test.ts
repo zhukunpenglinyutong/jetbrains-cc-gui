@@ -20,9 +20,27 @@ describe('steer transcript projection', () => {
     const fold = steer('continue', [before, boundary]);
     expect(fold.steerBoundary).toEqual({ text: '', blockCount: 0 });
     const closedFold = steer('after-close', [{ ...before, __compactClosed: true }]);
-    expect(closedFold.steerBoundary).toEqual({ text: '', blockCount: 0 });
+    expect(closedFold.steerBoundary).toEqual({ text: '', blockCount: 0, afterClosed: true });
+    const waiting = [{ ...before, __compactClosed: true }, closedFold];
+    expect(projectSteerTranscript(waiting)).toBe(waiting);
+    const next = assistant('next', [text('next')]);
+    expect(projectSteerTranscript([waiting[0], next, closedFold]).map(row => row.content))
+      .toEqual(['before', 'after-close', 'next']);
     const rows = [before, summary, fold];
     expect(projectSteerTranscript(rows)).toEqual(rows);
+  });
+
+  it.each(['', 'Preparing.'])('preserves a confirmed steer at "%s" after the segment closes', prefix => {
+    const fold = steer('Use B', [assistant(prefix, prefix ? [text(prefix)] : [])]);
+    const combined = prefix + 'Answer B.';
+    const closed = { ...assistant(combined, [text(combined)]), __compactClosed: true };
+    const marker: ClaudeMessage = { type: 'system', raw: { subtype: 'compact_boundary' } };
+    for (const suffix of [[], [marker]]) {
+      const rows = projectSteerTranscript([closed, fold, ...suffix]);
+      expect(rows.map(row => row.content)).toEqual([
+        ...(prefix ? [prefix] : []), 'Use B', 'Answer B.', ...suffix.map(row => row.content),
+      ]);
+    }
   });
 
   it('splits serialized assistant blocks and keeps the original metadata on the continuation', () => {

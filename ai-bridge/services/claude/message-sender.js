@@ -187,7 +187,7 @@ function processStreamMessage(msg, state, logPrefix) {
   }
 
   const outputMessage = normalizeSdkCompactSummary(msg);
-  prepareMessageOutput(outputMessage, state);
+  if (!prepareMessageOutput(outputMessage, state)) return;
 
   // Assistant messages can represent one normalized content block rather than
   // one cumulative response. Prepare the boundary before emitting [MESSAGE] so

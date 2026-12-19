@@ -1730,6 +1730,39 @@ test('an unindexed tool finishing after the answer preserves its streamed prefix
   assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
 });
 
+test('unindexed agent thinking is deduplicated within each step and can repeat after completion', async () => {
+  const agent = state => ({ event: 'step_update', step_update: { step_type: 'agent_response', state, thinking: 'Check' } });
+  const { stdout } = await runService({ mode: 'custom-hang', thinking: true, timeoutMs: 8000,
+    postResultKillDelayMs: 100, customLines: [
+      agent('ACTIVE'), agent('DONE'),
+      { event: 'step_update', step_update: {
+        step_type: 'tool', step_index: 1, tool_name: 'read_file', state: 'DONE', thinking: 'Read',
+      } },
+      agent('ACTIVE'), agent('ERROR'), agent('DONE'),
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ] });
+  assert.deepEqual(markers(stdout, 'THINKING_DELTA').map(decodeStringMarker), ['Check', 'Read', 'Check', 'Check']);
+});
+
+for (const late of ['unindexed tool', 'earlier agent']) {
+  test(`a late terminal-only ${late} preserves the final answer prefix`, async () => {
+    const agent = (step_index, text_delta) => ({ event: 'step_update', step_update: {
+      step_type: 'agent_response', step_index, text_delta, state: text_delta ? 'ACTIVE' : 'DONE',
+    } });
+    const tool = (step_index, state) => ({ event: 'step_update', step_update: {
+      step_type: 'tool', step_index, tool_name: 'read_file', state, tool_info: { output: 'file' },
+    } });
+    const { stdout } = await runService({ mode: 'custom-hang', timeoutMs: 8000,
+      postResultKillDelayMs: 100, customLines: [
+        agent(0, 'Checking.'), ...(late === 'earlier agent' ? [tool(1, 'ACTIVE')] : []), agent(2, 'Done'),
+        ...(late === 'earlier agent' ? [tool(1, 'DONE'), agent(0)] : [tool(undefined, 'DONE')]),
+        { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+      ] });
+    assert.deepEqual(markers(stdout, 'CONTENT_DELTA').map(decodeStringMarker), ['Checking.', 'Done', '.']);
+    assert.equal(toolTimeline(stdout).filter(b => b.type === 'tool_result').length, 1);
+  });
+}
+
 for (const interleaved of [false, true]) {
   test(`unindexed tools track thinking by paired call (interleaved=${interleaved})`, async () => {
     const tool = state => ({ event: 'step_update', step_update: {

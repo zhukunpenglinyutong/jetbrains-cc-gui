@@ -490,9 +490,9 @@ _runtimeCleanupTimer.unref();
         continue;
       }
 
+      if (!prepareMessageOutput(msg, turnState)) continue;
       const outputMessage = shouldOutputMessage(msg, turnState);
       if (outputMessage) {
-        prepareMessageOutput(msg, turnState);
         console.log('[MESSAGE]', JSON.stringify(msg));
       }
 

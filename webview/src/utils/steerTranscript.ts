@@ -9,7 +9,7 @@ function precedingAssistant(messages: ClaudeMessage[], end: number): number {
     const row = messages[i];
     // After projection a summary is a notification, not a user row.
     if (isCompactionRow(row)) break;
-    if (row.type === 'assistant') return row.__compactClosed ? -1 : i;
+    if (row.type === 'assistant') return i;
     if (row.type !== 'user') continue;
     const continuesTurn = isToolResultOnlyUserMessage(row)
       || (!row.steerDeferred && (!!row.steerId || isSteeredUserMessage(row)));
@@ -38,6 +38,9 @@ export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary {
   // An early steer still has a known position. A missing boundary is
   // reserved for legacy bubbles reconciled by text instead of attempt ID.
   if (!assistant) return { text: '', blockCount: 0 };
+  // A new steer in the gap belongs to the next assistant. An existing
+  // steer, even one captured at offset zero, still splits the closed row.
+  if (assistant.__compactClosed) return { text: '', blockCount: 0, afterClosed: true };
   return assistantBoundary(assistant);
 }
 
@@ -137,7 +140,7 @@ export function projectSteerTranscript(messages: ClaudeMessage[]): ClaudeMessage
     const bubble = messages[i];
     if (!bubble.steerBoundary || !bubble.steered || bubble.steerPending || bubble.steerUnconfirmed) continue;
     const index = precedingAssistant(messages, i);
-    if (index < 0) continue;
+    if (index < 0 || (messages[index].__compactClosed && bubble.steerBoundary.afterClosed)) continue;
     if (result[index] === emptyPrefix) continue;
     const parts = splitAssistant(result[index], bubble.steerBoundary);
     if (!parts) continue;

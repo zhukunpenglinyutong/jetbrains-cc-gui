@@ -38,6 +38,7 @@ function rebaseBubbles(previous: ClaudeMessage[], index: number, cut: Boundary):
     result[i] = {
       ...row,
       steerBoundary: {
+        ...boundary,
         text: boundary.text.slice(cut.text.length),
         blockCount: Math.max(0, boundary.blockCount - cut.blockCount),
       },
