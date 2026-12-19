@@ -46,6 +46,9 @@ public class GeminiCliBridge extends MarkerCliBridge {
         }
     }
 
+    static final String AGY_DISABLE_AUTO_UPDATE_ENV = "AGY_CLI_DISABLE_AUTO_UPDATE";
+    static final String AGY_DISABLE_AUTO_UPDATE_VALUE = "true";
+
     private final GeminiHistoryReader historyReader;
     private final CodemossSettingsService settingsService = new CodemossSettingsService();
     private final GeminiDaemonCoordinator daemonCoordinator;
@@ -93,6 +96,9 @@ public class GeminiCliBridge extends MarkerCliBridge {
         // when the user never touched the setting (the default must not depend
         // on the Node side), "0" verbatim as the disable signal.
         env.put("GEMINI_IDLE_REAP_MINUTES", String.valueOf(resolveGeminiIdleReapMinutes()));
+        // Disable agy's background auto-updater (must be "true"; numeric "1" is ignored)
+        // so headless IDE spawns do not flash a Windows console window or contend on update.lock.
+        env.put(AGY_DISABLE_AUTO_UPDATE_ENV, AGY_DISABLE_AUTO_UPDATE_VALUE);
     }
 
     private int resolveGeminiIdleReapMinutes() {

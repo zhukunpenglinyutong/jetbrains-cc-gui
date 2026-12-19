@@ -26,6 +26,7 @@ import {
   resolveGeminiCliPath,
 } from '../../utils/cli-path.js';
 import { normalizeGeminiModelId } from './message-service.js';
+import { applyAgyNoAutoUpdate } from './agy-env.js';
 
 export const GEMINI_DEFAULT_MODEL_ID = 'auto';
 
@@ -93,7 +94,7 @@ export function listModels(options = {}) {
   const bin = resolveGeminiCliPath();
   // The IDE process PATH is often sparse; enrich it the same way the send
   // path does so a user-local agy is found without a login shell.
-  const env = { ...process.env };
+  const env = applyAgyNoAutoUpdate(process.env);
   enrichPathWithBinDirs(env, commonCliBinDirs());
 
   let proc;

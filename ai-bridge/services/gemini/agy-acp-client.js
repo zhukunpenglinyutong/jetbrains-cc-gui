@@ -31,6 +31,7 @@ import {
   parseAttachmentData,
   resolveImageMimeType,
 } from '../../utils/cli-image-input.js';
+import { applyAgyNoAutoUpdate } from './agy-env.js';
 
 const DEFAULT_RPC_TIMEOUT_MS = 60_000;
 const DEFAULT_INIT_TIMEOUT_MS = 30_000;
@@ -385,7 +386,7 @@ export class AgyAcpClient {
     this.bin = bin || resolveGeminiCliPath();
     this.extraArgs = Array.isArray(extraArgs) ? [...extraArgs] : [];
     this.cwd = cwd || process.cwd();
-    const childEnv = env ? { ...env } : { ...process.env };
+    const childEnv = applyAgyNoAutoUpdate(env || process.env);
     const home = childEnv.HOME || childEnv.USERPROFILE || homedir();
     enrichPathWithBinDirs(childEnv, commonCliBinDirs(home));
     this.env = childEnv;

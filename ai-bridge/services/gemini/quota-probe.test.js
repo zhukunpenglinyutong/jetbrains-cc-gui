@@ -19,6 +19,7 @@ function fixture(t, reply) {
   const stub = join(root, 'agy peer.cjs');
   writeFileSync(stub, `
     if (Object.keys(process.env).some(key => /^(GEMINI_API_KEY|GOOGLE_GEMINI_BASE_URL)$/i.test(key))) process.exit(99);
+    if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== 'true') process.exit(98);
     const args = process.argv.slice(2).join(' ');
     if (args === '--version') {
       console.log('Notice: wrapper compatible with v99.0.0.');
@@ -41,6 +42,7 @@ function fixture(t, reply) {
       HOME: join(root, 'home'), USERPROFILE: join(root, 'home'),
       GEMINI_BIN: bin, FIXTURE_NODE: process.execPath,
       GeMiNi_Api_KeY: 'fixture', GOOGLE_GEMINI_BASE_URL: 'https://example.invalid',
+      agy_cli_disable_auto_update: '1',
     },
   });
 }
