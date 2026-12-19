@@ -81,6 +81,12 @@ export function useChatInputCompletionsCoordinator({
 }: UseChatInputCompletionsCoordinatorOptions) {
   const renderFileTagsRef = useRef<() => void>(() => {});
   const isCodexProvider = currentProvider === 'codex';
+  useEffect(() => {
+    if (!isCodexProvider) return;
+    const invalidate = () => publishNativeCodexSkills([]);
+    window.addEventListener('codex-skill-context-reset', invalidate);
+    return () => window.removeEventListener('codex-skill-context-reset', invalidate);
+  }, [isCodexProvider]);
   const nativeSkills = useCodexNativeCatalog(currentProvider, '', isCodexProvider, 'skills');
   useEffect(() => {
     // Keep the provider in loading state until the native catalog has actually
