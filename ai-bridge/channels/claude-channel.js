@@ -180,11 +180,21 @@ async function handleScopedClaudeCommand(command, args, stdinData) {
       break;
     }
 
+    case 'askSideQuestion': {
+      // Side questions need the conversation's persistent runtime (daemon mode).
+      console.log(JSON.stringify({
+        success: false,
+        code: 'side_question_requires_daemon',
+        error: 'Side questions (/btw) require daemon mode. No persistent runtime available in per-process mode.'
+      }));
+      break;
+    }
+
     default:
       throw new Error(`Unknown Claude command: ${command}`);
   }
 }
 
 export function getClaudeCommandList() {
-  return ['send', 'sendWithAttachments', 'listModels', 'getSession', 'getLatestUserMessage', 'rewindFiles', 'getMcpServerStatus', 'getMcpServerTools', 'resetRuntime', 'getContextUsage'];
+  return ['send', 'sendWithAttachments', 'listModels', 'getSession', 'getLatestUserMessage', 'rewindFiles', 'getMcpServerStatus', 'getMcpServerTools', 'resetRuntime', 'getContextUsage', 'askSideQuestion'];
 }

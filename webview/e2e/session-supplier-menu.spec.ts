@@ -34,6 +34,10 @@ async function installBridge(page: Page, provider: string) {
           requestId: string; supplierId?: string; bindingToken?: string;
         };
         const binding = bridge.__supplierBinding;
+        if (binding.fail && message.startsWith('get_session_suppliers:')) {
+          respond('onSessionSuppliers', { ...request, provider, error: 'Lookup failed' });
+          return;
+        }
         if (message.startsWith('set_session_supplier:')) {
           if (binding.fail || request.bindingToken !== binding.token) {
             respond('onSessionSuppliers', { ...request, provider, error: 'Supplier unavailable' });
@@ -93,6 +97,30 @@ for (const provider of ['claude', 'codex']) {
     expect(errors).toEqual([]);
   });
 }
+
+test('retrying a failed Claude lookup sends the queued prompt exactly once', async ({ page }) => {
+  await installBridge(page, 'claude');
+  await page.evaluate(() => {
+    (window as SupplierMenuWindow).__supplierBinding.fail = true;
+    window.dispatchEvent(new Event('session-suppliers-refresh'));
+  });
+  const input = page.locator('.input-editable');
+  await input.fill('keep my draft');
+  await input.press('Enter');
+  const sends = () => page.evaluate(() => (window as SupplierMenuWindow).__supplierMessages
+    .filter(line => line.startsWith('send_message:')));
+  await expect(page.locator('.message-queue')).toContainText('keep my draft');
+  const notice = page.getByRole('status').filter({ hasText: 'Could not load model settings' });
+  await expect(notice).toBeVisible();
+  expect(await sends()).toHaveLength(0);
+  await page.evaluate(() => { (window as SupplierMenuWindow).__supplierBinding.fail = false; });
+  await notice.getByRole('button', { name: 'Retry' }).click();
+  await expect.poll(sends).toHaveLength(1);
+  await expect(page.locator('.message-queue')).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
+  await page.evaluate(() => { window.onStreamStart?.(); window.onStreamEnd?.(); window.showLoading?.('false'); });
+  expect((await sends()).map(line => JSON.parse(line.slice('send_message:'.length)).text)).toEqual(['keep my draft']);
+});
 
 test('failed switches retry from the same menu and a new unsaved chat uses its own binding', async ({ page }) => {
   await installBridge(page, 'codex');

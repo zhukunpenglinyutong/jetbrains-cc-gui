@@ -1,0 +1,133 @@
+import { finishSessionTransition, prepareSessionTransition } from '../utils/sessionTransitionState';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import SideQuestionPanel from './SideQuestionPanel';
+import {
+  bindSideQuestionSession,
+  resetSideQuestionState,
+  resolveSideQuestion,
+  startSideQuestionTurn,
+} from '../utils/sideQuestionStore';
+
+vi.mock('./MarkdownBlock', () => ({
+  default: ({ content }: { content?: string }) => <div data-testid="markdown">{content}</div>,
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (_key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? _key,
+  }),
+}));
+
+describe('SideQuestionPanel', () => {
+  beforeEach(() => {
+    resetSideQuestionState();
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
+    window.sendToJava = vi.fn();
+  });
+
+  it('renders nothing while closed', () => {
+    const { container } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('shows a pending question, then the resolved answer, and closes on Escape', () => {
+    const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('What is foo?', 'req-1'));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByText('What is foo?')).toBeTruthy();
+    expect(screen.getByText('Thinking…')).toBeTruthy();
+
+    act(() => resolveSideQuestion('req-1', { success: true, response: 'Foo is a **bar**.' }));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    expect(screen.getByTestId('markdown').textContent).toBe('Foo is a **bar**.');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('sends a follow-up with the side-only history and clears the input', () => {
+    const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" longContextEnabled />);
+    act(() => startSideQuestionTurn('First?', 'req-1'));
+    act(() => resolveSideQuestion('req-1', { success: true, response: 'First answer' }));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" longContextEnabled />);
+
+    const input = screen.getByPlaceholderText('Ask a follow-up…');
+    fireEvent.change(input, { target: { value: 'Second?' } });
+    fireEvent.submit(input.closest('form')!);
+
+    const sent = (window.sendToJava as any).mock.calls[0][0] as string;
+    expect(sent.startsWith('ask_side_question:')).toBe(true);
+    const payload = JSON.parse(sent.substring('ask_side_question:'.length));
+    expect(payload.question).toBe('Second?');
+    expect(payload.history).toEqual([{ question: 'First?', response: 'First answer' }]);
+    expect(payload.model).toBe('claude-opus-5[1m]');
+    expect((input as HTMLInputElement).value).toBe('');
+    input.blur();
+    act(() => resolveSideQuestion(payload.requestId, { success: true, response: 'Second answer' }));
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('blocks follow-ups during a switch and retains the draft if the switch fails', () => {
+    render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('First?', 'first'));
+    act(() => resolveSideQuestion('first', { success: true, response: 'Private' }));
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Second?' } });
+    act(() => prepareSessionTransition('B', vi.fn()));
+    try {
+      expect(input.disabled).toBe(true);
+      fireEvent.submit(input.closest('form')!);
+      expect(window.sendToJava).not.toHaveBeenCalled();
+    } finally {
+      act(() => finishSessionTransition());
+    }
+    expect(input.value).toBe('Second?');
+    expect(input.disabled).toBe(false);
+  });
+
+  it('renders errors and disables the input while a side question is pending', () => {
+    const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('Broken?', 'req-1'));
+    act(() => resolveSideQuestion('req-1', { success: false, error: 'SDK too old' }));
+    act(() => startSideQuestionTurn('Still waiting?', 'req-2'));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+
+    expect(screen.getByRole('alert').textContent).toBe('SDK too old');
+    expect((screen.getByPlaceholderText('Ask a follow-up…') as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('focuses the follow-up input once the first answer enables it', () => {
+    const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('First?', 'req-focus-1'));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+
+    const input = screen.getByPlaceholderText('Ask a follow-up…') as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(input);
+
+    act(() => resolveSideQuestion('req-focus-1', { success: true, response: 'Answer' }));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    expect(input.disabled).toBe(false);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('does not steal focus when the user moved it elsewhere while waiting', () => {
+    const outside = document.createElement('input');
+    document.body.appendChild(outside);
+    try {
+      const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+      act(() => startSideQuestionTurn('First?', 'req-focus-2'));
+      rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+      act(() => { outside.focus(); });
+
+      act(() => resolveSideQuestion('req-focus-2', { success: true, response: 'Answer' }));
+      rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+});

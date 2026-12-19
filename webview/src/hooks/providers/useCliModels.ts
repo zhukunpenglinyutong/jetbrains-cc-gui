@@ -230,7 +230,7 @@ export function useCliModels(currentProvider: string, scope: 'global' | 'session
         && payload.modelMapping && typeof payload.modelMapping === 'object' && !Array.isArray(payload.modelMapping)) {
         const mapping: ClaudeModelMapping = {};
         const rawMapping = payload.modelMapping as Record<string, unknown>;
-        for (const key of ['main', 'fable', 'haiku', 'sonnet', 'opus', 'fableName', 'haikuName', 'sonnetName', 'opusName']) {
+        for (const key of ['main', 'fable', 'haiku', 'sonnet', 'opus', 'fableName', 'haikuName', 'sonnetName', 'opusName', 'modelCapabilities']) {
           if (typeof rawMapping[key] === 'string' && (rawMapping[key] as string).trim()) {
             mapping[key] = (rawMapping[key] as string).trim();
           }

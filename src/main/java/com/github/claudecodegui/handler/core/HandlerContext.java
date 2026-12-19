@@ -34,6 +34,7 @@ public class HandlerContext {
     private final Supplier<String> contentTitleSupplier;
     private volatile Runnable contentActivator = () -> { };
     private volatile Runnable sessionPreferencesChanged = () -> { };
+    private volatile Runnable sessionChanged = () -> { };
 
     public void setSessionPreferencesChanged(Runnable callback) {
         this.sessionPreferencesChanged = callback;
@@ -249,7 +250,14 @@ public class HandlerContext {
 
     // Setters
     public void setSession(ClaudeSession session) {
-        this.session = session;
+        if (this.session != session) {
+            this.session = session;
+            sessionChanged.run();
+        }
+    }
+
+    public void setSessionChanged(Runnable callback) {
+        sessionChanged = callback == null ? () -> { } : callback;
     }
 
     public void setBrowser(JBCefBrowser browser) {

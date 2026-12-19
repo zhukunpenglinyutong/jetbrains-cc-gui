@@ -87,6 +87,24 @@
     "optional": "Optional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "キューの復元",
+      "retrying": "バックアップを再試行中…",
+      "paused": "一時停止中 · 送信待ち {{count}} 件",
+      "review": "要確認 {{count}} 件",
+      "error": "キューの変更はまだバックアップされていません",
+      "retry": "バックアップを再試行",
+      "available": "未送信 {{count}} 件",
+      "restore": "キューに復元",
+      "discard": "バックアップを破棄",
+      "discardConfirm": "確認待ちのメッセージを含むすべてのバックアップを破棄しますか？この操作は元に戻せません。",
+      "removeConfirm": "このメッセージをバックアップから削除しますか？この操作は元に戻せません。",
+      "resume": "送信を再開",
+      "uncertain": "送信状態が不明です。再送信する前に履歴を確認してください",
+      "damaged": "添付ファイルを利用できません。バックアップは保持されています",
+      "requeue": "キューに戻す",
+      "remove": "削除"
+    },
     "sendMessage": "{{provider}}にメッセージを送信",
     "createNewSession": "新規セッションを作成",
     "confirmNewSession": "現在のセッションにメッセージがあります。新規セッションを作成してもよろしいですか?",
@@ -185,6 +203,8 @@
     "disabled": "無効",
     "sdkNotInstalled": "{{provider}} SDKがインストールされていません。チャットを開始するにはSDKをインストールしてください。",
     "codexUltraCapabilitiesLoading": "Ultra が利用可能か確認中です。モデルの読み込みが完了したら、もう一度送信してください。",
+    "claudeCapabilitiesLoading": "メッセージをキューに追加しました。モデル設定の読み込み後に自動送信します。",
+    "claudeCapabilitiesFailed": "モデル設定を読み込めませんでした。メッセージはキューに残っています。",
     "codexUltraCapabilitiesUnavailable": "Ultra の利用可否を確認できませんでした。モデルを再読み込みするか、別の推論レベルを選択してください。",
     "sessionTransitionTakingLonger": "セッションの切り替えに時間がかかっています。もう一度開くことができます。待機中のメッセージの送信は一時停止しています。",
     "sessionTransitionInProgress": "セッションの切り替え中です。しばらくお待ちください。",

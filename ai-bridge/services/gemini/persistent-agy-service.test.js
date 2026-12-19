@@ -1935,3 +1935,37 @@ test('setPermissionModePersistent does not let a slow in-flight setMode overwrit
     await shutdownPersistentRuntimes();
   }
 });
+
+test('createAgyAcpTurnHandler ignores pre-turn used=0 usage_update placeholders', () => {
+  const seen = [];
+  const handler = createAgyAcpTurnHandler({
+    emitContextUsage: (u) => seen.push(u),
+  });
+
+  handler.handleNotification('session/update', {
+    update: { sessionUpdate: 'usage_update', used: 0, size: 1048576 },
+  });
+  assert.equal(handler.hasContextUsage(), false, 'pre-turn used=0 must not suppress stored DB usage fallback');
+  assert.deepEqual(seen, []);
+
+  handler.handleNotification('session/update', {
+    update: { sessionUpdate: 'usage_update', used: 12727, size: 1048576 },
+  });
+  assert.equal(handler.hasContextUsage(), true);
+  assert.deepEqual(seen, [
+    { used: 12727, size: 1048576 },
+  ]);
+});
+
+test('AgyAcpClient sets AGY_CLI_DISABLE_AUTO_UPDATE=true and normalizes case variants', () => {
+  const callerEnv = { agy_cli_disable_auto_update: '1', HOME: '/tmp/home' };
+  const client = new AgyAcpClient({
+    bin: '/usr/local/bin/agy',
+    cwd: '/tmp',
+    env: callerEnv,
+  });
+
+  assert.equal(client.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+  assert.equal(client.env.agy_cli_disable_auto_update, undefined);
+  assert.equal(callerEnv.agy_cli_disable_auto_update, '1', 'must not mutate caller env');
+});

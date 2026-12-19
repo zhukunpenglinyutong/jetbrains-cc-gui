@@ -432,7 +432,9 @@ public class SessionSendService {
                         + ", effective=" + effectivePermissionMode
         );
 
-        String normalizedRequestedEffort = normalizeRequestedReasoningEffort(requestedReasoningEffort);
+        // Claude resolves the per-turn disable before normalizing or inheriting a level.
+        String normalizedRequestedEffort = "claude".equals(currentProvider)
+                ? requestedReasoningEffort : normalizeRequestedReasoningEffort(requestedReasoningEffort);
 
         if ("codex".equals(currentProvider)) {
             String effectiveCodexServiceTier = resolveEffectiveCodexServiceTier(
@@ -553,6 +555,9 @@ public class SessionSendService {
     }
 
     public static String resolveEffectiveReasoningEffort(String provider, String requested, String session) {
+        if ("claude".equals(provider) && "disabled".equals(requested)) {
+            return null;
+        }
         String effort = normalizeRequestedReasoningEffort(requested);
         if (effort == null) {
             effort = normalizeRequestedReasoningEffort(session);

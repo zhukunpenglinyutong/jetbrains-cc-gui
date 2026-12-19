@@ -45,6 +45,8 @@ import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import { registerClaudeFollowUpCallbacks } from './claudeFollowUpCallbacks';
 import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { createStreamingAssistantMessage } from '../../useStreamingMessages';
+import { handleSideQuestionResult } from '../../../utils/sideQuestion';
+import { closeSideQuestion } from '../../../utils/sideQuestionStore';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
 
@@ -390,7 +392,10 @@ export function registerMessageCallbacks(
           prependedCount > 0
             ? [...prev.slice(0, prependedCount), ...replayMessages]
             : replayMessages,
-          { skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : isStreamingRef.current },
+          {
+            skipTrailingTurn: isReplaySnapshot ? streamingAtDispatch : isStreamingRef.current,
+            provider: options.currentProviderRef.current,
+          },
         );
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(parsed[findLastAssistantIndex(parsed)])) {
@@ -612,7 +617,7 @@ export function registerMessageCallbacks(
 
         merged = reconstructTurnMetadata(
           merged,
-          { skipTrailingTurn: isStreamingRef.current },
+          { skipTrailingTurn: isStreamingRef.current, provider: options.currentProviderRef.current },
         );
         return finalizeMessageList(prev, merged);
       });
@@ -900,6 +905,7 @@ export function registerMessageCallbacks(
     followUps.clear();
     if (!committedTransition) resetTransientUiState();
     closeContextUsageDialog();
+    closeSideQuestion();
     setMessages([]);
     flushSessionTransitionCompletion();
   };
@@ -931,6 +937,10 @@ export function registerMessageCallbacks(
     if (closeContextUsageDialog(requestId)) {
       addToast(message, 'error');
     }
+  };
+
+  window.onSideQuestionResult = (json: string) => {
+    handleSideQuestionResult(json);
   };
 
   // History load complete callback — triggers Markdown re-rendering

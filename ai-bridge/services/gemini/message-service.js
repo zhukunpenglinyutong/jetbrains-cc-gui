@@ -70,6 +70,7 @@ import { resolveGeminiCliPath, enrichPathWithBinDirs, commonCliBinDirs } from '.
 import { killChildTree, runCliStreaming } from '../../utils/cli-spawn.js';
 import { GeminiPermissionMapper } from './permission-mapper.js';
 import { verifyAgyBinary } from './agy-binary-verifier.js';
+import { applyAgyNoAutoUpdate } from './agy-env.js';
 import {
   beginStream,
   emitJsonStringMarker,
@@ -1517,8 +1518,8 @@ export async function sendMessage({
       sandbox: Boolean(geminiSandbox ?? sandbox),
     });
 
-    const env = { ...process.env };
-    const home = process.env.HOME || process.env.USERPROFILE || homedir();
+    const env = applyAgyNoAutoUpdate(process.env);
+    const home = env.HOME || env.USERPROFILE || homedir();
     enrichPathWithBinDirs(env, commonCliBinDirs(home));
 
     const workCwd = selectWorkingDirectory(cwd);

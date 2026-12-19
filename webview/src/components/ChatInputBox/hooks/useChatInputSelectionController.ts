@@ -34,6 +34,7 @@ interface UseChatInputSelectionControllerOptions {
   hasPendingImagePastes?: () => boolean;
   /** Renders the rich references (@file chips, quote chips) in the input. */
   renderTags?: () => void;
+  restoreFileReferences?: (references: Record<string, string>) => void;
   inlineCompletion: InlineCompletionController;
   handleInput: () => void;
   ctxMenu: ContextMenuSelectionState;
@@ -58,6 +59,7 @@ export function useChatInputSelectionController({
   canApplyAttachments,
   hasPendingImagePastes,
   renderTags,
+  restoreFileReferences,
   inlineCompletion,
   handleInput,
   ctxMenu,
@@ -125,6 +127,7 @@ export function useChatInputSelectionController({
     canApplyAttachments,
     hasPendingImagePastes,
     renderTags,
+    restoreFileReferences,
   });
 
   return {

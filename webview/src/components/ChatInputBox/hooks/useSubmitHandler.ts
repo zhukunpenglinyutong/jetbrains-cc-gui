@@ -1,11 +1,14 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { expandQuoteTokens, restoreQuotes, snapshotQuotes } from '../utils/quoteRegistry';
-import type { Attachment, ChatInputBoxProps, ReasoningEffort } from '../types.js';
+import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetadata, FileTagInfo } from '../types.js';
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
 import { getSessionTransitionPending, getTranscriptIdentity } from '../../../utils/sessionTransitionState';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
+import { hasNativeSideQuestionCommand } from '../providers/slashCommandProvider';
+import { getSideQuestionBinding } from '../../../utils/sideQuestionStore';
+import { isLocalSideQuestionCommand } from '../../../utils/sideQuestion';
 
 interface CompletionLike {
   close: () => void;
@@ -13,6 +16,7 @@ interface CompletionLike {
 
 export interface UseSubmitHandlerOptions {
   getTextContent: () => string;
+  extractFileTags?: () => FileTagInfo[];
   captureReviewSubmission?: () => { text: string; onSubmitted: () => void; isCurrent?: () => boolean };
   attachments: Attachment[];
   sdkStatusLoading: boolean;
@@ -55,6 +59,7 @@ export interface UseSubmitHandlerOptions {
  */
 export function useSubmitHandler({
   getTextContent,
+  extractFileTags,
   captureReviewSubmission,
   attachments,
   sdkStatusLoading,
@@ -139,6 +144,28 @@ export function useSubmitHandler({
     // session. Keep the draft intact during that decision.
     if (getSessionTransitionPending()) return;
 
+    const sideQuestion = isLocalSideQuestionCommand(cleanContent);
+    if (sideQuestion && currentProvider !== 'claude' && !hasNativeSideQuestionCommand()) {
+      addToast?.(t('chat.commandProviderOnly', { command: '/btw', provider: 'Claude' }), 'warning');
+      return;
+    }
+    const isClaudeSideQuestion = currentProvider === 'claude' && sideQuestion;
+    // /btw answers are text-only. Warn before the draft is cleared so an
+    // attached screenshot is preserved instead of silently disappearing.
+    if (isClaudeSideQuestion && attachments.length > 0) {
+      addToast?.(t('chat.sideQuestionAttachmentsUnsupported', {
+        defaultValue: '/btw side questions only support text. Remove the attachment to ask a side question.',
+      }), 'warning');
+      return;
+    }
+
+    const binding = isClaudeSideQuestion ? getSideQuestionBinding() : null;
+    if (isClaudeSideQuestion && !binding) {
+      addToast?.(t('sideQuestion.waitForSession'), 'info');
+      window.dispatchEvent(new Event('session-suppliers-refresh'));
+      return;
+    }
+
     if (!onSubmit) return;
     if (reviews && content.length > REVIEW_MESSAGE_MAX_CHARS) {
       addToast?.(t('markdownReview.tooLarge'), 'warning');
@@ -164,8 +191,12 @@ export function useSubmitHandler({
     dollarCommandCompletion.close();
 
     // Record input history
-    if (!reviews || input.trim()) recordInputHistory(reviews ? input : content);
+    if (!isClaudeSideQuestion && (!reviews || input.trim())) recordInputHistory(reviews ? input : content);
 
+    const metadata: QueueMessageMetadata = {
+      quotes: snapshotQuotes(content),
+      fileReferences: Object.fromEntries((extractFileTags?.() ?? []).map(tag => [tag.displayPath, tag.absolutePath])),
+    };
     const attachmentsToSend = attachments.length > 0 ? [...attachments] : undefined;
 
     invalidateImagePastes?.();
@@ -190,7 +221,8 @@ export function useSubmitHandler({
       submittingRef.current = false;
       // A matching clear retires this send along with the old queue; only its text
       // returns to the input. If cleanup is still pending, keep it with the old queue.
-      if (getTranscriptIdentity() !== transcript) {
+      if (getTranscriptIdentity() !== transcript
+        || (isClaudeSideQuestion && (getSessionTransitionPending() || getSideQuestionBinding() !== binding))) {
         if (!reviews) {
           restoreQuotes(quotes);
           restoreText?.(content);
@@ -200,15 +232,17 @@ export function useSubmitHandler({
       if (reviews && reviewSubmission?.isCurrent && !reviewSubmission.isCurrent()) return;
       const submit = latestSubmit.current ?? onSubmit;
       if (getSessionTransitionPending()) {
-        if (!reviews) submit(content, attachmentsToSend, 'outgoing');
+        if (!reviews) submit(content, attachmentsToSend, metadata, 'outgoing');
         return;
       }
-      submit(content, attachmentsToSend);
+      if (metadata.quotes || Object.keys(metadata.fileReferences ?? {}).length) submit(content, attachmentsToSend, metadata);
+      else submit(content, attachmentsToSend);
       reviewSubmission?.onSubmitted();
       if (reviews) clearSubmittedDraft();
     }, 10);
   }, [
     getTextContent,
+  extractFileTags,
     captureReviewSubmission,
     invalidateCache,
     attachments,

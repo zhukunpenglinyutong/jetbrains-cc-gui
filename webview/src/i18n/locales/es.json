@@ -89,6 +89,24 @@
     "optional": "Optional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "Recuperación de la cola",
+      "retrying": "Reintentando la copia…",
+      "paused": "En pausa · {{count}} en cola",
+      "review": "Por revisar · {{count}}",
+      "error": "Los cambios de la cola no se han guardado en la copia de seguridad",
+      "retry": "Reintentar copia",
+      "available": "Sin enviar · {{count}}",
+      "restore": "Restaurar en la cola",
+      "discard": "Descartar copia",
+      "discardConfirm": "¿Descartar todos los mensajes de la copia, incluidos los que están pendientes de revisión? Esta acción no se puede deshacer.",
+      "removeConfirm": "¿Quitar este mensaje de la copia? Esta acción no se puede deshacer.",
+      "resume": "Reanudar envío",
+      "uncertain": "Envío sin confirmar. Revisa el historial antes de volver a enviar",
+      "damaged": "Adjunto no disponible. Se ha conservado la copia de seguridad",
+      "requeue": "Volver a poner en cola",
+      "remove": "Quitar"
+    },
     "sendMessage": "Enviar mensaje a {{provider}}",
     "createNewSession": "Crear nueva sesión",
     "confirmNewSession": "La sesión actual tiene mensajes, ¿estás seguro de que quieres crear una nueva sesión?",
@@ -187,6 +205,8 @@
     "disabled": "Deshabilitado",
     "sdkNotInstalled": "{{provider}} SDK no está instalado. Instala el SDK para comenzar a chatear.",
     "codexUltraCapabilitiesLoading": "Comprobando la disponibilidad de Ultra. Vuelve a enviar cuando termine de cargar el modelo.",
+    "claudeCapabilitiesLoading": "Mensaje en cola. Se enviará automáticamente cuando se cargue la configuración del modelo.",
+    "claudeCapabilitiesFailed": "No se pudo cargar la configuración del modelo. Tu mensaje sigue en la cola.",
     "codexUltraCapabilitiesUnavailable": "No se pudo verificar la disponibilidad de Ultra. Vuelve a cargar los modelos o elige otro nivel de esfuerzo.",
     "sessionTransitionTakingLonger": "El cambio de sesión está tardando más de lo esperado. Puedes intentar abrirla de nuevo; los mensajes en cola están pausados.",
     "sessionTransitionInProgress": "Ya hay un cambio de sesión en curso. Espera un momento.",

@@ -1,16 +1,21 @@
 import { useCallback, useMemo, useSyncExternalStore, type RefObject } from 'react';
 import type { MessageDispatchResult, QueuedMessage } from './useMessageQueue';
+import { hasNativeSideQuestionCommand } from '../components/ChatInputBox/providers/slashCommandProvider';
 import { getSessionTransitionPending } from '../utils/sessionTransitionState';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import type { TFunction } from 'i18next';
 import { sendBridgeEvent } from '../utils/bridge';
+import {
+  parseSideQuestionCommand,
+  submitSideQuestion,
+} from '../utils/sideQuestion';
 import { clearPendingStreamStart, markPendingStreamStart } from '../utils/streamLifecycle';
 import type { ClaudeContentBlock, ClaudeMessage } from '../types';
 import {
   OMP_APPROVAL_DEFAULT,
   apply1MContextSuffix,
 } from '../components/ChatInputBox/types';
-import { claudeModelAllowsEffort, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
+import { claudeEffortSupport, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
 import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent, CodexFastMode } from '../components/ChatInputBox/types';
 import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { encodeReviewMessage, parseReviewMessage } from '../utils/markdownReviewMessage';
@@ -23,6 +28,7 @@ import {
   isCodexUltraCapabilityUnconfirmed,
   subscribeCodexReasoningCapabilities,
 } from '../utils/codexReasoningCapabilities';
+import { getClaudeModelMappingPending, subscribeClaudeModelMappingPending } from '../utils/claudeModelMapping';
 
 /**
  * Command sets for local handling (shared with App.tsx to avoid duplication)
@@ -50,16 +56,16 @@ function createContextUsageRequestId(): string {
   return `context-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function shouldSendReasoningEffort(provider: string, model: string): boolean {
-  // Gemini never carries a separate effort value: the tier is baked into the
-  // full model slug and some catalog slugs reject a dedicated effort flag.
-  if (provider === 'gemini') {
-    return false;
+function effortPayload(provider: string, model: string, effort: ReasoningEffort | undefined) {
+  // Gemini encodes the tier in the model slug. Claude omission inherits the
+  // session preference, so an explicit per-turn disable must survive the bridge.
+  if (provider === 'gemini') return {};
+  if (provider === 'claude') {
+    const support = claudeEffortSupport(model);
+    if (support === 'disabled') return { reasoningEffort: 'disabled' };
+    if (support === 'unknown') return {};
   }
-  if (provider !== 'claude') {
-    return true;
-  }
-  return claudeModelAllowsEffort(model);
+  return { reasoningEffort: effort };
 }
 
 /**
@@ -160,10 +166,13 @@ export function useMessageSender({
   const codexApprovalPreset = codexRequiresManualFileReview(permissionMode) ? 'request' : savedCodexPreset;
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
-  const reasoningCapabilitiesUnconfirmed = currentProvider === 'codex' && reasoningEffort === 'ultra'
-    && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra');
-  // Unconfirmed Ultra is already a queue gate. Refreshing its catalog does
-  // not restore a refused bridge handoff, even if the snapshot is new.
+  const claudeMappingPending = useSyncExternalStore(subscribeClaudeModelMappingPending, getClaudeModelMappingPending);
+  const claudeCapabilitiesPending = currentProvider === 'claude' && claudeMappingPending;
+  const reasoningCapabilitiesUnconfirmed = (currentProvider === 'codex' && reasoningEffort === 'ultra'
+    && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra'))
+    || claudeCapabilitiesPending;
+  // Pending capabilities pause the queue. A refresh must not retry an
+  // unrelated refusal (e.g. a missing SDK or a refused bridge handoff).
   const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
     reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
   /**
@@ -297,6 +306,47 @@ export function useMessageSender({
   }, [currentProvider, selectedModel, longContextEnabled, addToast, t, openContextUsageDialog, closeContextUsageDialog]);
 
   /**
+   * Check for side question command (/btw)
+   * Opens the floating side-question panel without touching the main
+   * conversation transcript or loading state.
+   */
+  const checkSideQuestionCommand = useCallback((text: string, attachments?: Attachment[]): boolean => {
+    // Expand inline quote chips before parsing: the side-question payload is
+    // plain text, so a quote token would otherwise leave only its id behind.
+    const parsed = parseSideQuestionCommand(
+      expandQuoteTokens(text).replace(/[\u200B-\u200D\uFEFF]/g, '').trim(),
+    );
+    if (!parsed) return false;
+    if (currentProvider !== 'claude') {
+      if (hasNativeSideQuestionCommand()) return false;
+      addToast(t('chat.commandProviderOnly', {
+        command: '/btw',
+        provider: 'Claude',
+        defaultValue: '/btw is only available for Claude provider',
+      }), 'warning');
+      return true;
+    }
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      addToast(t('chat.sideQuestionAttachmentsUnsupported', {
+        defaultValue: '/btw side questions only support text. Remove the attachment to ask a side question.',
+      }), 'warning');
+      return true;
+    }
+    if (!parsed.question) {
+      addToast(t('chat.sideQuestionUsage', { defaultValue: 'Usage: /btw <your question>' }), 'info');
+      return true;
+    }
+    const sent = submitSideQuestion(
+      parsed.question,
+      apply1MContextSuffix(selectedModel, longContextEnabled ?? false),
+    );
+    if (!sent) {
+      addToast(t('chat.bridgeUnavailable', { defaultValue: 'Bridge is not available right now' }), 'error');
+    }
+    return true;
+  }, [currentProvider, selectedModel, longContextEnabled, addToast, t]);
+
+  /**
    * Check for unimplemented slash commands (OMP implements /plugins itself)
    */
   const checkUnimplementedCommand = useCallback((text: string): boolean => {
@@ -393,9 +443,7 @@ export function useMessageSender({
         ? reasoningEffort
         : resolveCurrentReasoningLevel(reasoningEffort,
           getAvailableReasoningLevels(currentProvider, selectedModel, undefined, codexEfforts))?.id;
-    const reasoningEffortPayload = shouldSendReasoningEffort(currentProvider, selectedModel)
-      ? { reasoningEffort: effectiveEffort }
-      : {};
+    const reasoningEffortPayload = effortPayload(currentProvider, selectedModel, effectiveEffort);
     // A reloaded page can still display the initial HTML value before Java
     // replays its settings. Omit the switch so that send uses the current tab value.
     const awaitingTabRecovery = window.__CCGUI_RECOVERY_RELOAD__ === true
@@ -445,6 +493,7 @@ export function useMessageSender({
   const executeMessage = useCallback((
     content: string,
     attachments?: Attachment[],
+    fileReferences?: Record<string, string>,
     permissionModeOverride?: PermissionMode,
   ): MessageDispatchResult => {
     if (getSessionTransitionPending()) return 'blocked';
@@ -463,6 +512,12 @@ export function useMessageSender({
           ? 'Could not verify Ultra availability. Retry loading models or choose another effort.'
           : 'Checking Ultra availability. Try sending again when model loading finishes.',
       }), 'info');
+      return 'blocked';
+    }
+
+    // Read the live state: a queued or edited draft can be dispatched after
+    // the render that captured `claudeCapabilitiesPending` went stale.
+    if (currentProvider === 'claude' && getClaudeModelMappingPending()) {
       return 'blocked';
     }
 
@@ -538,19 +593,16 @@ export function useMessageSender({
       prompt: selectedAgent.prompt,
     } : null;
 
-    // Extract file tag info
-    const fileTags = chatInputRef.current?.getFileTags() ?? [];
-    const fileTagsInfo = fileTags.length > 0 ? fileTags.map(tag => ({
-      displayPath: tag.displayPath,
-      absolutePath: tag.absolutePath,
-    })) : null;
+    const fileTags = fileReferences === undefined
+      ? (chatInputRef.current?.getFileTags() ?? []).map(({ displayPath, absolutePath }) => ({ displayPath, absolutePath }))
+      : Object.entries(fileReferences).map(([displayPath, absolutePath]) => ({ displayPath, absolutePath }));
 
     // Send message to backend
     const sent = providerSynced && sendMessageToBackend(
       text,
       attachments,
       agentInfo,
-      fileTagsInfo,
+      fileTags.length ? fileTags : null,
       turnMode,
       (userMessage.raw as { clientMessageId: string }).clientMessageId,
     );
@@ -642,7 +694,7 @@ export function useMessageSender({
   /**
    * Handle message submission (from ChatInputBox)
    */
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[]): MessageDispatchResult => {
+  const handleSubmit = useCallback((content: string, attachments?: Attachment[], fileReferences?: Record<string, string>): MessageDispatchResult => {
     // Native commands such as /review bypass executeMessage, so guard their
     // dispatch too while Java is deciding whether a session swap can commit.
     if (getSessionTransitionPending()) return 'blocked';
@@ -663,7 +715,7 @@ export function useMessageSender({
       const body = parsedCommand.body;
       if (body && handleModeSelect) {
         handleModeSelect('plan');
-        return executeMessage(body, attachments, 'plan');
+        return executeMessage(body, attachments, fileReferences, 'plan');
       }
       return 'blocked';
     }
@@ -671,7 +723,7 @@ export function useMessageSender({
     if (currentProvider === 'codex' && parsedCommand?.kind === 'init') {
       const initPrompt = 'Inspect this repository and create or update AGENTS.md with concise instructions for working in it.'
         + (parsedCommand.body ? `\n\nAdditional instructions: ${parsedCommand.body}` : '');
-      return executeMessage(initPrompt, attachments);
+      return executeMessage(initPrompt, attachments, fileReferences);
     }
 
     const controlResult = checkCodexControlCommand(text);
@@ -680,12 +732,15 @@ export function useMessageSender({
     // Check context usage command (/context)
     if (checkContextCommand(text)) return 'handled';
 
+    // Check side question command (/btw)
+    if (checkSideQuestionCommand(text, attachments)) return 'handled';
+
     // Check for unimplemented commands
     if (checkUnimplementedCommand(text)) return 'handled';
 
     // Execute message
-    return executeMessage(content, attachments);
-  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect]);
+    return executeMessage(content, attachments, fileReferences);
+  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect]);
 
   /**
    * Interrupt the current session

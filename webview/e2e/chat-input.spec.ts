@@ -95,6 +95,12 @@ async function openChat(page: Page) {
     bridge.__nativePasteScope = '';
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
+      if (message.startsWith('get_session_suppliers:')) {
+        const request = JSON.parse(message.slice('get_session_suppliers:'.length));
+        window.onSessionSuppliers?.(JSON.stringify({
+          ...request, bindingToken: 'epoch-a', supplierId: 'a', activeSupplierId: 'a', suppliers: [], modelMappingEnv: {},
+        }));
+      }
       bridge.__bridgeMessages.push(message);
       if (message.startsWith('create_new_session:')) {
         // A provider change only commits when Java accepts the matching session transition.
@@ -3318,4 +3324,63 @@ test('bottom requests mark expired approvals separately and keep decisions in th
   ]);
   await page.evaluate(() => window.setSessionId?.('other'));
   await expect(receipts).toHaveCount(0);
+});
+
+test('/btw protects follow-ups during a session switch and restores keyboard focus', async ({ page }) => {
+  await page.waitForFunction(() => (window as InputTestWindow).__bridgeMessages
+    .some(message => message.startsWith('get_session_suppliers:')));
+  const asks = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('ask_side_question:'))
+    .map(message => JSON.parse(message.slice('ask_side_question:'.length))));
+  const answer = (requestId: string, response: string) => page.evaluate(
+    result => window.onSideQuestionResult!(JSON.stringify(result)), { success: true, requestId, response });
+  const main = page.locator('.input-editable');
+  const followUp = page.locator('.side-question-input');
+  await main.fill('/btw First?');
+  await main.press('Enter');
+  await expect(page.locator('.side-question-pending')).toBeVisible();
+  const [first] = await asks();
+  expect(first).toMatchObject({ runtimeSessionEpoch: 'epoch-a', supplierId: 'a', sessionId: null, history: [] });
+  await answer(first.requestId, 'Private answer');
+  await expect(followUp).toBeFocused();
+  await followUp.fill('Second?');
+  await page.evaluate(() => window.sessionTransitionStarted!('new-id', '', 'backend:restore'));
+  await expect(followUp).toBeDisabled();
+  await followUp.evaluate(input => input.closest('form')!.requestSubmit());
+  expect(await asks()).toHaveLength(1);
+  await page.evaluate(() => window.sessionTransitionFailed!('', 'backend:restore'));
+  await expect(followUp).toBeEnabled();
+  await expect(followUp).toHaveValue('Second?');
+  await followUp.press('Enter');
+  await expect(page.locator('.side-question-pending')).toBeVisible();
+  const second = (await asks())[1];
+  expect(second.history).toEqual([{ question: 'First?', response: 'Private answer' }]);
+  await answer(second.requestId, 'Second answer');
+  await expect(followUp).toBeFocused();
+  await page.keyboard.type('Third?');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.side-question-pending')).toBeVisible();
+  const third = (await asks())[2];
+  await main.click();
+  await answer(third.requestId, 'Third answer');
+  await expect(page.locator('.side-question-pending')).toHaveCount(0);
+  await expect(main).toBeFocused();
+  await page.evaluate(() => {
+    window.sessionTransitionStarted!('new-id', '', 'backend:accept');
+    window.clearMessages!(10, 'backend:accept');
+  });
+  await expect(followUp).toHaveCount(0);
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('/btw advertised by Codex reaches its native send path', async ({ page }) => {
+  await switchToCodex(page);
+  await page.evaluate(() => window.updateSlashCommands!(JSON.stringify([
+    { name: '/btw', description: 'Native command', source: 'builtin' },
+  ])));
+  const main = page.locator('.input-editable');
+  await main.fill('/btw why');
+  await main.press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual(['/btw why']);
+  await expect(page.locator('.side-question-panel')).toHaveCount(0);
 });

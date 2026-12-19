@@ -71,6 +71,16 @@ test.beforeEach(async ({ page }) => {
     bridge.__interrupts = 0;
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
+      if (message.startsWith('queue_recovery:')) {
+        const request = JSON.parse(message.slice('queue_recovery:'.length));
+        const silent = new URLSearchParams(location.search).get('silent');
+        if (silent === 'bind' || (silent === 'writes' && request.action !== 'bind')) return;
+        const detail = {
+          requestId: request.requestId, ok: true, owner: 'edit-test', candidates: [],
+          revision: request.revision ?? 0, blobHash: 'test-attachment',
+        };
+        queueMicrotask(() => window.dispatchEvent(new CustomEvent('queue-recovery-response', { detail })));
+      }
       if (message.startsWith('steer_message:')) {
         bridge.__steer = JSON.parse(message.slice('steer_message:'.length));
       }
@@ -98,6 +108,10 @@ test.beforeEach(async ({ page }) => {
         bridge.__sentMessages.push(payload.text);
         bridge.__sentAttachments.push(payload.attachments);
       }
+      if (message.startsWith('get_session_suppliers:')) {
+        const request = JSON.parse(message.slice('get_session_suppliers:'.length));
+        window.onSessionSuppliers?.(JSON.stringify({ ...request, bindingToken: 'test-chat', modelMappingEnv: {} }));
+      }
       if (message.startsWith('get_dependency_status:')) {
         setTimeout(() => {
           window.updateDependencyStatus?.(JSON.stringify({
@@ -114,6 +128,23 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
   await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
 });
+
+for (const silent of ['bind', 'writes']) {
+  test(`an unresponsive recovery host does not stall ordinary sends during ${silent}`, async ({ page }) => {
+    await page.goto('/?silent=' + silent);
+    await expect(editable(page)).toBeVisible();
+    await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
+    await startTurn(page);
+    await queueMessage(page, 'first');
+    await queueMessage(page, 'second');
+    await endTurn(page);
+    await expect.poll(() => sentMessages(page)).toEqual(['first']);
+    await page.evaluate(() => window.onStreamStart!());
+    await page.evaluate(() => window.onStreamEnd!());
+    await endTurn(page);
+    await expect.poll(() => sentMessages(page)).toEqual(['first', 'second']);
+  });
+}
 
 test('a submission made while the chat is busy is queued instead of sent', async ({ page }) => {
   await startTurn(page);

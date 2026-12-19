@@ -112,6 +112,24 @@
     "optional": "Optional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "Queue recovery",
+      "retrying": "Retrying backup…",
+      "paused": "Paused · {{count}} pending",
+      "review": "{{count}} to review",
+      "error": "Queue changes are not backed up",
+      "retry": "Retry backup",
+      "available": "{{count}} unsent",
+      "restore": "Restore to queue",
+      "discard": "Discard backup",
+      "discardConfirm": "Discard all backed-up messages, including any awaiting review? This cannot be undone.",
+      "removeConfirm": "Remove this message from recovery? This cannot be undone.",
+      "resume": "Continue sending",
+      "uncertain": "Delivery uncertain. Check history before resending.",
+      "damaged": "Attachment unavailable. Backup retained.",
+      "requeue": "Requeue",
+      "remove": "Remove"
+    },
     "sendMessage": "Send message to {{provider}}",
     "createNewSession": "Create New Session",
     "confirmNewSession": "Current session has messages. Are you sure you want to create a new session?",
@@ -223,6 +241,9 @@
     "collapse": "Collapse",
     "expand": "Expand",
     "bridgeUnavailable": "Bridge is not available right now",
+    "sideQuestionUsage": "Usage: /btw <your question>",
+    "sideQuestionAttachmentsUnsupported": "/btw side questions only support text. Remove the attachment to ask a side question.",
+    "sideQuestionCommandDescription": "Ask a side question without adding it to the conversation",
     "backToTop": "Back to top",
     "backToBottom": "Back to bottom",
     "refresh": "Refresh",
@@ -243,6 +264,8 @@
     "disabled": "Disabled",
     "sdkNotInstalled": "{{provider}} SDK is not installed. Please install the SDK to start chatting.",
     "codexUltraCapabilitiesLoading": "Checking Ultra availability. Try sending again when model loading finishes.",
+    "claudeCapabilitiesLoading": "Message queued. It will send automatically when model settings load.",
+    "claudeCapabilitiesFailed": "Could not load model settings. Your message is still queued.",
     "codexUltraCapabilitiesUnavailable": "Could not verify Ultra availability. Retry loading models or choose another effort.",
     "sessionTransitionTakingLonger": "The session change is taking longer than expected. You can try opening it again; queued messages are paused.",
     "sessionTransitionInProgress": "A session change is already in progress. Please wait a moment.",
@@ -3473,5 +3496,20 @@
       "executing": "Executing…",
       "adjust": "Continue adjusting"
     }
+  },
+  "sideQuestion": {
+    "title": "Side question",
+    "subtitle": "Side question · not added to conversation",
+    "thinking": "Thinking…",
+    "followUpPlaceholder": "Ask a follow-up…",
+    "waitForSession": "Please wait for the current session to load, then try again.",
+    "stale": "The session or supplier changed. Ask again in the current session.",
+    "busy": "The current turn uses different settings. Try again when it finishes.",
+    "modelFailed": "Could not switch to the selected model. Your question was not sent.",
+    "timeout": "The side question timed out. Please try again.",
+    "unsupported": "Update the Claude Agent SDK to use side questions.",
+    "noAnswer": "No answer received. Try again, or ask in the main conversation.",
+    "failed": "Could not answer the side question. Please try again.",
+    "send": "Send"
   }
 }

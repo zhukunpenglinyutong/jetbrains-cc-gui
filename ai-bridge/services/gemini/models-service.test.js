@@ -28,6 +28,12 @@ import { appendFileSync, readFileSync } from 'node:fs';
 if (process.env.FAKE_ARGV_FILE) {
   appendFileSync(process.env.FAKE_ARGV_FILE, JSON.stringify(process.argv.slice(2)) + '\\n');
 }
+if (process.env.FAKE_ENV_FILE) {
+  appendFileSync(
+    process.env.FAKE_ENV_FILE,
+    JSON.stringify({ AGY_CLI_DISABLE_AUTO_UPDATE: process.env.AGY_CLI_DISABLE_AUTO_UPDATE }) + '\\n',
+  );
+}
 process.stdout.write(readFileSync(process.env.FAKE_CATALOG_FILE, 'utf8'));
 process.exit(0);
 `;
@@ -238,4 +244,25 @@ test('listModels succeeds with only the auto entry when the catalog is empty', (
   const payload = withGeminiBin(FAKE_EMPTY_CLI, () => listModels());
   assert.equal(payload.success, true);
   assert.deepEqual(payload.models, [AUTO_ENTRY]);
+});
+
+test('listModels sets AGY_CLI_DISABLE_AUTO_UPDATE=true even when parent env has "1"', () => {
+  const envLogPath = join(TMP_DIR, 'env.log');
+  writeFileSync(envLogPath, '');
+  const prevEnvFile = process.env.FAKE_ENV_FILE;
+  const prevDisable = process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
+  process.env.FAKE_ENV_FILE = envLogPath;
+  process.env.AGY_CLI_DISABLE_AUTO_UPDATE = '1';
+  try {
+    const payload = withGeminiBin(FAKE_CATALOG_CLI, () => listModels());
+    assert.equal(payload.success, true);
+    const lines = readFileSync(envLogPath, 'utf8').split('\n').filter(Boolean);
+    assert.equal(lines.length, 1);
+    assert.deepEqual(JSON.parse(lines[0]), { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' });
+  } finally {
+    if (prevEnvFile === undefined) delete process.env.FAKE_ENV_FILE;
+    else process.env.FAKE_ENV_FILE = prevEnvFile;
+    if (prevDisable === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
+    else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = prevDisable;
+  }
 });
