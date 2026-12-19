@@ -24,6 +24,9 @@ export interface FileTagInfo {
 export interface QueueMessageMetadata {
   quotes?: Readonly<Record<string, string>>;
   fileReferences?: Record<string, string>;
+  /** Display text and chip targets for re-editing a resolved Claude submission. */
+  draftContent?: string;
+  draftFileReferences?: Record<string, string>;
 }
 
 export interface Attachment {

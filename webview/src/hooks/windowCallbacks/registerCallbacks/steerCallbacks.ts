@@ -1,3 +1,4 @@
+import { messageText } from '../../../utils/claudeMessageText';
 /**
  * steerCallbacks.ts
  *
@@ -26,7 +27,6 @@ import type { MessageDispatchResult, QueuedMessage } from '../../useMessageQueue
 import { captureSteerBoundary } from '../../../utils/steerTranscript';
 import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { getSessionTransitionPending } from '../../../utils/sessionTransitionState';
-import { expandQuoteTokens } from '../../../components/ChatInputBox/utils/quoteRegistry';
 
 /** A steer the CLI never confirms is settled as delivered after this long. */
 export const STEER_TTL_MS = 60_000;
@@ -165,7 +165,7 @@ function createAttemptId(): string {
  * `raw.steerAttachments` is stored but never rendered.
  */
 function buildSteerBubble(item: QueuedMessage, steerId: string): ClaudeMessage {
-  const content = expandQuoteTokens(item.content);
+  const content = messageText(item.content, item.fileReferences);
   const imageBlocks = (item.attachments ?? [])
     .filter(attachment => typeof attachment.data === 'string' && attachment.data.length > 0
       && (attachment.mediaType ?? '').startsWith('image/'))

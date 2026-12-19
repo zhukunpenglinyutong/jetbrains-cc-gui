@@ -115,8 +115,8 @@ export function writeQueuedMessageToDraft(
   // Preserve existing draft targets when restored chips use the same display name.
   const basePath = (display: string) => display.replace(/#L\d+(?:-L?\d+)?$/, '');
   const existing = new Map(target.getFileTags?.().map(tag => [basePath(tag.displayPath), tag.absolutePath]));
-  let content = queued.content;
-  const references = { ...queued.fileReferences };
+  let content = queued.draftContent ?? queued.content;
+  const references = { ...(queued.draftFileReferences ?? queued.fileReferences) };
   for (const [display, absolute] of Object.entries(references)) {
     if (!existing.has(basePath(display)) || existing.get(basePath(display)) === absolute) continue;
     const lines = display.match(/#L\d+(?:-L?\d+)?$/)?.[0] ?? '';

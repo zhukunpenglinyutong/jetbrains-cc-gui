@@ -303,3 +303,14 @@ describe('takeQueuedMessageForEdit', () => {
     expect(state.content).toBe('queued message');
   });
 });
+
+it('restores the editable chip label while retaining the resolved queue payload', () => {
+  const target: QueuedDraftTarget = {
+    getValue: () => '', getAttachments: () => [], setValue: vi.fn(), setAttachments: () => true, focus: vi.fn(),
+  };
+  const row = queuedMessage({ content: 'inspect @/one/app.ts', draftContent: 'inspect @app.ts',
+    draftFileReferences: { 'app.ts': '/one/app.ts' }, fileReferences: {} });
+  writeQueuedMessageToDraft(target, row);
+  expect(target.setValue).toHaveBeenCalledWith('inspect @app.ts', { 'app.ts': '/one/app.ts' });
+  expect(row.content).toBe('inspect @/one/app.ts');
+});

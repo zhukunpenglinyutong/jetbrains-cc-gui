@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { perfTimer } from '../../../utils/debug.js';
+import { normalizeAbsoluteFilePath } from '../utils/fileReferences';
 import { makeQuoteToken } from '../utils/quoteRegistry.js';
 
 interface TextContentCache {
@@ -13,7 +14,7 @@ interface UseTextContentOptions {
 
 interface UseTextContentReturn {
   /** Get text content from editable element (with cache optimization) */
-  getTextContent: () => string;
+  getTextContent: (resolveFiles?: boolean) => string;
   /** Invalidate cache to force fresh content read */
   invalidateCache: () => void;
 }
@@ -65,7 +66,7 @@ export function useTextContent({
    * - Uses array + join instead of string concatenation (O(n) vs O(n²))
    * - Tracks last character type to avoid repeated string operations
    */
-  const getTextContent = useCallback((): string => {
+  const getTextContent = useCallback((resolveFiles = false): string => {
     const timer = perfTimer('getTextContent');
     const editable = editableRef.current;
     if (observedElementRef.current !== editable) {
@@ -96,7 +97,7 @@ export function useTextContent({
     }
     const cache = textCacheRef.current;
 
-    if (cache.version === contentVersionRef.current) {
+    if (!resolveFiles && cache.version === contentVersionRef.current) {
       timer.mark('cache-hit');
       timer.end();
       return cache.content;
@@ -133,7 +134,11 @@ export function useTextContent({
           node.childNodes.forEach(walk);
         } else if (element.classList.contains('file-tag')) {
           const filePath = element.getAttribute('data-file-path') || '';
-          textParts.push(`@${filePath}`);
+          // Only the editor knows which occurrences are chips. Never scan prose or quote contents.
+          const target = resolveFiles && normalizeAbsoluteFilePath(element.getAttribute('data-absolute-path') || '');
+          const lines = filePath.match(/#L\d+(?:-L?\d+)?$/)?.[0] ?? '';
+          const path = target && !normalizeAbsoluteFilePath(filePath) ? target : filePath;
+          textParts.push('@' + path + (lines && !path.endsWith(lines) ? lines : ''));
           endsWithNewline = false;
           // Don't traverse file-tag children to avoid duplicate filename and close button text
         } else if (element.classList.contains('quote-tag')) {
@@ -168,6 +173,10 @@ export function useTextContent({
       }
     }
 
+    if (resolveFiles) {
+      timer.end();
+      return text;
+    }
     // Update cache
     textCacheRef.current = {
       content: text,

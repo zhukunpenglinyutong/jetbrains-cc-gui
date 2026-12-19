@@ -17,9 +17,8 @@ import {
 } from '../components/ChatInputBox/types';
 import { claudeEffortSupport, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
 import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent, CodexFastMode } from '../components/ChatInputBox/types';
-import { normalizeAbsoluteFilePath } from '../components/ChatInputBox/utils/fileReferences';
+import { messageText } from '../utils/claudeMessageText';
 import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
-import { encodeReviewMessage, parseReviewMessage } from '../utils/markdownReviewMessage';
 import type { ViewMode } from './useModelProviderState';
 import { codexRequiresManualFileReview } from './modelProviderStateHelpers';
 import { parseCodexCommand } from './codexCommandDispatcher';
@@ -44,34 +43,6 @@ export const CODEX_REVIEW_COMMANDS = new Set(['/review']);
 // Hoisted regex to avoid creating new RegExp on every call
 const WHITESPACE_REGEX = /\s+/;
 
-// Claude receives file references in the prompt itself. Resolve only tagged
-// paths, before expanding quotes, so quoted source and review metadata stay intact.
-function messageText(content: string, references?: Record<string, string>): string {
-  const review = parseReviewMessage(content);
-  let input = review ? review.userText : content;
-  if (references && input.includes('@')) {
-    const paths = Object.keys(references).sort((a, b) => b.length - a.length);
-    const parts: string[] = [];
-    let cursor = 0;
-    for (let at = input.indexOf('@'); at !== -1; at = input.indexOf('@', at + 1)) {
-      if (at > 0 && /[a-zA-Z0-9._%+\-]/.test(input[at - 1])) continue;
-      const display = paths.find(path => path && input.startsWith(path, at + 1)
-        && (at + 1 + path.length === input.length || /\s/.test(input[at + 1 + path.length])));
-      if (!display) continue;
-      const absolute = normalizeAbsoluteFilePath(references[display]);
-      if (absolute && !normalizeAbsoluteFilePath(display)) {
-        const lines = display.match(/#L\d+(?:-L?\d+)?$/)?.[0] ?? '';
-        parts.push(input.slice(cursor, at + 1), absolute);
-        if (lines && !absolute.endsWith(lines)) parts.push(lines);
-        cursor = at + 1 + display.length;
-      }
-      at += display.length;
-    }
-    if (cursor) input = parts.join('') + input.slice(cursor);
-  }
-  const expanded = expandQuoteTokens(input);
-  return review ? encodeReviewMessage(review.batches, expanded) : expanded.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-}
 
 /** Whether `/context` is answered by the plugin itself. OMP has a `/context` of its own. */
 export function isLocalContextCommand(text: string, provider: string): boolean {

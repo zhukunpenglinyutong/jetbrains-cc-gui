@@ -458,6 +458,10 @@ public final class QueueRecoveryStore {
             }
             validateStringMap(item, "quotes");
             validateStringMap(item, "fileReferences");
+            validateStringMap(item, "draftFileReferences");
+            if (item.has("draftContent") && string(item, "draftContent").length() > 4 * 1024 * 1024) {
+                throw failure("INVALID_SNAPSHOT");
+            }
             if (item.has("dispatching") && (!item.get("dispatching").isJsonPrimitive()
                     || !item.get("dispatching").getAsJsonPrimitive().isBoolean())) {
                 throw failure("INVALID_SNAPSHOT");

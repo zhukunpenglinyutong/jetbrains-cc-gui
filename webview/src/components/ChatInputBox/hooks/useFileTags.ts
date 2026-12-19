@@ -219,9 +219,7 @@ export function useFileTags({
     const isValidFileReference = (filePath: string): boolean => {
       const hashIndex = filePath.indexOf('#');
       const pureFilePath = hashIndex !== -1 ? filePath.substring(0, hashIndex) : filePath;
-      const pureFileName = pureFilePath.split(/[/\\]/).pop() || pureFilePath;
       const isRegistered = pathMappingRef.current.has(pureFilePath)
-        || pathMappingRef.current.has(pureFileName)
         || pathMappingRef.current.has(filePath);
       if (isRegistered) return true;
 
@@ -398,7 +396,7 @@ export function useFileTags({
       // Try to get full path from path mapping (for tooltip display)
       const fullPath =
         pathMappingRef.current.get(pureFilePath) ||
-        pathMappingRef.current.get(pureFileName) ||
+        pathMappingRef.current.get(filePath) ||
         filePath;
       const escapedFullPath = escapeHtmlAttr(fullPath);
       const tooltipPath = lineSuffix && !fullPath.endsWith(lineSuffix)
