@@ -599,6 +599,21 @@ describe('steerCallbacks state machine', () => {
     expect(row?.steerReason).toBeUndefined();
   });
 
+  it('settles a steer by the provider that received it, not the current one', () => {
+    // The user can switch the provider tab while a steer is in flight. The
+    // attempt must still be settled by the rules of the provider that took
+    // it, so a Codex steer keeps its row even if the tab moved to Claude.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('switched tab'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'folded' });
+
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered');
+  });
+
   it('keeps the Claude refusal reason off the queue row', () => {
     // Claude keeps its original behaviour: the row goes back to the queue
     // untouched and only the toast names the refusal.
