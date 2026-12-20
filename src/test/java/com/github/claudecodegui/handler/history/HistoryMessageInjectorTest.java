@@ -22,7 +22,9 @@ import org.junit.Test;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -69,6 +71,91 @@ public class HistoryMessageInjectorTest {
         assertEquals("userMessage", messages.get(1).getAsJsonObject().getAsJsonObject("raw").get("codexItemType").getAsString());
         assertFalse(messages.toString().contains("Request User Input Async"));
     }
+    /**
+     * A steered row replayed from a legacy rollout keeps its provenance after a restart.
+     *
+     * Codex persists a steered row twice: the visible response_item user message, and an
+     * event_msg item_completed UserMessage whose client id is the attempt id the plugin sent.
+     * Only the visible row is emitted, and it must carry the steer flag.
+     */
+    @Test
+    public void badgesALegacyRowWhoseClientIdIsARecordedSteerAttempt() {
+        JsonArray records = steeredLegacyRecords("steer-attempt-recorded");
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records,
+                new HashSet<>(Set.of("steer-attempt-recorded")));
+        assertEquals(1, messages.size());
+        JsonObject raw = messages.get(0).getAsJsonObject().getAsJsonObject("raw");
+        assertTrue(raw.get("steered").getAsBoolean());
+        assertEquals("steer-attempt-recorded", raw.get("steerId").getAsString());
+    }
+
+    /** An ordinary prompt whose client id was never recorded stays unbadged. */
+    @Test
+    public void leavesALegacyRowUnbadgedWhenItsClientIdIsNotARecordedSteerAttempt() {
+        JsonArray records = steeredLegacyRecords("87009e25-292a-409b-b82f-2196a7f1c505");
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records,
+                new HashSet<>(Set.of("steer-attempt-recorded")));
+        assertEquals(1, messages.size());
+        JsonObject raw = messages.get(0).getAsJsonObject().getAsJsonObject("raw");
+        assertFalse(raw.has("steered"));
+        assertFalse(raw.has("steerId"));
+    }
+
+    /** An empty ledger leaves every persisted row unbadged. */
+    @Test
+    public void leavesEveryLegacyRowUnbadgedWhenTheLedgerRecordsNoAttempts() {
+        JsonArray records = steeredLegacyRecords("steer-attempt-recorded");
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records);
+        assertEquals(1, messages.size());
+        assertFalse(messages.get(0).getAsJsonObject().getAsJsonObject("raw").has("steered"));
+    }
+
+    /**
+     * One visible user prompt plus its persisted UserMessage item with a client id.
+     * The item_completed record carries the attempt id the plugin sent as clientUserMessageId.
+     */
+    private static JsonArray steeredLegacyRecords(String clientId) {
+        JsonArray records = new JsonArray();
+        JsonObject sessionMeta = new JsonObject();
+        sessionMeta.addProperty("type", "session_meta");
+        JsonObject metaPayload = new JsonObject();
+        metaPayload.addProperty("id", "root-thread");
+        sessionMeta.add("payload", metaPayload);
+        records.add(sessionMeta);
+        JsonObject itemCompleted = new JsonObject();
+        itemCompleted.addProperty("type", "event_msg");
+        JsonObject itemPayload = new JsonObject();
+        itemPayload.addProperty("type", "item_completed");
+        itemPayload.addProperty("thread_id", "root-thread");
+        JsonObject item = new JsonObject();
+        item.addProperty("type", "UserMessage");
+        item.addProperty("id", "steered-row");
+        item.addProperty("client_id", clientId);
+        JsonArray content = new JsonArray();
+        JsonObject text = new JsonObject();
+        text.addProperty("type", "text");
+        text.addProperty("text", "队列一号 AAA");
+        content.add(text);
+        item.add("content", content);
+        itemPayload.add("item", item);
+        itemCompleted.add("payload", itemPayload);
+        records.add(itemCompleted);
+        JsonObject responseItem = new JsonObject();
+        responseItem.addProperty("type", "response_item");
+        JsonObject message = new JsonObject();
+        message.addProperty("type", "message");
+        message.addProperty("role", "user");
+        JsonArray messageContent = new JsonArray();
+        JsonObject inputText = new JsonObject();
+        inputText.addProperty("type", "input_text");
+        inputText.addProperty("text", "队列一号 AAA");
+        messageContent.add(inputText);
+        message.add("content", messageContent);
+        responseItem.add("payload", message);
+        records.add(responseItem);
+        return records;
+    }
+
     /** Earlier pages must follow the selected session's directory rather than the IDE project root. */
     @Test
     public void delegatesEarlierClaudePagesWithTheSessionsCustomDirectory() throws Exception {

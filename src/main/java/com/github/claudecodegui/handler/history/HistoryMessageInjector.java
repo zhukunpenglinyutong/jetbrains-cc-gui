@@ -886,8 +886,17 @@ public class HistoryMessageInjector {
      * 只统一前端注入协议，不改变 Codex 历史文件格式与标题数据来源。
      */
     public static List<JsonObject> convertCodexMessagesToFrontendBatch(JsonArray messages) {
+        return convertCodexMessagesToFrontendBatch(messages, null);
+    }
+
+    /**
+     * Same replay with a preloaded steer attempt ledger. A persisted user row whose client id is a
+     * recorded attempt keeps its steer provenance; every other row stays an ordinary prompt.
+     */
+    static List<JsonObject> convertCodexMessagesToFrontendBatch(JsonArray messages, Set<String> steerIds) {
         List<JsonObject> frontendMessages = new ArrayList<>();
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(frontendMessages::add);
+        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(
+                frontendMessages::add, message -> { }, steerIds);
         for (JsonElement element : messages) {
             if (element.isJsonObject()) {
                 accumulator.accept(element.getAsJsonObject());
@@ -985,6 +994,11 @@ public class HistoryMessageInjector {
         private final Set<String> recordedMcpCalls = new HashSet<>();
         private final Map<String, CodexKnownExecReplay.Process> processCalls = new java.util.LinkedHashMap<>();
         private final CodexRecordedImageGeneration.Lifecycle generatedImages = new CodexRecordedImageGeneration.Lifecycle();
+        // Lazily read steer attempt ids for this thread; null until a user row with a client id arrives.
+        private Set<String> steerIds;
+        // Client id of the most recent item_completed UserMessage; the visible row of that steer
+        // is the paired response_item user message, so the id travels to it.
+        private String lastUserClientId;
 
         private CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer) {
             this(consumer, message -> { });
@@ -995,6 +1009,12 @@ public class HistoryMessageInjector {
             this.usageUpdated = usageUpdated;
         }
 
+        /** Test-only entry point with a preloaded ledger, so a replay can be judged without a real home. */
+        CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer, Consumer<JsonObject> usageUpdated, Set<String> steerIds) {
+            this(consumer, usageUpdated);
+            this.steerIds = steerIds;
+        }
+
         void accept(JsonObject rawMessage) {
             this.recordNumber++;
             if ("session_meta".equals(getStringProperty(rawMessage, "type"))
@@ -1003,6 +1023,7 @@ public class HistoryMessageInjector {
             }
             JsonObject payload = getResponseItemPayload(rawMessage);
             String recordType = getStringProperty(rawMessage, "type");
+            rememberUserClientId(rawMessage);
             JsonObject lifecycle = rawMessage.has("payload") && rawMessage.get("payload").isJsonObject()
                     ? rawMessage.getAsJsonObject("payload") : null;
             if ("turn_context".equals(recordType)
@@ -1183,6 +1204,43 @@ public class HistoryMessageInjector {
                 message.getAsJsonObject("raw").addProperty("uuid", "codex-legacy:" + callId + (result ? ":result" : ""));
                 this.acceptConverted(message, record);
             }
+        }
+
+        /**
+         * Remember the client id of a persisted UserMessage item. A legacy rollout writes the
+         * steered row twice: the visible response_item user message, and an item_completed
+         * UserMessage whose client id is the attempt id the plugin sent.
+         */
+        private void rememberUserClientId(JsonObject rawMessage) {
+            if (rawMessage == null || !"event_msg".equals(getStringProperty(rawMessage, "type"))) {
+                return;
+            }
+            JsonObject payload = rawMessage.has("payload") && rawMessage.get("payload").isJsonObject()
+                    ? rawMessage.getAsJsonObject("payload") : null;
+            if (payload == null || !"item_completed".equals(getStringProperty(payload, "type"))) {
+                return;
+            }
+            JsonObject item = payload.has("item") && payload.get("item").isJsonObject()
+                    ? payload.getAsJsonObject("item") : null;
+            if (item == null || !"UserMessage".equals(getStringProperty(item, "type"))) {
+                return;
+            }
+            this.lastUserClientId = getStringProperty(item, "client_id");
+        }
+
+        /**
+         * The steer attempt id the visible user row belongs to, or null when it is an
+         * ordinary prompt. Only ids this thread's ledger recorded may be badged, so every
+         * other row stays untouched.
+         */
+        private String steerIdOf(JsonObject rawMessage) {
+            if (this.steerIds == null) {
+                this.steerIds = CodexSteerLedger.readSteerIds(this.rootThreadId);
+            }
+            if (this.steerIds.isEmpty() || this.lastUserClientId == null) {
+                return null;
+            }
+            return this.steerIds.contains(this.lastUserClientId) ? this.lastUserClientId : null;
         }
 
         private void acceptLegacy(JsonObject rawMessage) {
@@ -1372,6 +1430,14 @@ public class HistoryMessageInjector {
                         : (timestamp == null ? "record" : timestamp) + ":" + this.recordNumber;
                 String suffix = isToolOutputPayload(payload) ? ":result" : "";
                 raw.addProperty("uuid", "codex-legacy:" + identity + suffix);
+                // A steered row is persisted with the attempt id the plugin sent as
+                // clientUserMessageId, so only a recorded attempt may be badged; an
+                // unknown or missing client id stays an ordinary prompt.
+                String steerId = this.steerIdOf(rawMessage);
+                if (steerId != null) {
+                    raw.addProperty("steered", true);
+                    raw.addProperty("steerId", steerId);
+                }
             }
 
             String recordKind = getCodexUserRecordKind(rawMessage);
@@ -1529,6 +1595,8 @@ public class HistoryMessageInjector {
                 preview.processCalls.putAll(this.processCalls);
                 preview.questionCalls.addAll(this.questionCalls);
                 preview.generatedImages.copyFrom(this.generatedImages);
+                preview.steerIds = this.steerIds;
+                preview.lastUserClientId = this.lastUserClientId;
                 preview.knownExec = this.knownExec;
                 preview.execContinuation = this.execContinuation;
                 preview.pending = this.pendingMessage();
