@@ -10,7 +10,7 @@ export function isMcpInvocation(name, input) {
 }
 
 /** Shared native item projection for live streaming and persisted history. */
-export function projectCodexItemMessages(item, { threadId = null, turnId = null, authoritative = false, kind = null } = {}) {
+export function projectCodexItemMessages(item, { threadId = null, turnId = null, authoritative = false, kind = null, steerIds = null } = {}) {
   const messages = [];
   if (!item || typeof item !== 'object') return messages;
   const emit = (line) => messages.push(JSON.parse(line.slice('[MESSAGE] '.length)));
@@ -55,9 +55,16 @@ export function projectCodexItemMessages(item, { threadId = null, turnId = null,
     // Exposing them as generic tools leaves a false unfinished/error receipt.
     if (type === 'sleep' || type === 'Extension' && item.kind === 'clock.sleep') return messages;
     if (type === 'userMessage' || type === 'user_message') {
+      // A steered row is persisted with the attempt id the plugin sent as
+      // `clientUserMessageId`. Only a recorded attempt may be badged, so an
+      // unknown or missing client id stays an ordinary prompt.
+      const clientId = item.clientId ?? null;
+      const steerId = typeof clientId === 'string' && clientId && steerIds?.has?.(clientId)
+        ? clientId : null;
       emit( `[MESSAGE] ${JSON.stringify({
         type: 'user',
-        clientMessageId: item.clientId ?? null,
+        clientMessageId: clientId,
+        ...(steerId ? { steered: true, steerId } : {}),
         ...markerMeta,
         message: {
           role: 'user',

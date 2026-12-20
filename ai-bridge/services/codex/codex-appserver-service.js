@@ -33,6 +33,7 @@ import { EventEmitter } from 'node:events';
 import { setTimeout as pause } from 'node:timers/promises';
 import { dressContextForTurn } from './codex-ide-context.js';
 import { projectCodexItemMessages } from './codex-item-projection.js';
+import { recordCodexSteer } from './codex-steer-ledger.js';
 import { ASYNC_QUESTION_METHOD, normalizeAsyncQuestions, asyncQuestionAnswer, asyncQuestionDismissal }
   from './codex-async-questions.js';
 import { CodexAppServerClient, ClassifiedError } from './codex-appserver-client.js';
@@ -2358,10 +2359,16 @@ export class CodexAppServerService extends EventEmitter {
       if (attachment?.path) input.push({ type: 'localImage', path: attachment.path });
     }
     if (!input.length) return null;
+    // The attempt id travels as `clientUserMessageId`, so Codex persists the
+    // steered row with that id and a later history read can recognise it. A
+    // runtime that ignores the field persists no row, and the recorded id
+    // then simply never matches.
+    await recordCodexSteer({ threadId: targetThreadId, steerUuid, steerId: steerUuid });
     await this.client.request('turn/steer', {
       threadId: targetThreadId,
       expectedTurnId: targetTurnId,
       input,
+      ...(typeof steerUuid === 'string' && steerUuid ? { clientUserMessageId: steerUuid } : {}),
     }, { timeoutMs: this.asyncQuestionSteerTimeoutMs });
     const key = `${targetThreadId}:${targetTurnId}`;
     const steers = this.activeSteers.get(key) ?? [];
