@@ -158,6 +158,29 @@ public class HistoryMessageInjectorTest {
         }
     }
 
+    /**
+     * A reasoning row must never claim the steer badge, even when its text matches
+     * the steered row's text.
+     */
+    @Test
+    public void neverBadgesAReasoningRowWithTheSteeredText() throws Exception {
+        Path ledgerRoot = steerLedgerRoot("steer-attempt-1");
+        JsonArray records = new JsonArray();
+        records.add(sessionMetaRecord());
+        records.add(responseItemUserRecord("队列一号 AAA"));
+        records.add(userItemRecord("队列一号 AAA", "steer-attempt-1"));
+        records.add(responseItemReasoningRecord("队列一号 AAA"));
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, ledgerRoot);
+        assertEquals(2, messages.size());
+        for (JsonObject message : messages) {
+            JsonObject raw = message.getAsJsonObject().getAsJsonObject("raw");
+            if ("assistant".equals(message.getAsJsonObject().get("type").getAsString())) {
+                assertFalse(raw.has("steered"));
+                assertFalse(raw.has("steerId"));
+            }
+        }
+    }
+
     /** Only a user row may be badged; an assistant row must never claim a steer. */
     @Test
     public void neverBadgesANonUserRow() throws Exception {
@@ -185,6 +208,21 @@ public class HistoryMessageInjectorTest {
      * Builds rollout records in the order a real rollout writes them: the visible user row
      * first, then its persisted UserMessage item.
      */
+    private static JsonObject responseItemReasoningRecord(String text) {
+        JsonObject record = new JsonObject();
+        record.addProperty("type", "response_item");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "reasoning");
+        JsonArray summary = new JsonArray();
+        JsonObject entry = new JsonObject();
+        entry.addProperty("type", "summary_text");
+        entry.addProperty("text", text);
+        summary.add(entry);
+        payload.add("summary", summary);
+        record.add("payload", payload);
+        return record;
+    }
+
     private static JsonArray legacyRecords(List<SteeredRow> rows) {
         JsonArray records = new JsonArray();
         records.add(sessionMetaRecord());
