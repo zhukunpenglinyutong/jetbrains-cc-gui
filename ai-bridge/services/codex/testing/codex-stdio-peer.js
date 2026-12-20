@@ -427,6 +427,44 @@ export const SCENARIOS = {
   },
 
   /**
+   * A turn that stays running so a queued message can be steered into it.
+   *
+   * The turn keeps its terminal open until the peer is told to finish, so the
+   * test can steer first and then choose the outcome: the steer is folded into
+   * a completed turn, or the turn fails and the steer is never delivered.
+   */
+  'steer-turn': {
+    async onTurnStart(_params, ctx) {
+      ctx.steerTurnId = TURN_ID;
+      ctx.reply(ctx.currentId, { turn: { id: TURN_ID, status: 'inProgress' } });
+      ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID,
+        turn: { id: TURN_ID, status: 'inProgress' } } });
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId: TURN_ID,
+        item: { id: 'answer', type: 'agentMessage', text: 'Working on it' } } });
+    },
+    async onTurnSteer(params, ctx) {
+      if (params.expectedTurnId !== ctx.steerTurnId) {
+        ctx.replyError(ctx.currentId, { code: -32602, message: 'Expected the active turn' });
+        return;
+      }
+      const text = params.input?.[0]?.text ?? '';
+      ctx.reply(ctx.currentId, { turnId: ctx.steerTurnId });
+      // The steered message is delivered back as an agent item, so the test can
+      // prove the native turn really read it.
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId: ctx.steerTurnId,
+        item: { id: 'steer-answer', type: 'agentMessage', text: `Steered: ${text}` } } });
+      ctx.steerText = text;
+      // The script picks the turn outcome through the steered text, so one
+      // scenario covers a folded steer and a steer the turn never reads.
+      ctx.notify(turnCompleted(ctx.steerTurnId,
+        text.includes('FAIL_TURN') ? 'failed' : 'completed'));
+    },
+    async onTurnInterrupt(_params, ctx) {
+      ctx.notify(turnCompleted(ctx.steerTurnId ?? TURN_ID, 'interrupted'));
+    },
+  },
+
+  /**
    * A command-approval reverse request (numeric id) during the turn; the turn
    * terminal follows the client's decision reply.
    */

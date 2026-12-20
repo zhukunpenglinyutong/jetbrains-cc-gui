@@ -932,11 +932,24 @@ function serviceAwaitingReply(stdinData) {
   return service;
 }
 
+/**
+ * A steer refusal the host can act on.
+ *
+ * The reason is part of the steer receipt contract the webview localizes, so
+ * it must name the outcome (no live turn, dead runtime) instead of an internal
+ * error code.
+ */
+function steerRejected(reason, message) {
+  const error = new Error(message);
+  error.code = reason;
+  return error;
+}
+
 /** Control operation (bypasses queue): inject a message into the active turn. */
 export async function codexSteerPersistent(stdinData) {
   const service = getServiceOrNull(stdinData);
   if (!service) {
-    throw interactionNotPending('codex runtime is not connected for this session');
+    throw steerRejected('runtime_closed', 'codex runtime is not connected for this session');
   }
   const steerUuid = typeof stdinData?.steerUuid === 'string' && stdinData.steerUuid.trim()
     ? stdinData.steerUuid.trim() : `steer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -973,7 +986,7 @@ export async function codexSteerPersistent(stdinData) {
     throw error;
   }
   if (!steered) {
-    throw interactionNotPending('Codex has no active turn that can accept a steer');
+    throw steerRejected('no_active_turn', 'Codex has no active turn that can accept a steer');
   }
   // Terminal delivery is reported by the native turn's operationDone event;
   // the accepted done line only means `turn/steer` took the message. The

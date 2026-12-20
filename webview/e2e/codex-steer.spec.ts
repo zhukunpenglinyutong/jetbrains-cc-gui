@@ -1,0 +1,243 @@
+/**
+ * Browser coverage for the Codex steer flow in the real webview.
+ *
+ * These tests drive the shipped webview in Chromium and act on it the way a
+ * user does: a Codex turn is running, a message is queued behind it, and the
+ * steer action injects that row into the live turn. The backend is stubbed at
+ * the bridge boundary the plugin uses, and the stub answers with the same
+ * receipt shapes the Java host forwards (`onSteerReceipt`).
+ *
+ * Covered: a steer the runtime folds, a steer the runtime rejects (the row
+ * returns to the queue and can be sent again), a turn that fails or is
+ * cancelled (the row becomes undelivered and can be requeued), and several
+ * queued messages steered one after another.
+ */
+
+import { expect, test, type Page } from '@playwright/test';
+import { APP_VERSION } from '../src/version/version';
+
+type SteerRequest = { steerId: string; sessionId: string; text: string };
+type SteerWindow = Window & typeof globalThis & {
+  __steerRequests: SteerRequest[];
+  __sentMessages: string[];
+  sendToJava?: (message: string) => void;
+};
+
+/** Text currently held by the contenteditable input. */
+function editable(page: Page) {
+  return page.locator('.input-editable');
+}
+
+/** Submits while the chat is busy so the message lands in the queue. */
+async function queueMessage(page: Page, text: string) {
+  await editable(page).fill(text);
+  await editable(page).press('Enter');
+  await expect(page.locator('.message-queue')).toContainText(text);
+}
+
+/** Starts a Codex turn and advertises that it can accept a steer. */
+async function startCodexTurn(page: Page, sessionId = 'codex-session') {
+  await page.evaluate((id) => {
+    window.setSessionId!(id);
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'Question' }]));
+    window.showLoading!('true');
+    window.onStreamStart!();
+    window.onSteerCapabilities!(JSON.stringify({ sessionId: id, steer: true }));
+    window.onContentDelta!('Working');
+  }, sessionId);
+  await expect(page.locator('.message .message-content')).toHaveText(['Question', 'Working']);
+}
+
+/**
+ * Steers one queued row and returns the request the webview sent.
+ *
+ * Every in-flight attempt owns one pending badge, so the badge count grows
+ * with each steer instead of staying at one.
+ */
+async function steerRow(page: Page, text: string): Promise<SteerRequest> {
+  const before = await page.locator('.message-steer-badge-pending').count();
+  await page.locator('.message-queue-item').filter({ hasText: text })
+    .locator('.message-queue-steer').click();
+  await expect(page.locator('.message-steer-badge-pending')).toHaveCount(before + 1);
+  const requests = await page.evaluate(() => (window as SteerWindow).__steerRequests);
+  const request = requests[requests.length - 1];
+  expect(request.steerId).toBeTruthy();
+  return request;
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript((appVersion) => {
+    localStorage.setItem('lastSeenChangelogVersion', appVersion);
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'codex',
+      codexModel: 'gpt-5-codex',
+      codexPermissionMode: 'default',
+    }));
+
+    const bridge = window as SteerWindow;
+    bridge.__steerRequests = [];
+    bridge.__sentMessages = [];
+    bridge.sendToJava = (message) => {
+      if (message.startsWith('steer_message:')) {
+        bridge.__steerRequests.push(JSON.parse(message.slice('steer_message:'.length)));
+      }
+      if (message.startsWith('send_message:')) {
+        bridge.__sentMessages.push(JSON.parse(message.slice('send_message:'.length)).text);
+      }
+      if (message.startsWith('send_message_with_attachments:')) {
+        bridge.__sentMessages.push(JSON.parse(message.slice('send_message_with_attachments:'.length)).text);
+      }
+      if (message.startsWith('get_dependency_status:')) {
+        setTimeout(() => {
+          window.updateDependencyStatus?.(JSON.stringify({
+            'claude-sdk': { status: 'installed', meetsMinimumVersion: true },
+            'codex-sdk': { status: 'installed', meetsMinimumVersion: true },
+          }));
+        }, 0);
+      }
+    };
+  }, APP_VERSION);
+
+  await page.goto('/');
+  await expect(editable(page)).toBeVisible();
+  await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
+  await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
+});
+
+test('a steer the Codex runtime folds leaves the queue and marks the row as inserted', async ({ page }) => {
+  await startCodexTurn(page);
+  await queueMessage(page, 'Use B');
+
+  const request = await steerRow(page, 'Use B');
+  expect(request.text).toBe('Use B');
+  expect(request.sessionId).toBe('codex-session');
+
+  // The queue row is settled by the receipt, and the transcript shows it.
+  await page.evaluate((steerId) => {
+    window.onSteerReceipt!(JSON.stringify({
+      steerId, sessionId: 'codex-session', status: 'folded', atResult: false,
+    }));
+  }, request.steerId);
+
+  await expect(page.locator('.message-queue-item')).toHaveCount(0);
+  await expect(page.locator('.message-steer-badge-delivered')).toHaveCount(1);
+  await expect(page.locator('.message .message-content')).toHaveText(['Question', 'Working', 'Use B']);
+  expect(await page.evaluate(() => (window as SteerWindow).__sentMessages)).toEqual([]);
+});
+
+test('a steer the Codex runtime rejects returns the row to the queue so it can be sent again', async ({ page }) => {
+  await startCodexTurn(page);
+  await queueMessage(page, 'Rejected steer');
+
+  const request = await steerRow(page, 'Rejected steer');
+  await page.evaluate((steerId) => {
+    window.onSteerReceipt!(JSON.stringify({
+      steerId, sessionId: 'codex-session', status: 'rejected', reason: 'no_active_turn',
+    }));
+  }, request.steerId);
+
+  // The row is back as a normal queued row and never auto-sent.
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  await expect(page.locator('.message-queue-item')).toContainText('Rejected steer');
+  await expect(page.locator('.message-steer-badge-pending')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as SteerWindow).__sentMessages)).toEqual([]);
+
+  // The toast explains the refusal.
+  await expect(page.locator('.toast-container')).toContainText('running turn');
+});
+
+test('a turn that fails leaves the steered row undelivered and requeueable', async ({ page }) => {
+  await startCodexTurn(page);
+  await queueMessage(page, 'Doomed steer');
+
+  const request = await steerRow(page, 'Doomed steer');
+  await page.evaluate((steerId) => {
+    window.onSteerReceipt!(JSON.stringify({
+      steerId, sessionId: 'codex-session', status: 'undelivered', reason: 'turn_failed',
+    }));
+  }, request.steerId);
+
+  // The row stays visible as a failed steer and offers the explicit requeue.
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  await expect(page.locator('.message-queue-item-steered-failed')).toHaveCount(1);
+  await expect(page.locator('.message-queue-requeue')).toHaveCount(1);
+  await expect(page.locator('.message-steer-badge-pending')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as SteerWindow).__sentMessages)).toEqual([]);
+
+  // Requeue asks for confirmation, then puts the row back into the queue.
+  await page.locator('.message-queue-requeue').click();
+  await expect(page.locator('.confirm-dialog')).toBeVisible();
+  await page.locator('.confirm-dialog button.confirm-button, .confirm-dialog .btn-primary').first().click();
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  await expect(page.locator('.message-queue-item-steered-failed')).toHaveCount(0);
+});
+
+test('a cancelled turn leaves the steered row undelivered as well', async ({ page }) => {
+  await startCodexTurn(page);
+  await queueMessage(page, 'Cancelled steer');
+
+  const request = await steerRow(page, 'Cancelled steer');
+  await page.evaluate((steerId) => {
+    window.onSteerReceipt!(JSON.stringify({
+      steerId, sessionId: 'codex-session', status: 'undelivered', reason: 'cancelled',
+    }));
+  }, request.steerId);
+
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  await expect(page.locator('.message-queue-item-steered-failed')).toHaveCount(1);
+  await expect(page.locator('.message-queue-requeue')).toHaveCount(1);
+});
+
+test('several queued messages are steered one after another and settle independently', async ({ page }) => {
+  await startCodexTurn(page);
+  await queueMessage(page, 'First steer');
+  await queueMessage(page, 'Second steer');
+  await queueMessage(page, 'Third steer');
+
+  await expect(page.locator('.message-queue-item')).toHaveCount(3);
+
+  const first = await steerRow(page, 'First steer');
+  const second = await steerRow(page, 'Second steer');
+  const third = await steerRow(page, 'Third steer');
+
+  expect(first.steerId).not.toBe(second.steerId);
+  expect(second.steerId).not.toBe(third.steerId);
+  const requests = await page.evaluate(() => (window as SteerWindow).__steerRequests);
+  expect(requests).toHaveLength(3);
+
+  // Each attempt settles on its own receipt.
+  await page.evaluate((steerId) => {
+    window.onSteerReceipt!(JSON.stringify({
+      steerId, sessionId: 'codex-session', status: 'folded', atResult: false,
+    }));
+  }, first.steerId);
+  await page.evaluate((steerId) => {
+    window.onSteerReceipt!(JSON.stringify({
+      steerId, sessionId: 'codex-session', status: 'rejected', reason: 'no_active_turn',
+    }));
+  }, second.steerId);
+  await page.evaluate((steerId) => {
+    window.onSteerReceipt!(JSON.stringify({
+      steerId, sessionId: 'codex-session', status: 'undelivered', reason: 'turn_failed',
+    }));
+  }, third.steerId);
+
+  // The folded row is gone, the rejected row is queued again, the failed row
+  // stays as a failed steer.
+  await expect(page.locator('.message-queue-item')).toHaveCount(2);
+  await expect(page.locator('.message-queue-item-steered-failed')).toHaveCount(1);
+  await expect(page.locator('.message-steer-badge-delivered')).toHaveCount(1);
+});
+
+test('the steer action is hidden when the runtime cannot accept a steer', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId!('codex-no-steer');
+    window.showLoading!('true');
+    window.onStreamStart!();
+    window.onSteerCapabilities!(JSON.stringify({ sessionId: 'codex-no-steer', steer: false }));
+  });
+  await queueMessage(page, 'Cannot steer');
+
+  await expect(page.locator('.message-queue-item')).toHaveCount(1);
+  await expect(page.locator('.message-queue-steer')).toHaveCount(0);
+});

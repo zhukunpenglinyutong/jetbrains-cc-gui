@@ -163,6 +163,15 @@ public class CodexSDKBridge extends BaseSDKBridge {
             JsonObject receipt = new JsonObject();
             if (data.has("sessionId") && !data.get("sessionId").isJsonNull()) {
                 receipt.add("sessionId", data.get("sessionId"));
+            } else {
+                // The service can only attribute a receipt when the steer
+                // carried a session id. Fill the gap from the same resolver
+                // the dispatch used, so an anonymous steer still reaches the
+                // window instead of being dropped as unattributable.
+                String resolvedSessionId = steerSessionIdResolver.get();
+                if (resolvedSessionId != null && !resolvedSessionId.isBlank()) {
+                    receipt.addProperty("sessionId", resolvedSessionId);
+                }
             }
             JsonObject payload = data.has("payload") && data.get("payload").isJsonObject()
                     ? data.getAsJsonObject("payload") : new JsonObject();
