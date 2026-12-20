@@ -541,6 +541,20 @@ describe('steerCallbacks state machine', () => {
     expect(hook.result.current.messages[0].steerUnconfirmed).toBe(true);
   });
 
+  it('marks a Codex row unconfirmed when the turn ends before a receipt', () => {
+    // The turn ended and the CLI never confirmed the insertion. The row must
+    // not claim it was inserted.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('turn ended'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+
+    act(() => { harness.steer.settleUnsettledAtStreamEnd(); });
+
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
+    expect(hook.result.current.queue.queue).toHaveLength(1);
+  });
+
   it('lets a late fold upgrade an unconfirmed row to confirmed', () => {
     // The backstop is not the last word: a real fold receipt still arrives.
     const { harness, hook } = renderSteer({ provider: 'codex' });
