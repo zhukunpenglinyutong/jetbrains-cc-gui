@@ -679,7 +679,8 @@ public class HistoryMessageInjector {
         }
 
         CodexTurnPageCollector turnCollector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept);
+        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept,
+                message -> { }, sessionId);
         CodexHistoryPage page = new CodexHistoryPage();
         page.rawRecordCount = reader.forEachSessionMessage(sessionId, rawMessage -> {
             extractSessionMeta(rawMessage, page);
@@ -700,7 +701,8 @@ public class HistoryMessageInjector {
                                                    Integer beforeTurn,
                                                    int pageSize) {
         CodexTurnPageCollector turnCollector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept);
+        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept,
+                message -> { });
         CodexHistoryPage page = new CodexHistoryPage();
         page.rawRecordCount = messages.size();
         for (JsonElement element : messages) {
@@ -717,7 +719,8 @@ public class HistoryMessageInjector {
                                                         Integer beforeTurn, int pageSize,
                                                         BooleanSupplier active) throws IOException {
         CodexTurnPageCollector collector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(collector::accept);
+        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(collector::accept,
+                message -> { }, sessionId);
         CodexHistoryPage page = new CodexHistoryPage();
         Path file = reader.resolveSessionFile(sessionId);
         long size = Files.size(file);
@@ -893,10 +896,10 @@ public class HistoryMessageInjector {
      * Same replay with a preloaded steer attempt ledger. A persisted user row whose client id is a
      * recorded attempt keeps its steer provenance; every other row stays an ordinary prompt.
      */
-    static List<JsonObject> convertCodexMessagesToFrontendBatch(JsonArray messages, Set<String> steerIds) {
+    static List<JsonObject> convertCodexMessagesToFrontendBatch(JsonArray messages, Path steerLedgerRoot) {
         List<JsonObject> frontendMessages = new ArrayList<>();
         CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(
-                frontendMessages::add, message -> { }, steerIds);
+                frontendMessages::add, message -> { }, steerLedgerRoot);
         for (JsonElement element : messages) {
             if (element.isJsonObject()) {
                 accumulator.accept(element.getAsJsonObject());
@@ -974,6 +977,8 @@ public class HistoryMessageInjector {
 
     static final class CodexFrontendMessageAccumulator {
         private static final long MAX_REPLAY_BYTES = 8L * 1024 * 1024;
+        // How many visible user rows stay available for a steer item to be bound to.
+        private static final int VISIBLE_USER_ROW_WINDOW = 64;
         private final Consumer<JsonObject> consumer;
         private final Consumer<JsonObject> usageUpdated;
         private JsonObject pending;
@@ -996,9 +1001,19 @@ public class HistoryMessageInjector {
         private final CodexRecordedImageGeneration.Lifecycle generatedImages = new CodexRecordedImageGeneration.Lifecycle();
         // Lazily read steer attempt ids for this thread; null until a user row with a client id arrives.
         private Set<String> steerIds;
-        // Client id of the most recent item_completed UserMessage; the visible row of that steer
-        // is the paired response_item user message, so the id travels to it.
-        private String lastUserClientId;
+        // The .codemoss root the steer ledger is read from; null means the real home.
+        private Path steerLedgerRoot;
+        // The thread the caller loads; a page read by byte range may not carry session_meta,
+        // and the steer ledger is keyed by the thread id.
+        private String threadIdHint;
+        // The visible user rows of this thread, in file order. A legacy rollout writes a steered
+        // row twice: the visible response_item user message, and an item_completed UserMessage
+        // whose client id is the attempt id the plugin sent. The visible row comes FIRST, so the
+        // badge is stamped when the persisted item arrives and is bound to the row by its own
+        // text, never to a neighbouring row.
+        private final List<JsonObject> visibleUserRows = new ArrayList<>();
+        // The persisted UserMessage items of this thread, in file order.
+        private final List<JsonObject> persistedUserItems = new ArrayList<>();
 
         private CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer) {
             this(consumer, message -> { });
@@ -1009,10 +1024,20 @@ public class HistoryMessageInjector {
             this.usageUpdated = usageUpdated;
         }
 
-        /** Test-only entry point with a preloaded ledger, so a replay can be judged without a real home. */
-        CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer, Consumer<JsonObject> usageUpdated, Set<String> steerIds) {
+        /** The thread the caller loads, used when a page carries no session_meta record. */
+        CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer, Consumer<JsonObject> usageUpdated, String threadIdHint) {
             this(consumer, usageUpdated);
-            this.steerIds = steerIds;
+            this.threadIdHint = threadIdHint;
+        }
+
+        /**
+         * Test-only entry point that reads the steer ledger from a given root, so a replay can
+         * be judged without touching the developer's real home.
+         */
+        CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer, Consumer<JsonObject> usageUpdated, Path steerLedgerRoot) {
+            this(consumer, usageUpdated);
+            this.steerLedgerRoot = steerLedgerRoot;
+            this.threadIdHint = "root-thread";
         }
 
         void accept(JsonObject rawMessage) {
@@ -1207,9 +1232,10 @@ public class HistoryMessageInjector {
         }
 
         /**
-         * Remember the client id of a persisted UserMessage item. A legacy rollout writes the
-         * steered row twice: the visible response_item user message, and an item_completed
-         * UserMessage whose client id is the attempt id the plugin sent.
+         * Record a persisted UserMessage item. A legacy rollout writes a steered row twice: the
+         * visible response_item user message, and an item_completed UserMessage whose client id
+         * is the attempt id the plugin sent. The item is kept whole so its own text and client id
+         * stay together.
          */
         private void rememberUserClientId(JsonObject rawMessage) {
             if (rawMessage == null || !"event_msg".equals(getStringProperty(rawMessage, "type"))) {
@@ -1225,22 +1251,99 @@ public class HistoryMessageInjector {
             if (item == null || !"UserMessage".equals(getStringProperty(item, "type"))) {
                 return;
             }
-            this.lastUserClientId = getStringProperty(item, "client_id");
+            this.persistedUserItems.add(item);
+            this.stampSteerBadge(item);
         }
 
         /**
-         * The steer attempt id the visible user row belongs to, or null when it is an
-         * ordinary prompt. Only ids this thread's ledger recorded may be badged, so every
-         * other row stays untouched.
+         * Stamp the steer badge on the visible user row this persisted item belongs to.
+         *
+         * <p>The rollout writes the visible row before its persisted item, so the badge can
+         * only be decided once the item arrives. The row is bound by its own text, and only
+         * when exactly one visible row carries that text: two rows with the same text would
+         * otherwise let one row steal the other's attempt id.
          */
-        private String steerIdOf(JsonObject rawMessage) {
-            if (this.steerIds == null) {
-                this.steerIds = CodexSteerLedger.readSteerIds(this.rootThreadId);
+        private void stampSteerBadge(JsonObject item) {
+            String clientId = getStringProperty(item, "client_id");
+            if (clientId == null || clientId.isBlank()) {
+                return;
             }
-            if (this.steerIds.isEmpty() || this.lastUserClientId == null) {
+            String itemText = persistedUserItemText(item);
+            if (itemText == null) {
+                return;
+            }
+            JsonObject match = null;
+            int matches = 0;
+            for (JsonObject row : this.visibleUserRows) {
+                JsonObject rowRaw = row.getAsJsonObject("raw");
+                if (rowRaw != null && rowRaw.has("steered")) {
+                    continue;
+                }
+                String rowText = getStringProperty(row, "content");
+                if (rowText == null || !rowText.equals(itemText)) {
+                    continue;
+                }
+                matches++;
+                if (matches == 1) {
+                    match = row;
+                }
+            }
+            if (matches != 1 || match == null) {
+                return;
+            }
+            Set<String> recorded = this.recordedSteerIds();
+            if (recorded == null || !recorded.contains(clientId)) {
+                return;
+            }
+            JsonObject rowRaw = match.getAsJsonObject("raw");
+            if (rowRaw == null) {
+                return;
+            }
+            rowRaw.addProperty("steered", true);
+            rowRaw.addProperty("steerId", clientId);
+        }
+
+        /**
+         * The text of a persisted UserMessage item, used to bind an item to its visible row.
+         */
+        private static String persistedUserItemText(JsonObject item) {
+            if (item == null || !item.has("content") || !item.get("content").isJsonArray()) {
                 return null;
             }
-            return this.steerIds.contains(this.lastUserClientId) ? this.lastUserClientId : null;
+            StringBuilder text = new StringBuilder();
+            for (JsonElement block : item.getAsJsonArray("content")) {
+                if (!block.isJsonObject()) {
+                    continue;
+                }
+                String blockText = getStringProperty(block.getAsJsonObject(), "text");
+                if (blockText == null) {
+                    continue;
+                }
+                if (text.length() > 0) {
+                    text.append('\n');
+                }
+                text.append(blockText);
+            }
+            return text.length() == 0 ? null : text.toString();
+        }
+
+        /**
+         * The steer attempt ids recorded for this thread, or null while the thread is still
+         * unknown.
+         *
+         * <p>A page read by byte range can start after the session_meta record, so the thread
+         * id may still be missing. Nothing is cached in that case: the ids are read again once
+         * the thread is known, instead of remembering an empty set for the whole page.
+         */
+        private Set<String> recordedSteerIds() {
+            String threadId = this.rootThreadId != null ? this.rootThreadId : this.threadIdHint;
+            if (threadId == null) {
+                return null;
+            }
+            if (this.steerIds == null) {
+                this.steerIds = CodexSteerLedger.readSteerIds(threadId, this.steerLedgerRoot);
+            }
+            return this.steerIds;
         }
 
         private void acceptLegacy(JsonObject rawMessage) {
@@ -1414,6 +1517,16 @@ public class HistoryMessageInjector {
             if (incoming == null) {
                 return;
             }
+            // A visible user row is the half a steer is written as; its persisted item arrives
+            // later and stamps the badge on this very row.
+            if (isUserMessage(incoming)) {
+                this.visibleUserRows.add(incoming);
+                // A persisted item follows its own visible row, so only the recent rows can
+                // still be waiting for their item.
+                while (this.visibleUserRows.size() > VISIBLE_USER_ROW_WINDOW) {
+                    this.visibleUserRows.remove(0);
+                }
+            }
             if (callId != null && "function_call".equals(payloadType)) {
                 this.legacyFunctionCalls.put(callId, incoming);
             }
@@ -1430,14 +1543,6 @@ public class HistoryMessageInjector {
                         : (timestamp == null ? "record" : timestamp) + ":" + this.recordNumber;
                 String suffix = isToolOutputPayload(payload) ? ":result" : "";
                 raw.addProperty("uuid", "codex-legacy:" + identity + suffix);
-                // A steered row is persisted with the attempt id the plugin sent as
-                // clientUserMessageId, so only a recorded attempt may be badged; an
-                // unknown or missing client id stays an ordinary prompt.
-                String steerId = this.steerIdOf(rawMessage);
-                if (steerId != null) {
-                    raw.addProperty("steered", true);
-                    raw.addProperty("steerId", steerId);
-                }
             }
 
             String recordKind = getCodexUserRecordKind(rawMessage);
@@ -1596,7 +1701,10 @@ public class HistoryMessageInjector {
                 preview.questionCalls.addAll(this.questionCalls);
                 preview.generatedImages.copyFrom(this.generatedImages);
                 preview.steerIds = this.steerIds;
-                preview.lastUserClientId = this.lastUserClientId;
+                preview.steerLedgerRoot = this.steerLedgerRoot;
+                preview.threadIdHint = this.threadIdHint;
+                preview.persistedUserItems.addAll(this.persistedUserItems);
+                preview.visibleUserRows.addAll(this.visibleUserRows);
                 preview.knownExec = this.knownExec;
                 preview.execContinuation = this.execContinuation;
                 preview.pending = this.pendingMessage();
