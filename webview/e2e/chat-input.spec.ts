@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { APP_VERSION } from '../src/version/version';
 import { projectCodexItemMessages } from '../../ai-bridge/services/codex/codex-item-projection.js';
@@ -195,6 +195,89 @@ async function openChat(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => openChat(page));
+
+// A block can contain several bidi paragraphs. Its computed direction alone
+// cannot tell us where Chromium placed the text or its final punctuation.
+async function expectRtlLine(container: Locator, line: string) {
+  await expect(container).toContainText(line);
+  const layout = await container.evaluate((element, text) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const start = node.textContent!.indexOf(text);
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const first = range.getBoundingClientRect();
+      range.setStart(node, start + text.length - 1);
+      range.setEnd(node, start + text.length);
+      const last = range.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return {
+        startsOnRight: first.right > box.left + box.width / 2,
+        punctuationOnLeft: last.right <= first.left,
+      };
+    }
+  }, line);
+  expect(layout).toEqual({ startsOnRight: true, punctuationOnLeft: true });
+}
+
+test('RTL lines keep their punctuation in a mixed draft and sent message', async ({ page }) => {
+  const editable = page.locator('.input-editable');
+  const first = 'Please check the following error.';
+  const second = 'لطفاً بررسی کنید.';
+  await editable.fill(first);
+  await editable.press('Shift+Enter');
+  await page.keyboard.insertText(second);
+  await expectRtlLine(editable, second);
+  await editable.press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual([first + '\n' + second]);
+  await expectRtlLine(page.locator('.message.user .plain-text-content'), second);
+});
+
+test('a leading file reference stays LTR without changing RTL prose', async ({ page }) => {
+  const editable = page.locator('.input-editable');
+  const line = 'را بررسی کنید.';
+  const message = '@/src/app.ts#L42 ' + line + '\nPlease check the following error in the server logs.';
+  await editable.fill(message);
+  await expect(editable.locator('.file-tag')).toHaveCSS('direction', 'ltr');
+  await expectRtlLine(editable, line);
+  await editable.press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual([message]);
+  const bubble = page.locator('.message.user .plain-text-content');
+  await expect(bubble.locator('a.file-link')).toHaveAttribute('href', '/src/app.ts:42');
+  await expectRtlLine(bubble, line);
+});
+
+test('RTL text follows each Markdown paragraph, list item and table cell', async ({ page }) => {
+  const line = 'این خطا در نسخه 2.0 رفع شد.';
+  const content = [
+    '## Result\n' + line,
+    '## Result\n\n' + line,
+    'Status  \nשלום עולם!',
+    '/src/app.ts را بررسی کنید.',
+    'Status:\n- تحقق من النتيجة!\n- Run tests',
+    '| Name | Value |\n| --- | --- |\n| Error | خطا رخ داد. |',
+    '```js\nconst x = 1;\n```\n`npm install` را اجرا کنید.',
+  ].join('\n\n');
+  await page.evaluate(text => window.updateMessages!(JSON.stringify([
+    { type: 'assistant', content: text, raw: { message: { content: [{ type: 'text', text }] } } },
+  ])), content);
+
+  const reply = page.locator('.message.assistant .markdown-content');
+  const paragraphs = reply.locator('p').filter({ hasText: line });
+  await expectRtlLine(paragraphs.nth(0), line);
+  await expectRtlLine(paragraphs.nth(1), line);
+  await expect(reply.locator('h2').first()).toHaveCSS('direction', 'ltr');
+  await expectRtlLine(reply.locator('p').filter({ has: page.locator('br') }), 'שלום עולם!');
+  await expectRtlLine(reply.locator('p').filter({ has: page.locator('a.file-link') }), 'را بررسی کنید.');
+  await expect(reply.locator('li').first()).toHaveCSS('direction', 'rtl');
+  await expect(reply.locator('li').last()).toHaveCSS('direction', 'ltr');
+  await expectRtlLine(reply.locator('td').last(), 'خطا رخ داد.');
+  await expect(reply.locator('pre')).toHaveCSS('direction', 'ltr');
+  await expect(reply.locator('p code')).toHaveCSS('direction', 'ltr');
+  await expectRtlLine(reply.locator('p').last(), 'را اجرا کنید.');
+});
 
 test('keeps reordered history isolated in two windows sharing a session id', async ({ page, context }) => {
   const second = await context.newPage();

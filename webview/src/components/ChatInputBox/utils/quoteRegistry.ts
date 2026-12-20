@@ -96,6 +96,7 @@ export function quotePreview(text: string, maxLength = 40): string {
 export function createQuoteChipElement(id: string, entry: QuoteEntry): HTMLElement {
   const chip = document.createElement('span');
   chip.className = 'quote-tag has-tooltip';
+  chip.dir = 'auto';
   chip.setAttribute('contenteditable', 'false');
   chip.setAttribute('data-quote-id', id);
   chip.setAttribute('data-tooltip', entry.text);

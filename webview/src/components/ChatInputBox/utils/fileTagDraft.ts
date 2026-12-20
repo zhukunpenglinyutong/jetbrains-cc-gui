@@ -17,7 +17,7 @@ function fileChip({ displayPath, absolutePath }: FileTagSpan): string {
   const name = path.split(/[/\\]/).pop() || path;
   const tooltip = absolutePath.endsWith(suffix) ? absolutePath : absolutePath + suffix;
   return [
-    `<span class="file-tag has-tooltip" contenteditable="false" data-file-path="${escapeHtml(displayPath)}"`,
+    `<span class="file-tag has-tooltip" dir="ltr" contenteditable="false" data-file-path="${escapeHtml(displayPath)}"`,
     ` data-absolute-path="${escapeHtml(absolutePath)}" data-tooltip="${escapeHtml(tooltip)}">`,
     `<span class="file-tag-icon">${fileIcon(path, name)}</span>`,
     `<span class="file-tag-text">${escapeHtml(name)}</span>`,
