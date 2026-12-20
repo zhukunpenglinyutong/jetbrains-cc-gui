@@ -1473,11 +1473,13 @@ describe('preserveLatestMessagesOnShrink', () => {
     )).toEqual([...snapshotWithToolResult, after]);
 
     // A closed segment ending with a trailing tool_result still separates the next assistant.
+    const localQuestion = makeUserMsg('question', { timestamp: '2024-01-01T00:00:00.000Z' });
+    const snapshotQuestion = makeUserMsg('question', { timestamp: '2024-01-01T00:00:00.001Z' });
     expect(preserveLatestMessagesOnShrink(
-      [makeUserMsg('question'), closedToolCall, toolResult, after],
-      [makeUserMsg('question'), closedToolCall, clonedToolResult],
+      [localQuestion, closedToolCall, toolResult, after],
+      [snapshotQuestion, closedToolCall, clonedToolResult],
       'claude',
-    )).toEqual([makeUserMsg('question'), closedToolCall, clonedToolResult, after]);
+    )).toEqual([snapshotQuestion, closedToolCall, clonedToolResult, after]);
   });
 
   it('retains intermediate tool_result rows when restoring a same-segment continuation', () => {
