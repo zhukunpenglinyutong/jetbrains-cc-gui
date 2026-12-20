@@ -1,5 +1,5 @@
 import type { ClaudeMessage } from '../../types';
-import { isSteeredUserMessage, isToolResultOnlyUserMessage } from '../../utils/turnScope';
+import { isCompactionRow, isSteeredUserMessage, isToolResultOnlyUserMessage } from '../../utils/turnScope';
 import { assistantBoundary, savedBlockCount, splitAssistant } from '../../utils/steerTranscript';
 import { getSteerIdOfMessage, isWebviewOnlySteerRow } from './messageSync';
 
@@ -11,7 +11,9 @@ function savedReplies(history: ClaudeMessage[], end: number, localIds: Map<strin
   const rows: ClaudeMessage[] = [];
   for (let i = end - 1; i >= 0; i--) {
     const row = history[i];
+    if (isCompactionRow(row)) break;
     if (row.type === 'assistant') {
+      if (row.__compactClosed) break;
       rows.push(row);
     } else if (row.type === 'user' && !isToolResultOnlyUserMessage(row)
       && !(isSteeredUserMessage(row) && localIds.has(getSteerIdOfMessage(row) ?? ''))) {
@@ -36,6 +38,7 @@ function rebaseBubbles(previous: ClaudeMessage[], index: number, cut: Boundary):
     result[i] = {
       ...row,
       steerBoundary: {
+        ...boundary,
         text: boundary.text.slice(cut.text.length),
         blockCount: Math.max(0, boundary.blockCount - cut.blockCount),
       },

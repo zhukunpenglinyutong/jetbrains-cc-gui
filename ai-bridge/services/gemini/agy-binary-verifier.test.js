@@ -319,3 +319,26 @@ test('verifyAgyBinary versionOnly skips the --help probe', () => {
   assert.equal(result.version, '1.1.22');
   assert.equal(probes.length, 1);
 });
+
+test('verifyAgyBinary disables agy auto-update with "true" on both --version and --help probes', () => {
+  const callerEnv = { agy_cli_disable_auto_update: '1', PATH: process.env.PATH };
+  const capturedEnvs = [];
+  const result = verifyAgyBinary(process.execPath, {
+    env: callerEnv,
+    spawnSyncFn: (_file, args, options) => {
+      capturedEnvs.push(options.env);
+      if (args[0] === '--version') {
+        return { status: 0, stdout: '1.1.22\n', stderr: '', error: null };
+      }
+      return { status: 0, stdout: REAL_AGY_HELP, stderr: '', error: null };
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(capturedEnvs.length, 2);
+  for (const env of capturedEnvs) {
+    assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+    assert.equal(env.agy_cli_disable_auto_update, undefined);
+  }
+  assert.equal(callerEnv.agy_cli_disable_auto_update, '1', 'must not mutate caller env');
+});

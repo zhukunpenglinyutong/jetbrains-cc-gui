@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { MutableRefObject } from 'react';
 import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { makeQuoteToken, pruneQuoteRegistry, registerQuote } from '../../../components/ChatInputBox/utils/quoteRegistry';
 import { useMessageQueue } from '../../useMessageQueue';
 import { registerSteerCallbacks, STEER_TTL_MS } from '../registerCallbacks/steerCallbacks';
 import type { SteerFoldedInfo, SteerQueueApi, SteerSenderApi } from '../registerCallbacks/steerCallbacks';
@@ -302,14 +303,16 @@ describe('steerCallbacks state machine', () => {
     const { harness, hook } = renderSteer();
     let id = '';
     act(() => {
-      id = hook.result.current.queue.enqueue('look at this', [
+      id = hook.result.current.queue.enqueue('look at this ' + makeQuoteToken(registerQuote('quoted text')), [
         { id: 'att-1', fileName: 'a.png', mediaType: 'image/png', data: 'AAAA' },
       ] as any);
     });
 
+    pruneQuoteRegistry(new Set());
     act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('started'); });
 
     const bubble = hook.result.current.messages[0];
+    expect(bubble.content).toBe('look at this > quoted text');
     const raw = bubble.raw as any;
     expect(Array.isArray(raw?.message?.content)).toBe(true);
     expect(raw.message.content[0]).toMatchObject({
@@ -412,7 +415,7 @@ describe('steerCallbacks state machine', () => {
     });
     act(() => { hook.result.current.setLoading(false); });
 
-    expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued', undefined);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued', undefined, {});
     // A delivered steer row is removed; only steering / failed rows remain.
     expect(hook.result.current.queue.queue.map(item => item.content)).toEqual(['steering', 'failed']);
   });

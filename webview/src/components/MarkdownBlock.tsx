@@ -680,6 +680,16 @@ function renderFullMarkdownHtml(
     });
 
     linkifyHtml(doc.body, linkifyCapabilities);
+    // A path or URL can start an RTL sentence. Keep authored link labels in the prose.
+    doc.querySelectorAll('a[data-linkify]').forEach((anchor) => {
+      if (anchor.textContent === anchor.getAttribute('href')) anchor.setAttribute('dir', 'ltr');
+    });
+
+    // One streaming block can contain several independent Markdown elements.
+    // Leave nested prose visible to dir=auto on its list item, quote or table
+    // so markers, borders and columns follow the first text inside them.
+    doc.body.querySelectorAll(':scope > :is(p, h1, h2, h3, h4, h5, h6), li, blockquote, table')
+      .forEach((el) => el.setAttribute('dir', 'auto'));
     if (rawHtml.includes('<img')) prepareLocalImages(doc);
 
     return doc.body.innerHTML.trim();

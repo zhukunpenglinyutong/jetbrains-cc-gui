@@ -89,6 +89,24 @@
     "optional": "Opcional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "Recuperação da fila",
+      "retrying": "Tentando fazer o backup novamente…",
+      "paused": "Envio pausado · {{count}} na fila",
+      "review": "Para revisar · {{count}}",
+      "error": "As alterações na fila ainda não foram salvas no backup",
+      "retry": "Tentar backup novamente",
+      "available": "Sem enviar · {{count}}",
+      "restore": "Restaurar na fila",
+      "discard": "Descartar backup",
+      "discardConfirm": "Descartar todas as mensagens do backup, inclusive as que aguardam revisão? Esta ação não pode ser desfeita.",
+      "removeConfirm": "Remover esta mensagem do backup? Esta ação não pode ser desfeita.",
+      "resume": "Retomar envio",
+      "uncertain": "Envio não confirmado. Confira o histórico antes de reenviar",
+      "damaged": "Anexo indisponível. O backup foi mantido",
+      "requeue": "Recolocar na fila",
+      "remove": "Remover"
+    },
     "sendMessage": "Enviar mensagem para {{provider}}",
     "createNewSession": "Criar Nova Sessão",
     "confirmNewSession": "A sessão atual possui mensagens. Tem certeza que deseja criar uma nova sessão?",
@@ -187,6 +205,8 @@
     "disabled": "Desativado",
     "sdkNotInstalled": "O SDK de {{provider}} não está instalado. Por favor, instale o SDK para iniciar o chat.",
     "codexUltraCapabilitiesLoading": "Verificando a disponibilidade do Ultra. Tente enviar novamente após o carregamento do modelo.",
+    "claudeCapabilitiesLoading": "Mensagem na fila. Ela será enviada automaticamente quando as configurações do modelo forem carregadas.",
+    "claudeCapabilitiesFailed": "Não foi possível carregar as configurações do modelo. Sua mensagem continua na fila.",
     "codexUltraCapabilitiesUnavailable": "Não foi possível verificar a disponibilidade do Ultra. Recarregue os modelos ou escolha outro nível de esforço.",
     "sessionTransitionTakingLonger": "A mudança de sessão está demorando mais que o esperado. Você pode tentar abri-la novamente; as mensagens na fila estão pausadas.",
     "sessionTransitionInProgress": "Uma mudança de sessão já está em andamento. Aguarde um momento.",

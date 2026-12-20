@@ -7,11 +7,9 @@ import AskUserQuestionDialog from './AskUserQuestionDialog';
 import PlanApprovalDialog from './PlanApprovalDialog';
 import RewindDialog from './RewindDialog';
 import RewindSelectDialog, { type RewindableMessage } from './RewindSelectDialog';
-import ChangelogDialog from './ChangelogDialog';
 import CustomModelDialog from './settings/CustomModelDialog';
 import { usePluginModels } from './settings/hooks/usePluginModels';
 import { STORAGE_KEYS } from '../types/provider';
-import { CHANGELOG_DATA } from '../version/changelog';
 import { useDialogs } from '../contexts/DialogContext';
 import { useUIState } from '../contexts/UIStateContext';
 import ContextUsageDialog from './ContextUsageDialog';
@@ -74,7 +72,7 @@ export interface AppDialogsProps {
 
 /**
  * Renders all top-level dialogs.
- * Permission / ask-user / plan / rewind / changelog / add-model state is read
+ * Permission / ask-user / plan / rewind / add-model state is read
  * from DialogContext and UIStateContext directly to avoid prop drilling 25+
  * fields from App.tsx (stage 4-5 of TASK-P1-01).
  */
@@ -106,10 +104,7 @@ export const AppDialogs = ({
     rewindSelectDialogOpen, rewindDialogOpen, currentRewindRequest, isRewinding,
     contextUsageDialogOpen, contextUsageIsLoading, contextUsageData, closeContextUsageDialog,
   } = useDialogs();
-  const {
-    showChangelogDialog, closeChangelogDialog,
-    addModelDialogOpen, setAddModelDialogOpen,
-  } = useUIState();
+  const { addModelDialogOpen, setAddModelDialogOpen } = useUIState();
 
   // "Don't ask again" checkbox state for the new-session confirm dialog.
   // Resets to unchecked every time the dialog re-opens so the user re-affirms
@@ -242,11 +237,6 @@ export const AppDialogs = ({
         isLoading={isRewinding}
         onConfirm={onRewindConfirm}
         onCancel={onRewindCancel}
-      />
-      <ChangelogDialog
-        isOpen={showChangelogDialog}
-        onClose={closeChangelogDialog}
-        entries={CHANGELOG_DATA}
       />
       <AddModelDialogWrapper
         isOpen={addModelDialogOpen}

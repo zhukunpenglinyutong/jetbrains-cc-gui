@@ -1,4 +1,6 @@
-import type { Attachment } from '../components/ChatInputBox/types';
+import type { Attachment, FileTagSpan } from '../components/ChatInputBox/types';
+import { resolveLegacyFiles } from '../utils/claudeMessageText';
+import { LINE_SUFFIX, normalizeAbsoluteFilePath, resolveFileTarget } from '../components/ChatInputBox/utils/fileReferences';
 import { restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import type { QueuedMessage } from './useMessageQueue';
 
@@ -22,9 +24,9 @@ export interface QueuedDraftRestore {
  * restore flow can be exercised without rendering the input box.
  */
 export interface QueuedDraftTarget {
-  getValue: () => string;
+  getValue: (spans?: FileTagSpan[]) => string;
   getAttachments: () => Attachment[];
-  setValue: (content: string) => void;
+  setValue: (content: string, fileReferences?: Record<string, string>, spans?: FileTagSpan[]) => void;
   /** Returns false when the target cannot take the attachments (externally controlled) */
   setAttachments: (attachments: Attachment[]) => boolean;
   /**
@@ -38,6 +40,7 @@ export interface QueuedDraftTarget {
    * draft cancels that paste, so the edit waits instead. Absent means none.
    */
   hasPendingImagePastes?: () => boolean;
+  getFileTags?: () => { displayPath: string; absolutePath: string }[];
   focus: () => void;
 }
 
@@ -111,13 +114,38 @@ export function writeQueuedMessageToDraft(
   target: QueuedDraftTarget,
   queued: QueuedMessage,
 ): QueuedDraftWrite {
+  const spans: FileTagSpan[] = [];
+  const current = target.getValue(spans);
+  let content = queued.draftContent ?? queued.content;
+  const references = queued.draftFileSpans ? {} : { ...(queued.draftFileReferences ?? queued.fileReferences) };
+  // Legacy backups can contain tooltip guesses for unrelated directories.
+  const basePath = (display: string) => display.replace(LINE_SUFFIX, '');
+  const existing = new Map(target.getFileTags?.().map(tag => [basePath(tag.displayPath), tag.absolutePath]));
+  const conflicts: Record<string, string> = {};
+  for (const [display, absolute] of Object.entries(references)) {
+    const unique = resolveFileTarget(display, absolute);
+    if (unique === display && !normalizeAbsoluteFilePath(display) && normalizeAbsoluteFilePath(absolute)) {
+      delete references[display];
+      continue;
+    }
+    if (!existing.has(basePath(display)) || existing.get(basePath(display)) === absolute) continue;
+    conflicts[display] = absolute;
+    delete references[display];
+    references[unique] = absolute;
+  }
+  content = resolveLegacyFiles(content, conflicts);
   const restored = mergeQueuedMessageIntoDraft(
-    { content: target.getValue(), attachments: target.getAttachments() },
-    { content: queued.content, attachments: queued.attachments },
+    { content: current, attachments: target.getAttachments() },
+    { content, attachments: queued.attachments },
   );
   // setValue renders the quote chips, so their text has to be registered first.
   restoreQuotes(queued.quotes);
-  target.setValue(restored.content);
+  const shift = restored.content.length - content.length;
+  for (const span of queued.draftFileSpans ?? []) {
+    spans.push({ ...span, offset: shift + span.offset });
+  }
+  if (spans.length) target.setValue(restored.content, references, spans);
+  else target.setValue(restored.content, references);
   const attachmentsApplied = target.setAttachments(restored.attachments);
   target.focus();
   return {
@@ -147,7 +175,8 @@ export function takeQueuedMessageForEdit(
     return { status: 'attachments-blocked' };
   }
   if (target.hasPendingImagePastes?.() === true) return { status: 'images-pending' };
-  const removed = source.take(id);
-  if (!removed) return { status: 'not-found' };
-  return { status: 'restored', write: writeQueuedMessageToDraft(target, removed) };
+  const write = writeQueuedMessageToDraft(target, queued);
+  if (!write.attachmentsApplied && write.queuedAttachmentCount > 0) return { status: 'attachments-blocked' };
+  source.take(id);
+  return { status: 'restored', write };
 }

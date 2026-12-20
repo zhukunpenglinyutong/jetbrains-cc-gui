@@ -18,9 +18,20 @@ export interface FileTagInfo {
   absolutePath: string;
 }
 
-/**
- * File attachment
- */
+/** UTF-16 position of a file chip in the editable, unexpanded draft. */
+export interface FileTagSpan extends FileTagInfo {
+  offset: number;
+}
+
+export interface QueueMessageMetadata {
+  quotes?: Readonly<Record<string, string>>;
+  fileReferences?: Record<string, string>;
+  /** Display text and chip targets for re-editing a resolved Claude submission. */
+  draftContent?: string;
+  draftFileReferences?: Record<string, string>;
+  draftFileSpans?: FileTagSpan[];
+}
+
 export interface Attachment {
   /** Unique identifier */
   id: string;
@@ -978,9 +989,9 @@ export interface UsageInfo {
  */
 export interface ChatInputBoxHandle {
   /** Get current input text content */
-  getValue: () => string;
+  getValue: (spans?: FileTagSpan[]) => string;
   /** Set input text content */
-  setValue: (value: string) => void;
+  setValue: (value: string, fileReferences?: Record<string, string>, spans?: FileTagSpan[]) => void;
   /** Focus the input element */
   focus: () => void;
   /** Clear input content */
@@ -1059,8 +1070,8 @@ export interface ChatInputBoxProps {
   onRemoveCodeSnippet?: (id: string) => void;
 
   // Event callbacks
-  /** An outgoing draft was submitted before the pending switch began. */
-  onSubmit?: (content: string, attachments?: Attachment[], target?: 'outgoing') => void;
+  /** Submit message */
+  onSubmit?: (content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata, target?: 'outgoing') => void;
   /** Stop generation */
   onStop?: () => void;
   /** Input change */
@@ -1144,6 +1155,8 @@ export interface ChatInputBoxProps {
 
   /** Message queue items */
   messageQueue?: QueuedMessage[];
+  /** Recovery actions can be available before any messages are queued. */
+  queueNotice?: React.ReactNode;
   /** Remove message from queue callback */
   onRemoveFromQueue?: (id: string) => void;
   /** Send the selected message now, interrupting any active turn. */

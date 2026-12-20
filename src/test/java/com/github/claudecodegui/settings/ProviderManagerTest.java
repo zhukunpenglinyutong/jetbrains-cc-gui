@@ -223,6 +223,7 @@ public class ProviderManagerTest {
                 + "\"ANTHROPIC_DEFAULT_FABLE_MODEL_NAME\":\"Fable Pro\","
                 + "\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"claude-haiku-4-5\","
                 + "\"ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME\":\"Fast Model\","
+                + "\"CLAUDE_CODE_MODEL_CAPABILITIES\":\"auto/glm=effort,xhigh_effort\","
                 + "\"ANTHROPIC_AUTH_TOKEN\":\"secret\","
                 + "\"ANTHROPIC_BASE_URL\":\"http://example.test\"}}")
                 .getAsJsonObject();
@@ -234,6 +235,7 @@ public class ProviderManagerTest {
         assertEquals("GLM Pro", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL_NAME").getAsString());
         assertEquals("Fable Pro", env.get("ANTHROPIC_DEFAULT_FABLE_MODEL_NAME").getAsString());
         assertEquals("Fast Model", env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME").getAsString());
+        assertEquals("auto/glm=effort,xhigh_effort", env.get("CLAUDE_CODE_MODEL_CAPABILITIES").getAsString());
         assertFalse(env.has("ANTHROPIC_AUTH_TOKEN"));
         assertFalse(env.has("ANTHROPIC_BASE_URL"));
     }

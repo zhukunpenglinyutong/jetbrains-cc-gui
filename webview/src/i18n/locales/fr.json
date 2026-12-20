@@ -89,6 +89,24 @@
     "optional": "Optional"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "Récupération de la file d’attente",
+      "retrying": "Nouvelle tentative de sauvegarde…",
+      "paused": "En pause · {{count}} en attente",
+      "review": "À vérifier · {{count}}",
+      "error": "Les modifications de la file d’attente ne sont pas sauvegardées",
+      "retry": "Réessayer la sauvegarde",
+      "available": "En attente d’envoi · {{count}}",
+      "restore": "Restaurer dans la file",
+      "discard": "Supprimer la sauvegarde",
+      "discardConfirm": "Supprimer tous les messages sauvegardés, y compris ceux à vérifier ? Cette action est irréversible.",
+      "removeConfirm": "Retirer ce message de la sauvegarde ? Cette action est irréversible.",
+      "resume": "Reprendre l’envoi",
+      "uncertain": "Envoi incertain. Vérifiez l’historique avant de renvoyer le message",
+      "damaged": "Pièce jointe indisponible. La sauvegarde a été conservée",
+      "requeue": "Remettre en file",
+      "remove": "Retirer"
+    },
     "sendMessage": "Envoyer un message à {{provider}}",
     "createNewSession": "Créer une nouvelle session",
     "confirmNewSession": "La session actuelle contient des messages, êtes-vous sûr de vouloir créer une nouvelle session ?",
@@ -187,6 +205,8 @@
     "disabled": "Désactivé",
     "sdkNotInstalled": "{{provider}} SDK n'est pas installé. Veuillez installer le SDK pour commencer à discuter.",
     "codexUltraCapabilitiesLoading": "Vérification de la disponibilité d’Ultra. Réessayez l’envoi après le chargement du modèle.",
+    "claudeCapabilitiesLoading": "Message en attente. Il sera envoyé automatiquement dès que les paramètres du modèle seront chargés.",
+    "claudeCapabilitiesFailed": "Impossible de charger les paramètres du modèle. Votre message reste en attente.",
     "codexUltraCapabilitiesUnavailable": "Impossible de vérifier la disponibilité d’Ultra. Rechargez les modèles ou choisissez un autre niveau d’effort.",
     "sessionTransitionTakingLonger": "Le changement de session prend plus de temps que prévu. Vous pouvez réessayer de l’ouvrir ; les messages en attente sont suspendus.",
     "sessionTransitionInProgress": "Un changement de session est déjà en cours. Veuillez patienter.",

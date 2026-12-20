@@ -5,20 +5,197 @@ import com.intellij.util.xmlb.XmlSerializer;
 import org.jdom.Element;
 import org.junit.Test;
 
+import javax.swing.JComponent;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import javax.swing.Timer;
+import java.awt.Image;
 import java.awt.Rectangle;
+import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class CodexPetFloatingServiceTest {
+
+    @Test
+    public void onlyVisibleSpritesAnimateAndShowingResumesWithoutReloading() throws Exception {
+        onEdt(() -> {
+            try (PetView pet = new PetView()) {
+                pet.install(false);
+                assertFalse(pet.animation.isRunning());
+                pet.install(true);
+                assertTrue(pet.animation.isRunning());
+                pet.parent.setVisible(false);
+                assertFalse(pet.animation.isRunning());
+                pet.parent.setVisible(true);
+                assertTrue(pet.animation.isRunning());
+                pet.install(null);
+                assertFalse("The built-in fallback is static", pet.animation.isRunning());
+            }
+            return null;
+        });
+    }
+
+    @Test
+    public void visibleSpriteAdvancesWhileActivityUpdatesKeepArriving() throws Exception {
+        PetView pet = onEdt(PetView::new);
+        CountDownLatch ticks = new CountDownLatch(3);
+        Timer reports = new Timer(25, event -> {
+            pet.service.updateActivity("tab", "running");
+            pet.schedule();
+        });
+        try {
+            onEdt(() -> {
+                pet.service.updateActivity("tab", "running");
+                pet.install(true);
+                pet.animation.addActionListener(event -> ticks.countDown());
+                reports.start();
+                return null;
+            });
+            assertTrue("Repeated updates postponed the animation", ticks.await(3, TimeUnit.SECONDS));
+            assertTrue(onEdt(() -> pet.field("animationFrame").getInt(pet.service)) >= 3);
+        } finally {
+            onEdt(() -> {
+                reports.stop();
+                pet.close();
+                return null;
+            });
+        }
+    }
+
+    @Test
+    public void identicalHeartbeatsExtendSourceLifetimeWithoutRedrawing() throws Exception {
+        onEdt(() -> {
+            try (PetView pet = new PetView()) {
+                var service = pet.service;
+                long now = System.currentTimeMillis();
+                assertTrue(service.recordActivity("tab", "running", true, now));
+                assertFalse(service.recordActivity("tab", "running", true, now + 30_000));
+                assertFalse(service.expirePetState(now + 40_000));
+                assertEquals(visualState("RUNNING"), pet.field("visualState").get(service));
+                assertTrue(service.expirePetState(now + 70_000));
+                assertEquals(visualState("IDLE"), pet.field("visualState").get(service));
+            }
+            return null;
+        });
+    }
+
+    @Test
+    public void identicalStateStillHandlesTabSwitchAndAttachmentRetry() throws Exception {
+        onEdt(() -> {
+            try (PetView pet = new PetView()) {
+                var service = pet.service;
+                long now = System.currentTimeMillis();
+                service.recordActivity("a", "idle", true, now);
+                service.recordActivity("b", "idle", false, now);
+                service.showBubble(bubblePayload("a"));
+                assertTrue(service.recordActivity("b", "idle", true, now));
+                assertNull(activeBubble(service));
+                pet.parent.removeAll();
+                assertTrue(service.recordActivity("b", "idle", true, now));
+            }
+            return null;
+        });
+    }
+
+    @Test
+    public void hiddenStaticPetExpiresBubblesAndPrunesSourcesWithoutAnimating() throws Exception {
+        onEdt(() -> {
+            try (PetView pet = new PetView()) {
+                pet.install(false);
+                pet.parent.setVisible(false);
+                long now = System.currentTimeMillis();
+                pet.service.recordActivity("tab", "running", true, now);
+                pet.service.showBubble(bubblePayload("tab"));
+                pet.schedule();
+                Timer maintenance = (Timer) pet.field("maintenanceTimer").get(pet.service);
+                assertTrue(maintenance.isRunning());
+                assertFalse(pet.animation.isRunning());
+                assertTrue(pet.service.expirePetState(now + 6_000));
+                assertNull(activeBubble(pet.service));
+                pet.schedule();
+                assertTrue(maintenance.isRunning());
+                assertTrue(pet.service.expirePetState(now + 40_000));
+                pet.schedule();
+                assertFalse(maintenance.isRunning());
+                assertFalse(pet.animation.isRunning());
+                assertEquals(0, pet.field("animationFrame").getInt(pet.service));
+            }
+            return null;
+        });
+    }
+
+    private static <T> T onEdt(Callable<T> action) throws Exception {
+        FutureTask<T> task = new FutureTask<>(action);
+        SwingUtilities.invokeAndWait(task);
+        return task.get();
+    }
+
+    private static final class PetView implements AutoCloseable {
+        private final CodexPetFloatingService service = createService();
+        private final JPanel parent = new JPanel();
+        private final Timer animation;
+        private final Method schedule;
+
+        private PetView() throws Exception {
+            animation = (Timer) field("animationTimer").get(service);
+            schedule = CodexPetFloatingService.class.getDeclaredMethod("schedulePetUpdate");
+            schedule.setAccessible(true);
+            Field component = field("petComponent");
+            var constructor = component.getType().getDeclaredConstructor(CodexPetFloatingService.class);
+            constructor.setAccessible(true);
+            JComponent view = (JComponent) constructor.newInstance(service);
+            component.set(service, view);
+            parent.add(view);
+            parent.addNotify();
+            assertTrue(view.isShowing());
+        }
+
+        private Field field(String name) throws Exception {
+            Field field = CodexPetFloatingService.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        }
+
+        private void install(Boolean sprite) throws Exception {
+            Class<?> type = field("loadedPet").getType();
+            var constructor = type.getDeclaredConstructor(Image.class, int.class, int.class, boolean.class);
+            constructor.setAccessible(true);
+            var image = new BufferedImage(8, 9, BufferedImage.TYPE_INT_ARGB);
+            Object pet = sprite == null ? null : constructor.newInstance(image, 8, 9, sprite);
+            Method install = CodexPetFloatingService.class.getDeclaredMethod("installLoadedPet", type);
+            install.setAccessible(true);
+            install.invoke(service, pet);
+        }
+
+        private void schedule() {
+            try {
+                schedule.invoke(service);
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+        }
+
+        @Override
+        public void close() {
+            parent.removeNotify();
+            service.dispose();
+        }
+    }
 
     @Test
     public void rejectsUnsafeSelectedPetIds() {

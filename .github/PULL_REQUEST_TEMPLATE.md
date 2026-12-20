@@ -13,6 +13,8 @@ so getting this right up front saves a round trip.
 
 <!-- What does this PR do? Link related issues. -->
 
+- [ ] I checked that every commit message is entirely in English, including the subject, body and footer notes.
+
 ## Testing
 
 <!-- How did you verify this change? -->

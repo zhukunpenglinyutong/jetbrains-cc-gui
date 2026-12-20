@@ -181,9 +181,9 @@ export function MessageQueue({
             )}
             <span className="message-queue-number">{queuePosition}</span>
             <span className="message-queue-content" title={item.content}>
-              {item.content}
+              {item.content || item.attachments?.map(attachment => attachment.fileName).join(', ')}
             </span>
-            {onSendNow && queuedRow && (
+            {onSendNow && queuedRow && !item.dispatching && (
               <button
                 type="button"
                 className="message-queue-send-now"
@@ -205,7 +205,7 @@ export function MessageQueue({
                 <span className="codicon codicon-edit" aria-hidden="true" />
               </button>
             )}
-            {canSteer && onSteer && queuedRow && (
+            {canSteer && onSteer && queuedRow && !item.dispatching && (
               <button
                 type="button"
                 className="message-queue-steer"

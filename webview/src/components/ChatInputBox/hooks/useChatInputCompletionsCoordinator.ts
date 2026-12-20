@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, type MutableRefObject, type RefObject } from 'react';
-import type { CommandItem, FileItem, TriggerQuery } from '../types.js';
+import { registerFileAlias } from '../utils/fileReferences';
+import { writeFileDraft } from '../utils/fileTagDraft';
+import { setVirtualCursorPosition } from '../utils/virtualCursorUtils';
+import type { CommandItem, FileItem, FileTagSpan, TriggerQuery } from '../types.js';
 import { useCompletionDropdown } from './useCompletionDropdown.js';
 import { useCompletionTriggerDetection } from './useCompletionTriggerDetection.js';
 import { useInlineHistoryCompletion } from './useInlineHistoryCompletion.js';
@@ -32,7 +35,7 @@ interface UseChatInputCompletionsCoordinatorOptions {
   editableRef: RefObject<HTMLDivElement | null>;
   sharedComposingRef: RefObject<boolean>;
   justRenderedTagRef: RefObject<boolean>;
-  getTextContent: () => string;
+  getTextContent: (resolveFiles?: boolean, spans?: FileTagSpan[]) => string;
   pathMappingRef: MutableRefObject<Map<string, string>>;
   setCursorAfterPath: (path: string | null) => void;
   closeAllCompletionsRef: MutableRefObject<() => void>;
@@ -41,6 +44,12 @@ interface UseChatInputCompletionsCoordinatorOptions {
   onAgentSelect?: (agent: { id: string; name: string; prompt?: string } | null) => void;
   onOpenAgentSettings?: () => void;
   onOpenPromptSettings?: () => void;
+}
+
+function nativeSlashCommandProvider(query: string, signal: AbortSignal): Promise<CommandItem[]> {
+  // Other providers keep their own native command catalogs; the plugin's
+  // Claude-only /btw entry must not be injected into their pickers.
+  return slashCommandProvider(query, signal, undefined, false);
 }
 
 function replaceTextAndSync(
@@ -94,7 +103,11 @@ export function useChatInputCompletionsCoordinator({
       }
     }
   }, [isCodexProvider, nativeSkills.error, nativeSkills.loading, nativeSkills.skills, nativeSkills.hasPendingRequests]);
-  const defaultCommandProvider = currentProvider === 'omp' ? ompCommandProvider : slashCommandProvider;
+  const defaultCommandProvider = currentProvider === 'omp'
+    ? ompCommandProvider
+    : currentProvider === 'claude'
+      ? slashCommandProvider
+      : nativeSlashCommandProvider;
   const commandProvider = isCodexProvider ? codexCommandProvider : defaultCommandProvider;
   const commandItemConverter = isCodexProvider ? codexCommandToDropdownItem : commandToDropdownItem;
   const dollarProvider = isCodexProvider ? codexCommandProvider : dollarCommandProvider;
@@ -107,20 +120,24 @@ export function useChatInputCompletionsCoordinator({
     onSelect: (file, query) => {
       if (!editableRef.current || !query) return;
 
-      const text = getTextContent();
+      const spans: FileTagSpan[] = [];
+      const text = getTextContent(false, spans);
       const path = file.absolutePath || file.path;
       const replacement = file.type === 'directory' ? `@${path}` : `@${path} `;
       const newText = fileCompletion.replaceText(text, replacement, query);
 
       if (file.absolutePath) {
-        pathMappingRef.current.set(file.name, file.absolutePath);
-        pathMappingRef.current.set(file.path, file.absolutePath);
+        registerFileAlias(pathMappingRef.current, file.name, file.absolutePath);
+        registerFileAlias(pathMappingRef.current, file.path, file.absolutePath);
         pathMappingRef.current.set(file.absolutePath, file.absolutePath);
       }
 
-      editableRef.current.innerText = newText;
-      const cursorPos = query.start + replacement.length;
-      setCursorOffset(editableRef.current, cursorPos);
+      const delta = newText.length - text.length;
+      const retained = spans.filter(span => span.offset >= query.end
+        || span.offset + 1 + span.displayPath.length <= query.start);
+      writeFileDraft(editableRef.current, newText, retained.map(span =>
+        span.offset < query.end ? span : { ...span, offset: span.offset + delta }));
+      setVirtualCursorPosition(editableRef.current, query.start + replacement.length);
       handleInputRef.current();
       setCursorAfterPath(path);
 

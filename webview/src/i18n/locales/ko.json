@@ -87,6 +87,24 @@
     "optional": "선택사항"
   },
   "chat": {
+    "queueRecovery": {
+      "label": "대기열 복구",
+      "retrying": "백업 재시도 중…",
+      "paused": "일시 중지 · 전송 대기 {{count}}개",
+      "review": "확인 필요 {{count}}개",
+      "error": "대기열 변경 사항이 백업되지 않았습니다",
+      "retry": "백업 재시도",
+      "available": "미전송 {{count}}개",
+      "restore": "대기열로 복원",
+      "discard": "백업 삭제",
+      "discardConfirm": "확인이 필요한 메시지를 포함해 백업된 모든 메시지를 삭제할까요? 이 작업은 취소할 수 없습니다.",
+      "removeConfirm": "이 메시지를 백업에서 삭제할까요? 이 작업은 취소할 수 없습니다.",
+      "resume": "전송 재개",
+      "uncertain": "전송 여부가 불분명합니다. 다시 보내기 전에 기록을 확인하세요",
+      "damaged": "첨부 파일을 사용할 수 없습니다. 백업은 보관되어 있습니다",
+      "requeue": "대기열에 다시 추가",
+      "remove": "제거"
+    },
     "sendMessage": "{{provider}}에게 메시지 보내기",
     "createNewSession": "새 세션 만들기",
     "confirmNewSession": "현재 세션에 메시지가 있습니다. 새 세션을 만드시겠습니까?",
@@ -185,6 +203,8 @@
     "disabled": "비활성화됨",
     "sdkNotInstalled": "{{provider}} SDK가 설치되어 있지 않습니다. 채팅을 시작하려면 SDK를 설치해주세요.",
     "codexUltraCapabilitiesLoading": "Ultra 사용 가능 여부를 확인하고 있습니다. 모델 로딩이 끝나면 다시 전송해 주세요.",
+    "claudeCapabilitiesLoading": "메시지를 대기열에 추가했습니다. 모델 설정을 불러오면 자동으로 전송됩니다.",
+    "claudeCapabilitiesFailed": "모델 설정을 불러오지 못했습니다. 메시지는 대기열에 남아 있습니다.",
     "codexUltraCapabilitiesUnavailable": "Ultra 사용 가능 여부를 확인할 수 없습니다. 모델을 다시 불러오거나 다른 추론 수준을 선택하세요.",
     "sessionTransitionTakingLonger": "세션 변경이 예상보다 오래 걸립니다. 다시 열어볼 수 있습니다. 대기 중인 메시지 전송은 일시 중지되어 있습니다.",
     "sessionTransitionInProgress": "세션 변경이 이미 진행 중입니다. 잠시 기다려 주세요.",

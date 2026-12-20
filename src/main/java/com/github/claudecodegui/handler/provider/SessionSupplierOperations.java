@@ -109,7 +109,7 @@ final class SessionSupplierOperations {
                     }
                     if (settings.has("env") && settings.get("env").isJsonObject()) {
                         JsonObject env = settings.getAsJsonObject("env");
-                        for (String key : new String[]{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+                        for (String key : new String[]{"ANTHROPIC_MODEL", "CLAUDE_CODE_MODEL_CAPABILITIES", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
                                 "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME", "ANTHROPIC_DEFAULT_SONNET_MODEL",
                                 "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"}) {
                             if (env.has(key) && env.get(key).isJsonPrimitive() && env.getAsJsonPrimitive(key).isString()) {

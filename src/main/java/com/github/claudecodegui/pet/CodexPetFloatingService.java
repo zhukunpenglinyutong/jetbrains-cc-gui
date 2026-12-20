@@ -45,6 +45,7 @@ import java.awt.Rectangle;
 import java.awt.Window;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
+import java.awt.event.HierarchyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseMotionAdapter;
@@ -123,6 +124,7 @@ public final class CodexPetFloatingService
     private final Map<String, Long> sourceLastSeen = new HashMap<>();
     private final Map<String, Boolean> sourceActive = new HashMap<>();
     private final Timer animationTimer;
+    private final Timer maintenanceTimer;
     private final ComponentAdapter paneResizeListener;
     private final ComponentAdapter frameMoveListener;
     private final WindowAdapter frameActivationListener;
@@ -133,6 +135,7 @@ public final class CodexPetFloatingService
     private JFrame attachedFrame;
     private JWindow overlayWindow;
     private PetComponent petComponent;
+    private volatile boolean petDisplayable;
     private int petX;
     private int petY;
     private LoadedPet loadedPet;
@@ -146,7 +149,8 @@ public final class CodexPetFloatingService
     public CodexPetFloatingService(@NotNull Project project) {
         this.project = Objects.requireNonNull(project, "project");
         this.animationTimer = new Timer(140, event -> advanceAnimation());
-        this.animationTimer.setRepeats(true);
+        this.maintenanceTimer = new Timer(0, event -> runMaintenance());
+        this.maintenanceTimer.setRepeats(false);
         this.paneResizeListener = new ComponentAdapter() {
             @Override
             public void componentResized(ComponentEvent event) {
@@ -165,6 +169,16 @@ public final class CodexPetFloatingService
             }
         };
         this.frameActivationListener = new WindowAdapter() {
+            @Override
+            public void windowIconified(WindowEvent event) {
+                updateAnimationTimer();
+            }
+
+            @Override
+            public void windowDeiconified(WindowEvent event) {
+                updateAnimationTimer();
+            }
+
             @Override
             public void windowActivated(WindowEvent event) {
                 updateOverlayZOrder(true);
@@ -464,40 +478,57 @@ public final class CodexPetFloatingService
         if (sourceId == null || sourceId.isBlank()) {
             return;
         }
-        synchronized (this) {
-            if ("disposed".equals(rawState)) {
-                sourceStates.remove(sourceId);
-                sourceLastSeen.remove(sourceId);
-                sourceActive.remove(sourceId);
-                if (activeBubble != null && sourceId.equals(activeBubble.sourceId)) {
-                    activeBubble = null;
-                }
-            } else {
-                boolean wasActive = Boolean.TRUE.equals(sourceActive.get(sourceId));
-                if (active && !wasActive) {
-                    sourceActive.replaceAll((key, value) -> false);
-                    ActiveBubble bubble = activeBubble;
-                    if (bubble != null && !sourceId.equals(bubble.sourceId)) {
-                        activeBubble = null;
-                    }
-                }
-                sourceStates.put(sourceId, VisualState.fromWireValue(rawState));
-                sourceLastSeen.put(sourceId, System.currentTimeMillis());
-                sourceActive.put(sourceId, active);
-                if (wasActive && !active && activeBubble != null
-                        && sourceId.equals(activeBubble.sourceId)
-                        && !activeState().bubbleShowForBackgroundTabs) {
+        if (recordActivity(sourceId, rawState, active, System.currentTimeMillis())) {
+            syncComponent();
+        }
+    }
+
+    /** Returns whether the overlay needs to be synchronized after this report. */
+    synchronized boolean recordActivity(String sourceId, String rawState, boolean active, long now) {
+        if ("disposed".equals(rawState)) {
+            sourceStates.remove(sourceId);
+            sourceLastSeen.remove(sourceId);
+            sourceActive.remove(sourceId);
+            if (activeBubble != null && sourceId.equals(activeBubble.sourceId)) {
+                activeBubble = null;
+            }
+        } else {
+            boolean wasActive = Boolean.TRUE.equals(sourceActive.get(sourceId));
+            VisualState reported = VisualState.fromWireValue(rawState);
+            if (sourceLastSeen.isEmpty()) {
+                lastSourcePrune = now;
+            }
+            sourceLastSeen.put(sourceId, now);
+            // A heartbeat must still retry attachment if the project frame was not ready.
+            if (petDisplayable && wasActive == active && sourceStates.get(sourceId) == reported) {
+                return false;
+            }
+            if (active && !wasActive) {
+                sourceActive.replaceAll((key, value) -> false);
+                ActiveBubble bubble = activeBubble;
+                if (bubble != null && !sourceId.equals(bubble.sourceId)) {
                     activeBubble = null;
                 }
             }
-            VisualState nextState = aggregateVisualState(sourceStates, sourceActive);
-            if (nextState != visualState) {
-                visualState = nextState;
-                selectedAnimationActions.clear();
-                animationFrame = 0;
+            sourceStates.put(sourceId, reported);
+            sourceActive.put(sourceId, active);
+            if (wasActive && !active && activeBubble != null
+                    && sourceId.equals(activeBubble.sourceId)
+                    && !activeState().bubbleShowForBackgroundTabs) {
+                activeBubble = null;
             }
         }
-        syncComponent();
+        updateVisualState();
+        return true;
+    }
+
+    private void updateVisualState() {
+        VisualState nextState = aggregateVisualState(sourceStates, sourceActive);
+        if (nextState != visualState) {
+            visualState = nextState;
+            selectedAnimationActions.clear();
+            animationFrame = 0;
+        }
     }
 
     public void showBubble(JsonObject payload) {
@@ -583,9 +614,7 @@ public final class CodexPetFloatingService
                 petComponent.setVisible(true);
                 petComponent.repaint();
             }
-            if (!animationTimer.isRunning()) {
-                animationTimer.start();
-            }
+            schedulePetUpdate();
         });
     }
 
@@ -704,9 +733,11 @@ public final class CodexPetFloatingService
         }
         overlayWindow = null;
         petComponent = null;
+        petDisplayable = false;
         layeredPane = null;
         attachedFrame = null;
         animationTimer.stop();
+        maintenanceTimer.stop();
     }
 
     private void resizePetSurface() {
@@ -830,52 +861,92 @@ public final class CodexPetFloatingService
         }
         ApplicationManager.getApplication().invokeLater(() -> {
             if (generation == assetGeneration.get()) {
-                loadedPet = candidate;
-                animationFrame = 0;
-                repaintPet();
+                installLoadedPet(candidate);
             }
         });
+    }
+
+    private void installLoadedPet(LoadedPet candidate) {
+        loadedPet = candidate;
+        animationFrame = 0;
+        updateAnimationTimer();
+        if (petComponent != null) {
+            petComponent.repaint();
+        }
+    }
+
+    private boolean needsAnimation() {
+        return loadedPet != null && loadedPet.spriteSheet
+                && petComponent != null && petComponent.isShowing()
+                && (attachedFrame == null || (attachedFrame.getExtendedState() & JFrame.ICONIFIED) == 0);
+    }
+
+    private void schedulePetUpdate() {
+        updateAnimationTimer();
+        scheduleMaintenance();
+    }
+
+    private void updateAnimationTimer() {
+        // Keep the current frame deadline across status reports and bubble updates.
+        if (!needsAnimation()) {
+            animationTimer.stop();
+        } else if (!animationTimer.isRunning()) {
+            animationTimer.start();
+        }
     }
 
     private void advanceAnimation() {
-        boolean sourceExpired = false;
-        boolean bubbleExpired = false;
-        long now = System.currentTimeMillis();
+        if (!needsAnimation()) {
+            animationTimer.stop();
+            return;
+        }
         synchronized (this) {
             animationFrame++;
-            if (activeBubble != null && now >= activeBubble.expiresAtMillis) {
-                activeBubble = null;
-                bubbleExpired = true;
-            }
-            if (now - lastSourcePrune >= SOURCE_PRUNE_INTERVAL_MILLIS) {
-                lastSourcePrune = now;
-                sourceExpired = sourceLastSeen.entrySet().removeIf(
-                        entry -> now - entry.getValue() > SOURCE_TIMEOUT_MILLIS);
-                if (sourceExpired) {
-                    sourceStates.keySet().retainAll(sourceLastSeen.keySet());
-                    sourceActive.keySet().retainAll(sourceLastSeen.keySet());
-                    VisualState nextState = aggregateVisualState(sourceStates, sourceActive);
-                    if (nextState != visualState) {
-                        visualState = nextState;
-                        selectedAnimationActions.clear();
-                        animationFrame = 0;
-                    }
-                }
-            }
         }
-        if (sourceExpired || bubbleExpired) {
-            syncComponent();
-        } else {
-            repaintPet();
+        petComponent.repaint();
+    }
+
+    private synchronized void scheduleMaintenance() {
+        maintenanceTimer.stop();
+        if (petComponent == null) {
+            return;
+        }
+        long deadline = activeBubble == null ? Long.MAX_VALUE : activeBubble.expiresAtMillis;
+        if (!sourceLastSeen.isEmpty()) {
+            deadline = Math.min(deadline, lastSourcePrune + SOURCE_PRUNE_INTERVAL_MILLIS);
+        }
+        if (deadline != Long.MAX_VALUE) {
+            long delay = deadline - System.currentTimeMillis();
+            maintenanceTimer.setInitialDelay((int) Math.max(1, Math.min(delay, Integer.MAX_VALUE)));
+            maintenanceTimer.start();
         }
     }
 
-    private void repaintPet() {
-        ApplicationManager.getApplication().invokeLater(() -> {
-            if (petComponent != null) {
-                petComponent.repaint();
-            }
-        });
+    private void runMaintenance() {
+        if (expirePetState(System.currentTimeMillis())) {
+            syncComponent();
+        } else {
+            scheduleMaintenance();
+        }
+    }
+
+    synchronized boolean expirePetState(long now) {
+        boolean bubbleExpired = activeBubble != null && now >= activeBubble.expiresAtMillis;
+        if (bubbleExpired) {
+            activeBubble = null;
+        }
+        if (now - lastSourcePrune < SOURCE_PRUNE_INTERVAL_MILLIS) {
+            return bubbleExpired;
+        }
+        lastSourcePrune = now;
+        boolean sourceExpired = sourceLastSeen.entrySet().removeIf(
+                entry -> now - entry.getValue() > SOURCE_TIMEOUT_MILLIS);
+        if (sourceExpired) {
+            sourceStates.keySet().retainAll(sourceLastSeen.keySet());
+            sourceActive.keySet().retainAll(sourceLastSeen.keySet());
+            updateVisualState();
+        }
+        return sourceExpired || bubbleExpired;
     }
 
     private synchronized int componentWidth() {
@@ -1619,6 +1690,14 @@ public final class CodexPetFloatingService
         private boolean pressedCloseButton;
 
         private PetComponent() {
+            addHierarchyListener(event -> {
+                if ((event.getChangeFlags() & HierarchyEvent.DISPLAYABILITY_CHANGED) != 0) {
+                    petDisplayable = isDisplayable();
+                }
+                if ((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0) {
+                    updateAnimationTimer();
+                }
+            });
             setOpaque(false);
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
             setToolTipText("Codex Pet - drag to move");

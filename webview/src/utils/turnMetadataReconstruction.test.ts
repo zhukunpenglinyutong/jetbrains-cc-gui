@@ -57,11 +57,26 @@ const getTurnUsage = (message: ClaudeMessage): Record<string, number> | undefine
   (message.raw as Record<string, unknown> | undefined)?.turnUsage as Record<string, number> | undefined;
 
 describe('reconstructTurnMetadata', () => {
-  it('combines usage across a folded steer and measures from the original prompt', () => {
+  it('keeps real call counters when a legacy Gemini occupancy snapshot is also present', () => {
+    const messages = [
+      userPrompt('prompt'),
+      assistantMsg({ usage: { input_tokens: 190000, model_context_window: 1048576 } }),
+      assistantMsg({ usage: { input_tokens: 31, output_tokens: 7, model_context_window: 1048576 } }),
+    ];
+    const result = reconstructTurnMetadata(messages, { provider: 'gemini' });
+    expect(getTurnUsage(result[2])).toMatchObject({ input_tokens: 31, output_tokens: 7 });
+    const other = reconstructTurnMetadata(messages, { provider: 'claude' });
+    expect(getTurnUsage(other[2])?.input_tokens).toBe(190031);
+  });
+
+  it.each([
+    { steered: true, steerId: 'attempt' },
+    { isCompactSummary: true },
+  ])('combines usage across %o and measures from the original prompt', marker => {
     const messages = [
       userPrompt('question', '2026-07-08T10:00:00Z'),
       assistantMsg({ id: 'a', timestamp: '2026-07-08T10:00:01Z', usage: { output_tokens: 2 } }),
-      { ...userPrompt('steer'), raw: { steered: true, steerId: 'attempt', timestamp: '2026-07-08T10:00:02Z' } },
+      { ...userPrompt('steer'), raw: { ...marker, timestamp: '2026-07-08T10:00:02Z' } },
       assistantMsg({ id: 'b', timestamp: '2026-07-08T10:00:03Z', usage: { output_tokens: 3 } }),
     ];
     const result = reconstructTurnMetadata(messages);

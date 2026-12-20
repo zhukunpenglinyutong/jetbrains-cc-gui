@@ -1,0 +1,172 @@
+/* Let the review list and queue share the remaining height in a short IDE pane. */
+.input-area:has(> .chat-input-box > .queue-recovery) {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 1;
+  min-height: 0;
+}
+
+.chat-input-box:has(> .queue-recovery) {
+  width: 100%;
+  min-height: 0;
+}
+
+.queue-recovery + .message-queue {
+  min-height: 44px;
+}
+
+.queue-recovery {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0.5;
+  overflow-y: auto;
+  color: var(--text-primary);
+  background: var(--color-notice-info-bg);
+  border-bottom: 1px solid var(--color-notice-info-border);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 6px 9px;
+}
+
+.queue-recovery--warning {
+  background: var(--color-notice-warning-bg);
+  border-color: var(--color-notice-warning-border);
+}
+
+.queue-recovery--warning .queue-recovery-icon.codicon {
+  color: var(--color-notice-warning-text);
+}
+
+.queue-recovery-toolbar,
+.queue-recovery-review {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+
+.queue-recovery-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.queue-recovery-icon.codicon {
+  flex-shrink: 0;
+  color: var(--accent-primary);
+  font-size: 15px;
+}
+
+.queue-recovery-icon.codicon-loading {
+  animation: queue-recovery-spin 1s linear infinite;
+}
+
+.queue-recovery-copy,
+.queue-recovery-review-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.queue-recovery-copy {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.queue-recovery-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-width: 100%;
+  margin-left: auto;
+  gap: 4px;
+}
+
+.queue-recovery-actions:empty {
+  display: none;
+}
+
+.queue-recovery-list {
+  min-height: 44px;
+  max-height: min(24vh, 240px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.queue-recovery-review {
+  padding-top: 5px;
+}
+
+.queue-recovery-review + .queue-recovery-review {
+  margin-top: 5px;
+  border-top: 1px solid var(--color-notice-warning-border);
+}
+
+.queue-recovery-review-copy {
+  flex: 1 1 150px;
+}
+
+.queue-recovery-review-status {
+  color: var(--color-notice-warning-text);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.queue-recovery-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-recovery .queue-recovery-button {
+  justify-content: center;
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 26px;
+  max-width: 100%;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.queue-recovery .queue-recovery-button--quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.queue-recovery .queue-recovery-button--quiet:hover:not(:disabled) {
+  color: var(--color-danger);
+  background: var(--color-button-danger-hover-bg);
+  border-color: transparent;
+}
+
+.queue-recovery button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.queue-recovery button:disabled {
+  opacity: 0.5;
+  cursor: default;
+  pointer-events: none;
+}
+
+@keyframes queue-recovery-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-recovery-icon.codicon-loading {
+    animation: none;
+  }
+}

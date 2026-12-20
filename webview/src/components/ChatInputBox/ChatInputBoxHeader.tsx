@@ -5,6 +5,7 @@ import { ContextBar } from './ContextBar.js';
 import { MessageQueue } from './MessageQueue.js';
 import { OpenSourceBanner } from './OpenSourceBanner.js';
 import { SdkStatusBar } from './SdkStatusBar.js';
+import { useSessionSupplier } from '../../contexts/SessionSupplierContext';
 
 export function ChatInputBoxHeader({
   sdkStatusLoading,
@@ -32,6 +33,7 @@ export function ChatInputBoxHeader({
   statusPanelExpanded,
   onToggleStatusPanel,
   messageQueue,
+  queueNotice,
   onRemoveFromQueue,
   onSendFromQueue,
   onEditFromQueue,
@@ -69,6 +71,7 @@ export function ChatInputBoxHeader({
   statusPanelExpanded: boolean;
   onToggleStatusPanel?: () => void;
   messageQueue?: QueuedMessage[];
+  queueNotice?: React.ReactNode;
   onRemoveFromQueue?: (id: string) => void;
   onSendFromQueue?: (id: string) => void;
   onEditFromQueue?: (id: string) => void;
@@ -81,6 +84,9 @@ export function ChatInputBoxHeader({
   autoOpenFileEnabled?: boolean;
   onRequestEnableFileContext?: () => void;
 }) {
+  const supplier = useSessionSupplier();
+  const waitingForClaude = currentProvider === 'claude' && !!messageQueue?.length
+    && supplier?.provider === 'claude' && (supplier.pending || supplier.error);
   return (
     <>
       {/* Open source banner */}
@@ -101,7 +107,21 @@ export function ChatInputBoxHeader({
         t={t}
       />
 
+      {waitingForClaude && (
+        <div className={`sdk-warning-bar${supplier.pending ? ' sdk-loading' : ''}`} role="status">
+          <span className="sdk-warning-text">
+            {supplier.pending ? t('chat.claudeCapabilitiesLoading') : t('chat.claudeCapabilitiesFailed')}
+          </span>
+          {!supplier.pending && (
+            <button type="button" className="sdk-install-btn" onClick={supplier.refresh}>
+              {t('chat.retrySdkStatus')}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Message queue */}
+      {queueNotice}
       {messageQueue && messageQueue.length > 0 && (
         <MessageQueue
           queue={messageQueue}

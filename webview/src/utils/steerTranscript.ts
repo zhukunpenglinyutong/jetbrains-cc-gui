@@ -1,12 +1,14 @@
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../types';
 import { assistantRaw } from './rawMessage';
-import { isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
+import { isCompactionRow, isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
 
 type Boundary = NonNullable<ClaudeMessage['steerBoundary']>;
 
 function precedingAssistant(messages: ClaudeMessage[], end: number): number {
   for (let i = end - 1; i >= 0; i--) {
     const row = messages[i];
+    // After projection a summary is a notification, not a user row.
+    if (isCompactionRow(row)) break;
     if (row.type === 'assistant') return i;
     if (row.type !== 'user') continue;
     const continuesTurn = isToolResultOnlyUserMessage(row)
@@ -36,6 +38,9 @@ export function captureSteerBoundary(messages: ClaudeMessage[]): Boundary {
   // An early steer still has a known position. A missing boundary is
   // reserved for legacy bubbles reconciled by text instead of attempt ID.
   if (!assistant) return { text: '', blockCount: 0 };
+  // A new steer in the gap belongs to the next assistant. An existing
+  // steer, even one captured at offset zero, still splits the closed row.
+  if (assistant.__compactClosed) return { text: '', blockCount: 0, afterClosed: true };
   return assistantBoundary(assistant);
 }
 
@@ -78,9 +83,10 @@ function textSeparator(content: string, blocks: ClaudeContentOrResultBlock[]): s
 }
 
 /**
- * Java extends one assistant row throughout a turn. It may append blocks or
- * extend the same text block. Split both representations at the same position,
- * leaving tool calls intact and turn metadata on the final segment only.
+ * Java extends one assistant row across a steer inside the same live segment.
+ * It may append blocks or extend the same text block. Split both representations
+ * at the same position, leaving tool calls intact and turn metadata on the final
+ * segment only.
  */
 export function splitAssistant(row: ClaudeMessage, boundary: Boundary): [ClaudeMessage, ClaudeMessage] | null {
   const source = assistantRaw(row.raw);
@@ -134,7 +140,7 @@ export function projectSteerTranscript(messages: ClaudeMessage[]): ClaudeMessage
     const bubble = messages[i];
     if (!bubble.steerBoundary || !bubble.steered || bubble.steerPending || bubble.steerUnconfirmed) continue;
     const index = precedingAssistant(messages, i);
-    if (index < 0) continue;
+    if (index < 0 || (messages[index].__compactClosed && bubble.steerBoundary.afterClosed)) continue;
     if (result[index] === emptyPrefix) continue;
     const parts = splitAssistant(result[index], bubble.steerBoundary);
     if (!parts) continue;

@@ -1,9 +1,8 @@
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import type { MouseEvent, ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import Tooltip from 'antd/es/tooltip';
-import ChangelogDialog from '../../ChangelogDialog';
-import { CHANGELOG_DATA } from '../../../version/changelog';
+import { useUIState } from '../../../contexts/UIStateContext';
 import { openBrowser } from '../../../utils/bridge';
 import { copyToClipboard } from '../../../utils/copyUtils';
 import wxqImage from '../../../assets/images/wxq.png';
@@ -63,7 +62,7 @@ interface CommunitySectionProps {
 
 const CommunitySection = ({ addToast }: CommunitySectionProps) => {
   const { t } = useTranslation();
-  const [showChangelog, setShowChangelog] = useState(false);
+  const { openChangelogDialog } = useUIState();
 
   const handleCopyDouyinId = useCallback(async () => {
     const copied = await copyToClipboard(DOUYIN_ID);
@@ -155,7 +154,7 @@ const CommunitySection = ({ addToast }: CommunitySectionProps) => {
             <button
               type="button"
               className={styles.socialChip}
-              onClick={() => setShowChangelog(true)}
+              onClick={openChangelogDialog}
               aria-label={t('settings.versionHistory')}
             >
               <span className="codicon codicon-history" />
@@ -167,12 +166,6 @@ const CommunitySection = ({ addToast }: CommunitySectionProps) => {
       <div className={styles.courseSection}>
         <CourseBanner source="community" />
       </div>
-
-      <ChangelogDialog
-        isOpen={showChangelog}
-        onClose={() => setShowChangelog(false)}
-        entries={CHANGELOG_DATA}
-      />
     </div>
   );
 };

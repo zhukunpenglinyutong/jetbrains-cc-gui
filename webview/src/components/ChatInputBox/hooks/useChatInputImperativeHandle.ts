@@ -1,11 +1,12 @@
 import { useImperativeHandle } from 'react';
 import type { ForwardedRef } from 'react';
-import type { Attachment, ChatInputBoxHandle, FileTagInfo } from '../types.js';
+import { writeFileDraft } from '../utils/fileTagDraft';
+import type { Attachment, ChatInputBoxHandle, FileTagInfo, FileTagSpan } from '../types.js';
 
 export interface UseChatInputImperativeHandleOptions {
   ref: ForwardedRef<ChatInputBoxHandle>;
   editableRef: React.RefObject<HTMLDivElement | null>;
-  getTextContent: () => string;
+  getTextContent: (resolveFiles?: boolean, spans?: FileTagSpan[]) => string;
   invalidateCache: () => void;
   cancelPendingInput: () => void;
   /** Replacing or clearing a draft also cancels its unfinished clipboard work. */
@@ -30,6 +31,7 @@ export interface UseChatInputImperativeHandleOptions {
    * restore the rendered look of the draft.
    */
   renderTags?: () => void;
+  restoreFileReferences?: (references: Record<string, string>) => void;
 }
 
 /**
@@ -55,6 +57,7 @@ export function useChatInputImperativeHandle({
   canApplyAttachments,
   hasPendingImagePastes,
   renderTags,
+  restoreFileReferences,
 }: UseChatInputImperativeHandleOptions): void {
   // Treat a missing probe as "capable": the plain uncontrolled input is the
   // common case, and refusing a restore there would be worse than trying.
@@ -63,22 +66,20 @@ export function useChatInputImperativeHandle({
   useImperativeHandle(
     ref,
     () => ({
-      getValue: () => {
+      getValue: (spans?: FileTagSpan[]) => {
         invalidateCache();
-        return getTextContent();
+        return getTextContent(false, spans);
       },
-      setValue: (newValue: string) => {
+      setValue: (newValue: string, references?: Record<string, string>, spans?: FileTagSpan[]) => {
         if (!editableRef.current) return;
         invalidateImagePastes?.();
         cancelPendingInput();
-        editableRef.current.innerText = newValue;
+        writeFileDraft(editableRef.current, newValue, spans ?? []);
         setHasContent(!!newValue.trim());
         adjustHeight();
         invalidateCache();
-        // The text was written as plain text, so the rich references it may
-        // contain (@file chips, quote chips) still have to be rendered. Without
-        // this a restored draft would show up as raw text instead of the
-        // rendered chips the user saw before the message was queued.
+        // Render quote tokens and any legacy references left in plain text.
+        if (references) restoreFileReferences?.(references);
         renderTags?.();
 
         if (newValue) {
@@ -121,6 +122,7 @@ export function useChatInputImperativeHandle({
       attachmentsEnabled,
       imagePastesPending,
       renderTags,
+      restoreFileReferences,
     ]
   );
 }

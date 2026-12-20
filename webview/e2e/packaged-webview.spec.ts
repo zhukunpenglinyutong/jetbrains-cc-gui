@@ -82,6 +82,10 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
     bridge.__packagedBridgeEvents = [];
     localStorage.setItem('language', 'en');
     bridge.sendToJava = (message) => {
+      if (message.startsWith('get_session_suppliers:')) {
+        const request = JSON.parse(message.slice('get_session_suppliers:'.length));
+        window.onSessionSuppliers?.(JSON.stringify({ ...request, bindingToken: 'test-chat', modelMappingEnv: {} }));
+      }
       bridge.__packagedBridgeEvents.push(message);
       if (message.startsWith('usage_sync:')) {
         const { id, source } = JSON.parse(message.slice(message.indexOf(':') + 1));
@@ -201,6 +205,20 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           expect(await page.evaluate(() => (window as PackagedWindow).__packagedBridgeEvents
             .filter(s => s.startsWith('usage_sync:')))).toEqual([]);
           expect(loadedAssets.some(s => s.startsWith('UsageStatistics-'))).toBe(false);
+          const historyAssets = () => loadedAssets.filter(s => s.includes('changelog-history-'));
+          await page.getByRole('button', { name: 'Version History', exact: true }).click();
+          const notes = page.locator('.changelog-body');
+          await expect(notes.locator('.changelog-content').first()).toBeVisible();
+          expect(historyAssets()).toHaveLength(0);
+          await page.getByRole('button', { name: 'Next version' }).click();
+          await expect(notes.locator('.changelog-content').first()).toBeVisible();
+          expect(historyAssets()).toHaveLength(1);
+          await page.keyboard.press('ArrowRight');
+          await expect(page.locator('.changelog-page-text')).toHaveText(/^3 \//);
+          await expect(notes.locator('.changelog-content').first()).toBeVisible();
+          expect(historyAssets()).toHaveLength(1);
+          await page.keyboard.press('Escape');
+          await expect(notes).toHaveCount(0);
         }
         await usageTab.click();
         const root = page.locator('.usageRoot');

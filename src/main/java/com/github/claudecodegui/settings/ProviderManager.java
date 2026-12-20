@@ -984,6 +984,7 @@ public class ProviderManager {
                     // Only copy model-mapping keys — never credentials
                     String[] modelMappingKeys = {
                         "ANTHROPIC_MODEL",
+                        "CLAUDE_CODE_MODEL_CAPABILITIES",
                         "ANTHROPIC_DEFAULT_SONNET_MODEL",
                         "ANTHROPIC_DEFAULT_OPUS_MODEL",
                         "ANTHROPIC_DEFAULT_HAIKU_MODEL",
