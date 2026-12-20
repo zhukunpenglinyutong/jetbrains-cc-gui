@@ -1820,6 +1820,21 @@ export class CodexAppServerService extends EventEmitter {
     }));
   }
 
+  /**
+   * The steer attempt ids injected into a thread's running turn.
+   *
+   * A steered row is persisted with the attempt id the plugin sent as
+   * `clientUserMessageId`, and Codex returns it in the row's client id. The
+   * live path must recognise it too, or the row arrives next to the optimistic
+   * bubble until the next history replay stamps it.
+   */
+  #steerIdsFor(operation) {
+    if (!operation?.threadId || !operation?.nativeTurnId) return null;
+    const steers = this.activeSteers.get(`${operation.threadId}:${operation.nativeTurnId}`);
+    if (!steers?.length) return null;
+    return new Set(steers.map((steer) => steer.steerUuid).filter(Boolean));
+  }
+
   #emitItemMarkers(operation, item, { authoritative = false } = {}) {
     const protectedItem = this.privacyIndex?.redact(item, {
       threadId: operation.threadId, turnId: operation.nativeTurnId,
@@ -1828,6 +1843,7 @@ export class CodexAppServerService extends EventEmitter {
     for (const message of projectCodexItemMessages(protectedItem, {
       threadId: operation.threadId, turnId: operation.nativeTurnId,
       authoritative, kind: operation.kind,
+      steerIds: this.#steerIdsFor(operation),
     })) {
       const identities = operation.itemDisplayIdentities ??= new Map();
       const key = message.codexItemId;

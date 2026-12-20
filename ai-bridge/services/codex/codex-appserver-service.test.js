@@ -3388,6 +3388,55 @@ test('queue steering injects into the active turn and emits a terminal receipt',
   }
 });
 
+test('a live steered row is badged before the history replay', async () => {
+  // The live path must recognise the steered row too: otherwise it arrives
+  // next to the optimistic bubble until the next replay stamps it.
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  try {
+    const { service, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    const peer = getPeer();
+    interceptSteer(peer, (params, id) => peer.reply(id, { turnId: params.expectedTurnId }));
+    await service.steerActiveTurn({
+      threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      text: 'Use B',
+      steerUuid: 'steer-live-1',
+    });
+
+    // Codex reports the steered row as a completed user item.
+    peer.notify({ method: 'item/completed', params: { threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      item: { id: 'user-steered', type: 'userMessage', clientId: 'steer-live-1',
+        content: [{ type: 'text', text: 'Use B' }] } } });
+    await waitFor(() => markers.some((m) => String(m).includes('user-steered')), 1000, 'steered row');
+
+    const steered = markers.find((m) => String(m).includes('user-steered'));
+    assert.match(String(steered), /"steered":true/, 'the live steered row must carry the badge');
+    assert.match(String(steered), /"steerId":"steer-live-1"/,
+      'the live steered row must carry the attempt id');
+
+    // A normal row of the same turn stays untouched.
+    peer.notify({ method: 'item/completed', params: { threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      item: { id: 'user-normal', type: 'userMessage', clientId: null,
+        content: [{ type: 'text', text: 'original prompt' }] } } });
+    await waitFor(() => markers.some((m) => String(m).includes('user-normal')), 1000, 'normal row');
+    const normal = markers.find((m) => String(m).includes('user-normal'));
+    assert.doesNotMatch(String(normal), /"steered":true/,
+      'a normal row must not be badged');
+
+    await service.stopOperation(operation.clientOperationId);
+    await operation.promise;
+  } finally {
+    await fixture.service.resetRuntime();
+  }
+});
+
 test('queue steering refuses stale turn identities without sending turn/steer', async () => {
   const fixture = makeService({ scenario: 'never-respond' });
   try {
