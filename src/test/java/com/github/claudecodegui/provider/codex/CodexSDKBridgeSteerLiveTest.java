@@ -139,6 +139,55 @@ public class CodexSDKBridgeSteerLiveTest {
         assertEquals("folded", received.get().get("status").getAsString());
     }
 
+    /**
+     * A steer dispatched without a session id still reaches the window: the
+     * bridge fills the gap from the same resolver the dispatch used, so the
+     * receipt is attributable instead of being dropped as a stray event.
+     */
+    @Test
+    public void steerResultWithoutSessionIdIsAttributedThroughTheResolver() {
+        CodexSDKBridge bridge = new CodexSDKBridge();
+        bridge.setSteerSessionIdResolver(() -> "session-from-resolver");
+        AtomicReference<String> receivedEvent = new AtomicReference<>();
+        AtomicReference<JsonObject> received = new AtomicReference<>();
+        bridge.addSteerEventListener((event, data) -> {
+            receivedEvent.set(event);
+            received.set(data);
+        });
+
+        JsonObject codexEvent = new JsonObject();
+        codexEvent.addProperty("event", "codex_event");
+        codexEvent.addProperty("kind", "steerResult");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("steerId", "steer-10");
+        payload.addProperty("status", "folded");
+        codexEvent.add("payload", payload);
+        bridge.handleCodexDaemonEvent("codex_event", codexEvent);
+
+        assertEquals("steer_result", receivedEvent.get());
+        assertEquals("session-from-resolver", received.get().get("sessionId").getAsString());
+        assertEquals("steer-10", received.get().get("steerId").getAsString());
+    }
+
+    /** Without any session id the receipt stays unattributed rather than guessed. */
+    @Test
+    public void steerResultWithoutAnySessionIdStaysUnattributed() {
+        CodexSDKBridge bridge = new CodexSDKBridge();
+        AtomicReference<JsonObject> received = new AtomicReference<>();
+        bridge.addSteerEventListener((event, data) -> received.set(data));
+
+        JsonObject codexEvent = new JsonObject();
+        codexEvent.addProperty("event", "codex_event");
+        codexEvent.addProperty("kind", "steerResult");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("steerId", "steer-11");
+        payload.addProperty("status", "folded");
+        codexEvent.add("payload", payload);
+        bridge.handleCodexDaemonEvent("codex_event", codexEvent);
+
+        assertFalse(received.get().has("sessionId"));
+    }
+
     private static void install(CodexSDKBridge bridge, DaemonBridge daemon) throws Exception {
         Field coordinatorField = CodexSDKBridge.class.getDeclaredField("daemonCoordinator");
         coordinatorField.setAccessible(true);

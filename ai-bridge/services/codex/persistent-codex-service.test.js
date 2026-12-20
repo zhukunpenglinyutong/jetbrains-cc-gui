@@ -1046,6 +1046,29 @@ test('steer and capability commands route to the service registered by codex.sen
   }
 });
 
+test('a steer refusal names the outcome the host can act on', async () => {
+  // The webview localizes the refusal reason, so it must be an outcome name
+  // and never an internal error code.
+  await assert.rejects(codexSteerPersistent({ channelId: 'steer-missing-runtime', sessionEpoch: 'epoch-missing',
+    cwd: testCwd, message: 'Use B' }), { code: 'runtime_closed' });
+
+  const data = { channelId: 'steer-no-turn', sessionEpoch: 'epoch-no-turn', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('early-notification'), message: 'hello' };
+  const originalSteer = CodexAppServerService.prototype.steerActiveTurn;
+  const originalCanSteer = CodexAppServerService.prototype.canSteerActiveTurn;
+  CodexAppServerService.prototype.steerActiveTurn = async () => null;
+  CodexAppServerService.prototype.canSteerActiveTurn = function () { return true; };
+  try {
+    await codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    await assert.rejects(codexSteerPersistent({ ...data, steerId: 'steer-no-turn-1', message: 'Use B' }),
+      { code: 'no_active_turn' });
+  } finally {
+    CodexAppServerService.prototype.steerActiveTurn = originalSteer;
+    CodexAppServerService.prototype.canSteerActiveTurn = originalCanSteer;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
 test.afterEach(async () => {
   await codexShutdownPersistentRuntimes();
   processLevelLines.length = 0;
