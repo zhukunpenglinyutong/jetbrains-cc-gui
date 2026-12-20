@@ -6,6 +6,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -19,10 +21,33 @@ import static org.junit.Assert.fail;
 public class ProjectConfigHandlerChatZoomTest {
 
     @Test
+    public void handlerDoesNotLinkAgainstDevToolsClientMissingFromIdea233() throws IOException {
+        // A direct getter call embeds its return type even when guarded by a LinkageError catch.
+        try (var stream = ProjectConfigHandler.class.getResourceAsStream("ProjectConfigHandler.class")) {
+            String bytecode = new String(stream.readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertFalse(bytecode.contains("org/cef/browser/CefDevToolsClient"));
+        }
+    }
+
+    interface Browser {
+        Client getDevToolsClient();
+    }
+
+    interface Client {
+        CompletableFuture<String> executeDevToolsMethod(String method, String parameters);
+    }
+
+    @Test
+    public void pinchResetToleratesMissingGetterAndUnavailableClient() {
+        ProjectConfigHandler.resetPinchZoom(Object.class, new Object());
+        ProjectConfigHandler.resetPinchZoom(Browser.class, () -> null);
+    }
+
+    @Test(timeout = 5000)
     public void pinchResetOnlyRestoresTheVisualViewportAndDoesNotWaitForChromium() {
         List<String> commands = new ArrayList<>();
         CompletableFuture<String> pending = new CompletableFuture<>();
-        ProjectConfigHandler.resetPinchZoom((method, parameters) -> {
+        ProjectConfigHandler.resetPinchZoom(Browser.class, () -> (method, parameters) -> {
             commands.add(method + parameters);
             return pending;
         });
