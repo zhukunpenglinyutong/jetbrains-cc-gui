@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, type MutableRefObject, type RefObject } from 'react';
-import type { CommandItem, FileItem, TriggerQuery } from '../types.js';
+import { registerFileAlias } from '../utils/fileReferences';
+import { writeFileDraft } from '../utils/fileTagDraft';
+import { setVirtualCursorPosition } from '../utils/virtualCursorUtils';
+import type { CommandItem, FileItem, FileTagSpan, TriggerQuery } from '../types.js';
 import { useCompletionDropdown } from './useCompletionDropdown.js';
 import { useCompletionTriggerDetection } from './useCompletionTriggerDetection.js';
 import { useInlineHistoryCompletion } from './useInlineHistoryCompletion.js';
@@ -32,7 +35,7 @@ interface UseChatInputCompletionsCoordinatorOptions {
   editableRef: RefObject<HTMLDivElement | null>;
   sharedComposingRef: RefObject<boolean>;
   justRenderedTagRef: RefObject<boolean>;
-  getTextContent: () => string;
+  getTextContent: (resolveFiles?: boolean, spans?: FileTagSpan[]) => string;
   pathMappingRef: MutableRefObject<Map<string, string>>;
   setCursorAfterPath: (path: string | null) => void;
   closeAllCompletionsRef: MutableRefObject<() => void>;
@@ -117,20 +120,24 @@ export function useChatInputCompletionsCoordinator({
     onSelect: (file, query) => {
       if (!editableRef.current || !query) return;
 
-      const text = getTextContent();
+      const spans: FileTagSpan[] = [];
+      const text = getTextContent(false, spans);
       const path = file.absolutePath || file.path;
       const replacement = file.type === 'directory' ? `@${path}` : `@${path} `;
       const newText = fileCompletion.replaceText(text, replacement, query);
 
       if (file.absolutePath) {
-        pathMappingRef.current.set(file.name, file.absolutePath);
-        pathMappingRef.current.set(file.path, file.absolutePath);
+        registerFileAlias(pathMappingRef.current, file.name, file.absolutePath);
+        registerFileAlias(pathMappingRef.current, file.path, file.absolutePath);
         pathMappingRef.current.set(file.absolutePath, file.absolutePath);
       }
 
-      editableRef.current.innerText = newText;
-      const cursorPos = query.start + replacement.length;
-      setCursorOffset(editableRef.current, cursorPos);
+      const delta = newText.length - text.length;
+      const retained = spans.filter(span => span.offset >= query.end
+        || span.offset + 1 + span.displayPath.length <= query.start);
+      writeFileDraft(editableRef.current, newText, retained.map(span =>
+        span.offset < query.end ? span : { ...span, offset: span.offset + delta }));
+      setVirtualCursorPosition(editableRef.current, query.start + replacement.length);
       handleInputRef.current();
       setCursorAfterPath(path);
 

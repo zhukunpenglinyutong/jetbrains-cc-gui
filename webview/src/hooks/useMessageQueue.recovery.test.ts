@@ -201,6 +201,28 @@ it('requires confirmation for restored tasks even if their backup fails', async 
   expect(result.current.recovery.candidates[0].items[0].id).toBe('uncertain');
 });
 
+it('keeps file offsets aligned when restored quote tokens change length', async () => {
+  const token = makeQuoteToken('long-original-id');
+  const draft = '📄 @before.ts ' + token + ' @app.ts ' + token;
+  candidates[0].items = [{
+    id: 'chips', content: 'expanded review', draftContent: draft,
+    quotes: { 'long-original-id': 'original' }, queuedAt: 1,
+    draftFileSpans: ['before.ts', 'app.ts'].map(displayPath => ({
+      offset: draft.indexOf('@' + displayPath), displayPath, absolutePath: '/one/' + displayPath,
+    })),
+  }];
+  const { result } = renderHook(() => useMessageQueue({ isLoading: true, onExecute: () => 'started', recoveryScope: scope }));
+  await waitFor(() => expect(result.current.recovery.candidates).toHaveLength(1));
+  act(() => result.current.recovery.restore());
+  await waitFor(() => expect(result.current.queue).toHaveLength(1));
+  const item = result.current.queue[0];
+  expect(item.draftContent).not.toContain(token);
+  expect(item.draftContent).toBe(draft.replaceAll(token, makeQuoteToken(Object.keys(item.quotes!)[0])));
+  expect(item.draftFileSpans?.map(span => span.offset)).toEqual([
+    draft.indexOf('@before.ts'), item.draftContent!.indexOf('@app.ts'),
+  ]);
+});
+
 it('preserves mixed payloads, appends old tasks by ID, and waits for explicit resume', async () => {
   const execute = vi.fn((_content: string) => 'started' as const);
   const { result } = renderHook(() => useMessageQueue({ isLoading: true, onExecute: execute, recoveryScope: scope }));

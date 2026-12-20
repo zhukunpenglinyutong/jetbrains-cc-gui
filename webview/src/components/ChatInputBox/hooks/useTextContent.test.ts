@@ -233,3 +233,12 @@ describe('useTextContent', () => {
     expect(onInput).toHaveBeenLastCalledWith('');
   });
 });
+
+it('resolves only actual file chips and keeps the editable draft intact', () => {
+  const editable = document.createElement('div');
+  editable.innerHTML = 'compare @other/app.ts with <span class="file-tag" data-file-path="app.ts" data-absolute-path="/one/app.ts"></span> backup, @app.ts';
+  const { result } = renderHook(() => useTextContent({ editableRef: { current: editable } }));
+  expect(result.current.getTextContent()).toBe('compare @other/app.ts with @app.ts backup, @app.ts');
+  expect(result.current.getTextContent(true)).toBe('compare @other/app.ts with @/one/app.ts backup, @app.ts');
+  expect(result.current.getTextContent()).toBe('compare @other/app.ts with @app.ts backup, @app.ts');
+});

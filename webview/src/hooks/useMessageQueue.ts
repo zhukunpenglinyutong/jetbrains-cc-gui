@@ -1,13 +1,10 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import type { Attachment } from '../components/ChatInputBox/types';
-import { restoreQuotes, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
+import type { Attachment, FileTagSpan, QueueMessageMetadata } from '../components/ChatInputBox/types';
+import { makeQuoteToken, quoteTokenRegex, registerQuote, restoreQuotes, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { checkPendingRows, setQueuePending } from './queueRecoveryPending';
 import { useQueueRecovery } from './useQueueRecovery';
 import type { QueueRecoveryScope } from './useQueueRecovery';
 import type { QueueBackup } from './queueRecoveryBridge';
-import { makeQuoteToken, registerQuote } from '../components/ChatInputBox/utils/quoteRegistry';
-import type { QueueMessageMetadata } from '../components/ChatInputBox/types';
-import type { QuoteSnapshot } from '../components/ChatInputBox/utils/quoteRegistry';
 
 /**
  * Delivery state of a queued row.
@@ -18,16 +15,10 @@ import type { QuoteSnapshot } from '../components/ChatInputBox/utils/quoteRegist
  */
 export type QueuedMessageStatus = 'queued' | 'steering' | 'steered' | 'steered-failed';
 
-export interface QueuedMessage {
+export interface QueuedMessage extends QueueMessageMetadata {
   id: string;
   content: string;
   attachments?: Attachment[];
-  /**
-   * Text behind the quote chips in `content`. The input prunes quotes it no
-   * longer shows, so a queued message keeps its own copy for send and edit.
-   */
-  quotes?: QuoteSnapshot;
-  fileReferences?: Record<string, string>;
   dispatching?: boolean;
   queuedAt: number;
   /**
@@ -35,6 +26,39 @@ export interface QueuedMessage {
    * Only `queued` (and absent) rows are handed to the idle dispatcher.
    */
   status?: QueuedMessageStatus;
+}
+
+// A recovered quote must not overwrite a token still in the open draft.
+function rekeyRestoredQuotes(item: QueuedMessage): void {
+  if (!item.quotes) return;
+  const tokens = new Map<string, string>();
+  const quotes: Record<string, string> = {};
+  for (const [id, text] of Object.entries(item.quotes)) {
+    const next = registerQuote(text);
+    tokens.set(id, makeQuoteToken(next));
+    quotes[next] = text;
+  }
+  // Positions refer to the editable text. Only earlier tokens affect each chip.
+  const spans = item.draftFileSpans?.map(span => ({ ...span }));
+  const replaceTokens = (text: string, chips: FileTagSpan[] = []) => {
+    let index = 0;
+    let delta = 0;
+    const shiftBefore = (offset: number) => {
+      while (index < chips.length && chips[index].offset < offset) chips[index++].offset += delta;
+    };
+    const result = text.replace(quoteTokenRegex(), (token, id: string, offset: number) => {
+      shiftBefore(offset);
+      const replacement = tokens.get(id) ?? token;
+      delta += replacement.length - token.length;
+      return replacement;
+    });
+    shiftBefore(text.length);
+    return result;
+  };
+  item.content = replaceTokens(item.content, item.draftContent === undefined ? spans : undefined);
+  if (item.draftContent !== undefined) item.draftContent = replaceTokens(item.draftContent, spans);
+  if (spans) item.draftFileSpans = spans;
+  item.quotes = quotes;
 }
 
 /** Readiness can unblock a send. A bridge refusal needs an explicit retry. */
@@ -253,6 +277,11 @@ export function useMessageQueue({
       content,
       attachments,
       ...(quotes ? { quotes } : {}),
+      ...(metadata?.draftContent !== undefined ? {
+        draftContent: metadata.draftContent,
+        ...(metadata.draftFileReferences ? { draftFileReferences: { ...metadata.draftFileReferences } } : {}),
+      } : {}),
+      ...(metadata?.draftFileSpans ? { draftFileSpans: metadata.draftFileSpans } : {}),
       ...(metadata?.fileReferences ? { fileReferences: metadata.fileReferences } : {}),
       queuedAt: Date.now(),
     };
@@ -349,16 +378,7 @@ export function useMessageQueue({
         const restored = (reply.items ?? []).filter(item => requestedIds?.has(item.id) && !liveIds.has(item.id));
         for (const item of restored) {
           restoredIdsRef.current.add(item.id);
-          // Re-key restored quote tokens so they cannot overwrite the open draft's registry.
-          if (item.quotes) {
-            const quotes: Record<string, string> = {};
-            for (const [id, text] of Object.entries(item.quotes)) {
-              const nextId = registerQuote(text);
-              item.content = item.content.split(makeQuoteToken(id)).join(makeQuoteToken(nextId));
-              quotes[nextId] = text;
-            }
-            item.quotes = quotes;
-          }
+          rekeyRestoredQuotes(item);
         }
         commitQueue([...queueRef.current, ...restored], false);
       }

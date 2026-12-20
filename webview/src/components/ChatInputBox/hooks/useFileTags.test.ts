@@ -1,4 +1,5 @@
 import { renderHook } from '@testing-library/react';
+import { useTextContent } from './useTextContent';
 import { useFileTags } from './useFileTags.js';
 
 function createEditable() {
@@ -140,8 +141,7 @@ describe('useFileTags', () => {
     const { result } = renderHook(() =>
       useFileTags({
         editableRef: { current: editable },
-        // Mirrors useTextContent: existing chips are serialized into @path.
-        getTextContent: () => '@README.md @GetMapping("/test")',
+        getTextContent: useTextContent({ editableRef: { current: editable } }).getTextContent,
         onCloseCompletions,
       })
     );
@@ -165,7 +165,7 @@ describe('useFileTags', () => {
     const { result } = renderHook(() =>
       useFileTags({
         editableRef: { current: editable },
-        getTextContent: () => '@README.md @src/a.ts ',
+        getTextContent: useTextContent({ editableRef: { current: editable } }).getTextContent,
         onCloseCompletions: vi.fn(),
       })
     );
@@ -213,7 +213,7 @@ describe('useFileTags', () => {
     const { result } = renderHook(() =>
       useFileTags({
         editableRef: { current: editable },
-        getTextContent: () => '@README.md @GetMapping("/test")',
+        getTextContent: useTextContent({ editableRef: { current: editable } }).getTextContent,
         onCloseCompletions,
       })
     );

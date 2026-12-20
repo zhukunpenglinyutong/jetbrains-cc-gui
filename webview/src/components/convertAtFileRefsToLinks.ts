@@ -38,7 +38,8 @@ function extractAtFilePath(
 
   while (endPos < afterAt.length) {
     const ch = afterAt[endPos];
-    if (ch === '\n' || ch === '\r' || ch === '@') break;
+    if (ch === '\n' || ch === '\r') break;
+    if (ch === '@' && !/[/\\]/.test(afterAt[endPos - 1] ?? '')) break;
 
     if (ch === ' ' || ch === '\t') {
       // Look ahead: does the next word look like a path segment?
