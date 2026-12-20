@@ -479,4 +479,25 @@ describe('PermissionDialog', () => {
     expect(onApprove).toHaveBeenCalledTimes(1);
     expect(onApprove).toHaveBeenCalledWith('perm-1');
   });
+
+  it('ignores keys meant for the chat input until the user reaches into the sheet', () => {
+    const onApprove = vi.fn();
+    const chatInput = document.createElement('textarea');
+    document.body.appendChild(chatInput);
+    chatInput.focus();
+    const { container } = render(
+      <PermissionDialog isOpen request={buildRequest()} onApprove={onApprove} onSkip={vi.fn()} onApproveAlways={vi.fn()} />,
+    );
+    // The sheet hides the input, so the browser moves focus to the body.
+    chatInput.blur();
+    for (const key of ['1', 'Enter']) {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    }
+    expect(onApprove).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(container.querySelector('.permission-dialog-v3')!);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(onApprove).toHaveBeenCalledWith('perm-1');
+    chatInput.remove();
+  });
 });

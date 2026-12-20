@@ -1,6 +1,10 @@
 package com.github.claudecodegui.ui;
 
+import com.github.claudecodegui.session.QuickFixTarget;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.SessionState;
+import com.github.claudecodegui.session.SessionExecutionState;
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.settings.SessionSupplierCatalog;
 import com.github.claudecodegui.handler.AgentHandler;
@@ -57,6 +61,7 @@ import com.github.claudecodegui.session.SessionLifecycleManager;
 import com.github.claudecodegui.session.StreamMessageCoalescer;
 import com.github.claudecodegui.util.JBCefBrowserFactory;
 import com.github.claudecodegui.util.JsUtils;
+import com.github.claudecodegui.util.MessageJsonConverter;
 import com.google.gson.JsonObject;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.application.ApplicationManager;
@@ -74,6 +79,7 @@ import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -133,6 +139,10 @@ public class ChatWindowDelegate {
         HistoryHandler getHistoryHandler();
         SessionLifecycleManager getSessionLifecycleManager();
         StreamMessageCoalescer getStreamCoalescer();
+        /** Drain pre-replay deltas and report a reset awaiting the next block's first delta. */
+        boolean flushPendingStreamingDeltasForReplay();
+        /** Read the thinking status from the current session callback. */
+        boolean isStreamingThinking();
         WebviewWatchdog getWebviewWatchdog();
         PermissionHandler getPermissionHandler();
         void interruptDueToPermissionDenial();
@@ -161,7 +171,13 @@ public class ChatWindowDelegate {
 
     private final DelegateHost host;
     private final Consumer<Runnable> uiScheduler;
-    private final AtomicBoolean unreadUpdateQueued = new AtomicBoolean();
+    private final AtomicReference<SessionExecutionState> pendingActivity = new AtomicReference<>();
+    private final AtomicBoolean executionUpdateQueued = new AtomicBoolean();
+    private SessionState observedExecutionOwner;
+    private boolean executionObserverDisposed;
+    private Content tooltipContent;
+    private String previousTooltip;
+    private String appliedTooltip;
     private volatile boolean unread;
     /** Content currently painted with a status dot, and what it looked like before. */
     private Content indicatorContent;
@@ -179,6 +195,7 @@ public class ChatWindowDelegate {
      * The tab name is never rewritten; the dot carries the state.
      */
     enum TabIndicator {
+        WAITING("/icons/tab-status-waiting.svg"),
         ANSWERING("/icons/tab-status-streaming.svg"),
         ERROR("/icons/tab-status-error.svg"),
         COMPLETED("/icons/tab-status-completed.svg");
@@ -190,8 +207,8 @@ public class ChatWindowDelegate {
         }
     }
     private ScheduledFuture<?> statusResetTask;
-    private volatile String pendingQuickFixPrompt = null;
-    private volatile MessageCallback pendingQuickFixCallback = null;
+    private record QuickFixRequest(ClaudeSession session, String prompt, QuickFixTarget target, MessageCallback callback) { }
+    private final AtomicReference<QuickFixRequest> pendingQuickFix = new AtomicReference<>();
     // Reference to the SettingsHandler for clean theme-callback unregistration on dispose.
     private com.github.claudecodegui.handler.SettingsHandler settingsHandler;
     private volatile ClipboardHandler clipboardHandler;
@@ -209,14 +226,62 @@ public class ChatWindowDelegate {
         return unread;
     }
 
-    /** Coalesce streaming notifications; already-unread tabs do no additional EDT work. */
-    public void onAssistantActivity() {
-        if (host.isDisposed() || unread || !unreadUpdateQueued.compareAndSet(false, true)) {
+    public synchronized void bindExecutionState() {
+        if (executionObserverDisposed || host.isDisposed()) {
             return;
         }
+        ClaudeSession session = host.getSession();
+        SessionState owner = session == null ? null : session.getState();
+        if (owner != observedExecutionOwner) {
+            if (observedExecutionOwner != null) {
+                observedExecutionOwner.setExecutionChangeListener(null);
+            }
+            observedExecutionOwner = owner;
+            if (owner != null) {
+                owner.setExecutionChangeListener(this::queueExecutionRefresh);
+            }
+        }
+        queueExecutionRefresh();
+    }
+
+    private void queueExecutionRefresh() {
+        if (!host.isDisposed() && executionUpdateQueued.compareAndSet(false, true)) {
+            uiScheduler.accept(() -> {
+                executionUpdateQueued.set(false);
+                if (!host.isDisposed()) {
+                    renderTabIndicator();
+                }
+            });
+        }
+    }
+
+    // Rebinding a provider, runtime or history replaces this object. An ID assigned
+    // during a live turn preserves it, so a pending reply still belongs to the tab.
+    private SessionExecutionState currentExecution() {
+        ClaudeSession session = host.getSession();
+        return session == null ? null : session.getState().getExecutionState();
+    }
+
+    public void onAssistantActivity() {
+        onAssistantActivity(host.getSession());
+    }
+
+    /** Coalesce streaming notifications per binding, even when the EDT is behind. */
+    public void onAssistantActivity(ClaudeSession source) {
+        if (source == null || host.isDisposed() || unread) {
+            return;
+        }
+        SessionExecutionState owner = source.getState().getExecutionState();
+        SessionExecutionState pending;
+        do {
+            pending = pendingActivity.get();
+            if (pending == owner || currentExecution() != owner) {
+                return;
+            }
+        } while (!pendingActivity.compareAndSet(pending, owner));
         uiScheduler.accept(() -> {
-            unreadUpdateQueued.set(false);
-            if (host.isDisposed() || isChatVisibleForReading() || unread) {
+            if (!pendingActivity.compareAndSet(owner, null) || host.isDisposed()
+                    || currentExecution() != owner || isChatVisibleForReading() || unread) {
                 return;
             }
             unread = true;
@@ -234,8 +299,10 @@ public class ChatWindowDelegate {
         if (!unread && !failedTurn) {
             return;
         }
+        SessionExecutionState owner = currentExecution();
         uiScheduler.accept(() -> {
-            if (!host.isDisposed() && (unread || failedTurn) && isChatVisibleForReading()) {
+            if (!host.isDisposed() && currentExecution() == owner
+                    && (unread || failedTurn) && isChatVisibleForReading()) {
                 unread = false;
                 failedTurn = false;
                 renderTabIndicator();
@@ -256,8 +323,17 @@ public class ChatWindowDelegate {
      * failure is read, so it does not disappear before the user looks at the tab.
      */
     public void onTurnFailed() {
+        onTurnFailed(host.getSession());
+    }
+
+    public void onTurnFailed(ClaudeSession source) {
+        if (source == null || host.isDisposed()) {
+            return;
+        }
+        // A newer turn on the same binding also supersedes a queued failure.
+        Object turn = source.getState().getTurnOwner();
         uiScheduler.accept(() -> {
-            if (host.isDisposed()) {
+            if (host.isDisposed() || host.getSession() != source || !source.getState().isCurrentTurn(turn)) {
                 return;
             }
             if (isChatVisibleForReading()) {
@@ -297,6 +373,18 @@ public class ChatWindowDelegate {
     private void renderTabIndicator() {
         Content content = host.getParentContent();
         TabIndicator indicator = resolveTabIndicator();
+        if (tooltipContent != null && (tooltipContent != content || indicator != TabIndicator.WAITING)) {
+            if (java.util.Objects.equals(tooltipContent.getDescription(), appliedTooltip)) {
+                tooltipContent.setDescription(previousTooltip);
+            }
+            tooltipContent = null;
+        }
+        if (content != null && indicator == TabIndicator.WAITING && tooltipContent == null) {
+            tooltipContent = content;
+            previousTooltip = content.getDescription();
+            appliedTooltip = ClaudeCodeGuiBundle.message("tab.status.waitingForResponse");
+            content.setDescription(appliedTooltip);
+        }
         if (indicatorContent != null && (indicator == null || indicatorContent != content)) {
             restoreIndicatorIcon();
         }
@@ -334,10 +422,20 @@ public class ChatWindowDelegate {
     }
 
     private TabIndicator resolveTabIndicator() {
-        return resolveTabIndicator(currentTabStatus, unread, failedTurn);
+        ClaudeSession session = host.getSession();
+        boolean waiting = session != null && session.getState().getExecutionSnapshot().phase()
+                == SessionExecutionState.Phase.WAITING_USER;
+        return resolveTabIndicator(currentTabStatus, unread, failedTurn, waiting);
     }
 
     static TabIndicator resolveTabIndicator(TabAnswerStatus status, boolean unread, boolean failed) {
+        return resolveTabIndicator(status, unread, failed, false);
+    }
+
+    static TabIndicator resolveTabIndicator(TabAnswerStatus status, boolean unread, boolean failed, boolean waiting) {
+        if (waiting) {
+            return TabIndicator.WAITING;
+        }
         if (status == TabAnswerStatus.ANSWERING) {
             return TabIndicator.ANSWERING;
         }
@@ -825,7 +923,7 @@ public class ChatWindowDelegate {
         updateTabStatus(loading ? TabAnswerStatus.ANSWERING : TabAnswerStatus.IDLE);
     }
 
-    public void sendQuickFixMessage(String prompt, boolean isQuickFix, MessageCallback callback) {
+    public void sendQuickFixMessage(String prompt, QuickFixTarget target, MessageCallback callback) {
         ClaudeSession session = host.getSession();
         if (session == null) {
             LOG.warn("QuickFix: Session is null, cannot send message");
@@ -835,53 +933,59 @@ public class ChatWindowDelegate {
             return;
         }
 
-        session.getContextCollector().setQuickFix(isQuickFix);
-
-        if (!host.isFrontendReady()) {
-            LOG.info("QuickFix: Frontend not ready, queuing message for later");
-            pendingQuickFixPrompt = prompt;
-            pendingQuickFixCallback = callback;
-            return;
+        pendingQuickFix.set(new QuickFixRequest(session, prompt, target, callback));
+        if (host.isFrontendReady()) {
+            dispatchPendingQuickFix();
         }
-
-        executeQuickFixInternal(prompt, callback);
     }
 
-    private void executePendingQuickFix(String prompt, MessageCallback callback) {
-        ClaudeSession session = host.getSession();
-        if (session == null || host.isDisposed()) {
-            ApplicationManager.getApplication().invokeLater(() -> {
-                callback.onError("Session not available");
-            });
-            return;
+    private void dispatchPendingQuickFix() {
+        QuickFixRequest request = pendingQuickFix.getAndSet(null);
+        if (request != null) {
+            ApplicationManager.getApplication().executeOnPooledThread(() -> executeQuickFixInternal(request));
         }
-        executeQuickFixInternal(prompt, callback);
     }
 
-    private void executeQuickFixInternal(String prompt, MessageCallback callback) {
-        String escapedPrompt = JsUtils.escapeJs(prompt);
-        host.callJavaScript("addUserMessage", escapedPrompt);
+    private void executeQuickFixInternal(QuickFixRequest request) {
+        ClaudeSession session = request.session();
+        MessageCallback callback = request.callback();
+        if (host.isDisposed() || host.getSession() != session) {
+            request.target().dispose();
+            return;
+        }
+        host.callJavaScript("addUserMessage", JsUtils.escapeJs(request.prompt()));
         host.callJavaScript("showLoading", "true");
 
-        host.getSession().send(prompt, null, (String) null).thenRun(() -> {
-            // Only the last message's content string is read, and content is immutable,
-            // so the shallow copy is enough — getMessagesSnapshot would deep-copy every
-            // raw tree in the transcript for a value this call never touches.
-            List<ClaudeSession.Message> messages = host.getSession().getMessages();
-            if (!messages.isEmpty()) {
-                ClaudeSession.Message last = messages.get(messages.size() - 1);
-                if (last.type == ClaudeSession.Message.Type.ASSISTANT && last.content != null) {
-                    ApplicationManager.getApplication().invokeLater(() -> {
-                        callback.onComplete(SDKResult.success(last.content));
-                    });
-                }
+        var send = session.sendQuickFix(request.prompt(), request.target());
+        Object owner = session.getState().getTurnOwner();
+        send.whenComplete((ignored, failure) -> uiScheduler.accept(() -> {
+            if (host.isDisposed() || host.getSession() != session || !session.getState().isCurrentTurn(owner)
+                    || session.isManuallyInterrupted()) {
+                request.target().dispose();
+                return;
             }
-        }).exceptionally(ex -> {
-            ApplicationManager.getApplication().invokeLater(() -> {
-                callback.onError(ex.getMessage());
-            });
-            return null;
-        });
+            if (failure != null) {
+                callback.onError(failure.getMessage());
+                return;
+            }
+            if (session.getError() != null) {
+                // The session already notified the user about the failure.
+                request.target().dispose();
+                return;
+            }
+            if (!request.target().isCurrent()) {
+                callback.onError(ClaudeCodeGuiBundle.message("quickfix.targetUnavailable"));
+                return;
+            }
+            List<ClaudeSession.Message> messages = session.getMessages();
+            ClaudeSession.Message last = messages.isEmpty() ? null : messages.get(messages.size() - 1);
+            if (last != null && last.type == ClaudeSession.Message.Type.ASSISTANT && last.content != null) {
+                // QuickFixService releases the marker once the user applies or cancels.
+                callback.onComplete(SDKResult.success(last.content));
+            } else {
+                request.target().dispose();
+            }
+        }));
     }
 
     /** A resumed Gateway transport may have lost its last transcript or turn-terminal event. */
@@ -904,13 +1008,7 @@ public class ChatWindowDelegate {
         LOG.info("[WebviewTransport] Remote heartbeats resumed; replaying current session state");
         pushCurrentTabStateToFrontend();
         host.getPermissionHandler().replayPendingDialogsToWebview();
-        ClaudeSession session = host.getSession();
-        // End an already completed turn before replay: onStreamEnd cancels buffered message
-        // updates in the client. A turn still waiting for its first token must remain loading.
-        if (session != null && !session.isLoading() && !host.getStreamCoalescer().isStreamActive()) {
-            host.callJavaScript("onStreamEnd");
-        }
-        replayCurrentSessionStateToFrontend();
+        this.replayCurrentSessionStateToFrontend(true);
         host.callJavaScript("window.onTabActivated", "true");
     }
 
@@ -937,22 +1035,13 @@ public class ChatWindowDelegate {
         // leaving the future blocked until the safety net fires with the dialog
         // never shown. The webview is now ready, so replay whatever is pending.
         host.getPermissionHandler().replayPendingDialogsToWebview();
-        replayCurrentSessionStateToFrontend();
+        this.replayCurrentSessionStateToFrontend(false);
         if (runtimeRecovery) {
             refreshFrontendDerivedState();
         }
         host.persistTabSessionState();
 
-        if (this.pendingQuickFixPrompt != null && this.pendingQuickFixCallback != null) {
-            LOG.info("Processing pending QuickFix message after frontend ready");
-            String prompt = this.pendingQuickFixPrompt;
-            MessageCallback callback = this.pendingQuickFixCallback;
-            this.pendingQuickFixPrompt = null;
-            this.pendingQuickFixCallback = null;
-            ApplicationManager.getApplication().executeOnPooledThread(() -> {
-                this.executePendingQuickFix(prompt, callback);
-            });
-        }
+        dispatchPendingQuickFix();
 
         // replayCurrentSessionStateToFrontend already force-fulls the live transcript
         // through the coalescer. A second flush would serialize the same snapshot
@@ -969,7 +1058,7 @@ public class ChatWindowDelegate {
      * A native JCEF reload reuses the tab's original HTML snapshot, so Java remains
      * authoritative for provider and model selection during watchdog recovery.
      */
-    private void pushCurrentTabStateToFrontend() {
+    public void pushCurrentTabStateToFrontend() {
         ClaudeSession session = host.getSession();
         if (session == null || host.isDisposed()) {
             return;
@@ -981,7 +1070,8 @@ public class ChatWindowDelegate {
                 session.getPermissionMode(),
                 session.getReasoningEffort(),
                 session.getCodexServiceTier(),
-                session.isClaudeUltracode()
+                session.isClaudeUltracode(),
+                session.getGeminiSandbox()
         );
         host.callJavaScript("window.applyBackendTabState", JsUtils.escapeJs(payload));
     }
@@ -998,7 +1088,7 @@ public class ChatWindowDelegate {
             String codexServiceTier
     ) {
         return buildBackendTabStateJson(provider, model, permissionMode, reasoningEffort,
-                codexServiceTier, false);
+                codexServiceTier, false, null);
     }
 
     static String buildBackendTabStateJson(
@@ -1007,7 +1097,8 @@ public class ChatWindowDelegate {
             String permissionMode,
             String reasoningEffort,
             String codexServiceTier,
-            boolean claudeUltracode
+            boolean claudeUltracode,
+            Boolean geminiSandbox
     ) {
         JsonObject state = new JsonObject();
         state.addProperty("provider", provider);
@@ -1015,6 +1106,9 @@ public class ChatWindowDelegate {
         state.addProperty("permissionMode", permissionMode);
         state.addProperty("reasoningEffort", reasoningEffort);
         state.addProperty("claudeUltracode", claudeUltracode);
+        if (geminiSandbox != null) {
+            state.addProperty("geminiSandbox", geminiSandbox);
+        }
         state.addProperty("codexFastMode", "fast".equals(codexServiceTier) ? "fast" : "normal");
         return state.toString();
     }
@@ -1032,7 +1126,7 @@ public class ChatWindowDelegate {
         }
 
         UsagePushService usagePushService = new UsagePushService(context);
-        usagePushService.pushCurrentUsageIfAvailable(resolveModelContextLimitForRecovery(
+        usagePushService.pushCurrentUsageIfAvailable(() -> resolveModelContextLimitForRecovery(
                 session.getProvider(),
                 session.getModel(),
                 session.getCwd(),
@@ -1079,13 +1173,12 @@ public class ChatWindowDelegate {
         return ModelProviderHandler.getClaudeContextLimit(resolvedModel, cwd);
     }
 
-    private void replayCurrentSessionStateToFrontend() {
-        ClaudeSession session = host.getSession();
-        if (session == null || host.isDisposed()) {
+    private void replayCurrentSessionStateToFrontend(boolean endSettledStream) {
+        ClaudeSession session = this.host.getSession();
+        if (session == null || this.host.isDisposed()) {
             return;
         }
 
-        host.getStreamCoalescer().resetDeliveryBaseline();
         try {
             String sessionId = session.getSessionId();
             if (sessionId != null && !sessionId.trim().isEmpty()) {
@@ -1099,27 +1192,52 @@ public class ChatWindowDelegate {
                 }
             }
 
-            List<ClaudeSession.Message> messages = session.getMessagesSnapshot();
-            host.getStreamCoalescer().replayLatestSnapshot(messages);
-
-            host.callJavaScript("showLoading", String.valueOf(session.isLoading()));
-            host.callJavaScript("showThinkingStatus", String.valueOf(false));
+            StreamMessageCoalescer coalescer = this.host.getStreamCoalescer();
+            final boolean streamActive;
+            final boolean replayLoading;
+            final int messageCount;
+            // Provider callbacks materialize their deltas under this lock. Capture the
+            // transcript and publish the boundary before any later delta can be queued.
+            synchronized (session.getState().getMessageStateLock()) {
+                streamActive = coalescer.isStreamActive();
+                // The frontend stop button renders from loading, not streaming. A reloaded
+                // page whose turn lost its loading flag must still be able to abort.
+                replayLoading = session.isLoading() || streamActive;
+                // An existing remote page may have missed the terminal event. Check
+                // the captured state under the same lock as stream start and replay.
+                if (endSettledStream && !replayLoading) {
+                    this.host.callJavaScript("onStreamEnd");
+                }
+                boolean usesDeltas = streamActive && StreamMessageCoalescer.hasDeltaChannel(session.getProvider());
+                boolean awaitingBlockDelta = usesDeltas && this.host.flushPendingStreamingDeltasForReplay();
+                List<ClaudeSession.Message> messages = session.getMessagesSnapshot();
+                messageCount = messages.size();
+                coalescer.resetDeliveryBaseline();
+                // Providers only announce thinking on state changes, so another
+                // event may not arrive until the current reasoning block closes.
+                this.host.callJavaScript("showThinkingStatus", String.valueOf(replayLoading && this.host.isStreamingThinking()));
+                if (streamActive) {
+                    String streamId = String.valueOf(coalescer.getStreamId());
+                    String baseline = usesDeltas
+                            ? JsUtils.escapeJs(MessageJsonConverter.buildStreamingReplayBaseline(messages, awaitingBlockDelta).toString())
+                            : "";
+                    // Later snapshots may coalesce with this one. The boundary uses its
+                    // own delta buffers and excludes work captured before the replay.
+                    coalescer.replayLatestSnapshot(messages, sequence -> {
+                        this.host.callJavaScript("onStreamStart", "replay", baseline, String.valueOf(sequence), streamId);
+                        this.host.callJavaScript("showLoading", String.valueOf(replayLoading));
+                    });
+                } else {
+                    this.host.callJavaScript("showLoading", String.valueOf(replayLoading));
+                    coalescer.replayLatestSnapshot(messages);
+                }
+            }
 
             String summary = session.getSummary();
             if (summary != null && !summary.trim().isEmpty()) {
-                host.callJavaScript("showSummary", JsUtils.escapeJs(summary));
+                this.host.callJavaScript("showSummary", JsUtils.escapeJs(summary));
             }
 
-            // FIX: Restore streaming state after webview reload.
-            // When the watchdog reloads the webview during active streaming, the frontend's
-            // isStreamingRef is reset to false, causing all onContentDelta callbacks to be
-            // silently dropped.  Re-sending onStreamStart ensures the frontend accepts
-            // subsequent streaming deltas and the stall watchdog is properly initialized.
-            boolean streamActive = host.getStreamCoalescer().isStreamActive();
-            if (streamActive) {
-                LOG.debug("Replaying streaming state to frontend (session was actively streaming during reload)");
-                host.callJavaScript("onStreamStart", "replay");
-            }
             if (sessionId != null && !sessionId.isBlank() && "claude".equals(session.getProvider())) {
                 this.host.getClaudeSDKBridge().replayFollowUpActivity(sessionId, session.getRuntimeSessionEpoch(), active ->
                         this.host.callJavaScript("onClaudeFollowUpActivity", JsUtils.escapeJs(sessionId), active.toString()));
@@ -1127,7 +1245,7 @@ public class ChatWindowDelegate {
 
             LOG.info("Replayed current session state to frontend: sessionId="
                     + (sessionId != null ? sessionId : "(none)")
-                    + ", messages=" + messages.size()
+                    + ", messages=" + messageCount
                     + ", loading=" + session.isLoading()
                     + ", streaming=" + streamActive);
         } catch (Exception e) {
@@ -1153,6 +1271,13 @@ public class ChatWindowDelegate {
 
     /** Release clipboard snapshots and window-scoped callbacks during teardown. */
     public void dispose() {
+        synchronized (this) {
+            executionObserverDisposed = true;
+            if (observedExecutionOwner != null) {
+                observedExecutionOwner.setExecutionChangeListener(null);
+                observedExecutionOwner = null;
+            }
+        }
         ClipboardHandler handler = this.clipboardHandler;
         this.clipboardHandler = null;
         if (handler != null) {

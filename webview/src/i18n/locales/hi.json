@@ -108,6 +108,8 @@
     "currentModel": "वर्तमान मॉडल: {{model}}",
     "removeAttachment": "अटैचमेंट हटाएं",
     "queue": {
+      "sendNow": "अभी भेजें (मौजूदा जवाब रुक जाएगा)",
+      "sendNowLabel": "कतार में संदेश {{position}} अभी भेजें",
       "edit": "कतार में संदेश संपादित करें",
       "remove": "कतार से हटाएं",
       "editLabel": "कतार में संदेश {{position}} संपादित करें",
@@ -128,6 +130,8 @@
       "requeueLabel": "संदेश {{position}} को कतार में वापस रखें"
     },
     "steer": {
+      "badgeDeferred": "अलग चरण में शुरू हुआ",
+      "badgeUnconfirmed": "भेजा गया, अपुष्ट",
       "badgeSteered": "इस टर्न में डाल दिया गया",
       "badgePending": "इस टर्न में डाला जा रहा है…",
       "undelivered": "भेजा गया संदेश वितरित नहीं हुआ। यह कतार में रहता है ताकि आप इसे फिर से भेज सकें।",
@@ -201,6 +205,12 @@
     "attachmentsUploaded": "[अटैचमेंट अपलोड हो गए]",
     "streamingConnected": "{{provider}} कनेक्ट हो गया, आपके प्रश्न को समझ रहा है",
     "showEarlierMessages": "{{count}} पुराने संदेश दिखाएं",
+    "directory": {
+      "earlier": "पिछली बातचीत लोड करें",
+      "title": "प्रश्न सूची",
+      "search": "प्रश्न खोजें",
+      "return": "चरण {{number}} · नवीनतम संदेशों पर लौटें"
+    },
     "showEarlierTurns": "पहले के {{count}} संवाद दौर दिखाएं ({{remaining}} लोड किए हुए शेष)",
     "loadEarlierTurns": "डिस्क से पहले के {{count}} दौर लोड करें ({{total}} में से {{remaining}} शेष)",
     "loadingEarlierTurns": "पहले के संवाद लोड हो रहे हैं...",
@@ -237,7 +247,6 @@
       "nativeInProgress": "संदर्भ संक्षिप्त हो रहा है",
       "nativeFailed": "संक्षेपण विफल",
       "nativeInterrupted": "संक्षेपण बाधित",
-      "writerOccupied": "इस बातचीत का मूल लेखन लॉक व्यस्त है। इसे इस प्लगइन के रनटाइम या किसी अन्य Codex प्रक्रिया ने पकड़ा हो सकता है। जाँचें कि बातचीत किसी अन्य विंडो या पृष्ठभूमि में अभी भी लोड है या नहीं।",
       "manual": "मैन्युअल",
       "auto": "स्वचालित",
       "timeUnknown": "समय अज्ञात",
@@ -297,19 +306,32 @@
       "tooltipWindow": "{{period}} · {{percent}} उपयोग किया गया",
       "tooltipReset": "रीसेट: {{value}} (स्थानीय समय)",
       "clickToSwitch": "विंडो बदलने के लिए क्लिक करें",
-      "worstHint": "बिंदु सबसे खराब विंडो दिखाता है ({{color}})",
-      "paceColors": {
-        "green": "हरा",
-        "yellow": "पीला",
-        "red": "लाल",
-        "neutral": "अज्ञात"
+      "remaining": "शेष",
+      "status": {
+        "fast": "तेज़ खपत",
+        "steady": "सामान्य गति",
+        "slow": "धीमी खपत",
+        "low": "कोटा कम है",
+        "empty": "समाप्त",
+        "unused": "अप्रयुक्त",
+        "unknown": "गति अज्ञात",
+        "stale": "पिछला आँकड़ा"
       },
+      "resetIn": "रीसेट में {{time}}",
+      "forecast": "इस गति से कोटा लगभग {{time}} में खत्म होगा, रीसेट से {{early}} पहले।",
+      "updated": "अपडेट {{time}}",
       "stale": "डेटा पुराना हो सकता है (रीफ्रेश विफल)"
     }
   },
   "settings": {
     "title": "सेटिंग्स",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "टूल सारांश डिफ़ॉल्ट रूप से समेटें",
+        "hint": "सभी CLI पर लागू। बंद होने पर अगला समूह शुरू होने तक पिछला समूह खुला रहता है। मैन्युअल चयन को प्राथमिकता मिलती है।",
+        "enabled": "चालू",
+        "disabled": "बंद"
+      },
       "title": "बुनियादी कॉन्फ़िगरेशन",
       "description": "पेज थीम, भाषा और Node.js रनटाइम वातावरण कॉन्फ़िगर करें",
       "tabs": {
@@ -514,6 +536,12 @@
         "label": "अनुमति और प्रश्न संवाद टाइमआउट",
         "unit": "सेकंड",
         "hint": "Claude प्रश्न संवाद और अनुमति अनुरोध संवाद के लिए टाइमआउट सेट करें (30~3600 सेकंड)। टाइमआउट के बाद, संवाद स्वचालित रूप से बंद हो जाएगा और Claude जारी रहेगा।"
+      },
+      "ideBackground": {
+        "label": "IDEA की पृष्ठभूमि छवि का उपयोग करें",
+        "enabled": "चालू",
+        "disabled": "बंद",
+        "hint": "चैट में IDEA की पृष्ठभूमि छवि दिखाएँ। अगर कोई छवि सेट नहीं है, तो चैट की पृष्ठभूमि का रंग दिखेगा।"
       },
       "chatBgColor": {
         "label": "चैट पृष्ठभूमि रंग",
@@ -1075,7 +1103,45 @@
       "idleReapDisabled": "अक्षम"
     },
     "cli": {
-      "hint": "These CLIs must be installed and configured in your system terminal. The plugin only detects installation status and version — it will never install them for you. Confirm each CLI works in the terminal before coming back here to use it.",
+      "hint": "टर्मिनल में CLI इंस्टॉल और कॉन्फ़िगर करें। Homebrew से इंस्टॉल किए गए Codex को एक क्लिक में अपडेट कर सकते हैं।",
+      "update": {
+        "auto": "चैट में अपडेट रिमाइंडर दिखाएँ (हर 6 घंटे में जाँच)",
+        "check": "अपडेट जाँचें",
+        "available": "CLI अपडेट उपलब्ध है",
+        "how": "तरीका देखें",
+        "skip": "यह संस्करण छोड़ें",
+        "later": "24 घंटे बाद याद दिलाएँ",
+        "current": "v{{version}} से नया स्थिर संस्करण नहीं मिला",
+        "failed": "अपडेट की जाँच नहीं हो सकी। बाद में फिर कोशिश करें।",
+        "guide": "संस्करण की जानकारी npm से आती है। दूसरे चैनलों पर रिलीज़ देर से आ सकती है। काम पूरा होने पर टर्मिनल में उसी तरीके से अपडेट करें जिससे इंस्टॉल किया था।",
+        "newRelease": "{{name}} का नया संस्करण उपलब्ध है",
+        "now": "अभी अपडेट करें",
+        "after": "जवाब के बाद",
+        "cancelQueue": "रद्द करें",
+        "more": "अपडेट के और विकल्प",
+        "details": "अपडेट का विवरण",
+        "disable": "अपडेट रिमाइंडर बंद करें",
+        "settings": "CLI सेटिंग्स",
+        "restore": "रिमाइंडर बहाल करें",
+        "queued": "अपडेट कतार में है",
+        "wait": "जवाब पूरा होते ही शुरू होगा",
+        "checking": "{{name}} की जाँच जारी है",
+        "installing": "{{name}} इंस्टॉल हो रहा है",
+        "steps": {
+          "checking": "स्रोत और संस्करण की जाँच",
+          "installing": "Codex CLI डाउनलोड और इंस्टॉल करना",
+          "verifying": "नए संस्करण की पुष्टि"
+        },
+        "updateFailed": "Homebrew अपडेट पूरा नहीं कर सका। दोबारा कोशिश करें या विवरण देखें।",
+        "verifying": "{{name}} के नए संस्करण की पुष्टि",
+        "updated": "{{name}} अपडेट हो गया",
+        "nextLaunch": "v{{version}} · अगली बार CLI शुरू होने पर लागू होगा",
+        "installFailed": "{{name}} अपडेट नहीं हुआ",
+        "busy": "Codex व्यस्त है। बाद में फिर कोशिश करें।",
+        "changed": "इंस्टॉलेशन बदल गया। दोबारा जाँचें।",
+        "verifyFailed": "नए संस्करण की पुष्टि नहीं हुई। दोबारा कोशिश करें या विवरण देखें।",
+        "brewGuide": "Homebrew से Codex अपडेट होगा। चैट और ड्राफ़्ट सुरक्षित रहेंगे। नया संस्करण अगली बार CLI शुरू होने पर लागू होगा।"
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1161,7 +1227,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "सुझाव मोड में फ़ाइलें केवल पढ़ी जा सकती हैं। बदलाव करने से पहले अनुमति माँगी जाती है। मोड बदलने पर सैंडबॉक्स की सहेजी गई सेटिंग ({{mode}}) बदल सकती है।"
     },
     "hooks": {
       "title": "Hooks",
@@ -1291,6 +1358,21 @@
     }
   },
   "history": {
+    "today": "आज",
+    "yesterday": "कल",
+    "lastWeek": "पिछले 7 दिन",
+    "lastMonth": "पिछले 30 दिन",
+    "older": "पुराने",
+    "all": "सभी",
+    "favorites": "पसंदीदा",
+    "recent": "हाल के",
+    "messages": "सबसे अधिक संदेश",
+    "size": "सबसे बड़ी फ़ाइल",
+    "filterType": "सत्र प्रकार से फ़िल्टर करें",
+    "sortGroup": "हर समूह में क्रम बदलें",
+    "current": "वर्तमान",
+    "moreActions": "अन्य विकल्प",
+    "copyId": "सत्र ID कॉपी करें",
     "title": "इतिहास सत्र",
     "sessionDeleted": "सत्र हटा दिया गया",
     "confirmDelete": "हटाने की पुष्टि करें",
@@ -1321,7 +1403,7 @@
     "totalSessionsOnly": "कुल {{count}} सत्र",
     "messageCount": "{{count}} संदेश",
     "messageCountUnknown": "संदेश संख्या उपलब्ध नहीं",
-    "searchPlaceholder": "सत्र शीर्षक खोजें...",
+    "searchPlaceholder": "शीर्षक या ID से खोजें",
     "noSearchResults": "कोई मिलान सत्र नहीं मिला",
     "tryOtherKeywords": "अन्य खोज कीवर्ड आज़माएं",
     "deepSearchTooltip": "Deep Search (clear cache and reload)",
@@ -1385,6 +1467,14 @@
     "executionDirectory": "यहाँ चलाएँ"
   },
   "permission": {
+    "waiting": {
+      "question": "आपके उत्तर की प्रतीक्षा है",
+      "permission": "अनुमति की प्रतीक्षा है",
+      "plan": "योजना की स्वीकृति की प्रतीक्षा है",
+      "queued": "कतार में: {{count}}"
+    },
+    "timedOut": "समय समाप्त",
+    "allowSession": "इस सत्र के लिए अनुमति दें",
     "dialogTitle": "अनुमति अनुरोध",
     "allow": "एक बार अनुमति दें",
     "allowAlways": "हमेशा अनुमति दें",
@@ -1419,6 +1509,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "स्वचालित कार्य प्रत्यायोजन वाला Claude का मूल वर्कफ़्लो। चुने गए तर्क स्तर को बनाए रखता है।"
+    },
+    "geminiSandbox": {
+      "label": "सैंडबॉक्स",
+      "description": "टर्मिनल सैंडबॉक्स (--sandbox) के भीतर Gemini CLI कमांड चलाएँ। अगले टर्न से लागू होगा।"
     }
   },
   "askUserQuestion": {
@@ -1443,6 +1537,8 @@
     "answerNotSent": "Codex के प्रश्न का आपका उत्तर नहीं भेजा गया, क्योंकि अभी कोई दूसरी चैट खुली है। उस चैट पर लौटें और उत्तर फिर से भेजें।"
   },
   "planApproval": {
+    "sendFeedback": "सुझाव भेजें",
+    "revise": "बदलाव सुझाएँ",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -1579,20 +1675,106 @@
     "copyLink": "लिंक पता कॉपी करें"
   },
   "usage": {
-    "checkingLabel": "tokentracker-cli की जाँच हो रही है…",
-    "installingLabel": "tokentracker-cli इंस्टॉल हो रहा है…",
-    "installingDesc": "इसमें थोड़ा समय लग सकता है। इंस्टॉल पूरा होने पर ऐप फिर से जाँच करेगा और स्थानीय सर्वर शुरू करेगा।",
-    "startingLabel": "tokentracker सर्वर शुरू हो रहा है…",
-    "guideTitle": "उपयोग आँकड़े देखने के लिए tokentracker-cli इंस्टॉल करें",
-    "guideDesc": "उपयोग आँकड़े tokentracker-cli द्वारा प्रदान किए जाते हैं। यह एक लोकल सर्वर चलाता है जो आपके AI टूल्स के token उपयोग को एकत्र कर डैशबोर्ड पर दिखाता है।",
-    "guideInstallLabel": "इंस्टॉल कमांड",
-    "guideCopy": "कॉपी करें",
-    "guideCopied": "कॉपी हो गया",
-    "guideInstallNow": "अभी इंस्टॉल करें",
-    "guideNoteHooks": "पहली बार शुरू होने पर, tokentracker सर्वर इंस्टॉल किए गए AI टूल्स में hooks लिखता है (यही इसका डेटा संग्रह तरीका है)।",
-    "guideNoteTelemetry": "इस ऐप ने इसके लिए अनाम टेलीमेट्री बंद कर दी है।",
-    "errorTitle": "tokentracker सर्वर शुरू नहीं हो सका",
-    "errorRetry": "पुनः प्रयास करें"
+    "title": "उपयोग आँकड़े",
+    "day": "दिन",
+    "week": "सप्ताह",
+    "month": "माह",
+    "total": "कुल",
+    "custom": "अवधि",
+    "from": "आरंभ",
+    "to": "अंत",
+    "all": "सभी स्रोत",
+    "source": "स्रोत",
+    "sources": "स्रोत",
+    "tokens": "कुल टोकन",
+    "estimate": "अनुमानित खर्च",
+    "chats": "चैट",
+    "chatCount": "{{n}} चैट",
+    "trend": "उपयोग रुझान",
+    "zoom": "बड़ा करें",
+    "last7": "7 दिन",
+    "last30": "30 दिन",
+    "avg30": "30 दिन औसत",
+    "chat30": "30 दिन चैट",
+    "ranking": "रैंकिंग",
+    "model": "मॉडल",
+    "modelCount": "{{n}} मॉडल",
+    "viewAll": "सभी {{n}} मॉडल देखें",
+    "clear": "फ़िल्टर हटाएँ",
+    "heat": "गतिविधि",
+    "active": "{{n}} सक्रिय दिन",
+    "since": "पहला उपयोग",
+    "low": "कम",
+    "high": "अधिक",
+    "daily": "दैनिक",
+    "projects": "प्रोजेक्ट",
+    "analysis": "विश्लेषण",
+    "project": "प्रोजेक्ट",
+    "date": "तारीख",
+    "n": "कुल",
+    "usd": "खर्च",
+    "input": "इनपुट",
+    "output": "आउटपुट",
+    "cache": "कैश",
+    "reasoning": "तर्क",
+    "avg": "दैनिक औसत",
+    "avgCost": "दैनिक खर्च",
+    "unknown": "अनुपलब्ध",
+    "empty": "इस अवधि में उपयोग नहीं",
+    "more": "और देखें",
+    "less": "समेटें",
+    "close": "बंद करें",
+    "share": "छवि साझा करें",
+    "todayUsage": "आज का उपयोग",
+    "peak": "अधिकतम",
+    "sourceMix": "स्रोत के अनुसार उपयोग",
+    "scanPlugin": "प्लगइन के लिए स्कैन करें",
+    "warm": "नारंगी",
+    "plain": "हल्का",
+    "dark": "गहरा",
+    "saveImage": "छवि सहेजें",
+    "copyImage": "छवि कॉपी करें",
+    "zoomImage": "बड़ा करें",
+    "fitImage": "पूरी छवि",
+    "copy": "सारांश कॉपी करें",
+    "copied": "कॉपी हुआ",
+    "copyError": "खुद कॉपी करें",
+    "export": "CSV निर्यात",
+    "saved": "सहेजा गया",
+    "exportError": "निर्यात विफल",
+    "theme": "थीम बदलें",
+    "wide": "चौड़ाई बदलें",
+    "details": "स्रोत",
+    "hideSync": "सिंक पैनल छिपाएँ",
+    "showSync": "सिंक पैनल दिखाएँ",
+    "refresh": "रीफ़्रेश",
+    "pause": "रोकें",
+    "resume": "जारी रखें",
+    "retry": "दोहराएँ",
+    "done": "सिंक हुआ",
+    "paused": "रुका हुआ",
+    "find": "स्थानीय लॉग खोज रहे हैं",
+    "finding": "खोज जारी",
+    "check": "जाँच जारी…",
+    "save": "गणना जारी",
+    "read": "सिंक जारी",
+    "waiting": "प्रतीक्षा",
+    "error": "आंशिक विफलता",
+    "failed": "सिंक विफल",
+    "busy": "अन्य विंडो में सिंक जारी",
+    "unreadable": "पठन विफल",
+    "files": "{{n}} फ़ाइलें",
+    "last": "अंतिम अपडेट",
+    "local": "स्थानीय",
+    "first": "पहली रिपोर्ट बन रही है",
+    "credit": "डिज़ाइन का आधार ओपन सोर्स प्रोजेक्ट",
+    "stop": "।",
+    "privacy": "सारांश में केवल कुल आँकड़े हैं। दैनिक CSV में प्रोजेक्ट नाम, पथ या संदेश नहीं हैं।",
+    "costHint": "स्थानीय USD दरों पर अनुमान है। — का अर्थ दर उपलब्ध नहीं है। बिल अलग हो सकता है।",
+    "partialCost": "न्यूनतम अनुमान: बिना स्थानीय दर वाले मॉडल शामिल नहीं हैं।",
+    "countsHint": "चैट में उपयोगकर्ता संदेश गिने जाते हैं। — अनुपलब्ध डेटा है। कैश में पढ़ना और लिखना शामिल है। आउटपुट में तर्क हो सकता है।",
+    "failureHint": "कुछ लॉग उपलब्ध नहीं हैं। आँकड़े अधूरे हो सकते हैं।",
+    "firstHint": "इतिहास स्थानीय रूप से पढ़ा जाता है। बाहर जाने पर प्रगति सहेजी जाती है।"
   },
   "mcp": {
     "title": "MCP सर्वर",
@@ -1783,6 +1965,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "फ़ाइल ओवरराइट करें",
     "browserAccessHint": {
       "title": "यह ब्राउज़र त्रुटि CC GUI के बाहर हुई",
       "description": "एक बाहरी ब्राउज़र टूल पेज तक नहीं पहुँच सका। यह CC GUI की त्रुटि नहीं है।",
@@ -1824,6 +2007,7 @@
     "listFiles": "फ़ाइलें सूचीबद्ध करें",
     "findFile": "फ़ाइल खोजें",
     "todoList": "कार्य सूची",
+    "previewOnly": "केवल पूर्वावलोकन",
     "editFileTitle": "फ़ाइल संपादित करें",
     "clickToOpen": "{{filePath}} खोलने के लिए क्लिक करें",
     "refreshFileInIdea": "IDEA में फ़ाइल रीफ्रेश करें",
@@ -1841,6 +2025,18 @@
     "lineSingle": "पंक्ति {{line}}",
     "filePath": "फ़ाइल पथ:",
     "unknownTool": "अज्ञात टूल",
+    "activity": {
+      "imageUnavailable": "पूर्वावलोकन उपलब्ध नहीं है। जाँचें कि मूल इमेज अभी भी उपलब्ध है।",
+      "command": "{{count}} कमांड",
+      "search": "{{count}} खोज",
+      "read": "{{count}} रीड",
+      "write": "{{count}} लेखन",
+      "image": "{{count}} स्क्रीनशॉट",
+      "collapse": "समूह समेटें",
+      "expand": "खोलकर रखें",
+      "pinned": "खुला रखा गया",
+      "unknown": "कोई परिणाम दर्ज नहीं"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",
@@ -2225,8 +2421,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex केवल पढ़ने के लिए सैंडबॉक्स और approval_policy=on-request का उपयोग करता है। फ़ाइलों में बदलाव से पहले अनुमति माँगी जाती है। केवल पढ़ने वाले कमांड बिना पूछे चल सकते हैं और शेल से लिखने के कुछ प्रयास सीधे रोके जा सकते हैं।",
+      "description": "फ़ाइलों में बदलाव से पहले अनुमति माँगी जाती है। केवल पढ़ने वाले कमांड बिना पूछे चल सकते हैं और शेल से लिखने के कुछ प्रयास सीधे रोके जा सकते हैं।"
     },
     "plan": {
       "label": "Plan Mode",

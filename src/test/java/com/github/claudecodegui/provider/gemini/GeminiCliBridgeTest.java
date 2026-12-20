@@ -31,6 +31,20 @@ public class GeminiCliBridgeTest {
     }
 
     @Test
+    public void permissionModeSwitchStatusesAreMappedWithoutTreatingDeferredAsFailure() {
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.APPLIED,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("applied"));
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.DEFERRED_UNTIL_NEXT_TURN,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("deferred-until-next-turn"));
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.DEFERRED_UNTIL_SESSION_READY,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("deferred-until-session-ready"));
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.NOT_APPLIED,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("not-applied"));
+        assertEquals(GeminiCliBridge.PermissionModeSwitchResult.FAILED,
+                GeminiCliBridge.PermissionModeSwitchResult.fromProtocolStatus("unknown"));
+    }
+
+    @Test
     public void stdinEnvKeyMatchesNodeStdinUtilsMap() {
         GeminiCliBridge bridge = new GeminiCliBridge();
         // ai-bridge/utils/stdin-utils.js STDIN_ENV_BY_PROVIDER.gemini
@@ -308,11 +322,12 @@ public class GeminiCliBridgeTest {
         GeminiCliBridge bridge = new GeminiCliBridge();
         bridge.setSessionId("tab-session-42");
 
-        com.google.gson.JsonObject payload = bridge.buildDaemonSendPayload(
-                "ch-1", "hello", "conv-9", "/proj/base", "gemini-4-neon-high", "",
+        com.google.gson.JsonObject payload = GeminiCliBridge.buildCliStdinPayload(
+                "hello", "conv-9", "/proj/base", "gemini-4-neon-high", "",
                 java.util.Collections.emptyList(), "acceptEdits", null, true, "/outside/path");
+        bridge.addDaemonSendParameters(payload, "ch-1", "epoch-42");
 
-        assertEquals("tab-session-42", payload.get("runtimeSessionEpoch").getAsString());
+        assertEquals("epoch-42", payload.get("runtimeSessionEpoch").getAsString());
         assertEquals("conv-9", payload.get("sessionId").getAsString());
         assertEquals("/proj/base", payload.get("cwd").getAsString());
         assertEquals("/outside/path", payload.get("requestedCwd").getAsString());

@@ -320,11 +320,11 @@ export const getToolLineInfo = (
   // Read-tool offset is a 1-based starting line number (defaults to 1), so the
   // range covers lines [offset, offset + limit - 1]. Clamp 0 to 1 — the schema
   // still allows 0 and the tool treats it the same as 1.
-  if (offset !== undefined && limit !== undefined) {
-    const startLine = Math.max(offset, 1);
+  if (offset !== undefined || (limit !== undefined && limit > 0)) {
+    const startLine = Math.max(offset ?? 1, 1);
     return {
       start: startLine,
-      end: startLine + limit - 1,
+      end: limit !== undefined && limit > 0 ? startLine + limit - 1 : undefined,
     };
   }
 

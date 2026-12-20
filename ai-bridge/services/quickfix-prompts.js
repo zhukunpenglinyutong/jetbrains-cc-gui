@@ -121,7 +121,11 @@ export function buildQuickFixPrompt(openedFiles, userPrompt) {
 
     prompt += '### YOUR CORE TASK:\n';
     prompt += '1. Analyze the provided context perfectly.\n';
-    prompt += '2. **FORMAT REQUIREMENT**: You MUST provide the full updated content of the active file within a triplet of backticks with the language specified (e.g., ```java). The Java backend will use this full content to show a Diff.\n';
+    // QuickFixService applies the returned block to the original range.
+    const replacement = openedFiles?.selection?.selectedText
+        ? 'only the replacement for the selected text, preserving its indentation and excluding surrounding code'
+        : 'the full updated content of the active file';
+    prompt += `2. **FORMAT REQUIREMENT**: Provide ${replacement} in a single fenced code block with the language specified (e.g., \`\`\`java). The IDE will use this block for the diff.\n`;
     prompt += '3. Start your response with a brief explanation of what you fixed, followed by the code block.\n';
 
     return prompt;

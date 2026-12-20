@@ -1,0 +1,144 @@
+// Keep the normal horizontal message padding at every panel width.
+.messages-shell {
+  --directory-height: 36px;
+
+  &:has(> .turn-directory:not(.is-inline)) > .messages-container {
+    padding-top: var(--directory-height);
+  }
+}
+
+.turn-directory {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--directory-height);
+  padding: 5px 13px 3px;
+  z-index: 10;
+  pointer-events: none;
+  background: linear-gradient(var(--bg-chat) 85%, transparent);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+
+  &.is-clear { background: none; }
+  &:has(.turn-directory-panel) { z-index: 40; }
+
+  button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    border: 0;
+    border-radius: 6px;
+    &:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+  }
+
+  .turn-directory-trigger {
+    pointer-events: auto;
+    padding: 0 7px;
+    height: 28px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    .codicon { font-size: 15px; }
+    .codicon-chevron-down { font-size: 13px; }
+    &[aria-expanded="true"] .codicon-chevron-down { transform: rotate(180deg); }
+    &:hover, &[aria-expanded="true"] {
+      background: color-mix(in srgb, var(--accent-primary) 17%, var(--bg-chat));
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-secondary) 32%, transparent);
+      color: var(--text-secondary);
+    }
+  }
+}
+
+// The panel is positioned against the message viewport, independent of chat zoom.
+.turn-directory-panel {
+  position: absolute;
+  top: calc(100% + 1px);
+  left: 13px;
+  max-width: calc(100% - 26px);
+  width: 350px;
+  // Short IDE windows may have just one visible line of chat above the composer.
+  max-height: min(420px, calc(62vh / var(--font-scale, 1)));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-lg);
+  pointer-events: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+
+  strong { margin: 4px 9px 2px; color: var(--text-secondary); font-weight: 600; }
+  label {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-secondary);
+    border-radius: 6px;
+    &:focus-within { border-color: var(--accent-secondary); }
+  }
+  input {
+    width: 100%;
+    min-width: 0;
+    font: inherit;
+    color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    outline: none;
+  }
+  .turn-directory-list { overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
+  [role="status"] { padding: 12px; text-align: center; }
+  .turn-directory-item {
+    width: 100%;
+    padding: 7px 9px;
+    gap: 9px;
+    text-align: left;
+    font-size: 13px;
+    line-height: 1.55;
+    small { flex: none; color: var(--text-tertiary); }
+    span {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    &:hover { background: var(--bg-hover); }
+    &[aria-current] {
+      color: var(--text-secondary);
+      background: color-mix(in srgb, var(--accent-primary) 20%, var(--bg-elevated));
+      small { color: inherit; }
+    }
+  }
+}
+
+.turn-directory-panel .turn-directory-retry {
+  padding: 5px 9px;
+  color: var(--accent-secondary);
+}
+
+.directory-history-turn {
+  border-bottom: 1px dashed var(--border-secondary);
+  margin-bottom: 6px;
+
+  > button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 6px auto 10px;
+    background: transparent;
+    color: var(--text-secondary);
+    border: none;
+    cursor: pointer;
+    font-size: 12px;
+
+    &:hover { text-decoration: underline; }
+  }
+}

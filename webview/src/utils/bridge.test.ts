@@ -41,6 +41,16 @@ describe('bridge navigation helpers', () => {
     expect(window.sendToJava).toHaveBeenCalledWith('open_file:/Users/demo/my file.ts:42');
   });
 
+  it('preserves literal and percent-encoded plus signs for openFile', () => {
+    openFile('src/routes/+page.svelte:12');
+    openFile('src/c++/main.cpp');
+    openFile('file:///Users/demo/c%2B%2B/main.cpp');
+
+    expect(window.sendToJava).toHaveBeenNthCalledWith(1, 'open_file:src/routes/+page.svelte:12');
+    expect(window.sendToJava).toHaveBeenNthCalledWith(2, 'open_file:src/c++/main.cpp');
+    expect(window.sendToJava).toHaveBeenNthCalledWith(3, 'open_file:/Users/demo/c++/main.cpp');
+  });
+
   it('allows relative navigation paths for openFile', () => {
     openFile('../shared/utils.ts');
     expect(window.sendToJava).toHaveBeenCalledWith('open_file:../shared/utils.ts');

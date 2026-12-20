@@ -133,7 +133,24 @@ public class SessionState {
     // Claims and releases share messageStateLock with history application.
     private volatile Object loadingOwner;
     private volatile Object turnOwner = new Object();
-    private volatile SessionExecutionState executionState = new SessionExecutionState();
+    private volatile Runnable executionChangeListener;
+    private volatile SessionExecutionState executionState = new SessionExecutionState(this::notifyExecutionChanged);
+
+    /**
+     * The owning chat window installs this listener and clears it on session replacement or disposal.
+     * Each window creates its own session and state. Detaching a tab moves the same window.
+     * If windows ever share a state, each delegate will need an independent subscription.
+     */
+    public void setExecutionChangeListener(Runnable listener) {
+        executionChangeListener = listener;
+    }
+
+    private void notifyExecutionChanged() {
+        Runnable listener = executionChangeListener;
+        if (listener != null) {
+            listener.run();
+        }
+    }
 
 
     // Message history is also updated by daemon reader and history-loader threads.
@@ -153,7 +170,9 @@ public class SessionState {
     // Session metadata — cwd is also written from the daemon event thread
     // (thread/settings/updated) while send() reads it on another thread, so
     // volatile is required; there is no happens-before between those threads.
-    private String summary = null;
+    private volatile String summary = null;
+    private String displayedTitle;
+    private String turnPromptSummary;
     private long lastModifiedTime = System.currentTimeMillis();
     private volatile String cwd = null;
     private volatile boolean codexCwdExplicit;
@@ -181,6 +200,8 @@ public class SessionState {
     private volatile String reasoningEffort = null;
     // Claude's native workflow mode is independent of reasoning effort.
     private volatile boolean claudeUltracode = false;
+    // Null identifies tabs saved before the independent switch existed and allows legacy migration.
+    private volatile Boolean geminiSandbox;
     // Codex service tier: null = use Codex defaults, "fast" = Codex /fast.
     private volatile String codexServiceTier = null;
     private volatile String dshPreset = "";
@@ -243,19 +264,24 @@ public class SessionState {
 
     /** Starts a send before any previous provider process has finished shutting down. */
     public Object beginTurn() {
-        synchronized (messageStateLock) {
-            captureTurnSupplier();
+        return this.beginTurn(null);
+    }
+
+    Object beginTurn(String promptSummary) {
+        synchronized (this.messageStateLock) {
+            this.captureTurnSupplier();
             // Preserve an unfinished predecessor as a detached source, without changing cancellation policy.
-            if (executionState.hasLiveTurn()) {
-                rebindExecution();
+            if (this.executionState.hasLiveTurn()) {
+                this.rebindExecution();
             }
-            turnOwner = new Object();
-            busy = true;
-            loading = true;
-            loadingOwner = null;
-            error = null;
-            executionState.beginTurn();
-            return turnOwner;
+            this.turnPromptSummary = promptSummary;
+            this.turnOwner = new Object();
+            this.busy = true;
+            this.loading = true;
+            this.loadingOwner = null;
+            this.error = null;
+            this.executionState.beginTurn();
+            return this.turnOwner;
         }
     }
 
@@ -318,6 +344,13 @@ public class SessionState {
         }
     }
 
+    /** Check the current transcript before allowing a preview outside the working directories. */
+    public boolean hasCompletedImageView(String path) {
+        synchronized (messageStateLock) {
+            return MessageStructure.hasCompletedImageView(messages, path);
+        }
+    }
+
     /**
      * Return an independent deep copy suitable for asynchronous transport.
      *
@@ -356,6 +389,30 @@ public class SessionState {
         return summary;
     }
 
+    /**
+     * Accept the header title only while the originating Claude session is bound.
+     * A blank title clears the stored header title so completion notifications fall back to the turn prompt.
+     */
+    public void syncCompletionTitle(String sessionId, String title) {
+        synchronized (this.messageStateLock) {
+            if ("claude".equals(this.provider) && title != null && sessionId != null && !sessionId.isBlank()
+                    && sessionId.equals(this.sessionId)) {
+                String trimmed = title.strip();
+                this.displayedTitle = trimmed.isEmpty() ? null : trimmed;
+            }
+        }
+    }
+
+    /** Use the current prompt until the Claude webview has supplied its resolved title. */
+    public String getCompletionTitle() {
+        synchronized (this.messageStateLock) {
+            if (!"claude".equals(this.provider)) {
+                return this.summary;
+            }
+            return this.displayedTitle != null ? this.displayedTitle : this.turnPromptSummary;
+        }
+    }
+
     public long getLastModifiedTime() {
         return lastModifiedTime;
     }
@@ -386,6 +443,14 @@ public class SessionState {
 
     public void setClaudeUltracode(boolean enabled) {
         this.claudeUltracode = enabled;
+    }
+
+    public Boolean getGeminiSandbox() {
+        return geminiSandbox;
+    }
+
+    public void setGeminiSandbox(Boolean enabled) {
+        this.geminiSandbox = enabled;
     }
 
     public String getCodexServiceTier() {
@@ -424,6 +489,7 @@ public class SessionState {
                     rebindExecution();
                 }
                 this.sessionId = sessionId;
+                this.displayedTitle = null;
             }
         }
     }
@@ -434,6 +500,7 @@ public class SessionState {
             if (!java.util.Objects.equals(this.sessionId, sessionId)) {
                 rebindExecution();
                 this.sessionId = sessionId;
+                this.displayedTitle = null;
             }
         }
     }
@@ -532,7 +599,11 @@ public class SessionState {
         if ("autoEdit".equals(normalizedMode)) {
             normalizedMode = "acceptEdits";
         }
-        if ("sandbox".equals(normalizedMode) && !"gemini".equals(this.provider)) {
+        if ("sandbox".equals(normalizedMode)) {
+            // Migrate legacy Gemini "sandbox" permissionMode to the independent sandbox toggle.
+            if ("gemini".equals(this.provider)) {
+                this.geminiSandbox = true;
+            }
             normalizedMode = "default";
         }
         if (!VALID_PERMISSION_MODES.contains(normalizedMode)) {
@@ -617,6 +688,7 @@ public class SessionState {
             if (!java.util.Objects.equals(this.provider, provider)) {
                 rebindExecution();
                 this.provider = provider;
+                this.displayedTitle = null;
                 if (!"gemini".equals(provider) && "sandbox".equals(this.permissionMode)) {
                     this.permissionMode = "default";
                 }
@@ -672,12 +744,14 @@ public class SessionState {
      * history owns it. It never notifies the webview; callers that keep the page must do so.
      */
     private void rebindExecution() {
-        executionState = new SessionExecutionState();
+        this.turnPromptSummary = null;
+        executionState = new SessionExecutionState(this::notifyExecutionChanged);
         turnOwner = new Object();
         busy = false;
         if (loadingOwner == null) {
             loading = false;
         }
+        notifyExecutionChanged();
     }
 
     public void setSlashCommands(List<String> slashCommands) {

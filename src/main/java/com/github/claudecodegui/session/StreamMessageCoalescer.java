@@ -47,8 +47,6 @@ public class StreamMessageCoalescer {
     private volatile int lastPayloadChars;
     private volatile long lastPushedSequence;
     private boolean snapshotPending;
-    /** The latest live list, used only while the caller still owns its state lock. */
-    private List<ClaudeSession.Message> latestLiveMessages;
     /** An immutable-in-practice copy captured before asynchronous serialization. */
     private List<ClaudeSession.Message> latestSourceMessages;
     private List<ClaudeSession.Message> lastSnapshot;
@@ -57,6 +55,8 @@ public class StreamMessageCoalescer {
     // Gson keys use deep equality and mutable hashes. Cache by raw identity and
     // retain only the current list so old stream fragments cannot accumulate.
     private Map<JsonObject, String> structuralSignatureCache = new IdentityHashMap<>();
+    /** Whether the cached signatures exclude blocks that Claude deltas can create. */
+    private boolean signatureIgnoresTextBlocks;
     private Map<ClaudeSession.Message, ClaudeSession.Message> transportSnapshotCache = new IdentityHashMap<>();
     private boolean snapshotBuildRunning;
     private List<ClaudeSession.Message> requestedSnapshot;
@@ -64,6 +64,7 @@ public class StreamMessageCoalescer {
     private long requestedDeliveryEpoch;
     private boolean requestedForceFull;
     private long deliveryEpoch;
+    private long streamId;
     private LongConsumer requestedAfterFlush;
 
     /**
@@ -115,41 +116,52 @@ public class StreamMessageCoalescer {
      *
      * <p>Structural snapshots are copied synchronously while the provider handler
      * still owns the session-state lock. Only that stable copy is handed to the
-     * asynchronous serializer; text-only streaming updates keep a live reference
-     * until the final flush so they do not deep-copy a large transcript per delta.</p>
+     * asynchronous serializer. The adapter supplies the final list to flush, so
+     * text deltas need no separate copy of the live list here.</p>
      */
     public void enqueue(List<ClaudeSession.Message> messages) {
         if (disposed || callbackTarget.isDisposed() || messages == null) {
             return;
         }
-        // Delta-capable providers keep text flowing through the lightweight channel;
-        // snapshots remain for structure and final reconciliation.
-        //
-        // Both the signature walk and the capture below run under the caller's message
-        // lock, and copyMessagesForTransport already tolerates a null raw, so a failure
-        // in either is a genuine bug rather than a race to retry around. Neither is
-        // swallowed: a silently dropped snapshot leaves the UI stale with no signal at
-        // all, which is strictly harder to diagnose than a thrown exception.
         // Read outside the lock: this calls into HandlerContext, and a stale
         // read only schedules (or skips) one push that the stream-end flush
         // reconciles. Keep foreign calls out of the critical section.
-        boolean deltaChannelAvailable = hasDeltaChannel();
+        HandlerContext context = this.streamActive ? this.callbackTarget.getHandlerContext() : null;
+        String provider = context == null ? null : context.getCurrentProvider();
+        boolean deltaChannelAvailable = hasDeltaChannel(provider);
+        // Claude renders every new segment from a BLOCK_RESET plus its deltas. Grok
+        // and ZCode also emit resets, but they still publish snapshots for block
+        // positions, so a new text block must keep forcing one there.
+        boolean textBlocksReplayableByDelta = "claude".equals(provider);
         boolean shouldSchedule;
         boolean active;
         synchronized (lock) {
             if (disposed) {
                 return;
             }
-            String structuralSignature = getStructuralSignature(messages);
-            latestLiveMessages = List.copyOf(messages);
-            boolean structuralChanged = !Objects.equals(latestStructuralSignature, structuralSignature);
-            latestStructuralSignature = structuralSignature;
             active = streamActive;
-            snapshotPending = snapshotPending || !active || !deltaChannelAvailable || structuralChanged;
-            shouldSchedule = !active || !deltaChannelAvailable || structuralChanged;
+            if (active && deltaChannelAvailable) {
+                if (textBlocksReplayableByDelta != this.signatureIgnoresTextBlocks) {
+                    // Per-message signatures are only reusable within the same block mode.
+                    this.structuralSignatureCache.clear();
+                    this.signatureIgnoresTextBlocks = textBlocksReplayableByDelta;
+                }
+                String signature = this.getStructuralSignature(messages, textBlocksReplayableByDelta);
+                shouldSchedule = !signature.equals(this.latestStructuralSignature);
+                this.latestStructuralSignature = signature;
+            } else {
+                // History and snapshot-only providers always need the current
+                // body. Rebuild the delta baseline if the channel changes.
+                shouldSchedule = true;
+                latestStructuralSignature = null;
+                if (!structuralSignatureCache.isEmpty()) {
+                    structuralSignatureCache = new IdentityHashMap<>();
+                }
+            }
             if (shouldSchedule) {
                 // This copy is deliberately made before the provider can mutate raw again.
                 latestSourceMessages = captureReusableMessages(messages);
+                snapshotPending = true;
             }
         }
         if (active) {
@@ -162,13 +174,30 @@ public class StreamMessageCoalescer {
 
     /**
      * Notify that a stream has started.
+     * @return the window-local identity shared by stream start and replay
      */
-    public void onStreamStart() {
-        synchronized (lock) {
-            streamActive = true;
-            latestStructuralSignature = null;
+    public long onStreamStart() {
+        final long id;
+        synchronized (this.lock) {
+            this.streamActive = true;
+            id = ++this.streamId;
+            // The signature mode depends on the provider. Rebaseline so the first live
+            // snapshot in this turn compares against the mode in use, not the last one.
+            this.latestStructuralSignature = null;
+            this.structuralSignatureCache = new IdentityHashMap<>();
         }
-        startHeartbeat();
+        this.startHeartbeat();
+        return id;
+    }
+
+    /**
+     * Read the identity most recently assigned to a stream.
+     * @return the window-local identity last assigned to a stream
+     */
+    public long getStreamId() {
+        synchronized (this.lock) {
+            return this.streamId;
+        }
     }
 
     /**
@@ -212,7 +241,7 @@ public class StreamMessageCoalescer {
             orphanedSequence = requestedSequence;
             requestedAfterFlush = null;
             requestedForceFull = false;
-            snapshotPending = latestSourceMessages != null || latestLiveMessages != null;
+            snapshotPending = latestSourceMessages != null;
         }
         // Outside the lock: the callback reaches into the adapter and the webview queue.
         runAfterFlush(orphanedCallback, orphanedSequence);
@@ -228,23 +257,39 @@ public class StreamMessageCoalescer {
      * @param messages stable message snapshot for the current session
      */
     public void replayLatestSnapshot(List<ClaudeSession.Message> messages) {
-        if (disposed || callbackTarget.isDisposed() || messages == null) {
+        this.replayLatestSnapshot(messages, null);
+    }
+
+    /**
+     * Publish the replay sequence boundary before scheduling the full snapshot.
+     *
+     * @param messages stable message snapshot for the current session
+     * @param beforeReplay optional queue-only callback receiving the first sequence valid after the boundary
+     */
+    public void replayLatestSnapshot(List<ClaudeSession.Message> messages, LongConsumer beforeReplay) {
+        if (this.disposed || this.callbackTarget.isDisposed() || messages == null) {
             return;
         }
+        final LongConsumer rejected;
         final long sequence;
-        synchronized (lock) {
-            if (disposed) {
+        synchronized (this.lock) {
+            if (this.disposed) {
                 return;
             }
-            transportSnapshotCache.clear();
-            structuralSignatureCache.clear();
-            latestLiveMessages = messages;
-            latestSourceMessages = messages;
-            latestStructuralSignature = null;
-            snapshotPending = true;
-            sequence = ++updateSequence;
+            this.transportSnapshotCache.clear();
+            this.structuralSignatureCache.clear();
+            this.latestSourceMessages = messages;
+            this.latestStructuralSignature = null;
+            this.snapshotPending = false;
+            sequence = ++this.updateSequence;
+            // An alarm must not see the new source and sequence until the replay
+            // edge has been queued. Everything after this point can coalesce into it.
+            if (beforeReplay != null) {
+                beforeReplay.accept(sequence);
+            }
+            rejected = this.requestSnapshotBuild(messages, sequence, null, true);
         }
-        requestSnapshotBuild(messages, sequence, null, true);
+        this.runAfterFlush(rejected, sequence);
     }
 
     /**
@@ -277,7 +322,6 @@ public class StreamMessageCoalescer {
             updateScheduled = false;
             snapshotPending = false;
             latestSourceMessages = null;
-            latestLiveMessages = null;
             lastSnapshot = null;
             lastDeliveredSnapshot = null;
             latestStructuralSignature = null;
@@ -315,25 +359,10 @@ public class StreamMessageCoalescer {
     /**
      * Flush an explicitly supplied message list as a full snapshot.
      *
-     * <p>Three sources feed the snapshot, each copied differently because only one
-     * of them can still be mutated:</p>
-     * <ul>
-     *   <li><b>{@code messages} supplied by the caller</b> — a live list. The caller
-     *       must hold {@code SessionState}'s message lock for the duration of this
-     *       call, exactly as {@link #enqueue(List)} requires, because the deep copy
-     *       below runs against it. {@link #copyMessagesForTransport(List)} treats a
-     *       concurrent mutation as a bug rather than a race to retry around.</li>
-     *   <li><b>{@code latestSourceMessages}</b> — already an independent deep copy
-     *       captured under that lock by {@link #enqueue(List)} or
-     *       {@link #replayLatestSnapshot(List)}. Reused as-is: copying it again
-     *       would double the cost of every final flush on a long transcript. This is
-     *       the newest structure the provider announced, so it is also the raw tree
-     *       the frontend should reconcile against.</li>
-     *   <li><b>{@code latestLiveMessages}</b> — a shallow list copy that still
-     *       references live raws. Copied here, and the caller must hold the lock.</li>
-     * </ul>
-     * <p>When none of the three exists the previous snapshot is replayed, so a flush
-     * with no state behind it is a no-op rather than a clear.</p>
+     * <p>Callers supplying live messages must hold the session's message lock.
+     * Otherwise reuse the stable copy captured on enqueue or replay. The first
+     * enqueue of a delta stream always captures a baseline before later text
+     * updates can be skipped. A flush without any state is a no-op.</p>
      *
      * @param messages latest message list captured under the caller's state lock, or {@code null}
      * @param afterFlush callback invoked after the snapshot has been accepted
@@ -344,49 +373,27 @@ public class StreamMessageCoalescer {
             return;
         }
 
-        final List<ClaudeSession.Message> sourceMessages;
-        final boolean sourceIsTransportCopy;
-        final List<ClaudeSession.Message> previousSnapshot;
-        final List<ClaudeSession.Message> snapshot;
         final long sequence;
-        synchronized (lock) {
-            updateAlarm.cancelAllRequests();
-            updateScheduled = false;
-            snapshotPending = false;
+        final LongConsumer completion;
+        synchronized (this.lock) {
+            this.updateAlarm.cancelAllRequests();
+            this.updateScheduled = false;
+            this.snapshotPending = false;
+            sequence = ++this.updateSequence;
+            final List<ClaudeSession.Message> snapshot;
             if (messages != null) {
-                sourceMessages = List.copyOf(messages);
-                sourceIsTransportCopy = false;
-            } else if (latestSourceMessages != null) {
-                // enqueue/replayLatestSnapshot already captured this list as an
-                // independent deep copy under the state lock; copying it again would
-                // double the cost of every final flush on a long transcript.
-                sourceMessages = latestSourceMessages;
-                sourceIsTransportCopy = true;
+                snapshot = this.captureReusableMessages(messages);
             } else {
-                sourceMessages = latestLiveMessages;
-                sourceIsTransportCopy = false;
-            }
-            previousSnapshot = lastSnapshot;
-            sequence = ++updateSequence;
-            if (sourceMessages == null) {
-                snapshot = previousSnapshot;
-            } else if (sourceIsTransportCopy) {
-                snapshot = sourceMessages;
-            } else {
-                snapshot = captureReusableMessages(sourceMessages);
+                snapshot = this.latestSourceMessages != null ? this.latestSourceMessages : this.lastSnapshot;
             }
             if (snapshot != null) {
-                latestSourceMessages = snapshot;
-                snapshotPending = true;
+                this.latestSourceMessages = snapshot;
             }
+            // Reserve the source, sequence, and delivery epoch together with the request.
+            completion = snapshot == null || this.disposed
+                    ? afterFlush : this.requestSnapshotBuild(snapshot, sequence, afterFlush, true);
         }
-
-        if (snapshot == null) {
-            runAfterFlush(afterFlush, sequence);
-            return;
-        }
-
-        requestSnapshotBuild(snapshot, sequence, afterFlush, true);
+        this.runAfterFlush(completion, sequence);
     }
 
     /**
@@ -441,35 +448,31 @@ public class StreamMessageCoalescer {
 
         final int delayMs;
         synchronized (lock) {
-            if (updateScheduled) {
+            if (updateScheduled || !snapshotPending) {
                 return;
             }
             int intervalMs = effectiveIntervalMs();
             long elapsed = System.currentTimeMillis() - lastUpdateAtMs;
             delayMs = (int) Math.max(0L, intervalMs - elapsed);
             updateScheduled = true;
-            ++updateSequence;
         }
 
         updateAlarm.addRequest(() -> {
-            final List<ClaudeSession.Message> sourceMessages;
-            final List<ClaudeSession.Message> snapshot;
+            boolean targetDisposed = this.callbackTarget.isDisposed();
+            final LongConsumer rejected;
             final long sequence;
-            synchronized (lock) {
-                updateScheduled = false;
-                snapshotPending = false;
-                lastUpdateAtMs = System.currentTimeMillis();
-                sourceMessages = latestSourceMessages;
-                sequence = updateSequence;
+            synchronized (this.lock) {
+                this.updateScheduled = false;
+                this.lastUpdateAtMs = System.currentTimeMillis();
+                if (this.disposed || targetDisposed || !this.snapshotPending || this.latestSourceMessages == null) {
+                    return;
+                }
+                this.snapshotPending = false;
+                // A delayed alarm must not overwrite a replay or terminal flush.
+                sequence = ++this.updateSequence;
+                rejected = this.requestSnapshotBuild(this.latestSourceMessages, sequence, null, false);
             }
-            snapshot = sourceMessages;
-
-            if (disposed || callbackTarget.isDisposed()) {
-                return;
-            }
-            if (snapshot != null) {
-                requestSnapshotBuild(snapshot, sequence, null, false);
-            }
+            this.runAfterFlush(rejected, sequence);
 
             boolean hasPending;
             synchronized (lock) {
@@ -481,45 +484,51 @@ public class StreamMessageCoalescer {
         }, delayMs);
     }
 
-    private void requestSnapshotBuild(
+    /**
+     * Record a snapshot request for the serialization worker.
+     *
+     * <p>Must be called while holding the coalescer lock so the request keeps the
+     * sequence and delivery epoch of its captured source. Returns the callback left
+     * orphaned by a rejected dispatch; the caller runs it after releasing the lock.</p>
+     *
+     * @param messages source captured for this build
+     * @param sequence update sequence assigned to this build
+     * @param afterFlush optional callback riding this build, or {@code null}
+     * @param forceFull whether the build must ship a full snapshot
+     * @return an orphaned callback to run after leaving the lock, or {@code null}
+     */
+    private LongConsumer requestSnapshotBuild(
             List<ClaudeSession.Message> messages,
             long sequence,
             LongConsumer afterFlush,
             boolean forceFull
     ) {
-        boolean startWorker = false;
-        synchronized (lock) {
-            if (disposed) {
-                return;
-            }
-            requestedSnapshot = messages;
-            requestedSequence = sequence;
-            requestedDeliveryEpoch = deliveryEpoch;
-            requestedForceFull = requestedForceFull || forceFull;
-            requestedAfterFlush = chainCallbacks(requestedAfterFlush, afterFlush);
-            if (!snapshotBuildRunning) {
-                snapshotBuildRunning = true;
-                startWorker = true;
-            }
+        if (this.disposed) {
+            return null;
         }
-        if (startWorker) {
-            try {
-                snapshotExecutor.execute(this::buildNextSnapshot);
-            } catch (RuntimeException e) {
-                final LongConsumer orphanedCallback;
-                synchronized (lock) {
-                    snapshotBuildRunning = false;
-                    requestedSnapshot = null;
-                    orphanedCallback = requestedAfterFlush;
-                    requestedAfterFlush = null;
-                    requestedForceFull = false;
-                }
-                LOG.warn("Failed to schedule message snapshot serialization: " + e.getMessage(), e);
-                // Run the chained callbacks (which include afterFlush) so a
-                // stream-end signal riding this flush is never silently lost.
-                runAfterFlush(orphanedCallback, sequence);
-            }
+        this.requestedSnapshot = messages;
+        this.requestedSequence = sequence;
+        this.requestedDeliveryEpoch = this.deliveryEpoch;
+        this.requestedForceFull = this.requestedForceFull || forceFull;
+        this.requestedAfterFlush = chainCallbacks(this.requestedAfterFlush, afterFlush);
+        if (this.snapshotBuildRunning) {
+            return null;
         }
+        this.snapshotBuildRunning = true;
+        try {
+            this.snapshotExecutor.execute(this::buildNextSnapshot);
+        } catch (RuntimeException e) {
+            this.snapshotBuildRunning = false;
+            this.requestedSnapshot = null;
+            LongConsumer orphanedCallback = this.requestedAfterFlush;
+            this.requestedAfterFlush = null;
+            this.requestedForceFull = false;
+            this.snapshotPending = true;
+            LOG.warn("Failed to schedule message snapshot serialization: " + e.getMessage(), e);
+            // A rejected dispatch still has to release a waiting stream end.
+            return orphanedCallback;
+        }
+        return null;
     }
 
     private void buildNextSnapshot() {
@@ -863,7 +872,7 @@ public class StreamMessageCoalescer {
         }
     }
 
-    private String getStructuralSignature(List<ClaudeSession.Message> messages) {
+    private String getStructuralSignature(List<ClaudeSession.Message> messages, boolean ignoreTextBlocks) {
         Map<JsonObject, String> currentCache = new IdentityHashMap<>();
         StringBuilder signature = new StringBuilder();
         for (int i = 0; i < messages.size(); i++) {
@@ -874,7 +883,7 @@ public class StreamMessageCoalescer {
                     ? cachedMessage.raw : null;
             String blockSignature = raw == null ? "" : structuralSignatureCache.get(cachedRaw);
             if (blockSignature == null) {
-                blockSignature = computeMessageStructuralSignature(raw);
+                blockSignature = computeMessageStructuralSignature(raw, ignoreTextBlocks);
             }
             if (cachedRaw != null) {
                 currentCache.put(cachedRaw, blockSignature);
@@ -892,7 +901,7 @@ public class StreamMessageCoalescer {
         return signature.toString();
     }
 
-    private static String computeMessageStructuralSignature(JsonObject raw) {
+    private static String computeMessageStructuralSignature(JsonObject raw, boolean ignoreTextBlocks) {
         JsonArray blocks = MessageStructure.findContentArray(raw);
         if (blocks == null) {
             return "";
@@ -906,7 +915,13 @@ public class StreamMessageCoalescer {
             String type = block.has("type") && !block.get("type").isJsonNull()
                     ? block.get("type").getAsString() : "";
             if ("text".equals(type) || "thinking".equals(type)) {
-                signature.append(type).append('|');
+                // A BLOCK_RESET-capable provider renders new segments from its delta
+                // channel, so a text/thinking block appearing must not re-send the whole
+                // authoritative suffix. Its text content is already excluded from the
+                // signature; only the block count used to force a push.
+                if (!ignoreTextBlocks) {
+                    signature.append(type).append('|');
+                }
                 continue;
             }
             signature.append(type).append(':');
@@ -971,15 +986,8 @@ public class StreamMessageCoalescer {
         return hash;
     }
 
-    private boolean hasDeltaChannel() {
-        if (!streamActive) {
-            return false;
-        }
-        HandlerContext context = callbackTarget.getHandlerContext();
-        if (context == null) {
-            return false;
-        }
-        String provider = context.getCurrentProvider();
+    /** Identify providers whose live text and thinking use independent delta callbacks. */
+    public static boolean hasDeltaChannel(String provider) {
         // Codex item snapshots carry the entire growing text/thinking block.
         // Skipping their text-only updates would wait for a delta that never arrives.
         return "claude".equals(provider) || "grok".equals(provider)

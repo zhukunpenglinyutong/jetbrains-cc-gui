@@ -50,6 +50,94 @@ describe('shared edit batches', () => {
     toolId: 'agy-edit',
   };
 
+  it('shows the body of a JetBrains MCP create_new_file instead of its raw arguments', () => {
+    const input = { pathInProject: 'docs/new.md', text: '# Title\nhello\n' };
+    const { container } = render(<EditToolBlock items={[
+      { name: 'mcp__jetbrains__create_new_file', input, result: success, toolId: 'mcp-new' },
+    ]} />);
+    expect(container.querySelector('.edit-stats')?.textContent).toBe('+2');
+    fireEvent.click(container.querySelector('.edit-line')!);
+    expect(container.querySelector('.edit-preview')?.textContent).toContain('# Title');
+    expect(container.querySelector('.edit-preview')?.textContent).not.toContain('pathInProject');
+  });
+
+  it.each(['input', 'patch'])('renders a Codex MCP patch from arguments.%s with project-relative moves', field => {
+    const input = { server: 'jetbrains', arguments: { [field]: patch, projectPath: '/proj' } };
+    const { container } = render(<EditToolBlock items={[{ name: 'apply_patch', input, result: success }]} />);
+    expect([...container.querySelectorAll('.clickable-file')].map(node => node.textContent)).toEqual(['a.ts', 'moved.ts']);
+    expect(screen.getByTitle('tools.patchKind.move: /proj/b.ts → /proj/moved.ts')).toBeTruthy();
+    fireEvent.click(screen.getByText('moved.ts', { selector: '.clickable-file' }));
+    expect(openFile).toHaveBeenCalledWith('/proj/moved.ts', undefined, undefined);
+    fireEvent.click(container.querySelectorAll('.edit-line')[1]);
+    expect(screen.getByText('new line')).toBeTruthy();
+    expect(refreshFile).toHaveBeenCalledWith('/proj/a.ts');
+    expect(showDiff).not.toHaveBeenCalled();
+  });
+
+  it('ignores status arguments on a flat MCP patch until its receipt arrives', () => {
+    const item = { name: 'mcp__jetbrains__apply_patch', toolId: 'flat', input: { patch, status: 'completed' } };
+    const { container, rerender } = render(<EditToolBlock items={[item]} />);
+    expect(container.querySelectorAll('.edit-line .pending')).toHaveLength(2);
+    expect(refreshFile).not.toHaveBeenCalled();
+    rerender(<EditToolBlock items={[{ ...item, input: { patch, status: 'failed' }, result: success }]} />);
+    expect(container.querySelectorAll('.edit-line .completed')).toHaveLength(2);
+    expect(refreshFile).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['next', 'first', undefined])('refreshes on a later call (%s), but not on replay', toolId => {
+    const input = { server: 'jetbrains', arguments: { pathInProject: 'a.ts', projectPath: '/proj', oldText: 'a', newText: 'b' } };
+    const first = { name: 'replace_text_in_file', input, toolId: toolId && 'first', result: success };
+    const next = { ...first, toolId };
+    const { rerender } = render(<EditToolBlock items={[first, { ...next, result: null }]} />);
+    expect(refreshFile).toHaveBeenCalledExactlyOnceWith('/proj/a.ts');
+    rerender(<EditToolBlock items={[first, next]} />);
+    rerender(<EditToolBlock items={[first, next]} />);
+    expect(refreshFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces completed calls by the same path key as the edit row', () => {
+    const items = ['src/a.ts', 'src\\a.ts'].map((path, index) => ({
+      name: 'edit_file', input: { path, oldText: 'before', newText: 'after' }, toolId: String(index), result: success,
+    }));
+    const { container, rerender } = render(<EditToolBlock items={items} />);
+    expect(container.querySelectorAll('.edit-line')).toHaveLength(1);
+    rerender(<EditToolBlock items={[...items]} />);
+    expect(refreshFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('batches wrapped file tools without treating a dry run or failed patch as applied', () => {
+    const wrap = (args: Record<string, unknown>) => ({ server: 'jetbrains', arguments: { projectPath: '/proj', ...args } });
+    const { container } = render(<EditToolBlock items={[
+      { name: 'create_new_file', input: wrap({ pathInProject: 'new.ts', text: 'created' }), result: success },
+      { name: 'replace_text_in_file', input: wrap({ pathInProject: 'edit.ts', oldText: 'old', newText: 'new' }), result: success },
+      { name: 'apply_patch', input: wrap({ input: patch, dryRun: true }), result: success },
+      { name: 'apply_patch', input: wrap({ input: patch }), result: { ...success, is_error: true, content: 'rejected' } },
+    ]} />);
+    expect(container.querySelectorAll('.edit-line .completed')).toHaveLength(2);
+    expect(container.querySelectorAll('.edit-line .error')).toHaveLength(2);
+    expect(container.querySelectorAll('.inline-tool')).toHaveLength(1);
+    expect(container.querySelector('.inline-tool .task-header')?.textContent).toContain('tools.previewOnly');
+    expect(refreshFile).toHaveBeenCalledTimes(2);
+    expect(refreshFile).toHaveBeenCalledWith('/proj/new.ts');
+    expect(refreshFile).toHaveBeenCalledWith('/proj/edit.ts');
+    fireEvent.click(container.querySelectorAll('.edit-line')[2]);
+    expect(screen.getByText('rejected')).toBeTruthy();
+  });
+
+  it.each([0, 1])('excludes failed attempt %i from both totals but labels its preview', failed => {
+    const items = [0, 1].map(index => ({
+      name: 'apply_patch', toolId: String(index), result: index === failed ? { ...success, is_error: true, content: 'rejected' } : success,
+      input: { server: 'jetbrains', arguments: { projectPath: '/proj',
+        patch: '*** Begin Patch\n*** Update File: same.ts\n@@\n-a\n+b' + index + '\n*** End Patch' } },
+    }));
+    const { container } = render(<EditToolBlock items={items} />);
+    expect([...container.querySelectorAll('.edit-stats')].map(node => node.textContent)).toEqual(['+1-1', '+1-1']);
+    fireEvent.click(container.querySelector('.edit-line-toggle')!);
+    expect(screen.getByText('tools.bashGroupOutputFailed')).toBeTruthy();
+    expect(screen.getByText('rejected')).toBeTruthy();
+    expect(refreshFile).toHaveBeenCalledExactlyOnceWith('/proj/same.ts');
+  });
+
   it('previews every recorded chunk in a single agy edit card', () => {
     render(<EditToolBlock items={[chunkedEdit]} />);
     fireEvent.click(screen.getByTitle('tools.diffButton'));
@@ -65,6 +153,29 @@ describe('shared edit batches', () => {
     rerender(<EditToolBlock items={[partial, { ...partial, toolId: 'other', input: { Path: 'b.ts', Target: 'before' } }]} />);
     expect(container.querySelector('.task-header')?.textContent).not.toContain('-1');
     expect(container.querySelector('.task-header')?.textContent).not.toContain('-2');
+  });
+
+  it('distinguishes a missing side from an explicit empty string when a replacement streams in', () => {
+    const input = { file_path: 'total.ts', new_string: 'return sum;' };
+    const { container, rerender } = render(<EditToolBlock items={[{ name: 'search_replace', input }]} />);
+    expect(container.querySelector('.edit-stats')).toBeNull();
+    rerender(<EditToolBlock items={[{ name: 'search_replace', input: { ...input, old_string: '' } }]} />);
+    expect(container.querySelector('.edit-stats')?.textContent).toBe('+1');
+  });
+
+  it('shows every edit and only adds parent folders to duplicate file names', () => {
+    const { container } = render(<EditToolBlock items={[
+      { name: 'edit_file', input: { file_path: 'src/cart/Coupon.vue', edits: [
+        { oldText: 'first', newText: 'first update' }, { oldText: 'second', newText: 'second update' },
+      ] }, result: success },
+      { name: 'Edit', input: { file_path: 'src/pay/Coupon.vue', old_string: 'a', new_string: 'b' }, result: success },
+      { name: 'Edit', input: { file_path: 'src/pay/Total.java', old_string: 'a', new_string: 'b' }, result: success },
+    ]} />);
+    expect([...container.querySelectorAll('.clickable-file')].map(node => node.textContent))
+      .toEqual(['cart/Coupon.vue', 'pay/Coupon.vue', 'Total.java']);
+    fireEvent.click(container.querySelector('.edit-line')!);
+    expect(screen.getByText('first update')).toBeTruthy();
+    expect(screen.getByText('second update')).toBeTruthy();
   });
 
   it('keeps all chunks and failed write output available in a batch', () => {
@@ -166,7 +277,7 @@ describe('shared edit batches', () => {
       // 3 rows: two patch files completed + the denied edit must not pin the
       // progress below total forever, while still reporting the failure.
       expect(getByRole('status').textContent).toContain('3/3 finished');
-      expect(getByRole('status').textContent).toContain('Failed: 1');
+      expect(getByRole('status').textContent).not.toContain('Failed:');
       expect(getByRole('status').textContent).not.toContain('tools.editGroupAllCompleted');
     } finally {
       delete window.__deniedToolIds;
@@ -231,15 +342,15 @@ describe('EditToolGroupBlock collapse preference', () => {
       items[1],
     ]} />);
     expect(getByRole('status').textContent).toContain('1/2 finished');
-    expect(getByRole('status').textContent).toContain('Failed: 1');
-    expect(container.querySelector('.edit-group-progress.error')).toBeTruthy();
+    expect(getByRole('status').textContent).not.toContain('Failed:');
+    expect(container.querySelector('.edit-group-progress.error')).toBeNull();
     expect(container.querySelector('.file-list-container')).toBeNull();
 
     rerender(<EditToolGroupBlock items={items.map(item => ({
       ...item, result: { type: 'tool_result', content: 'failed', is_error: true },
     }))} />);
     expect(getByRole('status').textContent).toContain('2/2 finished');
-    expect(getByRole('status').textContent).toContain('Failed: 2');
+    expect(getByRole('status').textContent).not.toContain('Failed:');
     expect(getByRole('status').textContent).not.toContain('tools.editGroupAllCompleted');
 
     rerender(<EditToolGroupBlock items={items.map(item => ({
@@ -250,7 +361,7 @@ describe('EditToolGroupBlock collapse preference', () => {
     expect(container.querySelector('.file-list-container')).toBeNull();
   });
 
-  it('counts a denied edit as failed in the collapsed group summary', () => {
+  it('keeps denied edits out of the collapsed summary without reporting success', () => {
     editGroupCollapsePreference.set(true);
     const { getByRole, rerender } = render(<EditToolGroupBlock items={items.map((item, index) => ({
       ...item, result: { type: 'tool_result' as const, content: 'done' }, toolId: `edit-${index}`,
@@ -262,7 +373,7 @@ describe('EditToolGroupBlock collapse preference', () => {
       rerender(<EditToolGroupBlock items={items.map((item, index) => ({
         ...item, result: { type: 'tool_result' as const, content: 'done' }, toolId: `edit-${index}`,
       }))} />);
-      expect(getByRole('status').textContent).toContain('Failed: 1');
+      expect(getByRole('status').textContent).not.toContain('Failed:');
       expect(getByRole('status').textContent).not.toContain('tools.editGroupAllCompleted');
     } finally {
       window.__deniedToolIds = undefined;
@@ -285,11 +396,12 @@ describe('EditToolGroupBlock collapse preference', () => {
     expect(header.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('counts edit operations when several entries target the same file', () => {
+  it('separates the number of files from the number of locations', () => {
     editGroupCollapsePreference.set(true);
     const repeatedEdits = [items[0], items[0], items[0]];
     const { container } = render(<EditToolGroupBlock items={repeatedEdits} />);
-    expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(3)');
+    expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(1)');
+    expect(container.querySelector('.edit-group-header .edit-locations')?.textContent).toContain('tools.editGroupEditCount');
   });
 
   it('merges the edits of one file into a single row and diffs them together', () => {
@@ -301,7 +413,8 @@ describe('EditToolGroupBlock collapse preference', () => {
     const { container, getByRole, getAllByTitle } = render(<EditToolGroupBlock items={sameFileEdits} />);
     // Two rows for three edit operations; the header still counts operations.
     expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
-    expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(3)');
+    expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(2)');
+    expect(container.querySelector('.edit-group-header .edit-locations')?.textContent).toContain('tools.editGroupEditCount');
     const mergedRow = container.querySelectorAll('.file-list-item')[0];
     expect(mergedRow.textContent).toContain('tools.editGroupEditCount');
     expect(mergedRow.textContent).toContain('+2');
@@ -364,6 +477,7 @@ describe('EditToolGroupBlock collapse preference', () => {
       // Same items: the row must re-read the denied set like the header does.
       rerender(<EditToolGroupBlock items={sameFileEdits} />);
       expect(rowStatus()).toContain('error');
+      expect(container.querySelector('.edit-line .edit-stats')?.textContent).toBe('+1-1');
     } finally {
       window.__deniedToolIds = undefined;
     }
@@ -388,7 +502,8 @@ describe('EditToolGroupBlock collapse preference', () => {
     ]} />);
     // a.ts and moved.ts each appear once although two patches touched them.
     expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
-    expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(4)');
+    expect(container.querySelector('.tool-title-summary')?.textContent).toBe('(2)');
+    expect(container.querySelector('.edit-group-header .edit-locations')?.textContent).toContain('tools.editGroupEditCount');
     fireEvent.click(container.querySelectorAll('.file-list-item')[1].querySelector('button')!);
     expect(screen.getAllByText('old line')).toHaveLength(2);
     expect(screen.getAllByText('new line')).toHaveLength(2);

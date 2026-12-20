@@ -13,7 +13,6 @@ import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.startup.BridgePreloader;
 import com.github.claudecodegui.util.FontConfigService;
 import com.github.claudecodegui.util.HtmlLoader;
-import com.github.claudecodegui.util.JsUtils;
 import com.github.claudecodegui.util.JBCefBrowserFactory;
 import com.github.claudecodegui.util.JcefStartupDiagnostics;
 import com.github.claudecodegui.util.LanguageConfigService;
@@ -34,6 +33,7 @@ import org.cef.browser.CefBrowser;
 import org.cef.browser.CefFrame;
 import org.cef.handler.CefLifeSpanHandlerAdapter;
 import org.cef.handler.CefLoadHandlerAdapter;
+import org.cef.handler.CefRequestHandler.TerminationStatus;
 import org.cef.network.CefRequest;
 import org.jetbrains.annotations.NotNull;
 
@@ -463,8 +463,9 @@ public class WebviewInitializer {
             // One registration: JBCefClient 2024.1 keeps only the last handler's answer (see CombinedRequestHandler).
             createdBrowser.getJBCefClient().addRequestHandler(
                     new CombinedRequestHandler(
+                            status -> onRendererExit(createdBrowser, status),
                             new UiFontResourceRequestHandler(),
-                            new WebviewAssetRequestHandler(),
+                            new WebviewAssetRequestHandler(host.getHandlerContext().getIdeBackground()),
                             ExternalNavigationGuard.install(createdBrowser)),
                     createdBrowser.getCefBrowser()
             );
@@ -566,6 +567,12 @@ public class WebviewInitializer {
                 @Override
                 public void onLoadStart(CefBrowser target, CefFrame frame, CefRequest.TransitionType transitionType) {
                     if (frame.isMain() && isCurrentBrowser(currentBridges)) {
+                        // Clear restored page zoom before this document can receive gestures.
+                        try {
+                            target.setZoomLevel(0);
+                        } catch (RuntimeException | LinkageError e) {
+                            LOG.warn("[WebviewStartup] Could not reset native page zoom", e);
+                        }
                         currentBridges.startupProgress.mainFrameStarted();
                         logStartupProgress("main_frame_started", currentBridges);
                     }
@@ -988,6 +995,19 @@ public class WebviewInitializer {
         }
     }
 
+    private void onRendererExit(JBCefBrowser browser, TerminationStatus status) {
+        BrowserBridges owner = this.bridges;
+        if (owner == null || !owner.belongsTo(browser) || !isCurrentBrowser(owner)) {
+            return;
+        }
+        int generation = owner.getPageGeneration();
+        WebviewWatchdog watchdog = host.getWebviewWatchdog();
+        LOG.warn("[WebviewWatchdog] renderer_terminated status=" + status
+                + ", browserId=" + System.identityHashCode(browser) + ", generation=" + generation
+                + ", " + watchdog.describeHealth());
+        watchdog.rendererTerminated(() -> isCurrentBrowser(owner) && owner.isCurrentPage(browser, generation));
+    }
+
     private boolean isCurrentBrowser(BrowserBridges currentBridges) {
         return !isOwnerDisposed() && this.bridges == currentBridges
                 && this.host.getBrowser() == currentBridges.browser;
@@ -1162,36 +1182,6 @@ public class WebviewInitializer {
                 + "}";
     }
 
-    static List<String> buildConfigurationInjections(
-            String editorFontConfig,
-            String uiFontConfig,
-            String codeFontConfig,
-            String languageConfig
-    ) {
-        String escapedUiFontConfig = JsUtils.escapeJs(uiFontConfig);
-        String escapedCodeFontConfig = JsUtils.escapeJs(codeFontConfig);
-        return List.of(
-                String.format(
-                        "if (window.applyIdeaFontConfig) { window.applyIdeaFontConfig(%s); } " +
-                                "else { window.__pendingFontConfig = %s; }",
-                        editorFontConfig, editorFontConfig),
-                String.format(
-                        "(function(){ var c = JSON.parse('%s'); " +
-                                "if (window.applyUiFontConfig) { window.applyUiFontConfig(c, true); } " +
-                                "else { window.__pendingUiFontConfig = c; } })()",
-                        escapedUiFontConfig),
-                String.format(
-                        "(function(){ var c = JSON.parse('%s'); " +
-                                "if (window.applyCodeFontConfig) { window.applyCodeFontConfig(c); } " +
-                                "else { window.__pendingCodeFontConfig = c; } })()",
-                        escapedCodeFontConfig),
-                String.format(
-                        "if (window.applyIdeaLanguageConfig) { window.applyIdeaLanguageConfig(%s); } " +
-                                "else { window.__pendingLanguageConfig = %s; }",
-                        languageConfig, languageConfig)
-        );
-    }
-
     private void injectFrontendConfiguration(
             CefBrowser cefBrowser,
             BrowserBridges currentBridges,
@@ -1219,17 +1209,8 @@ public class WebviewInitializer {
         String languageConfig = LanguageConfigService.getLanguageConfigJson(
                 host.getHandlerContext().getSettingsService());
 
-        String configurationScript = joinConfigurationInjections(buildConfigurationInjections(
-                editorFontConfig, uiFontConfig, codeFontConfig, languageConfig));
-        return
-                "if (window.__CCG_CONFIG_GENERATION__ !== " + pageGeneration + ") {"
-                + configurationScript
-                + "window.__CCG_CONFIG_GENERATION__ = " + pageGeneration + ";"
-                + "}";
-    }
-
-    static String joinConfigurationInjections(List<String> injections) {
-        return String.join(";", injections) + ";";
+        return WebviewConfigurationScript.build(
+                pageGeneration, editorFontConfig, uiFontConfig, codeFontConfig, languageConfig);
     }
 
     private JBCefJSQuery.Response handleClipboardPathRequest() {
@@ -1685,7 +1666,9 @@ public class WebviewInitializer {
                 if (!this.host.isFrontendReady() && showMissingJawtStartupFailure(browser)) {
                     return;
                 }
-                LOG.info("[WebviewWatchdog] Reloading webview (" + reason + ")");
+                LOG.info("[WebviewWatchdog] Reloading webview (" + reason + "), browserId="
+                        + System.identityHashCode(browser) + ", " + host.getWebviewWatchdog().describeHealth()
+                        + ", " + HtmlLoader.describeHost());
                 BrowserBridges currentBridges;
                 int pageGeneration;
                 synchronized (this.bridgeLock) {
@@ -1737,6 +1720,7 @@ public class WebviewInitializer {
                 SessionState.discoverUserDshPresetIds(),
                 session != null ? session.getReasoningEffort() : null,
                 session != null ? session.isClaudeUltracode() : null,
+                session != null ? session.getGeminiSandbox() : null,
                 host.getDraftCacheKey());
     }
 

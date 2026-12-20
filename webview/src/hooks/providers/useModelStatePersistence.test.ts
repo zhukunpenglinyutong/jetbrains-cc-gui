@@ -161,6 +161,22 @@ describe('useModelStatePersistence — boot sync does not clobber the persisted 
     expect(bridgeEventsFor('set_codex_fast_mode')).toHaveLength(1);
   });
 
+  it('restores the Codex preset and sandbox together without overriding the Java session mode', () => {
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'codex', codexPermissionMode: 'plan', codexApprovalPreset: 'full-access',
+      codexSandboxSelection: 'read-only', codexSandboxSource: 'user',
+    }));
+    renderHook(() => useModelStatePersistence(makeOptions()));
+    vi.advanceTimersByTime(200);
+    const updates = bridgeEventsFor('codex_update_settings');
+    expect(updates).toHaveLength(1);
+    expect(JSON.parse(String(updates[0][1])).settings).toEqual({
+      collaborationMode: 'plan', approvalPreset: 'full-access', sandboxSelection: 'read-only', sandboxSource: 'user',
+    });
+    expect(bridgeEventsFor('set_codex_approval_preset')).toHaveLength(0);
+    expect(bridgeEventsFor('set_codex_sandbox_selection')).toHaveLength(0);
+  });
+
   it('restores a cc-switch route without assuming 1M before the picker has loaded', () => {
     localStorage.setItem('model-selection-state', JSON.stringify({
       provider: 'claude', claudeModel: 'ccs-claude-provider-b--glm-5.3[1M]', longContextEnabled: true,
@@ -680,6 +696,7 @@ describe('useModelStatePersistence — gemini permission mode slot', () => {
   });
 
   afterEach(() => {
+    delete window.__INITIAL_TAB_GEMINI_SANDBOX__;
     vi.useRealTimers();
     delete (window as unknown as { sendToJava?: unknown }).sendToJava;
     delete window.__CCGUI_PAGE_CONTEXT_READY__;
@@ -705,19 +722,41 @@ describe('useModelStatePersistence — gemini permission mode slot', () => {
     expect(setPermissionMode).toHaveBeenCalledWith('plan');
   });
 
-  it('restores the sandbox mode — no restore path may coerce or drop it', () => {
+  it('migrates legacy gemini sandbox mode into the independent geminiSandbox toggle on restore', () => {
     const setGeminiPermissionMode = vi.fn();
     const setPermissionMode = vi.fn();
+    const setGeminiSandbox = vi.fn();
     localStorage.setItem('model-selection-state', JSON.stringify({
       provider: 'gemini',
       geminiPermissionMode: 'sandbox',
     }));
 
-    renderHook(() => useModelStatePersistence(makeOptions({ setGeminiPermissionMode, setPermissionMode })));
+    renderHook(() => useModelStatePersistence(makeOptions({
+      setGeminiPermissionMode,
+      setPermissionMode,
+      setGeminiSandbox,
+    })));
     vi.advanceTimersByTime(200);
 
-    expect(setGeminiPermissionMode).toHaveBeenCalledWith('sandbox');
-    expect(setPermissionMode).toHaveBeenCalledWith('sandbox');
+    expect(setGeminiPermissionMode).toHaveBeenCalledWith('default');
+    expect(setPermissionMode).toHaveBeenCalledWith('default');
+    expect(setGeminiSandbox).toHaveBeenCalledWith(true);
+    expect(bridgeEventsFor('set_gemini_sandbox')).toEqual([['set_gemini_sandbox', 'true']]);
+  });
+
+  it('keeps an explicitly disabled tab sandbox when shared storage uses the legacy mode', () => {
+    const setGeminiSandbox = vi.fn();
+    window.__INITIAL_TAB_GEMINI_SANDBOX__ = false;
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'gemini',
+      geminiPermissionMode: 'sandbox',
+    }));
+
+    renderHook(() => useModelStatePersistence(makeOptions({ setGeminiSandbox })));
+    vi.advanceTimersByTime(200);
+
+    expect(setGeminiSandbox).toHaveBeenLastCalledWith(false);
+    expect(bridgeEventsFor('set_gemini_sandbox')).toEqual([]);
   });
 
   it('sanitizes a corrupted claude snapshot carrying a provider-specific mode id', () => {
@@ -729,6 +768,7 @@ describe('useModelStatePersistence — gemini permission mode slot', () => {
     localStorage.setItem('model-selection-state', JSON.stringify({
       provider: 'claude',
       claudePermissionMode: 'sandbox',
+      geminiPermissionMode: 'sandbox',
     }));
 
     renderHook(() => useModelStatePersistence(makeOptions({ setClaudePermissionMode, setPermissionMode })));
@@ -736,6 +776,7 @@ describe('useModelStatePersistence — gemini permission mode slot', () => {
 
     expect(setClaudePermissionMode).toHaveBeenCalledWith('default');
     expect(setPermissionMode).toHaveBeenCalledWith('default');
+    expect(bridgeEventsFor('set_gemini_sandbox')).toEqual([]);
   });
 
   it('coerces an omp role id found in the gemini slot back to default on restore', () => {

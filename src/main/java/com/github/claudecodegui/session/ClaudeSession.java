@@ -1,5 +1,6 @@
 package com.github.claudecodegui.session;
 
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.permission.PermissionManager;
 import com.github.claudecodegui.permission.PermissionRequest;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
@@ -21,6 +22,8 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -60,7 +63,6 @@ public class ClaudeSession {
     private final com.github.claudecodegui.session.MessageMerger messageMerger;
 
     // Context collector
-    private final com.github.claudecodegui.session.EditorContextCollector contextCollector;
     private final SessionContextService contextService;
     private final GrokSDKBridge grokSDKBridge;
     private final ZcodeSDKBridge zcodeSDKBridge;
@@ -282,7 +284,6 @@ public class ClaudeSession {
         }
         this.messageParser = new com.github.claudecodegui.session.MessageParser();
         this.messageMerger = new com.github.claudecodegui.session.MessageMerger();
-        this.contextCollector = new com.github.claudecodegui.session.EditorContextCollector(project);
         this.callbackFacade = new SessionCallbackFacade(project);
         this.contextService = new SessionContextService(project);
         this.grokSDKBridge = grokSDKBridge;
@@ -290,7 +291,7 @@ public class ClaudeSession {
         this.providerRouter = new SessionProviderRouter(
                 claudeSDKBridge, codexSDKBridge, cliBridges, this.grokSDKBridge, this.zcodeSDKBridge);
         this.steerService = new SessionSteerService(
-                claudeSDKBridge, callbackFacade::notifySteerReceipt);
+                claudeSDKBridge, codexSDKBridge, callbackFacade::notifySteerReceipt);
         this.sendService = new SessionSendService(
                 project,
                 state,
@@ -407,8 +408,10 @@ public class ClaudeSession {
         return true;
     }
 
-    public com.github.claudecodegui.session.EditorContextCollector getContextCollector() {
-        return contextCollector;
+    EditorContextCollector createContextCollector(QuickFixTarget target) {
+        EditorContextCollector collector = new EditorContextCollector(project, target);
+        sendService.prepareContextCollector(collector);
+        return collector;
     }
 
     public SessionMessageOrchestrator getOrchestrator() {
@@ -1002,6 +1005,41 @@ public class ClaudeSession {
             JsonObject nativeCodexSettings,
             Boolean requestedClaudeUltracode
     ) {
+        TurnSendPreferences preferences = new TurnSendPreferences(
+                requestedPermissionMode,
+                requestedReasoningEffort,
+                requestedCodexFastMode,
+                requestedDshPreset,
+                requestedOmpApprovalMode,
+                requestedClientMessageId,
+                nativeCodexSettings,
+                requestedClaudeUltracode,
+                null
+        );
+        return sendWithPreferences(input, attachments, agentPrompt, fileTagPaths, preferences);
+    }
+
+    /**
+     * Keeps explicit per-turn preferences with the message across asynchronous context collection.
+     */
+    public CompletableFuture<Void> sendWithPreferences(
+            String input,
+            List<Attachment> attachments,
+            String agentPrompt,
+            List<String> fileTagPaths,
+            TurnSendPreferences preferences
+    ) {
+        return sendTurn(input, attachments, agentPrompt, fileTagPaths, preferences, null);
+    }
+
+    /** Send a Quick Fix for the original editor without changing subsequent chat turns. */
+    public CompletableFuture<Void> sendQuickFix(String input, QuickFixTarget target) {
+        return sendTurn(input, null, null, null, TurnSendPreferences.EMPTY, Objects.requireNonNull(target));
+    }
+
+    private CompletableFuture<Void> sendTurn(String input, List<Attachment> attachments, String agentPrompt,
+            List<String> fileTagPaths, TurnSendPreferences preferences, QuickFixTarget target) {
+        TurnSendPreferences effectivePrefs = preferences != null ? preferences : TurnSendPreferences.EMPTY;
         lastTurnStartedAtMillis = System.currentTimeMillis();
         initializeSupplierDefaults();
         // Reset the manual-interrupt flag at the start of a new turn so that
@@ -1009,6 +1047,7 @@ public class ClaudeSession {
         manuallyInterrupted = false;
         String normalizedInput = (input != null) ? input.trim() : "";
         Message userMessage = contextService.buildUserMessage(normalizedInput, attachments);
+        String requestedClientMessageId = effectivePrefs.clientMessageId();
         String clientMessageId = requestedClientMessageId == null || requestedClientMessageId.trim().isEmpty()
                 ? "cm-" + UUID.randomUUID() : requestedClientMessageId;
         if ("codex".equals(state.getProvider()) && userMessage.raw != null) {
@@ -1017,59 +1056,72 @@ public class ClaudeSession {
         Object turnOwner = sendService.updateSessionStateForSend(userMessage, normalizedInput);
         SessionExecutionOwnership execution = state.executionOwnershipForOwner(turnOwner);
 
-        final String finalAgentPrompt = agentPrompt;
-        final List<String> finalFileTagPaths = fileTagPaths;
-        final String finalRequestedPermissionMode = requestedPermissionMode;
-        final String finalRequestedReasoningEffort = requestedReasoningEffort;
-        final String finalRequestedCodexFastMode = requestedCodexFastMode;
-        final String finalRequestedDshPreset = requestedDshPreset;
-        final boolean finalClaudeUltracode = requestedClaudeUltracode != null
-                ? requestedClaudeUltracode : state.isClaudeUltracode();
+        TurnSendPreferences resolvedPrefs =
+                effectivePrefs.withResolvedDefaults(clientMessageId, state.isClaudeUltracode());
 
         CompletableFuture<String> launch = launchClaude();
         if (execution != null) {
             execution.bindLifecycle(launch);
         }
         return launch.thenCompose(chId -> {
-            if (!state.isCurrentTurn(turnOwner)) {
+            if (!sendService.canSend(turnOwner)) {
                 return CompletableFuture.completedFuture(null);
             }
-            sendService.prepareContextCollector(contextCollector);
+            EditorContextCollector collector = createContextCollector(target);
+            CompletableFuture<JsonObject> read = collector.collectContext();
+            sendService.trackEditorRead(turnOwner, read);
 
-            return contextCollector.collectContext().thenCompose(openedFilesJson ->
-                    sendService.sendMessageToProvider(
-                            chId,
-                            userMessage.content,
-                            attachments,
-                            openedFilesJson,
-                            finalAgentPrompt,
-                            finalFileTagPaths,
-                            finalRequestedPermissionMode,
-                            finalRequestedReasoningEffort,
-                            finalRequestedCodexFastMode,
-                            finalRequestedDshPreset,
-                            requestedOmpApprovalMode,
-                            clientMessageId,
-                            nativeCodexSettings,
-                            finalClaudeUltracode,
-                            turnOwner
-                    )
-            ).thenCompose(v -> state.isCurrentTurn(turnOwner)
-                    ? syncUserMessageUuidsAfterSend() : CompletableFuture.completedFuture(null));
+            // Provider setup must not run under the read lock or on the shared timeout thread.
+            return awaitBoundedEditorContext(read, EditorContextCollector.EDITOR_CONTEXT_MAX_WAIT_MS)
+                    .thenComposeAsync(context -> {
+                        if (!sendService.canSend(turnOwner)) {
+                            return CompletableFuture.completedFuture(null);
+                        }
+                        JsonObject files = collector.contextForDispatch(context);
+                        if (target != null && files == null) {
+                            return CompletableFuture.failedFuture(new IllegalStateException(
+                                    ClaudeCodeGuiBundle.message("quickfix.targetUnavailable")));
+                        }
+                        return sendService.sendMessageToProvider(chId, userMessage.content, attachments, files,
+                                agentPrompt, fileTagPaths, resolvedPrefs, turnOwner);
+                    }).thenCompose(v -> sendService.canSend(turnOwner)
+                            ? syncUserMessageUuidsAfterSend() : CompletableFuture.completedFuture(null));
         }).exceptionally(ex -> {
             if (execution != null) {
                 execution.observeFailure(ex);
             }
             synchronized (state.getMessageStateLock()) {
-                if (state.isCurrentTurn(turnOwner)) {
-                    state.setError(ex.getMessage());
+                if (sendService.canSend(turnOwner)) {
+                    state.setError(ex instanceof CompletionException && ex.getCause() != null
+                            ? ex.getCause().getMessage() : ex.getMessage());
                     state.setBusy(false);
                     state.setLoading(false);
                     callbackFacade.notifyStateChange(state.isBusy(), state.isLoading(), state.getError());
                 }
             }
             return null;
-        });
+        }).whenComplete((ignored, failure) -> sendService.finishPendingSend(turnOwner));
+    }
+
+    static CompletableFuture<JsonObject> awaitBoundedEditorContext(
+            CompletableFuture<JsonObject> contextFuture,
+            long maxWaitMillis
+    ) {
+        if (contextFuture == null) {
+            return CompletableFuture.completedFuture(new JsonObject());
+        }
+        return contextFuture
+                .orTimeout(maxWaitMillis, TimeUnit.MILLISECONDS)
+                .exceptionally(ex -> {
+                    Throwable cause = ex instanceof CompletionException && ex.getCause() != null
+                            ? ex.getCause() : ex;
+                    if (cause instanceof TimeoutException) {
+                        LOG.warn("Editor context not ready after " + maxWaitMillis + " ms");
+                    } else if (!(cause instanceof java.util.concurrent.CancellationException)) {
+                        LOG.warn("Editor context collection failed", cause);
+                    }
+                    return new JsonObject();
+                });
     }
 
     private CompletableFuture<Void> syncUserMessageUuidsAfterSend() {
@@ -1117,6 +1169,15 @@ public class ClaudeSession {
             runtimeSessionEpoch = state.getRuntimeSessionEpoch();
             sessionId = state.getSessionId();
             executionTurn = state.executionTurnForOwner(turnOwner);
+            if (sendService.cancelPendingSend(turnOwner)) {
+                // No provider request was launched. This turn can be settled locally.
+                state.getExecutionState().finish(executionTurn, SessionExecutionState.Outcome.CANCELLED);
+                state.setBusy(false);
+                state.setLoading(false);
+                state.setError(null);
+                callbackFacade.notifyStateChange(false, false, null);
+                return CompletableFuture.completedFuture(null);
+            }
             if (channelId == null) {
                 state.getExecutionState().activity(executionTurn, SessionExecutionState.Phase.UNKNOWN);
                 return CompletableFuture.completedFuture(null);
@@ -1316,8 +1377,9 @@ public class ClaudeSession {
     /**
      * Inject a queued message into the live turn of this session.
      *
-     * <p>Only Claude can steer; any other provider is refused before a dispatch
-     * so the webview row can return to the queue. The session id and epoch are
+     * <p>Only providers with a live steer bridge can accept this request;
+     * unsupported providers are refused before a dispatch so the webview row
+     * can return to the queue. The session id and epoch are
      * read here, under the bound state, rather than passed in by the handler.
      *
      * @param steerId     webview attempt id, echoed back unchanged
@@ -1359,7 +1421,7 @@ public class ClaudeSession {
             String payloadEpoch
     ) {
         String provider = state.getProvider();
-        if (!"claude".equals(provider)) {
+        if (!"claude".equals(provider) && !"codex".equals(provider)) {
             JsonObject receipt = new JsonObject();
             receipt.addProperty("steerId", steerId != null ? steerId : "");
             receipt.addProperty("sessionId", state.getSessionId() != null ? state.getSessionId() : "");
@@ -1414,17 +1476,30 @@ public class ClaudeSession {
      */
     public CompletableFuture<Void> requestSteerCapabilities() {
         String sessionId = state.getSessionId();
-        if (!"claude".equals(state.getProvider()) || claudeSDKBridge == null) {
-            // No Claude bridge means no live runtime to probe; advertising
-            // steer:true here would render a button every steer would then reject.
+        String provider = state.getProvider();
+        if (!"claude".equals(provider) && !"codex".equals(provider)) {
             publishSteerCapabilities(sessionId, false);
             return CompletableFuture.completedFuture(null);
         }
-        return claudeSDKBridge.getCapabilities(sessionId).handle((caps, error) -> {
-            boolean steer = error == null && caps != null && caps.has("steer")
-                    && caps.get("steer").isJsonPrimitive()
-                    && caps.getAsJsonPrimitive().isBoolean()
-                    && caps.get("steer").getAsBoolean();
+        CompletableFuture<JsonObject> probe = "claude".equals(provider)
+                ? (claudeSDKBridge != null
+                    ? claudeSDKBridge.getCapabilities(sessionId)
+                    : CompletableFuture.completedFuture(null))
+                : (codexSDKBridge != null
+                    ? codexSDKBridge.getCapabilities(sessionId)
+                    : CompletableFuture.completedFuture(null));
+        return probe.handle((caps, error) -> {
+            // Read the field off the {"steer": ...} object: getAsJsonPrimitive()
+            // on the object itself throws IllegalStateException, which silently
+            // killed publishSteerCapabilities so an explicit steer:false never
+            // reached the webview (review round 2, item 3).
+            boolean steer = false;
+            if (error == null && caps != null && caps.has("steer")) {
+                com.google.gson.JsonElement field = caps.get("steer");
+                if (field != null && field.isJsonPrimitive() && field.getAsJsonPrimitive().isBoolean()) {
+                    steer = field.getAsBoolean();
+                }
+            }
             publishSteerCapabilities(sessionId, steer);
             return null;
         });
@@ -1481,6 +1556,21 @@ public class ClaudeSession {
 
     public void setClaudeUltracode(boolean enabled) {
         state.setClaudeUltracode(enabled);
+    }
+
+    public Boolean getGeminiSandbox() {
+        return state.getGeminiSandbox();
+    }
+
+    public void setGeminiSandbox(Boolean enabled) {
+        state.setGeminiSandbox(enabled);
+    }
+
+    public MarkerCliBridge getCliBridge(String provider) {
+        if (provider == null || providerRouter == null) {
+            return null;
+        }
+        return providerRouter.getCliBridges().get(provider);
     }
 
     /**

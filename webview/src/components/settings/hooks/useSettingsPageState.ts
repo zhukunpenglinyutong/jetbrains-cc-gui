@@ -10,6 +10,7 @@ export const AUTO_COLLAPSE_THRESHOLD = 900;
 
 export interface UseSettingsPageStateReturn {
   currentTab: SettingsTab;
+  usageReturnTab: SettingsTab;
   toasts: ToastMessage[];
   windowWidth: number;
   manualCollapsed: boolean | null;
@@ -48,6 +49,7 @@ export function useSettingsPageState({
     }
     return initial;
   });
+  const [usageReturnTab, setUsageReturnTab] = useState<SettingsTab>('basic');
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
@@ -102,9 +104,12 @@ export function useSettingsPageState({
         ]);
         return;
       }
+      if (tab === 'usage' && currentTab !== 'usage') {
+        setUsageReturnTab(currentTab);
+      }
       setCurrentTab(tab);
     },
-    [isCodexMode, disabledTabs, t]
+    [isCodexMode, disabledTabs, currentTab, t]
   );
 
   const toggleManualCollapse = useCallback(() => {
@@ -138,6 +143,7 @@ export function useSettingsPageState({
 
   return {
     currentTab,
+    usageReturnTab: isCodexMode && disabledTabs.includes(usageReturnTab) ? 'basic' : usageReturnTab,
     toasts,
     windowWidth,
     manualCollapsed,

@@ -76,6 +76,29 @@ public class SessionLifecycleQuiescenceTest {
     }
 
     @Test
+    public void geminiTemplatePublishesSandboxBeforeAcceptingTheTransition() {
+        for (Boolean enabled : new Boolean[]{true, false, null}) {
+            try (Host host = new Host()) {
+                boolean legacy = enabled == null;
+                boolean expected = legacy || enabled;
+                host.session.setGeminiSandbox(!expected);
+                SessionTemplate template = new SessionTemplate("template", "gemini", "auto",
+                        legacy ? "sandbox" : "plan", null, "/fixture", false);
+                template.setGeminiSandbox(enabled);
+                manager(host).createNewSessionFromTemplate(template);
+                assertFalse(host.events.contains("window.applyBackendTabState"));
+                host.stopped.complete(null);
+                assertEquals(legacy ? "default" : "plan", host.session.getPermissionMode());
+                assertEquals(expected, host.session.getGeminiSandbox().booleanValue());
+                assertEquals("gemini", host.context.getCurrentProvider());
+                assertEquals("auto", host.context.getCurrentModel());
+                assertTrue(host.events.contains("window.applyBackendTabState"));
+                assertTrue(host.events.indexOf("window.applyBackendTabState") < host.events.indexOf("clearMessages"));
+            }
+        }
+    }
+
+    @Test
     public void lateCompletionAndFailureCannotReplaceANewerAcceptedSession() {
         for (boolean failOld : List.of(false, true)) {
             try (Host host = new Host()) {
@@ -248,6 +271,10 @@ public class SessionLifecycleQuiescenceTest {
         @Override public StreamMessageCoalescer getStreamCoalescer() { return coalescer; }
         @Override public void clearPendingPermissionRequests() { }
         @Override public void clearPermissionDecisionMemory() { }
+        @Override public void pushCurrentTabStateToFrontend() {
+            assertSame(session, context.getSession());
+            events.add("window.applyBackendTabState");
+        }
         @Override public void callJavaScript(String name, String... args) {
             events.add(name);
             if (name.equals("updateMessages")) { lastSnapshot = args[0]; }

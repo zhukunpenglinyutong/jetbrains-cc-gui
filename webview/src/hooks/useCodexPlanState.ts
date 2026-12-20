@@ -22,11 +22,12 @@ interface CodexPlanStateOptions {
   provider: string;
   threadId: string | null;
   cwd?: string;
+  permissionMode?: string;
   turnActive?: boolean;
 }
 
 /** Tracks the current native plan item independently from turn/plan TODOs. */
-export function useCodexPlanState({ provider, threadId, cwd = '', turnActive = false }: CodexPlanStateOptions) {
+export function useCodexPlanState({ provider, threadId, cwd = '', permissionMode, turnActive = false }: CodexPlanStateOptions) {
   const [plan, setPlan] = useState<CodexPlanItem | null>(null);
   const [executionPending, setExecutionPending] = useState(false);
   const executionPendingRef = useRef<string | null>(null);
@@ -99,12 +100,13 @@ export function useCodexPlanState({ provider, threadId, cwd = '', turnActive = f
       cwd,
       planItemId: plan.id,
       planText: plan.text,
+      ...(permissionMode ? { permissionMode } : {}),
     }));
     if (!sent) return false;
     executionPendingRef.current = requestId;
     setExecutionPending(true);
     return true;
-  }, [cwd, plan, provider, threadId, turnActive]);
+  }, [cwd, permissionMode, plan, provider, threadId, turnActive]);
 
   return { plan, executionPending, executePlan };
 }

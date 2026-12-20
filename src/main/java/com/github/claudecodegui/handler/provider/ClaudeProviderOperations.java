@@ -314,13 +314,9 @@ public class ClaudeProviderOperations {
             }
 
             if (ProviderManager.CLI_LOGIN_PROVIDER_ID.equals(id)) {
-                // Remove the route the previous provider left in settings.json. A failed cleanup
-                // (unreadable file, concurrent writer) is logged and must not block the switch.
-                try {
-                    context.getSettingsService().applyCliLoginToClaudeSettings();
-                } catch (Exception e) {
-                    LOG.warn("[ProviderHandler] Could not remove the previous provider's route from settings.json", e);
-                }
+                // CLI login inherits settings.json. Never publish the new binding if
+                // the previous provider's route could still be active.
+                context.getSettingsService().applyCliLoginToClaudeSettings();
 
                 // Update config.json to set CLI login as current provider
                 context.getSettingsService().updateConfig(config -> {
@@ -366,7 +362,7 @@ public class ClaudeProviderOperations {
                 handleGetActiveProvider();
             });
         } catch (Exception e) {
-            LOG.error("[ProviderHandler] Failed to switch provider: " + e.getMessage(), e);
+            LOG.warn("[ProviderHandler] Failed to switch provider: " + e.getMessage(), e);
             ApplicationManager.getApplication().invokeLater(() -> {
                 context.callJavaScript("window.showError", context.escapeJs(com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("toast.providerSwitchFailed") + ": " + e.getMessage()));
             });

@@ -40,7 +40,6 @@ import { registerUsageModeCallbacks } from './registerCallbacks/usageModeCallbac
 import { registerPermissionCallbacks } from './registerCallbacks/permissionCallbacks';
 import { registerAgentAndSelectionCallbacks } from './registerCallbacks/agentCallbacks';
 import { registerSteerCallbacks } from './registerCallbacks/steerCallbacks';
-import { handleSteerFolded } from './registerCallbacks/streamingCallbacks';
 import { sendBridgeEvent } from '../../utils/bridge';
 import {
   isCurrentSubagentResponse,
@@ -71,7 +70,7 @@ export function registerWindowCallbacks(
   options: UseWindowCallbacksOptions,
   tRef: MutableRefObject<UseWindowCallbacksOptions['t']>,
   requestHistoryRenderCommit: (refreshEpoch: number) => void,
-): void {
+): () => void {
   // -------------------------------------------------------------------------
   // Session transition helpers
   // -------------------------------------------------------------------------
@@ -89,11 +88,11 @@ export function registerWindowCallbacks(
     setIsThinking: options.setIsThinking,
     setStreamingActive: options.setStreamingActive,
     isStreamingRef: options.isStreamingRef,
-    useBackendStreamingRenderRef: options.useBackendStreamingRenderRef,
     streamingMessageIndexRef: options.streamingMessageIndexRef,
     streamingContentRef: options.streamingContentRef,
     streamingThinkingRef: options.streamingThinkingRef,
     clearStreamingBlockResets: options.clearStreamingBlockResets,
+    replaySnapshotStateRef: options.replaySnapshotStateRef,
     autoExpandedThinkingKeysRef: options.autoExpandedThinkingKeysRef,
     contentUpdateTimeoutRef: options.contentUpdateTimeoutRef,
     thinkingUpdateTimeoutRef: options.thinkingUpdateTimeoutRef,
@@ -116,21 +115,22 @@ export function registerWindowCallbacks(
   // =========================================================================
 
   const flushDeferredInterTurnOutput = registerMessageCallbacks(options, resetTransientUiState, requestHistoryRenderCommit);
-  registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
+  const disposeStreamingReplay = registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
 
-  // Steer capability probe (design §2.1): once per foreground Claude turn, on
+  // Steer capability probe (design §2.1): once per foreground turn, on
   // `onStreamStart`. The answer is the only source of `capabilities.steer`, so
   // nothing is cached here and a turn with no live runtime answers false. A
   // replay re-establishes a turn whose page was reloaded, so it probes too —
   // the capability state died with the old page.
   const streamStartHandler = window.onStreamStart;
   if (streamStartHandler) {
-    window.onStreamStart = (mode?: string | boolean) => {
-      streamStartHandler(mode);
+    window.onStreamStart = (...args) => {
+      streamStartHandler(...args);
       if (window.__sessionTransitioning) return;
-      if (options.currentProviderRef.current !== 'claude') return;
-      // A Claude turn with a live CLI supports steer (the daemon's own gate is
-      // cancelAsyncMessage, which a live Claude SDK runtime always has). The
+      const provider = options.currentProviderRef.current;
+      if (provider !== 'claude' && provider !== 'codex') return;
+      // A live provider turn can support steer (Claude needs the SDK's
+      // cancelAsyncMessage; Codex needs an active native turn). The
       // request/response probe can be lost in the daemon-start race, so enable
       // optimistically and let an explicit `steer:false` answer turn it off.
       // A click against an unsupported runtime is rejected and requeued, never
@@ -159,11 +159,10 @@ export function registerWindowCallbacks(
       addToast: options.addToast,
       setMessages: options.setMessages,
       currentSessionIdRef: options.currentSessionIdRef,
+      streamingTurnIdRef: options.streamingTurnIdRef,
+      captureStreamingAssistantPatch: options.captureStreamingAssistantPatch,
       steerQueueRef: options.steerQueueRef,
       steerSenderRef: options.steerSenderRef,
-      // A folded steer is rendered by the streaming callbacks (atResult opens
-      // no placeholder); fall back to the option for callers that wire their own.
-      onSteerFolded: options.onSteerFolded ?? handleSteerFolded,
     }, tRef);
     if (options.steerCallbacksRef) {
       options.steerCallbacksRef.current = steerCallbacks;
@@ -181,8 +180,12 @@ export function registerWindowCallbacks(
   }
   window.onSteerCapabilities = (json: string) => {
     try {
-      const capabilities = JSON.parse(json) as { steer?: unknown };
-      options.applySteerCapabilities?.({ steer: !!capabilities.steer });
+      const capabilities = JSON.parse(json) as { steer?: unknown; sessionId?: string };
+      const provider = options.currentProviderRef.current;
+      if (provider !== 'claude' && provider !== 'codex') return;
+      const sessionId = options.currentSessionIdRef.current;
+      if (sessionId && capabilities.sessionId && capabilities.sessionId !== sessionId) return;
+      options.applySteerCapabilities?.({ steer: capabilities.steer === true });
     } catch {
       // Ignore malformed capability answers; the probe runs again next turn.
     }
@@ -351,4 +354,6 @@ export function registerWindowCallbacks(
   startActiveProviderRequest();
   startModeRequest();
   startThinkingEnabledRequest();
+
+  return disposeStreamingReplay;
 }

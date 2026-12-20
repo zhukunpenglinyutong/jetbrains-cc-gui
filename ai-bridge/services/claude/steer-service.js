@@ -13,7 +13,19 @@
 
 import { randomUUID } from 'node:crypto';
 import { getActiveTurnRuntime, getRuntimeForSession } from './runtime-registry.js';
-import { emitDaemonEvent } from './runtime-lifecycle.js';
+import { emitSteerResult } from './runtime-lifecycle.js';
+
+/** Undelivered reasons for a steer that never entered the turn it targeted. */
+export const STEER_UNDELIVERED = {
+  CANCELLED: 'cancelled',
+  ABORTED: 'aborted',
+  /** The CLI dequeued it into its own following turn, not into this one. */
+  DEFERRED_TO_NEXT_TURN: 'deferred_to_next_turn',
+};
+
+// Before a start, these states reject the command. A failed turn can also
+// cancel an already consumed prompt, so never downgrade an earlier receipt.
+const LIFECYCLE_UNDELIVERED_STATES = new Set(['cancelled', 'discarded', 'refused']);
 
 /** Reject reasons returned on the `claude.steer` request done line. */
 export const STEER_REJECT = {
@@ -58,6 +70,21 @@ export function logSteer(message) {
 }
 
 /**
+ * Resolve `promise`, or reject with a timeout error after `ms`.
+ *
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @returns {Promise<any>}
+ */
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('steer cancel timed out')), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
  * Whether a runtime can accept a steer into its live turn. A capable runtime
  * needs the SDK's cancelAsyncMessage control request and must still be open.
  *
@@ -78,11 +105,12 @@ export function isSteerCapable(runtime) {
 export function ensureSteerMaps(runtime) {
   if (!runtime) return;
   if (!(runtime.pendingSteers instanceof Map)) runtime.pendingSteers = new Map();
+  if (!(runtime.followUpSteers instanceof Map)) runtime.followUpSteers = new Map();
   if (!(runtime.settledSteerUuids instanceof Set)) runtime.settledSteerUuids = new Set();
 }
 
 /**
- * Forget all steer bookkeeping at a turn boundary. The steer window itself is
+ * Reset foreground bookkeeping after the reader drains follow-up UUIDs. The window is
  * owned by persistent-query-service (D6/D11) and is intentionally untouched.
  *
  * @param {object|null} runtime
@@ -236,7 +264,9 @@ export async function steerMessagePersistent(params, deps) {
     await deps.appendSteer(ledgerSessionId, {
       steerUuid: uuid,
       steerId,
-      text: params.message || '',
+      // Prompt text is deliberately not recorded: the history reader needs
+      // only the uuid, and a deleted session must not leave a copy of its
+      // messages behind in the ledger (review item R4).
       timestamp: Date.now(),
     });
     // R1-2: the ledger write is real file I/O. Re-check the turn AFTER it — a
@@ -278,7 +308,7 @@ export async function steerMessagePersistent(params, deps) {
  *
  * @param {object} runtime - Owning runtime (pendingSteers / settledSteerUuids).
  * @param {object} msg - A message from the CLI stream.
- * @returns {boolean} True when this message folded a pending steer.
+ * @returns {boolean} True when this attachment belongs to a steer, including a repeated signal.
  */
 export function tryFoldSteerFromAttachment(runtime, msg) {
   const attachment = msg?.attachment;
@@ -287,36 +317,53 @@ export function tryFoldSteerFromAttachment(runtime, msg) {
   const sourceUuid = attachment.source_uuid;
   if (typeof sourceUuid !== 'string' || !sourceUuid) return false;
   if (!runtime || !(runtime.pendingSteers instanceof Map)) return false;
-  if (!runtime.pendingSteers.has(sourceUuid)) return false;
+  // A lifecycle frame may already have confirmed this UUID. Its attachment
+  // still belongs to the local bubble and must not appear as a second row.
+  if (hasSettledSteer(runtime, sourceUuid)) return true;
+  const record = runtime.pendingSteers.get(sourceUuid) ?? runtime.followUpSteers?.get(sourceUuid);
+  if (!record) return false;
+  emitFolded(runtime, sourceUuid, record, false, msg.uuid);
+  return true;
+}
 
-  const record = runtime.pendingSteers.get(sourceUuid) || {};
-  if (!markSettledSteer(runtime, sourceUuid)) return false;
-  runtime.pendingSteers.delete(sourceUuid);
+/**
+ * The CLI can report a mid-turn fold without a queued_command attachment.
+ * A queued command is still cancellable. Only its start or completion proves
+ * consumption. After the foreground result, observeInterTurnSteer owns starts
+ * because they then identify a separate turn.
+ *
+ * @returns {boolean} Whether this frame belongs to one of our steers.
+ */
+export function tryFoldSteerFromCommandLifecycle(runtime, msg) {
+  if (msg?.type !== 'command_lifecycle') return false;
+  const uuid = msg.command_uuid;
+  if (typeof uuid !== 'string' || !uuid) return false;
+  if (hasSettledSteer(runtime, uuid)) return true;
+  if (!(runtime?.pendingSteers instanceof Map)) return false;
+  const record = runtime.pendingSteers.get(uuid);
+  if (!record) return false;
 
-  emitDaemonEvent('steer_result', runtime.sessionId, {
-    runtimeSessionEpoch: runtime.runtimeSessionEpoch,
-    steerId: record.steerId,
-    steerUuid: sourceUuid,
-    rowUuid: msg.uuid,
-    status: 'folded',
-    atResult: false,
-  });
+  // Stop owns the aborted receipt. EOF alone is not a cancellation.
+  if (runtime.abortRequested || runtime.abortPromise) return true;
+  if (msg.state === 'started' || msg.state === 'completed') {
+    emitFolded(runtime, uuid, record, false);
+  } else if (LIFECYCLE_UNDELIVERED_STATES.has(msg.state)) {
+    emitUndelivered(runtime, uuid, record, msg.state);
+  }
   return true;
 }
 
 /**
  * Emit a terminal `undelivered` receipt for one pending steer. Both the
- * cancelled and the cancel-refused paths go through here: neither requeues the
- * message (design §2.4). A refused cancel means the CLI already dequeued the
- * uuid as its next top-level turn, so putting it back would run it twice.
+ * cancelled and deferred paths refer to delivery into the original turn.
+ * The reason distinguishes a failure from confirmed separate execution.
  *
  * @returns {boolean} True when this call newly settled the uuid.
  */
 function emitUndelivered(runtime, uuid, record, reason) {
   if (!markSettledSteer(runtime, uuid)) return false;
   runtime.pendingSteers.delete(uuid);
-  emitDaemonEvent('steer_result', runtime.sessionId, {
-    runtimeSessionEpoch: runtime.runtimeSessionEpoch,
+  emitSteerResult(runtime, {
     steerId: record?.steerId,
     steerUuid: uuid,
     status: 'undelivered',
@@ -325,50 +372,115 @@ function emitUndelivered(runtime, uuid, record, reason) {
   return true;
 }
 
-/**
- * Settle a steer as delivered when the CLI has already taken it (a refused
- * cancel means the uuid was dequeued into the live/next turn). Reporting
- * `undelivered` here would leave the webview row as `steered-failed`, inviting
- * a manual requeue that runs the same message twice; disposing the runtime
- * would also kill the very reply the CLI is already producing. The CLI's
- * `queued_command` fold frame can arrive after the result, so this is the only
- * authoritative signal available at result time.
- */
-function emitFoldedAtResult(runtime, uuid, record) {
-  if (!markSettledSteer(runtime, uuid)) return false;
+/** A lifecycle frame, attachment and result can all name the same fold. */
+function emitFolded(runtime, uuid, record, atResult, rowUuid = record.rowUuid) {
+  if (!markSettledSteer(runtime, uuid)) return;
   runtime.pendingSteers.delete(uuid);
-  emitDaemonEvent('steer_result', runtime.sessionId, {
-    runtimeSessionEpoch: runtime.runtimeSessionEpoch,
-    steerId: record?.steerId,
+  runtime.followUpSteers.delete(uuid);
+  emitSteerResult(runtime, {
+    steerId: record.steerId,
     steerUuid: uuid,
-    rowUuid: record?.rowUuid,
+    rowUuid,
     status: 'folded',
-    atResult: true,
+    atResult,
   });
-  return true;
+}
+
+/** Bound on one `cancelAsyncMessage` round trip (review round 2, item 7). */
+export const STEER_CANCEL_TIMEOUT_MS = 5_000;
+
+/**
+ * UUIDs consumed by the time the CLI produced this reply or result.
+ *
+ * Use the plural list to confirm foreground folds. The singular field alone
+ * can identify a turn's initiating command, including a separate follow-up.
+ *
+ * @param {object|null} msg - The SDK reply or result.
+ * @returns {Set<string>} Steer-relevant uuids folded into this turn.
+ */
+function consumedUuids(msg) {
+  const uuids = new Set();
+  const list = msg?.user_message_uuids;
+  if (Array.isArray(list)) {
+    for (const value of list) {
+      if (typeof value === 'string' && value) uuids.add(value);
+    }
+  }
+  return uuids;
+}
+
+/** Resolve all listed UUIDs before any later lifecycle frame or asynchronous cancellation. */
+function confirmConsumedSteers(runtime, msg, atResult) {
+  if (!runtime?.pendingSteers?.size || runtime.abortRequested || runtime.abortPromise) return;
+  if (!Array.isArray(msg?.user_message_uuids)) return;
+  for (const uuid of consumedUuids(msg)) {
+    const record = runtime.pendingSteers.get(uuid);
+    if (record) emitFolded(runtime, uuid, record, atResult);
+  }
+}
+
+/** Consume only steer-specific frames. The foreground result must still reach executeTurn. */
+export function observeSteer(runtime, msg, foreground) {
+  if (msg?.parent_tool_use_id) return false;
+  if (!foreground) return observeInterTurnSteer(runtime, msg);
+  if (msg?.type === 'command_lifecycle') return tryFoldSteerFromCommandLifecycle(runtime, msg);
+  if (msg?.type === 'attachment') return tryFoldSteerFromAttachment(runtime, msg);
+  // A reply can be the only evidence of consumption if the turn later fails.
+  if ((msg?.type === 'result' || msg?.type === 'assistant' || msg?.type === 'stream_event')
+      && msg.origin?.kind !== 'task-notification') {
+    confirmConsumedSteers(runtime, msg, msg.type === 'result');
+  }
+  return false;
 }
 
 /**
- * Settle pending steers when the foreground turn reaches its `result`.
- * Cancelled and cancel-refused steers both become `undelivered` (never requeued
- * and never folded); a refused cancel additionally marks the runtime for
- * disposal so the CLI cannot execute the dequeued steer as a stray turn.
- * There is no result-time fold: `result.user_message_uuid` names the turn's
- * trigger, never a steer (see the note inside the body).
- *
- * After every await we re-check the abort/close flags: if Stop landed during
- * the cancel loop, the abort path (D10) owns settlement and we defer to it.
- *
- * @param {object} runtime - Owning runtime.
- * @param {object|null} resultMsg - The SDK result message.
- * @returns {Promise<{needsDispose:boolean, deferredToAbort:boolean}>}
+ * The reader can pass the foreground result and even drain the next turn
+ * while executeTurn is still awaiting cancellation. Observe both maps here.
+ * Only a matching start/result confirms separate execution. Keep the UUID
+ * reserved until its own result, even across unrelated background results.
+ */
+export function observeInterTurnSteer(runtime, msg) {
+  if (runtime.abortRequested || runtime.abortPromise || msg?.parent_tool_use_id) return false;
+  if (msg?.type === 'attachment') return tryFoldSteerFromAttachment(runtime, msg);
+  if (!runtime.pendingSteers?.size && !runtime.followUpSteers?.size) return false;
+
+  if (msg?.type === 'command_lifecycle' && LIFECYCLE_UNDELIVERED_STATES.has(msg.state)) {
+    const uuid = msg.command_uuid;
+    const record = runtime.pendingSteers?.get(uuid) ?? runtime.followUpSteers?.get(uuid);
+    // A started follow-up already has its receipt and still owns its result.
+    if (record && emitUndelivered(runtime, uuid, record, msg.state)) {
+      runtime.followUpSteers.delete(uuid);
+    }
+    return false;
+  }
+
+  const started = msg?.type === 'command_lifecycle' && msg.state === 'started';
+  if (!started && msg?.type !== 'result') return false;
+  const ids = started ? new Set([msg.command_uuid]) : consumedUuids(msg);
+  if (!started && msg.user_message_uuid) ids.add(msg.user_message_uuid);
+  for (const uuid of ids) {
+    const record = runtime.pendingSteers?.get(uuid) ?? runtime.followUpSteers?.get(uuid);
+    if (!record) continue;
+    emitUndelivered(runtime, uuid, record, STEER_UNDELIVERED.DEFERRED_TO_NEXT_TURN);
+    if (started) runtime.followUpSteers.set(uuid, { ...record, started: true });
+    else runtime.followUpSteers.delete(uuid);
+  }
+  // Results still need normal inter-turn routing and activity cleanup.
+  return false;
+}
+
+/**
+ * Settle only UUIDs named in this result or successfully cancelled. A refused
+ * cancellation can mean the CLI has already started its next turn, even when
+ * queued_turn_count is zero. Reserve its output until the reader identifies it.
+ * Transport failures remain pending for the turn-end disposal sweep.
  */
 export async function settleSteersOnResult(runtime, resultMsg = null) {
   ensureSteerMaps(runtime);
   const outcome = { needsDispose: false, deferredToAbort: false };
   if (!runtime) return outcome;
 
-  const aborted = () => !!(runtime.abortRequested || runtime.abortPromise || runtime.closed);
+  const aborted = () => !!(runtime.abortRequested || runtime.abortPromise);
   // Nothing to settle: this must be a pure no-op for every non-steer turn,
   // including a turn that raced a session switch / resetRuntime (runtime.closed).
   // Deferring here would make executeTurn throw 'Turn aborted' on an unrelated
@@ -379,12 +491,7 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
     return outcome;
   }
 
-  // NOTE: there is deliberately no atResult fold here. The SDK's
-  // result.user_message_uuid is the submitMessage uuid that TRIGGERED the turn
-  // (sdk.d.ts:3100,4674), not a steer uuid — a steer is injected via
-  // inputStream.enqueue and never triggers its own turn. Matching a steer uuid
-  // against it can never hit, so a result-time fold has no daemon-side signal.
-  // Leftover pending steers are settled by the cancel loop below.
+  confirmConsumedSteers(runtime, resultMsg, true);
 
   for (const [uuid, record] of [...runtime.pendingSteers.entries()]) {
     if (hasSettledSteer(runtime, uuid)) continue;
@@ -393,15 +500,31 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
       break;
     }
 
+    // EOF can follow a valid queued result. Leave any unknown deliveries
+    // for the disconnect sweep without turning the result into a Stop.
+    if (runtime.closed) break;
+
     const cancel = runtime.query?.cancelAsyncMessage;
-    let cancelled = false;
+    // Three states, not two: a thrown OR timed-out cancel is a transport
+    // error, so delivery is UNKNOWN. Treating it as a refused cancel folded
+    // the steer and showed the user a success badge for a message that may
+    // never have been taken. It stays unsettled (no receipt, no auto-resend)
+    // until evidence tied to this uuid arrives.
+    let cancellation = 'unknown';
     if (typeof cancel === 'function') {
       try {
         // The SDK resolves with a boolean (response.cancelled); do not inspect
         // r.cancelled — a wrapped object shape is not what this SDK returns.
-        cancelled = (await cancel.call(runtime.query, uuid)) === true;
+        // A cancel that never answers must not wedge the turn past the stall
+        // watchdog (review round 2, item 7).
+        const cancelled = await withTimeout(
+          Promise.resolve(cancel.call(runtime.query, uuid)),
+          STEER_CANCEL_TIMEOUT_MS,
+        );
+        if (cancelled === true) cancellation = 'cancelled';
+        if (cancelled === false) cancellation = 'refused';
       } catch {
-        cancelled = false;
+        cancellation = 'unknown';
       }
     }
 
@@ -410,15 +533,17 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
       break;
     }
 
-    if (cancelled) {
+    // The reader may have already observed this UUID during the await.
+    if (hasSettledSteer(runtime, uuid)) continue;
+    if (cancellation === 'cancelled') {
       // Cancellation succeeded: the CLI never took the steer. It is genuinely
       // undelivered and the row stays settled (never auto-requeued).
       emitUndelivered(runtime, uuid, record, 'cancelled');
-    } else {
-      // The CLI refused the cancel because it already dequeued the uuid into
-      // the live/next turn. That is a delivery, not a failure — reporting
-      // `undelivered` here is what caused the message to be re-sent twice.
-      emitFoldedAtResult(runtime, uuid, record);
+    } else if (cancellation === 'refused' && !runtime.closed) {
+      // No receipt until a matching frame arrives. The UI's stream-end
+      // backstop keeps the row unconfirmed and prevents an automatic retry.
+      runtime.pendingSteers.delete(uuid);
+      runtime.followUpSteers.set(uuid, { ...record, reservedAt: Date.now() });
     }
   }
   return outcome;
@@ -439,16 +564,7 @@ export function settleResidualPendingSteers(runtime, reason) {
   ensureSteerMaps(runtime);
   let settledAny = false;
   for (const [uuid, record] of [...runtime.pendingSteers.entries()]) {
-    if (!markSettledSteer(runtime, uuid)) continue;
-    runtime.pendingSteers.delete(uuid);
-    settledAny = true;
-    emitDaemonEvent('steer_result', runtime.sessionId, {
-      runtimeSessionEpoch: runtime.runtimeSessionEpoch,
-      steerId: record?.steerId,
-      steerUuid: uuid,
-      status: 'undelivered',
-      reason,
-    });
+    if (emitUndelivered(runtime, uuid, record, reason)) settledAny = true;
   }
   return settledAny;
 }

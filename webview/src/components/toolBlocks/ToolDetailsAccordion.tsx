@@ -1,6 +1,8 @@
+import { useTranslation } from 'react-i18next';
+import BashGroupCopyButton from './BashGroupCopyButton';
 import { formatParamValue } from '../../utils/helpers';
 import type { ToolResultImage } from '../../utils/toolResultImages';
-import { RESULT_IMAGE_STYLE } from './genericToolStyles';
+import { ToolResultThumbnail } from './ToolResultThumbnail';
 
 /** Cap rendered param values so a huge Write `content` param (tens of KB) never lands in the DOM. */
 const MAX_PARAM_VALUE_CHARS = 4000;
@@ -17,25 +19,30 @@ interface ToolDetailsAccordionProps {
   resultImages: ToolResultImage[];
 }
 
-const ToolDetailsAccordion = ({ expanded, otherParams, resultImages }: ToolDetailsAccordionProps) => (
+const ToolDetailsAccordion = ({ expanded, otherParams, resultImages }: ToolDetailsAccordionProps) => {
+  const { t } = useTranslation();
+  return (
   <div className={`task-details-accordion ${expanded ? 'expanded' : ''}`}>
     <div className="task-details">
       <div className="task-content-wrapper">
         {otherParams.map(([key, value]) => (
           <div key={key} className="task-field">
-            <div className="task-field-label">{key}</div>
+            <div className="task-field-label">{key}
+              {expanded && <BashGroupCopyButton label={t('markdown.copyCode')} text={formatParamValue(value)} />}
+            </div>
             <div className="task-field-content">{formatParamValueCapped(value)}</div>
           </div>
         ))}
         {/* Only mount the (potentially large base64) images while expanded */}
         {expanded && resultImages.map((image, idx) => (
           <div key={`result-image-${idx}`} className="task-field">
-            <img src={image.src} alt={image.mediaType ?? 'image'} style={RESULT_IMAGE_STYLE} />
+            <ToolResultThumbnail image={image} />
           </div>
         ))}
       </div>
     </div>
   </div>
-);
+  );
+};
 
 export default ToolDetailsAccordion;

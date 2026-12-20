@@ -212,6 +212,25 @@ describe('AppearanceTab ui font selector', () => {
     expect(onUiFontSelectionChange).toHaveBeenCalledWith('customFile');
   });
 
+  it('keeps the IDE background opt-in and preserves the custom chat color', () => {
+    const onChatBgColorChange = vi.fn();
+    const props = { chatBgColor: '#122334', onChatBgColorChange };
+    const toggle = () => screen.getByRole('checkbox', {
+      name: 'settings.basic.ideBackground.label',
+    }) as HTMLInputElement;
+    const { unmount } = renderAppearanceTab(props);
+    expect(toggle().checked).toBe(false);
+    fireEvent.click(toggle());
+    expect(toggle().checked).toBe(true);
+
+    unmount();
+    renderAppearanceTab(props);
+    expect(toggle().checked).toBe(true);
+    fireEvent.click(toggle());
+    expect(toggle().checked).toBe(false);
+    expect(onChatBgColorChange).not.toHaveBeenCalled();
+  });
+
   it('applies a shared chat bar preset immediately', () => {
     const onChatBarColorChange = vi.fn();
     renderAppearanceTab({ onChatBarColorChange });

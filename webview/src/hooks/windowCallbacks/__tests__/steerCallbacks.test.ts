@@ -156,6 +156,41 @@ describe('steerCallbacks state machine', () => {
     expect(statusOf(hook.result.current.queue, id)).toBe('steered-failed');
   });
 
+  it('keeps uncertain delivery neutral and accepts only one later confirmation', () => {
+    const { harness, hook } = renderSteer();
+    act(() => { hook.result.current.queue.enqueue('continue'); });
+    const id = hook.result.current.queue.queue[0].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+    receipt({ steerId, status: 'undelivered', reason: 'cancel_refused_disposed' });
+    expect(hook.result.current.messages[0].steerUnconfirmed).toBe(true);
+    // Unknown delivery: never auto-sent, but kept so the user can send it again.
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-failed');
+    receipt({ steerId, status: 'undelivered', reason: 'deferred_to_next_turn' });
+    receipt({ steerId, status: 'folded' });
+    receipt({ steerId, status: 'rejected' });
+    expect(hook.result.current.messages[0]).toMatchObject({ steerDeferred: true, steerUnconfirmed: false });
+    // A later confirmation retires the copy.
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+    expect(harness.folded).toHaveLength(0);
+    expect(harness.addToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps an uncertain steer in its queue position', () => {
+    const { harness, hook } = renderSteer();
+    act(() => {
+      hook.result.current.queue.enqueue('first');
+      hook.result.current.queue.enqueue('steered');
+      hook.result.current.queue.enqueue('last');
+    });
+    const id = hook.result.current.queue.queue[1].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+    receipt({ steerId, status: 'undelivered', reason: 'cancel_refused_disposed' });
+    expect(hook.result.current.queue.queue.map(item => item.content)).toEqual(['first', 'steered', 'last']);
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-failed');
+  });
+
   it('R2-1: reject, steer again, reject again leaves the row queued and steerable', () => {
     const { harness, hook } = renderSteer();
     act(() => { hook.result.current.queue.enqueue('rejected twice'); });
@@ -216,6 +251,71 @@ describe('steerCallbacks state machine', () => {
     expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
     expect(hook.result.current.queue.queue.map(item => item.content)).toEqual(['late reject']);
     expect(hook.result.current.messages).toHaveLength(0);
+  });
+
+  it('R1: a rejection after the 60 s UI backstop is still delivered and restores the row', () => {
+    // Java times out its original future after 10 s and maps it to an
+    // unconfirmed accept. The UI then clears the pending badge at 60 s / turn
+    // end. A daemon reject can still arrive after both: the webview must
+    // preserve that late reply, restore the queue item and clear the bubble.
+    const { harness, hook } = renderSteer();
+    act(() => { hook.result.current.queue.enqueue('late reject after timeout'); });
+    const id = hook.result.current.queue.queue[0].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+
+    // Java delivered the unconfirmed accept, then the UI backstop fired.
+    receipt({ steerId, sessionId: 'session-a', status: 'accepted' });
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+
+    // The daemon finished attachment processing and rejects the insertion.
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'no_active_turn' });
+
+    expect(hook.result.current.queue.queue.map(item => item.content)).toEqual(['late reject after timeout']);
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.messages).toHaveLength(0);
+    expect(harness.addToast).toHaveBeenCalledWith(expect.any(String), 'warning');
+  });
+
+  it('C4: the TTL backstop marks the bubble unconfirmed, not inserted', () => {
+    // A 60 s tool call is enough to fire the backstop; the CLI may never have
+    // taken the steer, so the badge must not claim it was inserted.
+    const { harness, hook } = renderSteer();
+    act(() => { hook.result.current.queue.enqueue('backstop row'); });
+    const id = hook.result.current.queue.queue[0].id;
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
+
+    const bubble = hook.result.current.messages[0];
+    expect(bubble.steerPending).toBe(false);
+    expect(bubble.steerUnconfirmed).toBe(true);
+
+    // A real fold is the confirmation and clears the neutral flag.
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+    receipt({ steerId, sessionId: 'session-a', status: 'folded' });
+    expect(hook.result.current.messages[0].steerUnconfirmed).toBe(false);
+  });
+
+  it('C6: the bubble expands quote tokens and renders image attachments', () => {
+    const { harness, hook } = renderSteer();
+    let id = '';
+    act(() => {
+      id = hook.result.current.queue.enqueue('look at this', [
+        { id: 'att-1', fileName: 'a.png', mediaType: 'image/png', data: 'AAAA' },
+      ] as any);
+    });
+
+    act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('started'); });
+
+    const bubble = hook.result.current.messages[0];
+    const raw = bubble.raw as any;
+    expect(Array.isArray(raw?.message?.content)).toBe(true);
+    expect(raw.message.content[0]).toMatchObject({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+    });
   });
 
   it('ignores receipts for another session and keeps the attempt pending', () => {

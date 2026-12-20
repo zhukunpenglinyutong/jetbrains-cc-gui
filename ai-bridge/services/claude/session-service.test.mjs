@@ -564,6 +564,77 @@ test('buildSessionMessagesPagePayload never splits a turn across pages', () => {
   }
 });
 
+test('bookkeeping rows do not create a phantom prompt before the first question', (t) => {
+  const { tempDir, file } = writeTurnFixture(0);
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const rows = [
+    { type: 'system', uuid: 'setup' },
+    { type: 'user', uuid: 'auto', origin: { kind: 'peer' }, message: { content: 'status' } },
+    { type: 'user', uuid: 'receipt', message: { content: [{ type: 'tool_result', tool_use_id: 't' }] } },
+  ];
+  fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const empty = buildSessionMessagesPagePayload(file);
+  assert.equal(empty.totalTurns, 0);
+  assert.deepEqual(empty.messages, rows);
+  fs.appendFileSync(file, JSON.stringify({ type: 'user', uuid: 'first', message: { content: 'Question' } }));
+  const first = buildSessionMessagesPagePayload(file, null, 1);
+  assert.equal(first.totalTurns, 1);
+  assert.equal(first.hasMore, false);
+  assert.equal(first.messages.length, 4);
+});
+
+test('a long tool chain pages by round trip while the directory seeks the whole prompt', (t) => {
+  const { tempDir, file } = writeTurnFixture(1);
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const rows = [];
+  for (let i = 0; i < 30; i++) {
+    rows.push({ type: 'assistant', uuid: 'call' + i, message: { content: [{ type: 'tool_use', id: 't' + i }] } },
+      { type: 'user', uuid: 'result' + i, message: { content: [{ type: 'tool_result', tool_use_id: 't' + i, content: 'private result' }] } });
+  }
+  rows.push({ type: 'user', uuid: 'image', message: { content: [{ type: 'image', source: { data: 'private image' } }] } },
+    { type: 'user', uuid: 'repeat', message: { content: 'q0' } });
+  fs.appendFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+
+  // One agentic prompt must not pull its whole tool chain into a three-turn page.
+  const latest = buildSessionMessagesPagePayload(file, null, 3);
+  assert.deepEqual(latest.messages.map(row => row.uuid), ['call29', 'result29', 'image', 'repeat']);
+  assert.equal(latest.totalTurns, 32);
+  assert.equal(latest.fromTurn, 29);
+  assert.deepEqual(latest.directory, [
+    { turn: 0, span: 30, id: 'u0', content: 'q0' },
+  ]);
+  assert.deepEqual(buildSessionMessagesPagePayload(file, null, 1).directory.at(-1),
+    { turn: 30, span: 1, id: 'image', content: [{ type: 'image' }] });
+  for (let before = 32; before > 0; before -= 2) {
+    const page = buildSessionMessagesPagePayload(file, before, 2);
+    const ids = type => page.messages.flatMap(row => row.message.content)
+      .filter(block => block?.type === type).map(block => block.id ?? block.tool_use_id);
+    assert.deepEqual(ids('tool_result'), ids('tool_use'), `page before ${before} splits a tool call`);
+  }
+  const first = buildSessionMessagesPagePayload(file, 30, 30);
+  assert.equal(first.fromTurn, 0);
+  assert.equal(first.messages.length, 62);
+  assert.equal(first.messages.at(-1).uuid, 'result29');
+  assert.equal(first.directory, undefined);
+});
+
+test('one streamed reply stays on one page around a fast tool result', (t) => {
+  const { tempDir, file } = writeTurnFixture(1);
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const rows = [
+    { type: 'assistant', uuid: 'a', message: { id: 'm1', content: [{ type: 'tool_use', id: 'x' }] } },
+    { type: 'user', uuid: 'rx', message: { content: [{ type: 'tool_result', tool_use_id: 'x' }] } },
+    { type: 'assistant', uuid: 'b', message: { id: 'm1', content: [{ type: 'tool_use', id: 'y' }] } },
+    { type: 'user', uuid: 'ry', message: { content: [{ type: 'tool_result', tool_use_id: 'y' }] } },
+    { type: 'assistant', uuid: 'c', message: { id: 'm2', content: 'done' } },
+  ];
+  fs.appendFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const page = buildSessionMessagesPagePayload(file, null, 1);
+  assert.equal(page.totalTurns, 2);
+  assert.deepEqual(page.messages.map(row => row.uuid), ['c']);
+  assert.deepEqual(page.directory, [{ turn: 0, span: 2, id: 'u0', content: 'q0' }]);
+});
+
 test('history pagination keeps the compact boundary, summary and slash command together', (t) => {
   const { tempDir, file } = writeTurnFixture(2);
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -931,6 +1002,7 @@ test('D13: ledger hit rewrites in BOTH full and paginated history, keeping the t
   const fullSteer = full.messages.find(m => m.steered === true);
   assert.ok(fullSteer, 'full history must rewrite the ledger hit');
   assert.equal(fullSteer.type, 'user');
+  assert.equal(fullSteer.steerId, 'attempt-steer-uuid');
   assert.deepEqual(fullSteer.message.content, [{ type: 'text', text: 'use the other file' }]);
   assert.equal(fullSteer.uuid, 'row-uuid-1');
   assert.equal(fullSteer.parentUuid, 'parent-uuid-1');
@@ -940,11 +1012,20 @@ test('D13: ledger hit rewrites in BOTH full and paginated history, keeping the t
   const pageSteer = page.messages.find(m => m.steered === true);
   assert.ok(pageSteer, 'paginated history must rewrite the ledger hit');
   assert.equal(pageSteer.type, 'user');
+  assert.equal(pageSteer.steerId, 'attempt-steer-uuid');
   assert.deepEqual(pageSteer.message.content, [{ type: 'text', text: 'use the other file' }]);
   assert.equal(pageSteer.uuid, 'row-uuid-1');
   assert.equal(pageSteer.parentUuid, 'parent-uuid-1');
   assert.equal(pageSteer.timestamp, '2026-01-01T10:00:00Z');
 })));
+
+test('a deferred steer reloads as its own user turn with the original attempt ID', () => {
+  const row = { type: 'user', uuid: 'steer-uuid', message: { role: 'user', content: 'continue' } };
+  const ledger = new Map([['steer-uuid', 'attempt-1']]);
+  assert.deepEqual(rewriteSteeredQueuedCommand(row, ledger), { ...row, steerId: 'attempt-1', steered: false });
+  const ordinary = { ...row, uuid: 'other' };
+  assert.equal(rewriteSteeredQueuedCommand(ordinary, ledger), ordinary);
+});
 
 test('D13: the writer (appendSteer) and the reader (SteerLedger) agree on the ledger location', async () => {
   // Contract test: steer-service writes records via steer-ledger.appendSteer,

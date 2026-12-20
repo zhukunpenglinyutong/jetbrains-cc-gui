@@ -1,5 +1,6 @@
 package com.github.claudecodegui.ui.toolwindow;
 
+import com.github.claudecodegui.session.QuickFixTarget;
 import com.github.claudecodegui.action.SendShortcutSync;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.history.HistoryHandler;
@@ -183,6 +184,7 @@ public class ClaudeChatWindow {
 
     // Daemon event listener for AI title forwarding. Held so it can be removed on dispose.
     private DaemonBridge.DaemonEventListener titleEventListener;
+    private DaemonBridge.DaemonEventListener codexSteerEventListener;
     private volatile int fetchedSlashCommandsCount = 0;
 
     // Theme-change callback handle for updating Swing component backgrounds (mainPanel, browser).
@@ -412,8 +414,13 @@ public class ClaudeChatWindow {
         // Bind to the installed session, never to temporary lifecycle/default sessions.
         this.claudeSDKBridge.setSessionSupplierResolver(() -> this.session.getState().getRuntimeSupplierId("claude"));
         this.codexSDKBridge.setSessionSupplierResolver(() -> this.session.getState().getRuntimeSupplierId("codex"));
+        this.codexSDKBridge.setSteerSessionIdResolver(() -> this.session != null ? this.session.getSessionId() : null);
+        this.codexSDKBridge.setSteerChannelIdResolver(() -> this.session != null ? this.session.getChannelId() : null);
+        this.codexSDKBridge.setSteerEpochResolver(() -> this.session != null
+                ? this.session.getState().getRuntimeSessionEpoch() : null);
 
         this.chatWindowDelegate = new ChatWindowDelegate(createDelegateHost());
+        chatWindowDelegate.bindExecutionState();
         chatWindowDelegate.loadPermissionModeFromSettings();
         chatWindowDelegate.loadNodePathFromSettings();
         chatWindowDelegate.syncActiveProvider();
@@ -484,6 +491,9 @@ public class ClaudeChatWindow {
                     }
                 }
                 session = s;
+                if (chatWindowDelegate != null) {
+                    chatWindowDelegate.bindExecutionState();
+                }
                 allowReviewRecovery = false;
                 syncArtifactReviewTarget();
                 persistTabSessionState();
@@ -534,6 +544,11 @@ public class ClaudeChatWindow {
             @Override
             public void setupSessionCallbacks() {
                 ClaudeChatWindow.this.setupSessionCallbacks();
+            }
+
+            @Override
+            public void pushCurrentTabStateToFrontend() {
+                chatWindowDelegate.pushCurrentTabStateToFrontend();
             }
 
             @Override
@@ -662,6 +677,17 @@ public class ClaudeChatWindow {
 
     public boolean isDisposed() {
         return disposed;
+    }
+
+    boolean canReloadChatPage() {
+        return !disposed && browser != null && webviewInitializer != null && webviewInitializer.canRecoverWebview();
+    }
+
+    /** Reload only the selected page. The backend session continues and replays on frontend_ready. */
+    void reloadChatPage() {
+        if (canReloadChatPage()) {
+            webviewInitializer.reloadWebview("manual_reload");
+        }
     }
 
     public boolean isInitialized() {
@@ -1758,6 +1784,7 @@ public class ClaudeChatWindow {
         target.setPermissionMode(source.getPermissionMode());
         target.setReasoningEffort(source.getReasoningEffort());
         target.setClaudeUltracode(source.isClaudeUltracode());
+        target.setGeminiSandbox(source.getGeminiSandbox());
         target.setOmpApprovalMode(source.getOmpApprovalMode());
     }
 
@@ -1807,6 +1834,9 @@ public class ClaudeChatWindow {
             session.setReasoningEffort(savedState.reasoningEffort);
         }
         session.setClaudeUltracode(savedState.claudeUltracode);
+        if (savedState.geminiSandbox != null) {
+            session.setGeminiSandbox(savedState.geminiSandbox);
+        }
         session.getState().setOmpApprovalMode(savedState.ompApprovalMode);
 
         boolean sameProject = TabSessionRestorePolicy.matchesProjectIdentity(
@@ -1898,10 +1928,17 @@ public class ClaudeChatWindow {
     }
 
     private void replayCurrentSessionSnapshot(String reason) {
-        if (disposed || !frontendReady || session == null) {
+        ClaudeSession replaySession = this.session;
+        if (this.disposed || !this.frontendReady || replaySession == null) {
             return;
         }
-        streamCoalescer.replayLatestSnapshot(session.getMessagesSnapshot());
+        // A provider update or a reconnect must not get a sequence between this capture and its replay.
+        synchronized (replaySession.getState().getMessageStateLock()) {
+            if (this.disposed || !this.frontendReady || this.session != replaySession) {
+                return;
+            }
+            this.streamCoalescer.replayLatestSnapshot(replaySession.getMessagesSnapshot());
+        }
         LOG.debug("[WebviewTransport] Requested full transcript replay: reason=" + reason);
     }
 
@@ -2117,109 +2154,6 @@ public class ClaudeChatWindow {
     }
 
     /**
-     * Retains one native-surface refresh request until its browser and ready epoch can
-     * complete a valid resize. Newer page requests replace obsolete pending work.
-     */
-    static final class SurfaceRefreshCoordinator {
-        private PendingSurfaceRefresh pending;
-        private boolean refreshInProgress;
-
-        synchronized void request(Object browserIdentity, long readyEpoch, String reason) {
-            if (browserIdentity == null) {
-                return;
-            }
-            if (pending != null
-                    && pending.browserIdentity == browserIdentity
-                    && pending.readyEpoch == readyEpoch) {
-                pending = new PendingSurfaceRefresh(
-                        browserIdentity, readyEpoch, reason);
-                return;
-            }
-            pending = new PendingSurfaceRefresh(browserIdentity, readyEpoch, reason);
-        }
-
-        boolean tryConsume(
-                Object currentBrowserIdentity,
-                long currentReadyEpoch,
-                BooleanSupplier eligible,
-                BooleanSupplier refreshAction
-        ) {
-            PendingSurfaceRefresh candidate;
-            synchronized (this) {
-                if (refreshInProgress) {
-                    return false;
-                }
-                candidate = pending;
-                if (candidate == null) {
-                    return false;
-                }
-                if (candidate.browserIdentity != currentBrowserIdentity
-                        || candidate.readyEpoch != currentReadyEpoch) {
-                    pending = null;
-                    return false;
-                }
-            }
-            if (!eligible.getAsBoolean()) {
-                return false;
-            }
-            synchronized (this) {
-                if (refreshInProgress || pending != candidate) {
-                    return false;
-                }
-                refreshInProgress = true;
-            }
-
-            boolean refreshed;
-            try {
-                refreshed = refreshAction.getAsBoolean();
-            } finally {
-                synchronized (this) {
-                    refreshInProgress = false;
-                }
-            }
-            synchronized (this) {
-                if (!refreshed || pending != candidate) {
-                    return false;
-                }
-                pending = null;
-                return true;
-            }
-        }
-
-        synchronized boolean hasPending() {
-            return pending != null;
-        }
-
-        synchronized boolean hasPendingFor(Object browserIdentity, long readyEpoch) {
-            if (pending == null) {
-                return false;
-            }
-            if (pending.browserIdentity != browserIdentity
-                    || pending.readyEpoch != readyEpoch) {
-                pending = null;
-                return false;
-            }
-            return true;
-        }
-
-        synchronized boolean completeCurrent(Object browserIdentity, long readyEpoch) {
-            if (!hasPendingFor(browserIdentity, readyEpoch)) {
-                return false;
-            }
-            pending = null;
-            return true;
-        }
-
-        synchronized String pendingReason() {
-            return pending == null ? null : pending.reason;
-        }
-
-        synchronized void invalidate() {
-            pending = null;
-        }
-    }
-
-    /**
      * Retains a lightweight request to present an already-published OSR backing image.
      * This state is intentionally independent from content publication serials: showing a
      * cached frame must never manufacture Chromium damage or advance SurfaceFrameFence.
@@ -2390,18 +2324,6 @@ public class ClaudeChatWindow {
         }
     }
 
-    /** Identifies the browser page that owns a deferred surface refresh. */
-    private static final class PendingSurfaceRefresh {
-        private final Object browserIdentity;
-        private final long readyEpoch;
-        private final String reason;
-        private PendingSurfaceRefresh(Object browserIdentity, long readyEpoch, String reason) {
-            this.browserIdentity = browserIdentity;
-            this.readyEpoch = readyEpoch;
-            this.reason = reason;
-        }
-    }
-
     /** Identifies one cached-surface presentation without creating content publication work. */
     private static final class PendingSurfacePresentation {
         private final Object browserIdentity;
@@ -2443,8 +2365,8 @@ public class ClaudeChatWindow {
         chatWindowDelegate.updateTabLoadingState(loading);
     }
 
-    public void sendQuickFixMessage(String prompt, boolean isQuickFix, MessageCallback callback) {
-        chatWindowDelegate.sendQuickFixMessage(prompt, isQuickFix, callback);
+    public void sendQuickFixMessage(String prompt, QuickFixTarget target, MessageCallback callback) {
+        chatWindowDelegate.sendQuickFixMessage(prompt, target, callback);
     }
 
     /** Execute raw JavaScript through the same ordered webview queue as callback events. */
@@ -2611,7 +2533,9 @@ public class ClaudeChatWindow {
             return;
         }
         if (dispatcher.dispatch(type, content)) {
-            if ("set_claude_ultracode".equals(type) || "set_reasoning_effort".equals(type)) {
+            if ("set_claude_ultracode".equals(type)
+                    || "set_gemini_sandbox".equals(type)
+                    || "set_reasoning_effort".equals(type)) {
                 persistTabSessionStateLater();
             }
             return;
@@ -2640,14 +2564,14 @@ public class ClaudeChatWindow {
                     @Override
                     public void onAssistantActivity() {
                         if (!disposed && session == callbackSession) {
-                            chatWindowDelegate.onAssistantActivity();
+                            chatWindowDelegate.onAssistantActivity(callbackSession);
                         }
                     }
 
                     @Override
                     public void onTurnFailed() {
                         if (!disposed && session == callbackSession) {
-                            chatWindowDelegate.onTurnFailed();
+                            chatWindowDelegate.onTurnFailed(callbackSession);
                         }
                     }
 
@@ -2782,33 +2706,13 @@ public class ClaudeChatWindow {
                     // (after the turn's result), so it cannot ride the normal [MESSAGE]
                     // stream -- route it to the frontend via onTaskEvent so the subagent
                     // list reflects completion/usage instead of staying on "running".
-                    String taskSessionId = data.has("sessionId") && data.get("sessionId").isJsonPrimitive()
-                            ? data.get("sessionId").getAsString() : null;
-                    if (taskSessionId == null) {
-                        LOG.warn("[ClaudeChatWindow] task_event event missing sessionId");
-                        return;
-                    }
-                    // Mirror session_updated's guard: drop events that do not match the
-                    // active session so a stale background-agent completion cannot leak
-                    // into a session the user has since navigated to. Capture the
-                    // adapter into a local before the session check: session and
-                    // sessionCallbackAdapter are both volatile and reassigned on the EDT,
-                    // so reading them separately could route an old-session event to a
-                    // newly activated adapter. The captured adapter's onTaskEvent
-                    // re-checks isInactive(), so if the session switched after the
-                    // snapshot the delivery is skipped.
+                    // Capture the adapter before checking session ownership. If the
+                    // EDT replaces it during the check, onTaskEvent drops the event
+                    // through the old adapter's isInactive() guard.
                     var adapter = sessionCallbackAdapter;
-                    String currentSessionId = session != null ? session.getSessionId() : null;
-                    if (currentSessionId == null || !currentSessionId.equals(taskSessionId)) {
-                        return;
-                    }
-                    String taskEpoch = data.has("runtimeSessionEpoch") && data.get("runtimeSessionEpoch").isJsonPrimitive()
-                            ? data.get("runtimeSessionEpoch").getAsString() : null;
-                    if (taskEpoch != null && !taskEpoch.equals(session.getRuntimeSessionEpoch())) {
-                        return;
-                    }
-                    if (adapter != null && data.has("taskEvent") && !data.get("taskEvent").isJsonNull()) {
-                        adapter.onTaskEvent(data.get("taskEvent").toString());
+                    String payload = taskEventPayload(session, data);
+                    if (adapter != null && payload != null) {
+                        adapter.onTaskEvent(payload);
                     }
                 } else if ("claude_follow_up_activity".equals(event)) {
                     this.forwardClaudeFollowUpActivity(data);
@@ -2866,6 +2770,25 @@ public class ClaudeChatWindow {
                 }
             };
             this.claudeSDKBridge.addDaemonEventListener(this.titleEventListener);
+        }
+        if (this.codexSteerEventListener == null && this.codexSDKBridge != null) {
+            this.codexSteerEventListener = (event, data) -> {
+                if (!"steer_result".equals(event) || !isSteerResultForSession(this.session, data)) {
+                    return;
+                }
+                if (isTerminalSteerStatus(data)) {
+                    ClaudeSession settled = this.session;
+                    if (settled != null && data.has("steerId") && data.get("steerId").isJsonPrimitive()) {
+                        settled.onSteerTerminalReceipt(data.get("steerId").getAsString());
+                    }
+                }
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    if (!disposed) {
+                        callJavaScript("onSteerReceipt", JsUtils.escapeJs(data.toString()));
+                    }
+                });
+            };
+            this.codexSDKBridge.addSteerEventListener(this.codexSteerEventListener);
         }
 
         persistTabSessionState();
@@ -2957,6 +2880,14 @@ public class ClaudeChatWindow {
         }
     }
 
+    static String taskEventPayload(ClaudeSession session, JsonObject data) {
+        if (!isClaudeRuntimeEventForSession(session, data)) {
+            return null;
+        }
+        JsonElement task = data.get("taskEvent");
+        return task == null || task.isJsonNull() ? null : task.toString();
+    }
+
     static boolean isClaudeRuntimeEventForSession(ClaudeSession current, JsonObject data) {
         if (current == null || !"claude".equals(current.getProvider())) {
             return false;
@@ -2982,7 +2913,11 @@ public class ClaudeChatWindow {
      * @return true when the receipt names the current Claude session
      */
     static boolean isSteerResultForSession(ClaudeSession current, JsonObject data) {
-        if (current == null || !"claude".equals(current.getProvider()) || data == null) {
+        if (current == null || data == null) {
+            return false;
+        }
+        String provider = current.getProvider();
+        if (!"claude".equals(provider) && !"codex".equals(provider)) {
             return false;
         }
         JsonElement sessionId = data.get("sessionId");
@@ -3343,6 +3278,7 @@ public class ClaudeChatWindow {
         snapshot.ompApprovalMode = session.getState().getOmpApprovalMode();
         snapshot.unread = chatWindowDelegate.hasUnread();
         snapshot.claudeUltracode = session.isClaudeUltracode();
+        snapshot.geminiSandbox = session.getGeminiSandbox();
         snapshot.reviewTargetId = reviewTargetId;
 
         TabStateService.getInstance(project).saveTabSessionState(tabIndex, snapshot);
@@ -3572,6 +3508,10 @@ public class ClaudeChatWindow {
         Disposer.dispose(safetyAlarmDisposable);
         if (sessionCallbackAdapter != null) {
             sessionCallbackAdapter.dispose();
+        }
+        if (codexSteerEventListener != null && codexSDKBridge != null) {
+            codexSDKBridge.removeSteerEventListener(codexSteerEventListener);
+            codexSteerEventListener = null;
         }
         if (titleEventListener != null && claudeSDKBridge != null) {
             try {
@@ -4013,6 +3953,20 @@ public class ClaudeChatWindow {
             @Override
             public StreamMessageCoalescer getStreamCoalescer() {
                 return streamCoalescer;
+            }
+
+            /** Drain buffered deltas from the adapter for the current session. */
+            @Override
+            public boolean flushPendingStreamingDeltasForReplay() {
+                SessionCallbackAdapter adapter = ClaudeChatWindow.this.sessionCallbackAdapter;
+                return adapter != null && adapter.flushPendingDeltasForReplay();
+            }
+
+            /** Return the thinking status of the current session callback. */
+            @Override
+            public boolean isStreamingThinking() {
+                SessionCallbackAdapter adapter = ClaudeChatWindow.this.sessionCallbackAdapter;
+                return adapter != null && adapter.isThinking();
             }
 
             @Override

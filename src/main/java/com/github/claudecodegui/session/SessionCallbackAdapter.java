@@ -58,6 +58,8 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
     /** Latest state callback, retained so stream end can capture the post-boundary raw tree. */
     private volatile List<ClaudeSession.Message> latestMessages;
     private volatile boolean assistantActivityObserved;
+    private volatile boolean awaitingBlockDelta;
+    private volatile boolean thinking;
     private volatile boolean requestActive;
     /** Last error already forwarded to the tab strip, so a repeated report does not repaint. */
     private volatile String lastStateError;
@@ -92,6 +94,25 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
                 }
         );
         this.streamEndFallbackAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD);
+    }
+
+    /**
+     * Drain buffered deltas before publishing a replay boundary.
+     *
+     * @return whether a block reset has closed the last block without a new delta yet
+     */
+    public boolean flushPendingDeltasForReplay() {
+        if (this.isInactive()) {
+            return false;
+        }
+        safeRun("contentDeltaThrottler.flushNow", this.contentDeltaThrottler::flushNow);
+        safeRun("thinkingDeltaThrottler.flushNow", this.thinkingDeltaThrottler::flushNow);
+        return this.awaitingBlockDelta;
+    }
+
+    /** Return the current thinking status for a newly attached frontend. */
+    public boolean isThinking() {
+        return !this.isInactive() && this.thinking;
     }
 
     public void deactivate() {
@@ -219,10 +240,11 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     @Override
     public void onThinkingStatusChanged(boolean isThinking) {
-        if (isInactive()) {
+        if (this.isInactive()) {
             return;
         }
-        jsTarget.callJavaScript("showThinkingStatus", String.valueOf(isThinking));
+        this.thinking = isThinking;
+        this.jsTarget.callJavaScript("showThinkingStatus", String.valueOf(isThinking));
         LOG.debug("Thinking status changed: " + isThinking);
     }
 
@@ -268,12 +290,13 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         streamGeneration.incrementAndGet();
         latestMessages = null;
         assistantActivityObserved = false;
+        this.awaitingBlockDelta = false;
         contentDeltaThrottler.reset();
         thinkingDeltaThrottler.reset();
         // The queue preserves this lifecycle edge ahead of all following deltas.
         jsTarget.callJavaScript("showLoading", "true");
-        jsTarget.callJavaScript("onStreamStart");
-        streamCoalescer.onStreamStart();
+        long streamId = this.streamCoalescer.onStreamStart();
+        this.jsTarget.callJavaScript("onStreamStart", "", "", "", String.valueOf(streamId));
         LOG.debug("Stream started - notified frontend with loading=true");
     }
 
@@ -282,6 +305,7 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         if (isInactive() || !streamEndStarted.compareAndSet(false, true)) {
             return;
         }
+        this.thinking = false;
         final long generation = streamGeneration.get();
 
         safeRun("contentDeltaThrottler.flushNow", contentDeltaThrottler::flushNow);
@@ -370,18 +394,20 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     @Override
     public void onContentDelta(String delta) {
-        if (isInactive()) {
+        if (this.isInactive() || delta == null || delta.isEmpty()) {
             return;
         }
-        contentDeltaThrottler.append(delta);
+        this.awaitingBlockDelta = false;
+        this.contentDeltaThrottler.append(delta);
     }
 
     @Override
     public void onThinkingDelta(String delta) {
-        if (isInactive()) {
+        if (this.isInactive() || delta == null || delta.isEmpty()) {
             return;
         }
-        thinkingDeltaThrottler.append(delta);
+        this.awaitingBlockDelta = false;
+        this.thinkingDeltaThrottler.append(delta);
     }
 
     @Override
@@ -397,6 +423,7 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         thinkingDeltaThrottler.flushNow();
         contentDeltaThrottler.reset();
         thinkingDeltaThrottler.reset();
+        this.awaitingBlockDelta = true;
         jsTarget.callJavaScript("onBlockReset");
         LOG.debug("Block reset sent to frontend - boundary recorded");
     }
@@ -467,21 +494,24 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         jsTarget.callJavaScript("onCodexRuntimeEvent", JsUtils.escapeJs(eventJson));
     }
 
+    /** Preserve the title as JSON text before escaping the callback argument for JavaScript. */
     @Override
     public void onClaudeHistoryPageInfo(String sessionId, int fromTurn, int totalTurns, boolean hasMore, boolean cursorReset, String sessionTitle) {
-        if (isInactive()) {
+        if (this.isInactive()) {
             return;
         }
         ApplicationManager.getApplication().invokeLater(() -> {
-            if (isInactive()) {
+            if (this.isInactive()) {
                 return;
             }
-            String titleJson = sessionTitle != null ? "\"" + JsUtils.escapeJs(sessionTitle) + "\"" : "null";
-            String json = String.format(
-                "{\"sessionId\":\"%s\",\"fromTurn\":%d,\"totalTurns\":%d,\"hasMore\":%b,\"cursorReset\":%b,\"sessionTitle\":%s}",
-                JsUtils.escapeJs(sessionId), fromTurn, totalTurns, hasMore, cursorReset, titleJson
-            );
-            jsTarget.callJavaScript("claudeHistoryPageInfo", JsUtils.escapeJs(json));
+            JsonObject page = new JsonObject();
+            page.addProperty("sessionId", sessionId);
+            page.addProperty("fromTurn", fromTurn);
+            page.addProperty("totalTurns", totalTurns);
+            page.addProperty("hasMore", hasMore);
+            page.addProperty("cursorReset", cursorReset);
+            page.addProperty("sessionTitle", sessionTitle);
+            this.jsTarget.callJavaScript("claudeHistoryPageInfo", JsUtils.escapeJs(page.toString()));
         });
     }
 

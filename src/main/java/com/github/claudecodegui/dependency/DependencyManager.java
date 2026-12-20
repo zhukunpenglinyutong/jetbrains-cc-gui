@@ -242,6 +242,19 @@ public class DependencyManager {
         return null;
     }
 
+    /** Use the configured registry, ignoring project npmrc files and disabling background retries. */
+    String queryCliVersion(String packageName) {
+        try {
+            String nodePath = nodeDetector.findNodeExecutable();
+            return queryRegistry(nodePath, getNpmPath(nodePath), "view", packageName + "@latest", "version",
+                    "--global", "--ignore-scripts", "--no-update-notifier", "--fetch-retries=0",
+                    "--fetch-timeout=8000", "--loglevel=error").trim();
+        } catch (Exception e) {
+            LOG.debug("[DependencyManager] CLI update check unavailable", e);
+            return null;
+        }
+    }
+
     public List<String> getAvailableVersions(String sdkId) {
         return getVersionInfo(sdkId).versions();
     }
@@ -328,31 +341,46 @@ public class DependencyManager {
 
     /** Drains both pipes while enforcing the deadline, including a stalled npm registry request. */
     static String runNpmQuery(ProcessBuilder builder, long timeoutMillis) throws Exception {
+        return runProcess(builder, timeoutMillis, "NPM_QUERY");
+    }
+
+    static String runProcess(ProcessBuilder builder, long timeoutMillis, String operation) throws Exception {
+        return runProcess(builder, timeoutMillis, operation, true);
+    }
+
+    /** @param killOnTimeout false stops waiting but lets a step that must not be cut short finish on its own */
+    static String runProcess(ProcessBuilder builder, long timeoutMillis, String operation, boolean killOnTimeout) throws Exception {
         Process process = builder.start();
         CompletableFuture<String> stdout = drainQueryOutput(process.getInputStream());
         CompletableFuture<String> stderr = drainQueryOutput(process.getErrorStream());
         try {
             process.getOutputStream().close();
             if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) {
-                throw new IOException("NPM_QUERY_TIMEOUT");
+                throw new IOException(operation + "_TIMEOUT");
             }
             String output = stdout.get(2, TimeUnit.SECONDS);
             String diagnostic = stderr.get(2, TimeUnit.SECONDS);
             if (process.exitValue() != 0) {
                 Matcher code = Pattern.compile("npm (?:ERR!|error) code ([A-Z0-9_]+)").matcher(diagnostic);
-                throw new IOException("NPM_QUERY_EXIT_" + process.exitValue() + (code.find() ? ": " + code.group(1) : ""));
+                String reason = diagnostic.strip();
+                // Keep the message stable for callers; the trimmed tail of stderr is only for logs.
+                throw new IOException(operation + "_EXIT_" + process.exitValue() + (code.find() ? ": " + code.group(1) : ""),
+                        reason.isEmpty() ? null : new IOException(reason.substring(Math.max(0, reason.length() - 2000))));
             }
             return output;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw error;
         } finally {
-            if (process.isAlive()) {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
+            // A process left running keeps its pipes drained so it never fails on a closed stream.
+            if (killOnTimeout || !process.isAlive()) {
+                if (process.isAlive()) {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                }
+                process.getInputStream().close();
+                process.getErrorStream().close();
             }
-            process.getInputStream().close();
-            process.getErrorStream().close();
         }
     }
 
@@ -370,7 +398,7 @@ public class DependencyManager {
             } catch (IOException error) {
                 result.completeExceptionally(error);
             }
-        }, "ccgui-npm-query-output");
+        }, "ccgui-process-output");
         reader.setDaemon(true);
         reader.start();
         return result;

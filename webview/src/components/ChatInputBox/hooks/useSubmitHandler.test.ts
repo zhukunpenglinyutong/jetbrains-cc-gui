@@ -2,6 +2,7 @@ import { renderHook } from '@testing-library/react';
 import type { Attachment } from '../types.js';
 import { useSubmitHandler } from './useSubmitHandler.js';
 import { updateCodexReasoningCapabilities } from '../../../utils/codexReasoningCapabilities';
+import { advanceTranscriptIdentity } from '../../../utils/sessionTransitionState';
 
 beforeEach(() => updateCodexReasoningCapabilities([], true));
 
@@ -300,4 +301,26 @@ describe('useSubmitHandler', () => {
     expect(onSubmit).toHaveBeenCalledWith('hello', [createAttachment('a1')]);
     vi.useRealTimers();
   });
+});
+
+it('returns the cleared text to the input when the transcript changes before the deferred handoff', () => {
+  vi.useFakeTimers();
+  try {
+    const onSubmit = vi.fn();
+    const restoreText = vi.fn();
+    const close = vi.fn();
+    const { result } = renderHook(() => useSubmitHandler({
+      getTextContent: () => 'typed before the switch', invalidateCache: vi.fn(), attachments: [createAttachment('old')],
+      sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'claude', clearInput: vi.fn(),
+      externalAttachments: undefined, setInternalAttachments: vi.fn(),
+      fileCompletion: { close }, commandCompletion: { close }, agentCompletion: { close },
+      promptCompletion: { close }, dollarCommandCompletion: { close }, recordInputHistory: vi.fn(),
+      restoreText, onSubmit, t: (key) => key,
+    }));
+    result.current();
+    advanceTranscriptIdentity();
+    vi.advanceTimersByTime(10);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(restoreText).toHaveBeenCalledExactlyOnceWith('typed before the switch');
+  } finally { vi.useRealTimers(); }
 });

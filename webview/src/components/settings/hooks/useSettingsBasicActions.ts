@@ -30,6 +30,7 @@ import {
 } from '../../../utils/detailedOutputPreference';
 import { bashGroupCollapsePreference } from '../../../utils/bashGroupCollapsePreference';
 import { editGroupCollapsePreference } from '../../../utils/editGroupCollapsePreference';
+import { codexRequiresManualFileReview } from '../../../hooks/modelProviderStateHelpers';
 
 const sendToJava = (message: string) => {
   if (window.sendToJava) {
@@ -48,6 +49,8 @@ export interface UseSettingsBasicActionsProps {
   onAutoOpenFileEnabledChangeProp?: (enabled: boolean) => void;
   permissionDialogTimeoutSecondsProp?: number;
   onPermissionDialogTimeoutChangeProp?: (seconds: number) => void;
+  /** Active Codex permission mode (e.g. 'default' for Suggest Mode). */
+  codexPermissionModeProp?: string;
   /**
    * Live Codex access scope owned by the chat state. The chat sends this value
    * with every turn, so it is the only truthful source for the panel — the
@@ -96,6 +99,8 @@ export interface UseSettingsBasicActionsReturn {
   codexSandboxDesired: CodexSandboxModeOption;
   /** Last confirmed sandbox, or null when the runtime has not reported one. */
   codexSandboxEffective: CodexSandboxModeOption | null;
+  /** Whether Suggest Mode currently enforces read-only manual file review. */
+  codexSuggestModeEnforced: boolean;
   codexSandboxConflict: boolean;
   /** Send shortcut state (prefers prop over local state) */
   sendShortcut: 'enter' | 'cmdEnter';
@@ -244,6 +249,7 @@ export function useSettingsBasicActions({
   onAutoOpenFileEnabledChangeProp,
   permissionDialogTimeoutSecondsProp,
   onPermissionDialogTimeoutChangeProp,
+  codexPermissionModeProp,
   codexSandboxSelectionProp,
   codexSandboxSourceProp,
   codexSandboxEffectiveProp,
@@ -291,6 +297,8 @@ export function useSettingsBasicActions({
   const hasChatSandbox = codexSandboxSelectionProp !== undefined;
   const effectiveCodexSandboxMode = hasChatSandbox ? codexSandboxSelectionProp : codexSandboxMode;
   const effectiveCodexSandboxSource = hasChatSandbox ? (codexSandboxSourceProp ?? 'default') : codexSandboxSource;
+  const codexSuggestModeEnforced = codexRequiresManualFileReview(codexPermissionModeProp);
+  const codexSandboxDesired: CodexSandboxModeOption = codexSuggestModeEnforced ? 'read-only' : effectiveCodexSandboxMode;
   // `effective` is only ever the runtime-confirmed policy: null until the
   // app-server reports one. Showing the requested value here was the reported lie.
   const codexSandboxEffective = hasChatSandbox ? (codexSandboxEffectiveProp ?? null) : null;
@@ -885,8 +893,9 @@ export function useSettingsBasicActions({
     setCodexSandboxMode,
     codexSandboxSource: effectiveCodexSandboxSource,
     setCodexSandboxSource,
-    codexSandboxDesired: effectiveCodexSandboxMode,
+    codexSandboxDesired,
     codexSandboxEffective,
+    codexSuggestModeEnforced,
     codexSandboxConflict: false,
     localSendShortcut,
     setLocalSendShortcut,

@@ -91,6 +91,12 @@ interface UserMessageHeaderProps {
   isSteered?: boolean;
   /** The steer was dispatched but the CLI has not folded it yet. */
   isSteerPending?: boolean;
+  isSteerDeferred?: boolean;
+  /**
+   * Settled by a backstop (TTL / turn end) rather than a fold receipt: the CLI
+   * may never have taken it, so the badge must not claim it was inserted.
+   */
+  isSteerUnconfirmed?: boolean;
   onQuote: () => void;
   onCopy: () => void;
   t: TFunction;
@@ -105,6 +111,8 @@ export const UserMessageHeader = memo(function UserMessageHeader({
   isCopied,
   isSteered = false,
   isSteerPending = false,
+  isSteerDeferred = false,
+  isSteerUnconfirmed = false,
   onQuote,
   onCopy,
   t,
@@ -115,9 +123,19 @@ export const UserMessageHeader = memo(function UserMessageHeader({
       <div className="message-timestamp-header">
         {formatTime(timestamp)}
       </div>
-      {isSteered && (
+      {isSteered && !isSteerUnconfirmed && (
         <span className="message-steer-badge message-steer-badge-delivered">
           {t('chat.steer.badgeSteered', { defaultValue: 'Inserted into this turn' })}
+        </span>
+      )}
+      {isSteerDeferred && (
+        <span className="message-steer-badge message-steer-badge-deferred">
+          {t('chat.steer.badgeDeferred', { defaultValue: 'Started a separate turn' })}
+        </span>
+      )}
+      {isSteerUnconfirmed && (
+        <span className="message-steer-badge message-steer-badge-unconfirmed">
+          {t('chat.steer.badgeUnconfirmed', { defaultValue: 'Sent, not confirmed' })}
         </span>
       )}
       {isSteerPending && (

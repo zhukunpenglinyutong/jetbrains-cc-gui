@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentPropsWithoutRef, CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import { useVerticalResizeDrag } from '../../../hooks/useVerticalResizeDrag';
 
 type ResizeDirection = 'n';
 
@@ -98,23 +99,17 @@ export function useResizableChatInputBox({
     sizeRef.current = size;
   }, [size]);
 
-  const [isResizing, setIsResizing] = useState(false);
-  const startRef = useRef<{
-    startY: number;
-    startWrapperHeightPx: number;
-    bounds: Bounds;
-    prevUserSelect: string;
-    prevCursor: string;
-  } | null>(null);
+  const { isResizing, startResize } = useVerticalResizeDrag();
 
   // Persist size changes (best-effort).
   useEffect(() => {
+    if (isResizing) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(size));
     } catch {
       // ignore
     }
-  }, [size]);
+  }, [size, isResizing]);
 
   // Clamp persisted size on window resize (e.g., user shrinks the tool window).
   useEffect(() => {
@@ -159,81 +154,25 @@ export function useResizableChatInputBox({
     [editableWrapperRef]
   );
 
-  const stopResize = useCallback(() => {
-    const start = startRef.current;
-    if (!start) return;
-
-    document.body.style.userSelect = start.prevUserSelect;
-    document.body.style.cursor = start.prevCursor;
-
-    startRef.current = null;
-    setIsResizing(false);
-  }, []);
-
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      const start = startRef.current;
-      if (!start) return;
-      e.preventDefault();
-      const { wrapperHeightPx } = computeResize(
-        {
-          startY: start.startY,
-          startWrapperHeightPx: start.startWrapperHeightPx,
-        },
-        { y: e.clientY },
-        start.bounds
-      );
-
-      setSize({ wrapperHeightPx });
-    };
-
-    const onUp = () => stopResize();
-    const onCancel = () => stopResize();
-
-    window.addEventListener('pointermove', onMove, { passive: false });
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-    };
-  }, [stopResize]);
-
   const getHandleProps = useCallback(
     (_dir: ResizeDirection) => {
       return {
         onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => {
-          e.preventDefault();
           e.stopPropagation();
 
           const wrapperEl = editableWrapperRef.current;
           if (!wrapperEl) return;
 
           const bounds = getBounds();
-          const wrapperRect = wrapperEl.getBoundingClientRect();
-
-          const startWrapperHeightPx = sizeRef.current.wrapperHeightPx ?? wrapperRect.height;
-
-          const prevUserSelect = document.body.style.userSelect;
-          const prevCursor = document.body.style.cursor;
-
-          document.body.style.userSelect = 'none';
-          document.body.style.cursor = 'ns-resize';
-
-          startRef.current = {
+          const start = {
             startY: e.clientY,
-            startWrapperHeightPx,
-            bounds,
-            prevUserSelect,
-            prevCursor,
+            startWrapperHeightPx: sizeRef.current.wrapperHeightPx ?? wrapperEl.getBoundingClientRect().height,
           };
-
-          setIsResizing(true);
+          startResize(e, y => setSize(computeResize(start, { y }, bounds)));
         },
       } satisfies ComponentPropsWithoutRef<'div'>;
     },
-    [editableWrapperRef]
+    [editableWrapperRef, startResize]
   );
 
   // containerStyle is now empty - width is always auto (100% of parent)

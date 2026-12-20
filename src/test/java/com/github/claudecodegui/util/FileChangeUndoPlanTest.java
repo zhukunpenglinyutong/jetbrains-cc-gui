@@ -68,6 +68,20 @@ public class FileChangeUndoPlanTest {
         assertThrows(IllegalArgumentException.class, () -> FileChangeUndoPlan.rebuild("file", null, ops(unknown)));
     }
 
+    @Test
+    public void requiresTheRecordedCreationPathBeforeDeletingAReviewedFile() {
+        JsonObject write = change("add", "", "same content");
+        write.addProperty("toolName", "write");
+        write.addProperty("toolUseId", "tool-1");
+        write.addProperty("ledgerKey", "reviewed-write");
+        assertThrows(IllegalArgumentException.class,
+                () -> FileChangeUndoPlan.rebuildForReview("b.txt", "same content", ops(write), "A", false));
+        write.addProperty("creationPath", "a.txt");
+        assertThrows(IllegalArgumentException.class,
+                () -> FileChangeUndoPlan.rebuildForReview("b.txt", "same content", ops(write), "A", false));
+        assertNull(FileChangeUndoPlan.rebuildForReview("a.txt", "same content", ops(write), "A", false).content());
+    }
+
     /** Undo of a legacy creation verifies all reviewed edits before removing the file. */
     @Test
     public void verifiesTheContentsOfALegacyCreation() {

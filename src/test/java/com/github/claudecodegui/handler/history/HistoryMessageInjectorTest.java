@@ -3,9 +3,12 @@ package com.github.claudecodegui.handler.history;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
+import com.github.claudecodegui.provider.codex.CodexNativeHistoryReader;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.session.MessageParser;
 import com.github.claudecodegui.session.SessionCallbackFacade;
+import com.github.claudecodegui.session.SessionExecutionState;
 import com.github.claudecodegui.session.SessionMessageOrchestrator;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.util.PlatformUtils;
@@ -914,13 +917,11 @@ public class HistoryMessageInjectorTest {
     /** An earlier page landing after a full-thread reload would sit above older turns, so it is refused. */
     @Test
     public void earlierCodexPageIsRefusedOnceAFullReloadHoldsTheWholeThread() throws Exception {
-        HandlerContext context = createContext("D:/project/demo");
-        ClaudeSession session = new ClaudeSession(null, null, null, null);
-        context.setSession(session);
-        HistoryMessageInjector injector = new HistoryMessageInjector(context);
+        var fixture = new EarlierPageFixture();
+        ClaudeSession session = fixture.session;
         session.getState().replaceMessages(turns("t4", "t5"));
 
-        assertTrue(injector.commitEarlierCodexPage(page("t2", "t3")));
+        fixture.load(page("t2", "t3"), () -> { });
         assertEquals(List.of("t2", "t3", "t4", "t5"), contents(session));
 
         // A soft reload commits every page of the thread.
@@ -932,8 +933,218 @@ public class HistoryMessageInjectorTest {
         commits.setAccessible(true);
         ((java.util.concurrent.atomic.AtomicLong) commits.get(orchestrator)).incrementAndGet();
 
-        assertFalse(injector.commitEarlierCodexPage(page("t0", "t1")));
+        fixture.events.clear();
+        fixture.load(page("t0", "t1"), () -> { });
+        assertEquals(List.of("codexHistoryFullyLoaded"), fixture.events);
         assertEquals(List.of("t0", "t1", "t2", "t3", "t4", "t5"), contents(session));
+    }
+
+    @Test
+    public void sameThreadCursorResetReplacesOnceWithoutClearingTheWebviewBeforeDelivery() throws Exception {
+        var fixture = new EarlierPageFixture();
+        fixture.load(true, () -> { });
+        assertEquals(List.of("from-file"), contents(fixture.session));
+        assertFalse(fixture.events.contains("clearMessages"));
+        assertTrue(fixture.events.contains("completeCodexHistoryPage"));
+        assertEquals("replace", fixture.completed.get("mode").getAsString());
+        assertTrue(fixture.completed.get("cursorReset").getAsBoolean());
+    }
+
+    @Test
+    public void cursorResetCannotReplaceATurnThatWasLiveOrFinishedDuringTheRead() throws Exception {
+        for (boolean startedBeforeRead : List.of(false, true)) {
+            for (boolean completed : List.of(false, true)) {
+                var fixture = new EarlierPageFixture();
+                SessionState state = fixture.session.getState();
+                if (startedBeforeRead) state.beginTurn();
+                fixture.load(true, () -> {
+                    if (!startedBeforeRead) state.beginTurn();
+                    state.replaceMessages(turns("current", "sent"));
+                    if (completed) {
+                        SessionExecutionState execution = state.getExecutionState();
+                        execution.finish(execution.currentTurn(), SessionExecutionState.Outcome.SUCCEEDED);
+                        state.setBusy(false);
+                        state.setLoading(false);
+                    }
+                });
+                assertEquals(List.of("current", "sent"), contents(fixture.session));
+                assertEquals(List.of("codexHistoryPageError"), fixture.events);
+            }
+        }
+    }
+
+    @Test
+    public void ordinaryEarlierPageCanMergeWithANewTurn() throws Exception {
+        var fixture = new EarlierPageFixture();
+        fixture.load(false, () -> {
+            fixture.session.getState().beginTurn();
+            fixture.session.getState().replaceMessages(turns("current", "sent"));
+        });
+        assertEquals(List.of("from-file", "current", "sent"), contents(fixture.session));
+        assertEquals("prepend", fixture.completed.get("mode").getAsString());
+    }
+
+    @Test
+    public void neitherPageModeCanFollowAReboundThreadWithTheSameId() throws Exception {
+        for (boolean reset : List.of(false, true)) {
+            var fixture = new EarlierPageFixture();
+            fixture.load(reset, () -> {
+                fixture.session.setProvider("claude");
+                fixture.session.setProvider("codex");
+                fixture.session.getState().replaceMessages(turns("reopened"));
+            });
+            assertEquals(List.of("reopened"), contents(fixture.session));
+            // The webview still shows this thread and waits on the page, so it is told to retry.
+            assertEquals(List.of("codexHistoryPageError"), fixture.events);
+        }
+    }
+
+    @Test
+    public void aTurnThatRebindsTheShownThreadSettlesThePendingPage() throws Exception {
+        for (boolean reset : List.of(false, true)) {
+            var fixture = new EarlierPageFixture();
+            fixture.load(reset, () -> fixture.session.getState().rotateRuntimeSessionEpoch());
+            assertEquals(List.of("current"), contents(fixture.session));
+            assertEquals(List.of("codexHistoryPageError"), fixture.events);
+        }
+    }
+
+    @Test
+    public void aPageForAThreadNoLongerShownStaysSilent() throws Exception {
+        var fixture = new EarlierPageFixture();
+        fixture.load(false, () -> {
+            fixture.session.getState().rotateRuntimeSessionEpoch();
+            fixture.session.getState().setSessionId("other");
+        });
+        assertTrue(fixture.events.isEmpty());
+    }
+
+    @Test
+    public void retriesOnlyTheLastNativePageWithoutReadingOrMergingItTwice() throws Exception {
+        var fixture = new EarlierPageFixture();
+        var bridge = new NativePages();
+        try {
+            HistoryMessageInjector injector = fixture.nativeInjector(bridge);
+            fixture.request(injector, "first");
+            assertEquals(List.of("first", "current"), contents(fixture.session));
+            JsonObject first = fixture.completed;
+            injector.fencePendingCodexLoads();
+            fixture.request(injector, "first");
+            assertNotNull(fixture.completed);
+            assertFalse(first.get("pageId").equals(fixture.completed.get("pageId")));
+            assertEquals(first.get("cursor"), fixture.completed.get("cursor"));
+            assertEquals(1, bridge.reads);
+            assertEquals(List.of("first", "current"), contents(fixture.session));
+
+            fixture.request(injector, "second");
+            fixture.request(injector, "first");
+            assertNull(fixture.completed);
+            fixture.request(injector, "second");
+            assertNotNull(fixture.completed);
+            assertEquals(2, bridge.reads);
+            assertEquals(List.of("second", "first", "current"), contents(fixture.session));
+        } finally {
+            bridge.cleanupAllProcesses();
+        }
+    }
+
+    @Test
+    public void nativePageRetryExpiresWithTheCursorOrItsOwner() throws Exception {
+        var bridge = new NativePages();
+        try {
+            for (String action : List.of("rebind", "retire", "close")) {
+                var fixture = new EarlierPageFixture();
+                HistoryMessageInjector injector = fixture.nativeInjector(bridge);
+                fixture.request(injector, "first");
+                assertNotNull(fixture.completed);
+                switch (action) {
+                    case "rebind" -> fixture.session.getState().rotateRuntimeSessionEpoch();
+                    case "retire" -> injector.retireCodexPageCursor("thread");
+                    case "close" -> injector.invalidateCodexHistory();
+                }
+                fixture.request(injector, "first");
+                assertNull(action, fixture.completed);
+            }
+        } finally {
+            bridge.cleanupAllProcesses();
+        }
+    }
+
+    private static final class NativePages extends CodexSDKBridge {
+        private int reads;
+
+        @Override public CompletableFuture<JsonObject> readCodexNative(
+                String method, String channelId, String cwd, String threadId, JsonObject params) {
+            reads++;
+            String cursor = params.get("cursor").getAsString();
+            // No UUID: a second merge would duplicate this message.
+            JsonObject response = com.google.gson.JsonParser.parseString("""
+                    {"thread":{"id":"thread"},"messages":[
+                      {"type":"user","raw":{"message":{"content":[{"type":"text","text":"%s"}]}}}
+                    ],"cursor":%s}
+                    """.formatted(cursor, cursor.equals("first") ? "\"second\"" : "null")).getAsJsonObject();
+            return CompletableFuture.completedFuture(response);
+        }
+    }
+
+    private static final class EarlierPageFixture implements HandlerContext.JsCallback {
+        private final ClaudeSession session = new ClaudeSession(null, null, null, null);
+        private final List<String> events = new java.util.ArrayList<>();
+        private JsonObject completed;
+
+        private EarlierPageFixture() {
+            session.setProvider("codex");
+            session.getState().setSessionId("thread");
+            session.getState().replaceMessages(turns("current"));
+        }
+
+        private HistoryMessageInjector nativeInjector(CodexSDKBridge bridge) throws Exception {
+            HandlerContext context = new HandlerContext(null, null, bridge, null, this);
+            context.setSession(session);
+            HistoryMessageInjector injector = new HistoryMessageInjector(context);
+            var reader = HistoryMessageInjector.class.getDeclaredField("nativeHistoryReader");
+            reader.setAccessible(true);
+            reader.set(injector, new CodexNativeHistoryReader(bridge, "channel", "/project", "thread"));
+            var cursor = HistoryMessageInjector.class.getDeclaredField("nativeHistoryCursor");
+            cursor.setAccessible(true);
+            cursor.set(injector, new JsonPrimitive("first"));
+            return injector;
+        }
+
+        private void request(HistoryMessageInjector injector, String cursor) throws Exception {
+            completed = null;
+            injector.loadEarlierCodexHistoryPage("{\"sessionId\":\"thread\",\"cursor\":\"" + cursor + "\"}")
+                    .get(5, TimeUnit.SECONDS);
+        }
+
+        private void load(boolean reset, Runnable duringRead) throws Exception {
+            HistoryMessageInjector.CodexHistoryPage result = page("from-file");
+            result.cursorReset = reset;
+            load(result, duringRead);
+        }
+
+        private void load(HistoryMessageInjector.CodexHistoryPage page, Runnable duringRead) throws Exception {
+            HandlerContext context = new HandlerContext(null, null, null, null, this);
+            context.setSession(session);
+            HistoryMessageInjector injector = new HistoryMessageInjector(context) {
+                @Override CodexHistoryPage readEarlierLegacyCodexPage(String id, int beforeTurn, long generation) {
+                    duringRead.run();
+                    return page;
+                }
+            };
+            injector.loadEarlierCodexHistoryPage("{\"sessionId\":\"thread\",\"beforeTurn\":30}").get(5, TimeUnit.SECONDS);
+        }
+
+        @Override public void callJavaScript(String name, String... args) {
+            events.add(name);
+            if ("completeCodexHistoryPage".equals(name)) {
+                completed = com.google.gson.JsonParser.parseString(args[0]).getAsJsonObject();
+            }
+        }
+        @Override public String escapeJs(String value) { return value; }
+        @Override public void executeJavaScript(String script) {
+            if (script.contains("window.clearMessages")) events.add("clearMessages");
+        }
     }
 
     private static JsonObject turnRow(String id) {
@@ -1585,6 +1796,47 @@ public class HistoryMessageInjectorTest {
     }
 
     @Test
+    public void emptyHistoryProducesNoBatchesOrChunks() {
+        assertTrue(HistoryPayloadSplitter.partitionHistoryMessages(null).isEmpty());
+        assertTrue(HistoryPayloadSplitter.partitionHistoryMessages(List.of()).isEmpty());
+        assertTrue(HistoryPayloadSplitter.splitHistoryPayload(null).isEmpty());
+        assertTrue(HistoryPayloadSplitter.splitHistoryPayload("").isEmpty());
+    }
+
+    @Test
+    public void exactEscapedBoundaryKeepsWholeCodePointsAndNoEmptyFinalChunk() {
+        int limit = HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT;
+        String prefix = "x".repeat(limit - 2);
+        for (String suffix : List.of("😃", "\"", "\\", "\n", "'")) {
+            String exact = prefix + suffix;
+            assertEquals(limit, com.github.claudecodegui.util.JsUtils.escapeJs(exact).length());
+            assertEquals(List.of(exact), HistoryPayloadSplitter.splitHistoryPayload(exact));
+            assertEquals(List.of(prefix + "x", suffix + "z"),
+                    HistoryPayloadSplitter.splitHistoryPayload(prefix + "x" + suffix + "z"));
+        }
+    }
+
+    @Test
+    public void exactBatchEstimateAndOversizedMiddleMessageKeepOriginalOrder() {
+        JsonObject small = new JsonObject();
+        JsonObject exact = new JsonObject();
+        exact.addProperty("text", "");
+        int limit = HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT;
+        int overhead = com.github.claudecodegui.util.JsUtils.escapeJs(exact.toString()).length();
+        // Array brackets, an empty object, and one delimiter allowance per message.
+        exact.addProperty("text", "x".repeat(limit - 6 - overhead));
+        JsonObject large = new JsonObject();
+        large.addProperty("text", "a".repeat(limit) + "\"\\\n😃");
+        List<JsonObject> input = List.of(small, exact, large, small);
+        assertEquals(List.of(List.of(small, exact), List.of(large), List.of(small)),
+                HistoryPayloadSplitter.partitionHistoryMessages(input));
+        String json = new com.google.gson.Gson().toJson(input);
+        String joined = String.join("", HistoryPayloadSplitter.splitHistoryPayload(json));
+        assertEquals(json, joined);
+        assertEquals(com.google.gson.JsonParser.parseString(json), com.google.gson.JsonParser.parseString(joined));
+    }
+
+    @Test
     public void partitionsHistoryByMessageCountAndTargetPayloadSize() {
         List<JsonObject> messages = new java.util.ArrayList<>();
         for (int i = 0; i < 120; i++) {
@@ -1594,15 +1846,15 @@ public class HistoryMessageInjectorTest {
                     "text"));
         }
 
-        List<List<JsonObject>> batches = HistoryMessageInjector.partitionHistoryMessages(messages);
+        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(messages);
 
         assertTrue(batches.size() > 2);
         assertEquals(120, batches.stream().mapToInt(List::size).sum());
         for (List<JsonObject> batch : batches) {
-            assertTrue(batch.size() <= HistoryMessageInjector.HISTORY_BATCH_MESSAGE_LIMIT);
+            assertTrue(batch.size() <= HistoryPayloadSplitter.HISTORY_BATCH_MESSAGE_LIMIT);
             assertTrue(com.github.claudecodegui.util.JsUtils.escapeJs(
                     new com.google.gson.Gson().toJson(batch)).length()
-                    <= HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT);
+                    <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT);
         }
     }
 
@@ -1610,22 +1862,22 @@ public class HistoryMessageInjectorTest {
     public void oversizedSingleMessageIsNotDroppedByPartitioning() {
         JsonObject oversized = frontendMessage(
                 "user",
-                "x".repeat(HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT + 1),
+                "x".repeat(HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT + 1),
                 "text");
 
-        List<List<JsonObject>> batches = HistoryMessageInjector.partitionHistoryMessages(List.of(oversized));
+        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(List.of(oversized));
 
         assertEquals(1, batches.size());
         assertEquals(1, batches.get(0).size());
         assertEquals(oversized, batches.get(0).get(0));
 
         String payload = new com.google.gson.Gson().toJson(batches.get(0));
-        List<String> chunks = HistoryMessageInjector.splitHistoryPayload(payload);
+        List<String> chunks = HistoryPayloadSplitter.splitHistoryPayload(payload);
         assertTrue(chunks.size() > 1);
         assertEquals(payload, String.join("", chunks));
         for (String chunk : chunks) {
             assertTrue(com.github.claudecodegui.util.JsUtils.escapeJs(chunk).length()
-                    <= HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT);
+                    <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT);
         }
     }
 
@@ -1633,13 +1885,13 @@ public class HistoryMessageInjectorTest {
     public void payloadChunksPreserveUnicodeAndStayWithinEscapedLimit() {
         String payload = ("\u2028😃</script>'\"\\").repeat(20_000);
 
-        List<String> chunks = HistoryMessageInjector.splitHistoryPayload(payload);
+        List<String> chunks = HistoryPayloadSplitter.splitHistoryPayload(payload);
 
         assertTrue(chunks.size() > 1);
         assertEquals(payload, String.join("", chunks));
         for (String chunk : chunks) {
             assertTrue(com.github.claudecodegui.util.JsUtils.escapeJs(chunk).length()
-                    <= HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT);
+                    <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT);
             if (!chunk.isEmpty()) {
                 assertFalse(Character.isHighSurrogate(chunk.charAt(chunk.length() - 1)));
                 assertFalse(Character.isLowSurrogate(chunk.charAt(0)));

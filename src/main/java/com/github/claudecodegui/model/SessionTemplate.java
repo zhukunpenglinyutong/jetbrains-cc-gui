@@ -11,6 +11,7 @@ public class SessionTemplate {
     private String permissionMode;
     private String reasoningEffort;
     private boolean claudeUltracode;
+    private Boolean geminiSandbox;
     private String cwd;
     private boolean psiContextEnabled;
 
@@ -36,6 +37,7 @@ public class SessionTemplate {
         SessionTemplate copy = new SessionTemplate(name, provider, model, permissionMode,
                                   reasoningEffort, cwd, psiContextEnabled);
         copy.setClaudeUltracode(claudeUltracode);
+        copy.setGeminiSandbox(geminiSandbox);
         return copy;
     }
 
@@ -85,6 +87,14 @@ public class SessionTemplate {
 
     public void setClaudeUltracode(boolean enabled) {
         claudeUltracode = enabled;
+    }
+
+    public Boolean getGeminiSandbox() {
+        return geminiSandbox;
+    }
+
+    public void setGeminiSandbox(Boolean enabled) {
+        geminiSandbox = enabled;
     }
 
     public String getCwd() {

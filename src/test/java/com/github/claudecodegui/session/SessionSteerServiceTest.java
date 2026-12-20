@@ -1,6 +1,7 @@
 package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.google.gson.JsonObject;
 import org.junit.Test;
 
@@ -164,18 +165,41 @@ public class SessionSteerServiceTest {
         assertEquals(1, service.pendingCount());
     }
 
-    /** A non-Claude provider is refused before any dispatch. */
+    /** A provider without a wired bridge is refused before any dispatch. */
     @Test
-    public void nonClaudeProviderIsRejectedWithoutDispatch() throws Exception {
+    public void nonSteerableProviderIsRejectedWithoutDispatch() throws Exception {
         RecordingBridge bridge = new RecordingBridge();
         List<JsonObject> receipts = new ArrayList<>();
         SessionSteerService service = new SessionSteerService(bridge, receipts::add);
 
-        service.steer("codex", SESSION_ID, "epoch-1", "steer-6", "hello", null)
+        service.steer("grok", SESSION_ID, "epoch-1", "steer-6", "hello", null)
                 .get(5, TimeUnit.SECONDS);
 
         assertEquals(0, bridge.dispatchCount.get());
         assertEquals("unsupported_provider", receipts.get(0).get("reason").getAsString());
+    }
+
+    /** Codex uses its own bridge while preserving the session identity contract. */
+    @Test
+    public void codexDispatchUsesCodexBridgeAndPublishesAcceptedReceipt() throws Exception {
+        RecordingCodexBridge bridge = new RecordingCodexBridge();
+        bridge.answer = accepted("codex-steer-1", "codex-uuid-1");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(null, bridge, receipts::add);
+
+        List<ClaudeSession.Attachment> attachments = List.of(
+                new ClaudeSession.Attachment("diagram.png", "image/png", "AAAA"));
+        service.steer("codex", SESSION_ID, "codex-epoch-1", "codex-steer-1", "Use the diagram", attachments)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, bridge.dispatchCount);
+        assertEquals("codex-steer-1", bridge.steerId);
+        assertEquals("Use the diagram", bridge.text);
+        assertEquals(SESSION_ID, bridge.sessionId);
+        assertEquals("codex-epoch-1", bridge.epoch);
+        assertEquals(1, bridge.attachments.size());
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(0).get("status").getAsString());
+        assertEquals("codex-uuid-1", receipts.get(0).get("steerUuid").getAsString());
     }
 
     /** Without a session id there is nothing to steer into. */
@@ -254,7 +278,7 @@ public class SessionSteerServiceTest {
         service.steer("claude", SESSION_ID, "e", "s-2", "b", null).get(5, TimeUnit.SECONDS);
         bridge.answer = null;
         service.steer("claude", SESSION_ID, "e", "s-3", "c", null).get(5, TimeUnit.SECONDS);
-        service.steer("codex", SESSION_ID, "e", "s-4", "d", null).get(5, TimeUnit.SECONDS);
+        service.steer("grok", SESSION_ID, "e", "s-4", "d", null).get(5, TimeUnit.SECONDS);
 
         assertEquals(4, receipts.size());
         // Pin each receipt's own status/reason, not just the count: a path that
@@ -297,6 +321,34 @@ public class SessionSteerServiceTest {
         result.addProperty("steerId", steerId);
         result.addProperty("reason", reason);
         return result;
+    }
+
+    /** Records a Codex request without starting a daemon. */
+    private static final class RecordingCodexBridge extends CodexSDKBridge {
+        volatile JsonObject answer;
+        int dispatchCount;
+        String steerId;
+        String text;
+        String sessionId;
+        String epoch;
+        List<ClaudeSession.Attachment> attachments;
+
+        @Override
+        public CompletableFuture<JsonObject> steerLive(
+                String steerId,
+                String text,
+                List<ClaudeSession.Attachment> attachments,
+                String sessionEpoch,
+                String sessionId
+        ) {
+            dispatchCount++;
+            this.steerId = steerId;
+            this.text = text;
+            this.epoch = sessionEpoch;
+            this.sessionId = sessionId;
+            this.attachments = attachments;
+            return CompletableFuture.completedFuture(answer);
+        }
     }
 
     /** Records the last request and answers with {@link #answer} (null = timeout). */

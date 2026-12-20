@@ -68,15 +68,7 @@ public class FileExportHandler extends BaseMessageHandler {
 
             LOG.info("[FileExportHandler] 文件名: " + filename);
 
-            ApplicationManager.getApplication().invokeLater(() -> {
-                File selectedFile = showSaveDialog(dialogTitle, fileExtension, filename);
-                if (selectedFile != null) {
-                    writeFileAsync(selectedFile, content);
-                } else {
-                    LOG.info("[FileExportHandler] 用户取消了保存");
-                }
-                LOG.info("[FileExportHandler] ========== 保存文件完成 ==========");
-            });
+            saveFile(filename, content, fileExtension, dialogTitle);
 
         } catch (Exception e) {
             LOG.error("[FileExportHandler] 处理保存请求失败: " + e.getMessage(), e);
@@ -84,7 +76,25 @@ public class FileExportHandler extends BaseMessageHandler {
         }
     }
 
-    private File showSaveDialog(String dialogTitle, String fileExtension, String filename) {
+    public void saveJson(String filename, String content) {
+        saveFile(filename, content, ".json", com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("file.saveJsonDialog"));
+    }
+
+    private void saveFile(String filename, String content, String extension, String title) {
+        ApplicationManager.getApplication().invokeLater(() -> chooseAndSave(filename, content, extension, title));
+    }
+
+    void chooseAndSave(String filename, String content, String extension, String title) {
+        File selected = showSaveDialog(title, extension, filename);
+        if (selected == null) {
+            return;
+        }
+        String path = selected.getAbsolutePath();
+        writeFileAsync(path.toLowerCase(java.util.Locale.ROOT).endsWith(extension)
+                ? selected : new File(path + extension), content);
+    }
+
+    File showSaveDialog(String dialogTitle, String fileExtension, String filename) {
         try {
             String projectPath = context.getProject().getBasePath();
             FileDialog fileDialog = new FileDialog((Frame) null, dialogTitle, FileDialog.SAVE);
@@ -100,12 +110,7 @@ public class FileExportHandler extends BaseMessageHandler {
             String selectedFile = fileDialog.getFile();
 
             if (selectedDir != null && selectedFile != null) {
-                File fileToSave = new File(selectedDir, selectedFile);
-                String path = fileToSave.getAbsolutePath();
-                if (!path.toLowerCase().endsWith(fileExtension)) {
-                    fileToSave = new File(path + fileExtension);
-                }
-                return fileToSave;
+                return new File(selectedDir, selectedFile);
             }
             return null;
         } catch (Exception e) {
@@ -117,19 +122,22 @@ public class FileExportHandler extends BaseMessageHandler {
 
     private void writeFileAsync(File fileToSave, String content) {
         CompletableFuture.runAsync(() -> {
-            try (FileWriter writer = new FileWriter(fileToSave, StandardCharsets.UTF_8)) {
-                writer.write(content);
+            try {
+                // FileWriter replaces a lone surrogate (a truncated emoji) instead of failing mid-write.
+                try (var writer = new FileWriter(fileToSave, StandardCharsets.UTF_8)) {
+                    writer.write(content);
+                }
                 LOG.info("[FileExportHandler] 文件保存成功: " + fileToSave.getAbsolutePath());
                 notifySuccess(com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("file.saved"));
             } catch (IOException e) {
-                LOG.error("[FileExportHandler] 保存文件失败: " + e.getMessage(), e);
+                LOG.warn("[FileExportHandler] 保存文件失败: " + e.getMessage(), e);
                 String errorDetail = e.getMessage() != null ? e.getMessage() : com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("file.saveFailed");
-                notifyError(com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("file.saveFailedWithReason", errorDetail));
+                notifyError(errorDetail);
             }
         });
     }
 
-    private void notifySuccess(String message) {
+    void notifySuccess(String message) {
         ApplicationManager.getApplication().invokeLater(() -> {
             String jsCode = "if (window.addToast) { " +
                 "  window.addToast('" + escapeJs(message) + "', 'success'); " +
@@ -138,7 +146,7 @@ public class FileExportHandler extends BaseMessageHandler {
         });
     }
 
-    private void notifyError(String message) {
+    void notifyError(String message) {
         ApplicationManager.getApplication().invokeLater(() -> {
             String errorDetail = message != null ? message : com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("file.unknownError");
             String errorMsg = escapeJs(com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("file.saveFailedWithReason", errorDetail));

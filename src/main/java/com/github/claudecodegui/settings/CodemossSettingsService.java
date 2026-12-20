@@ -8,12 +8,10 @@ import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.model.ConflictStrategy;
 import com.github.claudecodegui.model.DeleteResult;
 import com.github.claudecodegui.model.PromptScope;
-import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.dependency.DependencyManager;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.intellij.ide.util.PropertiesComponent;
@@ -518,47 +516,11 @@ public class CodemossSettingsService {
     }
     private static final String COMMIT_AI_KEY = "commitAi";
     private static final String PROMPT_ENHANCER_KEY = "promptEnhancer";
-    private static final String AI_FEATURE_PROVIDER_KEY = "provider";
-    private static final String AI_FEATURE_MODELS_KEY = "models";
-    private static final String AI_FEATURE_EFFECTIVE_PROVIDER_KEY = "effectiveProvider";
-    private static final String AI_FEATURE_RESOLUTION_SOURCE_KEY = "resolutionSource";
-    private static final String AI_FEATURE_AVAILABILITY_KEY = "availability";
-    private static final String AI_FEATURE_PROVIDER_CLAUDE = "claude";
-    private static final String AI_FEATURE_PROVIDER_CODEX = "codex";
-    private static final String AI_FEATURE_PROVIDER_GROK = "grok";
-    private static final String AI_FEATURE_PROVIDER_KIMI = "kimi";
-    private static final String AI_FEATURE_PROVIDER_OPENCODE = "opencode";
-    private static final String AI_FEATURE_PROVIDER_PI = "pi";
-    private static final String AI_FEATURE_PROVIDER_OMP = "omp";
-    private static final String AI_FEATURE_PROVIDER_MINIMAX = "minimax";
-    private static final String AI_FEATURE_PROVIDER_ZCODE = "zcode";
-    /** Same order as webview AVAILABLE_PROVIDERS / chat CLI selector. */
-    private static final String[] AI_FEATURE_PROVIDERS = {
-            AI_FEATURE_PROVIDER_CLAUDE,
-            AI_FEATURE_PROVIDER_CODEX,
-            AI_FEATURE_PROVIDER_GROK,
-            AI_FEATURE_PROVIDER_KIMI,
-            AI_FEATURE_PROVIDER_OPENCODE,
-            AI_FEATURE_PROVIDER_PI,
-            AI_FEATURE_PROVIDER_OMP,
-            AI_FEATURE_PROVIDER_MINIMAX,
-            AI_FEATURE_PROVIDER_ZCODE
-    };
-    private static final String AI_FEATURE_RESOLUTION_MANUAL = "manual";
-    private static final String AI_FEATURE_RESOLUTION_AUTO = "auto";
-    private static final String AI_FEATURE_RESOLUTION_UNAVAILABLE = "unavailable";
     // claude-sonnet-4-6/4-7 are retired - defaults must stay on live models (#1678, #1693).
     private static final String DEFAULT_PROMPT_ENHANCER_CLAUDE_MODEL = "claude-sonnet-5";
     private static final String DEFAULT_PROMPT_ENHANCER_CODEX_MODEL = "gpt-5.5";
     private static final String DEFAULT_COMMIT_AI_CLAUDE_MODEL = "claude-sonnet-5";
     private static final String DEFAULT_COMMIT_AI_CODEX_MODEL = "gpt-5.5";
-    private static final String DEFAULT_AI_FEATURE_GROK_MODEL = "grok";
-    private static final String DEFAULT_AI_FEATURE_KIMI_MODEL = "auto";
-    private static final String DEFAULT_AI_FEATURE_OPENCODE_MODEL = "opencode-default";
-    private static final String DEFAULT_AI_FEATURE_PI_MODEL = "auto";
-    private static final String DEFAULT_AI_FEATURE_OMP_MODEL = "auto";
-    private static final String DEFAULT_AI_FEATURE_MINIMAX_MODEL = "auto";
-    private static final String DEFAULT_AI_FEATURE_ZCODE_MODEL = "auto";
     private static final String USER_LANGUAGE_CONFIG_KEY = "language";
 
     private final Gson gson;
@@ -904,6 +866,11 @@ public class CodemossSettingsService {
         return claudeSettingsManager.readClaudeSettings();
     }
 
+    /** Read the live route without substituting a backup or empty settings for a corrupt file. */
+    public JsonObject readClaudeSettingsStrict() throws IOException {
+        return claudeSettingsManager.readClaudeSettingsForUpdate();
+    }
+
     public Boolean getAlwaysThinkingEnabledFromClaudeSettings() throws IOException {
         return claudeSettingsManager.getAlwaysThinkingEnabled();
     }
@@ -1116,6 +1083,49 @@ public class CodemossSettingsService {
             }
             JsonObject config = this.readConfig(false);
             config.addProperty("fontSizeLevel", level);
+            this.writeConfig(config);
+        });
+    }
+
+    /**
+     * Read the persisted conversation zoom, leaving an unset preference distinguishable from the default.
+     *
+     * @return zoom from 0.5 to 2, or null when no valid preference has been saved
+     * @throws IOException if configuration cannot be read
+     */
+    public Double getChatZoom() throws IOException {
+        JsonElement value = this.readConfig(false).get("chatZoom");
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            return null;
+        }
+        double zoom;
+        try {
+            zoom = value.getAsBigDecimal().doubleValue();
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return Double.isFinite(zoom)
+                && zoom >= FontConfigService.MIN_CHAT_ZOOM
+                && zoom <= FontConfigService.MAX_CHAT_ZOOM
+                ? zoom
+                : null;
+    }
+
+    /**
+     * Persist the conversation zoom outside the transient JCEF page storage.
+     *
+     * @param zoom conversation zoom from 0.5 to 2
+     * @throws IOException if configuration cannot be saved
+     */
+    public void setChatZoom(double zoom) throws IOException {
+        runConfigTransaction(() -> {
+            if (!Double.isFinite(zoom)
+                    || zoom < FontConfigService.MIN_CHAT_ZOOM
+                    || zoom > FontConfigService.MAX_CHAT_ZOOM) {
+                throw new IllegalArgumentException("Chat zoom must be between 0.5 and 2");
+            }
+            JsonObject config = this.readConfig(false);
+            config.addProperty("chatZoom", zoom);
             this.writeConfig(config);
         });
     }
@@ -1993,13 +2003,27 @@ public class CodemossSettingsService {
 
     // ==================== Sound Notification Management ====================
 
+    public record SoundNotificationConfig(boolean enabled, boolean onlyWhenUnfocused,
+                                          String selectedSound, String customSoundPath) {
+    }
+
+    public SoundNotificationConfig getSoundNotificationConfig() throws IOException {
+        JsonObject config = readConfig();
+        String path = getCustomSoundPath(config);
+        return new SoundNotificationConfig(getSoundNotificationEnabled(config), getSoundOnlyWhenUnfocused(config),
+                getSelectedSound(config), path == null ? "" : path);
+    }
+
     /**
      * Get whether sound notification is enabled.
      *
      * @return whether sound notification is enabled, default is false
      */
     public boolean getSoundNotificationEnabled() throws IOException {
-        JsonObject config = readConfig();
+        return getSoundNotificationEnabled(readConfig());
+    }
+
+    private static boolean getSoundNotificationEnabled(JsonObject config) {
 
         if (!config.has("soundNotification")) {
             return false;
@@ -2042,7 +2066,10 @@ public class CodemossSettingsService {
      * @return custom sound path, null means use default sound
      */
     public String getCustomSoundPath() throws IOException {
-        JsonObject config = readConfig();
+        return getCustomSoundPath(readConfig());
+    }
+
+    private static String getCustomSoundPath(JsonObject config) {
 
         if (!config.has("soundNotification")) {
             return null;
@@ -2090,7 +2117,10 @@ public class CodemossSettingsService {
      * @return whether only-when-unfocused is enabled, default is false
      */
     public boolean getSoundOnlyWhenUnfocused() throws IOException {
-        JsonObject config = readConfig();
+        return getSoundOnlyWhenUnfocused(readConfig());
+    }
+
+    private static boolean getSoundOnlyWhenUnfocused(JsonObject config) {
 
         if (!config.has("soundNotification")) {
             return false;
@@ -2133,7 +2163,10 @@ public class CodemossSettingsService {
      * @return sound ID (e.g. "default", "chime", "bell", "ding", "success", "custom"), defaults to "default"
      */
     public String getSelectedSound() throws IOException {
-        JsonObject config = readConfig();
+        return getSelectedSound(readConfig());
+    }
+
+    private static String getSelectedSound(JsonObject config) {
 
         if (!config.has("soundNotification")) {
             return "default";
@@ -2443,7 +2476,7 @@ public class CodemossSettingsService {
         setAiFeatureConfig(
                 PROMPT_ENHANCER_KEY,
                 provider,
-                modelsFromLegacyClaudeCodex(claudeModel, codexModel),
+                AiFeatureConfig.modelsFromLegacyClaudeCodex(claudeModel, codexModel),
                 DEFAULT_PROMPT_ENHANCER_CLAUDE_MODEL,
                 DEFAULT_PROMPT_ENHANCER_CODEX_MODEL,
                 "prompt enhancer"
@@ -2490,7 +2523,7 @@ public class CodemossSettingsService {
         setAiFeatureConfig(
                 COMMIT_AI_KEY,
                 provider,
-                modelsFromLegacyClaudeCodex(claudeModel, codexModel),
+                AiFeatureConfig.modelsFromLegacyClaudeCodex(claudeModel, codexModel),
                 DEFAULT_COMMIT_AI_CLAUDE_MODEL,
                 DEFAULT_COMMIT_AI_CODEX_MODEL,
                 "commit AI"
@@ -2508,17 +2541,6 @@ public class CodemossSettingsService {
         );
     }
 
-    private static JsonObject modelsFromLegacyClaudeCodex(String claudeModel, String codexModel) {
-        JsonObject models = new JsonObject();
-        if (claudeModel != null) {
-            models.addProperty(AI_FEATURE_PROVIDER_CLAUDE, claudeModel);
-        }
-        if (codexModel != null) {
-            models.addProperty(AI_FEATURE_PROVIDER_CODEX, codexModel);
-        }
-        return models;
-    }
-
     private JsonObject getAiFeatureConfig(
             String featureKey,
             String defaultClaudeModel,
@@ -2527,31 +2549,8 @@ public class CodemossSettingsService {
     ) throws IOException {
         JsonObject rootConfig = readConfig();
         JsonObject featureConfig = getAiFeatureRootObject(rootConfig, featureKey);
-        String manualProvider = normalizeAiFeatureProvider(
-                featureConfig.has(AI_FEATURE_PROVIDER_KEY) && !featureConfig.get(AI_FEATURE_PROVIDER_KEY).isJsonNull()
-                        ? featureConfig.get(AI_FEATURE_PROVIDER_KEY).getAsString()
-                        : null
-        );
-        JsonObject models = getNormalizedAiFeatureModels(featureConfig, defaultClaudeModel, defaultCodexModel);
-        JsonObject availability = buildAiFeatureAvailability();
-        ResolvedAiFeatureProvider resolvedProvider = resolveAiFeatureProvider(
-                manualProvider, availability, preferredProvider);
-
-        JsonObject response = new JsonObject();
-        if (manualProvider == null) {
-            response.add(AI_FEATURE_PROVIDER_KEY, JsonNull.INSTANCE);
-        } else {
-            response.addProperty(AI_FEATURE_PROVIDER_KEY, manualProvider);
-        }
-        response.add(AI_FEATURE_MODELS_KEY, models);
-        if (resolvedProvider.effectiveProvider == null) {
-            response.add(AI_FEATURE_EFFECTIVE_PROVIDER_KEY, JsonNull.INSTANCE);
-        } else {
-            response.addProperty(AI_FEATURE_EFFECTIVE_PROVIDER_KEY, resolvedProvider.effectiveProvider);
-        }
-        response.addProperty(AI_FEATURE_RESOLUTION_SOURCE_KEY, resolvedProvider.resolutionSource);
-        response.add(AI_FEATURE_AVAILABILITY_KEY, availability);
-        return response;
+        AiFeatureConfig parsed = AiFeatureConfig.parse(featureConfig, defaultClaudeModel, defaultCodexModel);
+        return parsed.resolve(buildAiFeatureAvailability(), preferredProvider);
     }
 
     private void setAiFeatureConfig(
@@ -2565,28 +2564,8 @@ public class CodemossSettingsService {
         runConfigTransaction(() -> {
             JsonObject config = readConfig();
             JsonObject featureConfig = getAiFeatureRootObject(config, featureKey);
-            String normalizedProvider = normalizeAiFeatureProvider(provider);
-            if (normalizedProvider == null) {
-                featureConfig.add(AI_FEATURE_PROVIDER_KEY, JsonNull.INSTANCE);
-            } else {
-                featureConfig.addProperty(AI_FEATURE_PROVIDER_KEY, normalizedProvider);
-            }
-
-            // Start from previously saved models (so partial updates don't wipe CLI models),
-            // then overlay the incoming map, then fill defaults for any missing keys.
-            JsonObject merged = getNormalizedAiFeatureModels(featureConfig, defaultClaudeModel, defaultCodexModel);
-            if (incomingModels != null) {
-                for (String key : AI_FEATURE_PROVIDERS) {
-                    if (incomingModels.has(key) && !incomingModels.get(key).isJsonNull()) {
-                        JsonElement el = incomingModels.get(key);
-                        if (el.isJsonPrimitive()) {
-                            merged.addProperty(key, normalizeAiFeatureModel(el.getAsString(), defaultModelForProvider(key, defaultClaudeModel, defaultCodexModel)));
-                        }
-                    }
-                }
-            }
-            featureConfig.add(AI_FEATURE_MODELS_KEY, merged);
-
+            String normalizedProvider = AiFeatureConfig.update(
+                    featureConfig, provider, incomingModels, defaultClaudeModel, defaultCodexModel);
             config.add(featureKey, featureConfig);
             writeConfig(config);
             LOG.info("[CodemossSettings] Set " + featureLabel + " config: provider=" + normalizedProvider);
@@ -2615,7 +2594,7 @@ public class CodemossSettingsService {
 
         DependencyManager dependencyManager = new DependencyManager();
         JsonObject availability = new JsonObject();
-        for (String provider : AI_FEATURE_PROVIDERS) {
+        for (String provider : AiFeatureConfig.PROVIDERS) {
             availability.addProperty(
                     provider,
                     isAiFeatureProviderAvailable(provider, cliStatuses, dependencyManager)
@@ -2630,10 +2609,10 @@ public class CodemossSettingsService {
             DependencyManager dependencyManager
     ) {
         try {
-            if (AI_FEATURE_PROVIDER_CLAUDE.equals(provider)) {
+            if (AiFeatureConfig.PROVIDER_CLAUDE.equals(provider)) {
                 return getActiveClaudeProvider() != null && dependencyManager.isInstalled("claude-sdk");
             }
-            if (AI_FEATURE_PROVIDER_CODEX.equals(provider)) {
+            if (AiFeatureConfig.PROVIDER_CODEX.equals(provider)) {
                 CliToolStatus status = cliStatuses != null ? cliStatuses.get(provider) : null;
                 return this.getActiveCodexProvider() != null && status != null && status.isInstalled();
             }
@@ -2642,150 +2621,6 @@ public class CodemossSettingsService {
         } catch (Exception e) {
             LOG.warn("[CodemossSettings] Failed to resolve AI feature availability for " + provider + ": " + e.getMessage());
             return false;
-        }
-    }
-
-    private JsonObject getNormalizedAiFeatureModels(
-            JsonObject featureConfig,
-            String defaultClaudeModel,
-            String defaultCodexModel
-    ) {
-        JsonObject defaults = createDefaultAiFeatureModels(defaultClaudeModel, defaultCodexModel);
-        if (featureConfig == null
-                || !featureConfig.has(AI_FEATURE_MODELS_KEY)
-                || !featureConfig.get(AI_FEATURE_MODELS_KEY).isJsonObject()) {
-            return defaults;
-        }
-        JsonObject rawModels = featureConfig.getAsJsonObject(AI_FEATURE_MODELS_KEY);
-        JsonObject models = new JsonObject();
-        for (String provider : AI_FEATURE_PROVIDERS) {
-            String fallback = defaultModelForProvider(provider, defaultClaudeModel, defaultCodexModel);
-            String raw = null;
-            if (rawModels.has(provider) && !rawModels.get(provider).isJsonNull()) {
-                try {
-                    raw = rawModels.get(provider).getAsString();
-                } catch (Exception ignored) {
-                    raw = null;
-                }
-            }
-            // Self-heal persisted retired Claude model ids (e.g. a config saved while
-            // the default was claude-sonnet-4-6 keeps that dead id forever; every
-            // generation then fails with an empty/failed response - #1693, see #1678).
-            if (AI_FEATURE_PROVIDER_CLAUDE.equals(provider)) {
-                raw = SessionState.normalizeRetiredModelId(raw);
-            }
-            models.addProperty(provider, normalizeAiFeatureModel(raw, fallback));
-        }
-        return models;
-    }
-
-    private JsonObject createDefaultAiFeatureModels(String defaultClaudeModel, String defaultCodexModel) {
-        JsonObject models = new JsonObject();
-        for (String provider : AI_FEATURE_PROVIDERS) {
-            models.addProperty(provider, defaultModelForProvider(provider, defaultClaudeModel, defaultCodexModel));
-        }
-        return models;
-    }
-
-    private String defaultModelForProvider(String provider, String defaultClaudeModel, String defaultCodexModel) {
-        if (AI_FEATURE_PROVIDER_CLAUDE.equals(provider)) {
-            return defaultClaudeModel;
-        }
-        if (AI_FEATURE_PROVIDER_CODEX.equals(provider)) {
-            return defaultCodexModel;
-        }
-        if (AI_FEATURE_PROVIDER_GROK.equals(provider)) {
-            return DEFAULT_AI_FEATURE_GROK_MODEL;
-        }
-        if (AI_FEATURE_PROVIDER_KIMI.equals(provider)) {
-            return DEFAULT_AI_FEATURE_KIMI_MODEL;
-        }
-        if (AI_FEATURE_PROVIDER_OPENCODE.equals(provider)) {
-            return DEFAULT_AI_FEATURE_OPENCODE_MODEL;
-        }
-        if (AI_FEATURE_PROVIDER_PI.equals(provider)) {
-            return DEFAULT_AI_FEATURE_PI_MODEL;
-        }
-        if (AI_FEATURE_PROVIDER_OMP.equals(provider)) {
-            return DEFAULT_AI_FEATURE_OMP_MODEL;
-        }
-        if (AI_FEATURE_PROVIDER_MINIMAX.equals(provider)) {
-            return DEFAULT_AI_FEATURE_MINIMAX_MODEL;
-        }
-        if (AI_FEATURE_PROVIDER_ZCODE.equals(provider)) {
-            return DEFAULT_AI_FEATURE_ZCODE_MODEL;
-        }
-        return defaultClaudeModel;
-    }
-
-    private ResolvedAiFeatureProvider resolveAiFeatureProvider(
-            String manualProvider,
-            JsonObject availability,
-            String preferredProvider
-    ) {
-        if (manualProvider != null) {
-            boolean manualProviderAvailable = availability.has(manualProvider)
-                    && availability.get(manualProvider).getAsBoolean();
-            if (manualProviderAvailable) {
-                return new ResolvedAiFeatureProvider(manualProvider, AI_FEATURE_RESOLUTION_MANUAL);
-            }
-            return new ResolvedAiFeatureProvider(null, AI_FEATURE_RESOLUTION_UNAVAILABLE);
-        }
-        // Auto mode: follow current chat provider when available, then Codex → Claude → other CLIs.
-        String preferred = normalizeAiFeatureProvider(preferredProvider);
-        if (preferred != null
-                && availability.has(preferred)
-                && availability.get(preferred).getAsBoolean()) {
-            return new ResolvedAiFeatureProvider(preferred, AI_FEATURE_RESOLUTION_AUTO);
-        }
-        if (availability.has(AI_FEATURE_PROVIDER_CODEX) && availability.get(AI_FEATURE_PROVIDER_CODEX).getAsBoolean()) {
-            return new ResolvedAiFeatureProvider(AI_FEATURE_PROVIDER_CODEX, AI_FEATURE_RESOLUTION_AUTO);
-        }
-        if (availability.has(AI_FEATURE_PROVIDER_CLAUDE) && availability.get(AI_FEATURE_PROVIDER_CLAUDE).getAsBoolean()) {
-            return new ResolvedAiFeatureProvider(AI_FEATURE_PROVIDER_CLAUDE, AI_FEATURE_RESOLUTION_AUTO);
-        }
-        for (String provider : AI_FEATURE_PROVIDERS) {
-            if (AI_FEATURE_PROVIDER_CLAUDE.equals(provider) || AI_FEATURE_PROVIDER_CODEX.equals(provider)) {
-                continue;
-            }
-            if (availability.has(provider) && availability.get(provider).getAsBoolean()) {
-                return new ResolvedAiFeatureProvider(provider, AI_FEATURE_RESOLUTION_AUTO);
-            }
-        }
-        return new ResolvedAiFeatureProvider(null, AI_FEATURE_RESOLUTION_UNAVAILABLE);
-    }
-
-    private String normalizeAiFeatureProvider(String provider) {
-        if (provider == null) {
-            return null;
-        }
-        String normalized = provider.trim().toLowerCase();
-        if (normalized.isEmpty()) {
-            return null;
-        }
-        for (String known : AI_FEATURE_PROVIDERS) {
-            if (known.equals(normalized)) {
-                return normalized;
-            }
-        }
-        return null;
-    }
-
-    private String normalizeAiFeatureModel(String model, String defaultValue) {
-        if (model == null) {
-            return defaultValue;
-        }
-        String normalized = model.trim();
-        return normalized.isEmpty() ? defaultValue : normalized;
-    }
-
-    private static class ResolvedAiFeatureProvider {
-        private final String effectiveProvider;
-        private final String resolutionSource;
-
-        private ResolvedAiFeatureProvider(String effectiveProvider, String resolutionSource) {
-            this.effectiveProvider = effectiveProvider;
-            this.resolutionSource = resolutionSource;
         }
     }
 

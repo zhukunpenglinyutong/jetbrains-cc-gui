@@ -1014,6 +1014,10 @@ public class PermissionHandler extends BaseMessageHandler {
             JsonObject result = new JsonObject();
             result.addProperty("approved", approved);
             result.addProperty("targetMode", targetMode);
+            if (!approved && response.has("message") && response.get("message").isJsonPrimitive()
+                    && response.getAsJsonPrimitive("message").isString()) {
+                result.addProperty("message", response.get("message").getAsString());
+            }
             LOG.debug("[PLAN_APPROVAL][HANDLE_RESPONSE] Completing future: approved=" + approved + ", targetMode=" + targetMode);
             pendingFuture.future.complete(result);
             safeForceCloseFrontendDialog(

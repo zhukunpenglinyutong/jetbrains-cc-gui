@@ -164,10 +164,6 @@ public class GrokSDKBridge extends BaseSDKBridge {
         }
     }
 
-    private String resolveAuthMethod() {
-        return resolveEffectiveAuth().authMethod;
-    }
-
     private String resolvePreferredAuthMethod() {
         try {
             return settingsService.getGrokAuthMethod();

@@ -302,6 +302,7 @@
   color: var(--text-secondary);
 }
 
+.message-queue-send-now,
 .message-queue-edit,
 .message-queue-steer,
 .message-queue-requeue,
@@ -321,6 +322,7 @@
   transition: all 0.15s;
 }
 
+.message-queue-send-now:hover,
 .message-queue-edit:hover {
   background: var(--button-primary);
   color: white;
@@ -341,6 +343,7 @@
   color: white;
 }
 
+.message-queue-send-now:focus-visible,
 .message-queue-edit:focus-visible,
 .message-queue-steer:focus-visible,
 .message-queue-requeue:focus-visible,
@@ -349,6 +352,7 @@
   outline-offset: 1px;
 }
 
+.message-queue-send-now .codicon,
 .message-queue-edit .codicon,
 .message-queue-steer .codicon,
 .message-queue-requeue .codicon,

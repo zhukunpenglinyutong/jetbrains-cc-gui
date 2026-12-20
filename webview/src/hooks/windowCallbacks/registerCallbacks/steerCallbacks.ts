@@ -23,6 +23,10 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeRawMessage } from '../../../types';
 import type { MessageDispatchResult, QueuedMessage } from '../../useMessageQueue';
+import { captureSteerBoundary } from '../../../utils/steerTranscript';
+import { findStreamingAssistantIndex } from '../../../utils/turnScope';
+import { getSessionTransitionPending } from '../../../utils/sessionTransitionState';
+import { expandQuoteTokens } from '../../../components/ChatInputBox/utils/quoteRegistry';
 
 /** A steer the CLI never confirms is settled as delivered after this long. */
 export const STEER_TTL_MS = 60_000;
@@ -57,10 +61,10 @@ export interface SteerSenderApi {
   ) => MessageDispatchResult;
 }
 
-/** Fold notification for the streaming layer (W5 decides what to render). */
+/** Notification for callers observing confirmed folds. */
 export interface SteerFoldedInfo {
   steerId: string;
-  /** Fold settled from the turn result: no segment follows it. */
+  /** The result, rather than a live attachment, confirmed the fold. */
   atResult: boolean;
   rowUuid?: string;
 }
@@ -70,6 +74,8 @@ export interface SteerCallbacksOptions {
   setMessages: Dispatch<SetStateAction<ClaudeMessage[]>>;
   /** Latest session id; a receipt for another session is ignored. */
   currentSessionIdRef: MutableRefObject<string | null>;
+  streamingTurnIdRef?: MutableRefObject<number>;
+  captureStreamingAssistantPatch?: () => (assistant: ClaudeMessage) => ClaudeMessage;
   /** Queue API, resolved through a ref because callbacks register once. */
   steerQueueRef: MutableRefObject<SteerQueueApi | null>;
   /** Sender API, resolved through a ref because callbacks register once. */
@@ -114,12 +120,13 @@ interface SteerAttempt {
   rowId: string;
   /** Session the steer was dispatched under; receipts must name it. */
   sessionId: string;
+  turnId: number;
   timer: ReturnType<typeof setTimeout> | null;
   /** Recovery copy of the queued row; kept until the session switches. */
   backup: QueuedMessage;
   status: AttemptStatus;
-  /** Fold notification already delivered to the streaming layer. */
-  foldNotified: boolean;
+  /** The CLI confirmed a fold or started a separate turn for this UUID. */
+  deliveryConfirmed: boolean;
   /**
    * True when the row was removed by our own TTL / turn-end delivery backstop
    * (not by the user deleting it). Only then may a late authoritative
@@ -147,18 +154,42 @@ function createAttemptId(): string {
   return `steer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** Optimistic transcript bubble for a steer that has not been confirmed yet. */
+/**
+ * Optimistic transcript bubble for a steer that has not been confirmed yet.
+ *
+ * The bubble must show what the user will actually see in the transcript:
+ * `item.content` still carries quote TOKENS, so the chip placeholder would be
+ * rendered instead of the quoted text. The sender already restores the quote
+ * registry before expanding, so the bubble expands the same way (review round
+ * 2, item 6). Image attachments are emitted as real image blocks, otherwise
+ * `raw.steerAttachments` is stored but never rendered.
+ */
 function buildSteerBubble(item: QueuedMessage, steerId: string): ClaudeMessage {
+  const content = expandQuoteTokens(item.content);
+  const imageBlocks = (item.attachments ?? [])
+    .filter(attachment => typeof attachment.data === 'string' && attachment.data.length > 0
+      && (attachment.mediaType ?? '').startsWith('image/'))
+    .map(attachment => ({
+      type: 'image' as const,
+      source: {
+        type: 'base64' as const,
+        media_type: attachment.mediaType,
+        data: attachment.data,
+      },
+    }));
   const raw: ClaudeRawMessage = {
     steerId,
     steered: true,
     ...(item.attachments && item.attachments.length > 0
       ? { steerAttachments: item.attachments }
       : {}),
+    ...(imageBlocks.length > 0
+      ? { message: { content: imageBlocks } }
+      : {}),
   };
   return {
     type: 'user',
-    content: item.content,
+    content,
     timestamp: new Date().toISOString(),
     isOptimistic: true,
     steered: true,
@@ -183,13 +214,54 @@ function withoutSteerBubble(list: ClaudeMessage[], steerId: string): ClaudeMessa
   return next.length === list.length ? list : next;
 }
 
-/** Clear the pending marker once the CLI has folded the steer into the turn. */
-function clearSteerPending(list: ClaudeMessage[], steerId: string): ClaudeMessage[] {
+/**
+ * Settle a bubble by a backstop (TTL / turn end) rather than by a fold receipt.
+ *
+ * Clears `steerPending` and flags `steerUnconfirmed`, so the badge reads
+ * "Sent, not confirmed" instead of claiming the CLI inserted it. A later
+ * authoritative fold must clear the flag; an authoritative undelivered still
+ * retracts the bubble.
+ */
+function markSteerUnconfirmed(list: ClaudeMessage[], steerId: string): ClaudeMessage[] {
   let changed = false;
   const next = list.map(message => {
-    if (message.steerPending !== true || getSteerIdOf(message) !== steerId) return message;
+    if (getSteerIdOf(message) !== steerId) return message;
+    if (message.steerPending !== true && message.steerUnconfirmed !== true) return message;
     changed = true;
-    return { ...message, steerPending: false, isOptimistic: false };
+    return {
+      ...message,
+      steerPending: false,
+      steerUnconfirmed: true,
+      isOptimistic: false,
+    };
+  });
+  return changed ? next : list;
+}
+
+/** A deferred message begins a new turn, including for tool/undo grouping. */
+function confirmSteer(
+  list: ClaudeMessage[],
+  steerId: string,
+  deferred: boolean,
+  boundary?: ClaudeMessage['steerBoundary'],
+): ClaudeMessage[] {
+  let changed = false;
+  const next = list.map(message => {
+    if (getSteerIdOf(message) !== steerId) return message;
+    if (message.steerPending !== true && message.steerUnconfirmed !== true) return message;
+    changed = true;
+    const confirmed = { ...message, steerPending: false, steerUnconfirmed: false, isOptimistic: false };
+    if (!deferred) {
+      // A late snapshot must not move an established cut backwards.
+      const previous = message.steerBoundary;
+      const candidate = boundary && (!previous
+        || (boundary.text.startsWith(previous.text) && boundary.blockCount >= previous.blockCount))
+        ? boundary : previous;
+      if (!candidate?.text && !candidate?.blockCount) return confirmed;
+      return { ...confirmed, steerBoundary: candidate };
+    }
+    const raw = typeof message.raw === 'object' ? { ...message.raw, steered: false } : message.raw;
+    return { ...confirmed, raw, steered: false, steerDeferred: true };
   });
   return changed ? next : list;
 }
@@ -252,17 +324,21 @@ export function registerSteerCallbacks(
    * Settle an attempt as delivered by the TTL backstop: the row stops
    * dispatching but stays visible. Never requeues (R1-1).
    */
-  const settleAttemptAsSteered = (attempt: SteerAttempt): void => {
+  const settleAttemptAsSteered = (attempt: SteerAttempt, keepRow = false): void => {
     if (attempt.status !== 'steering') return;
     attempt.status = 'steered';
-    attempt.removedBySteer = true;
+    attempt.removedBySteer = !keepRow;
     disarm(attempt);
-    options.steerQueueRef.current?.markSteered(attempt.rowId);
+    if (!keepRow) options.steerQueueRef.current?.markSteered(attempt.rowId);
     // The optimistic bubble must not keep saying "inserting into this turn…"
-    // after a TTL / turn-end backstop settled the row as delivered. Clearing is
-    // idempotent; do NOT touch foldNotified — a late authoritative `undelivered`
-    // must still be able to override this row to `steered-failed`.
-    options.setMessages(prev => clearSteerPending(prev, attempt.steerId));
+    // after a TTL / turn-end backstop settled the row. But this backstop is NOT
+    // a delivery confirmation: the CLI may never have taken the message, so the
+    // row must show a neutral "Sent, not confirmed" label instead of the
+    // confirmed "Inserted into this turn" badge (review round 2, item 4).
+    // A real fold receipt still upgrades it to the confirmed badge.
+    // Clearing is idempotent; do NOT touch deliveryConfirmed — a late authoritative
+    // `undelivered` must still be able to override this row to `steered-failed`.
+    options.setMessages(prev => markSteerUnconfirmed(prev, attempt.steerId));
   };
 
   /** TTL from dispatch: the CLI may still be holding the message, so keep it. */
@@ -282,23 +358,27 @@ export function registerSteerCallbacks(
     if (!item) return 'blocked';
     if (item.status !== undefined && item.status !== 'queued') return 'blocked';
 
+    // A queued click can still hold the render from before the switch began.
+    if (getSessionTransitionPending()) return 'blocked';
     const steerId = createAttemptId();
     const sessionId = options.currentSessionIdRef.current ?? '';
     const attempt: SteerAttempt = {
       steerId,
       rowId: id,
       sessionId,
+      turnId: options.streamingTurnIdRef?.current ?? -1,
       timer: null,
       backup: cloneQueuedMessage(item),
       status: 'steering',
-      foldNotified: false,
+      deliveryConfirmed: false,
       removedBySteer: false,
     };
     attempts.set(steerId, attempt);
     trimAttempts();
 
     queue.markSteering(id);
-    options.setMessages(prev => [...prev, buildSteerBubble(item, steerId)]);
+    const bubble = buildSteerBubble(item, steerId);
+    options.setMessages(prev => [...prev, { ...bubble, steerBoundary: captureSteerBoundary(prev) }]);
 
     const outcome = sender.steerMessage(item, {
       steerId,
@@ -333,19 +413,40 @@ export function registerSteerCallbacks(
       return;
     }
 
-    if (payload.status === 'folded') {
-      // First terminal wins: a fold after a rejection cannot claim the row.
-      if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
+    // The wire status refers to the targeted turn. The CLI may already be
+    // running the same message separately, so offering a retry would duplicate it.
+    const deferred = payload.status === 'undelivered' && payload.reason === 'deferred_to_next_turn';
+    if (payload.status === 'folded' || deferred) {
+      if (attempt.deliveryConfirmed || attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
+      attempt.deliveryConfirmed = true;
       disarm(attempt);
-      if (attempt.status !== 'steered') {
+      // Also retires the copy an unconfirmed delivery left in the queue.
+      if (attempt.status !== 'steered' || queue?.peekQueuedMessage(attempt.rowId)) {
         attempt.status = 'steered';
         queue?.markSteered(attempt.rowId);
       }
-      // Keep the recovery copy: a later authoritative undelivered may still
-      // contradict this settlement and must be able to mark the row failed.
-      if (!attempt.foldNotified) {
-        attempt.foldNotified = true;
-        options.setMessages(prev => clearSteerPending(prev, steerId));
+      // The CLI folds a steer with the next tool result, so the assistant can
+      // grow between dispatch and the fold. Re-anchor the bubble on the text
+      // visible now; a result-only fold arrives after the answer and keeps the
+      // dispatch boundary.
+      const reanchor = !deferred && payload.atResult !== true
+        && attempt.turnId > 0 && attempt.turnId === options.streamingTurnIdRef?.current;
+      if (reanchor) window.__flushPendingUpdateMessages?.();
+      // Capture deltas now: the throttled paint can lag the receipt, or React
+      // can run this updater after another delta has already arrived.
+      const patch = reanchor ? options.captureStreamingAssistantPatch?.() : undefined;
+      options.setMessages(prev => {
+        if (!reanchor) return confirmSteer(prev, steerId, deferred);
+        const index = findStreamingAssistantIndex(prev);
+        const assistant = prev[index];
+        if (assistant?.__turnId !== attempt.turnId || assistant.__interTurn) {
+          return confirmSteer(prev, steerId, deferred);
+        }
+        const rows = patch ? [...prev] : prev;
+        if (patch) rows[index] = patch(assistant);
+        return confirmSteer(rows, steerId, deferred, captureSteerBoundary(rows));
+      });
+      if (!deferred) {
         options.onSteerFolded?.({
           steerId,
           atResult: payload.atResult === true,
@@ -359,7 +460,7 @@ export function registerSteerCallbacks(
       // A rejection after the TTL backstop is authoritative: the CLI never took
       // the message, so the row goes back to the queue (LOW-1). A fold always
       // wins — the CLI already read it.
-      if (attempt.foldNotified) return;
+      if (attempt.deliveryConfirmed) return;
       if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
       attempt.status = 'rejected';
       disarm(attempt);
@@ -385,12 +486,25 @@ export function registerSteerCallbacks(
       return;
     }
 
+    if (payload.status === 'undelivered' && payload.reason === 'cancel_refused_disposed') {
+      // Losing the transport does not prove whether the message was read: keep
+      // the neutral bubble, and a copy the user may deliberately send again
+      // (requeue asks first, since it may already have run).
+      if (attempt.deliveryConfirmed || attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
+      // Mark the row in place; restore (at the head) only if a backstop already removed it.
+      const present = !!queue?.peekQueuedMessage(attempt.rowId);
+      settleAttemptAsSteered(attempt, present);
+      if (!present) queue?.restore(attempt.backup);
+      queue?.markSteeredFailed(attempt.rowId);
+      return;
+    }
+
     if (payload.status === 'undelivered') {
       // Authoritative "not delivered" may override a TTL-settled `steered`
       // row, but never a fold (the CLI already read it) or an earlier
       // terminal receipt.
       if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
-      if (attempt.foldNotified) return;
+      if (attempt.deliveryConfirmed) return;
       disarm(attempt);
       attempt.status = 'steered-failed';
       options.setMessages(prev => withoutSteerBubble(prev, steerId));

@@ -123,6 +123,19 @@ public class OpenCodeHistoryReaderTest {
                         && m.getAsJsonObject("message").getAsJsonArray("content").toString().contains("tool_use"));
         assertTrue(hasTool);
 
+        Files.writeString(asstTool, """
+                {"id":"prt_3","type":"tool","callID":"empty","tool":"bash","messageID":"%s",
+                 "state":{"status":"completed","input":{"command":"true"},"output":""}}
+                """.formatted(asstMsgId), StandardCharsets.UTF_8);
+        List<JsonObject> updated = reader.getSessionMessages(sessionId, "D:/develop/my-app");
+        JsonObject empty = updated.stream()
+                .map(row -> row.getAsJsonObject("message").getAsJsonArray("content").get(0).getAsJsonObject())
+                .filter(block -> "tool_result".equals(block.get("type").getAsString()))
+                .findFirst().orElseThrow();
+        assertEquals("empty", empty.get("tool_use_id").getAsString());
+        assertFalse(empty.get("is_error").getAsBoolean());
+        assertEquals("", empty.get("content").getAsString());
+
         assertTrue(reader.deleteSession(sessionId, "D:/develop/my-app"));
         assertTrue(reader.listSessionsForProject("D:/develop/my-app").isEmpty());
     }

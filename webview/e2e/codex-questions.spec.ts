@@ -131,7 +131,7 @@ test('legacy rollout restoration keeps the question transcript and selected answ
   await page.evaluate(value => { window.updateMessages?.(JSON.stringify(value)); window.onStreamEnd?.(); }, transcript);
   await expect(page.locator('.codex-question-record-answer')).toHaveText(/B/);
   await expect(page.getByText('Answers to your questions', { exact: false })).toHaveCount(0);
-  await expect(page.getByText('Request User Input Async', { exact: true })).toHaveCount(1);
+  await expect(page.getByText('Codex 提问', { exact: true })).toHaveCount(1);
   await expect(page.locator('.ask-user-question-dialog')).toHaveCount(0);
   await expect(page.locator('.tool-status-indicator.error')).toHaveCount(0);
 });
@@ -148,8 +148,9 @@ test('questions use the original tool row and plain message layout across viewpo
   await page.evaluate(value => window.updateMessages?.(JSON.stringify(value)), transcript);
   const record = page.locator('.codex-question-record');
   await expect(record).toBeVisible();
-  await expect(record.locator('.tool-title-text')).toHaveText('Request User Input Async');
-  await expect(record.getByText('Codex 提问', { exact: true })).toHaveCount(0);
+  await expect(record.locator('.tool-title-text')).toHaveText('Codex 提问');
+  await expect(record).not.toHaveAttribute('open', '');
+  await record.locator('summary').click();
   await expect(record.locator('.markdown-content strong')).toHaveText('测试答案');
   await expect(record.locator('.markdown-content code')).toHaveText('config.toml');
   await expect(record.getByRole('listitem')).toHaveText([

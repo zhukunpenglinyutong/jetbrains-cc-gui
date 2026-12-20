@@ -795,12 +795,12 @@ public class WebviewEventQueueTest {
                             WebviewEventQueue.EventClass.LIFECYCLE),
                     WebviewEventQueue.EVENT_CLASSES.get(codexPage));
         }
-        for (String codexAppend : List.of("appendCodexHistoryPageBatch", "appendCodexHistoryPageChunk")) {
-            assertEquals("codex history append " + codexAppend,
+        for (String append : List.of("appendCodexHistoryPageBatch", "appendCodexHistoryPageChunk", "receiveHistoryDirectory")) {
+            assertEquals("history append " + append,
                     EnumSet.of(WebviewEventQueue.EventClass.CRITICAL,
                             WebviewEventQueue.EventClass.LIFECYCLE,
                             WebviewEventQueue.EventClass.HISTORY_APPEND),
-                    WebviewEventQueue.EVENT_CLASSES.get(codexAppend));
+                    WebviewEventQueue.EVENT_CLASSES.get(append));
         }
     }
 }

@@ -79,7 +79,7 @@ for (const fontSizeLevel of [1, 2, 3, 6]) {
   });
 }
 
-test.beforeEach(async ({ page }) => {
+async function openChat(page: Page) {
   await page.addInitScript((appVersion) => {
     localStorage.setItem('lastSeenChangelogVersion', appVersion);
     localStorage.setItem('model-selection-state', JSON.stringify({
@@ -96,6 +96,15 @@ test.beforeEach(async ({ page }) => {
     bridge.__sentAttachments = [];
     bridge.sendToJava = (message) => {
       bridge.__bridgeMessages.push(message);
+      if (message.startsWith('create_new_session:')) {
+        // A provider change only commits when Java accepts the matching session transition.
+        const { transitionToken } = JSON.parse(message.slice('create_new_session:'.length)) as { transitionToken: string };
+        setTimeout(() => {
+          window.sessionTransitionStarted?.('', '', transitionToken);
+          window.clearMessages?.(undefined, transitionToken);
+          window.historyLoadComplete?.(0, transitionToken);
+        }, 0);
+      }
       if (message.startsWith('send_message:')) {
         const payload = JSON.parse(message.slice('send_message:'.length)) as { text: string };
         bridge.__sentMessages.push(payload.text);
@@ -177,13 +186,43 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.input-editable')).toBeVisible();
   await expect(page.locator('.sdk-warning-bar')).toHaveCount(0);
   await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
+}
+
+test.beforeEach(async ({ page }) => openChat(page));
+
+test('keeps reordered history isolated in two windows sharing a session id', async ({ page, context }) => {
+  const second = await context.newPage();
+  await openChat(second);
+  const restore = async (target: Page, text: string) => {
+    await target.evaluate(content => {
+      const token = 'backend:restore';
+      window.sessionTransitionStarted!('shared-id', '', token);
+      window.updateMessages!(JSON.stringify([{ type: 'user', content }]), 12);
+      window.updateMessages!(JSON.stringify([{ type: 'user', content: 'old preview' }]), '11');
+      window.historyLoadComplete!(1, token);
+      window.clearMessages!(10, token);
+    }, text);
+    await expect(target.locator('.message.user .message-content')).toHaveText([text]);
+  };
+  await restore(page, 'first history');
+  await restore(second, 'second history');
+  await page.evaluate(() => {
+    const token = 'backend:next';
+    window.sessionTransitionStarted!('next-id', '', token);
+    window.clearMessages!(20, token);
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'new history' }]), 21);
+    window.historyLoadComplete!(1, token);
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'late old history' }]), 13);
+    window.clearMessages!(10);
+  });
+  await expect(page.locator('.message.user .message-content')).toHaveText(['new history']);
+  await expect(second.locator('.message.user .message-content')).toHaveText(['second history']);
 });
 
-/** The batch command card shows its title and count in separate nodes. */
 async function expectCommandBatch(page: Page, count: number) {
-  const header = page.locator('.bash-group-header').filter({ hasText: 'Batch Run Commands' });
+  const header = page.locator('.activity-summary').filter({ hasText: count + ' commands' });
   await expect(header).toBeVisible();
-  await expect(header.locator('.bash-group-count')).toHaveText(String(count));
+  await expect(header).toHaveAttribute('aria-expanded', 'true');
 }
 
 async function switchToCodex(page: Page) {
@@ -192,6 +231,114 @@ async function switchToCodex(page: Page) {
   await page.locator('[data-provider-id="codex"]').click();
   await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
 }
+
+async function showCodexUpdate(page: Page) {
+  await switchToCodex(page);
+  const editable = page.locator('.input-editable');
+  await editable.fill('unfinished question');
+  const query = () => page.evaluate(() =>
+    (window as InputTestWindow).__bridgeMessages.find(m => m.startsWith('check_cli_update:')));
+  await expect.poll(query).toBeTruthy();
+  const request = JSON.parse((await query())!.slice('check_cli_update:'.length));
+  expect(request).toMatchObject({ id: 'codex', manual: false });
+  await page.evaluate(payload => window.onCliUpdateCheck?.(JSON.stringify({
+    ...payload,
+    result: { currentVersion: '0.177.1', latestVersion: '0.177.4', updateAvailable: true, homebrew: true },
+  })), request);
+  const notice = page.getByRole('complementary', { name: 'CLI update available' });
+  await expect(notice).toContainText('0.177.1 → 0.177.4');
+  await expect(editable).toBeFocused();
+  await expect(page.locator('.messages-container')).not.toContainText('0.177.4');
+  const installs = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('install_cli_update:')));
+  return { notice, editable, installs };
+}
+
+test('Codex update notice preserves the draft and stays out of the transcript', async ({ page }) => {
+  const { notice, editable } = await showCodexUpdate(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await notice.evaluate(el => {
+    const composer = el.nextElementSibling!;
+    const { bottom, left, right } = el.getBoundingClientRect();
+    const box = composer.getBoundingClientRect();
+    return composer.classList.contains('chat-input-box') && el.scrollWidth <= el.clientWidth
+      && Math.abs(left - box.left) < 1 && Math.abs(right - box.right) < 1 && bottom >= box.top;
+  })).toBe(true);
+  await notice.getByRole('button', { name: 'More update options' }).click();
+  await notice.getByRole('button', { name: 'Update details', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('brew upgrade --cask codex');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await notice.getByRole('button', { name: 'Remind me in 24 hours' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(editable).toHaveText('unfinished question');
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('Codex update notice waits for the reply and verifies the update without sending the draft', async ({ page }, testInfo) => {
+  const { notice, editable, installs } = await showCodexUpdate(page);
+  await page.evaluate(() => window.showLoading?.('true'));
+  await notice.getByRole('button', { name: 'Update after reply' }).click();
+  await expect(notice).toContainText('Update queued');
+  expect(await installs()).toEqual([]);
+  await page.evaluate(() => window.showLoading?.('false'));
+  await expect.poll(installs).toHaveLength(1);
+  const payload = JSON.parse((await installs())[0].slice('install_cli_update:'.length));
+  await expect(notice).toContainText('Checking Codex CLI');
+  await page.evaluate(request => window.onCliUpdateInstall?.(JSON.stringify({ ...request, status: 'installing' })), payload);
+  const trigger = notice.getByRole('button', { name: /Installing Codex CLI/ });
+  await expect(trigger).toBeVisible();
+  await expect(notice.getByRole('progressbar')).toBeVisible();
+  await expect(notice.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
+  const inputTop = (await page.locator('.chat-input-box').boundingBox())!.y;
+  const height = await notice.evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    const zoom = bounds.height / (el as HTMLElement).offsetHeight;
+    return (el.nextElementSibling!.getBoundingClientRect().top - bounds.top) / zoom;
+  });
+  expect(Math.abs(height - 32)).toBeLessThan(1);
+  await trigger.click();
+  const panel = notice.getByRole('dialog', { name: 'Update details' });
+  await expect(panel).toContainText('Homebrew');
+  await expect(panel.locator('[aria-current="step"]')).toContainText('Download and install');
+  expect((await page.locator('.chat-input-box').boundingBox())!.y).toBe(inputTop);
+  await page.screenshot({ path: testInfo.outputPath('codex-update-progress.png') });
+  await page.evaluate(request => window.onCliUpdateInstall?.(JSON.stringify({ ...request, status: 'verifying' })), payload);
+  await expect(notice).toContainText('Verifying new version');
+  await expect(panel.locator('[aria-current="step"]')).toContainText('Verify new version');
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(notice.getByRole('button', { name: /Verifying new version/ })).toBeFocused();
+  await page.evaluate(request => window.onCliUpdateInstall?.(JSON.stringify({
+    ...request, status: 'updated', version: '0.177.4',
+  })), payload);
+  await expect(notice).toContainText('Codex CLI updated');
+  await expect(editable).toHaveText('unfinished question');
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('Codex update notice keeps retry accessible on a narrow sidebar and rejects stale progress', async ({ page }) => {
+  const { notice, editable, installs } = await showCodexUpdate(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  await notice.getByRole('button', { name: 'Update now', exact: true }).click();
+  const first = JSON.parse((await installs())[0].slice('install_cli_update:'.length));
+  await page.evaluate(request => {
+    window.onCliUpdateInstall?.(JSON.stringify({ ...request, status: 'installing' }));
+    window.onCliUpdateInstall?.(JSON.stringify({ ...request, status: 'failed' }));
+  }, first);
+  await notice.getByRole('button', { name: /Codex CLI update failed/ }).click();
+  const panel = notice.getByRole('dialog');
+  await expect(panel).toContainText('Homebrew could not complete the update');
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  await notice.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(panel).toHaveCount(0);
+  expect(await installs()).toHaveLength(2);
+  await page.evaluate(request => window.onCliUpdateInstall?.(JSON.stringify({ ...request, status: 'verifying' })), first);
+  await expect(notice.getByRole('progressbar')).toHaveAccessibleName('Checking Codex CLI');
+  await expect(editable).toHaveText('unfinished question');
+  expect(await sentMessages(page)).toEqual([]);
+});
 
 async function emitCodexRuntimeEvent(page: Page, event: Record<string, unknown>) {
   await page.evaluate((payload) => {
@@ -503,6 +650,64 @@ test('remote tab repaint preserves input selection and IME composition without c
   expect(await sentMessages(page)).toEqual([]);
 });
 
+test('a reloaded stream keeps growing from its snapshot before the next full update', async ({ page }) => {
+  await page.evaluate(() => {
+    window.showLoading?.('true');
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Repeat the greeting' },
+      { type: 'assistant', content: 'Hello', raw: { uuid: 'replay-answer',
+        message: { content: [{ type: 'text', text: 'Hello' }] } } },
+    ]), 10);
+    window.onStreamStart?.('replay', '5');
+    window.onContentDelta?.('Hello');
+  });
+  const transcript = page.locator('.messages-container');
+  await expect(transcript).toContainText('HelloHello');
+  await page.evaluate(() => window.onContentDelta?.(' again'));
+  await expect(transcript).toContainText('HelloHello again');
+  await page.evaluate(() => window.onStreamEnd?.());
+  await expect(transcript).toContainText('HelloHello again');
+});
+
+test('stopping a reloaded stream immediately keeps its queued transcript and last suffix', async ({ page }) => {
+  await page.evaluate(() => {
+    window.onStreamStart?.('replay', '5');
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Greeting request' },
+      { type: 'assistant', content: 'Hello', raw: { uuid: 'pending-answer',
+        message: { content: [{ type: 'text', text: 'Hello' }] } } },
+    ]), 10);
+    window.onContentDelta?.(' there');
+    window.onStreamEnd?.(11);
+  });
+  const transcript = page.locator('.messages-container');
+  await expect(transcript).toContainText('Greeting request');
+  await expect(transcript).toContainText('Hello there');
+});
+
+test('reconnect finishes one visible reply before the full replay snapshot arrives', async ({ page }) => {
+  await page.evaluate(() => {
+    window.onStreamStart?.('', '', '', '7');
+    window.onContentDelta?.('Opening');
+  });
+  const replies = page.locator('.message.assistant');
+  await expect(replies).toContainText('Opening');
+  await page.evaluate(() => {
+    window.onStreamStart?.('replay', JSON.stringify({ content: 'Opening', boundaries: [] }), '40', '7');
+    window.onContentDelta?.(' finished');
+    window.onStreamEnd?.('-1');
+  });
+  await expect(replies).toHaveCount(1);
+  await expect(replies).toContainText('Opening finished');
+  await page.evaluate(() => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Greeting request' },
+    { type: 'assistant', content: 'Opening', raw: { message: { content: [{ type: 'text', text: 'Opening' }] } } },
+  ]), '40'));
+  await expect(page.locator('.messages-container')).toContainText('Greeting request');
+  await expect(replies).toHaveCount(1);
+  await expect(replies).toContainText('Opening finished');
+});
+
 test('remote session reconciliation repairs a missed terminal while keeping the input document', async ({ page, context }, testInfo) => {
   await page.evaluate(() => {
     window.setSessionId?.('remote-reconnect-fixture');
@@ -546,6 +751,38 @@ test('remote session reconciliation repairs a missed terminal while keeping the 
     .filter((message) => message.startsWith('frontend_ready:')).length)).toBe(1);
   await page.screenshot({ path: testInfo.outputPath('remote-state-reconciled.png') });
 });
+
+for (const includesReply of [false, true]) {
+  const ending = includesReply ? 'assistant' : 'user';
+  test(`a shorter Claude snapshot ending with the ${ending} keeps repeated sends in their own turns`, async ({ page }) => {
+    const question = { type: 'user', content: 'Start', raw: { uuid: 'question' } };
+    const first = { type: 'user', content: '继续', raw: { uuid: 'first-follow-up' } };
+    const reply = { type: 'assistant', content: 'Second reply' };
+    // Both replays coalesce enough fragments to end just before the original position of the first “继续”.
+    const parts = includesReply ? ['First', ' reply', '.'] : ['First', ' reply'];
+    const history = [question, ...parts.map(content => ({ type: 'assistant', content })), first, reply];
+    await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages), 1), history);
+    await expect(page.locator('.message.assistant').last()).toContainText('Second reply');
+
+    const input = page.locator('.input-editable');
+    await input.fill('继续');
+    await input.press('Enter');
+    await expect.poll(() => sentMessages(page)).toEqual(['继续']);
+    const users = page.locator('.message.user');
+    await expect(users.locator('.message-content')).toHaveText(['Start', '继续', '继续']);
+    const newestAnchor = await users.last().getAttribute('data-message-anchor-id');
+    expect(newestAnchor).toBeTruthy();
+
+    // The changed text ensures we observe the replay, even if its visible order stays the same.
+    const replay = [question, { type: 'assistant', content: 'First reply (merged)' }, first];
+    if (includesReply) replay.push(reply);
+    await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages), 2), replay);
+    await expect(page.locator('.message .message-content')).toHaveText([
+      'Start', 'First reply (merged)', '继续', 'Second reply', '继续',
+    ]);
+    expect(await users.last().getAttribute('data-message-anchor-id')).toBe(newestAnchor);
+  });
+}
 
 test('Claude follow-up keeps Stop and holds queued input until the runtime is idle', async ({ page }) => {
   await page.evaluate(() => {
@@ -656,6 +893,49 @@ test('Codex compact Stop and stale replies keep the conversation waiting for its
   await expect(page.locator('.toast-container')).not.toContainText('compact');
 });
 
+for (const source of ['legacy', 'native'] as const) {
+  test(`Codex retries an incomplete history page without losing the visible turn (${source})`, async ({ page }) => {
+    await switchToCodex(page);
+    const deliver = (pageId: 'initial' | 'interrupted' | 'retry') =>
+      page.evaluate(({ pageId, source }) => {
+        const sessionId = 'reset-thread';
+        const initial = pageId === 'initial';
+        const prepend = source === 'native' && !initial;
+        if (initial) window.setSessionId!(sessionId);
+        const info = {
+          pageId, sessionId, source, mode: prepend ? 'prepend' : 'replace',
+          fromTurn: initial ? 1 : 0, toTurn: prepend ? 1 : 2, totalTurns: 2, hasMore: initial,
+          cursorReset: !initial && !prepend, loadedMessageCount: initial || prepend ? 1 : 2,
+          cursor: initial ? 'cursor-1' : null, requestCursor: prepend ? 'cursor-1' : null,
+        };
+        const rows = initial ? ['visible turn'] : prepend ? ['earlier turn'] : ['earlier turn', 'visible turn'];
+        if (pageId === 'interrupted') rows.pop();
+        window.beginCodexHistoryPage!(JSON.stringify(info));
+        if (rows.length) {
+          window.appendCodexHistoryPageBatch!(pageId, JSON.stringify(rows.map(content => ({ type: 'user', content }))));
+        }
+        window.completeCodexHistoryPage!(JSON.stringify(info));
+      }, { pageId, source });
+    await deliver('initial');
+    const turns = page.locator('.message.user .message-content');
+    const earlier = page.locator('.collapsed-messages-indicator');
+    const requests = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+      .filter(line => line.startsWith('load_codex_history_page:'))
+      .map(line => JSON.parse(line.slice('load_codex_history_page:'.length))));
+    const expected = source === 'native' ? { cursor: 'cursor-1' } : { beforeTurn: 1 };
+    await expect(turns).toHaveText(['visible turn']);
+    await earlier.click();
+    await expect.poll(requests).toMatchObject([expected]);
+    await deliver('interrupted');
+    await expect(turns).toHaveText(['visible turn']);
+    await earlier.click();
+    await expect.poll(requests).toMatchObject([expected, expected]);
+    await deliver('retry');
+    await expect(turns).toHaveText(['earlier turn', 'visible turn']);
+    await expect(earlier).toHaveCount(0);
+  });
+}
+
 test('Codex growing item snapshots render before stream end after history restore', async ({ page }, testInfo) => {
   await switchToCodex(page);
   await page.evaluate(() => {
@@ -699,9 +979,9 @@ test('Codex reported round26 wrappers render evaluated edits and MCP receipts wi
     window.updateMessages?.(JSON.stringify(messages));
   }, messages);
   await expect(page.locator('.messages-container')).toContainText('Open In Codex');
-  await expect(page.locator('.messages-container')).toContainText('Batch Run Commands');
+  await expectCommandBatch(page, 3);
   await expect(page.locator('.tool-title-text').filter({ hasText: /^exec$/ })).toHaveCount(0);
-  await expect(page.locator('.bash-group-item')).toHaveCount(3);
+  await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(3);
   await page.evaluate((messages) => {
     window.beginCodexHistoryPage?.(JSON.stringify({ pageId: 'round26', sessionId: 'round26-receipts', mode: 'replace' }));
     window.appendCodexHistoryPageBatch?.('round26', JSON.stringify(messages));
@@ -746,6 +1026,10 @@ test('Codex image generation shares typed image results and native failure state
     await expect(cards.first()).toContainText('native-gen.png');
     await cards.first().locator('.tool-title-text').click();
     await expect(cards.first().locator('img')).toHaveAttribute('src', `data:image/png;base64,${data}`);
+    await cards.first().locator('.message-image-block').click();
+    await expectCenteredPreview(page);
+    await page.locator('.image-preview-close').click();
+    await expect(cards.first().locator('.message-image-block')).toBeFocused();
     await cards.last().locator('.tool-title-text').click();
     await expect(cards.last()).toContainText('usageLimitExceeded');
   };
@@ -809,21 +1093,21 @@ for (const source of ['public', 'reported'] as const) {
       window.setSessionId?.(threadId);
       window.updateMessages?.(JSON.stringify(messages));
     }, { messages: fixture.preview, threadId });
-    const batch = page.locator('.bash-group-container');
+    const batch = page.locator('.inline-activity');
     await expect(batch).toHaveCount(1);
-    await expect(batch.locator('.bash-group-item')).toHaveCount(2);
+    await expect(batch.locator('.activity-row[data-kind="command"]')).toHaveCount(2);
     await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages)), fixture.complete);
     const checkComplete = async () => {
       await expect(batch).toHaveCount(1);
-      await expect(batch.locator('.bash-group-item')).toHaveCount(2);
-      await expect(batch.locator('.bash-group-row-status.pending')).toHaveCount(0);
-      await expect(batch.locator('.bash-group-row-status.completed')).toHaveCount(source === 'public' ? 1 : 2);
-      await expect(batch.locator('.bash-group-row-status.error')).toHaveCount(source === 'public' ? 1 : 0);
+      await expect(batch.locator('.activity-row[data-kind="command"]')).toHaveCount(2);
+      await expect(batch.locator('.activity-row.pending')).toHaveCount(0);
+      await expect(batch.locator('.activity-row.completed')).toHaveCount(source === 'public' ? 1 : 2);
+      await expect(batch.locator('.activity-row.error')).toHaveCount(source === 'public' ? 1 : 0);
       await expect(page.locator('.tool-title-text').filter({ hasText: /^exec$/ })).toHaveCount(0);
-      await expect(batch.locator('.bash-group-row-main').first()).not.toContainText('pwsh');
-      await batch.locator('.bash-group-row-toggle').first().click();
-      await expect(batch.locator('.bash-group-detail-output').first()).not.toHaveText('');
-      await batch.locator('.bash-group-row-toggle').first().click();
+      await expect(batch.locator('.activity-label').first()).not.toContainText('pwsh');
+      await batch.locator('.activity-toggle').first().click();
+      await expect(batch.locator('.activity-output').first()).not.toHaveText('');
+      await batch.locator('.activity-toggle').first().click();
     };
     await checkComplete();
     await page.reload();
@@ -866,9 +1150,10 @@ test('Codex authoritative empty item clears an earlier streamed body through ter
 test('Codex mixed image and command batches render each recorded tool live and in history', async ({ page }, testInfo) => {
   await switchToCodex(page);
   const fixturePath = process.env.CODEX_MIXED_IMAGE_COMMAND_FIXTURE;
+  const screenshot = 'file:///workspace/preview%20%E9%A1%B9%E7%9B%AE/first.png';
   const messages = fixturePath ? JSON.parse(readFileSync(fixturePath, 'utf8')) : ['first', 'second', 'command'].flatMap((name, index) => [
     { type: 'assistant', content: '', raw: { uuid: name, content: [{ type: 'tool_use', id: name,
-      name: index < 2 ? 'imageView' : 'bash', input: index < 2 ? { path: `${name}.png` } : { command: 'npm test' } }] } },
+      name: index < 2 ? 'imageView' : 'bash', input: index < 2 ? { path: index === 0 ? screenshot : 'second.png' } : { command: 'npm test' } }] } },
     { type: 'user', content: '[tool_result]', raw: { uuid: `${name}-result`, content: [{ type: 'tool_result',
       tool_use_id: name, content: index < 2 ? '' : 'HtmlMatches: true', is_error: false }] } },
   ]);
@@ -888,10 +1173,33 @@ test('Codex mixed image and command batches render each recorded tool live and i
   }, { messages, history });
   for (const history of [false, true]) {
     await load(history);
-    await expect(page.locator('.task-container').filter({ hasText: 'imageView' })).toHaveCount(2);
+    await expect(page.locator('.activity-row[data-kind="image"]')).toHaveCount(2);
     await expect(page.locator('.tool-title-text').filter({ hasText: /^exec$/ })).toHaveCount(0);
-    await expect(page.locator('.tool-status-indicator.pending')).toHaveCount(0);
-    await expect(page.locator('.tool-status-indicator.completed')).toHaveCount(3);
+    await expect(page.locator('.activity-row.pending')).toHaveCount(0);
+    await expect(page.locator('.activity-row.completed')).toHaveCount(3);
+    if (!fixturePath) {
+      const row = page.locator('.activity-row[data-tool-id="first"]');
+      const toggle = row.locator('.activity-toggle');
+      await toggle.click();
+      const requested = await page.evaluate(src => {
+        const prefix = 'preview_local_image:';
+        const message = (window as InputTestWindow).__bridgeMessages.findLast(value => value.startsWith(prefix));
+        if (!message) return;
+        const { requestId, path } = JSON.parse(message.slice(prefix.length));
+        window.dispatchEvent(new CustomEvent('java-local-image-preview', { detail: { requestId, src } }));
+        return path;
+      }, 'data:image/png;base64,' + readFileSync('../docs/illustrations/shots/zh/chat-dark.png', 'base64'));
+      expect(requested).toBe(screenshot);
+      const thumbnail = row.locator('.message-image-block');
+      await expect(thumbnail).toBeVisible();
+      await expect.poll(() => thumbnail.locator('img').evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+      if (history) await row.screenshot({ path: testInfo.outputPath('local-screenshot.png'), animations: 'disabled' });
+      await thumbnail.click();
+      await expectCenteredPreview(page);
+      await page.keyboard.press('Escape');
+      await expect(thumbnail).toBeFocused();
+      await toggle.click();
+    }
   }
   await page.screenshot({ path: `../.workflow/mixed-images-command-${testInfo.project.name}.png` });
 });
@@ -929,7 +1237,7 @@ test('Codex compact displays its native boundary and reports completion or write
     window.onCodexInteractionResponse?.(JSON.stringify({ requestType: 'codex_compact', requestId: request.requestId,
       threadId: 'compact-feedback-thread', success: false, error: 'thread already has an active writer' }));
   });
-  await expect(page.getByText(/This conversation's native write lock is occupied/)).toBeVisible();
+  await expect(page.getByText('Codex conversation is in use', { exact: true })).toBeVisible();
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   await expect(page.locator('.toast-container')).not.toContainText('Compaction failed');
   await submitCodexCompact(page);
@@ -962,7 +1270,7 @@ test('Codex Java-reported writer failure ends the wait and allows the next submi
     window.onCodexInteractionResponse?.(JSON.stringify({ ...request, requestType: 'codex_compact',
       success: false, outcome: 'failed', error, errorReported: true }));
   });
-  await expect(page.locator('.messages-container')).toContainText("It may be held by this plugin's runtime or another Codex process");
+  await expect(page.locator('.messages-container')).toContainText('Another Codex client or chat window owns this conversation’s writer.');
   await expect(page.getByText('Stop the turn in the client using this conversation, then send again after it has ended.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('thread native-writer-thread already has an active writer', { exact: true })).toHaveCount(1);
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
@@ -993,8 +1301,8 @@ test('Codex history separates the reported command batch from an earlier delayed
       }
     }, { messages: fixture, history });
     await expect(page.locator('.tool-title-text').filter({ hasText: /^exec$/ })).toHaveCount(0);
-    await expect(page.locator('.tool-status-indicator.completed')).toHaveCount(3);
-    await expect(page.locator('.tool-status-indicator.pending')).toHaveCount(0);
+    await expect(page.locator('.tool-status-indicator.completed, .activity-row.completed')).toHaveCount(3);
+    await expect(page.locator('.tool-status-indicator.pending, .activity-row.pending')).toHaveCount(0);
   }
   await page.screenshot({ path: `../.workflow/delayed-commands-${testInfo.project.name}.png` });
 });
@@ -1019,11 +1327,11 @@ test('Codex history restores the reported command beside its independent clock r
       }
     }, { messages: fixture, history });
     await expect(page.locator('.tool-title-text').filter({ hasText: /^exec$/ })).toHaveCount(0);
-    await expect(page.getByText('Run Command', { exact: true })).toHaveCount(1);
+    await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(1);
     await expect(page.getByText('Clock Curr Time', { exact: true })).toHaveCount(1);
-    await expect(page.locator('.tool-status-indicator.completed')).toHaveCount(1);
-    await expect(page.locator('.tool-status-indicator.error')).toHaveCount(1);
-    await expect(page.locator('.tool-status-indicator.pending')).toHaveCount(0);
+    await expect(page.locator('.tool-status-indicator.completed, .activity-row.completed')).toHaveCount(1);
+    await expect(page.locator('.tool-status-indicator.error, .activity-row.error')).toHaveCount(1);
+    await expect(page.locator('.tool-status-indicator.pending, .activity-row.pending')).toHaveCount(0);
     await expect(page.locator('.messages-container')).toContainText('2026-10-04 06:32:46 UTC');
   }
   await page.screenshot({ path: `../.workflow/clock-command-${testInfo.project.name}.png` });
@@ -1033,6 +1341,8 @@ test('Codex plan execution replies follow their submitted request across chats',
   await switchToCodex(page);
   const propose = async (threadId: string) => {
     await page.evaluate(id => window.setSessionId?.(id), threadId);
+    // Wait for the old chat's plan to unmount before publishing to the new root.
+    await expect(page.locator('.codex-plan-actions')).toHaveCount(0);
     await emitCodexRuntimeEvent(page, { kind: 'planUpdated', threadId, payload: { authoritative: true,
       item: { id: `plan-${threadId}`, threadId, text: `Implement ${threadId}`, authoritative: true } } });
   };
@@ -1214,7 +1524,7 @@ test('Codex native MCP images and interrupted web searches retain their display 
     window.setSessionId?.('native-results');
     window.updateMessages?.(JSON.stringify(messages));
   }, started);
-  await expect(page.locator('.task-container .tool-status-indicator.pending')).toHaveCount(1);
+  await expect(page.locator('.activity-row.unknown')).toHaveCount(1);
   await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages)), complete);
   const capture = page.locator('.task-container').filter({ hasText: 'Capture Preview' });
   await expect(capture.locator('.tool-status-indicator.completed')).toHaveCount(1);
@@ -1223,8 +1533,8 @@ test('Codex native MCP images and interrupted web searches retain their display 
   await expect(capture).toContainText('Captured native preview');
   await expect(capture).toContainText('fixture://sample');
   await expect(capture).toContainText('Embedded receipt');
-  await expect(page.locator('.task-container .tool-status-indicator.pending')).toHaveCount(0);
-  await expect(page.locator('.task-container .tool-status-indicator.error')).toHaveCount(1);
+  await expect(page.locator('.activity-row.pending')).toHaveCount(0);
+  await expect(page.locator('.activity-row.error')).toHaveCount(1);
   await page.reload();
   await switchToCodex(page);
   await page.evaluate(messages => {
@@ -1237,9 +1547,50 @@ test('Codex native MCP images and interrupted web searches retain their display 
   await capture.locator('.task-header').click();
   await expect(capture.locator('img')).toHaveAttribute('src', `data:image/svg+xml;base64,${imageData}`);
   await expect(capture).toContainText('Embedded receipt');
-  await expect(page.locator('.task-container .tool-status-indicator.pending')).toHaveCount(0);
-  await expect(page.locator('.task-container .tool-status-indicator.error')).toHaveCount(1);
+  await expect(page.locator('.activity-row.pending')).toHaveCount(0);
+  await expect(page.locator('.activity-row.error')).toHaveCount(1);
   await expect(page.locator('.tool-title-text').filter({ hasText: /^exec$/ })).toHaveCount(0);
+});
+
+test('history groups only current CLI rows before deduplication, search and selection', async ({ page }) => {
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(page.locator('.history-header')).toBeVisible();
+  await page.evaluate(() => {
+    const now = new Date();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+    window.setHistoryData?.({
+      success: true,
+      provider: 'claude',
+      sessions: [
+        { sessionId: 'same', title: 'Claude fixture', provider: 'claude', lastTimestamp: yesterday.toISOString(),
+          entrypoint: 'sdk-cli', messageCount: 6 },
+        { sessionId: 'same', title: 'Codex fixture', provider: 'codex', lastTimestamp: now.toISOString(),
+          isFavorited: true, messageCount: 99 },
+        { sessionId: 'today', title: 'Recent Claude fixture', provider: 'claude', lastTimestamp: now.toISOString(),
+          entrypoint: 'cli', messageCount: 2 },
+      ],
+    });
+    window.setHistoryData?.({ success: true, provider: 'codex', sessions: [] });
+  });
+  await expect(page.locator('.history-count')).toHaveText('2');
+  await expect(page.locator('.history-item-title > span:last-child')).toHaveText(['Recent Claude fixture', 'Claude fixture']);
+  await expect(page.locator('.history-group')).toHaveCount(2);
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('searchbox')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('.history-item').first()).toBeFocused();
+  await page.getByRole('searchbox').fill('same');
+  await expect(page.locator('.history-item-title > span:last-child')).toHaveText(['Claude fixture']);
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('menuitem', { name: /convert/i })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('searchbox').fill('');
+  await expect(page.locator('.history-group')).toHaveCount(2);
+  await page.locator('.history-group').last().click();
+  await page.locator('.history-header-actions .history-toolbar-btn').first().click();
+  await expect(page.locator('.history-selection-checkbox')).toHaveCount(1);
+  await page.locator('.history-header .back-button').click();
+  await expect(page.locator('.input-editable')).toBeVisible();
 });
 
 test('Codex native history loads through the read-only bridge without a turn prompt', async ({ page }) => {
@@ -1251,6 +1602,48 @@ test('Codex native history loads through the read-only bridge without a turn pro
   const nativeRequests = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
     .filter((message) => message.startsWith('codex_native_list_threads:')));
   expect(nativeRequests).toHaveLength(1);
+});
+
+test('Codex history prefetches near the end and appends without moving the viewport', async ({ page }) => {
+  await switchToCodex(page);
+  await page.getByRole('button', { name: /history/i }).click();
+  await expect(page.getByText('Native history fixture')).toBeVisible();
+  const list = page.locator('.history-list');
+  const requests = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('codex_native_list_threads_page:'))
+    .map(message => JSON.parse(message.slice('codex_native_list_threads_page:'.length))));
+  const deliver = (start: number, nextCursor: string | null, requestId?: string) =>
+    page.evaluate(({ start, nextCursor, requestId }) => {
+      window.onCodexNativeData?.(JSON.stringify({
+        requestType: start ? 'codex_native_list_threads_page' : 'codex_native_list_threads',
+        requestId, nextCursor,
+        data: Array.from({ length: 20 }, (_, i) => ({
+          id: 'thread-' + (start + i), title: 'Session ' + (start + i), messageCount: 1,
+        })),
+      }));
+    }, { start, nextCursor, requestId });
+
+  await deliver(0, 'next');
+  await expect(page.locator('.history-count')).toHaveText('20');
+  expect(await requests()).toHaveLength(0);
+  await list.evaluate(node => { node.scrollTop = node.scrollHeight - node.clientHeight - 180; });
+  await expect.poll(requests).toMatchObject([{ cursor: 'next' }]);
+  const top = await list.evaluate(node => {
+    node.scrollTop += 60;
+    return node.scrollTop;
+  });
+  await expect(page.locator('.history-footer [role="status"]')).toBeVisible();
+  await deliver(20, 'last', (await requests())[0].requestId);
+  await expect(page.locator('.history-count')).toHaveText('40');
+  expect(await list.evaluate(node => node.scrollTop)).toBe(top);
+  expect(await requests()).toHaveLength(1);
+  await list.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect.poll(requests).toMatchObject([{ cursor: 'next' }, { cursor: 'last' }]);
+  await deliver(40, null, (await requests())[1].requestId);
+  await expect(page.locator('.history-count')).toHaveText('60');
+  await list.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect(page.getByText('Session 59', { exact: true })).toBeVisible();
+  expect(await requests()).toHaveLength(2);
 });
 
 for (const [label, summary] of [['empty', ''], ['plaintext', 'Visible native reasoning summary']] as const) {
@@ -1354,7 +1747,7 @@ test('Codex reported empty reasoning leaves no cards or batch gaps in full and p
     await expect(page.locator('.thinking-block')).toHaveCount(0);
     await expect(page.locator('.message.assistant')).toHaveCount(1);
     await expectCommandBatch(page, 2);
-    await expect(page.locator('.bash-group-item')).toHaveCount(2);
+    await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(2);
     await expect(page.getByText('Readable replies remain visible.', { exact: true })).toBeVisible();
     await expect(page.locator('.messages-container')).not.toContainText('No thinking content');
   };
@@ -1418,7 +1811,7 @@ for (const fixtureName of ['codex-reloaded-tool-batch', 'codex-interrupted-comma
       window.onStreamStart?.();
       window.updateMessages?.(JSON.stringify(liveMessages));
     }, { sessionId, liveMessages });
-    await expect(page.locator('.bash-group-row-command-text')).toHaveText(commands);
+    await expect(page.locator('.activity-row[data-kind="command"] .activity-label')).toHaveText(commands);
     await page.evaluate(() => {
       window.onStreamEnd?.();
       window.clearMessages?.();
@@ -1431,10 +1824,10 @@ for (const fixtureName of ['codex-reloaded-tool-batch', 'codex-interrupted-comma
       await expect(page.locator('.message.assistant')).toHaveCount(1);
       await expect(page.locator('.thinking-block')).toHaveCount(0);
       await expectCommandBatch(page, expectedToolCount);
-      await expect(page.locator('.bash-group-item')).toHaveCount(expectedToolCount);
-      await expect(page.locator('.bash-group-row-command-text')).toHaveText(commands);
+      await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(expectedToolCount);
+      await expect(page.locator('.activity-row[data-kind="command"] .activity-label')).toHaveText(commands);
       await expect(page.locator('.tool-status-indicator.pending')).toHaveCount(0);
-      await expect(page.locator('.bash-group-row-status.error')).toHaveCount(fixture.expectedFailedCount ?? 0);
+      await expect(page.locator('.activity-row.error')).toHaveCount(fixture.expectedFailedCount ?? 0);
       await expect(page.getByText('exec', { exact: true })).toHaveCount(0);
       await expect(page.locator('.messages-container')).not.toContainText('Promise.resolve');
       await expect(page.locator('.messages-container')).not.toContainText('ALL_TOOLS');
@@ -1457,7 +1850,7 @@ for (const fixtureName of ['codex-reloaded-tool-batch', 'codex-interrupted-comma
       window.completeCodexHistoryPage?.(JSON.stringify({ pageId: 'legacy-batch-tail', sessionId, mode: 'replace',
         source: 'legacy', fromTurn: 1, toTurn: 1, totalTurns: 1, hasMore: true, loadedMessageCount: 1 }));
     }, { sessionId, messages });
-    await expect(page.locator('.bash-group-item')).toHaveCount(0);
+    await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(0);
     await page.evaluate(({ sessionId, messages }) => {
       window.beginCodexHistoryPage?.(JSON.stringify({ pageId: 'legacy-batch-older', sessionId, mode: 'prepend' }));
       window.appendCodexHistoryPageBatch?.('legacy-batch-older', JSON.stringify(messages));
@@ -1562,8 +1955,8 @@ test('loaded Codex history renders stored tool output and expandable thoughts', 
   await expect(page.locator('.thinking-header')).toBeVisible();
   await page.locator('.thinking-header').click();
   await expect(page.locator('.thinking-content')).toContainText('Stored history reasoning');
-  await expect(page.locator('.bash-tool-header')).toBeVisible();
-  await page.locator('.bash-tool-header').click();
+  await expect(page.locator('.activity-toggle')).toBeVisible();
+  await page.locator('.activity-row[data-kind="command"] .activity-toggle').click();
   await expect(page.getByText('history-working-tree-clean')).toBeVisible();
   expect(await sentMessages(page)).toEqual([]);
 });
@@ -1602,6 +1995,83 @@ test('Codex runtime interaction survives page recreation and message identity is
   expect(parsed.clientMessageId).toEqual(expect.any(String));
   expect(parsed.clientMessageId).not.toEqual('');
 });
+
+test('Codex MCP patches keep their edit card from the first snapshot through history reload', async ({ page }) => {
+  // Both the streaming page and the history page load the full application.
+  test.setTimeout(60_000);
+  await switchToCodex(page);
+  const threadId = 'mcp-patch';
+  const project = (status: string) => projectCodexItemMessages({
+    type: 'mcpToolCall', id: 'patch', server: 'jetbrains', tool: 'apply_patch', status,
+    arguments: { input: '*** Begin Patch\n*** Update File: src/main.ts\n@@\n-old line\n+new line\n*** End Patch',
+      projectPath: '/proj', status: 'completed' },
+    result: status === 'completed' ? { content: [{ type: 'text', text: 'Success' }] } : null,
+  }, { threadId, turnId: 'turn', authoritative: status === 'completed' }).map(raw => ({ type: raw.type, raw }));
+  await page.evaluate(({ messages, threadId }) => {
+    window.setSessionId?.(threadId);
+    window.onStreamStart?.();
+    window.updateMessages?.(JSON.stringify(messages));
+  }, { threadId, messages: project('inProgress') });
+  const card = page.locator('.file-changes-tool-block .edit-file-card');
+  const refreshedPaths = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('refresh_file:'))
+    .map(message => JSON.parse(message.slice('refresh_file:'.length)).filePath));
+  await expect(card.locator('.tool-status-indicator.pending')).toBeVisible();
+  expect(await refreshedPaths()).toEqual([]);
+  const messages = project('completed');
+  await page.evaluate(messages => {
+    window.updateMessageTail?.(JSON.stringify(messages), 0);
+    window.onStreamEnd?.();
+  }, messages);
+  const checkEdit = async () => {
+    await expect(card.locator('.tool-status-indicator.completed')).toHaveCount(1);
+    await expect(card.locator('.clickable-file')).toHaveText('main.ts');
+    await expect(card.locator('.edit-stats')).toHaveText('+1-1');
+    await card.locator('.edit-line-toggle').click();
+    await expect(card.locator('.edit-preview')).toContainText('old line');
+    await expect(card.locator('.edit-preview')).toContainText('new line');
+    await expect(page.locator('.messages-container .inline-tool')).toHaveCount(0);
+  };
+  await checkEdit();
+  await expect.poll(refreshedPaths).toEqual(['/proj/src/main.ts']);
+  await page.reload();
+  await switchToCodex(page);
+  await page.evaluate(({ messages, threadId }) => {
+    window.setSessionId?.(threadId);
+    const page = { pageId: 'edits', sessionId: threadId, mode: 'replace' };
+    window.beginCodexHistoryPage?.(JSON.stringify(page));
+    window.appendCodexHistoryPageBatch?.(page.pageId, JSON.stringify(messages));
+    window.completeCodexHistoryPage?.(JSON.stringify({ ...page, source: 'native', cursor: null, hasMore: false,
+      fromTurn: 0, toTurn: 1, totalTurns: 1, loadedMessageCount: messages.length }));
+  }, { threadId, messages });
+  await checkEdit();
+  await page.locator('.status-panel-tab').last().click();
+  await expect(page.locator('.file-change-item')).toHaveCount(1);
+  await expect(page.locator('.file-change-item')).toContainText('main.ts');
+});
+
+test('Codex distinguishes previews and failed retries from applied MCP edits', async ({ page }) => {
+  await switchToCodex(page);
+  const messages = ['failed', 'applied', 'preview'].flatMap(id => projectCodexItemMessages({
+    type: 'mcpToolCall', id, server: 'jetbrains', tool: 'apply_patch', status: 'completed',
+    arguments: { projectPath: '/proj', dryRun: id === 'preview',
+      input: '*** Begin Patch\n*** Update File: demo.txt\n@@\n-old\n+' + id + '\n*** End Patch' },
+    result: { isError: id === 'failed', content: [{ type: 'text', text: id }] },
+  }, { threadId: 'retry', turnId: 'turn', authoritative: true }).map(raw => ({ type: raw.type, raw })));
+  await page.evaluate(messages => {
+    window.setSessionId?.('retry');
+    window.updateMessages?.(JSON.stringify(messages));
+  }, messages);
+  await expect(page.locator('.edit-group-header .edit-stats')).toHaveText('+1-1');
+  await expect(page.locator('.edit-line .edit-stats')).toHaveText('+1-1');
+  await expect(page.locator('.inline-tool .task-header')).toContainText('Preview only');
+  await page.locator('.status-panel-tab').last().click();
+  await expect(page.locator('.file-change-item')).toHaveCount(1);
+  await expect(page.locator('.file-change-item')).toContainText('demo.txt');
+  expect(await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('refresh_file:')))).toHaveLength(1);
+});
+
 test('Codex generic history shows typed native results and the actual wrapper error', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {
@@ -1612,8 +2082,11 @@ test('Codex generic history shows typed native results and the actual wrapper er
       { type: 'user', raw: { uuid: 'typed-result', message: { content: [
         { type: 'tool_result', tool_use_id: 'typed', content: [{ type: 'text', text: 'Native typed tool result' },
           { type: 'image', source: { type: 'url', url: image } }] }] } } },
+      { type: 'assistant', raw: { uuid: 'preview', content: [
+        { type: 'tool_use', id: 'preview', name: 'apply_patch', input: { status: 'unknown',
+          patch: '*** Begin Patch\n*** Add File: preview.ts\n+const preview = true;\n*** End Patch' } }] } },
       { type: 'assistant', raw: { uuid: 'wrapper-call', message: { content: [
-        { type: 'tool_use', id: 'wrapper', name: 'exec', input: { patch: 'Mixed wrapper source' } }] } } },
+        { type: 'tool_use', id: 'wrapper', name: 'exec', input: { patch: 'await tools.apply_patch(patch); await tools.custom_lookup({})' } }] } } },
       { type: 'user', raw: { uuid: 'wrapper-result', message: { content: [
         { type: 'tool_result', tool_use_id: 'wrapper', is_error: true,
           content: 'Script failed\napply_patch verification failed: actual historical error' }] } } },
@@ -1624,15 +2097,20 @@ test('Codex generic history shows typed native results and the actual wrapper er
     window.completeCodexHistoryPage?.(JSON.stringify({ pageId: 'typed-results', sessionId: 'thread-typed-results', mode: 'replace',
       source: 'native', cursor: null, hasMore: false, fromTurn: 0, toTurn: 1, totalTurns: 1, loadedMessageCount: messages.length }));
   });
-  const cards = page.locator('.task-container');
-  await expect(cards).toHaveCount(2);
-  await cards.first().locator('.task-header').click();
-  await expect(cards.first()).toContainText('Native typed tool result');
-  await expect(cards.first().locator('img')).toBeVisible();
-  await expect(cards.first().locator('.tool-status-indicator.completed')).toHaveCount(1);
-  await cards.last().locator('.task-header').click();
-  await expect(cards.last()).toContainText('actual historical error');
-  await expect(cards.last().locator('.tool-status-indicator.error')).toHaveCount(1);
+  const typed = page.locator('.task-container').filter({ hasText: 'fixture.inspect' });
+  await typed.locator('.task-header').click();
+  await expect(typed).toContainText('Native typed tool result');
+  await expect(typed.locator('img')).toBeVisible();
+  await expect(typed.locator('.tool-status-indicator.completed')).toHaveCount(1);
+  const preview = page.locator('.file-changes-tool-block');
+  await expect(preview.locator('.clickable-file')).toHaveText('preview.ts');
+  await expect(preview.locator('.tool-status-indicator.unknown')).toHaveCount(1);
+  await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(0);
+  const wrapper = page.locator('.task-container').filter({ has: page.getByText('exec', { exact: true }) });
+  await expect(wrapper.locator('.tool-status-indicator.error')).toHaveCount(1);
+  await wrapper.locator('.task-header').click();
+  await expect(wrapper.locator('.task-details')).toContainText('tools.apply_patch');
+  await expect(wrapper.locator('.task-details')).toContainText('actual historical error');
   expect(await sentMessages(page)).toEqual([]);
 });
 
@@ -1712,25 +2190,25 @@ test('Codex web search finishes live and in reloaded mixed history without an ex
     window.onStreamStart?.();
     window.updateMessages?.(JSON.stringify(messages.filter((message: { type: string }) => message.type === 'assistant')));
   }, { messages, threadId });
-  await expect(page.locator('.task-container').filter({ hasText: 'Web Search' }).locator('.tool-status-indicator.pending')).toHaveCount(1);
+  await expect(page.locator('.activity-row[data-kind="search"].pending')).toHaveCount(1);
   await page.evaluate((messages) => {
     window.updateMessages?.(JSON.stringify(messages));
     window.onStreamEnd?.();
   }, messages);
   const verify = async () => {
-    const webCard = page.locator('.task-container').filter({ hasText: 'Web Search' });
+    const webCard = page.locator('.activity-row[data-kind="search"]');
     await expect(webCard).toHaveCount(1);
-    await expect(webCard.locator('.tool-status-indicator.completed')).toHaveCount(1);
-    await expect(page.locator('.tool-status-indicator.pending')).toHaveCount(0);
+    await expect(webCard).toHaveClass(/completed/);
+    await expect(page.locator('.activity-row.pending')).toHaveCount(0);
     await expect(page.locator('.tool-title-text').filter({ hasText: /^exec$/ })).toHaveCount(0);
     await expect(page.locator('.messages-container')).not.toContainText('tools.web__run');
-    const details = webCard.locator('.task-details-accordion');
-    if (!((await details.getAttribute('class')) ?? '').includes('expanded')) {
-      await webCard.locator('.task-header').click();
+    const details = webCard.locator('.activity-toggle');
+    if ((await details.getAttribute('aria-expanded')) !== 'true') {
+      await details.click();
     }
-    await expect(details).toHaveClass(/expanded/);
+    await expect(details).toHaveAttribute('aria-expanded', 'true');
     await expect(webCard).toContainText(fixturePath ? 'JaCoCo' : 'Complete web result body');
-    await expect(webCard.locator('.task-field-content').last()).toBeVisible();
+    await expect(webCard.locator('.activity-detail pre').last()).toBeVisible();
   };
   await verify();
   await page.evaluate(({ messages, threadId }) => {
@@ -1772,7 +2250,7 @@ test('Codex startup errors end waiting and descriptive package links reach file 
   });
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   await expect(page.getByText('Codex thread is busy', { exact: true })).toHaveCount(0);
-  await expect(page.getByText(/This conversation's native write lock is occupied/)).toBeVisible();
+  await expect(page.getByText('Codex conversation is in use', { exact: true })).toBeVisible();
   await expect(page.getByText('thread fixture already has an active writer', { exact: true })).toHaveCount(1);
   await expect(page.getByText(/stops the previous turn automatically/)).toHaveCount(0);
   await page.evaluate(() => {
@@ -1955,7 +2433,7 @@ for (const errorTransport of ['user-and-error', 'error-only'] as const) {
   });
 }
 
-test('Codex message dispatch failure ends waiting and leaves the next explicit send usable', async ({ page }) => {
+test('Codex dispatch refusal keeps the submission editable and allows the next send', async ({ page }) => {
   await switchToCodex(page);
   await page.evaluate(() => {
     window.historyLoadComplete?.();
@@ -1973,8 +2451,12 @@ test('Codex message dispatch failure ends waiting and leaves the next explicit s
   const input = page.locator('.input-editable');
   await input.fill('keep this failed submission');
   await input.press('Enter');
-  await expect(page.locator('.message.user').filter({ hasText: 'keep this failed submission' })).toBeVisible();
   await expect(page.getByText('Bridge is not available right now', { exact: true })).toBeVisible();
+  // Refused work stays editable in the queue and has no sent bubble.
+  const failed = page.locator('.message-queue-item').filter({ hasText: 'keep this failed submission' });
+  await expect(failed).toHaveCount(1);
+  await expect(failed.locator('.message-queue-edit')).toBeVisible();
+  await expect(page.locator('.message.user').filter({ hasText: 'keep this failed submission' })).toHaveCount(0);
   await expect(page.locator('.waiting-indicator')).toHaveCount(0);
   expect(await sentMessages(page)).toEqual([]);
   await input.fill('explicit next submission');
@@ -2006,17 +2488,20 @@ test('Codex mixed wrappers share edit and command batches without exec or pollin
     window.updateMessages?.(JSON.stringify(messages));
     window.onStreamEnd?.();
   }, { messages, threadId });
-  const verifyCards = async () => {
+  const verifyCards = async (alreadyOpened = false) => {
     await expect(page.getByText('Batch Edit Files', { exact: true })).toBeVisible();
+    const editSummary = page.locator('.edit-group-header');
+    await expect(editSummary).toHaveAttribute('aria-expanded', String(alreadyOpened));
+    if (!alreadyOpened) await editSummary.click();
     await expect(page.locator('.file-list-item')).toHaveCount(4);
     await expectCommandBatch(page, 4);
     await expect(page.locator('.message.assistant')).toHaveCount(1);
-    await expect(page.locator('.task-container')).toHaveCount(2);
-    await expect(page.locator('.bash-group-item')).toHaveCount(4);
+    await expect(page.locator('.task-container, .inline-activity')).toHaveCount(2);
+    await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(4);
     await expect(page.locator('.tool-status-indicator.pending')).toHaveCount(0);
     await expect(page.locator('.messages-container')).not.toContainText('tools.apply_patch');
     await expect(page.locator('.messages-container')).not.toContainText('tools.write_stdin');
-    for (const row of await page.locator('.bash-group-row-main').all()) await expect(row).not.toContainText('pwsh');
+    for (const row of await page.locator('.activity-label').all()) await expect(row).not.toContainText('pwsh');
   };
   await verifyCards();
   await page.evaluate(({ messages, threadId }) => {
@@ -2025,7 +2510,7 @@ test('Codex mixed wrappers share edit and command batches without exec or pollin
     window.completeCodexHistoryPage?.(JSON.stringify({ pageId: 'mixed', sessionId: threadId, mode: 'replace', source: 'legacy',
       cursor: null, hasMore: false, fromTurn: 0, toTurn: 1, totalTurns: 1, loadedMessageCount: messages.length }));
   }, { messages, threadId });
-  await verifyCards();
+  await verifyCards(true);
   expect(await sentMessages(page)).toEqual([]);
   await page.screenshot({ path: `../.workflow/codex-mixed-wrapper-${testInfo.project.name}.png` });
 });
@@ -2053,7 +2538,7 @@ test('Codex native commands share one batch and one message surface live and aft
   });
   await expectCommandBatch(page, 3);
   await expect(page.locator('.message.assistant')).toHaveCount(1);
-  await expect(page.locator('.bash-tool-header')).toHaveCount(0);
+  await expect(page.locator('.activity-summary')).toHaveCount(1);
   await expect(page.locator('.messages-container')).toContainText('Inspecting the workspace');
   await expect(page.locator('.messages-container')).toContainText('Inspection complete');
   await page.evaluate(() => window.onStreamEnd?.());
@@ -2066,8 +2551,8 @@ test('Codex native commands share one batch and one message surface live and aft
   }, messages);
   await expectCommandBatch(page, 3);
   await expect(page.locator('.message.assistant')).toHaveCount(1);
-  await expect(page.locator('.bash-group-item')).toHaveCount(3);
-  for (const row of await page.locator('.bash-group-row-main').all()) await expect(row).not.toContainText('pwsh');
+  await expect(page.locator('.activity-row[data-kind="command"]')).toHaveCount(3);
+  for (const row of await page.locator('.activity-label').all()) await expect(row).not.toContainText('pwsh');
   await page.screenshot({ path: `../.workflow/codex-command-batch-${testInfo.project.name}.png` });
 });
 
@@ -2077,7 +2562,9 @@ test('Codex session edits include older pages, remember undo and reopen for new 
     const sessionId = 'whole-edits-session';
     const allEdits = Array.from({ length: 40 }, (_, index) => ({ type: 'assistant', codexThreadId: sessionId,
       codexTurnId: `turn-${index}`, uuid: `edit-${index}`, message: { content: [{ type: 'tool_use', id: `edit-${index}`,
-        name: 'file_change', input: { status: 'completed', changes: [{ path: `src/file-${index}.ts`, kind: 'add', diff: '+created' }] } }] } }));
+        // Native adds carry literal file contents, including a leading plus or missing final newline.
+        name: 'file_change', input: { status: 'completed', changes: [{ path: `src/file-${index}.ts`, kind: 'add',
+          diff: index === 2 ? '+created' : 'created\n' }] } }] } }));
     const bridge = window as InputTestWindow;
     const previous = bridge.sendToJava;
     bridge.sendToJava = message => {
@@ -2107,9 +2594,9 @@ test('Codex session edits include older pages, remember undo and reopen for new 
       hasMore: true, fromTurn: 39, toTurn: 40, totalTurns: 40, loadedMessageCount: messages.length }));
   });
   await load();
-  const image = page.locator('.task-container').filter({ hasText: 'imageView' });
-  await expect(image.locator('.tool-status-indicator.completed')).toHaveCount(1);
-  await expect(image.locator('.tool-status-indicator.pending')).toHaveCount(0);
+  await expect(page.locator('.activity-row[data-kind="image"]')).toHaveCount(1);
+  await expect(page.locator('.activity-row[data-kind="image"].completed')).toHaveCount(1);
+  await expect(page.locator('.activity-row[data-kind="image"].pending')).toHaveCount(0);
   await page.locator('.status-panel-tab').last().click();
   await expect(page.locator('.file-change-item')).toHaveCount(41);
   await expect(page.locator('.file-change-item').filter({ hasText: 'legacy.ts' })).toHaveCount(1);
@@ -2122,9 +2609,13 @@ test('Codex session edits include older pages, remember undo and reopen for new 
   await page.locator('.undo-confirm-dialog .confirm-btn').click();
   await expect(firstFile.locator('.undo-btn')).toBeDisabled();
   await expect(secondFile.locator('.undo-btn')).toBeDisabled();
-  const undo = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages.find(message => message.startsWith('undo_file_changes:'))!);
-  const undoRequest = JSON.parse(undo.slice('undo_file_changes:'.length));
-  expect(undoRequest.operations[0]).toMatchObject({ fileChangeKind: 'add', toolUseId: 'edit-0', newString: 'created\n' });
+  const undos = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('undo_file_changes:'))
+    .map(message => JSON.parse(message.slice('undo_file_changes:'.length)).operations[0]));
+  expect(undos).toMatchObject([
+    { fileChangeKind: 'add', toolUseId: 'edit-0', newString: 'created\n' },
+    { fileChangeKind: 'add', toolUseId: 'edit-2', newString: '+created' },
+  ]);
   await page.evaluate(() => window.onUndoFileResult?.(JSON.stringify({ success: true, filePath: 'src/file-0.ts' })));
   await expect(page.locator('.file-change-item')).toHaveCount(40);
   await expect(secondFile.locator('.undo-btn')).toBeDisabled();
@@ -2186,6 +2677,7 @@ test('Codex history renders file edits, command reasons, image attachments and c
       cursor: null, hasMore: false, fromTurn: 0, toTurn: 2, totalTurns: 2, loadedMessageCount: messages.length }));
   });
   await expect(page.getByText('Batch Edit Files', { exact: true })).toBeVisible();
+  await page.locator('.edit-group-header[aria-expanded=false]').click();
   await expect(page.locator('.file-list-item')).toHaveCount(5);
   await expect(page.locator('.patch-change-kind, .patch-diff-toggle, .patch-error-output')).toHaveCount(0);
   await expect(page.locator('[data-tool-id="failed-patch"] .tool-status-indicator.error')).toHaveCount(1);
@@ -2217,16 +2709,16 @@ test('Codex history renders file edits, command reasons, image attachments and c
   await expect(page.getByRole('dialog', { name: 'Preview', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(thumbnail).toBeFocused();
-  await page.locator('.file-list-item[title*="src/old.ts"] button').first().click();
+  await page.locator('.file-list-item[title*="src/old.ts"] .edit-line').first().click();
   await expect(page.locator('[data-tool-id="patch"]').filter({ hasText: 'new value' })).toHaveCount(1);
-  const failedHeader = page.locator('[data-tool-id="failed-patch"] button').first();
+  const failedHeader = page.locator('[data-tool-id="failed-patch"] .edit-line-toggle').first();
   await failedHeader.focus();
   await failedHeader.press('Enter');
   await expect(page.getByText('apply_patch verification failed: Failed to find expected lines', { exact: true })).toBeVisible();
   await failedHeader.press('Enter');
-  await page.locator('.bash-tool-header').click();
-  await expect(page.locator('.bash-command-reason')).toContainText('Read the protected archive');
-  await expect(page.locator('.bash-command-summary')).toContainText('Inspect repository history');
+  await page.locator('.activity-row[data-kind="command"] .activity-toggle').click();
+  await expect(page.locator('.activity-detail')).toContainText('Read the protected archive');
+  await expect(page.locator('.activity-label')).toContainText('Inspect repository history');
   await page.locator('[data-tool-id="patch"]').first().scrollIntoViewIfNeeded();
   await page.screenshot({ path: `../.workflow/codex-rendering-tools-${testInfo.project.name}.png` });
   await page.locator('.native-compaction-boundary').first().scrollIntoViewIfNeeded();
@@ -2483,4 +2975,347 @@ test('DOM A then native B/A keeps all images without an initial A echo', async (
   await page.locator('.input-editable').press('Enter');
   await expect.poll(() => sentMessages(page)).toEqual(['three images']);
   expect(await page.evaluate(() => (window as InputTestWindow).__sentAttachments[0])).toHaveLength(3);
+});
+
+async function expectCenteredPreview(page: Page) {
+  const preview = page.locator('.image-preview-content');
+  await expect(preview).toBeInViewport({ ratio: 1 });
+  const offset = await preview.evaluate(img => {
+    const rect = img.getBoundingClientRect();
+    return {
+      x: Math.abs(rect.left + rect.width / 2 - innerWidth / 2),
+      y: Math.abs(rect.top + rect.height / 2 - innerHeight / 2),
+    };
+  });
+  expect(offset.y).toBeLessThan(1);
+  expect(offset.x).toBeLessThan(1);
+}
+
+test('a draft image previews at increased zoom and closes without removing the attachment', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('fontSizeLevel', '5'));
+  await page.reload();
+  await expect(page.locator('.input-editable')).toBeVisible();
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1600;
+    canvas.height = 900;
+    window.dispatchEvent(new CustomEvent('java-paste-image', {
+      detail: { base64: canvas.toDataURL().split(',')[1], mediaType: 'image/png' },
+    }));
+  });
+  const attachment = page.locator('.attachment-item');
+  await attachment.press('Enter');
+  await expectCenteredPreview(page);
+  await page.locator('.image-preview-overlay').click({ position: { x: 5, y: 5 } });
+  await expect(page.locator('.image-preview-overlay')).toHaveCount(0);
+  await expect(attachment).toBeFocused();
+});
+
+test('a screenshot in a long reply previews in the center of the viewport after scrolling', async ({ page }) => {
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 980;
+    canvas.height = 1200;
+    const content = 'Checking the layout.\n\n'.repeat(60) + `![Screenshot](${canvas.toDataURL()})\n\nDone.`;
+    window.setSessionId?.('scrolled-preview');
+    window.updateMessages?.(JSON.stringify([{ type: 'assistant', content }]));
+  });
+  const thumbnail = page.locator('.message.assistant .markdown-content img');
+  await thumbnail.evaluate(image => (image as HTMLImageElement).decode());
+  await thumbnail.evaluate(image => image.scrollIntoView({ block: 'center' }));
+  const scrollTop = () => page.locator('.messages-container').evaluate(el => el.scrollTop);
+  const previousScroll = await scrollTop();
+  expect(previousScroll).toBeGreaterThan(0);
+  await thumbnail.click();
+  await expectCenteredPreview(page);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.image-preview-overlay')).toHaveCount(0);
+  expect(await scrollTop()).toBe(previousScroll);
+  await expect(thumbnail).toHaveCSS('border-top-style', 'solid');
+  await expect(thumbnail).toHaveCSS('border-top-left-radius', '8px');
+});
+
+test('inline activity visually separates commands from successful and failed output', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('command-output');
+    window.updateMessages?.(JSON.stringify(['ok', 'error'].flatMap(id => [
+      { type: 'assistant', raw: { uuid: id, message: { content: [
+        { type: 'tool_use', name: 'Bash', id, input: { command: `pwd\ncat ${id}.txt` } },
+      ] } } },
+      { type: 'user', raw: { uuid: id + '-result', message: { content: [
+        { type: 'tool_result', tool_use_id: id, content: `/project\n${id}`, is_error: id === 'error' },
+      ] } } },
+    ])));
+  });
+  for (const id of ['ok', 'error']) {
+    const row = page.locator(`.activity-row[data-tool-id="${id}"]`);
+    await row.locator('.activity-toggle').click();
+    const commandLabel = row.locator('.activity-command-label');
+    await expect(commandLabel).toHaveText('Command');
+    await expect(commandLabel.getByRole('button', { name: 'Copy command' })).toBeVisible();
+    await expect(row.locator('.activity-input pre')).toHaveText(`pwd\ncat ${id}.txt`);
+    const outputLabel = row.locator('.activity-output-label');
+    await expect(outputLabel).toHaveText(id === 'error' ? 'Output · Failed' : 'Output');
+    await expect(outputLabel).toHaveCSS('border-top-style', 'solid');
+    await expect(outputLabel.getByRole('button', { name: 'Copy output' })).toBeVisible();
+    await expect(row.locator('.activity-output')).toHaveText(`/project\n${id}`);
+  }
+});
+
+test('inline activity scrolls a multiline command when wheeling beyond its short lines', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const command = Array.from({ length: 24 }, (_, i) => `echo ${i}`).join('\n');
+  await page.evaluate(command => {
+    window.setSessionId?.('command-scroll');
+    window.updateMessages?.(JSON.stringify([{ type: 'assistant', raw: {
+      uuid: 'multiline', message: { content: [
+        { type: 'tool_use', name: 'Bash', id: 'script', input: { command } },
+      ] },
+    } }]));
+  }, command);
+  await page.locator('.activity-toggle').click();
+  const input = page.locator('.activity-input');
+  const code = input.locator('pre');
+  await expect(code).toHaveText(command);
+  // The center of the row is past the longest line.
+  await input.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => code.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+});
+
+test('inline activity keeps the same paragraph gaps when hovered, expanded or collapsed', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('activity-spacing');
+    window.updateMessages?.(JSON.stringify([{ type: 'assistant', raw: {
+      uuid: 'spacing', message: { content: [
+        { type: 'text', text: '先检查当前项目的目录结构，再确认组件的位置。' },
+        { type: 'tool_use', name: 'Bash', id: 'pwd', input: { command: 'pwd' } },
+        { type: 'text', text: '已经找到组件。' },
+      ] },
+    } }]));
+  });
+  const summary = page.locator('.activity-summary');
+  const gaps = () => summary.evaluate(button => {
+    const group = button.closest('.inline-activity')!;
+    const [before, after] = group.closest('.message-content')!.querySelectorAll('p');
+    const rect = button.getBoundingClientRect();
+    const scale = rect.height / (button as HTMLElement).offsetHeight;
+    return {
+      above: Math.round((rect.top - before.getBoundingClientRect().bottom) / scale),
+      below: Math.round((after.getBoundingClientRect().top - group.getBoundingClientRect().bottom) / scale),
+    };
+  });
+  await expect(summary).toHaveAttribute('aria-expanded', 'true');
+  const spacing = { above: 7, below: 12 };
+  expect(await gaps()).toEqual(spacing);
+  await summary.hover();
+  expect(await gaps()).toEqual(spacing);
+  await summary.click();
+  await expect(page.locator('.activity-row')).toHaveCount(0);
+  expect(await gaps()).toEqual(spacing);
+});
+
+for (const [provider, name] of [
+  ['claude', 'Bash'], ['codex', 'exec_command'], ['grok', 'run_terminal_cmd'], ['kimi', 'Shell'],
+  ['opencode', 'bash'], ['pi', 'bash'], ['omp', 'bash'], ['dsh', 'shell_command'],
+  ['gemini', 'run_command'], ['minimax', 'execute_command'], ['zcode', 'shell'],
+]) {
+  test(`inline activity follows the latest group in ${provider}`, async ({ page }, testInfo) => {
+    if (provider === 'claude') {
+      await page.evaluate(() => localStorage.setItem('language', 'zh'));
+      await page.reload();
+      await expect(page.locator('.input-editable')).toBeVisible();
+    } else {
+      await page.locator('.button-area-left .selector-button').nth(1).click();
+      await page.locator(`[data-provider-id="${provider}"]`).click();
+    }
+    await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', provider);
+    const call = (id: string, tool: string, input: object) => ({
+      type: 'assistant', raw: { uuid: id, message: { content: [{ type: 'tool_use', name: tool, id, input }] } },
+    });
+    const receipt = (id: string, failed = false) => ({
+      type: 'user', raw: { uuid: id + '-result', message: {
+        content: [{ type: 'tool_result', tool_use_id: id, content: failed ? 'Not found' : 'ok', is_error: failed }],
+      } },
+    });
+    const prose = (id: string, text: string) => ({
+      type: 'assistant', raw: { uuid: id, message: { content: [{ type: 'text', text }] } },
+    });
+    const messages = [
+      { type: 'user', content: '检查这两个文件的引用和截图' },
+      prose('start', '我会先确认组件和服务的调用关系，再检查窄栏下的显示效果。'),
+      call('c', name, provider === 'gemini' ? { CommandLine: 'ls src' } : { command: 'ls src' }),
+    ];
+    const publish = () => page.evaluate(data => window.updateMessages?.(JSON.stringify(data)), messages);
+    await page.evaluate(id => {
+      window.setSessionId?.('inline-' + id);
+      window.onStreamStart?.();
+    }, provider);
+    await publish();
+    const summaries = page.locator('.activity-summary');
+    await expect(summaries.first()).toHaveAttribute('aria-expanded', 'true');
+    messages.push(receipt('c', true), call('s', 'WebSearch', { query: 'Vue component props' }), receipt('s'),
+      prose('p', '找到了入口，接下来核对文件路径和预览图。'));
+    await publish();
+    await expect(summaries).toHaveCount(1);
+    await expect(summaries.first()).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.activity-row.error')).toHaveCount(1);
+    await expect(summaries.first()).toHaveText(provider === 'claude' ? '1 条命令 · 1 次搜索' : '1 command · 1 search');
+    messages.push(call('f', 'Read', { file_path: '/src/App.vue' }), receipt('f'),
+      call('j', 'view_file', { AbsolutePath: '/src/Main.java' }), receipt('j'),
+      call('i', 'imageView', { path: '/src/preview.png' }), receipt('i'));
+    await publish();
+    await expect(summaries.first()).toHaveAttribute('aria-expanded', 'false');
+    await expect(summaries.last()).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.activity-file-icon svg')).toHaveCount(3);
+    await expect(page.locator('.activity-row.error')).toHaveCount(0);
+    await summaries.first().press('Enter');
+    await expect(page.locator('.activity-row.error')).toHaveCount(1);
+    await page.locator('.activity-row.error button.activity-toggle').click();
+    await expect(page.locator('.activity-output')).toHaveText('Not found');
+    messages.push(prose('end', '已检查完文件与截图。'));
+    await publish();
+    await page.evaluate(() => window.onStreamEnd?.());
+    await expect(summaries.first()).toHaveAttribute('aria-expanded', 'true');
+    await expect(summaries.last()).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.activity-row.pending')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (provider === 'claude') await page.screenshot({ path: testInfo.outputPath('inline.png'), animations: 'disabled' });
+    // Re-open the same transcript in a different session. User overrides
+    // should not follow identical call IDs into that session.
+    await page.evaluate(({ provider, messages }) => {
+      window.clearMessages?.();
+      window.setSessionId?.('history-' + provider);
+      window.updateMessages?.(JSON.stringify(messages));
+    }, { provider, messages });
+    await expect(summaries).toHaveCount(2);
+    await expect(summaries.first()).toHaveAttribute('aria-expanded', 'false');
+    await expect(summaries.last()).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.activity-row .activity-label')).toHaveText(['App.vue', 'Main.java', 'preview.png']);
+    if (provider === 'claude') await page.screenshot({ path: testInfo.outputPath('restored.png'), animations: 'disabled' });
+    expect(await sentMessages(page)).toEqual([]);
+  });
+}
+
+test('bottom requests share one keyboard owner and preserve the answer, permissions and plan feedback', async ({ page }) => {
+  await page.evaluate(() => {
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Update the checkout' },
+      { type: 'assistant', content: 'Checking the display rules.' },
+    ]));
+    window.showAskUserQuestionDialog?.(JSON.stringify({ requestId: 'q1', toolName: 'AskUserQuestion', dialogToken: 'q1-token',
+      questions: [{ question: 'What should checkout show?', multiSelect: false, options: [{ label: 'Total', description: 'Final price' }] }] }));
+  });
+  const question = page.locator('.ask-user-question-dialog');
+  await expect(question).toBeVisible();
+  await question.locator('textarea').fill('Savings and total');
+  await page.evaluate(() => {
+    window.showPermissionDialog?.(JSON.stringify({ channelId: 'p1', toolName: 'Edit', dialogToken: 'permission-token',
+      inputs: { file_path: 'src/cart.less', old_string: 'color: grey', new_string: 'color: green' } }));
+    window.showPlanApprovalDialog?.(JSON.stringify({ requestId: 'a1', toolName: 'ExitPlanMode', dialogToken: 'plan-token',
+      plan: '## Checkout\n1. Update prices\n2. Verify totals' }));
+  });
+  await expect(page.locator('.permission-dialog-overlay')).toHaveCount(1);
+  const pending = page.locator('.request-pending');
+  await expect(pending).toHaveAttribute('aria-expanded', 'true');
+  await expect(pending).toContainText('Queued: 2');
+  await pending.click();
+  await expect(page.locator('.input-editable')).toBeVisible();
+  await expect(pending).toHaveAttribute('aria-expanded', 'false');
+  await question.locator('.collapse-toggle-button').click();
+  await expect(question.locator('textarea')).toHaveValue('Savings and total');
+  await question.locator('.action-button.primary').click();
+  const permission = page.locator('.permission-dialog-v3');
+  await expect(permission).toBeVisible();
+  await expect(permission.locator('.review-file')).toHaveText('src/cart.less');
+  await expect(permission).toContainText('color: green');
+  await expect(permission).not.toContainText('old_string');
+  await permission.locator('.decision-collapse').click();
+  await page.keyboard.press('1');
+  await expect(page.locator('.permission-restore')).toBeVisible();
+  await page.locator('.permission-restore').click();
+  await permission.locator('.permission-dialog-v3-option').last().click();
+  const plan = page.locator('.plan-approval-dialog');
+  await expect(plan).toBeVisible();
+  await plan.locator('.action-buttons-right .secondary').click();
+  await plan.locator('textarea').fill('Please add a zero-total case.');
+  await plan.locator('.collapse-button').click();
+  await page.keyboard.press('Enter');
+  await page.locator('.plan-approval-dialog-collapsed .expand-button').click();
+  await expect(plan.locator('textarea')).toHaveValue('Please add a zero-total case.');
+  await page.evaluate(() => {
+    const send = window.sendToJava;
+    window.sendToJava = message => {
+      if (!message.startsWith('plan_approval_response:')) return send?.(message);
+      window.sendToJava = send;
+      return false;
+    };
+  });
+  await plan.locator('.primary').click();
+  await expect(plan.locator('textarea')).toHaveValue('Please add a zero-total case.');
+  await expect(page.locator('.request-records details')).toHaveCount(2);
+  await plan.locator('.primary').click();
+  await expect(page.locator('.permission-dialog-overlay')).toHaveCount(0);
+  await expect(pending).toHaveCount(0);
+  await expect(page.locator('.request-records details')).toHaveCount(3);
+  await expect(page.locator('.input-editable')).toBeVisible();
+  const results = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(m => /^(plan_approval_response|permission_decision|ask_user_question_response):/.test(m))
+    .map(m => JSON.parse(m.slice(m.indexOf(':') + 1))));
+  expect(results).toHaveLength(3);
+  expect(results[0]).toMatchObject({ requestId: 'q1', answers: { 'What should checkout show?': 'Savings and total' } });
+  expect(results[1]).toMatchObject({ channelId: 'p1', allow: false });
+  expect(results[2]).toMatchObject({ requestId: 'a1', approved: false, message: 'Please add a zero-total case.' });
+});
+
+test('keys typed for the chat input do not answer the request sheet that hides it', async ({ page }) => {
+  await page.locator('.input-editable').click();
+  await page.keyboard.type('draft');
+  await page.evaluate(() => window.showPermissionDialog?.(JSON.stringify({
+    channelId: 'typed', dialogToken: 'typed-token', toolName: 'Bash', inputs: { command: 'rm -rf build' },
+  })));
+  const sheet = page.locator('.permission-dialog-v3');
+  await expect(sheet).toBeVisible();
+  await expect(page.locator('.input-editable')).toBeHidden();
+  const decisions = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('permission_decision:')).length);
+  for (const key of ['1', 'Enter', 'Escape']) await page.keyboard.press(key);
+  await expect(sheet).toBeVisible();
+  expect(await decisions()).toBe(0);
+  await sheet.locator('.permission-dialog-v3-title').click();
+  await page.keyboard.press('Enter');
+  await expect.poll(decisions).toBe(1);
+});
+
+test('bottom requests mark expired approvals separately and keep decisions in their own session', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId?.('checkout');
+    window.updateMessages?.(JSON.stringify([{ type: 'assistant', content: 'Review the change.' }]));
+    window.showPermissionDialog?.(JSON.stringify({
+      channelId: 'edit', dialogToken: 'expired-edit', toolName: 'Edit',
+      deadlineMs: Date.now() - 1000, inputs: { file_path: 'src/price.ts' },
+    }));
+  });
+  const receipts = page.locator('.request-records details');
+  await expect(receipts.locator('summary')).toContainText('Timed out');
+  await expect(page.locator('.permission-dialog-v3')).toHaveCount(0);
+  await page.evaluate(() => window.showPermissionDialog?.(JSON.stringify({
+    channelId: 'edit', dialogToken: 'new-edit', toolName: 'Edit', inputs: { file_path: 'src/price.ts' },
+  })));
+  const options = page.locator('.permission-dialog-v3-option');
+  await options.first().focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(options.nth(1)).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await expect(receipts).toHaveCount(2);
+  const decisions = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('permission_decision:'))
+    .map(message => JSON.parse(message.slice(message.indexOf(':') + 1))));
+  expect(decisions).toMatchObject([
+    { dialogToken: 'expired-edit', allow: false },
+    { dialogToken: 'new-edit', allow: true, remember: false },
+  ]);
+  await page.evaluate(() => window.setSessionId?.('other'));
+  await expect(receipts).toHaveCount(0);
 });

@@ -1,721 +1,309 @@
-/* History Item Styles */
-.history-item {
-    padding: 16px 24px;
-    border-bottom: 1px solid var(--color-history-border);
-    cursor: pointer;
-    transition: background-color 0.2s;
-    overflow: hidden;
-    box-sizing: border-box;
-    position: relative;
-}
-
-.history-item:hover {
-    background-color: var(--color-history-hover);
-}
-
-.history-item.selection-mode {
-    cursor: default;
-}
-
-.history-item.selection-mode.selected {
-    background-color: color-mix(in srgb, var(--accent-primary) 10%, transparent);
-}
-
-.history-item-header {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 6px;
-    align-items: center;
-}
-
-.history-item-title {
-    font-weight: 600;
-    color: var(--text-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+// History is a single scroll region between the search controls and summary.
+.history-view {
+    --history-muted: color-mix(in srgb, var(--text-secondary) 29%, var(--text-tertiary));
+    --history-accent: color-mix(in srgb, var(--accent-secondary) 78%, var(--text-secondary));
+    --history-inset: 18px;
     flex: 1;
-    margin-right: 16px;
-}
-
-.history-item-time {
-    font-size: 12px;
-    color: var(--text-tertiary);
-    white-space: nowrap;
-}
-
-.history-item-meta {
+    min-height: 0;
     display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--text-tertiary);
+    flex-direction: column;
+    container-type: inline-size;
+    background: var(--bg-chat);
+    color: var(--text-secondary);
+
+    button, .history-sort, .history-entry-filter {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        background: none;
+        color: inherit;
+        border: 0;
+        border-radius: 6px;
+        cursor: pointer;
+        font: inherit;
+        white-space: nowrap;
+    }
+    button:enabled:hover, .history-entry-filter:hover, .history-sort:hover {
+        background: var(--bg-hover);
+        color: var(--text-secondary);
+    }
+    button:disabled { cursor: default; opacity: .48; }
+    :focus-visible, .history-sort:focus-within, .history-entry-filter:focus-within {
+        outline: 2px solid var(--accent-secondary);
+        outline-offset: -2px;
+    }
+    .codicon { flex: none; }
 }
 
-.history-meta-dot {
-    color: var(--text-tertiary);
-    opacity: 0.5;
-}
-
-.history-filesize-large {
-    color: #ff9500;
-    font-weight: 500;
-}
-
-/* 历史记录头部样式 */
 .history-header {
-    padding: 16px 24px;
-    border-bottom: 1px solid var(--border-secondary);
-    flex-shrink: 0;
+    padding: 12px var(--history-inset) 0;
+    font-size: 13px;
+}
+.history-header-main, .history-header-actions, .history-tabs, .history-search-row,
+.history-search-container, .history-item-header, .history-item-bottom, .history-footer,
+.history-title-edit-mode, .history-item-meta, .history-item-title {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 16px;
+    min-width: 0;
 }
 
 .history-header-main {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex: 1;
-    min-width: 0;
-}
+    gap: 7px;
+    padding-bottom: 12px;
 
-.history-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
+    h2, .history-selection-summary {
+        font-size: 18px;
+        font-weight: 600;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    .history-selection-summary { font-size: 13px; }
+    .back-button { margin-left: -6px; padding: 0; width: 28px; height: 30px; flex: none; }
+    .back-button .codicon { font-size: 18px; }
 }
-
-.history-info {
+.history-count {
     font-size: 12px;
-    color: var(--text-tertiary);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    padding: 2px 7px;
+    border-radius: 7px;
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.history-header-actions { margin-left: auto; gap: 3px; flex: none; }
+.history-view {
+    .history-toolbar-btn, .history-deep-search-btn {
+        color: var(--text-primary);
+        min-width: 29px;
+        height: 29px;
+        padding: 0 6px;
+    }
+    .history-toolbar-danger, .history-toolbar-danger:enabled:hover { color: var(--color-error); }
 }
 
-.history-selection-summary {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--accent-primary);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.history-toolbar-btn,
-.history-deep-search-btn {
-    background: transparent;
+.history-search-row { gap: 8px; }
+.history-search-container, .history-view .history-entry-filter, .history-title-input {
     border: 1px solid var(--border-secondary);
-    color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 14px;
-    padding: 6px 8px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-    gap: 6px;
-    min-height: 30px;
-
-    .codicon {
-        font-size: 14px;
-    }
-
-    &:hover:not(:disabled) {
-        background-color: rgba(10, 132, 255, 0.1);
-        border-color: #0a84ff;
-        color: #0a84ff;
-    }
-
-    &:active:not(:disabled) {
-        transform: scale(0.95);
-        background-color: rgba(10, 132, 255, 0.2);
-    }
-
-    &:disabled {
-        cursor: not-allowed;
-        opacity: 0.7;
-    }
+    border-radius: 7px;
+    background: var(--bg-secondary);
+    height: 35px;
+    padding: 0 10px;
+    color: var(--history-muted);
 }
-
-.history-toolbar-btn {
-    span:not(.codicon) {
-        font-size: 12px;
+.history-search-container {
+    flex: 1;
+    gap: 8px;
+    &:focus-within { border-color: var(--accent-secondary); }
+    kbd {
+        padding: 1px 4px;
+        border: 1px solid var(--border-secondary);
+        border-radius: 4px;
+        font: inherit;
+        font-size: 11px;
         white-space: nowrap;
     }
-
-    &.history-toolbar-danger:hover:not(:disabled) {
-        background-color: rgba(255, 59, 48, 0.15);
-        border-color: #ff3b30;
-        color: #ff3b30;
-    }
 }
-
-/* 深度搜索按钮样式 */
-.history-deep-search-btn {
-    &.searching {
-        color: #0a84ff;
-        border-color: #0a84ff;
-    }
-}
-
-/* 搜索容器样式 */
-.history-search-container {
-    position: relative;
-    min-width: 200px;
-    max-width: 300px;
-}
-
-/* 搜索框样式 */
 .history-search-input {
-    width: 100%;
-    padding: 6px 32px 6px 12px;
-    font-size: 12px;
-    border: 1px solid var(--border-secondary);
-    border-radius: 4px;
-    background-color: var(--bg-primary);
-    color: var(--text-primary);
-    outline: none;
-    transition: border-color 0.2s;
-
-    &:focus {
-        border-color: #0a84ff !important;
-        box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.15);
-    }
-
-    &::placeholder {
-        color: var(--text-placeholder);
-    }
-}
-
-/* 搜索图标样式 */
-.history-search-icon {
-    position: absolute;
-    right: 10px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--text-tertiary);
-    pointer-events: none;
-}
-
-.history-selection-checkbox-wrapper {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    margin-right: 12px;
-    flex-shrink: 0;
-}
-
-.history-selection-checkbox {
-    width: 16px;
-    height: 16px;
-    margin: 0;
-    accent-color: var(--accent-primary);
-    cursor: pointer;
-}
-
-/* 删除按钮样式 */
-.history-delete-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 14px;
-    padding: 6px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0; /* 默认隐藏 */
-    line-height: 1;
-
-    .codicon {
-        font-size: 14px;
-        pointer-events: none;
-    }
-}
-
-/* 收藏按钮样式 */
-.history-favorite-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 14px;
-    padding: 6px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0; /* 默认隐藏 */
-    line-height: 1;
-
-    .codicon {
-        font-size: 14px;
-        pointer-events: none;
-    }
-
-    /* 已收藏状态：始终显示金色星标 */
-    &.favorited {
-        opacity: 1;
-        color: #ffb638; /* 金色 */
-    }
-}
-
-/* 导出按钮样式 */
-.history-export-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 14px;
-    padding: 6px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0; /* 默认隐藏 */
-    line-height: 1;
-
-    .codicon {
-        font-size: 14px;
-        pointer-events: none;
-    }
-}
-
-/* 操作按钮容器：绝对定位浮层（贴右下、对齐 meta 行），不占据文档流空间，悬停时显示 */
-.history-action-buttons {
-    position: absolute;
-    bottom: 10px;
-    right: 16px;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    visibility: hidden;
-    opacity: 0;
-    transition: opacity 0.15s ease;
-}
-
-.history-action-buttons.has-favorite {
-    visibility: visible;
-    opacity: 1;
-}
-
-.history-item:not(:hover) .history-action-buttons.has-favorite .history-edit-btn,
-.history-item:not(:hover) .history-action-buttons.has-favorite .history-export-btn,
-.history-item:not(:hover) .history-action-buttons.has-favorite .history-delete-btn,
-.history-item:not(:hover) .history-action-buttons.has-favorite .history-regenerate-btn:not(.is-loading) {
-    visibility: hidden;
-    opacity: 0;
-}
-
-/* 正在重新生成标题时按钮组保持可见，loading 动画不能因鼠标移开而消失 */
-.history-action-buttons.has-regenerating {
-    visibility: visible;
-    opacity: 1;
-}
-
-.history-item:hover .history-action-buttons {
-    visibility: visible;
-    opacity: 1;
-}
-
-.history-item:hover .history-delete-btn,
-.history-item:hover .history-export-btn,
-.history-item:hover .history-favorite-btn,
-.history-item:hover .history-edit-btn,
-.history-item:hover .history-regenerate-btn,
-.history-item:hover .history-copy-id-btn {
-    opacity: 1; /* 鼠标悬停时显示 */
-}
-
-.history-favorite-btn:hover {
-    background-color: rgba(255, 182, 56, 0.15);
-    color: #ffb638; /* 金色表示收藏操作 */
-}
-
-.history-favorite-btn:active {
-    transform: scale(0.92);
-    background-color: rgba(255, 182, 56, 0.25);
-}
-
-.history-export-btn:hover {
-    background-color: rgba(10, 132, 255, 0.15);
-    color: #0a84ff; /* 蓝色表示导出操作 */
-}
-
-.history-export-btn:active {
-    transform: scale(0.92);
-    background-color: rgba(10, 132, 255, 0.25);
-}
-
-.history-delete-btn:hover {
-    background-color: rgba(255, 59, 48, 0.15);
-    color: #ff3b30; /* 红色表示删除操作 */
-}
-
-.history-delete-btn:active {
-    transform: scale(0.92);
-    background-color: rgba(255, 59, 48, 0.25);
-}
-
-/* 编辑按钮样式 */
-.history-edit-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 14px;
-    padding: 6px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0; /* 默认隐藏 */
-    line-height: 1;
-
-    .codicon {
-        font-size: 14px;
-        pointer-events: none;
-    }
-}
-
-.history-item:hover .history-edit-btn {
-    opacity: 1; /* 鼠标悬停时显示 */
-}
-
-.history-edit-btn:hover {
-    background-color: rgba(10, 132, 255, 0.15);
-    color: #0a84ff; /* 蓝色表示编辑操作 */
-}
-
-.history-edit-btn:active {
-    transform: scale(0.92);
-    background-color: rgba(10, 132, 255, 0.25);
-}
-
-/* AI 重新生成标题按钮样式 */
-.history-regenerate-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 14px;
-    padding: 6px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0; /* 默认隐藏 */
-    line-height: 1;
-
-    .codicon {
-        font-size: 14px;
-        pointer-events: none;
-    }
-
-    &:disabled {
-        cursor: default;
-    }
-}
-
-.history-item:hover .history-regenerate-btn {
-    opacity: 1; /* 鼠标悬停时显示 */
-}
-
-.history-regenerate-btn.is-loading {
-    opacity: 1;
-    visibility: visible;
-    color: #30d158; /* 绿色表示生成中 */
-}
-
-.history-regenerate-btn:not(:disabled):hover {
-    background-color: rgba(48, 209, 88, 0.15);
-    color: #30d158; /* 绿色表示 AI 生成操作 */
-}
-
-.history-regenerate-btn:not(:disabled):active {
-    transform: scale(0.92);
-    background-color: rgba(48, 209, 88, 0.25);
-}
-
-/* 标题编辑模式样式 */
-.history-title-edit-mode {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+    font: inherit;
+    background: none;
+    border: 0;
+    color: var(--text-secondary);
+    height: 100%;
+    min-width: 0;
     flex: 1;
-    margin-right: 16px;
+    &::placeholder { color: var(--history-muted); }
+    &:focus-visible { outline: 0; }
+}
+.history-tabs {
+    margin-top: 5px;
+    height: 42px;
+    gap: 16px;
+    border-bottom: 1px solid var(--border-primary);
+    color: var(--history-muted);
+    button {
+        height: 100%;
+        border-radius: 0;
+        min-width: 0;
+        overflow: hidden;
+        font-weight: 500;
+        &:enabled:hover { background: none; }
+        &[aria-pressed=true] { color: var(--history-accent); box-shadow: 0 2px var(--history-accent); }
+    }
+    .codicon { font-size: 14px; }
+}
+.history-view {
+    .history-sort, .history-entry-filter {
+        position: relative;
+        margin-left: auto;
+        font-size: 12px;
+        min-width: 0;
+        max-width: 48%;
+        span:not(.codicon) { overflow: hidden; text-overflow: ellipsis; }
+        select {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            cursor: pointer;
+            opacity: 0;
+        }
+        &[data-filtered=true] { color: var(--history-accent); border-color: currentColor; }
+    }
+    .history-sort { padding: 5px 2px; }
 }
 
-/* 标题输入框样式 */
+.history-list {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    overflow-anchor: none;
+    scrollbar-gutter: stable;
+}
+.history-view .history-group {
+    justify-content: flex-start;
+    color: var(--history-muted);
+    width: 100%;
+    height: 100%;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px var(--history-inset) 0 calc(var(--history-inset) - 2px);
+    .codicon { font-size: 14px; }
+    .history-group-count { font-size: 11px; font-weight: 400; }
+    &::after {
+        content: '';
+        flex: 1;
+        margin-left: 6px;
+        height: 1px;
+        background: var(--border-primary);
+    }
+    &:enabled:hover { background: none; }
+}
+
+.history-item {
+    height: 100%;
+    padding: 9px 10px;
+    margin: 0 2px 0 calc(var(--history-inset) - 10px);
+    border-radius: 8px;
+    cursor: pointer;
+
+    &:hover, &:has(.history-more[data-popup-open]) {
+        background: var(--color-history-hover, var(--bg-secondary));
+    }
+    &.active:not(.selection-mode), &.selected {
+        background: color-mix(in srgb, var(--accent-secondary) 17%, var(--bg-chat));
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-secondary) 40%, transparent);
+    }
+    &.selection-mode:has(input:disabled) { opacity: .58; cursor: default; }
+    &.selection-mode .history-item-bottom { padding-left: 48px; }
+}
+.history-item-header { gap: 8px; height: 22px; }
+.history-item-title {
+    font-size: 14px;
+    font-weight: 550;
+    white-space: nowrap;
+    > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+    &:has(.history-title-edit-mode) { flex: 1; }
+}
+.history-provider-badge, .history-selection-checkbox-wrapper { flex: none; }
+.history-selection-checkbox-wrapper { display: flex; }
+.history-selection-checkbox { width: 15px; height: 15px; accent-color: var(--accent-secondary); }
+.history-item-header .history-star { color: #dda73e; font-size: 13px; }
+.history-item-time {
+    font-size: 12px;
+    white-space: nowrap;
+    margin-left: auto;
+    color: var(--history-muted);
+}
+.history-title-edit-mode {
+    flex: 1;
+    gap: 3px;
+    button { height: 24px; width: 24px; flex: none; }
+}
 .history-title-input {
     flex: 1;
-    padding: 6px 12px;
-    font-size: 14px;
-    font-weight: 600;
-    border: 1px solid #0a84ff;
-    border-radius: 4px;
-    background-color: var(--color-history-hover);
+    min-width: 0;
+    font: inherit;
+    height: 27px;
     color: var(--text-secondary);
-    outline: none;
-    transition: border-color 0.2s;
-
-    &:focus {
-        border-color: #0a84ff;
-        box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.15);
-    }
 }
-
-/* 保存按钮样式 */
-.history-title-save-btn {
-    background: transparent;
-    border: none;
-    color: #30d158; /* 绿色表示保存 */
-    cursor: pointer;
-    font-size: 16px;
-    padding: 6px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-
-    .codicon {
-        font-size: 16px;
-    }
-}
-
-.history-title-save-btn:hover {
-    background-color: rgba(48, 209, 88, 0.15);
-}
-
-.history-title-save-btn:active {
-    transform: scale(0.92);
-    background-color: rgba(48, 209, 88, 0.25);
-}
-
-/* 取消按钮样式 */
-.history-title-cancel-btn {
-    background: transparent;
-    border: none;
-    color: #ff3b30; /* 红色表示取消 */
-    cursor: pointer;
-    font-size: 16px;
-    padding: 6px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-
-    .codicon {
-        font-size: 16px;
-    }
-}
-
-.history-title-cancel-btn:hover {
-    background-color: rgba(255, 59, 48, 0.15);
-}
-
-.history-title-cancel-btn:active {
-    transform: scale(0.92);
-    background-color: rgba(255, 59, 48, 0.25);
-}
-
-/* Session ID container styles */
-.history-session-id-container {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-}
-
-/* Session ID text styles */
-.history-session-id {
-    font-family: var(--idea-editor-font-family, monospace);
-    color: var(--text-tertiary);
+.history-item-bottom { height: 25px; gap: 5px; padding-left: 25px; }
+.history-item-meta {
+    flex: 1;
+    color: var(--history-muted);
     font-size: 12px;
-}
-
-/* Copy session ID button styles */
-.history-copy-id-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 12px;
-    padding: 2px 4px;
-    border-radius: 3px;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0; /* Hidden by default */
-    line-height: 1;
-
-    .codicon {
-        font-size: 12px;
-        pointer-events: none;
-    }
-}
-
-.history-copy-id-btn:hover {
-    background-color: color-mix(in srgb, var(--accent-primary) 15%, transparent);
-    color: var(--accent-primary);
-}
-
-.history-copy-id-btn:active {
-    transform: scale(0.92);
-    background-color: color-mix(in srgb, var(--accent-primary) 25%, transparent);
-}
-
-/* Copied state styles */
-.history-copy-id-btn.copied {
-    opacity: 1;
-    color: var(--color-success);
-}
-
-.history-copy-id-btn.copied:hover {
-    background-color: color-mix(in srgb, var(--color-success) 15%, transparent);
-}
-
-/* Failed state styles */
-.history-copy-id-btn.failed {
-    opacity: 1;
-    color: var(--color-error);
-}
-
-.history-copy-id-btn.failed:hover {
-    background-color: color-mix(in srgb, var(--color-error) 15%, transparent);
-}
-
-/* Entrypoint badge styles - generic base style */
-.history-entrypoint-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border: 1px solid;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 1;
-
-    .codicon {
-        font-size: 12px;
-    }
-}
-
-/* SDK-CLI badge (orange) */
-.history-entrypoint-badge.history-entrypoint-sdk-cli {
-    background-color: var(--color-entrypoint-sdk-bg);
-    border-color: var(--color-entrypoint-sdk-border);
-    color: var(--color-entrypoint-sdk-text);
-}
-
-/* VS Code badge (purple) */
-.history-entrypoint-badge.history-entrypoint-claude-vscode {
-    background-color: var(--color-entrypoint-vscode-bg);
-    border-color: var(--color-entrypoint-vscode-border);
-    color: var(--color-entrypoint-vscode-text);
-}
-
-/* Fallback for unknown entrypoints (gray) */
-.history-entrypoint-badge:not(.history-entrypoint-sdk-cli):not(.history-entrypoint-claude-vscode) {
-    background-color: var(--color-entrypoint-unknown-bg);
-    border-color: var(--color-entrypoint-unknown-border);
-    color: var(--color-entrypoint-unknown-text);
-}
-
-/* Convert to CLI button styles - generic */
-.history-convert-btn {
-    background: transparent;
-    border: 1px solid;
-    cursor: pointer;
-    font-size: 11px;
-    font-weight: 500;
-    padding: 4px 10px;
-    border-radius: 4px;
-    transition: all 0.2s;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    line-height: 1;
     white-space: nowrap;
-    margin-left: 4px;
-
-    .codicon {
-        font-size: 12px;
+    overflow: hidden;
+    > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
-
-    &:hover {
-        transform: translateY(-1px);
+    > span + span::before {
+        content: '·';
+        margin: 0 7px;
     }
-
-    &:active {
-        transform: translateY(0) scale(0.96);
-    }
+    .history-cwd { flex: 1; }
+    .history-current { color: var(--history-accent); }
+}
+.history-action-buttons {
+    flex: none;
+    margin-right: -5px;
+    .history-more { width: 27px; height: 23px; color: var(--history-muted); }
+    .history-more[data-popup-open] { background: var(--bg-hover); }
 }
 
-/* SDK-CLI convert button (blue) */
-.history-convert-btn.history-convert-sdk-cli {
-    border-color: var(--color-convert-sdk-border);
-    color: var(--color-convert-sdk-text);
-
-    &:hover {
-        background-color: var(--color-convert-sdk-hover-bg);
-        border-color: var(--color-convert-sdk-hover-border);
+.history-menu-position { z-index: 1000; }
+.history-menu {
+    width: min(225px, var(--available-width));
+    max-height: var(--available-height);
+    overflow: auto;
+    padding: 5px;
+    outline: 0;
+    border: 1px solid var(--border-secondary);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.27);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 13px;
+    [role=menuitem] {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 7px 9px;
+        cursor: pointer;
+        border-radius: 5px;
+        outline: 0;
+        overflow-wrap: anywhere;
+        &[data-highlighted] { background: var(--bg-hover); }
+        &[data-disabled] { cursor: default; opacity: .5; }
     }
-
-    &:active {
-        background-color: var(--color-convert-sdk-active-bg);
-    }
+    [role=separator] { height: 1px; margin: 4px; background: var(--border-secondary); }
+    .history-delete-btn { color: var(--color-error); }
+    code { margin-left: auto; color: var(--text-primary); font-size: 11px; }
+    .codicon { font-size: 15px; }
 }
 
-/* VS Code convert button (purple) */
-.history-convert-btn.history-convert-claude-vscode {
-    border-color: var(--color-convert-vscode-border);
-    color: var(--color-convert-vscode-text);
-
-    &:hover {
-        background-color: var(--color-convert-vscode-hover-bg);
-        border-color: var(--color-convert-vscode-hover-border);
-    }
-
-    &:active {
-        background-color: var(--color-convert-vscode-active-bg);
-    }
+.history-footer {
+    justify-content: space-between;
+    flex: none;
+    min-height: 34px;
+    font-size: 12px;
+    color: var(--history-muted);
+    padding: 3px var(--history-inset);
+    border-top: 1px solid var(--border-primary);
+    .history-toolbar-btn { color: var(--history-accent); }
 }
 
-/* Fallback convert button (gray) */
-.history-convert-btn:not(.history-convert-sdk-cli):not(.history-convert-claude-vscode) {
-    border-color: var(--color-convert-unknown-border);
-    color: var(--color-convert-unknown-text);
-
-    &:hover {
-        background-color: var(--color-convert-unknown-hover-bg);
-        border-color: var(--color-convert-unknown-hover-border);
-    }
-
-    &:active {
-        background-color: var(--color-convert-unknown-active-bg);
-    }
+@container (max-width: 400px) {
+    .history-header, .history-footer, .history-list { --history-inset: 13px; }
+    .history-tabs { gap: 11px; }
+    .history-item { padding-inline: 8px; }
+    .history-item-meta { font-size: 11.5px; }
+    .history-item-meta > span + span::before { margin: 0 5px; }
+    .history-header-actions .history-toolbar-btn span:not(.codicon) { display: none; }
+    .history-header-actions .history-toolbar-btn:first-child span:not(.codicon) { display: inline; }
+}
+@container (max-width: 330px) {
+    .history-header-actions .history-toolbar-btn:first-child span:not(.codicon) { display: none; }
+    .history-current, .history-search-container kbd { display: none; }
 }

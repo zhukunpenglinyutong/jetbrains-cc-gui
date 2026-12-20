@@ -869,7 +869,7 @@ test('Integration: reader disposes a still-live runtime when the stream ends int
  * inject the pending steer exactly when [MESSAGE_START] is logged — i.e. after
  * the reset, the same point a real steerMessagePersistent would inject it.
  */
-async function runTurnWithSteerScript({ pendingSteers, script }) {
+async function runTurnWithSteerScript({ pendingSteers, script, sessionId = 'sess-d6' }) {
   const logLines = [];
   const events = [];
   const originalLog = console.log;
@@ -897,11 +897,13 @@ async function runTurnWithSteerScript({ pendingSteers, script }) {
 
   try {
     const context = await __testing.buildRequestContext(
-      { sessionId: 'sess-d6', runtimeSessionEpoch: 'epoch-d6', cwd: process.cwd(), message: 'go' },
+      { sessionId, runtimeSessionEpoch: 'epoch-d6', cwd: process.cwd(), message: 'go' },
       false,
       { settings: { env: {} } }
     );
     const runtime = await __testing.acquireRuntime(context);
+    // New-session cases exercise publication without starting a title request.
+    runtime.titleGenerationAttempted = true;
     runtimeUnderTest = runtime;
     await __testing.executeTurn(runtime, context);
     return { logLines, events, runtime, query, windowAtStart };
@@ -943,6 +945,84 @@ test('D6: executeTurn opens the steer window and settles a matching source_uuid 
   assert.equal(foldRaw, undefined, 'the folded queued_command must never reach [MESSAGE]');
 });
 
+test('D6: a command_lifecycle started frame folds a mid-turn steer without waiting for the result', async () => {
+  const pending = new Map([['steer-uuid-d6', { steerId: 'attempt-d6', steerUuid: 'steer-uuid-d6' }]]);
+  const { logLines, events, runtime } = await runTurnWithSteerScript({
+    pendingSteers: pending,
+    script: [
+      { type: 'command_lifecycle', state: 'queued', command_uuid: 'steer-uuid-d6' },
+      { type: 'command_lifecycle', state: 'started', command_uuid: 'steer-uuid-d6' },
+      RESULT_OK,
+    ],
+  });
+
+  assert.equal(runtime.pendingSteers.size, 0, 'folded steer must leave pending');
+  const folds = events.filter(e => e.event === 'steer_result' && e.status === 'folded');
+  assert.equal(folds.length, 1, 'exactly one folded receipt');
+  assert.equal(folds[0].steerId, 'attempt-d6');
+  assert.equal(folds[0].steerUuid, 'steer-uuid-d6');
+  assert.equal(folds[0].atResult, false, 'mid-turn absorption confirms before the result');
+  assert.equal(folds[0].id, undefined, 'receipt must be process-level, not request-tagged');
+  // The consumed lifecycle frame never reaches the host as a transcript line.
+  assert.equal(logLines.some(args => args[0] === '[MESSAGE]' && String(args[1]).includes('command_lifecycle')), false);
+});
+
+test('a result-only session ID routes a buffered receipt without an init frame', async () => {
+  const { events, logLines } = await runTurnWithSteerScript({
+    sessionId: '',
+    pendingSteers: new Map([['uuid', { steerId: 'attempt' }]]),
+    script: [
+      { type: 'command_lifecycle', state: 'started', command_uuid: 'uuid' },
+      { ...RESULT_OK, session_id: 'new-session' },
+    ],
+  });
+  assert.deepEqual(logLines.filter(args => args[0] === '[SESSION_ID]'), [['[SESSION_ID]', 'new-session']]);
+  assert.deepEqual(events.filter(e => e.event === 'steer_result').map(e => [e.sessionId, e.status]),
+    [['new-session', 'folded']]);
+});
+
+test('a reader ahead of the foreground consumer settles steer evidence in CLI order', async () => {
+  const ctl = createControlledQuery();
+  const runtime = {
+    closed: false, sessionId: 'session', runtimeSessionEpoch: 'epoch',
+    turnSink: createTurnSink(), query: ctl.query, inputStream: { done() {} },
+    pendingSteers: new Map(['started', 'listed'].map(id => [id, { steerId: id }])),
+  };
+  const capture = captureInterTurnEvents();
+  const reader = startPerpetualReader(runtime);
+  try {
+    ctl.deliver({ type: 'command_lifecycle', state: 'started', command_uuid: 'started' });
+    ctl.deliver({ ...RESULT_OK, user_message_uuids: ['listed'] });
+    for (const id of ['started', 'listed']) {
+      ctl.deliver({ type: 'command_lifecycle', state: 'cancelled', command_uuid: id });
+    }
+    ctl.end();
+    await reader;
+    const receipts = capture.list.filter(e => e.event === 'steer_result');
+    assert.deepEqual(receipts.map(e => [e.steerId, e.status, e.atResult]), [
+      ['started', 'folded', false], ['listed', 'folded', true],
+    ]);
+    assert.equal((await runtime.turnSink.take()).value.type, 'result');
+  } finally {
+    capture.restore();
+  }
+});
+
+test('mixed lifecycle and attachment signals never duplicate a steer in the transcript', async () => {
+  const uuid = 'steer-uuid-d6';
+  const { logLines, events } = await runTurnWithSteerScript({
+    pendingSteers: new Map([[uuid, { steerId: 'attempt-d6', steerUuid: uuid }]]),
+    script: [
+      { type: 'command_lifecycle', state: 'started', command_uuid: uuid },
+      foldAttachmentMsg(uuid),
+      { ...RESULT_OK, user_message_uuids: [uuid] },
+    ],
+  });
+
+  assert.deepEqual(events.filter(e => e.event === 'steer_result').map(e => e.status), ['folded']);
+  assert.equal(logLines.some(args => args[0] === '[MESSAGE]' && String(args[1]).includes('queued_command')), false);
+});
+
 test('D6: a non-matching queued_command attachment is emitted as a normal [MESSAGE]', async () => {
   const pending = new Map([['steer-uuid-d6', { steerId: 'attempt-d6', steerUuid: 'steer-uuid-d6' }]]);
   const { logLines, events } = await runTurnWithSteerScript({
@@ -954,14 +1034,50 @@ test('D6: a non-matching queued_command attachment is emitted as a normal [MESSA
   const attachmentTag = messageTags.find(args => String(args[1]).includes('queued_command'));
   assert.ok(attachmentTag, 'a non-steer attachment must still be output');
   assert.equal(JSON.parse(attachmentTag[1]).attachment.source_uuid, 'foreign-uuid');
-  // A foreign source_uuid must never fold THIS attachment. The still-pending
-  // steer is settled at result time: cancel is unavailable/refused, which
-  // means the CLI already took the steer, so it is reported as a result-time
-  // fold attributed to OUR steer uuid (never a false undelivered, which used
-  // to invite a double run).
-  const folds = events.filter(e => e.event === 'steer_result' && e.status === 'folded');
-  assert.ok(folds.every(e => e.steerUuid === 'steer-uuid-d6'),
-    'a fold must carry the pending steer uuid, never a foreign attachment uuid');
+  assert.equal(events.some(e => e.event === 'steer_result' && e.status === 'folded'), false);
+});
+
+test('a late steer with an empty queue cannot close the next ordinary question', { timeout: 5000 }, async () => {
+  const events = captureInterTurnEvents();
+  let query;
+  __testing.setQueryFn(args => {
+    query = createScriptedQuery(args);
+    query.cancelAsyncMessage = async () => false;
+    return query;
+  });
+  try {
+    const context = await __testing.buildRequestContext(
+      { sessionId: 'late-steer', runtimeSessionEpoch: 'epoch', cwd: process.cwd(), message: 'A' },
+      false, { settings: { env: {} } }
+    );
+    const runtime = await __testing.acquireRuntime(context);
+    const first = __testing.executeTurn(runtime, context);
+    await query.waitForInput();
+    runtime.pendingSteers.set('b', { steerId: 'steer-b', steerUuid: 'b' });
+    query.channel.enqueue({ ...RESULT_OK, queued_turn_count: 0 });
+    await first;
+
+    const next = __testing.executeTurn(runtime, { ...context, userMessage: { type: 'user', message: 'C' } });
+    await settle();
+    assert.equal(query.inputs.length, 1, 'B has no output yet, but still owns the next result');
+    query.channel.enqueue({ type: 'command_lifecycle', state: 'started', command_uuid: 'b' });
+    query.channel.enqueue({ ...RESULT_OK, origin: { kind: 'task-notification' } });
+    await settle();
+    assert.equal(runtime.turnSink, null);
+    assert.equal(runtime.followUpActive, true, 'an unrelated result cannot release the composer');
+    query.channel.enqueue({ type: 'assistant', message: { content: [{ type: 'text', text: 'Answer B' }] } });
+    query.channel.enqueue({ ...RESULT_OK, user_message_uuids: ['b'] });
+    assert.equal((await query.waitForInput()).message, 'C');
+    assert.equal(runtime.followUpActive, false);
+    assert.deepEqual(events.list.filter(e => e.event === 'steer_result').map(e => e.reason), ['deferred_to_next_turn']);
+    assert.ok(events.list.some(e => e.event === 'inter_turn_message' && JSON.stringify(e).includes('Answer B')));
+    query.channel.enqueue({ ...RESULT_OK, result: 'Answer C' });
+    await next;
+    assert.equal(runtime.followUpSteers.size, 0);
+  } finally {
+    events.restore();
+    await __testing.resetState();
+  }
 });
 
 test('D9: a steer left pending across turns is settled at the next turn start, not silently dropped', async () => {

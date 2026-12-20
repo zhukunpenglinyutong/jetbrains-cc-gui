@@ -10,6 +10,7 @@ import com.github.claudecodegui.settings.SessionSupplierCatalog;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import com.github.claudecodegui.provider.grok.GrokSDKBridge;
 import com.github.claudecodegui.provider.grok.GrokUsageLedger;
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
@@ -50,6 +51,19 @@ public class SessionSendService {
     private final Map<String, MarkerCliBridge> cliBridges;
     private final SessionContextService contextService;
     private final MarkdownReviewPrompt.SessionContext markdownReviewContext = new MarkdownReviewPrompt.SessionContext();
+
+    // Guarded by the message lock. A Stop before dispatch is local to this turn.
+    private static final class PendingSend {
+        final Object owner;
+        CompletableFuture<?> read;
+        boolean cancelled;
+
+        PendingSend(Object owner) {
+            this.owner = owner;
+        }
+    }
+
+    private PendingSend pending;
 
     public SessionSendService(
             Project project,
@@ -117,32 +131,86 @@ public class SessionSendService {
         contextCollector.setAutoOpenFileEnabled(readAutoOpenFileEnabled());
     }
 
+    /** Publish the new turn with its prompt fallback while keeping the first send as the status summary. */
     public Object updateSessionStateForSend(ClaudeSession.Message userMessage, String normalizedInput) {
+        String prompt = userMessage.content != null && !userMessage.content.isEmpty()
+                ? userMessage.content
+                : (normalizedInput != null ? normalizedInput : "");
+        String reviewSummary = MarkdownReviewPrompt.displaySummary(prompt);
+        String text = reviewSummary != null ? reviewSummary : prompt;
+        String promptSummary = text.codePointCount(0, text.length()) > 45 ? text.substring(0, text.offsetByCodePoints(0, 45)) + "..." : text;
         Object turnOwner;
+        boolean firstSend;
         // Fence previous callbacks before publishing the new question and busy state.
-        synchronized (state.getMessageStateLock()) {
-            turnOwner = state.beginTurn();
-            state.addMessage(userMessage);
-            callbackFacade.notifyMessageUpdate(state.getMessages());
-        }
-
-        if (state.getSummary() == null) {
-            String baseSummary = (userMessage.content != null && !userMessage.content.isEmpty())
-                    ? userMessage.content
-                    : normalizedInput;
-            String reviewSummary = MarkdownReviewPrompt.displaySummary(baseSummary);
-            if (reviewSummary != null) {
-                baseSummary = reviewSummary;
+        synchronized (this.state.getMessageStateLock()) {
+            turnOwner = this.state.beginTurn(promptSummary);
+            this.pending = new PendingSend(turnOwner);
+            firstSend = this.state.getSummary() == null;
+            if (firstSend) {
+                this.state.setSummary(promptSummary);
             }
-            String newSummary = baseSummary.length() > 45 ? baseSummary.substring(0, 45) + "..." : baseSummary;
-            state.setSummary(newSummary);
-            callbackFacade.notifySummaryReceived(newSummary);
+            this.state.addMessage(userMessage);
+            this.callbackFacade.notifyMessageUpdate(this.state.getMessages());
         }
 
-        state.updateLastModifiedTime();
-        ClaudeNotifier.setWaiting(project);
-        callbackFacade.notifyStateChange(state.isBusy(), state.isLoading(), state.getError());
+        if (firstSend) {
+            this.callbackFacade.notifySummaryReceived(promptSummary);
+        }
+
+        this.state.updateLastModifiedTime();
+        ClaudeNotifier.setWaiting(this.project);
+        this.callbackFacade.notifyStateChange(this.state.isBusy(), this.state.isLoading(), this.state.getError());
         return turnOwner;
+    }
+
+    boolean canSend(Object owner) {
+        synchronized (state.getMessageStateLock()) {
+            return state.isCurrentTurn(owner) && (pending == null || pending.owner != owner || !pending.cancelled);
+        }
+    }
+
+    void trackEditorRead(Object owner, CompletableFuture<JsonObject> read) {
+        synchronized (state.getMessageStateLock()) {
+            if (pending != null && pending.owner == owner && canSend(owner)) {
+                pending.read = read;
+                state.getExecutionState().bindBackendFuture(state.executionTurnForOwner(owner), read);
+                return;
+            }
+        }
+        read.cancel(false);
+    }
+
+    boolean cancelPendingSend(Object owner) {
+        synchronized (state.getMessageStateLock()) {
+            if (pending == null || pending.owner != owner || !state.isCurrentTurn(owner)) {
+                return false;
+            }
+            pending.cancelled = true;
+            if (pending.read != null) {
+                pending.read.cancel(false);
+                pending.read = null;
+            }
+            return true;
+        }
+    }
+
+    void finishPendingSend(Object owner) {
+        synchronized (state.getMessageStateLock()) {
+            if (pending != null && pending.owner == owner) {
+                pending = null;
+            }
+        }
+    }
+
+    // Race Stop against the handoff after provider-specific setup, without holding the lock during SDK I/O.
+    private boolean claimDispatch(Object owner) {
+        synchronized (state.getMessageStateLock()) {
+            if (!canSend(owner)) {
+                return false;
+            }
+            pending = null;
+            return true;
+        }
     }
 
     public CompletableFuture<Void> sendMessageToProvider(
@@ -297,9 +365,40 @@ public class SessionSendService {
             String requestedOmpApprovalMode, String clientMessageId, JsonObject nativeCodexSettings,
             Boolean requestedClaudeUltracode, Object expectedTurnOwner
     ) {
-        if (!state.isCurrentTurn(expectedTurnOwner)) {
+        TurnSendPreferences preferences = new TurnSendPreferences(
+                requestedPermissionMode,
+                requestedReasoningEffort,
+                requestedCodexFastMode,
+                requestedDshPreset,
+                requestedOmpApprovalMode,
+                clientMessageId,
+                nativeCodexSettings,
+                requestedClaudeUltracode,
+                null
+        );
+        return sendMessageToProvider(channelId, input, attachments, openedFilesJson, externalAgentPrompt,
+                fileTagPaths, preferences, expectedTurnOwner);
+    }
+
+    /** Routes the turn with its captured per-turn preferences and execution owner. */
+    public CompletableFuture<Void> sendMessageToProvider(
+            String channelId, String input, List<ClaudeSession.Attachment> attachments, JsonObject openedFilesJson,
+            String externalAgentPrompt, List<String> fileTagPaths, TurnSendPreferences preferences,
+            Object expectedTurnOwner
+    ) {
+        if (!canSend(expectedTurnOwner)) {
             return CompletableFuture.completedFuture(null);
         }
+        TurnSendPreferences prefs = preferences != null ? preferences : TurnSendPreferences.EMPTY;
+        String requestedPermissionMode = prefs.permissionMode();
+        String requestedReasoningEffort = prefs.reasoningEffort();
+        String requestedCodexFastMode = prefs.codexFastMode();
+        String requestedDshPreset = prefs.dshPreset();
+        String requestedOmpApprovalMode = prefs.ompApprovalMode();
+        String clientMessageId = prefs.clientMessageId();
+        JsonObject nativeCodexSettings = prefs.nativeCodexSettings();
+        Boolean requestedClaudeUltracode = prefs.claudeUltracode();
+        Boolean requestedGeminiSandbox = prefs.geminiSandbox();
         String agentPrompt = externalAgentPrompt;
         if (agentPrompt == null) {
             agentPrompt = getAgentPrompt();
@@ -390,6 +489,10 @@ public class SessionSendService {
             if ("omp".equals(currentProvider) && requestedOmpApprovalMode != null) {
                 state.setOmpApprovalMode(requestedOmpApprovalMode);
             }
+            // A legacy turn requested terminal isolation via the mode before the toggle existed.
+            // An explicit toggle wins over that legacy mode and the tab preference.
+            boolean geminiSandbox = requestedGeminiSandbox != null ? requestedGeminiSandbox
+                    : "sandbox".equals(normalizedRequestedMode) || Boolean.TRUE.equals(state.getGeminiSandbox());
             return sendToCliProvider(
                     currentProvider,
                     channelId,
@@ -401,6 +504,7 @@ public class SessionSendService {
                     normalizedRequestedEffort,
                     effectivePermissionMode,
                     requestedOmpApprovalMode,
+                    geminiSandbox,
                     expectedTurnOwner
             );
         }
@@ -491,7 +595,7 @@ public class SessionSendService {
         if (resolvedMode == null) {
             resolvedMode = "default";
         }
-        if ("sandbox".equals(resolvedMode) && !PROVIDER_GEMINI.equals(provider)) {
+        if ("sandbox".equals(resolvedMode)) {
             return "default";
         }
 
@@ -499,14 +603,16 @@ public class SessionSendService {
                 || "zcode".equals(provider)
                 || (SessionProviderRouter.isCliProvider(provider)
                         && !"omp".equals(provider) && !PROVIDER_GEMINI.equals(provider));
-        boolean isCliProviderWithoutNativeAuto = SessionProviderRouter.isCliProvider(provider);
+        boolean isCliProviderWithoutNativeAuto = SessionProviderRouter.isCliProvider(provider)
+                && !PROVIDER_GEMINI.equals(provider);
         // Grok and ZCode run as full SDK bridges (not MarkerCli providers, so they
         // are absent from CLI_PROVIDER_IDS), but like the headless CLI providers
         // they have no plan-mode equivalent — so plan still downgrades to default.
         // EXCEPT omp, where "plan" is a model role (`omp --model plan`), not Claude
         // plan mode. Codex owns its native collaboration mode in app-server.
-        // Gemini keeps plan: its CLI supports plan/read-only (`agy --mode plan`).
-        // Native auto review is limited to Claude/Codex; Grok retains its
+        // Gemini keeps plan and auto: its CLI natively supports both (`agy --mode plan`,
+        // `agy --mode auto`, and ACP `session/set_mode`).
+        // Native auto review is limited to Claude/Codex/Gemini; Grok retains its
         // existing internal auto-approve alias, while the Webview still hides auto there.
         if (isProviderWithoutPlanMode
                 && "plan".equals(resolvedMode)) {
@@ -608,6 +714,9 @@ public class SessionSendService {
         String configuredModel = codexSDKBridge.hasSessionSupplier() && !SessionSupplierCatalog.isNativeMode(supplier) ? this.state.getModel()
                 : new CodexSettingsManager(this.gson).resolveModelAlias(this.state.getModel());
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return settleFromResult(expectedTurnOwner, codexSDKBridge.sendMessage(
                 channelId,
                 input != null ? input : "",
@@ -670,6 +779,9 @@ public class SessionSendService {
                 + ", model=" + currentModel
                 + ", fileTags=" + (fileTagPaths != null ? fileTagPaths.size() : 0));
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return settleFromResult(expectedTurnOwner, grokSDKBridge.sendMessage(
                 channelId,
                 input,
@@ -724,6 +836,9 @@ public class SessionSendService {
                 + ", model=" + currentModel
                 + ", fileTags=" + (fileTagPaths != null ? fileTagPaths.size() : 0));
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return settleFromResult(expectedTurnOwner, zcodeSDKBridge.sendMessage(
                 channelId,
                 input,
@@ -759,10 +874,10 @@ public class SessionSendService {
         return sendToCliProvider(
                 provider, channelId, input, attachments, openedFilesJson,
                 agentPrompt, fileTagPaths, requestedReasoningEffort,
-                permissionMode, null, state.getTurnOwner());
+                permissionMode, null, Boolean.TRUE.equals(state.getGeminiSandbox()), state.getTurnOwner());
     }
 
-    CompletableFuture<Void> sendToCliProvider(
+    private CompletableFuture<Void> sendToCliProvider(
             String provider,
             String channelId,
             String input,
@@ -773,6 +888,7 @@ public class SessionSendService {
             String requestedReasoningEffort,
             String permissionMode,
             String requestedOmpApprovalMode,
+            boolean geminiSandbox,
             Object expectedTurnOwner
     ) {
         MarkerCliBridge bridge = cliBridges.get(provider);
@@ -845,6 +961,27 @@ public class SessionSendService {
                 + ", permissionMode=" + effectiveMode
                 + ", thinking=" + (thinking == null || thinking)
                 + ", attachments=" + attachmentCount);
+
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (PROVIDER_GEMINI.equals(provider) && bridge instanceof GeminiCliBridge geminiBridge) {
+            GeminiCliBridge.TurnRequest request = new GeminiCliBridge.TurnRequest(
+                    channelId,
+                    finalInput,
+                    state.getSessionId(),
+                    state.getRuntimeSessionEpoch(),
+                    guardedCwd,
+                    modelForCli != null ? modelForCli : "",
+                    effort,
+                    attachments,
+                    effectiveMode,
+                    thinking,
+                    requestedCwd,
+                    geminiSandbox
+            );
+            return settleFromResult(expectedTurnOwner, geminiBridge.sendMessage(request, handler));
+        }
 
         return settleFromResult(expectedTurnOwner, bridge.sendMessage(
                 channelId,
@@ -1014,6 +1151,9 @@ public class SessionSendService {
                 + ", cwd=" + state.getCwd()
                 + ", model=" + currentModel);
 
+        if (!claimDispatch(expectedTurnOwner)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return settleFromResult(expectedTurnOwner, claudeSDKBridge.sendMessage(
                         channelId,
                         input,

@@ -42,10 +42,22 @@ public final class CodexNativeHistoryReader {
 
     /** Cancels this display read without interrupting the shared chat runtime. */
     public Page readPage(JsonElement cursor, int limit, BooleanSupplier cancellation) throws Exception {
+        return readPage(cursor, limit, cancellation, false);
+    }
+
+    /** A directory scan transfers only user prompts and retains the original page cursors. */
+    public Page readPrompts(JsonElement cursor, int limit, BooleanSupplier cancellation) throws Exception {
+        return readPage(cursor, limit, cancellation, true);
+    }
+
+    private Page readPage(JsonElement cursor, int limit, BooleanSupplier cancellation, boolean promptsOnly) throws Exception {
         checkCancellation(cancellation);
         JsonObject params = new JsonObject();
         params.add("cursor", cursor == null ? JsonNull.INSTANCE : cursor.deepCopy());
         params.addProperty("limit", limit);
+        if (promptsOnly) {
+            params.addProperty("promptsOnly", true);
+        }
         params.addProperty("readMode", this.readMode);
         CompletableFuture<JsonObject> readFuture = this.bridge.readCodexNative("codex.readHistoryPage", this.channelId,
                 this.cwd, this.threadId, params);

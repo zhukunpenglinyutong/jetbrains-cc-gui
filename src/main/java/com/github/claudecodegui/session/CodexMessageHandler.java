@@ -715,6 +715,10 @@ public class CodexMessageHandler implements MessageCallback {
             boolean contextSnapshot = !(snapshotFlag != null && snapshotFlag.isJsonPrimitive()
                     && snapshotFlag.getAsJsonPrimitive().isBoolean() && !snapshotFlag.getAsBoolean());
             if (contextSnapshot) {
+                // An authoritative Gemini step supersedes any earlier ACP context snapshot.
+                if ("gemini".equals(provider)) {
+                    target.raw.remove("usage");
+                }
                 assistantMessageObject(target.raw).add("usage", usage.deepCopy());
             }
             this.stampStepIntoTurnUsage(target, usage);
@@ -750,9 +754,22 @@ public class CodexMessageHandler implements MessageCallback {
     private void handleGeminiContextUsage(String content) {
         try {
             JsonObject context = JsonParser.parseString(content).getAsJsonObject();
-            int used = readInt(context, "used");
-            int size = readInt(context, "size");
+            JsonElement usedValue = context.get("used");
+            JsonElement sizeValue = context.get("size");
+            if (usedValue == null || !usedValue.isJsonPrimitive() || !usedValue.getAsJsonPrimitive().isNumber()
+                    || sizeValue == null || !sizeValue.isJsonPrimitive() || !sizeValue.getAsJsonPrimitive().isNumber()) {
+                return;
+            }
+            int used = usedValue.getAsBigDecimal().intValueExact();
+            int size = sizeValue.getAsBigDecimal().intValueExact();
             if (used >= 0 && size > 0) {
+                // Replays and the final coalesced update read root usage. Do not put ACP
+                // occupancy in message.usage, which the UI can sum as billable steps.
+                ensureCurrentAssistantMessageExists();
+                JsonObject snapshot = new JsonObject();
+                snapshot.addProperty("input_tokens", used);
+                snapshot.addProperty("model_context_window", size);
+                currentAssistantMessage.raw.add("usage", snapshot);
                 callbackHandler.notifyUsageUpdate(used, size);
             }
         } catch (RuntimeException e) {

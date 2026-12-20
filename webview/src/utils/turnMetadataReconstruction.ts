@@ -1,5 +1,5 @@
 import type { ClaudeMessage, ClaudeRawMessage } from '../types';
-import { isToolResultOnlyUserMessage } from './turnScope';
+import { isSteeredUserMessage, isToolResultOnlyUserMessage } from './turnScope';
 import { hasTaskNotificationTag } from './contentBlockNormalize';
 
 /**
@@ -82,7 +82,8 @@ function extractRawTexts(message: ClaudeMessage): string[] {
  */
 function isRealUserPrompt(message: ClaudeMessage): boolean {
   if (message.type !== 'user') return false;
-  if (isToolResultOnlyUserMessage(message)) return false;
+  // A folded prompt continues the original turn, including its usage and clock.
+  if (isToolResultOnlyUserMessage(message) || isSteeredUserMessage(message)) return false;
   const raw = asRawObject(message);
   if (raw?.isMeta === true) return false;
   if (raw?.origin && typeof raw.origin === 'object' && raw.origin.kind !== 'human') return false;

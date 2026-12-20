@@ -12,9 +12,11 @@ import type { GetToolResultRawFn } from '../contexts/SubagentContext';
 import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import type { RewindableMessage } from '../components/RewindSelectDialog';
 import { formatTime } from '../utils/helpers';
+import { displayToolResults, keepDisplayedLookup, type DisplayedLookup } from '../utils/displayToolResults';
+import { hasSameMessagePrefix } from '../utils/messageTail';
 import {
   containsAnyTag,
-  hasTaskNotificationTag,
+  isTaskNotificationOnlyMessage,
   INTERNAL_METADATA_TAGS,
 } from '../utils/messageUtils';
 import { extractTodosFromToolUse, extractAccumulatedTasks } from '../utils/todoToolNormalization';
@@ -60,6 +62,32 @@ interface ToolResultEntry {
 interface ToolResultSnapshot {
   sessionId: string | null;
   entries: Map<string, ToolResultEntry>;
+}
+
+type ToolScope = Pick<UseChatComputationsParams, 'currentProvider' | 'currentSessionId' | 'getContentBlocks'>;
+
+function textOnly(content: unknown): boolean {
+  return content == null || typeof content === 'string'
+    || (Array.isArray(content) && content.every(block => block?.type === 'text'));
+}
+
+/** Only tool-derived state may reuse this array. Its last reply can contain older text. */
+function useToolMessages(messages: ClaudeMessage[], scope: ToolScope | null): ClaudeMessage[] {
+  const committed = useRef<{ scope: ToolScope; messages: ClaudeMessage[] } | null>(null);
+  const snapshot = useMemo(() => {
+    const tail = messages.at(-1);
+    if (!scope || tail?.type !== 'assistant') return null;
+    // Normalization drops tool results. The result index and native edit
+    // ledger also read the two raw content fields in opposite orders.
+    const raw = typeof tail.raw === 'object' ? tail.raw : undefined;
+    if (!textOnly(raw?.content) || !textOnly(raw?.message?.content)
+      || !textOnly(scope.getContentBlocks(tail))) return null;
+    const previous = committed.current;
+    if (previous?.scope === scope && hasSameMessagePrefix(previous.messages, messages)) return previous;
+    return { scope, messages };
+  }, [messages, scope]);
+  useLayoutEffect(() => { committed.current = snapshot; }, [snapshot]);
+  return snapshot?.messages ?? messages;
 }
 
 /**
@@ -120,18 +148,22 @@ export function deriveSessionTitle(params: {
     if (message.type !== 'user') continue;
     const raw = message.raw;
     if (raw && typeof raw === 'object' && raw.isMeta === true) continue;
+    // Display formatting removes the XML markers from task notifications.
+    if (isTaskNotificationOnlyMessage(message)) continue;
     // Tool-result carriers are CLI-injected rows, not user input; a paginated
     // page can start with one, and it must never become the session title.
     if (isToolResultOnlyUserMessage(message)) continue;
     const candidate = getMessageText(message).trim();
     if (!candidate) continue;
     if (candidate.startsWith('<')) continue;
-    if (containsAnyTag(candidate, INTERNAL_METADATA_TAGS) || hasTaskNotificationTag(candidate)) continue;
+    if (containsAnyTag(candidate, INTERNAL_METADATA_TAGS)) continue;
     text = candidate;
     break;
   }
   if (!text) return fallbackTitle;
-  return text.length > 15 ? `${text.substring(0, 15)}...` : text;
+  // Keep surrogate pairs intact when truncating to the header budget.
+  const prefix = /^(.{15})./su.exec(text);
+  return prefix ? `${prefix[1]}...` : text;
 }
 
 export function deriveTodosForTurn(
@@ -220,23 +252,35 @@ export function useChatComputations({
   getMessageText,
   getContentBlocks,
 }: UseChatComputationsParams) {
-  const rawResults = useMemo(() => new WeakMap<ClaudeRawMessage, ToolResultEntry[]>(), [currentSessionId]);
+  const toolScope = useMemo(() => streamingActive ? { currentProvider, currentSessionId, getContentBlocks } : null,
+    [streamingActive, currentProvider, currentSessionId, getContentBlocks]);
+  const toolMessages = useToolMessages(messages, toolScope);
+  const rawResults = useMemo(() => new WeakMap<ClaudeRawMessage, { results: ToolResultEntry[]; ids: string[] }>(), [currentSessionId]);
   const previousSnapshot = useRef<ToolResultSnapshot | null>(null);
-  const toolResults = useMemo(() => {
+  const { toolResults, repeated } = useMemo(() => {
+    const repeated = new Set<string>();
+    const seen = new Set<string>();
     const entries = new Map<string, ToolResultEntry>();
-    for (const message of messages) {
+    for (const message of toolMessages) {
       const raw = message.raw;
       if (!raw || typeof raw !== 'object') continue;
       let extracted = rawResults.get(raw);
       if (!extracted) {
         const content = raw.content ?? raw.message?.content;
-        extracted = Array.isArray(content)
-          ? content.filter((block): block is ToolResultBlock => block?.type === 'tool_result')
-            .map((result) => ({ result, raw }))
-          : [];
+        extracted = { results: [], ids: [] };
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (block?.type === 'tool_result') extracted.results.push({ result: block, raw });
+            if (block?.type === 'tool_use' && block.id) extracted.ids.push(block.id);
+          }
+        }
         rawResults.set(raw, extracted);
       }
-      for (const entry of extracted) {
+      for (const id of extracted.ids) {
+        if (seen.has(id)) repeated.add(id);
+        seen.add(id);
+      }
+      for (const entry of extracted.results) {
         const toolId = entry.result.tool_use_id;
         if (toolId) entries.set(toolId, entry);
       }
@@ -244,11 +288,11 @@ export function useChatComputations({
     const previous = previousSnapshot.current;
     if (previous?.sessionId === currentSessionId && previous.entries.size === entries.size
       && Array.from(entries).every(([id, entry]) => previous.entries.get(id) === entry)) {
-      return previous.entries;
+      return { toolResults: previous.entries, repeated };
     }
     previousSnapshot.current = { sessionId: currentSessionId, entries };
-    return entries;
-  }, [messages, currentSessionId, rawResults]);
+    return { toolResults: entries, repeated };
+  }, [toolMessages, currentSessionId, rawResults]);
 
   const findToolResult = useCallback((toolUseId?: string, messageIndex?: number): ToolResultBlock | null => (
     toolUseId && typeof messageIndex === 'number' ? toolResults.get(toolUseId)?.result ?? null : null
@@ -259,15 +303,15 @@ export function useChatComputations({
     [toolResults],
   );
 
-  // File changes (depend on findToolResult which is now stable above).
-  const editMessages = useCodexSessionEdits(currentProvider, currentSessionId, messages, streamingActive);
+  // Resolve edits from their own ordered transcript, which may include native history outside the visible page.
+  const editMessages = useCodexSessionEdits(currentProvider, currentSessionId, toolMessages, streamingActive);
   const fileChangesRef = useRef<FileChangeSummary[]>([]);
   const fileChangeMgmt = useFileChangesManagement({
     currentSessionId, currentSessionIdRef, messages, currentProvider, currentProviderRef, fileChangesRef,
     getContentBlocks, findToolResult,
   });
   const fileChanges = useFileChanges({
-    messages: editMessages, getContentBlocks, findToolResult,
+    messages: editMessages, getContentBlocks,
     ignoredLedgerKeys: fileChangeMgmt.ignoredLedgerKeys,
     confirmedEditKeys: fileChangeMgmt.confirmedEditKeys,
     // Sidechain Edit/Write from Agent/Task tools must appear in the Edits tab too
@@ -286,49 +330,28 @@ export function useChatComputations({
     return fileChanges.filter((fc) => !processedSet.has(fc.filePath));
   }, [fileChanges, fileChangeMgmt.processedFiles]);
 
-  const latestTurnMessages = useMemo(() => sliceLatestConversationTurn(messages), [messages]);
+  const latestTurnMessages = useMemo(() => sliceLatestConversationTurn(toolMessages), [toolMessages]);
 
-  // A run_in_background agent outlives the turn that launched it: the main turn
-  // settles while the sidechain keeps running, and its terminal report arrives
-  // as a later turn's task-notification user message. The turn-scoped narrowing
-  // below exists to focus sync tool progress on the current turn; if the
-  // session contains any async agent, narrowing would drop the agent's card
-  // from StatusPanel while the user waits for it to return — the reported
-  // "subagent list disappears after the session ends" symptom. Keep the full
-  // conversation in scope in that case. The check reuses the same extraction
-  // as the list itself (isAsyncAgentInput on the raw tool input) so the two
-  // can never disagree.
-  const asyncAgentPresence = useMemo(
-    () => extractSubagentsFromMessages(messages, getContentBlocks, findToolResult, getToolResultRaw, {})
-      .some((subagent) => subagent.isAsync === true),
-    [messages, getContentBlocks, findToolResult, getToolResultRaw],
-  );
-
-  // While streaming, focus on the current turn's task progress; once settled
-  // (history replay or idle), widen the scope to the whole conversation -
-  // otherwise a multi-turn history session whose last turn has no task tool
-  // would lose its task and subagent lists entirely.
-  //
-  // Exception: if the latest-turn slice carries no tool_use at all (e.g. a
-  // same-session reload snapshot whose latest turn predates the active work, or
-  // a text-only turn), widen to the full conversation. Without this, the
-  // StatusPanel subagent list can briefly disappear when a deferred
-  // reload's message refresh lands at the frontend a moment before the
-  // stream-end signal flips streamingActive back to false. Widening only adds
-  // content (earlier turns' settled items) - it never drops the current turn's.
-  // A session with any async agent likewise never narrows (see asyncAgentPresence).
   const statusScopeMessages = useMemo(() => {
-    const latestTurnHasToolUse = latestTurnMessages.length > 0 && sliceHasToolUse(latestTurnMessages, getContentBlocks);
-    return computeStatusScopeMessages(streamingActive, asyncAgentPresence, latestTurnMessages, messages, latestTurnHasToolUse);
-  }, [streamingActive, asyncAgentPresence, latestTurnMessages, messages, getContentBlocks]);
+    // Codex needs all turns to track agent updates. Settled conversations
+    // and text-only turns also show the full list, regardless of async work.
+    if (currentProvider === 'codex' || !streamingActive) return toolMessages;
+    const latestTurnHasToolUse = sliceHasToolUse(latestTurnMessages, getContentBlocks);
+    // An async agent launched in an earlier turn can finish during this one.
+    // Check for it only when the panel would otherwise narrow to this turn.
+    const hasAsyncAgents = latestTurnHasToolUse
+      && extractSubagentsFromMessages(toolMessages, getContentBlocks, findToolResult, getToolResultRaw, {})
+        .some(subagent => subagent.isAsync === true);
+    return computeStatusScopeMessages(streamingActive, hasAsyncAgents, latestTurnMessages, toolMessages, latestTurnHasToolUse);
+  }, [currentProvider, streamingActive, latestTurnMessages, toolMessages, getContentBlocks, findToolResult, getToolResultRaw]);
 
   // agy replaces a session-wide checklist when an update succeeds. Other
   // providers focus on the current turn while streaming, and Codex keeps that
   // scope after the turn settles.
-  const todoScopeMessages = streamingActive && currentProvider !== 'gemini' ? latestTurnMessages : messages;
+  const todoScopeMessages = streamingActive && currentProvider !== 'gemini' ? latestTurnMessages : toolMessages;
 
   const extractedSubagents = useSubagents({
-    messages: currentProvider === 'codex' ? messages : statusScopeMessages,
+    messages: statusScopeMessages,
     getContentBlocks,
     findToolResult,
     getToolResultRaw,
@@ -337,9 +360,9 @@ export function useChatComputations({
 
   const latestTurnSubagents = useMemo(
     () => (currentProvider === 'codex'
-      ? selectLatestSubagentTurn(messages, extractedSubagents)
+      ? selectLatestSubagentTurn(toolMessages, extractedSubagents)
       : extractedSubagents),
-    [currentProvider, messages, extractedSubagents],
+    [currentProvider, toolMessages, extractedSubagents],
   );
 
   const subagents = useMemo(
@@ -354,10 +377,14 @@ export function useChatComputations({
       (id) => toolResults.get(id)?.result);
   }, [todoScopeMessages, getContentBlocks, streamingActive, currentProvider, toolResults]);
 
+  // The visible row map is independent of the raw receipt index. Reuse it
+  // only when its own immutable prefix and tool-free tail are unchanged.
+  const visibleToolMessages = useToolMessages(mergedMessages,
+    currentProvider === 'claude' || repeated.size ? toolScope : null);
   const canRewindFromMessageIndex = useCallback(
     (userMessageIndex: number) => {
-      if (userMessageIndex < 0 || userMessageIndex >= mergedMessages.length) return false;
-      const current = mergedMessages[userMessageIndex];
+      if (userMessageIndex < 0 || userMessageIndex >= visibleToolMessages.length) return false;
+      const current = visibleToolMessages[userMessageIndex];
       if (current.type !== 'user') return false;
       if ((current.content || '').trim() === '[tool_result]') return false;
       // A steered row is an insert into the running turn, not a turn start:
@@ -370,8 +397,8 @@ export function useChatComputations({
           return false;
         }
       }
-      for (let i = userMessageIndex + 1; i < mergedMessages.length; i += 1) {
-        const msg = mergedMessages[i];
+      for (let i = userMessageIndex + 1; i < visibleToolMessages.length; i += 1) {
+        const msg = visibleToolMessages[i];
         // A steered row does not end the turn: the tool calls after it still
         // belong to the same turn, so keep scanning past it.
         if (msg.type === 'user' && !isSteeredUserMessage(msg)) break;
@@ -383,34 +410,49 @@ export function useChatComputations({
       }
       return false;
     },
-    [mergedMessages, getContentBlocks],
+    [visibleToolMessages, getContentBlocks],
   );
 
   const rewindableMessages = useMemo((): RewindableMessage[] => {
     if (currentProvider !== 'claude') return [];
     const result: RewindableMessage[] = [];
-    for (let i = 0; i < mergedMessages.length - 1; i++) {
+    for (let i = 0; i < visibleToolMessages.length - 1; i++) {
       if (!canRewindFromMessageIndex(i)) continue;
-      const message = mergedMessages[i];
+      const message = visibleToolMessages[i];
       const content = message.content || getMessageText(message);
       const timestamp = message.timestamp ? formatTime(message.timestamp) : undefined;
-      const messagesAfterCount = mergedMessages.length - i - 1;
+      const messagesAfterCount = visibleToolMessages.length - i - 1;
       result.push({ messageIndex: i, message, displayContent: content, timestamp, messagesAfterCount });
     }
     return result;
-  }, [mergedMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
+  }, [visibleToolMessages, currentProvider, canRewindFromMessageIndex, getMessageText]);
 
-  const sessionTitle = useMemo(() => deriveSessionTitle({
+  const resolvedSessionTitle = useMemo(() => deriveSessionTitle({
     customSessionTitle,
     restoredSessionTitle,
     currentSessionId,
     messages,
-    fallbackTitle: t('common.newSession'),
+    fallbackTitle: '',
     getMessageText,
-  }), [customSessionTitle, restoredSessionTitle, currentSessionId, messages, t, getMessageText]);
+  }), [customSessionTitle, restoredSessionTitle, currentSessionId, messages, getMessageText]);
+
+  // Only chat rendering indexes merged rows. Edits and agents index their own
+  // source arrays and must not inherit the display projection's row numbers.
+  const displayedLookup = useRef<DisplayedLookup | null>(null);
+  const findDisplayedResult = useMemo(() => {
+    const lookup = displayToolResults(repeated, toolMessages, visibleToolMessages, getContentBlocks, findToolResult);
+    if (lookup === findToolResult) {
+      displayedLookup.current = null;
+      return lookup;
+    }
+    displayedLookup.current = keepDisplayedLookup(
+      displayedLookup.current, lookup, findToolResult, repeated, visibleToolMessages, getContentBlocks,
+    );
+    return displayedLookup.current.lookup;
+  }, [repeated, toolMessages, visibleToolMessages, getContentBlocks, findToolResult]);
 
   return {
-    findToolResult,
+    findToolResult: findDisplayedResult,
     getToolResultRaw,
     fileChangeMgmt,
     filteredFileChanges,
@@ -418,6 +460,7 @@ export function useChatComputations({
     allSubagents: extractedSubagents,
     globalTodos,
     rewindableMessages,
-    sessionTitle,
+    sessionTitle: resolvedSessionTitle || t('common.newSession'),
+    resolvedSessionTitle,
   };
 }

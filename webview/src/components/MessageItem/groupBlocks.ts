@@ -1,172 +1,80 @@
 import type { ClaudeContentBlock } from '../../types';
-import { READ_TOOL_NAMES, EDIT_TOOL_NAMES, BASH_TOOL_NAMES, SEARCH_TOOL_NAMES, AGENT_TOOL_NAMES, isToolName } from '../../utils/toolConstants';
+import {
+  AGENT_TOOL_NAMES, BASH_TOOL_NAMES, FILE_MODIFY_TOOL_NAMES, READ_TOOL_NAMES,
+  REPORT_FINDINGS_TOOL_NAMES, SEARCH_TOOL_NAMES, normalizeToolName, isNonRenderedToolUse,
+} from '../../utils/toolConstants';
+import { isDryRun } from '../../utils/mcpFileToolInput';
+import { shouldRevealThinking } from '../../utils/thinkingVisibility';
+
+export type ToolBlock = Extract<ClaudeContentBlock, { type: 'tool_use' }>;
+export type ActivityKind = 'command' | 'search' | 'read' | 'image';
+export type ActivityGroup = {
+  type: 'activity';
+  blocks: ToolBlock[];
+  startIndex: number;
+  // Only needed when one visual group spans multiple assistant rows.
+  sourceIndexes?: number[];
+};
+
+export type EditGroup = Omit<ActivityGroup, 'type'> & { type: 'edit_group' };
 
 export type GroupedBlock =
   | { type: 'single'; block: ClaudeContentBlock; originalIndex: number }
-  | { type: 'read_group'; blocks: ClaudeContentBlock[]; startIndex: number }
-  | { type: 'edit_group'; blocks: ClaudeContentBlock[]; startIndex: number }
-  | { type: 'bash_group'; blocks: ClaudeContentBlock[]; startIndex: number }
-  | { type: 'search_group'; blocks: ClaudeContentBlock[]; startIndex: number }
-  | { type: 'agent_group'; agentBlock: ClaudeContentBlock; followingBlocks: ClaudeContentBlock[]; startIndex: number };
+  | ActivityGroup
+  | EditGroup
+  | { type: 'agent_group'; agentBlock: ToolBlock; followingBlocks: ToolBlock[]; startIndex: number };
 
-function isToolBlockOfType(block: ClaudeContentBlock, toolNames: Set<string>): boolean {
-  return block.type === 'tool_use' && isToolName(block.name, toolNames);
+const commands = new Set([...BASH_TOOL_NAMES, 'shell', 'exec', 'run_shell_command', 'terminal', 'execute_bash', 'execute_terminal_command']);
+const searches = new Set([...SEARCH_TOOL_NAMES, 'websearch', 'web_search', 'webfetch', 'web_fetch',
+  'search_text', 'search_regex', 'search_file', 'search_symbol', 'search_code', 'search_content', 'list_directory', 'ls', 'ripgrep', 'find_files']);
+const reads = new Set([...READ_TOOL_NAMES, 'readfile', 'readmediafile', 'read_text_file', 'get_file_text_by_path']);
+const images = new Set(['imageview', 'image_view', 'view_image', 'viewimage', 'read_image', 'open_image']);
+const standalone = new Set([...REPORT_FINDINGS_TOOL_NAMES, 'codex_user_input', 'request_user_input',
+  'ask_user_question', 'askuserquestion', 'ask_question', 'exitplanmode', 'enterplanmode']);
+
+export function activityKind(name: string): ActivityKind | undefined {
+  if (commands.has(name)) return 'command';
+  if (searches.has(name)) return 'search';
+  if (reads.has(name)) return 'read';
+  if (images.has(name)) return 'image';
 }
 
-// Groups consecutive content blocks for rendering. Agent groups absorb the
-// tool_use blocks that follow them using a purely structural rule (see the
-// forEach below), so live streaming and history reload yield identical groups.
-// Re-exported through MessageItem.tsx for unit testing.
+export function visibleBlocks(blocks: ClaudeContentBlock[], streaming: boolean) {
+  return blocks.filter(block => shouldRevealThinking(block) && !isNonRenderedToolUse(block, streaming)
+    && (block.type !== 'text' || !!block.text?.trim()));
+}
+
+// Only visible boundaries split runs. Keep specialized, interactive tools reachable.
 export function groupBlocks(blocks: ClaudeContentBlock[]): GroupedBlock[] {
-  const groupedBlocks: GroupedBlock[] = [];
-  let currentReadGroup: ClaudeContentBlock[] = [];
-  let readGroupStartIndex = -1;
-  let currentEditGroup: ClaudeContentBlock[] = [];
-  let editGroupStartIndex = -1;
-  let currentBashGroup: ClaudeContentBlock[] = [];
-  let bashGroupStartIndex = -1;
-  let currentSearchGroup: ClaudeContentBlock[] = [];
-  let searchGroupStartIndex = -1;
-  let currentAgentBlock: ClaudeContentBlock | null = null;
-  let agentFollowingText: ClaudeContentBlock[] = [];
-  let agentGroupStartIndex = -1;
-
-  const flushReadGroup = () => {
-    if (currentReadGroup.length > 0) {
-      groupedBlocks.push({
-        type: 'read_group',
-        blocks: [...currentReadGroup],
-        startIndex: readGroupStartIndex,
-      });
-      currentReadGroup = [];
-      readGroupStartIndex = -1;
+  const groups: GroupedBlock[] = [];
+  blocks.forEach((block, index) => {
+    if (block.type !== 'tool_use') {
+      groups.push({ type: 'single', block, originalIndex: index });
+      return;
     }
-  };
-
-  const flushEditGroup = () => {
-    if (currentEditGroup.length > 0) {
-      groupedBlocks.push({
-        type: 'edit_group',
-        blocks: [...currentEditGroup],
-        startIndex: editGroupStartIndex,
-      });
-      currentEditGroup = [];
-      editGroupStartIndex = -1;
-    }
-  };
-
-  const flushBashGroup = () => {
-    if (currentBashGroup.length > 0) {
-      groupedBlocks.push({
-        type: 'bash_group',
-        blocks: [...currentBashGroup],
-        startIndex: bashGroupStartIndex,
-      });
-      currentBashGroup = [];
-      bashGroupStartIndex = -1;
-    }
-  };
-
-  const flushSearchGroup = () => {
-    if (currentSearchGroup.length > 0) {
-      groupedBlocks.push({
-        type: 'search_group',
-        blocks: [...currentSearchGroup],
-        startIndex: searchGroupStartIndex,
-      });
-      currentSearchGroup = [];
-      searchGroupStartIndex = -1;
-    }
-  };
-
-  const flushAgentGroup = () => {
-    if (currentAgentBlock) {
-      groupedBlocks.push({
-        type: 'agent_group',
-        agentBlock: currentAgentBlock,
-        followingBlocks: [...agentFollowingText],
-        startIndex: agentGroupStartIndex,
-      });
-      currentAgentBlock = null;
-      agentFollowingText = [];
-      agentGroupStartIndex = -1;
-    }
-  };
-
-  blocks.forEach((block, idx) => {
-    // While inside an agent group, absorb subsequent tool_use blocks until a
-    // structural boundary: the next agent tool, a non-tool block (text/thinking),
-    // or the end of the message. Keeping this purely structural guarantees that
-    // live streaming and history reload produce identical groups — the previous
-    // streaming-only "frozen count" could not be reconstructed from a snapshot,
-    // so reloaded agent groups dropped all their absorbed children.
-    if (currentAgentBlock) {
-      if (isToolBlockOfType(block, AGENT_TOOL_NAMES)) {
-        // Next agent tool — close this group and open a new one below.
-        flushAgentGroup();
-      } else if (block.type === 'tool_use') {
-        // Absorb the following tool_use into the running agent group.
-        agentFollowingText.push(block);
+    const name = normalizeToolName(block.name ?? '');
+    const previous = groups.at(-1);
+    if (AGENT_TOOL_NAMES.has(name)) {
+      groups.push({ type: 'agent_group', agentBlock: block, followingBlocks: [], startIndex: index });
+    } else if (previous?.type === 'agent_group' && !standalone.has(name)) {
+      previous.followingBlocks.push(block);
+    } else if (FILE_MODIFY_TOOL_NAMES.has(name)) {
+      // A preview must stay between adjacent edits, including across assistant rows.
+      if (isDryRun(block.input)) {
+        groups.push({ type: 'single', block, originalIndex: index });
         return;
-      } else {
-        // Non-tool block (text/thinking/...) ends the group; process it normally.
-        flushAgentGroup();
       }
-    }
-
-    if (isToolBlockOfType(block, AGENT_TOOL_NAMES)) {
-      flushReadGroup();
-      flushEditGroup();
-      flushBashGroup();
-      flushSearchGroup();
-      currentAgentBlock = block;
-      agentGroupStartIndex = idx;
-    } else if (isToolBlockOfType(block, READ_TOOL_NAMES)) {
-      flushEditGroup();
-      flushBashGroup();
-      flushSearchGroup();
-      if (currentReadGroup.length === 0) {
-        readGroupStartIndex = idx;
-      }
-      currentReadGroup.push(block);
-    } else if (isToolBlockOfType(block, EDIT_TOOL_NAMES)) {
-      flushReadGroup();
-      flushBashGroup();
-      flushSearchGroup();
-      if (currentEditGroup.length === 0) {
-        editGroupStartIndex = idx;
-      }
-      currentEditGroup.push(block);
-    } else if (isToolBlockOfType(block, BASH_TOOL_NAMES)) {
-      flushReadGroup();
-      flushEditGroup();
-      flushSearchGroup();
-      if (currentBashGroup.length === 0) {
-        bashGroupStartIndex = idx;
-      }
-      currentBashGroup.push(block);
-    } else if (isToolBlockOfType(block, SEARCH_TOOL_NAMES)) {
-      flushReadGroup();
-      flushEditGroup();
-      flushBashGroup();
-      if (currentSearchGroup.length === 0) {
-        searchGroupStartIndex = idx;
-      }
-      currentSearchGroup.push(block);
+      if (previous?.type === 'edit_group') previous.blocks.push(block);
+      else groups.push({ type: 'edit_group', blocks: [block], startIndex: index });
+    } else if (name === 'exec' && typeof (block.input?.code ?? block.input?.patch ?? block.input?.script) === 'string') {
+      // Retained Codex scripts have their own receipt, separate from any projected edits.
+      groups.push({ type: 'single', block, originalIndex: index });
+    } else if (activityKind(name)) {
+      if (previous?.type === 'activity') previous.blocks.push(block);
+      else groups.push({ type: 'activity', blocks: [block], startIndex: index });
     } else {
-      flushReadGroup();
-      flushEditGroup();
-      flushBashGroup();
-      flushSearchGroup();
-      groupedBlocks.push({ type: 'single', block, originalIndex: idx });
+      groups.push({ type: 'single', block, originalIndex: index });
     }
   });
-
-  flushAgentGroup();
-  flushReadGroup();
-  flushEditGroup();
-  flushBashGroup();
-  flushSearchGroup();
-
-  return groupedBlocks;
+  return groups;
 }

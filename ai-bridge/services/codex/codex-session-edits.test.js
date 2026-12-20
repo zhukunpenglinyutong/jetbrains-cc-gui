@@ -1,12 +1,66 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readCodexSessionEdits } from './codex-session-edits.js';
+import { projectThreadFileChanges, readCodexSessionEdits } from './codex-session-edits.js';
 
 const edit = (index, status = 'completed') => ({ id: `edit-${index}`, type: 'fileChange', status,
   changes: [{ path: `/file-${index}.ts`, kind: 'add', diff: '+created' }] });
 const turn = (index, status) => ({ id: `turn-${index}`, items: [edit(index, status),
   { id: `command-${index}`, type: 'commandExecution', status: 'completed', command: 'inspect', aggregatedOutput: 'private output' }] });
 const metadata = { thread: { id: 'session', name: 'Local edits' } };
+
+const mcp = (id, status = 'completed', extra = {}) => ({
+  id, type: 'mcpToolCall', server: 'jetbrains', tool: 'apply_patch', status,
+  arguments: { projectPath: '/proj', input: '*** Begin Patch\n*** Add File: a.ts\n+ok\n*** End Patch' },
+  result: { content: [{ type: 'text', text: 'private output' }] }, ...extra,
+});
+
+test('keeps successful MCP file calls with compact receipts in native edit order across pages', async () => {
+  const recent = { id: 'new', items: [mcp('same'), edit(1)] };
+  const older = { id: 'old', items: [edit(0), mcp('same', 'completed', { type: 'mcp_tool_call' }),
+    mcp('read', 'completed', { tool: 'read_file' }), mcp('failed', 'failed'),
+    mcp('preview', 'completed', { arguments: { dryRun: true } }),
+    mcp('running', 'inProgress'), mcp('missing', null, { result: null }),
+    mcp('error', 'completed', { result: { isError: true } })] };
+  const { fileChangeMessages } = await readCodexSessionEdits(async (method, params) => {
+    if (method === 'thread/read') return metadata;
+    return params.cursor === null ? { data: [recent], nextCursor: 'next' }
+      : { data: [recent, older], nextCursor: null };
+  }, { threadId: 'session' });
+  assert.deepEqual(fileChangeMessages.map(raw => [raw.codexTurnId, raw.codexItemId]), [
+    ['old', 'edit-0'], ['old', 'same'], ['old', 'same:result'], ['new', 'same'], ['new', 'same:result'], ['new', 'edit-1'],
+  ]);
+  assert.deepEqual(fileChangeMessages[2].message.content[0], {
+    type: 'tool_result', tool_use_id: 'same', is_error: false, content: '',
+  });
+  assert.equal(JSON.stringify(fileChangeMessages).includes('private output'), false);
+});
+
+test('flat MCP history needs its own successful receipt, even for a saved dynamic call', async () => {
+  const dynamic = (id, extra = {}) => ({
+    id, type: 'dynamicToolCall', namespace: 'functions', tool: 'mcp__jetbrains__apply_patch',
+    arguments: { ...mcp(id).arguments, status: 'completed' }, ...extra,
+  });
+  const turn = { id: 't', items: [
+    dynamic('missing'), dynamic('denied', { status: 'declined' }), dynamic('error', { success: false }),
+    dynamic('preview', { status: 'completed', arguments: { dryRun: true } }),
+    dynamic('read', { status: 'completed', tool: 'mcp__jetbrains__read_file' }),
+    dynamic('saved', { success: true }), dynamic('completed', { status: 'completed' }),
+  ] };
+  const full = projectThreadFileChanges({ id: 'session', turns: [turn] });
+  const paged = await readCodexSessionEdits(async method => method === 'thread/read'
+    ? metadata : { data: [turn], nextCursor: null }, { threadId: 'session' });
+  assert.deepEqual(full.map(raw => raw.codexItemId), ['saved', 'saved:result', 'completed', 'completed:result']);
+  assert.deepEqual(paged.fileChangeMessages, full.map(raw => ({ ...raw, historySource: 'native' })));
+});
+
+test('a newer failure supersedes the entire earlier MCP pair on overlapping pages', async () => {
+  const { fileChangeMessages } = await readCodexSessionEdits(async (method, params) => {
+    if (method === 'thread/read') return metadata;
+    return params.cursor === null ? { data: [{ id: 't', items: [mcp('patch', 'failed')] }], nextCursor: 'older' }
+      : { data: [{ id: 't', items: [mcp('patch')] }], nextCursor: null };
+  }, { threadId: 'session' });
+  assert.deepEqual(fileChangeMessages, []);
+});
 
 test('collects all edit pages chronologically without full hydration or command transcripts', async () => {
   const reads = [];

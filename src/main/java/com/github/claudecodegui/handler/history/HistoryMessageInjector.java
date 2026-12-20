@@ -9,6 +9,8 @@ import com.github.claudecodegui.provider.codex.CodexHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexNativeHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.HistoryPrompt;
+import com.github.claudecodegui.session.SessionExecutionState;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.util.JsUtils;
 import com.github.claudecodegui.util.WslPathUtil;
@@ -47,8 +49,6 @@ public class HistoryMessageInjector {
 
     private static final Logger LOG = Logger.getInstance(HistoryMessageInjector.class);
     static final int HISTORY_USER_TURN_LIMIT = 30;
-    static final int HISTORY_BATCH_MESSAGE_LIMIT = 50;
-    static final int HISTORY_BATCH_TARGET_CHAR_LIMIT = 180_000;
     private static final String CODEX_RECORD_KIND = "_codexRecordKind";
     private static final String EVENT_USER_RECORD = "event_user";
     private static final String RESPONSE_USER_RECORD = "response_user";
@@ -57,23 +57,28 @@ public class HistoryMessageInjector {
     private final HandlerContext context;
     private final AtomicLong sessionLoadGeneration = new AtomicLong();
     private final CodexHistoryPageIndex codexPageIndex = new CodexHistoryPageIndex();
+    private final HistoryTurnDirectory directory;
     private volatile CodexNativeHistoryReader nativeHistoryReader;
     private volatile JsonElement nativeHistoryCursor;
+    // A lost WebView batch leaves the UI on the previous cursor. Keep only its
+    // immutable display page, independent of the mutable merged session rows.
+    private record NativeDelivery(SessionExecutionState binding, String sessionId, CodexHistoryPage page) { }
+    private NativeDelivery lastNativeDelivery;
     /** Session history commits when the current page cursor was issued; a later full reload spends it. */
     private volatile long codexPageCommitBaseline;
 
     HistoryMessageInjector(HandlerContext context) {
         this.context = context;
+        this.directory = new HistoryTurnDirectory(context, codexPageIndex, sessionLoadGeneration);
         if (context != null && context.getProject() != null) {
             com.intellij.openapi.util.Disposer.register(context.getProject(), this::invalidateCodexHistory);
         }
     }
 
     long invalidateCodexHistory() {
-        this.nativeHistoryReader = null;
-        this.nativeHistoryCursor = null;
         long generation;
         synchronized (sessionLoadGeneration) {
+            clearNativeCursor();
             generation = sessionLoadGeneration.incrementAndGet();
         }
         try {
@@ -97,9 +102,21 @@ public class HistoryMessageInjector {
      * A page already in flight is refused by {@link #commitEarlierCodexPage}.
      */
     void retireCodexPageCursor(String sessionId) {
+        synchronized (sessionLoadGeneration) {
+            clearNativeCursor();
+        }
+        this.context.callJavaScript("codexHistoryFullyLoaded", this.context.escapeJs(sessionId));
+    }
+
+    void readDirectory(String content, boolean turn) {
+        directory.read(content, turn);
+    }
+
+    private void clearNativeCursor() {
+        this.directory.clear();
         this.nativeHistoryReader = null;
         this.nativeHistoryCursor = null;
-        this.context.callJavaScript("codexHistoryFullyLoaded", this.context.escapeJs(sessionId));
+        this.lastNativeDelivery = null;
     }
 
     void publishIfCurrent(long generation, Runnable publication) {
@@ -249,6 +266,7 @@ public class HistoryMessageInjector {
                             + new Gson().toJson(transitionToken) + "); }");
                     context.getSession().setProvider("codex");
                     context.getSession().setSessionInfo(threadIdToUse, cwd, transitionToken);
+                    this.directory.bindCodex(threadIdToUse, page);
                     this.nativeHistoryReader = page.nativeReader;
                     this.nativeHistoryCursor = page.cursor;
                     this.codexPageCommitBaseline = context.getSession().getCommittedHistoryLoadCount();
@@ -417,13 +435,35 @@ public class HistoryMessageInjector {
         return page;
     }
 
-    /**
-     * Fold an earlier page into the session unless a full-thread reload committed since its cursor
-     * was issued: merged into the whole thread, the page would land above turns older than itself.
-     *
-     * @return false when the page is obsolete; the session is left untouched
-     */
-    boolean commitEarlierCodexPage(CodexHistoryPage page) {
+    /** A prepend can coexist with a turn. A cursor reset would replace that turn. */
+    private record EarlierCodexRead(ClaudeSession session, SessionExecutionState binding, Object turnAtStart) {
+        static EarlierCodexRead capture(ClaudeSession session) {
+            SessionState state = session.getState();
+            synchronized (state.getMessageStateLock()) {
+                return new EarlierCodexRead(session, state.getExecutionState(), idleTurnOwner(state));
+            }
+        }
+
+        private static Object idleTurnOwner(SessionState state) {
+            return state.isBusy() || state.isLoading() || state.getExecutionState().hasLiveTurn()
+                    ? null : state.getTurnOwner();
+        }
+
+        boolean stillBound(ClaudeSession current) {
+            return session == current && "codex".equals(session.getProvider())
+                    && binding == session.getState().getExecutionState();
+        }
+
+        boolean canReset() {
+            return turnAtStart != null && turnAtStart == idleTurnOwner(session.getState());
+        }
+    }
+
+    private enum PageCommit {
+        APPLIED, STALE, RELOADED, RETRY
+    }
+
+    private PageCommit commitEarlierCodexPage(EarlierCodexRead read, String sessionId, CodexHistoryPage page) {
         List<ClaudeSession.Message> earlier = new ArrayList<>();
         for (JsonObject message : page.messages) {
             ClaudeSession.Message parsed = toSessionMessage(message);
@@ -431,22 +471,64 @@ public class HistoryMessageInjector {
                 earlier.add(parsed);
             }
         }
-        ClaudeSession session = this.context.getSession();
+        ClaudeSession session = read.session();
         SessionState state = session.getState();
         // A reload bumps the commit count under this lock, so it cannot slip between check and merge.
         synchronized (state.getMessageStateLock()) {
+            if (!read.stillBound(context.getSession()) || (!sessionId.equals(state.getSessionId())
+                    && (page.threadId == null || !page.threadId.equals(state.getSessionId())))) {
+                return PageCommit.STALE;
+            }
             if (session.getCommittedHistoryLoadCount() != this.codexPageCommitBaseline) {
-                return false;
+                return PageCommit.RELOADED;
+            }
+            // Two simultaneous reads of the same cursor may finish out of order.
+            if (page.nativeReader != null && (page.nativeReader != nativeHistoryReader
+                    || !page.requestCursor.equals(nativeHistoryCursor))) {
+                return PageCommit.STALE;
+            }
+            if (page.cursorReset && !read.canReset()) {
+                return PageCommit.RETRY;
             }
             state.replaceMessages(page.cursorReset ? earlier
                     : com.github.claudecodegui.session.CodexHistoryMerger.merge(earlier, state.getMessages()));
         }
-        return true;
+        return PageCommit.APPLIED;
     }
 
-    void loadEarlierCodexHistoryPage(String content) {
+    /** Re-send a committed page under a fresh transfer ID without touching the live transcript. */
+    private void retryNativeDelivery(EarlierCodexRead read, String sessionId, JsonElement cursor) {
+        NativeDelivery last = lastNativeDelivery;
+        if (!read.stillBound(context.getSession()) || !sessionId.equals(read.session().getSessionId())) {
+            notifyReboundCodexPage(sessionId, null);
+            return;
+        }
+        if (read.session().getCommittedHistoryLoadCount() != codexPageCommitBaseline) {
+            retireCodexPageCursor(sessionId);
+            return;
+        }
+        if (last == null || last.binding() != read.binding() || !sessionId.equals(last.sessionId())
+                || last.page().nativeReader != nativeHistoryReader || !last.page().requestCursor.equals(cursor)) {
+            notifyCodexHistoryPageError(sessionId, null, "Stale native Codex history cursor");
+            return;
+        }
+        injectCodexHistoryPage(sessionId, last.page(), false);
+        notifyCodexHistoryPageRenderComplete();
+    }
+
+    CodexHistoryPage readEarlierLegacyCodexPage(String sessionId, int beforeTurn, long generation) throws IOException {
+        return this.codexPageIndex.read(new CodexHistoryReader(), sessionId, beforeTurn,
+                HISTORY_USER_TURN_LIMIT, () -> generation == this.sessionLoadGeneration.get());
+    }
+
+    CompletableFuture<Void> loadEarlierCodexHistoryPage(String content) {
         long generation = sessionLoadGeneration.get();
-        CompletableFuture.runAsync(() -> {
+        ClaudeSession session = context.getSession();
+        if (session == null || !"codex".equals(session.getProvider())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        EarlierCodexRead read = EarlierCodexRead.capture(session);
+        return CompletableFuture.runAsync(() -> {
             String sessionId = null;
             Integer beforeTurn = null;
             try {
@@ -461,11 +543,16 @@ public class HistoryMessageInjector {
                     throw new IllegalArgumentException("Invalid Codex history page cursor");
                 }
 
+                String requestedSessionId = sessionId;
                 CodexNativeHistoryReader nativeReader = this.nativeHistoryReader;
+                JsonElement cursor = request.get("cursor");
+                if (cursor != null && !cursor.isJsonNull() && !cursor.equals(this.nativeHistoryCursor)) {
+                    publishIfCurrent(generation, () -> retryNativeDelivery(read, requestedSessionId, cursor));
+                    return;
+                }
                 CodexHistoryPage page;
                 if (nativeReader != null) {
-                    JsonElement cursor = request.get("cursor");
-                    if (cursor == null || cursor.isJsonNull() || !cursor.equals(this.nativeHistoryCursor)) {
+                    if (cursor == null || cursor.isJsonNull()) {
                         throw new IllegalArgumentException("Stale native Codex history cursor");
                     }
                     page = this.nativeHistoryPage(nativeReader, nativeReader.readPage(cursor, HISTORY_USER_TURN_LIMIT), cursor);
@@ -473,29 +560,34 @@ public class HistoryMessageInjector {
                     if (beforeTurn == null || request.has("cursor")) {
                         throw new IllegalArgumentException("Legacy Codex history requires its original turn cursor");
                     }
-                    page = this.codexPageIndex.read(new CodexHistoryReader(), sessionId, beforeTurn,
-                            HISTORY_USER_TURN_LIMIT, () -> generation == this.sessionLoadGeneration.get());
+                    page = readEarlierLegacyCodexPage(sessionId, beforeTurn, generation);
                 }
-                String requestedSessionId = sessionId;
+                Integer requestedBeforeTurn = beforeTurn;
                 publishIfCurrent(generation, () -> {
-                    String activeSessionId = context.getSession() != null
-                            ? context.getSession().getSessionId() : null;
-                    boolean activeSessionMatches = requestedSessionId.equals(activeSessionId)
-                            || (page.threadId != null && page.threadId.equals(activeSessionId));
-                    if (!activeSessionMatches) {
-                        LOG.info("[HistoryHandler] Discarding stale Codex history page: " + requestedSessionId);
+                    PageCommit commit = commitEarlierCodexPage(read, requestedSessionId, page);
+                    if (commit == PageCommit.STALE) {
+                        // A still-bound loser of two same-cursor reads: the winner already settled the page.
+                        if (!read.stillBound(context.getSession())) {
+                            notifyReboundCodexPage(requestedSessionId, requestedBeforeTurn);
+                        }
                         return;
                     }
-                    if (!this.commitEarlierCodexPage(page)) {
-                        LOG.info("[HistoryHandler] Discarding Codex history page superseded by a full reload: "
-                                + requestedSessionId);
+                    if (commit == PageCommit.RELOADED) {
                         this.retireCodexPageCursor(requestedSessionId);
+                        return;
+                    }
+                    if (commit == PageCommit.RETRY) {
+                        notifyCodexHistoryPageError(requestedSessionId, requestedBeforeTurn,
+                                "Codex history changed during a turn. Retry after the turn finishes.");
                         return;
                     }
                     boolean replace = page.cursorReset;
                     if (replace) {
+                        this.directory.bindCodex(requestedSessionId, page);
                         pushRestoredCodexUsage();
                     }
+                    this.lastNativeDelivery = page.nativeReader == null ? null
+                            : new NativeDelivery(read.binding(), requestedSessionId, page);
                     this.nativeHistoryCursor = page.cursor;
                     injectCodexHistoryPage(requestedSessionId, page, replace);
                     notifyCodexHistoryPageRenderComplete();
@@ -507,7 +599,13 @@ public class HistoryMessageInjector {
                 LOG.error("[HistoryHandler] 加载更早 Codex 历史失败: " + e.getMessage(), e);
                 String failedSessionId = sessionId;
                 Integer failedBeforeTurn = beforeTurn;
-                publishIfCurrent(generation, () -> notifyCodexHistoryPageError(failedSessionId, failedBeforeTurn, e.getMessage()));
+                publishIfCurrent(generation, () -> {
+                    if (read.stillBound(context.getSession())) {
+                        notifyCodexHistoryPageError(failedSessionId, failedBeforeTurn, e.getMessage());
+                    } else {
+                        notifyReboundCodexPage(failedSessionId, failedBeforeTurn);
+                    }
+                });
             }
         }, CodexSDKBridge.codexControlExecutor());
     }
@@ -567,9 +665,9 @@ public class HistoryMessageInjector {
         if (session == null) {
             return;
         }
-        int fallbackMaxTokens = ModelProviderHandler.resolveContextLimit(
-                session.getProvider(), session.getModel(), session.getCwd(), session.getState().getRuntimeSupplierId(session.getProvider()));
-        new UsagePushService(context).pushCurrentUsageIfAvailable(fallbackMaxTokens);
+        String provider = session.getProvider();
+        new UsagePushService(context).pushCurrentUsageIfAvailable(() -> ModelProviderHandler.resolveContextLimit(
+                provider, session.getModel(), session.getCwd(), session.getState().getRuntimeSupplierId(provider)));
     }
 
     static CodexHistoryPage scanCodexHistoryPage(CodexHistoryReader reader,
@@ -649,6 +747,7 @@ public class HistoryMessageInjector {
 
     static final class CodexHistoryPage {
         List<JsonObject> messages = new ArrayList<>();
+        List<HistoryPrompt> directory = List.of();
         int fromTurn;
         int toTurn;
         int totalTurns;
@@ -684,6 +783,7 @@ public class HistoryMessageInjector {
         private List<JsonObject> currentTurn;
         private int currentTurnIndex = -1;
         private int totalTurns;
+        private final List<HistoryPrompt> prompts = new ArrayList<>();
 
         private CodexTurnPageCollector(Integer requestedBeforeTurn, int pageSize) {
             this.requestedBeforeTurn = requestedBeforeTurn;
@@ -697,6 +797,9 @@ public class HistoryMessageInjector {
             if (isHumanUserMessage(message)) {
                 finishCurrentTurn();
                 currentTurnIndex = totalTurns++;
+                if (requestedBeforeTurn == null || currentTurnIndex < requestedBeforeTurn) {
+                    prompts.add(HistoryTurnDirectory.codexPrompt(message, currentTurnIndex));
+                }
                 currentTurn = new ArrayList<>();
             }
             if (currentTurn != null) {
@@ -748,6 +851,7 @@ public class HistoryMessageInjector {
                 page.messages.addAll(turn.messages);
             }
             page.fromTurn = recentTurns.isEmpty() ? 0 : recentTurns.getFirst().index;
+            page.directory = List.copyOf(prompts.subList(0, page.fromTurn));
             page.toTurn = totalTurns;
         }
     }
@@ -840,38 +944,12 @@ public class HistoryMessageInjector {
         }
     }
 
-    private static boolean isInternalHistoryToolCall(JsonObject payload) {
-        String payloadType = getStringProperty(payload, "type");
-        String toolName = getStringProperty(payload, "name");
-        if (payloadType == null || toolName == null) {
-            return false;
-        }
-
-        if (!"function_call".equals(payloadType) && !"custom_tool_call".equals(payloadType)) {
-            return false;
-        }
-        return CodexMessageConverter.isHiddenHistoryToolName(toolName);
-    }
-
     private static boolean isToolOutputPayload(JsonObject payload) {
         String payloadType = getStringProperty(payload, "type");
         if (payloadType == null) {
             return false;
         }
         return "function_call_output".equals(payloadType) || "custom_tool_call_output".equals(payloadType);
-    }
-
-    private static boolean isOutputForInternalHistoryTool(
-            JsonObject payload,
-            Set<String> internalToolCallIds
-    ) {
-        String callId = getStringProperty(payload, "call_id");
-        if (callId == null) {
-            return false;
-        }
-
-        return isToolOutputPayload(payload)
-            && internalToolCallIds.contains(callId);
     }
 
     private static JsonObject getResponseItemPayload(JsonObject message) {
@@ -902,6 +980,9 @@ public class HistoryMessageInjector {
         private String rootThreadId;
         private String nativeTurnId;
         private final Set<String> questionCalls = new HashSet<>();
+        // Plain function calls awaiting output, and the calls whose MCP receipt already replaced them.
+        private final Map<String, JsonObject> legacyFunctionCalls = new HashMap<>();
+        private final Set<String> recordedMcpCalls = new HashSet<>();
         private final Map<String, CodexKnownExecReplay.Process> processCalls = new java.util.LinkedHashMap<>();
         private final CodexRecordedImageGeneration.Lifecycle generatedImages = new CodexRecordedImageGeneration.Lifecycle();
 
@@ -1126,6 +1207,10 @@ public class HistoryMessageInjector {
                 // The async tool's acknowledgement is not the user's answer.
                 return;
             }
+            if (isToolOutputPayload(recordedPayload) && this.recordedMcpCalls.remove(getStringProperty(recordedPayload, "call_id"))) {
+                // The MCP receipt already supplied this call's result, including its error state.
+                return;
+            }
             List<JsonObject> recordedCommands = CodexKnownExecReplay.readNativeCommand(rawMessage, this.processCalls);
             if (!recordedCommands.isEmpty()) {
                 recordedCommands.forEach(this::acceptConverted);
@@ -1153,7 +1238,20 @@ public class HistoryMessageInjector {
             }
             List<JsonObject> mcp = CodexRecordedMcpToolCall.readMessages(rawMessage);
             if (!mcp.isEmpty()) {
-                mcp.forEach(this::acceptConverted);
+                String id = getStringProperty(mcp.get(0).getAsJsonObject("raw"), "codexItemId");
+                JsonObject legacy = this.legacyFunctionCalls.remove(id);
+                if (legacy == null) {
+                    mcp.forEach(this::acceptConverted);
+                    return;
+                }
+                // A direct call is also recorded as a plain function call without a server or error state.
+                // Replace it where it stands: page collectors keep emitted messages by reference.
+                new ArrayList<>(legacy.keySet()).forEach(legacy::remove);
+                mcp.get(0).entrySet().forEach(entry -> legacy.add(entry.getKey(), entry.getValue()));
+                if (mcp.size() > 1) {
+                    this.recordedMcpCalls.add(id);
+                    this.acceptConverted(mcp.get(1));
+                }
                 return;
             }
             List<JsonObject> dynamic = CodexRecordedDynamicToolCall.readMessages(rawMessage);
@@ -1252,8 +1350,14 @@ public class HistoryMessageInjector {
             }
 
             JsonObject incoming = convertCodexMessageToFrontend(rawMessage);
+            if (callId != null && isToolOutputPayload(payload)) {
+                this.legacyFunctionCalls.remove(callId);
+            }
             if (incoming == null) {
                 return;
+            }
+            if (callId != null && "function_call".equals(payloadType)) {
+                this.legacyFunctionCalls.put(callId, incoming);
             }
             JsonObject raw = incoming.getAsJsonObject("raw");
             if (raw != null) {
@@ -1965,15 +2069,13 @@ public class HistoryMessageInjector {
             startInfo.addProperty("transitionToken", transitionToken);
         }
 
-        if (replace && transitionToken == null) {
-            // A cursor reset replaces the page within an already selected session.
-            context.executeJavaScriptQueued("if (window.clearMessages) { window.clearMessages(); }");
-        }
+        // A same-thread cursor reset commits in completeCodexHistoryPage once every batch arrived.
+        // Only loadCodexSession clears the previous transcript on a tokened session switch.
         context.callJavaScript("beginCodexHistoryPage", context.escapeJs(gson.toJson(startInfo)));
 
         int batchCount = 0;
         int largestBatchChars = 0;
-        for (List<JsonObject> batch : partitionHistoryMessages(page.messages)) {
+        for (List<JsonObject> batch : HistoryPayloadSplitter.partitionHistoryMessages(page.messages)) {
             largestBatchChars = Math.max(largestBatchChars, sendCodexHistoryPageBatch(gson, pageId, batch));
             batchCount++;
         }
@@ -2009,6 +2111,15 @@ public class HistoryMessageInjector {
                 + ", largestBatchChars=" + largestBatchChars);
     }
 
+    /** A new turn can rebind the same thread; the webview still waits on this page, so let it retry. */
+    private void notifyReboundCodexPage(String sessionId, Integer beforeTurn) {
+        ClaudeSession current = context.getSession();
+        if (sessionId != null && current != null && "codex".equals(current.getProvider())
+                && sessionId.equals(current.getSessionId())) {
+            notifyCodexHistoryPageError(sessionId, beforeTurn, "Codex history changed while loading. Retry the earlier page.");
+        }
+    }
+
     private void notifyCodexHistoryPageError(String sessionId, Integer beforeTurn, String errorMessage) {
         JsonObject error = new JsonObject();
         if (sessionId != null) {
@@ -2021,42 +2132,17 @@ public class HistoryMessageInjector {
         context.callJavaScript("codexHistoryPageError", context.escapeJs(new Gson().toJson(error)));
     }
 
-    static List<List<JsonObject>> partitionHistoryMessages(List<JsonObject> frontendMessages) {
-        List<List<JsonObject>> batches = new ArrayList<>();
-        if (frontendMessages == null || frontendMessages.isEmpty()) {
-            return batches;
-        }
-        Gson gson = new Gson();
-        List<JsonObject> batch = new ArrayList<>(HISTORY_BATCH_MESSAGE_LIMIT);
-        int estimatedChars = 2;
-        for (JsonObject message : frontendMessages) {
-            int messageChars = JsUtils.escapeJs(gson.toJson(message)).length() + 1;
-            if (!batch.isEmpty() && (batch.size() >= HISTORY_BATCH_MESSAGE_LIMIT
-                    || estimatedChars + messageChars > HISTORY_BATCH_TARGET_CHAR_LIMIT)) {
-                batches.add(List.copyOf(batch));
-                batch = new ArrayList<>(HISTORY_BATCH_MESSAGE_LIMIT);
-                estimatedChars = 2;
-            }
-            batch.add(message);
-            estimatedChars += messageChars;
-        }
-        if (!batch.isEmpty()) {
-            batches.add(List.copyOf(batch));
-        }
-        return batches;
-    }
-
     private int sendCodexHistoryPageBatch(Gson gson, String pageId, List<JsonObject> batch) {
         String batchJson = gson.toJson(batch);
         String escapedBatch = JsUtils.escapeJs(batchJson);
-        if (escapedBatch.length() <= HISTORY_BATCH_TARGET_CHAR_LIMIT) {
+        if (escapedBatch.length() <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT) {
             context.callJavaScript("appendCodexHistoryPageBatch", pageId, escapedBatch);
             return escapedBatch.length();
         }
 
         String transferId = UUID.randomUUID().toString();
         int largestChunkChars = 0;
-        List<String> chunks = splitHistoryPayload(batchJson);
+        List<String> chunks = HistoryPayloadSplitter.splitHistoryPayload(batchJson);
         for (int i = 0; i < chunks.size(); i++) {
             String escapedChunk = JsUtils.escapeJs(chunks.get(i));
             context.callJavaScript(
@@ -2068,57 +2154,5 @@ public class HistoryMessageInjector {
             largestChunkChars = Math.max(largestChunkChars, escapedChunk.length());
         }
         return largestChunkChars;
-    }
-
-    static List<String> splitHistoryPayload(String payload) {
-        List<String> chunks = new ArrayList<>();
-        if (payload == null || payload.isEmpty()) {
-            return chunks;
-        }
-
-        StringBuilder current = new StringBuilder(HISTORY_BATCH_TARGET_CHAR_LIMIT);
-        int escapedChars = 0;
-        for (int i = 0; i < payload.length(); i++) {
-            char value = payload.charAt(i);
-            int charCount = escapedCharCount(current, value);
-            boolean surrogatePair = Character.isHighSurrogate(value)
-                    && i + 1 < payload.length()
-                    && Character.isLowSurrogate(payload.charAt(i + 1));
-            if (surrogatePair) {
-                charCount += 1;
-            }
-
-            if (escapedChars + charCount > HISTORY_BATCH_TARGET_CHAR_LIMIT && current.length() > 0) {
-                chunks.add(current.toString());
-                current.setLength(0);
-                escapedChars = 0;
-                charCount = escapedCharCount(current, value) + (surrogatePair ? 1 : 0);
-            }
-
-            current.append(value);
-            if (surrogatePair) {
-                current.append(payload.charAt(++i));
-            }
-            escapedChars += charCount;
-        }
-        if (current.length() > 0) {
-            chunks.add(current.toString());
-        }
-        return chunks;
-    }
-
-    private static int escapedCharCount(StringBuilder current, char value) {
-        if (value == '\u0085' || value == '\u2028' || value == '\u2029') {
-            return 6;
-        }
-        if (value == '\\' || value == '\'' || value == '"' || value == '`'
-                || value == '\n' || value == '\r' || value == '\t'
-                || value == '\b' || value == '\f' || value == '\0') {
-            return 2;
-        }
-        if (value == '/' && current.length() > 0 && current.charAt(current.length() - 1) == '<') {
-            return 2;
-        }
-        return 1;
     }
 }

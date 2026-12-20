@@ -1,5 +1,6 @@
 package com.github.claudecodegui.settings;
 
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.util.ClaudeConfigDir;
 import com.github.claudecodegui.util.SafeJsonFileOps;
 import com.google.gson.Gson;
@@ -365,7 +366,7 @@ public class ClaudeSettingsManager {
      * the Node.js bridge reads it via getClaudeRuntimeState() in api-config.js. The plugin never
      * writes a CLI login flag or deletes the user's own keys here (earlier versions did, with no
      * recovery path). Without a provider lookup no value can be attributed to a provider, so this
-     * overload leaves settings.json unchanged; see the overload below for the route cleanup.
+     * overload leaves settings.json unchanged and refuses a marked provider route.
      */
     public void applyCliLoginToClaudeSettings() throws IOException {
         applyCliLoginToClaudeSettings(id -> null);
@@ -383,6 +384,9 @@ public class ClaudeSettingsManager {
         mutateClaudeSettings(current -> {
             JsonObject previousProvider = lookupWriter(current, providerLookup);
             ClaudeSettingsSyncPlan.Decision decision = ClaudeSettingsSyncPlan.planCliLogin(current, previousProvider);
+            if (decision.action == ClaudeSettingsSyncPlan.Action.BLOCK) {
+                throw new IOException(ClaudeCodeGuiBundle.message("toast.cliLoginUnknownRoute"));
+            }
             if (decision.action == ClaudeSettingsSyncPlan.Action.SKIP) {
                 LOG.info("[ClaudeSettingsManager] Switched to CLI login mode (no provider route to remove: "
                         + decision.reason + ")");

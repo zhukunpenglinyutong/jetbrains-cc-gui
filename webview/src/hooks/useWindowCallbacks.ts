@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type { ToastAction } from '../components/Toast';
 import type { MutableRefObject, RefObject } from 'react';
+import type { ReplaySnapshotState } from './useStreamingMessages';
 import type { ClaudeMessage, ClaudeRawMessage, HistoryData, SubagentHistoryResponse, TaskEventMap } from '../types';
 import type {
   CodexFastMode,
@@ -18,7 +19,6 @@ import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import { registerWindowCallbacks } from './windowCallbacks/registerCallbacks';
 import type {
   SteerCallbacksApi,
-  SteerFoldedInfo,
   SteerQueueApi,
   SteerSenderApi,
 } from './windowCallbacks/registerCallbacks/steerCallbacks';
@@ -30,7 +30,7 @@ export { OPTIMISTIC_MESSAGE_TIME_WINDOW } from './windowCallbacks/messageSync';
 
 // Steer types are part of this hook's options; re-export them so callers can
 // wire the queue/sender refs without reaching into the callback module.
-export type { SteerCallbacksApi, SteerFoldedInfo, SteerQueueApi, SteerSenderApi };
+export type { SteerCallbacksApi, SteerQueueApi, SteerSenderApi };
 
 export interface ContextInfo {
   file: string;
@@ -63,12 +63,13 @@ export interface UseWindowCallbacksOptions {
   setCodexPermissionMode: React.Dispatch<React.SetStateAction<PermissionMode>>;
   setSelectedClaudeModel: React.Dispatch<React.SetStateAction<string>>;
   setSelectedCodexModel: React.Dispatch<React.SetStateAction<string>>;
-  /** Optional: only the onModelConfirmed gemini branch consumes it (W2). */
+  /** Receives Gemini model confirmations and authoritative tab recovery state. */
   setSelectedGeminiModel?: React.Dispatch<React.SetStateAction<string>>;
   setGeminiPermissionMode?: React.Dispatch<React.SetStateAction<PermissionMode>>;
   setLongContextEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   setReasoningEffort: React.Dispatch<React.SetStateAction<ReasoningEffort>>;
   setClaudeUltracode?: React.Dispatch<React.SetStateAction<boolean>>;
+  setGeminiSandbox?: React.Dispatch<React.SetStateAction<boolean>>;
   setCodexFastMode: React.Dispatch<React.SetStateAction<CodexFastMode>>;
   setProviderConfigVersion: React.Dispatch<React.SetStateAction<number>>;
   setActiveProviderConfig: React.Dispatch<React.SetStateAction<ProviderConfig | null>>;
@@ -100,13 +101,14 @@ export interface UseWindowCallbacksOptions {
   streamingContentRef: MutableRefObject<string>;
   streamingThinkingRef: MutableRefObject<string>;
   isStreamingRef: MutableRefObject<boolean>;
-  useBackendStreamingRenderRef: MutableRefObject<boolean>;
   autoExpandedThinkingKeysRef: MutableRefObject<Set<string>>;
   streamingMessageIndexRef: MutableRefObject<number>;
   streamingTurnIdRef: MutableRefObject<number>;
   turnIdCounterRef: MutableRefObject<number>;
   recordStreamingBlockReset?: () => void;
   clearStreamingBlockResets?: () => void;
+  replaySnapshotStateRef?: MutableRefObject<ReplaySnapshotState>;
+  seedReplayStreamingBaseline?: (baselineJson: string) => void;
   lastContentUpdateRef: MutableRefObject<number>;
   contentUpdateTimeoutRef: MutableRefObject<number | null>;
   lastThinkingUpdateRef: MutableRefObject<number>;
@@ -117,6 +119,7 @@ export interface UseWindowCallbacksOptions {
   extractRawBlocks: (raw: ClaudeRawMessage | string | undefined) => Array<Record<string, unknown>>;
   getOrCreateStreamingAssistantIndex: (messages: ClaudeMessage[]) => number;
   patchAssistantForStreaming: (msg: ClaudeMessage) => ClaudeMessage;
+  captureStreamingAssistantPatch?: () => (msg: ClaudeMessage) => ClaudeMessage;
 
   // Other functions
   syncActiveProviderModelMapping: (provider: ProviderConfig) => void;
@@ -171,8 +174,6 @@ export interface UseWindowCallbacksOptions {
   steerQueueRef?: MutableRefObject<SteerQueueApi | null>;
   /** Sender API (`steerMessage`), resolved through a ref for the same reason. */
   steerSenderRef?: MutableRefObject<SteerSenderApi | null>;
-  /** Streaming-layer hook for a delivered steer (W5 renders atResult folds). */
-  onSteerFolded?: (info: SteerFoldedInfo) => void;
   /** Filled with the registered state machine so callers can settle/steer. */
   steerCallbacksRef?: MutableRefObject<SteerCallbacksApi | null>;
   /** Applies a capability answer from `onSteerCapabilities`. */
@@ -192,9 +193,9 @@ export function useWindowCallbacks(options: UseWindowCallbacksOptions): void {
   }, [t]);
 
   useEffect(() => {
-    registerWindowCallbacks(options, tRef, setHistoryRenderCommitEpoch);
     // Callbacks are registered once on mount; re-registration would cause duplicate handlers.
     // Options object reference is intentionally excluded from deps.
+    return registerWindowCallbacks(options, tRef, setHistoryRenderCommitEpoch);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // This signal means only that React committed the restored message tree. Native OSR

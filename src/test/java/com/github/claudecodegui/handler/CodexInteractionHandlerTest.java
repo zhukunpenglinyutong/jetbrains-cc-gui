@@ -149,6 +149,77 @@ public class CodexInteractionHandlerTest {
         assertEquals("next-send-state", session.getError());
     }
 
+    /** Carries active permission mode through settings updates, native restores and plan execution. */
+    @Test
+    public void forwardsActivePermissionModeOnSettingsUpdatesAndPlanExecution() throws Exception {
+        LinkedBlockingQueue<JsonObject> settingsCalls = new LinkedBlockingQueue<>();
+        LinkedBlockingQueue<String> planModes = new LinkedBlockingQueue<>();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public JsonObject updateCodexSettings(String channel, String cwd, JsonObject settings) {
+                settingsCalls.add(settings.deepCopy());
+                JsonObject ack = new JsonObject();
+                ack.addProperty("revision", 1);
+                ack.addProperty("applied", false);
+                return ack;
+            }
+
+            @Override
+            public CompletableFuture<JsonObject> executeCodexPlan(
+                    String channelId,
+                    String cwd,
+                    String threadId,
+                    String planItemId,
+                    String planText,
+                    String permissionMode
+            ) {
+                planModes.add(permissionMode == null ? "" : permissionMode);
+                JsonObject result = new JsonObject();
+                result.addProperty("success", true);
+                return CompletableFuture.completedFuture(result);
+            }
+        };
+        RecordingJs callbacks = new RecordingJs();
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        session.setProvider("codex");
+        session.setSessionInfo("root", "/workspace");
+        session.setPermissionMode("default");
+        HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
+        context.setSession(session);
+        CodexInteractionHandler handler = new CodexInteractionHandler(context);
+
+        handler.handle("codex_update_settings",
+                "{\"requestId\":\"req-1\",\"settings\":{\"collaborationMode\":\"default\",\"approvalPreset\":\"request\",\"sandboxSelection\":\"workspace-write\"}}");
+        JsonObject updatedWithoutExplicitMode = settingsCalls.poll(5, TimeUnit.SECONDS);
+        assertNotNull(updatedWithoutExplicitMode);
+        assertEquals("default", updatedWithoutExplicitMode.get("permissionMode").getAsString());
+        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+
+        handler.handle("codex_update_settings",
+                "{\"requestId\":\"req-2\",\"settings\":{\"collaborationMode\":\"plan\",\"permissionMode\":\"plan\"}}");
+        JsonObject updatedWithExplicitMode = settingsCalls.poll(5, TimeUnit.SECONDS);
+        assertNotNull(updatedWithExplicitMode);
+        assertEquals("plan", updatedWithExplicitMode.get("permissionMode").getAsString());
+        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+
+        handler.handle("set_codex_sandbox_selection", "{\"selection\":\"workspace-write\",\"source\":\"user\"}");
+        JsonObject partialNativeUpdate = settingsCalls.poll(5, TimeUnit.SECONDS);
+        assertNotNull(partialNativeUpdate);
+        assertEquals("default", partialNativeUpdate.get("permissionMode").getAsString());
+        assertEquals("workspace-write", partialNativeUpdate.get("sandboxSelection").getAsString());
+        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+
+        handler.handle("execute_codex_plan",
+                "{\"requestId\":\"plan-1\",\"threadId\":\"root\",\"planItemId\":\"plan-item\",\"planText\":\"Create a.txt\"}");
+        assertEquals("default", planModes.poll(5, TimeUnit.SECONDS));
+        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+
+        handler.handle("execute_codex_plan",
+                "{\"requestId\":\"plan-2\",\"threadId\":\"root\",\"planItemId\":\"plan-item\",\"planText\":\"Create a.txt\",\"permissionMode\":\"plan\"}");
+        assertEquals("plan", planModes.poll(5, TimeUnit.SECONDS));
+        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+    }
+
     private static final class RecordingBridge extends CodexSDKBridge {
         private final AtomicInteger operations = new AtomicInteger();
         private final CountDownLatch started = new CountDownLatch(1);

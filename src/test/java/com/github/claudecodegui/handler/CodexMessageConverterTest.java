@@ -131,9 +131,11 @@ public class CodexMessageConverterTest {
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, "2026-04-20T00:00:00Z");
 
         assertEquals("user", result.get("type").getAsString());
+        assertEquals("user", result.getAsJsonObject("raw").get("role").getAsString());
+        assertEquals("[tool_result]", result.get("content").getAsString());
         assertEquals("2026-04-20T00:00:00Z", result.get("timestamp").getAsString());
 
-        JsonObject toolResult = extractFirstToolResult(result);
+        JsonObject toolResult = extractFirstBlock(result);
         assertEquals("tool_result", toolResult.get("type").getAsString());
         assertEquals("call-1", toolResult.get("tool_use_id").getAsString());
         assertEquals("command executed successfully", toolResult.get("content").getAsString());
@@ -149,7 +151,7 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, null);
 
-        assertTrue(extractFirstToolResult(result).get("is_error").getAsBoolean());
+        assertTrue(extractFirstBlock(result).get("is_error").getAsBoolean());
     }
 
     @Test
@@ -160,7 +162,7 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertCustomToolCallOutputToToolResult(payload, null);
 
-        assertTrue(extractFirstToolResult(result).get("is_error").getAsBoolean());
+        assertTrue(extractFirstBlock(result).get("is_error").getAsBoolean());
     }
 
     @Test
@@ -171,7 +173,7 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, null);
 
-        assertFalse(extractFirstToolResult(result).get("is_error").getAsBoolean());
+        assertFalse(extractFirstBlock(result).get("is_error").getAsBoolean());
     }
 
     @Test
@@ -182,7 +184,7 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, null);
 
-        assertFalse(extractFirstToolResult(result).get("is_error").getAsBoolean());
+        assertFalse(extractFirstBlock(result).get("is_error").getAsBoolean());
     }
 
     @Test
@@ -199,7 +201,7 @@ public class CodexMessageConverterTest {
 
         assertNull(result.get("timestamp"));
 
-        JsonObject toolResult = extractFirstToolResult(result);
+        JsonObject toolResult = extractFirstBlock(result);
         String content = toolResult.get("content").getAsString();
         assertTrue("Should contain serialized JSON object", content.contains("\"status\":\"ok\""));
         assertTrue("Should contain serialized JSON object", content.contains("\"code\":200"));
@@ -217,7 +219,7 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, null);
 
-        JsonObject toolResult = extractFirstToolResult(result);
+        JsonObject toolResult = extractFirstBlock(result);
         String content = toolResult.get("content").getAsString();
         assertTrue("Should contain serialized JSON array", content.contains("item1"));
         assertTrue("Should contain serialized JSON array", content.contains("item2"));
@@ -231,7 +233,7 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, null);
 
-        JsonObject toolResult = extractFirstToolResult(result);
+        JsonObject toolResult = extractFirstBlock(result);
         assertEquals("", toolResult.get("content").getAsString());
     }
 
@@ -242,7 +244,7 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, null);
 
-        JsonObject toolResult = extractFirstToolResult(result);
+        JsonObject toolResult = extractFirstBlock(result);
         assertEquals("", toolResult.get("content").getAsString());
     }
 
@@ -253,7 +255,7 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, null);
 
-        JsonObject toolResult = extractFirstToolResult(result);
+        JsonObject toolResult = extractFirstBlock(result);
         assertEquals("unknown", toolResult.get("tool_use_id").getAsString());
     }
 
@@ -275,6 +277,20 @@ public class CodexMessageConverterTest {
 
         JsonObject result = CodexMessageConverter.convertFunctionCallOutputToToolResult(payload, null);
         assertNull(result.get("timestamp"));
+    }
+
+    @Test
+    public void functionCallWithoutArgumentsOmitsInput() {
+        JsonObject payload = new JsonObject();
+        payload.addProperty("name", "write_stdin");
+        JsonObject result = CodexMessageConverter.convertFunctionCallToToolUse(payload, null);
+
+        assertEquals("assistant", result.getAsJsonObject("raw").get("role").getAsString());
+        assertEquals("Tool: write_stdin", result.get("content").getAsString());
+        assertFalse(result.has("timestamp"));
+        JsonObject toolUse = extractFirstBlock(result);
+        assertEquals("unknown", toolUse.get("id").getAsString());
+        assertFalse(toolUse.has("input"));
     }
 
     @Test
@@ -304,9 +320,11 @@ public class CodexMessageConverterTest {
         payload.addProperty("call_id", "custom-1");
         payload.addProperty("input", "some patch content");
 
-        JsonObject result = CodexMessageConverter.convertCustomToolCallToToolUse(payload, null);
+        JsonObject result = CodexMessageConverter.convertCustomToolCallToToolUse(payload, "2026-04-20T00:00:00Z");
 
         assertEquals("assistant", result.get("type").getAsString());
+        assertEquals("assistant", result.getAsJsonObject("raw").get("role").getAsString());
+        assertEquals("2026-04-20T00:00:00Z", result.get("timestamp").getAsString());
         assertEquals("Tool: apply_patch", result.get("content").getAsString());
 
         JsonObject toolUse = extractFirstBlock(result);
@@ -489,13 +507,6 @@ public class CodexMessageConverterTest {
     }
 
     // ---- helpers ----
-
-    private static JsonObject extractFirstToolResult(JsonObject frontendMsg) {
-        return frontendMsg.getAsJsonObject("raw")
-                .getAsJsonArray("content")
-                .get(0)
-                .getAsJsonObject();
-    }
 
     private static JsonObject extractFirstBlock(JsonObject frontendMsg) {
         return frontendMsg.getAsJsonObject("raw")

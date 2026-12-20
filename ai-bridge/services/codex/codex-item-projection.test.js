@@ -163,6 +163,12 @@ test('command output snapshots do not complete a command that is still running',
   }
 });
 
+test('authoritative history cannot complete an MCP file request with no status or receipt', () => {
+  const messages = projectCodexItemMessages({ type: 'mcpToolCall', id: 'a', server: 'jetbrains',
+    tool: 'apply_patch', arguments: { status: 'completed' } }, { authoritative: true });
+  assert.deepEqual(messages.map(message => message.type), ['assistant']);
+});
+
 test('terminal commands and MCP calls retain empty results and failure states', () => {
   for (const type of ['commandExecution', 'mcpToolCall']) {
     for (const status of ['completed', 'failed', 'declined', 'interrupted']) {

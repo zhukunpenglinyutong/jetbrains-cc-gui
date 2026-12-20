@@ -24,11 +24,16 @@ import {
   resolveAgyPermissionDecision,
 } from './agy-acp-client.js';
 import {
+  extractStepToolResultText,
+  readStoredToolResultText,
+} from './message-service.js';
+import {
   createAgyAcpTurnHandler,
   extractAcpToolOutput,
   getRuntimeSnapshot,
   makeRuntimeKey,
   sendMessagePersistent,
+  setPermissionModePersistent,
   shutdownPersistentRuntimes,
 } from './persistent-agy-service.js';
 
@@ -260,7 +265,7 @@ after(async () => {
   }
 });
 
-test('resolveAgyAcpModeSpec maps unified modes to spawn posture and ACP modeId', () => {
+test('resolveAgyAcpModeSpec maps unified modes and independent sandbox toggle to spawn posture and ACP modeId', () => {
   assert.deepEqual(resolveAgyAcpModeSpec('default'), { posture: 'standard', spawnArgs: [], acpModeId: 'default' });
   assert.deepEqual(resolveAgyAcpModeSpec('plan'), { posture: 'standard', spawnArgs: [], acpModeId: 'plan' });
   assert.deepEqual(resolveAgyAcpModeSpec('acceptEdits'), { posture: 'standard', spawnArgs: [], acpModeId: 'accept-edits' });
@@ -269,7 +274,23 @@ test('resolveAgyAcpModeSpec maps unified modes to spawn posture and ACP modeId',
   assert.deepEqual(resolveAgyAcpModeSpec('bypassPermissions'), {
     posture: 'bypass',
     spawnArgs: ['--dangerously-skip-permissions'],
-    acpModeId: 'default',
+    acpModeId: null,
+  });
+  // Orthogonal sandbox toggle combines cleanly with any permission mode.
+  assert.deepEqual(resolveAgyAcpModeSpec('auto', { sandbox: true }), {
+    posture: 'sandbox',
+    spawnArgs: ['--sandbox'],
+    acpModeId: 'auto',
+  });
+  assert.deepEqual(resolveAgyAcpModeSpec('plan', { sandbox: true }), {
+    posture: 'sandbox',
+    spawnArgs: ['--sandbox'],
+    acpModeId: 'plan',
+  });
+  assert.deepEqual(resolveAgyAcpModeSpec('bypassPermissions', { sandbox: true }), {
+    posture: 'bypass+sandbox',
+    spawnArgs: ['--dangerously-skip-permissions', '--sandbox'],
+    acpModeId: null,
   });
 });
 
@@ -303,6 +324,20 @@ test('extractAgyPermissionInfo normalizes native agy PascalCase fields for Permi
   assert.equal(editInfo.inputs.file_path, '/repo/a.php');
   assert.equal(editInfo.inputs.old_string, 'old');
   assert.equal(editInfo.inputs.new_string, 'new');
+});
+
+test('Gemini file approval inputs preserve replace-all and append semantics', () => {
+  for (const enabled of [true, false]) {
+    const edit = extractAgyPermissionInfo({
+      toolCall: { name: 'edit_file', rawInput: { Target: 'A', Replacement: 'B', AllowMultiple: enabled } },
+    });
+    assert.equal(edit.inputs.replace_all, enabled);
+    const write = extractAgyPermissionInfo({
+      toolCall: { name: 'write_file', rawInput: { Content: 'C', Append: enabled } },
+    });
+    assert.equal(write.inputs.content, 'C');
+    assert.equal(write.inputs.append, enabled);
+  }
 });
 
 test('resolveAgyPermissionDecision routes to user dialog and selects matching ACP optionId', async () => {
@@ -341,6 +376,28 @@ test('resolveAgyPermissionDecision routes to user dialog and selects matching AC
   assert.equal(bypassed.source, 'bypass');
 });
 
+test('interactive and bypass approvals are limited to the current request', async () => {
+  for (const mode of ['default', 'bypassPermissions']) {
+    const requestPermission = async () => true;
+    const always = { optionId: 'allow', kind: 'allow_always' };
+    const once = { option_id: 'this-call', kind: 'allow-once' };
+    const decision = await resolveAgyPermissionDecision({ options: [always, once] }, mode, { requestPermission });
+    assert.equal(decision.optionId, 'this-call');
+    assert.equal(decision.allowed, true);
+    for (const options of [[always], [{ optionId: 'allow_once', kind: 'allow_always' }], []]) {
+      const cancelled = await resolveAgyPermissionDecision({ options }, mode, { requestPermission });
+      assert.equal(cancelled.allowed, false);
+      assert.deepEqual(cancelled.response, { outcome: { outcome: 'cancelled' } });
+    }
+  }
+});
+
+test('a denial does not select a persistent rejection', async () => {
+  const options = [{ optionId: 'allow_once' }, { optionId: 'deny', kind: 'reject_always' }];
+  const decision = await resolveAgyPermissionDecision({ options }, 'default', { requestPermission: async () => false });
+  assert.deepEqual(decision.response, { outcome: { outcome: 'cancelled' } });
+});
+
 test('mapAgyAcpUsage converts camelCase ACP usage to canonical [USAGE] fields', () => {
   assert.deepEqual(
     mapAgyAcpUsage({
@@ -373,7 +430,7 @@ test('buildAgyPromptBlocks converts base64 images to native ACP image blocks', (
   assert.deepEqual(blocks[1], { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' });
 });
 
-test('extractAcpToolOutput handles rawOutput strings and ACP content block arrays', () => {
+test('extractAcpToolOutput handles rawOutput strings, ACP content block arrays, and treats empty content lists or empty objects as missing output', () => {
   assert.equal(extractAcpToolOutput({ rawOutput: 'plain out' }), 'plain out');
   assert.equal(
     extractAcpToolOutput({
@@ -381,6 +438,17 @@ test('extractAcpToolOutput handles rawOutput strings and ACP content block array
     }),
     'from block',
   );
+  assert.equal(
+    extractAcpToolOutput({
+      content: [{ type: 'content', content: 'from string content' }],
+    }),
+    'from string content',
+  );
+  assert.equal(extractAcpToolOutput({}), '');
+  assert.equal(extractAcpToolOutput({ rawOutput: {} }), '');
+  assert.equal(extractAcpToolOutput({ result: {} }), '');
+  assert.equal(extractAcpToolOutput({ content: [] }), '');
+  assert.equal(extractAcpToolOutput({ content: [{ type: 'content', content: { type: 'text', text: '' } }] }), '');
 });
 
 test('createAgyAcpTurnHandler emits thinking, text, native tool_use and tool_result markers', () => {
@@ -541,6 +609,10 @@ test('ACP session/load binds the requested ID even if the result omits it', asyn
   client.initialized = true;
   client.initResult = { agentCapabilities: { loadSession: true } };
   client.activeSessionId = FIRST_SESSION;
+  client.currentModeId = 'plan';
+  client.currentModelId = 'model-a';
+  client.availableModels = [{ modelId: 'model-a' }];
+  client.availableModes = [{ id: 'plan' }];
   const requests = [];
   client.request = async (method, params) => {
     requests.push({ method, sessionId: params.sessionId });
@@ -548,11 +620,44 @@ test('ACP session/load binds the requested ID even if the result omits it', asyn
   };
 
   assert.equal((await client.ensureSession({ sessionId: SECOND_SESSION })).sessionId, SECOND_SESSION);
+  assert.deepEqual(client.availableModels, []);
+  assert.deepEqual(client.availableModes, []);
+  client._trackSessionStateFromNotification('session/update', {
+    sessionId: FIRST_SESSION, update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' },
+  });
+  await client.setMode('plan');
+  await client.setModel('model-a');
   await client.prompt([]);
   assert.deepEqual(requests, [
     { method: 'session/load', sessionId: SECOND_SESSION },
+    { method: 'session/set_mode', sessionId: SECOND_SESSION },
+    { method: 'session/set_model', sessionId: SECOND_SESSION },
     { method: 'session/prompt', sessionId: SECOND_SESSION },
   ]);
+});
+
+test('ACP session/new cannot reuse a previous session ID when the response omits it', async () => {
+  const client = new AgyAcpClient({ bin: 'mock-agy' });
+  client.initialized = true;
+  client.activeSessionId = FIRST_SESSION;
+  client.request = async () => ({});
+  await assert.rejects(client.ensureSession(), /did not return a sessionId/);
+  assert.equal(client.activeSessionId, '');
+});
+
+test('an unsuccessful mode RPC invalidates the cached mode before the next turn', async () => {
+  const client = new AgyAcpClient({ bin: 'mock-agy' });
+  client.activeSessionId = FIRST_SESSION;
+  client.currentModeId = 'plan';
+  const modes = [];
+  client.request = async (_, { modeId }) => {
+    modes.push(modeId);
+    if (modeId === 'accept-edits') throw new Error('timed out');
+    return {};
+  };
+  await assert.rejects(client.setMode('accept-edits'), /timed out/);
+  await client.setMode('plan');
+  assert.deepEqual(modes, ['accept-edits', 'plan']);
 });
 
 function stubClient(overrides = {}) {
@@ -591,11 +696,12 @@ test('cancelling during the ACP handshake never sends the cancelled prompt', asy
 
 test('an ACP handshake failure falls back once, and a prompt failure is surfaced once', async () => {
   let printCalls = 0;
-  const sendPrint = async () => {
+  const sendPrint = async (params) => {
     printCalls += 1;
+    assert.equal(params.sandbox, true);
     return { outcome: 'completed', sessionId: FIRST_SESSION };
   };
-  const params = { message: 'test', cwd: TMP_DIR, runtimeSessionEpoch: 'fallback' };
+  const params = { message: 'test', cwd: TMP_DIR, runtimeSessionEpoch: 'fallback', geminiSandbox: true };
   const broken = (stage) => stubClient({
     [stage]: async () => { throw new Error(stage + ' failed'); },
   });
@@ -761,12 +867,11 @@ test('a posture switch closes the warm runtime holding an older copy of the conv
   }
 });
 
-test('a model or mode the CLI rejects is reported instead of silently replaced', async () => {
+test('a model the CLI rejects is reported instead of silently replaced', async () => {
   await shutdownPersistentRuntimes();
   const { factory } = recordingFactory({
     currentModelId: 'gemini-4-neon-high',
     setModel: async () => { throw new Error('Unknown model ID: gemini-3.8-flash-high'); },
-    setMode: async () => { throw new Error('Unknown mode: plan'); },
   });
   try {
     const deltas = await captureContentDeltas(() => sendMessagePersistent({
@@ -774,8 +879,574 @@ test('a model or mode the CLI rejects is reported instead of silently replaced',
     }, { clientFactory: factory }));
     const notices = deltas.join('');
     assert.match(notices, /Model "gemini-3\.8-flash-high" was not accepted by Antigravity CLI \(Unknown model ID: gemini-3\.8-flash-high\); this turn uses "gemini-4-neon-high"/);
-    assert.match(notices, /Mode "plan" was not accepted by Antigravity CLI \(Unknown mode: plan\)/);
   } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a rejected read-only mode never sends the next prompt with previous edit permissions', async () => {
+  const prompts = [];
+  let currentMode;
+  const { factory } = recordingFactory({
+    setMode: async (modeId) => {
+      if (modeId === 'plan') throw new Error('Unknown mode: plan');
+      currentMode = modeId;
+    },
+    prompt: async () => { prompts.push(currentMode); return { stopReason: 'end_turn' }; },
+  });
+  const params = { message: 'hi', cwd: TMP_DIR, sessionId: FIRST_SESSION, runtimeSessionEpoch: 'rejected-plan' };
+  try {
+    const send = permissionMode => sendMessagePersistent({ ...params, permissionMode }, { clientFactory: factory });
+    assert.equal((await send('acceptEdits')).outcome, 'completed');
+    const result = await send('plan');
+    assert.deepEqual(prompts, ['accept-edits']);
+    assert.equal(result.outcome, 'error');
+    assert.match(result.error, /Unknown mode: plan/);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+function encodeProtobufVarint(value) {
+  const bytes = [];
+  let v = value;
+  while (v > 0x7f) {
+    bytes.push((v & 0x7f) | 0x80);
+    v >>>= 7;
+  }
+  bytes.push(v);
+  return Buffer.from(bytes);
+}
+
+function encodeProtobufBytes(fieldNumber, content) {
+  const payload = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+  return Buffer.concat([
+    encodeProtobufVarint((fieldNumber << 3) | 2),
+    encodeProtobufVarint(payload.length),
+    payload,
+  ]);
+}
+
+function buildStoredToolStepPayload({ callId, name, args = {}, resultText, wrapResult = true }) {
+  const callBlob = Buffer.concat([
+    encodeProtobufBytes(1, callId),
+    encodeProtobufBytes(2, name),
+    encodeProtobufBytes(3, JSON.stringify(args)),
+  ]);
+  const field5 = encodeProtobufBytes(4, callBlob);
+  const renderField2 = wrapResult
+    ? Buffer.concat([encodeProtobufBytes(1, resultText), encodeProtobufBytes(7, 'file:///tmp/output.txt')])
+    : Buffer.from(resultText, 'utf8');
+  const field140 = encodeProtobufBytes(2, renderField2);
+  return Buffer.concat([
+    encodeProtobufBytes(5, field5),
+    encodeProtobufBytes(140, field140),
+  ]);
+}
+
+test('createAgyAcpTurnHandler backfills empty invoke_subagent output via resolveToolOutput only', () => {
+  const events = [];
+  const resolvedCalls = [];
+  const childId = 'e991ad7d-c577-44cc-887a-ba4748005903';
+  const handler = createAgyAcpTurnHandler({
+    emitToolUse: (t) => events.push(['tool_use', t.id, t.name]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+    resolveToolOutput: (...args) => {
+      resolvedCalls.push(args);
+      return `Created the following subagent:\n{"conversationId": "${childId}"}`;
+    },
+  });
+
+  // invoke_subagent completes with no rawOutput/content (live agy acp behavior) -> backfill runs
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_sub_1',
+      name: 'invoke_subagent',
+      status: 'in_progress',
+      rawInput: { Role: 'Standards Reviewer', TypeName: 'research', Prompt: 'Check code' },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_sub_1',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawInput: { Role: 'Standards Reviewer', TypeName: 'research', Prompt: 'Check code' },
+    },
+  });
+
+  // invoke_subagent completes with content: [] (empty ACP content list) -> treated as missing output, backfill runs
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_sub_empty_content',
+      name: 'invoke_subagent',
+      status: 'in_progress',
+      rawInput: { Role: 'Spec Reviewer', TypeName: 'research', Prompt: 'Check spec' },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_sub_empty_content',
+      name: 'invoke_subagent',
+      status: 'completed',
+      content: [],
+      rawInput: { Role: 'Spec Reviewer', TypeName: 'research', Prompt: 'Check spec' },
+    },
+  });
+
+  // Unrelated tool completing with empty output or content: [] must not trigger DB backfill or emit "[]"
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_read_1',
+      name: 'read_file',
+      status: 'completed',
+      content: [],
+    },
+  });
+
+  // invoke_subagent that already includes rawOutput must keep it without calling DB backfill
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_sub_with_output',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawOutput: 'ACP inline output',
+    },
+  });
+
+  // Failed invoke_subagent with empty output must report error without calling DB backfill
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_sub_failed',
+      name: 'invoke_subagent',
+      status: 'failed',
+    },
+  });
+
+  assert.deepEqual(resolvedCalls, [
+    ['call_sub_1'],
+    ['call_sub_empty_content'],
+  ]);
+  assert.deepEqual(events, [
+    ['tool_use', 'call_sub_1', 'invoke_subagent'],
+    ['tool_result', 'call_sub_1', false, `Created the following subagent:\n{"conversationId": "${childId}"}`],
+    ['tool_use', 'call_sub_empty_content', 'invoke_subagent'],
+    ['tool_result', 'call_sub_empty_content', false, `Created the following subagent:\n{"conversationId": "${childId}"}`],
+    ['tool_use', 'call_read_1', 'read_file'],
+    ['tool_result', 'call_read_1', false, ''],
+    ['tool_use', 'call_sub_with_output', 'invoke_subagent'],
+    ['tool_result', 'call_sub_with_output', false, 'ACP inline output'],
+    ['tool_use', 'call_sub_failed', 'invoke_subagent'],
+    ['tool_result', 'call_sub_failed', true, 'failed'],
+  ]);
+});
+
+test('sendMessagePersistent backfills missing invoke_subagent ACP output from conversation SQLite DB', async () => {
+  await shutdownPersistentRuntimes();
+  const cliHome = mkdtempSync(join(TMP_DIR, 'subagent-output-'));
+  const conversations = join(cliHome, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(conversations, { recursive: true });
+  const db = new DatabaseSync(join(conversations, FIRST_SESSION + '.db'));
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB, metadata BLOB)');
+  const insert = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)');
+  const childId = '99e8e096-d115-439c-bd6e-77a426a159eb';
+  const secondChildId = '44f1c201-8b42-4d6e-9f1a-33b8c9d0e112';
+  const storedOutput = `Created the following subagent:\n{\n  "conversationId":  "${childId}"\n}`;
+  const secondStoredOutput = `Created the following subagent:\n{\n  "conversationId":  "${secondChildId}"\n}`;
+  const payload = buildStoredToolStepPayload({
+    callId: 'call_sub_live',
+    name: 'invoke_subagent',
+    args: { Role: 'Spec Reviewer', TypeName: 'self', Prompt: 'Audit diff' },
+    resultText: storedOutput,
+    wrapResult: true,
+  });
+  const emptyContentPayload = buildStoredToolStepPayload({
+    callId: 'call_sub_empty_list',
+    name: 'invoke_subagent',
+    args: { Role: 'Standards Reviewer', TypeName: 'self', Prompt: 'Audit standards' },
+    resultText: secondStoredOutput,
+    wrapResult: true,
+  });
+
+  assert.equal(extractStepToolResultText(payload), storedOutput);
+
+  insert.run(1, 14, null, null);
+  const client = stubClient({
+    async prompt() {
+      insert.run(2, 14, null, null);
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_sub_live',
+          name: 'invoke_subagent',
+          status: 'in_progress',
+          rawInput: { Role: 'Spec Reviewer', TypeName: 'self', Prompt: 'Audit diff' },
+        },
+      });
+      insert.run(3, 132, payload, null);
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_sub_live',
+          name: 'invoke_subagent',
+          status: 'completed',
+          rawInput: { Role: 'Spec Reviewer', TypeName: 'self', Prompt: 'Audit diff' },
+        },
+      });
+
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_sub_empty_list',
+          name: 'invoke_subagent',
+          status: 'in_progress',
+          rawInput: { Role: 'Standards Reviewer', TypeName: 'self', Prompt: 'Audit standards' },
+        },
+      });
+      insert.run(4, 132, emptyContentPayload, null);
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_sub_empty_list',
+          name: 'invoke_subagent',
+          status: 'completed',
+          content: [],
+          rawInput: { Role: 'Standards Reviewer', TypeName: 'self', Prompt: 'Audit standards' },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    },
+  });
+
+  const lines = [];
+  const log = console.log;
+  console.log = (line) => { lines.push(String(line)); };
+  try {
+    const result = await sendMessagePersistent(
+      { sessionId: FIRST_SESSION, message: 'review', cwd: TMP_DIR, cliHome, runtimeSessionEpoch: 'subagent-output' },
+      { clientFactory: () => client },
+    );
+    assert.equal(result.outcome, 'completed');
+    assert.equal(readStoredToolResultText(FIRST_SESSION, 'call_sub_live', cliHome, 1), storedOutput);
+    assert.equal(readStoredToolResultText(FIRST_SESSION, 'call_sub_empty_list', cliHome, 1), secondStoredOutput);
+  } finally {
+    console.log = log;
+    db.close();
+    await shutdownPersistentRuntimes();
+  }
+
+  const omittedResultLine = lines.find((line) => line.includes('"type":"tool_result"') && line.includes('call_sub_live'));
+  assert.ok(omittedResultLine, 'should emit tool_result when content is omitted');
+  assert.ok(omittedResultLine.includes(childId), 'omitted content must recover conversationId from DB');
+
+  const emptyListResultLine = lines.find((line) => line.includes('"type":"tool_result"') && line.includes('call_sub_empty_list'));
+  assert.ok(emptyListResultLine, 'should emit tool_result when content is []');
+  assert.ok(emptyListResultLine.includes(secondChildId), 'content: [] must recover conversationId from DB instead of emitting "[]"');
+});
+
+test('sendMessagePersistent marks pending ask_question as error on max_tokens and refusal stops', async () => {
+  for (const stopReason of ['max_tokens', 'refusal']) {
+    await shutdownPersistentRuntimes();
+    const askId = `call_ask_${stopReason}`;
+    const client = stubClient({
+      async prompt() {
+        this.onNotification('session/update', {
+          sessionId: FIRST_SESSION,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: askId,
+            name: 'ask_question',
+            status: 'pending',
+            rawInput: { questions: [{ question: 'Proceed?', options: ['Yes', 'No'] }] },
+          },
+        });
+        return { stopReason };
+      },
+    });
+
+    const lines = [];
+    const log = console.log;
+    console.log = (line) => { lines.push(String(line)); };
+    try {
+      const result = await sendMessagePersistent(
+        { sessionId: FIRST_SESSION, message: 'ask', cwd: TMP_DIR, runtimeSessionEpoch: `abnormal-${stopReason}` },
+        { clientFactory: () => client },
+      );
+      assert.equal(result.outcome, 'completed');
+    } finally {
+      console.log = log;
+      await shutdownPersistentRuntimes();
+    }
+
+    const toolResultLine = lines.find((line) => line.includes('"type":"tool_result"') && line.includes(askId));
+    assert.ok(toolResultLine, `should emit tool_result for ${stopReason}`);
+    const payload = JSON.parse(toolResultLine.replace(/^\[MESSAGE\]\s*/, ''));
+    const block = payload.message.content[0];
+    assert.equal(block.tool_use_id, askId);
+    assert.equal(block.is_error, true, `pending ask_question must fail on ${stopReason}`);
+    assert.equal(block.content, 'interrupted');
+  }
+});
+
+test('createAgyAcpTurnHandler settles pending ask_question cleanly on turn completion without marking interrupted', () => {
+  const events = [];
+  const handler = createAgyAcpTurnHandler({
+    emitToolUse: (t) => events.push(['tool_use', t.id, t.name]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+  });
+
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_ask_1',
+      name: 'ask_question',
+      status: 'in_progress',
+      rawInput: { questions: [{ question: 'Pick a color', options: ['Red', 'Blue'] }] },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_ask_1',
+      name: 'ask_question',
+      status: 'pending',
+      rawInput: { questions: [{ question: 'Pick a color', options: ['Red', 'Blue'] }] },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_ask_in_progress',
+      name: 'ask_question',
+      status: 'in_progress',
+      rawInput: { questions: [{ question: 'Confirm?', options: ['Yes', 'No'] }] },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_cmd_1',
+      name: 'run_command',
+      status: 'in_progress',
+    },
+  });
+
+  handler.flushUnresolvedTools('interrupted', { turnCompleted: true });
+
+  assert.deepEqual(events, [
+    ['tool_use', 'call_ask_1', 'ask_question'],
+    ['tool_use', 'call_ask_in_progress', 'ask_question'],
+    ['tool_use', 'call_cmd_1', 'run_command'],
+    ['tool_result', 'call_ask_1', false, ''],
+    ['tool_result', 'call_ask_in_progress', false, ''],
+    ['tool_result', 'call_cmd_1', true, 'interrupted'],
+  ]);
+});
+
+test('createAgyAcpTurnHandler still marks pending ask_question cancelled when turn is aborted', () => {
+  const events = [];
+  const handler = createAgyAcpTurnHandler({
+    emitToolUse: (t) => events.push(['tool_use', t.id, t.name]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+  });
+
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_ask_cancel',
+      name: 'ask_question',
+      status: 'pending',
+    },
+  });
+
+  handler.flushUnresolvedTools('cancelled');
+
+  assert.deepEqual(events, [
+    ['tool_use', 'call_ask_cancel', 'ask_question'],
+    ['tool_result', 'call_ask_cancel', true, 'cancelled'],
+  ]);
+});
+
+test('createAgyAcpTurnHandler ignores priorSettledTools replayed in a follow-up turn', () => {
+  const events = [];
+  const settled = [];
+  const handler = createAgyAcpTurnHandler({
+    priorSettledTools: new Set(['call_ask_prev']),
+    onToolSettled: (id) => settled.push(id),
+    emitToolUse: (t) => events.push(['tool_use', t.id, t.name]),
+    emitToolResult: (r) => events.push(['tool_result', r.toolUseId, r.isError, r.content]),
+  });
+
+  // Live agy acp replays in_progress -> completed for Turn 1's ask_question on Turn 2
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_ask_prev',
+      name: 'ask_question',
+      status: 'in_progress',
+      rawInput: { questions: [{ question: 'Pick one', options: ['A', 'B'] }] },
+    },
+  });
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_ask_prev',
+      name: 'ask_question',
+      status: 'completed',
+      rawInput: { questions: [{ question: 'Pick one', options: ['A', 'B'] }] },
+    },
+  });
+  // A fresh tool in Turn 2 still emits normally
+  handler.handleNotification('session/update', {
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_new_2',
+      name: 'read_file',
+      status: 'completed',
+      rawOutput: 'ok',
+    },
+  });
+
+  assert.deepEqual(events, [
+    ['tool_use', 'call_new_2', 'read_file'],
+    ['tool_result', 'call_new_2', false, 'ok'],
+  ]);
+  assert.deepEqual(settled, ['call_new_2']);
+});
+
+test('sendMessagePersistent does not duplicate Turn 1 ask_question card when Turn 2 replays its completion', async () => {
+  await shutdownPersistentRuntimes();
+  const cliHome = mkdtempSync(join(TMP_DIR, 'ask-dedup-'));
+  const conversations = join(cliHome, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(conversations, { recursive: true });
+  const db = new DatabaseSync(join(conversations, FIRST_SESSION + '.db'));
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB, metadata BLOB)');
+  const insert = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)');
+  const askInput = { questions: [{ question: 'Pick one', options: ['A', 'B'] }] };
+  const askPayload = buildStoredToolStepPayload({
+    callId: 'call_ask_dup',
+    name: 'ask_question',
+    args: askInput,
+    resultText: 'waiting',
+    wrapResult: true,
+  });
+
+  let turn = 0;
+  const clientFactory = () => stubClient({
+    async prompt() {
+      turn += 1;
+      if (turn === 1) {
+        insert.run(1, 14, null, null);
+        insert.run(2, 132, askPayload, null);
+        this.onNotification('session/update', {
+          sessionId: FIRST_SESSION,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'call_ask_dup',
+            name: 'ask_question',
+            status: 'in_progress',
+            rawInput: askInput,
+          },
+        });
+        this.onNotification('session/update', {
+          sessionId: FIRST_SESSION,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'call_ask_dup',
+            name: 'ask_question',
+            status: 'pending',
+            rawInput: askInput,
+          },
+        });
+        return { stopReason: 'end_turn' };
+      }
+
+      // Persist each turn's user step (step_type = 14) like real agy so maxUserIdx advances
+      // past Turn 1's idx = 2 before Turn 3 cold-restarts.
+      insert.run(turn * 10, 14, null, null);
+      // Turn 2 (and Turn 3 after cold restart): agy acp replays the Turn 1 ask_question completion
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_ask_dup',
+          name: 'ask_question',
+          status: 'in_progress',
+          rawInput: askInput,
+        },
+      });
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_ask_dup',
+          name: 'ask_question',
+          status: 'completed',
+          rawInput: askInput,
+        },
+      });
+      this.onNotification('session/update', {
+        sessionId: FIRST_SESSION,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Follow-up answer ' + turn },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    },
+  });
+
+  const lines = [];
+  const log = console.log;
+  const origWrite = process.stdout.write.bind(process.stdout);
+  console.log = (line) => { lines.push(String(line)); };
+  process.stdout.write = (chunk, ...rest) => {
+    const str = String(chunk);
+    if (str.startsWith('[')) {
+      lines.push(str.trimEnd());
+      return true;
+    }
+    return origWrite(chunk, ...rest);
+  };
+
+  try {
+    const base = { sessionId: FIRST_SESSION, cwd: TMP_DIR, cliHome, runtimeSessionEpoch: 'ask-dedup' };
+
+    // Turn 1: emits ask_question once and settles cleanly
+    const r1 = await sendMessagePersistent({ ...base, message: 'ask me' }, { clientFactory });
+    assert.equal(r1.outcome, 'completed');
+    assert.equal(lines.filter((l) => l.includes('"type":"tool_use"') && l.includes('call_ask_dup')).length, 1);
+    assert.equal(lines.filter((l) => l.includes('"type":"tool_result"') && l.includes('call_ask_dup')).length, 1);
+
+    // Turn 2 (warm runtime): must NOT emit duplicate ask_question tool_use or tool_result
+    lines.length = 0;
+    const r2 = await sendMessagePersistent({ ...base, message: 'Option A' }, { clientFactory });
+    assert.equal(r2.outcome, 'completed');
+    assert.equal(lines.filter((l) => l.includes('call_ask_dup')).length, 0);
+    assert.ok(lines.some((l) => l.includes('Follow-up answer 2')));
+
+    // Turn 3 (cold runtime after restart): SQLite snapshot still suppresses replayed call_ask_dup
+    await shutdownPersistentRuntimes();
+    lines.length = 0;
+    const r3 = await sendMessagePersistent({ ...base, message: 'Option A again' }, { clientFactory });
+    assert.equal(r3.outcome, 'completed');
+    assert.equal(lines.filter((l) => l.includes('call_ask_dup')).length, 0);
+    assert.ok(lines.some((l) => l.includes('Follow-up answer 3')));
+  } finally {
+    console.log = log;
+    process.stdout.write = origWrite;
+    db.close();
     await shutdownPersistentRuntimes();
   }
 });
@@ -790,6 +1461,476 @@ test('Default (CLI) after a picked model restarts agy so it chooses its own mode
     await sendMessagePersistent({ ...base, model: 'auto' }, { clientFactory: factory });
     assert.deepEqual(clients.map((client) => client.models), [['gemini-4-carbon-medium'], []]);
     assert.deepEqual(clients.map((client) => Boolean(client.closedByService)), [true, false]);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('bypassPermissions skips session/set_mode and independent geminiSandbox combines with modes', async () => {
+  await shutdownPersistentRuntimes();
+  const seenExtraArgs = [];
+  const seenModes = [];
+  const factory = (opts) => {
+    seenExtraArgs.push(opts.extraArgs);
+    const modeCalls = [];
+    seenModes.push(modeCalls);
+    return {
+      alive: true,
+      activeSessionId: '',
+      currentModeId: '',
+      currentModelId: '',
+      onNotification: null,
+      addActivityListener: () => () => {},
+      initialize: async () => ({ protocolVersion: 1 }),
+      ensureSession: async ({ sessionId }) => {
+        const id = sessionId || FIRST_SESSION;
+        return { sessionId: id, resumed: Boolean(sessionId), created: !sessionId };
+      },
+      setModel: async () => {},
+      setMode: async (modeId) => { modeCalls.push(modeId); },
+      prompt: async () => ({ stopReason: 'end_turn' }),
+      cancel: () => {},
+      close: async () => {},
+    };
+  };
+  const base = { message: 'hi', cwd: TMP_DIR, runtimeSessionEpoch: 'sandbox-combo', sessionId: FIRST_SESSION };
+  try {
+    await sendMessagePersistent({ ...base, permissionMode: 'auto', geminiSandbox: true }, { clientFactory: factory });
+    await sendMessagePersistent({ ...base, permissionMode: 'bypassPermissions', geminiSandbox: true }, { clientFactory: factory });
+    assert.deepEqual(seenExtraArgs, [
+      ['--sandbox'],
+      ['--dangerously-skip-permissions', '--sandbox'],
+    ]);
+    assert.deepEqual(seenModes, [
+      ['auto'],
+      [], // bypass posture must NOT downgrade the process via session/set_mode('default')
+    ]);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('ACP mode switches preserve the last selection when the previous switch is pending', async () => {
+  const client = new AgyAcpClient({ bin: FAKE_BIN, cwd: TMP_DIR });
+  try {
+    await client.ensureSession();
+    assert.equal(client.currentModeId, 'default');
+
+    await Promise.all([client.setMode('auto'), client.setMode('default')]);
+
+    assert.equal(client.currentModeId, 'default');
+  } finally {
+    await client.close();
+  }
+});
+
+test('setPermissionModePersistent requires matching runtime identity', async () => {
+  const modeCalls = [];
+  const client = stubClient({ setMode: async (modeId) => { modeCalls.push(modeId); } });
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'exact-match' };
+  try {
+    const result = await sendMessagePersistent(
+      { ...identity, message: 'run', cwd: TMP_DIR, cliHome: TMP_DIR },
+      { clientFactory: () => client },
+    );
+    assert.equal(result.outcome, 'completed');
+
+    for (const mismatchedIdentity of [
+      { ...identity, sessionId: SECOND_SESSION },
+      { ...identity, runtimeSessionEpoch: 'other-epoch' },
+      {},
+    ]) {
+      assert.equal(await setPermissionModePersistent({
+        ...mismatchedIdentity, permissionMode: 'auto',
+      }), 'not-applied');
+    }
+    assert.deepEqual(modeCalls, ['default']);
+    assert.equal(await setPermissionModePersistent({ ...identity, permissionMode: 'auto' }), 'applied');
+    assert.deepEqual(modeCalls, ['default', 'auto']);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent records a mode selected while the ACP session is loading', async () => {
+  await shutdownPersistentRuntimes();
+  let releaseSessionLoad;
+  let notifySessionLoadStarted;
+  const sessionLoadStarted = new Promise((resolve) => { notifySessionLoadStarted = resolve; });
+  const sessionLoad = new Promise((resolve) => { releaseSessionLoad = resolve; });
+  const modeCalls = [];
+  const client = stubClient({
+    async ensureSession() {
+      notifySessionLoadStarted();
+      await sessionLoad;
+      return { sessionId: FIRST_SESSION, resumed: true, created: false };
+    },
+    async setMode(modeId) { modeCalls.push(modeId); },
+  });
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'mode-during-load' };
+  try {
+    const turn = sendMessagePersistent({
+      ...identity,
+      message: 'run',
+      cwd: TMP_DIR,
+      permissionMode: 'default',
+    }, { clientFactory: () => client });
+    await sessionLoadStarted;
+
+    assert.equal(await setPermissionModePersistent({
+      ...identity,
+      permissionMode: 'plan',
+    }), 'deferred-until-session-ready');
+
+    releaseSessionLoad();
+    assert.equal((await turn).outcome, 'completed');
+    assert.deepEqual(modeCalls, ['plan']);
+  } finally {
+    releaseSessionLoad?.();
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a mode selected while the initial mode RPC is pending takes effect before the prompt', async () => {
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'mode-during-setup' };
+  const events = [];
+  const client = stubClient({
+    async setMode(modeId) {
+      events.push(modeId);
+      if (modeId === 'accept-edits') {
+        await setPermissionModePersistent({ ...identity, permissionMode: 'plan' });
+      }
+    },
+    async prompt() {
+      events.push('prompt');
+      return { stopReason: 'end_turn' };
+    },
+  });
+  try {
+    const result = await sendMessagePersistent(
+      { ...identity, message: 'run', cwd: TMP_DIR, permissionMode: 'acceptEdits' },
+      { clientFactory: () => client },
+    );
+    assert.equal(result.outcome, 'completed');
+    assert.deepEqual(events, ['accept-edits', 'plan', 'prompt']);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent does not report a deferred downgrade for an idle bypass runtime', async () => {
+  await shutdownPersistentRuntimes();
+  const client = stubClient();
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'idle-bypass' };
+  try {
+    const turn = await sendMessagePersistent({
+      ...identity,
+      message: 'run',
+      cwd: TMP_DIR,
+      permissionMode: 'bypassPermissions',
+    }, { clientFactory: () => client });
+    assert.equal(turn.outcome, 'completed');
+
+    assert.equal(await setPermissionModePersistent({
+      ...identity,
+      permissionMode: 'plan',
+    }), 'not-applied');
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent reports RPC rejection', async () => {
+  const client = stubClient({
+    async setMode(modeId) {
+      if (modeId === 'plan') throw new Error('CLI refused this mode');
+    },
+  });
+  const identity = { sessionId: FIRST_SESSION, runtimeSessionEpoch: 'mode-rejected' };
+  try {
+    const result = await sendMessagePersistent(
+      { ...identity, message: 'run', cwd: TMP_DIR, cliHome: TMP_DIR },
+      { clientFactory: () => client },
+    );
+    assert.equal(result.outcome, 'completed');
+
+    await assert.rejects(setPermissionModePersistent({
+      ...identity, permissionMode: 'plan',
+    }), /CLI refused this mode/);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+async function startInFlightTurn({ epoch, permissionMode = 'default', onSetMode = null, onPermission }) {
+  await shutdownPersistentRuntimes();
+  const modeCalls = [];
+  let serverRequestHandler = null;
+  let lastResponse = null;
+  let askCount = 0;
+  let resolvePrompt = null;
+  const factory = (opts) => {
+    serverRequestHandler = opts.onServerRequest;
+    const client = {
+      alive: true,
+      activeSessionId: FIRST_SESSION,
+      currentModeId: 'default',
+      currentModelId: '',
+      onNotification: null,
+      addActivityListener: () => () => {},
+      initialize: async () => ({ protocolVersion: 1 }),
+      ensureSession: async () => ({ sessionId: FIRST_SESSION, resumed: true, created: false }),
+      setModel: async () => {},
+      setMode: async (modeId) => {
+        modeCalls.push(modeId);
+        if (onSetMode) {
+          await onSetMode(modeId, client);
+        }
+        client.currentModeId = modeId;
+      },
+      respond: (_id, res) => { lastResponse = res; },
+      prompt: async () => new Promise((resolve) => { resolvePrompt = resolve; }),
+      cancel: () => {},
+      close: async () => { client.alive = false; },
+    };
+    return client;
+  };
+  const turnPromise = sendMessagePersistent(
+    {
+      message: 'run',
+      cwd: TMP_DIR,
+      runtimeSessionEpoch: epoch,
+      sessionId: FIRST_SESSION,
+      permissionMode,
+    },
+    {
+      clientFactory: factory,
+      requestPermission: async () => {
+        askCount += 1;
+        return onPermission ? onPermission() : false;
+      },
+    },
+  );
+  for (let i = 0; i < 50 && !resolvePrompt; i += 1) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.ok(resolvePrompt, 'prompt should be in flight');
+  return {
+    modeCalls,
+    getAskCount: () => askCount,
+    getLastResponse: () => lastResponse,
+    requestToolPermission: (toolCallId, requestId, identity = { sessionId: FIRST_SESSION }) => serverRequestHandler(
+      'session/request_permission',
+      {
+        ...identity,
+        toolCall: { toolCallId, name: 'run_command', rawInput: { CommandLine: 'ls' } },
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      },
+      requestId,
+      { hasPendingPrompt: true, respond: (_id, res) => { lastResponse = res; } },
+    ),
+    finish: async () => {
+      resolvePrompt({ stopReason: 'end_turn' });
+      return turnPromise;
+    },
+  };
+}
+
+test('bypass only approves permission requests for the session currently prompting', async () => {
+  const turn = await startInFlightTurn({ epoch: 'permission-owner', permissionMode: 'bypassPermissions' });
+  const cancelled = { outcome: { outcome: 'cancelled' } };
+  try {
+    await turn.requestToolPermission('foreign', 1, { sessionId: SECOND_SESSION });
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    await turn.requestToolPermission('missing', 2, {});
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    await turn.requestToolPermission('current', 3, { session_id: FIRST_SESSION });
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+    await turn.finish();
+    await turn.requestToolPermission('idle', 4);
+    assert.deepEqual(turn.getLastResponse(), cancelled);
+    assert.equal(turn.getAskCount(), 0);
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a late approval cannot outlive its turn', async () => {
+  let approve;
+  const turn = await startInFlightTurn({
+    epoch: 'permission-expiry',
+    onPermission: () => new Promise((resolve) => { approve = resolve; }),
+  });
+  try {
+    const pending = turn.requestToolPermission('current', 1);
+    assert.equal(turn.getAskCount(), 1);
+    await turn.finish();
+    approve(true);
+    await pending;
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'cancelled' } });
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('a permission request in the same stdout batch as end_turn is cancelled', async () => {
+  let response;
+  const clientFactory = (opts) => {
+    const client = new AgyAcpClient(opts);
+    client.initialized = true;
+    client.activeSessionId = FIRST_SESSION;
+    client._writeJson = (msg) => {
+      if (msg.method !== 'session/prompt') return;
+      client._handleStdoutLine(JSON.stringify({ id: msg.id, result: { stopReason: 'end_turn' } }));
+      client._handleStdoutLine(JSON.stringify({
+        id: 'late', method: 'session/request_permission',
+        params: { sessionId: FIRST_SESSION, options: [{ optionId: 'allow_once', kind: 'allow_once' }] },
+      }));
+    };
+    client.respond = (_, result) => { response = result; };
+    return client;
+  };
+  try {
+    const result = await sendMessagePersistent({
+      message: 'run', cwd: TMP_DIR, runtimeSessionEpoch: 'same-batch',
+      sessionId: FIRST_SESSION, permissionMode: 'bypassPermissions',
+    }, { clientFactory });
+    assert.equal(result.outcome, 'completed');
+    assert.deepEqual(response, { outcome: { outcome: 'cancelled' } });
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent hot-swaps ACP modes and enables mid-turn bypass auto-approve', async () => {
+  const turn = await startInFlightTurn({ epoch: 'live-swap', permissionMode: 'default' });
+  try {
+    await turn.requestToolPermission('foreign', 98, { session_id: SECOND_SESSION });
+    assert.equal(turn.getAskCount(), 0);
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'cancelled' } });
+
+    // 1. Live switch among ACP-native modes calls session/set_mode immediately.
+    assert.equal(await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'live-swap',
+      permissionMode: 'auto',
+    }), 'applied');
+    assert.deepEqual(turn.modeCalls, ['default', 'auto']);
+
+    // 2. Live switch INTO bypassPermissions updates live.permissionMode without
+    // sending session/set_mode('default'), and subsequent permission requests
+    // auto-approve without invoking requestPermission.
+    assert.equal(await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'live-swap',
+      permissionMode: 'bypassPermissions',
+    }), 'applied');
+    assert.deepEqual(turn.modeCalls, ['default', 'auto']);
+
+    await turn.requestToolPermission('c-live', 99);
+    assert.equal(turn.getAskCount(), 0, 'mid-turn bypass must auto-approve without popping Java dialog');
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    const result = await turn.finish();
+    assert.equal(result.outcome, 'completed');
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent refuses downgrade on a bypass-spawned runtime without mutating live posture', async () => {
+  const turn = await startInFlightTurn({ epoch: 'bypass-no-downgrade', permissionMode: 'bypassPermissions' });
+  try {
+    const switchStatus = await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'bypass-no-downgrade',
+      permissionMode: 'plan',
+    });
+    assert.equal(switchStatus, 'deferred-until-next-turn');
+    assert.deepEqual(turn.modeCalls, []);
+
+    await turn.requestToolPermission('c-bypass', 100);
+    assert.equal(turn.getAskCount(), 0, 'bypass runtime posture must stay consistent until next turn spawns fresh');
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    const completedTurn = await turn.finish();
+    assert.equal(completedTurn.outcome, 'completed');
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent preserves active mid-turn bypass when a subsequent setMode is rejected', async () => {
+  const turn = await startInFlightTurn({
+    epoch: 'reject-keeps-bypass',
+    permissionMode: 'default',
+    onSetMode: async (modeId) => {
+      if (modeId === 'plan') throw new Error('CLI refused plan');
+    },
+  });
+  try {
+    assert.equal(await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'reject-keeps-bypass',
+      permissionMode: 'bypassPermissions',
+    }), 'applied');
+
+    await assert.rejects(setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'reject-keeps-bypass',
+      permissionMode: 'plan',
+    }), /CLI refused plan/);
+
+    await turn.requestToolPermission('c-still-bypass', 101);
+    assert.equal(turn.getAskCount(), 0, 'rejected switch must not silently disable active mid-turn bypass');
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    const result = await turn.finish();
+    assert.equal(result.outcome, 'completed');
+  } finally {
+    await shutdownPersistentRuntimes();
+  }
+});
+
+test('setPermissionModePersistent does not let a slow in-flight setMode overwrite a newer mid-turn bypass', async () => {
+  let releaseAutoRpc = null;
+  const turn = await startInFlightTurn({
+    epoch: 'in-flight-vs-bypass',
+    permissionMode: 'default',
+    onSetMode: async (modeId) => {
+      if (modeId === 'auto') {
+        await new Promise((resolve) => { releaseAutoRpc = resolve; });
+      }
+    },
+  });
+  try {
+    const slowAutoSwitch = setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'in-flight-vs-bypass',
+      permissionMode: 'auto',
+    });
+    for (let i = 0; i < 50 && !releaseAutoRpc; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.ok(releaseAutoRpc, 'auto setMode RPC should be in flight');
+
+    // User immediately switches to bypassPermissions before setMode('auto') settles.
+    assert.equal(await setPermissionModePersistent({
+      sessionId: FIRST_SESSION,
+      runtimeSessionEpoch: 'in-flight-vs-bypass',
+      permissionMode: 'bypassPermissions',
+    }), 'applied');
+
+    // Earlier setMode('auto') resolves later and must NOT overwrite bypassPermissions.
+    releaseAutoRpc();
+    assert.equal(await slowAutoSwitch, 'applied');
+
+    await turn.requestToolPermission('c-race-bypass', 102);
+    assert.equal(turn.getAskCount(), 0, 'stale in-flight setMode must not clobber newer mid-turn bypass');
+    assert.deepEqual(turn.getLastResponse(), { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    const result = await turn.finish();
+    assert.equal(result.outcome, 'completed');
   } finally {
     await shutdownPersistentRuntimes();
   }

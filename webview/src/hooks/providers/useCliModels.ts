@@ -162,7 +162,7 @@ export function useCliModels(currentProvider: string, scope: 'global' | 'session
     }
   }, []);
 
-  const beginLoad = useCallback((providerId: string) => {
+  const beginLoad = useCallback((providerId: string, quiet = false) => {
     if (pendingLoadRef.current?.provider === 'codex' && providerId !== 'codex') {
       nativeRequestRef.current = null;
       failCodexReasoningCapabilities();
@@ -172,7 +172,8 @@ export function useCliModels(currentProvider: string, scope: 'global' | 'session
       return;
     }
     clearPendingLoad();
-    setLoadingProvider(providerId);
+    // A quiet refresh keeps the visible rows in place until the new catalog lands.
+    if (!quiet) setLoadingProvider(providerId);
     delete errorsCache[providerId];
     setErrorByProvider((prev) => {
       if (!(providerId in prev)) return prev;
@@ -454,9 +455,10 @@ export function useCliModels(currentProvider: string, scope: 'global' | 'session
     });
   }, [currentProvider, beginLoad, scope]);
 
-  const refreshCliModels = useCallback((providerId: string) => {
+  const refreshCliModels = useCallback((providerId: string, { quiet = false }: { quiet?: boolean } = {}) => {
     if (!supportsDynamicModels(providerId)) return;
-    beginLoad(providerId);
+    if (quiet && pendingLoadRef.current?.provider === providerId) return;
+    beginLoad(providerId, quiet);
   }, [beginLoad]);
 
   const cliModels = modelsByProvider[currentProvider]?.length

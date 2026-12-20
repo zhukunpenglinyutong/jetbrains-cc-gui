@@ -7,7 +7,6 @@ import {
   isCustomBaseUrl,
   loadClaudeSettings,
   setupApiKey,
-  buildCliEnv,
   buildWebviewControlledSettingsOverride,
 } from '../../config/api-config.js';
 import { selectWorkingDirectory } from '../../utils/path-utils.js';
@@ -24,7 +23,7 @@ import { buildQuickFixPrompt } from '../quickfix-prompts.js';
 import { registerActiveQueryResult, removeSession } from './message-service.js';
 import { normalizePermissionMode } from './permission-mode.js';
 import { MAX_SEND_ERROR_LENGTH, prependSdkStderr, redactSecrets, truncateString } from './message-output-filter.js';
-import { extractResultError } from './message-utils.js';
+import { buildClaudeChatEnv, extractResultError } from './message-utils.js';
 import {
   beginRuntimeTurn,
   cleanupStaleAnonymousRuntimes,
@@ -45,14 +44,14 @@ import {
   emitTaskEvent,
   waitForReaderQuiescent,
   finishForegroundTurn,
-  setInterTurnSteerFolder,
+  setSteerObserver,
 } from './runtime-lifecycle.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
 import { appendSteer } from './steer-ledger.js';
 import {
   steerMessagePersistent,
   resetSteerMaps,
-  tryFoldSteerFromAttachment,
+  observeSteer,
   settleSteersOnResult,
   settleResidualPendingSteers,
   dumpPendingSteersAsUndeliveredOnAbort,
@@ -72,6 +71,7 @@ import { loadMcpServersConfigAsRecord } from './mcp-status/config-loader.js';
 import {
   createTurnState,
   emitUsageTag,
+  flushPendingStreamDelta,
   processMessageContent,
   processStreamEvent,
   processToolResultMessages,
@@ -85,10 +85,7 @@ import { withUltracodeSetting } from './ultracode.js';
 
 const SUPPORTED_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
-// Give the perpetual reader a way to recognize a steer fold that arrives after
-// the foreground result (inter-turn). Registered here because steer-service
-// imports runtime-lifecycle, so importing it there would create a cycle.
-setInterTurnSteerFolder(tryFoldSteerFromAttachment);
+setSteerObserver(observeSteer);
 
 // Individual sends own their cancellation intent. Never keep a session-level
 // tombstone that could accidentally cancel a later message in the same chat.
@@ -197,7 +194,7 @@ function buildQueryOptions(workingDirectory, sdkModelName, permissionMode, maxTh
     model: sdkModelName,
     maxTurns: 1000,
     enableFileCheckpointing: true,
-    env: childEnv ?? buildCliEnv(),
+    env: buildClaudeChatEnv(childEnv, settingsEnv),
     settings: withUltracodeSetting(buildWebviewControlledSettingsOverride(modelId, settingsEnv, resolvedModelId), ultracode),
     ...(reasoningEffort && { effort: reasoningEffort }),
     ...(maxThinkingTokens !== undefined && { maxThinkingTokens }),
@@ -483,14 +480,6 @@ _runtimeCleanupTimer.unref();
         continue;
       }
 
-      // A steer consumed by the CLI arrives as a queued_command attachment
-      // whose source_uuid matches one of our pending steers. Settle it and emit
-      // the folded receipt; the raw attachment must never leak into [MESSAGE]
-      // (it would render as an opaque user row and duplicate the steer).
-      if (tryFoldSteerFromAttachment(runtime, msg)) {
-        continue;
-      }
-
       if (msg?.type === 'stream_event' && turnState.streamingEnabled) {
         turnState.hasStreamEvents = true;
         processStreamEvent(msg, turnState);
@@ -499,6 +488,7 @@ _runtimeCleanupTimer.unref();
 
       const outputMessage = shouldOutputMessage(msg, turnState);
       if (outputMessage) {
+        if (msg?.type === 'assistant' || msg?.type === 'result') flushPendingStreamDelta(turnState);
         console.log('[MESSAGE]', JSON.stringify(msg));
       }
 
@@ -511,7 +501,9 @@ _runtimeCleanupTimer.unref();
       emitUsageTag(msg);
       processToolResultMessages(msg);
 
-      if (msg?.type === 'system' && msg.session_id) {
+      // A result-only turn has no init frame. Publish its session before
+      // flushing early steer receipts, without rebinding an existing session.
+      if ((msg?.type === 'system' || (msg?.type === 'result' && !runtime.sessionId)) && msg.session_id) {
         turnState.finalSessionId = msg.session_id;
         if (runtime.lastEmittedSessionId !== msg.session_id) {
           runtime.lastEmittedSessionId = msg.session_id;
@@ -771,10 +763,7 @@ async function sendInternal(params, withAttachments) {
       return { outcome: 'cancelled' };
     }
     await executeTurn(runtime, requestContext, turnMeta);
-    // A refused steer cancel at result time means the CLI already dequeued that
-    // steer as its next top-level turn. Keeping the runtime alive would run it,
-    // so dispose it here too — not only on the error path — before reporting
-    // success, so "undelivered/cancel_refused_disposed" is actually true.
+    // Retire a query with unresolved delivery after a transport failure.
     if (runtime && !runtime.closed && turnMeta.needsDispose === true) {
       await disposeRuntime(runtime, { removeSession });
     }
@@ -801,6 +790,7 @@ async function sendInternal(params, withAttachments) {
     }
 
     if (turnMeta.state?.streamingEnabled && turnMeta.state?.streamStarted && !turnMeta.state?.streamEnded) {
+      flushPendingStreamDelta(turnMeta.state);
       process.stdout.write('[STREAM_END]\n');
       turnMeta.state.streamEnded = true;
     }
@@ -819,12 +809,7 @@ async function sendInternal(params, withAttachments) {
       emitSendError(runtime, error, requestContext);
     }
 
-    // A failed resume must retire its query too, even if the SDK returned an
-    // error result without closing the iterator. A steer whose cancelAsyncMessage
-    // was refused (needsDispose) must also be disposed: the CLI may have dequeued
-    // it as a stray top-level turn, so keeping the process alive risks a double run.
-    // A plain error result with no pending steers leaves needsDispose false and
-    // keeps the runtime reusable.
+    // Failed resumes and transport failures must retire their query.
     if (runtime && !runtime.closed && !abortRequested
         && (error?.runtimeTerminated || expiredResume || turnMeta.needsDispose === true)) {
       await disposeRuntime(runtime, { removeSession });
@@ -1106,7 +1091,7 @@ export async function getContextUsagePersistent(params = {}) {
     // A status read must never replace or reconfigure a running turn, even if
     // the saved supplier was edited or deleted after that turn started.
     const active = runtime && !runtime.closed && ((runtime.activeTurnCount || 0) > 0
-      || runtime.cliTurnInFlight || runtime.backgroundTaskIds?.size > 0);
+      || runtime.cliTurnInFlight || runtime.followUpSteers?.size > 0 || runtime.backgroundTaskIds?.size > 0);
     if (active && safeParams.runtimeSessionEpoch && runtime.runtimeSessionEpoch !== safeParams.runtimeSessionEpoch) {
       throw new Error('The runtime session changed. Refresh the context usage query.');
     }

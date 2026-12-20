@@ -106,6 +106,8 @@
     "currentModel": "現在のモデル: {{model}}",
     "removeAttachment": "添付ファイルを削除",
     "queue": {
+      "sendNow": "今すぐ送信（現在の応答を停止します）",
+      "sendNowLabel": "キューのメッセージ {{position}} を今すぐ送信",
       "edit": "キューのメッセージを編集",
       "remove": "キューから削除",
       "editLabel": "キューのメッセージ {{position}} を編集",
@@ -126,6 +128,8 @@
       "requeueLabel": "メッセージ {{position}} をキューに戻す"
     },
     "steer": {
+      "badgeDeferred": "別のターンで処理を開始",
+      "badgeUnconfirmed": "送信済み・未確認",
       "badgeSteered": "このターンに挿入済み",
       "badgePending": "このターンに挿入中…",
       "undelivered": "挿入したメッセージは届きませんでした。再送できるようキューに残ります。",
@@ -199,6 +203,12 @@
     "attachmentsUploaded": "[添付ファイルがアップロードされました]",
     "streamingConnected": "{{provider}}に接続しました、質問を理解しています",
     "showEarlierMessages": "以前の{{count}}件のメッセージを表示",
+    "directory": {
+      "earlier": "以前の会話を読み込む",
+      "title": "質問一覧",
+      "search": "質問を検索",
+      "return": "{{number}} ターン目 · 最新のメッセージに戻る"
+    },
     "showEarlierTurns": "前の{{count}}ターンを表示（読み込み済み残り{{remaining}}ターン）",
     "loadEarlierTurns": "ディスクから前の{{count}}ターンを読み込む（全{{total}}ターン中、残り{{remaining}}ターン）",
     "loadingEarlierTurns": "以前の会話を読み込み中...",
@@ -235,7 +245,6 @@
       "nativeInProgress": "コンテキストを圧縮中",
       "nativeFailed": "圧縮に失敗しました",
       "nativeInterrupted": "圧縮を中断しました",
-      "writerOccupied": "この会話のネイティブ書き込みロックは使用中です。このプラグインのランタイムまたは別の Codex プロセスが保持している可能性があります。同じ会話が別のウィンドウやバックグラウンドで読み込まれていないか確認してください。",
       "manual": "手動",
       "auto": "自動",
       "timeUnknown": "時刻不明",
@@ -295,19 +304,32 @@
       "tooltipWindow": "{{period}} · {{percent}} 使用済み",
       "tooltipReset": "リセット: {{value}}（現地時刻）",
       "clickToSwitch": "クリックで期間を切り替え",
-      "worstHint": "ドットは最も悪いウィンドウを示します（{{color}}）",
-      "paceColors": {
-        "green": "緑",
-        "yellow": "黄",
-        "red": "赤",
-        "neutral": "不明"
+      "remaining": "残り",
+      "status": {
+        "fast": "消費が速い",
+        "steady": "標準ペース",
+        "slow": "消費が遅い",
+        "low": "残りわずか",
+        "empty": "上限到達",
+        "unused": "未使用",
+        "unknown": "ペース不明",
+        "stale": "前回の値"
       },
+      "resetIn": "リセットまで {{time}}",
+      "forecast": "このペースでは約 {{time}}後、リセットの {{early}}前に上限に達します。",
+      "updated": "更新日時 {{time}}",
       "stale": "データが古い可能性があります（更新失敗）"
     }
   },
   "settings": {
     "title": "設定",
     "basic": {
+      "bashGroupCollapsed": {
+        "label": "ツール概要を既定で折りたたむ",
+        "hint": "すべての CLI に適用します。オフの場合、次のグループが始まるまで最新のグループを展開します。手動操作が優先されます。",
+        "enabled": "オン",
+        "disabled": "オフ"
+      },
       "title": "基本設定",
       "description": "ページテーマ、言語、Node.js環境を設定",
       "tabs": {
@@ -512,6 +534,12 @@
         "label": "権限と質問ダイアログのタイムアウト",
         "unit": "秒",
         "hint": "Claudeの質問ダイアログと権限リクエストダイアログのタイムアウト時間を設定します（30~3600秒）。タイムアウト後、ダイアログは自動的に閉じられ、Claudeは続行します。"
+      },
+      "ideBackground": {
+        "label": "IDEA の背景画像を使用",
+        "enabled": "有効",
+        "disabled": "無効",
+        "hint": "チャットに IDEA の背景画像を表示します。画像が未設定の場合はチャットの背景色を使用します。"
       },
       "chatBgColor": {
         "label": "チャット背景色",
@@ -1068,7 +1096,45 @@
       "idleReapDisabled": "無効"
     },
     "cli": {
-      "hint": "These CLIs must be installed and configured in your system terminal. The plugin only detects installation status and version — it will never install them for you. Confirm each CLI works in the terminal before coming back here to use it.",
+      "hint": "CLI の導入と設定はターミナルで行ってください。Homebrew 版 Codex はワンクリックで更新できます。",
+      "update": {
+        "auto": "チャットで更新を通知（6 時間ごとに確認）",
+        "check": "更新を確認",
+        "available": "CLI の更新があります",
+        "how": "方法を見る",
+        "skip": "このバージョンをスキップ",
+        "later": "24 時間後に再通知",
+        "current": "v{{version}} より新しい安定版はありません",
+        "failed": "更新を確認できません。後でもう一度お試しください。",
+        "guide": "バージョン情報は npm から取得します。他の配布元では公開が遅れる場合があります。タスク完了後、元のインストール方法でターミナルから更新してください。",
+        "newRelease": "{{name}} の更新があります",
+        "now": "今すぐ更新",
+        "after": "回答後に更新",
+        "cancelQueue": "予約を解除",
+        "more": "その他の更新オプション",
+        "details": "更新の詳細",
+        "disable": "更新通知をオフにする",
+        "settings": "CLI 設定",
+        "restore": "通知を再開",
+        "queued": "更新を予約しました",
+        "wait": "回答終了後に開始します",
+        "checking": "{{name}} を確認中",
+        "installing": "{{name}} をインストール中",
+        "steps": {
+          "checking": "インストール元とバージョンを確認",
+          "installing": "Codex CLI をダウンロードしてインストール",
+          "verifying": "新しいバージョンを検証"
+        },
+        "updateFailed": "Homebrew の更新が完了しませんでした。再試行するか、詳細をご確認ください。",
+        "verifying": "{{name}} を検証中",
+        "updated": "{{name}} を更新しました",
+        "nextLaunch": "v{{version}} · 次回 CLI 起動時に有効",
+        "installFailed": "{{name}} の更新に失敗",
+        "busy": "Codex の処理後に再試行してください",
+        "changed": "インストール状態が変わりました。再確認してください",
+        "verifyFailed": "新しいバージョンを確認できません。再試行するか詳細をご覧ください。",
+        "brewGuide": "Homebrew で更新します。会話と下書きは保持され、次回 CLI 起動時に新しいバージョンが有効になります。"
+      },
       "refresh": "Re-check",
       "retry": "Retry",
       "loading": "Checking CLI installation status…",
@@ -1154,7 +1220,8 @@
       "conflict": "Native policy rejected the requested access range.",
       "source": "Source: {{source}}",
       "readOnlyTitle": "Read only",
-      "readOnlyDesc": "Inspect files without writing to the workspace."
+      "readOnlyDesc": "Inspect files without writing to the workspace.",
+      "suggestModeReadOnlyHint": "提案モードでは読み取り専用の権限を使用し、ファイルの編集前に承認を求めます。モードを切り替えると、保存したサンドボックス設定（{{mode}}）が変わることがあります。"
     },
     "hooks": {
       "title": "Hooks",
@@ -1284,6 +1351,21 @@
     }
   },
   "history": {
+    "today": "今日",
+    "yesterday": "昨日",
+    "lastWeek": "過去7日間",
+    "lastMonth": "過去30日間",
+    "older": "それ以前",
+    "all": "すべて",
+    "favorites": "お気に入り",
+    "recent": "更新順",
+    "messages": "メッセージ数順",
+    "size": "サイズ順",
+    "filterType": "セッションの種類で絞り込む",
+    "sortGroup": "グループ内で並べ替え",
+    "current": "現在",
+    "moreActions": "その他の操作",
+    "copyId": "セッション ID をコピー",
     "title": "履歴",
     "sessionDeleted": "セッションが削除されました",
     "confirmDelete": "削除を確認",
@@ -1314,7 +1396,7 @@
     "totalSessionsOnly": "{{count}}セッション",
     "messageCount": "{{count}}メッセージ",
     "messageCountUnknown": "メッセージ数未集計",
-    "searchPlaceholder": "セッションタイトルを検索...",
+    "searchPlaceholder": "タイトルまたは ID で検索",
     "noSearchResults": "一致するセッションが見つかりません",
     "tryOtherKeywords": "他の検索キーワードを試してください",
     "deepSearchTooltip": "Deep Search (clear cache and reload)",
@@ -1378,6 +1460,14 @@
     "executionDirectory": "実行ディレクトリ"
   },
   "permission": {
+    "waiting": {
+      "question": "回答待ち",
+      "permission": "権限の確認待ち",
+      "plan": "計画の承認待ち",
+      "queued": "待機中: {{count}}"
+    },
+    "timedOut": "タイムアウト",
+    "allowSession": "このセッションで許可",
     "dialogTitle": "権限リクエスト",
     "allow": "1回のみ許可",
     "allowAlways": "常に許可",
@@ -1412,6 +1502,10 @@
     "ultracode": {
       "label": "Ultracode",
       "description": "タスクを自動委任する Claude のネイティブワークフロー。選択した推論強度を保持します。"
+    },
+    "geminiSandbox": {
+      "label": "サンドボックス",
+      "description": "Gemini CLI コマンドをターミナルサンドボックス（--sandbox）内で実行します。次のターンから適用されます。"
     }
   },
   "askUserQuestion": {
@@ -1436,6 +1530,8 @@
     "answerNotSent": "別のチャットが開かれているため、Codex の質問への回答は送信されませんでした。元のチャットに戻って、もう一度回答を送信してください。"
   },
   "planApproval": {
+    "sendFeedback": "修正内容を送信",
+    "revise": "修正を依頼",
     "title": "Plan Ready for Approval",
     "subtitle": "Claude has finished planning and is ready to execute.",
     "requestedPermissions": "Requested Permissions",
@@ -1572,20 +1668,106 @@
     "copyLink": "リンクアドレスをコピー"
   },
   "usage": {
-    "checkingLabel": "tokentracker-cli を確認しています…",
-    "installingLabel": "tokentracker-cli をインストールしています…",
-    "installingDesc": "少し時間がかかる場合があります。インストール後、アプリが再検出してローカルサーバーを起動します。",
-    "startingLabel": "tokentracker サーバーを起動しています…",
-    "guideTitle": "使用統計を見るには tokentracker-cli をインストール",
-    "guideDesc": "使用統計は tokentracker-cli が提供します。ローカルサーバーを起動し、各 AI ツールのトークン使用量を集約してダッシュボードに表示します。",
-    "guideInstallLabel": "インストールコマンド",
-    "guideCopy": "コピー",
-    "guideCopied": "コピーしました",
-    "guideInstallNow": "今すぐインストール",
-    "guideNoteHooks": "初回起動時、tokentracker サーバーはインストール済みの AI ツールに hooks を書き込みます（これがデータ収集の仕組みです）。",
-    "guideNoteTelemetry": "本アプリでは匿名テレメトリを無効化しています。",
-    "errorTitle": "tokentracker サーバーの起動に失敗しました",
-    "errorRetry": "再試行"
+    "title": "使用統計",
+    "day": "日",
+    "week": "週",
+    "month": "月",
+    "total": "累計",
+    "custom": "指定",
+    "from": "開始日",
+    "to": "終了日",
+    "all": "すべて",
+    "source": "ソース",
+    "sources": "使用元",
+    "tokens": "合計トークン",
+    "estimate": "推定費用",
+    "chats": "会話",
+    "chatCount": "会話 {{n}} 回",
+    "trend": "利用推移",
+    "zoom": "推移を拡大",
+    "last7": "過去7日",
+    "last30": "過去30日",
+    "avg30": "30日平均",
+    "chat30": "30日会話",
+    "ranking": "利用順位",
+    "model": "モデル",
+    "modelCount": "{{n}} モデル",
+    "viewAll": "全 {{n}} モデルを表示",
+    "clear": "絞り込み解除",
+    "heat": "活動ヒートマップ",
+    "active": "活動 {{n}} 日",
+    "since": "利用開始",
+    "low": "少",
+    "high": "多",
+    "daily": "日別",
+    "projects": "プロジェクト",
+    "analysis": "分析",
+    "project": "項目",
+    "date": "日付",
+    "n": "合計",
+    "usd": "費用",
+    "input": "入力",
+    "output": "出力",
+    "cache": "キャッシュ",
+    "reasoning": "推論",
+    "avg": "日平均",
+    "avgCost": "日平均費用",
+    "unknown": "不明",
+    "empty": "期間内の利用なし",
+    "more": "もっと見る",
+    "less": "閉じる",
+    "close": "閉じる",
+    "share": "画像を共有",
+    "todayUsage": "今日の使用量",
+    "peak": "ピーク",
+    "sourceMix": "ソース別の使用量",
+    "scanPlugin": "スキャンしてプラグインを入手",
+    "warm": "暖色",
+    "plain": "白",
+    "dark": "ダーク",
+    "saveImage": "画像を保存",
+    "copyImage": "画像をコピー",
+    "zoomImage": "拡大",
+    "fitImage": "全体表示",
+    "copy": "概要をコピー",
+    "copied": "コピー済み",
+    "copyError": "手動でコピーしてください",
+    "export": "CSV 出力",
+    "saved": "保存しました",
+    "exportError": "出力失敗",
+    "theme": "テーマ切替",
+    "wide": "表示幅切替",
+    "details": "内訳",
+    "hideSync": "同期パネルを隠す",
+    "showSync": "同期パネルを表示",
+    "refresh": "再同期",
+    "pause": "一時停止",
+    "resume": "再開",
+    "retry": "再試行",
+    "done": "同期済み",
+    "paused": "一時停止中",
+    "find": "ローカル記録を検索中",
+    "finding": "検索中",
+    "check": "変更を確認中…",
+    "save": "集計中",
+    "read": "同期中",
+    "waiting": "待機中",
+    "error": "一部失敗",
+    "failed": "同期失敗",
+    "busy": "別画面で同期中",
+    "unreadable": "読取失敗",
+    "files": "{{n}} ファイル",
+    "last": "前回更新",
+    "local": "端末内で処理",
+    "first": "初回集計中",
+    "credit": "デザイン参考：オープンソースの",
+    "stop": "。",
+    "privacy": "概要は集計のみ。日別 CSV にプロジェクト名、パス、会話内容は含まれません。",
+    "costHint": "ローカルの米ドル単価で推定。単価不明は —。実際の請求と異なる場合があります。",
+    "partialCost": "下限値です。オフライン単価のないモデルは含まれません。",
+    "countsHint": "会話数はユーザーの発言数です。不明は —。キャッシュは読み書きの合計で、推論は出力に含まれる場合があります。",
+    "failureHint": "読み取れない記録があるため不完全な可能性があります。",
+    "firstHint": "履歴を端末内で読み取ります。離れると進捗を保存します。"
   },
   "mcp": {
     "title": "MCPサーバー",
@@ -1776,6 +1958,7 @@
     "nativeStatus": "Native Codex MCP status"
   },
   "tools": {
+    "overwriteFile": "ファイルを上書き",
     "browserAccessHint": {
       "title": "このブラウザエラーは CC GUI の外部で発生しました",
       "description": "外部のブラウザツールがページにアクセスできませんでした。これは CC GUI のエラーではありません。",
@@ -1817,6 +2000,7 @@
     "listFiles": "ファイルをリスト",
     "findFile": "ファイルを検索",
     "todoList": "Todoリスト",
+    "previewOnly": "プレビューのみ",
     "editFileTitle": "ファイルを編集",
     "clickToOpen": "クリックして{{filePath}}を開く",
     "refreshFileInIdea": "IDEAでファイルを更新",
@@ -1834,6 +2018,18 @@
     "lineSingle": "{{line}}行目",
     "filePath": "ファイルパス：",
     "unknownTool": "不明なツール",
+    "activity": {
+      "imageUnavailable": "プレビューできません。元の画像にアクセスできるか確認してください。",
+      "command": "{{count}} 件のコマンド",
+      "search": "{{count}} 件の検索",
+      "read": "{{count}} 件の読み取り",
+      "write": "{{count}} 件の書き込み",
+      "image": "{{count}} 枚の画像",
+      "collapse": "グループを閉じる",
+      "expand": "展開したままにする",
+      "pinned": "展開を維持",
+      "unknown": "結果の記録なし"
+    },
     "bashGroupBatchRun": "Batch Run Commands",
     "bashGroupBatchExecution": "Batch Execution",
     "bashGroupCompleted": "completed",
@@ -2217,8 +2413,8 @@
   "codexModes": {
     "default": {
       "label": "Suggest (approval)",
-      "tooltip": "Codex approval_policy=on-request – prompts before editing files or running shell commands.",
-      "description": "Safest option. Every write or command requires your approval."
+      "tooltip": "Codex は読み取り専用のサンドボックスと approval_policy=on-request を使用し、ファイルの編集前に承認を求めます。読み取り専用コマンドは確認なしで実行されることがあり、シェルからの一部の書き込みは直接拒否されることがあります。",
+      "description": "ファイルの編集前に承認を求めます。読み取り専用コマンドは確認なしで実行されることがあり、シェルからの一部の書き込みは直接拒否されることがあります。"
     },
     "plan": {
       "label": "Plan Mode",

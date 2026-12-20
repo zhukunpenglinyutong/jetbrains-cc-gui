@@ -233,6 +233,22 @@ function start(pipe: NativePipe) {
   const statusText = (annotation: Annotation) => annotation.status === 'changed' ? labels.stale
     : annotation.status === 'ambiguous' ? labels.ambiguousStatus
     : annotation.status === 'orphaned' || annotation.sourceMissing ? labels.orphanedStatus : '';
+
+  function selectAnnotations(annotations: readonly Annotation[], includeCompleted: boolean) {
+    const visible: Annotation[] = [];
+    const locatable: Annotation[] = [];
+    const transferIds: string[] = [];
+    let pendingCount = 0;
+    for (const item of annotations) {
+      if (item.completed && !includeCompleted) continue;
+      visible.push(item);
+      if (isLocatable(item)) locatable.push(item);
+      if (isTransferable(item)) transferIds.push(item.id);
+      if (!item.completed && statusText(item) !== '') pendingCount++;
+    }
+    return { visible, locatable, transferIds, pendingCount };
+  }
+
   const startRelocate = (annotation: Annotation) => {
     if (pending) return;
     relocating = annotation; activeComment = null; editing = false; showAllComments = false;
@@ -285,35 +301,32 @@ function start(pipe: NativePipe) {
       ? brightness(foreground) > 128 : matchMedia('(prefers-color-scheme: dark)').matches;
     themeLayer.dataset.theme = dark ? 'dark' : 'light';
     controls.replaceChildren();
-    const all = (state?.annotations ?? []).filter(item => showCompleted || !item.completed);
-    const locatable = all.filter(isLocatable);
-    const pendingItems = all.filter(item => !item.completed && statusText(item) !== '');
-    if (activeComment && !all.some(item => item.id === activeComment?.id)) { activeComment = null; editing = false; popup.replaceChildren(); }
+    const { visible, locatable, transferIds, pendingCount } = selectAnnotations(state?.annotations ?? [], showCompleted);
+    const documentVersion = state?.documentVersion;
+    if (activeComment && !visible.some(item => item.id === activeComment?.id)) { activeComment = null; editing = false; popup.replaceChildren(); }
     if (relocating) {
-      const current = all.find(item => item.id === relocating?.id);
+      const current = visible.find(item => item.id === relocating?.id);
       if (!current) relocating = null; else relocating = current;
     }
-    const count = all.length;
-    const sendCount = all.filter(isTransferable).length;
+    const count = visible.length;
     const countButton = button(count + ' ' + labels.comments, () => {
       selection = null; activeComment = null; editing = false; showAllComments = !showAllComments; popupPosition = null; render();
     });
     countButton.prepend(commentIcon());
     controls.append(countButton);
-    if (pendingItems.length) {
-      controls.append(button(pendingItems.length + ' ' + labels.pending, () => {
+    if (pendingCount) {
+      controls.append(button(pendingCount + ' ' + labels.pending, () => {
         selection = null; activeComment = null; editing = false; showAllComments = true; popupPosition = null; render();
       }, false, 'danger'));
     }
     controls.append(iconButton(labels.transfer, 'M22 2L9 15M22 2l-7 20-4-9-9-4z', () => {
       pending = true; message = ''; render();
-      // Transfer exactly what the user sees; the explicit list also makes a
-      // timed-out retry sign the same intent instead of a moving target.
+      // Keep IDs and version from the same render, in retry signature order.
       void send('transfer', {
-        documentVersion: state?.documentVersion,
-        annotationIds: all.filter(isTransferable).map(item => item.id),
+        documentVersion,
+        annotationIds: transferIds,
       }).then(() => { pending = false; render(); });
-    }, pending || !sendCount, 'primary'));
+    }, pending || !transferIds.length, 'primary'));
     const completedToggle = iconButton(showCompleted ? labels.hideCompleted : labels.showCompleted, 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0', () => { showCompleted = !showCompleted; render(); });
     completedToggle.setAttribute('aria-pressed', String(showCompleted));
     controls.append(completedToggle);
@@ -385,7 +398,7 @@ function start(pipe: NativePipe) {
         if (showAllComments) {
           const list = document.createElement('ul');
           list.className = 'ccgui-md-comment-list';
-          for (const annotation of all) {
+          for (const annotation of visible) {
             const row = document.createElement('li');
             const entry = button('', () => {
               activeComment = annotation; showAllComments = false; popupPosition = null; render();

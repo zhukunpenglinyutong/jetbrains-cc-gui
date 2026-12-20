@@ -272,7 +272,7 @@ test('setting the stall timeout to 0 disables the watchdog', async () => {
 });
 
 // ============================================================================
-// D9 — a refused steer cancel disposes the runtime; a plain error result reuses it
+// D9 — refused cancellations preserve possible follow-ups; a stalled query is retired
 // ============================================================================
 
 function deferred() {
@@ -313,19 +313,17 @@ async function sendWithSteer({ cancelReturns, result }) {
 
 test.afterEach(async () => __testing.resetState());
 
-test('D9: cancel refused (CLI already took the steer) settles folded without disposing after an error result', { timeout: 5000 }, async () => {
+test('D9: refused cancellation preserves a possible follow-up after an error result', { timeout: 5000 }, async () => {
   const errorResult = { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['boom'] };
   const { runtime, cancelCalls } = await sendWithSteer({ cancelReturns: false, result: errorResult });
 
   assert.deepEqual(cancelCalls, ['d9-uuid'], 'the pending steer cancel was attempted');
-  // A refused cancel means the CLI dequeued the uuid into its live/next turn.
-  // The steer IS delivered: keep the runtime alive so its reply is not killed,
-  // and report a result-time fold (not undelivered, which invited a double run).
+  assert.ok(runtime.followUpSteers.has('d9-uuid'));
   assert.equal(runtime.closed, false, 'a delivered steer must not dispose the runtime');
   assert.ok(__testing.getRuntimeForSession('d9-session'), 'the runtime stays registered');
 });
 
-test('D9: cancel refused also settles folded without disposing after a SUCCESS result', { timeout: 5000 }, async () => {
+test('D9: refused cancellation preserves a possible follow-up after a success result', { timeout: 5000 }, async () => {
   const { runtime, cancelCalls, outcome } = await sendWithSteer({
     cancelReturns: false,
     result: { type: 'result', subtype: 'success', is_error: false, result: 'done' },
@@ -333,7 +331,8 @@ test('D9: cancel refused also settles folded without disposing after a SUCCESS r
 
   assert.deepEqual(cancelCalls, ['d9-uuid'], 'the pending steer cancel was attempted');
   assert.deepEqual(outcome, { outcome: 'completed' }, 'the turn still reports success');
-  assert.equal(runtime.closed, false, 'a delivered steer must not dispose the runtime on the success path');
+  assert.ok(runtime.followUpSteers.has('d9-uuid'));
+  assert.equal(runtime.closed, false);
   assert.ok(__testing.getRuntimeForSession('d9-session'), 'the runtime stays registered');
 });
 

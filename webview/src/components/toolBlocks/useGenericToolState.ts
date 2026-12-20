@@ -11,7 +11,7 @@ import {
   type ToolTargetInfo,
 } from '../../utils/toolPresentation';
 import { extractToolResultImages } from '../../utils/toolResultImages';
-import { extractResultText } from '../../utils/subagentResult';
+import { extractToolDetailText } from '../../utils/subagentResult';
 import { normalizeToolInput } from '../../utils/toolInputNormalization';
 import { isNonRenderedToolUse, normalizeToolName } from '../../utils/toolConstants';
 import {
@@ -144,11 +144,7 @@ export function useGenericToolState({ t, name, input: rawInput, result, toolId }
     const codicon = getToolCodicon(name, input);
     const summary = resolveToolSummary(input, target, commandStr, lowerName);
     const otherParams = getOtherParams(rawInput, lowerName, summary);
-    // Typed resources have no text or image view; keep their receipt inspectable.
-    const otherResultBlocks = Array.isArray(result?.content)
-      ? result.content.filter(block => block && block.type !== 'image' && typeof block.text !== 'string') : [];
-    const resultText = [extractResultText(result), otherResultBlocks.length ? JSON.stringify(otherResultBlocks, null, 2) : undefined]
-      .filter(Boolean).join('\n');
+    const resultText = extractToolDetailText(result);
     if (resultText) otherParams.push([t('subagent.process.result'), resultText]);
     // Extract all file paths for apply_patch tool
     const patchFiles = extractPatchFiles(lowerName, input);

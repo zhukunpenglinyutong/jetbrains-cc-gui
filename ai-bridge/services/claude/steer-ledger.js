@@ -7,19 +7,21 @@
  * and that knowledge only exists in the daemon. This module persists it as a
  * capped JSONL file per session, under ~/.codemoss/steer-ledger/<session>.jsonl.
  *
- * Records are `{steerUuid, steerId, text, timestamp, sessionId}`. Each session
- * keeps at most MAX_ENTRIES_PER_SESSION records; appending past the cap drops
- * the oldest records so the file cannot grow without bound.
+ * Records are `{steerUuid, steerId, timestamp, sessionId}` — the full prompt
+ * text is deliberately NOT stored (review item R4): the history reader needs
+ * only the uuid to recognise an insertion, and a ledger file must not keep a
+ * second copy of message text after the session is deleted. Records are kept
+ * for as long as the chat history exists (the uuid is needed to badge any
+ * insertion still present in history), so there is no eviction cap; each
+ * record is a handful of bytes. Session deletion removes the whole file.
  */
 
-import { mkdir, readFile, writeFile } from 'fs/promises';
+import { mkdir, readFile, appendFile, rm } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
 import { getCodemossDir } from '../../utils/path-utils.js';
 
 // sessionId becomes a file name, so it must be a single safe path segment.
 const SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
-const MAX_ENTRIES_PER_SESSION = 500;
-
 // Test seam: replaces the ~/.codemoss root. Null means use the real path.
 let baseDirOverride = null;
 
@@ -76,11 +78,16 @@ async function readRecords(sessionId) {
 }
 
 /**
- * Append a steer record to a session's ledger, evicting the oldest entries
- * when the per-session cap is exceeded.
+ * Append a steer record to a session's ledger.
+ *
+ * Appends ONE line (appendFile) instead of truncating and rewriting the whole
+ * file: the history reader reads this file synchronously from another process,
+ * and a reload landing inside a rewrite window would see an empty ledger and
+ * drop every steered row from that reload (review round 2, item 9).
  *
  * @param {string} sessionId - Owning session (validated as a safe path segment).
- * @param {object} record - {steerUuid, steerId, text, timestamp, sessionId}.
+ * @param {object} record - {steerUuid, steerId, timestamp, sessionId}. Any
+ *   `text` field is ignored: the ledger stores ids only.
  */
 export async function appendSteer(sessionId, record) {
   const filePath = ledgerFilePath(sessionId);
@@ -92,18 +99,16 @@ export async function appendSteer(sessionId, record) {
   }
 
   return withSessionLock(sessionId, async () => {
-    const existing = await readRecords(sessionId);
     const entry = {
       steerUuid: record.steerUuid,
       steerId: record.steerId,
-      text: record.text,
       timestamp: record.timestamp,
       sessionId,
     };
-    const records = [...existing, entry].slice(-MAX_ENTRIES_PER_SESSION);
-
+    // No cap: history can hold far more than 500 insertions; evicting an id
+    // makes an old steer row lose its badge on reload (review item R5).
     await mkdir(dirname(filePath), { recursive: true });
-    await writeFile(filePath, records.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8');
+    await appendFile(filePath, JSON.stringify(entry) + '\n', 'utf8');
   });
 }
 
@@ -118,6 +123,11 @@ export async function hasSteer(sessionId, sourceUuid) {
   if (typeof sourceUuid !== 'string' || !sourceUuid) return false;
   const records = await readRecords(sessionId);
   return records.some((item) => item.steerUuid === sourceUuid);
+}
+
+/** Remove a session's ledger file when the session history is deleted. */
+export async function deleteSteerLedger(sessionId) {
+  await withSessionLock(sessionId, () => rm(ledgerFilePath(sessionId), { force: true }));
 }
 
 export const __testing = {

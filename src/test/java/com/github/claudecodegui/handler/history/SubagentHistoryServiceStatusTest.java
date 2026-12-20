@@ -30,6 +30,100 @@ public class SubagentHistoryServiceStatusTest {
     public final TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Test
+    public void offlineSiblingsFinishBeforeTheSharedDeadlineAndKeepDuplicateTaskIdentities() throws Exception {
+        var agents = List.of(
+                new CodexSubagentHistoryLoader.StatusRequest("shared", null, "first", "task1", "turn1"),
+                new CodexSubagentHistoryLoader.StatusRequest("shared", null, "second", "task2", "turn2"),
+                new CodexSubagentHistoryLoader.StatusRequest("slow", null, "slow"),
+                new CodexSubagentHistoryLoader.StatusRequest("timeout", null, "timeout"),
+                new CodexSubagentHistoryLoader.StatusRequest("invalid", "../invalid", null));
+        AtomicInteger batches = new AtomicInteger();
+        JsonArray rows = SubagentHistoryService.loadStatusBatch(agents, agent -> {
+            if ("slow".equals(agent.toolUseId())) new CountDownLatch(1).await();
+            if ("timeout".equals(agent.toolUseId())) throw new java.util.concurrent.TimeoutException();
+            return null;
+        }, batch -> {
+            batches.incrementAndGet();
+            return batch.stream().map(agent -> new CodexSubagentHistoryLoader.StatusResult(
+                    agent.toolUseId(), agent.agentPath(), agent.agentId(), true, "completed", null)).toList();
+        }, 500, 0);
+        assertEquals(1, batches.get());
+        for (int i = 0; i < 2; i++) {
+            var row = rows.get(i).getAsJsonObject();
+            assertEquals("completed", row.get("status").getAsString());
+            assertEquals(agents.get(i).nativeTaskId(), row.get("nativeTaskId").getAsString());
+            assertEquals(agents.get(i).agentId(), row.get("agentId").getAsString());
+        }
+        assertEquals("running", rows.get(2).getAsJsonObject().get("status").getAsString());
+        assertEquals("running", rows.get(3).getAsJsonObject().get("status").getAsString());
+        assertEquals("error", rows.get(4).getAsJsonObject().get("status").getAsString());
+    }
+
+    @Test public void slowDiskCannotDiscardNativeCompletions() throws Exception {
+        var agents = List.of(new CodexSubagentHistoryLoader.StatusRequest("disk", null, null),
+                new CodexSubagentHistoryLoader.StatusRequest("native", null, "ready"));
+        var rows = SubagentHistoryService.loadStatusBatch(agents,
+                agent -> agent.agentId() == null ? null : object("status", "completed"),
+                batch -> {
+                    try {
+                        new CountDownLatch(1).await(3, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return List.of();
+                }, 250, 0);
+        assertEquals("running", rows.get(0).getAsJsonObject().get("status").getAsString());
+        assertEquals("completed", rows.get(1).getAsJsonObject().get("status").getAsString());
+    }
+
+    @Test
+    public void resolvesNativeAndOfflineStatusesOnColdAndWarmPolls() throws Exception {
+        for (int size : List.of(1, 8, 64)) {
+            for (int nativeCount : size == 1 ? List.of(1, 0) : List.of(size, 0, size / 2)) {
+                Path dir = temporaryFolder.newFolder().toPath();
+                StringBuilder parent = new StringBuilder();
+                JsonArray requests = new JsonArray();
+                for (int i = 0; i < size; i++) {
+                    String id = "agent-" + i;
+                    requests.add(object("toolUseId", "call-" + i, "agentId", id, "nativeTaskId", "task-" + i));
+                    parent.append(event("sub_agent_activity", "event_id", "call-" + i, "agent_thread_id", id)).append('\n');
+                    Files.writeString(dir.resolve("rollout-" + id + ".jsonl"),
+                            sessionMeta(id, "parent", "/root/" + i) + "\n"
+                            + event("task_started", "turn_id", "t") + "\n" + turnContext("t") + "\n"
+                            + event("task_complete", "turn_id", "t") + "\n");
+                }
+                Files.writeString(dir.resolve("rollout-parent.jsonl"), parent);
+                var loader = new CodexSubagentHistoryLoader(dir);
+                var bridge = new CodexSDKBridge() {
+                    @Override public CompletableFuture<JsonObject> readCodexNative(String method, String channelId,
+                            String cwd, String threadId, JsonObject params) {
+                        int index = Integer.parseInt(params.get("agentId").getAsString().substring(6));
+                        return CompletableFuture.completedFuture(index < nativeCount
+                                ? object("status", "running") : object("error", "daemon is unavailable"));
+                    }
+                };
+                for (int pass = 0; pass < 2; pass++) {
+                    CapturingJsCallback callback = new CapturingJsCallback();
+                    var service = new SubagentHistoryService(createContext(callback, bridge), loader);
+                    JsonObject request = object("sessionId", "parent", "provider", "codex", "requestId", "poll-" + pass);
+                    request.add("agents", requests);
+                    service.handleLoadSubagentStatuses(request.toString());
+                    assertTrue(callback.await());
+                    var body = com.google.gson.JsonParser.parseString("\"" + callback.payload + "\"").getAsJsonPrimitive().getAsString();
+                    var statuses = com.google.gson.JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("statuses");
+                    assertEquals(size, statuses.size());
+                    for (int i = 0; i < size; i++) {
+                        JsonObject row = statuses.get(i).getAsJsonObject();
+                        assertEquals("task-" + i, row.get("nativeTaskId").getAsString());
+                        assertEquals("call-" + i, row.get("toolUseId").getAsString());
+                        assertEquals(i < nativeCount ? "running" : "completed", row.get("status").getAsString());
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     public void statusFanoutIsBoundedAndOneFailureDoesNotDiscardHealthySiblings() throws Exception {
         java.util.List<CodexSubagentHistoryLoader.StatusRequest> agents = new java.util.ArrayList<>();
         for (int i = 0; i < 20; i++) {
@@ -57,7 +151,7 @@ public class SubagentHistoryServiceStatusTest {
                     } finally {
                         active.decrementAndGet();
                     }
-                }, 5_000, 0);
+                }, batchRequests -> List.of(), 5_000, 0);
             } catch (InterruptedException e) {
                 throw new RuntimeException(e);
             }
@@ -93,11 +187,11 @@ public class SubagentHistoryServiceStatusTest {
             status.addProperty("completed", true);
             return status;
         };
-        JsonArray first = SubagentHistoryService.loadStatusBatch(agents, reader, 200, 0);
+        JsonArray first = SubagentHistoryService.loadStatusBatch(agents, reader, batch -> List.of(), 200, 0);
         assertEquals(16, first.size());
         assertEquals("running", first.get(0).getAsJsonObject().get("status").getAsString());
         assertFalse(first.get(0).getAsJsonObject().get("completed").getAsBoolean());
-        JsonArray next = SubagentHistoryService.loadStatusBatch(agents, reader, 500, 8);
+        JsonArray next = SubagentHistoryService.loadStatusBatch(agents, reader, batch -> List.of(), 500, 8);
         assertEquals("tool-8", next.get(0).getAsJsonObject().get("toolUseId").getAsString());
         assertTrue(next.get(0).getAsJsonObject().get("completed").getAsBoolean());
         assertTrue(next.get(7).getAsJsonObject().get("completed").getAsBoolean());
@@ -404,6 +498,43 @@ public class SubagentHistoryServiceStatusTest {
         assertEquals("onSubagentStatusesLoaded", callback.functionName);
         assertTrue(callback.payload.contains("Invalid provider"));
         assertTrue(callback.payload.contains("\\\"success\\\":false"));
+    }
+
+    @Test
+    public void unresolvedGeminiSubagentOmitsNullAgentIdInStatusAndSessionPayloads() throws Exception {
+        Path geminiHome = temporaryFolder.newFolder("gemini-home-no-null").toPath();
+        String parentId = "019fa70f-0653-73e2-a613-1fb0a9e83a2b";
+        createGeminiDb(geminiHome.resolve("conversations").resolve(parentId + ".db"), 14, "hello");
+
+        CapturingJsCallback statusCb = new CapturingJsCallback();
+        SubagentHistoryService statusService = new SubagentHistoryService(
+                createContext(statusCb),
+                new CodexSubagentHistoryLoader(temporaryFolder.newFolder("codex-empty-1").toPath()),
+                new GeminiSubagentHistoryLoader(geminiHome)
+        );
+        JsonObject statusReq = object("sessionId", parentId, "provider", "gemini", "requestId", parentId + ":1");
+        JsonArray agents = new JsonArray();
+        agents.add(object("toolUseId", "call_pending"));
+        statusReq.add("agents", agents);
+        statusService.handleLoadSubagentStatuses(statusReq.toString());
+        assertTrue(statusCb.await());
+        assertEquals("onSubagentStatusesLoaded", statusCb.functionName);
+        assertFalse("Unresolved Gemini status must not emit explicit agentId:null",
+                statusCb.payload.contains("\\\"agentId\\\":null"));
+
+        CapturingJsCallback sessionCb = new CapturingJsCallback();
+        SubagentHistoryService sessionService = new SubagentHistoryService(
+                createContext(sessionCb),
+                new CodexSubagentHistoryLoader(temporaryFolder.newFolder("codex-empty-2").toPath()),
+                new GeminiSubagentHistoryLoader(geminiHome)
+        );
+        sessionService.handleLoadSubagentSession(
+                object("sessionId", parentId, "provider", "gemini", "toolUseId", "call_pending").toString()
+        );
+        assertTrue(sessionCb.await());
+        assertEquals("onSubagentHistoryLoaded", sessionCb.functionName);
+        assertFalse("Unresolved Gemini session load must not emit explicit agentId:null",
+                sessionCb.payload.contains("\\\"agentId\\\":null"));
     }
 
     private static void createGeminiDb(Path db, int stepType, String text) throws Exception {

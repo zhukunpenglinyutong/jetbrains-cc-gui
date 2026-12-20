@@ -17,6 +17,7 @@ import { applyLinkifyCapabilitiesPayload } from './utils/linkifyCapabilities';
 import { installRuntimeProviderDispatchers } from './utils/runtimeProviderCapabilities';
 import { sendBridgeEvent } from './utils/bridge';
 import { installSessionSupplierCallbacks } from './utils/sessionSupplierEvents';
+import { isOlderSequence, parseSequence } from './hooks/windowCallbacks/parseSequence';
 import { debugLog } from './utils/debug';
 import { forceWebviewRepaint, repaintRemoteWebview } from './utils/forceWebviewRepaint';
 import { fontSizeLevelToScale } from './utils/fontScale';
@@ -31,6 +32,8 @@ import {
 import { requestDependencyStatusUntilSettled, waitForBridge } from './utils/bridgeStartup';
 import type { UiFontConfig, CodeFontConfig } from './types/uiFontConfig';
 import { getFontSizeLevel, restoreFontSizeLevel } from './utils/fontSizePreference';
+import { handlePageZoomReset, installChatZoomPageGuard } from './utils/chatZoomPageGuard';
+import { restoreChatZoom } from './utils/chatZoomPreference';
 
 // Silence noisy console output in production (including third-party libs).
 // console.error is preserved so ErrorBoundary and unhandled exceptions still
@@ -407,6 +410,7 @@ function applyUiFontConfig(config: UiFontConfig | string, isStartup = false) {
 
   latestUiFontConfig = normalizedConfig;
   restoreFontSizeLevel(normalizedConfig.fontSizeLevel, isStartup, normalizedConfig.fontSizeRequestId);
+  restoreChatZoom(normalizedConfig.chatZoom, isStartup, normalizedConfig.chatZoomRequestId);
   setUiFontFaceStyle(normalizedConfig);
   syncFontFamilies();
 }
@@ -503,17 +507,11 @@ if (window.__pendingLanguageConfig) {
 // Pre-register updateMessages to handle backend message snapshots that arrive before React initializes
 if (typeof window !== 'undefined' && !window.updateMessages) {
   debugLog('[Main] Pre-registering updateMessages placeholder');
-  window.updateMessages = (json: string, sequence?: string | number) => {
-    const parsedSequence =
-      typeof sequence === 'number'
-        ? sequence
-        : typeof sequence === 'string' && sequence.trim().length > 0
-          ? Number.parseInt(sequence, 10)
-          : null;
-    window.__pendingUpdateMessages = {
-      json,
-      sequence: Number.isFinite(parsedSequence) ? parsedSequence : null,
-    };
+  window.updateMessages = (json, sequenceArg) => {
+    const sequence = parseSequence(sequenceArg);
+    const pending = window.__pendingUpdateMessages;
+    if (typeof pending === 'object' && isOlderSequence(sequence, pending?.sequence)) return;
+    window.__pendingUpdateMessages = { json, sequence };
   };
 }
 
@@ -747,6 +745,10 @@ if (typeof window !== 'undefined') {
     else forceWebviewRepaint('tab-activated');
   };
 }
+
+// If a gesture still changes the page zoom, Java resets it and the change becomes a zoom step.
+window.onPageZoomReset = handlePageZoomReset;
+installChatZoomPageGuard();
 
 // Render the React application
 ReactDOM.createRoot(document.getElementById('app') as HTMLElement).render(

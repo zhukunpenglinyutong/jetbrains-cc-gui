@@ -8,6 +8,16 @@
 
 import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
+import { parseRawMessage } from '../../utils/rawMessage';
+import { findLatestConversationTurnStart, findStreamingAssistantIndex, isSteeredUserMessage, isToolResultOnlyUserMessage } from '../../utils/turnScope';
+import {
+  getRawBlocks,
+  mergeRawBlocksDuringStreaming,
+  setRawBlocks,
+  structuralBlockKey,
+} from './rawMessageBlocks';
+
+export { ensureRawTextCovers, mergeRawBlocksForFinalization, STRUCTURAL_BLOCK_TYPES } from './rawMessageBlocks';
 
 /** Time window (ms) for matching optimistic messages with backend messages. */
 export const OPTIMISTIC_MESSAGE_TIME_WINDOW = 5000;
@@ -82,6 +92,20 @@ export const preserveMessageIdentity = (
   return nextWithStableTimestamp;
 };
 
+/** A missing identity allows text fallback. A conflicting one rules it out. */
+const sameUserIdentity = (
+  a: Record<string, unknown> | null,
+  b: Record<string, unknown> | null,
+): boolean | undefined => {
+  for (const key of ['clientMessageId', 'uuid']) {
+    const left = a?.[key];
+    const right = b?.[key];
+    if (typeof left === 'string' && left && typeof right === 'string' && right) return left === right;
+  }
+  return undefined;
+};
+
+
 /**
  * Read a steer field (`steerId` / `steerPending`) from either the message or
  * its raw. Java forwards the raw form on replayed rows, while the optimistic
@@ -104,6 +128,71 @@ export const getSteerIdOfMessage = (message: ClaudeMessage): string | undefined 
 export const isSteerPendingMessage = (message: ClaudeMessage): boolean =>
   message.type === 'user' && readSteerField(message, 'steerPending') === true;
 
+// Local bubbles carry a top-level attempt ID. Persisted rows carry it in
+// raw only, and consume a real Java index even when they replace a bubble.
+export const isWebviewOnlySteerRow = (message: ClaudeMessage): message is ClaudeMessage & { steerId: string } =>
+  message.type === 'user' && !!message.steerId;
+
+/**
+ * Slice `list` so it ends at Java's `backendIndex`, ignoring webview-only
+ * steer bubbles when counting.
+ *
+ * `processMessageTail` receives an index into Java's list. Steer bubbles are
+ * not in that list, so counting them shifts every later row by one and the
+ * slice drops the user's next message until a full reload. `backendIndex` is
+ * relative to `list.slice(prependedCount)`.
+ *
+ * Bubbles inside the kept range are RETAINED (they are still the only copy of
+ * that steer in the transcript); they simply do not consume a backend index.
+ *
+ * @param list          the current webview transcript (prepended history included)
+ * @param prependedCount rows prepended from paged history, which Java does not know
+ * @param backendIndex  index into Java's message list
+ * @param tail          incoming rows that may replace a bubble by attempt ID
+ * @returns the retained prefix, or undefined when Java's baseline is missing
+ */
+export const sliceBackendPrefix = (
+  list: ClaudeMessage[],
+  prependedCount: number,
+  backendIndex: number,
+  tail?: ClaudeMessage[],
+): ClaudeMessage[] | undefined => {
+  let remaining = backendIndex;
+  let cut = prependedCount;
+  let hasBubbles = false;
+  for (let i = prependedCount; i < list.length; i += 1) {
+    const row = list[i];
+    // A webview-only steer row consumes no backend index but is still kept.
+    if (isWebviewOnlySteerRow(row)) {
+      hasBubbles = true;
+    } else {
+      if (remaining === 0) break;
+      remaining -= 1;
+    }
+    cut = i + 1;
+  }
+  if (remaining > 0) return undefined;
+  const prefix = list.slice(0, cut);
+  if (!hasBubbles || !tail?.length) return prefix;
+  const persisted = new Set<string>();
+  for (const row of tail) {
+    const id = getSteerIdOfMessage(row);
+    if (id) persisted.add(id);
+  }
+  return persisted.size ? prefix.filter(row => !isWebviewOnlySteerRow(row) || !persisted.has(row.steerId)) : prefix;
+};
+
+const assistantVisibleText = (message: ClaudeMessage): string => {
+  if (typeof message.content === 'string' && message.content) return message.content;
+  const raw = parseRawMessage(message.raw) as ClaudeRawMessage | null;
+  if (!raw) return '';
+  const rawContent = raw.message?.content ?? raw.content;
+  if (typeof rawContent === 'string') return rawContent;
+  return getMessageContentArray(message)
+    .map(block => block.type === 'text' ? (block.text ?? '') : '')
+    .join('');
+};
+
 /**
  * Place a steer bubble where it actually happened.
  *
@@ -117,22 +206,36 @@ export const isSteerPendingMessage = (message: ClaudeMessage): boolean =>
  * carries the moment it happened, so the bubble is inserted before the first
  * row that is newer than it. Rows without a usable timestamp carry no opinion
  * and never move the bubble.
+ *
+ * Rows are ordered by their stable timestamp (see getSteerOrderTimestampMs):
+ * a live streaming assistant row merges the whole turn, and its raw.timestamp
+ * is the newest block's finish time, so using it would move the bubble above
+ * the assistant row it is supposed to split at its steerBoundary.
  */
-const insertSteerBubbleByTime = (
+const findSteerInsertIndex = (
   list: ClaudeMessage[],
   bubble: ClaudeMessage,
-): ClaudeMessage[] => {
-  const bubbleTime = getMessageTimestampMs(bubble);
-  if (bubbleTime === undefined) return [...list, bubble];
-  let insertAt = list.length;
+): number => {
+  const bubbleTime = getSteerOrderTimestampMs(bubble);
+  if (bubbleTime === undefined) return list.length;
+  const boundary = bubble.steerBoundary;
+  let skippedBoundaryRow = false;
   for (let i = 0; i < list.length; i += 1) {
-    const rowTime = getMessageTimestampMs(list[i]);
-    if (rowTime !== undefined && rowTime > bubbleTime) {
-      insertAt = i;
-      break;
+    const rowTime = getSteerOrderTimestampMs(list[i]);
+    if (rowTime === undefined || rowTime <= bubbleTime) continue;
+    // A delta can be visible before Java creates its first assistant row.
+    // Keep that row available for the split at the captured text boundary,
+    // but do not pass background follow-ups or later replies that repeat it.
+    // A tool may be the first block, with no visible text at dispatch.
+    if (boundary && !skippedBoundaryRow && list[i].type === 'assistant' && !list[i].__interTurn
+        && (boundary.text ? assistantVisibleText(list[i]).startsWith(boundary.text)
+          : bubble.steerPending || boundary.blockCount > 0)) {
+      skippedBoundaryRow = true;
+      continue;
     }
+    return i;
   }
-  return [...list.slice(0, insertAt), bubble, ...list.slice(insertAt)];
+  return list.length;
 };
 
 /**
@@ -144,55 +247,70 @@ const insertSteerBubbleByTime = (
  * after the fold. Pending bubbles are matched by `steerId` only (never by text,
  * since two steers can repeat the same words).
  *
- * A folded bubble has been persisted as a plain user row, so it is dropped once
- * the snapshot carries one more user row with the same text than the previous
- * list had besides the bubble itself. Counting (not mere presence) keeps a
- * steer whose words repeat an earlier message from vanishing on the next
- * snapshot before its own copy lands.
+ * Only legacy folds need text counts. A current steer, even before the first
+ * delta, is replaced only by the persisted row carrying its attempt ID.
  */
 const keepSteerBubbles = (
   prevList: ClaudeMessage[],
   nextList: ClaudeMessage[],
-  skip: ReadonlySet<ClaudeMessage> = new Set(),
 ): ClaudeMessage[] => {
-  if (prevList.length === 0) return nextList;
-  const knownSteerIds = new Set<string>();
-  const nextTextCounts = new Map<string, number>();
-  for (const message of nextList) {
-    const steerId = getSteerIdOfMessage(message);
-    if (steerId) knownSteerIds.add(steerId);
-    if (message.type === 'user') {
-      const text = getUserMessageComparableContent(message);
-      if (text) nextTextCounts.set(text, (nextTextCounts.get(text) ?? 0) + 1);
-    }
-  }
-  const countText = (list: ClaudeMessage[], text: string, exclude?: ClaudeMessage): number =>
-    list.reduce((count, message) => (
-      message !== exclude && message.type === 'user'
-        && getUserMessageComparableContent(message) === text
-        ? count + 1
-        : count
-    ), 0);
-  let kept: ClaudeMessage[] | null = null;
-  for (const message of prevList) {
-    if (message.type !== 'user' || skip.has(message)) continue;
-    const steerId = getSteerIdOfMessage(message);
-    // Only rows this module created or the CLI folded are candidates.
-    if (!steerId && !isSteerPendingMessage(message)) continue;
-    if (steerId && knownSteerIds.has(steerId)) continue;
-    if (!isSteerPendingMessage(message)) {
-      // Folded: drop it once the snapshot gained its persisted copy.
-      const text = getUserMessageComparableContent(message);
-      if (text) {
-        const previousOtherCopies = countText(prevList, text, message);
-        if ((nextTextCounts.get(text) ?? 0) > previousOtherCopies) continue;
+  let knownSteerIds: Set<string> | undefined;
+  let previousTextCounts: Map<string, number> | undefined;
+  let nextTextCounts: Map<string, number> | undefined;
+  let previousOrder: Map<string, number> | undefined;
+  let kept = nextList;
+  const orderOf = (steerId: string): number | undefined => {
+    if (!previousOrder) {
+      previousOrder = new Map();
+      for (let i = 0; i < prevList.length; i += 1) {
+        const id = getSteerIdOfMessage(prevList[i]);
+        if (id) previousOrder.set(id, i);
       }
     }
-    if (!kept) kept = [...nextList];
-    kept = insertSteerBubbleByTime(kept, message);
+    return previousOrder.get(steerId);
+  };
+  for (let prevIndex = 0; prevIndex < prevList.length; prevIndex += 1) {
+    const message = prevList[prevIndex];
+    if (!isWebviewOnlySteerRow(message) && !isSteerPendingMessage(message)) continue;
+    if (!knownSteerIds) {
+      knownSteerIds = new Set();
+      for (const row of nextList) {
+        const id = getSteerIdOfMessage(row);
+        if (id) knownSteerIds.add(id);
+      }
+    }
+    const steerId = getSteerIdOfMessage(message);
+    if (steerId ? knownSteerIds.has(steerId) : kept.includes(message)) continue;
+    if (!message.steerBoundary && !isSteerPendingMessage(message)) {
+      const text = getUserMessageComparableContent(message);
+      if (text) {
+        previousTextCounts ??= countUserTexts(prevList);
+        nextTextCounts ??= countUserTexts(nextList);
+        if ((nextTextCounts.get(text) ?? 0) >= (previousTextCounts.get(text) ?? 0)) continue;
+      }
+    }
+    let insertAt = findSteerInsertIndex(kept, message);
+    if (steerId) {
+      // Persisted steers in the snapshot anchor the local bubble's order even
+      // when history rebuilt their row timestamps.
+      let lower = 0;
+      let upper: number | undefined;
+      for (let i = 0; i < kept.length; i += 1) {
+        const otherId = getSteerIdOfMessage(kept[i]);
+        if (!otherId) continue;
+        const otherOrder = orderOf(otherId);
+        if (otherOrder === undefined) continue;
+        if (otherOrder < prevIndex) lower = i + 1;
+        else if (otherOrder > prevIndex && upper === undefined) upper = i;
+      }
+      if (upper !== undefined && insertAt > upper) insertAt = upper;
+      if (insertAt < lower) insertAt = lower;
+    }
+    if (kept === nextList) kept = nextList.slice();
+    kept.splice(insertAt, 0, message);
     if (steerId) knownSteerIds.add(steerId);
   }
-  return kept ?? nextList;
+  return kept;
 };
 
 /**
@@ -212,126 +330,129 @@ export const appendOptimisticMessageIfMissing = (
   // snapshot that has not folded them yet can never drop them — not even when
   // the tail is a non-optimistic row (the early return below).
   const lastPrev = prevList[prevList.length - 1];
-  const isOptimisticTail = lastPrev?.isOptimistic === true;
-  // An optimistic tail that is also a pending steer is handled by the original
-  // merge (its text/time match must win); only the other steers are re-appended.
-  const withSteers = keepSteerBubbles(
-    prevList,
-    nextList,
-    isOptimisticTail && isSteerPendingMessage(lastPrev) ? new Set([lastPrev]) : undefined,
-  );
-  if (!isOptimisticTail) return withSteers;
+  const withSteers = preserveConfirmedAttachments(prevList, keepSteerBubbles(prevList, nextList));
+  if (!lastPrev?.isOptimistic || isSteerPendingMessage(lastPrev)) return withSteers;
   return appendLastOptimisticMessage(prevList, withSteers);
 };
 
-/** Original optimistic-tail merge, run against the snapshot plus kept steers. */
+/** Keep a pending send until its confirmation arrives, including local file attachments. */
 const appendLastOptimisticMessage = (
   prevList: ClaudeMessage[],
   nextList: ClaudeMessage[],
 ): ClaudeMessage[] => {
-  const optimisticMsg = prevList[prevList.length - 1];
-  const optimisticText = getUserMessageComparableContent(optimisticMsg);
-  const optimisticTime = getMessageTimestampMs(optimisticMsg) ?? Number.NaN;
-  // A pending steer is deduplicated by steerId only (R1-5): a backend row that
-  // merely repeats its text — an earlier "continue", or a second steer with the
-  // same words — is not its copy, so the content-only drop below must not run.
-  const isPendingSteerTail = isSteerPendingMessage(optimisticMsg);
+  const pending = prevList.at(-1);
+  // keepSteerBubbles may already have re-inserted this exact row.
+  if (!pending?.isOptimistic || nextList.includes(pending)) return nextList;
 
-  const matchFn = (m: ClaudeMessage) => {
-    if (m.type !== 'user') return false;
-    if (getUserMessageComparableContent(m) !== optimisticText) return false;
-    const candidateTime = getMessageTimestampMs(m) ?? Number.NaN;
-    if (!Number.isFinite(candidateTime) || !Number.isFinite(optimisticTime)) return false;
-    return Math.abs(candidateTime - optimisticTime) < OPTIMISTIC_MESSAGE_TIME_WINDOW;
-  };
-
-  let matchedIndex = nextList.findIndex(matchFn);
-  if (matchedIndex < 0 && optimisticText) {
-    for (let i = nextList.length - 1; i >= 0; i -= 1) {
-      const candidate = nextList[i];
-      if (candidate?.type !== 'user') continue;
-      if (getUserMessageComparableContent(candidate) !== optimisticText) continue;
-      const candidateTime = getMessageTimestampMs(candidate) ?? Number.NaN;
-      // Allow match when candidate is within time window (even if older than optimistic).
-      // This handles cases where Java's timestamp (number format) may differ from
-      // frontend's ISO string format due to clock skew or async processing delays.
-      // Reject only if candidate is significantly older (> time window) to avoid
-      // matching historical duplicate messages.
-      if (Number.isFinite(optimisticTime) && Number.isFinite(candidateTime) &&
-          optimisticTime - candidateTime > OPTIMISTIC_MESSAGE_TIME_WINDOW) {
-        continue;
-      }
+  const pendingRaw = parseRawMessage(pending.raw);
+  const text = getUserMessageComparableContent(pending);
+  let matchedIndex = -1;
+  for (let i = nextList.length - 1; i >= 0; i--) {
+    const candidate = nextList[i];
+    // A steer row (local bubble or persisted copy) is never the backend copy of a normal send.
+    if (candidate.type !== 'user' || isToolResultOnlyUserMessage(candidate)
+        || getSteerIdOfMessage(candidate)) continue;
+    const identity = sameUserIdentity(pendingRaw, parseRawMessage(candidate.raw));
+    if (identity) {
       matchedIndex = i;
       break;
     }
-  }
-  if (matchedIndex < 0) {
-    // No timestamp-window match. Distinguish two cases by CONTENT, not by time:
-    //
-    // 1. The snapshot already contains a user message with identical text — that
-    //    IS the backend copy of this optimistic message, whose timestamp merely
-    //    skewed outside the match window. Appending would duplicate it, so drop
-    //    the optimistic bubble and let the backend copy stand.
-    //
-    // 2. The snapshot contains no user message with this text — the just-sent
-    //    message simply hasn't been persisted into this snapshot yet (the COMMON
-    //    case: snapshots are generated before the send lands, and even more so
-    //    now that a turn can be deferred behind an in-flight CLI run or a
-    //    background session_updated reload arrives mid-send). Keep the optimistic
-    //    bubble so the user's own message never vanishes while it's being
-    //    answered. A later snapshot that includes the persisted message matches
-    //    above and replaces it.
-    //
-    // The previous "optimistic is newer than everything in the snapshot" time
-    // heuristic could not tell these apart and dropped case 2 as well — that was
-    // the "my message disappears but the agent answers it" bug.
-    if (optimisticText && !isPendingSteerTail) {
-      const backendCopyExists = nextList.some(
-        (m) => m.type === 'user' && getUserMessageComparableContent(m) === optimisticText,
-      );
-      if (backendCopyExists) {
-        return nextList;
-      }
+    if (identity === false || matchedIndex >= 0 || getUserMessageComparableContent(candidate) !== text) continue;
+    // Confirmations can be delayed or clock-skewed. Prefer the latest text
+    // match, even when an older identical send is closer in time. Empty
+    // prompts (e.g. image only) still need a timestamp match.
+    if (!text) {
+      const sent = getMessageTimestampMs(pending);
+      const received = getMessageTimestampMs(candidate);
+      if (sent == null || received == null || Math.abs(sent - received) >= OPTIMISTIC_MESSAGE_TIME_WINDOW) continue;
     }
-    // The steer row is already in `nextList` when the pending-steer pass above
-    // re-appended it; appending the same object again would duplicate it.
-    if (nextList.includes(optimisticMsg)) return nextList;
-    // A pending steer bubble belongs where it was dispatched, not at the end of
-    // the list: appending it would sink it below every row the backend added
-    // after the steer (see insertSteerBubbleByTime).
-    if (isPendingSteerTail) return insertSteerBubbleByTime(nextList, optimisticMsg);
-    return [...nextList, optimisticMsg];
+    matchedIndex = i;
+    if (!pendingRaw?.clientMessageId && !pendingRaw?.uuid) break;
   }
+  if (matchedIndex < 0) return [...nextList, pending];
 
-  // Backend message matched the optimistic message.  Preserve attachment blocks
-  // from the optimistic message into the backend message's raw data; otherwise
-  // non-image file attachments won't be visible.
-  const optimisticRaw = optimisticMsg.raw as any;
-  const optimisticContent: unknown[] | undefined = optimisticRaw?.message?.content;
-  if (Array.isArray(optimisticContent)) {
-    const attachmentBlocks = optimisticContent.filter(
-      (b: any) => b && typeof b === 'object' && b.type === 'attachment',
-    );
-    if (attachmentBlocks.length > 0) {
-      const backendMsg = nextList[matchedIndex];
-      const backendRaw = (backendMsg.raw ?? {}) as any;
-      const backendContent: unknown[] = Array.isArray(backendRaw?.message?.content)
-        ? backendRaw.message.content
-        : Array.isArray(backendRaw?.content)
-          ? backendRaw.content
-          : [];
-      const mergedContent = [...attachmentBlocks, ...backendContent];
-      const mergedRaw = {
-        ...backendRaw,
-        message: { ...(backendRaw?.message ?? {}), content: mergedContent },
-      };
-      const result = [...nextList];
-      result[matchedIndex] = { ...backendMsg, raw: mergedRaw };
-      return result;
+  const confirmed = nextList[matchedIndex];
+  const raw = parseRawMessage(confirmed.raw);
+  // A replay of an earlier send cannot confirm the pending one, even if
+  // the provider doesn't echo clientMessageId on this path.
+  if (sameUserIdentity(pendingRaw, raw) === undefined) {
+    const previous = prevList[matchedIndex];
+    if ((previous && !previous.isOptimistic && sameConfirmedPrompt(previous, confirmed))
+        || ((raw?.uuid || raw?.clientMessageId)
+          && prevList.some(m => m !== pending && m.type === 'user' && sameUserIdentity(parseRawMessage(m.raw), raw)))) {
+      return [...nextList, pending];
     }
   }
 
-  return nextList;
+  const merged = withAttachments(confirmed, fileAttachments(pendingRaw));
+  if (merged === confirmed) return nextList;
+  const result = [...nextList];
+  result[matchedIndex] = merged;
+  return result;
+};
+
+const fileAttachments = (raw: Record<string, unknown> | null) => getRawBlocks(raw).filter(block =>
+  block && typeof block === 'object' && 'type' in block && block.type === 'attachment');
+
+const withAttachments = (confirmed: ClaudeMessage, attachments: unknown[]): ClaudeMessage => {
+  if (!attachments.length) return confirmed;
+  const raw = parseRawMessage(confirmed.raw);
+  const content = getRawBlocks(raw);
+  const existing = new Set(content.map(structuralBlockKey));
+  const missing = attachments.filter(block => {
+    const key = structuralBlockKey(block);
+    return !key || !existing.has(key);
+  });
+  if (missing.length === 0) return confirmed;
+  const shape = raw && Array.isArray(raw.content) ? raw : { message: {}, ...raw };
+  const merged = setRawBlocks(shape, [...missing, ...content]);
+  return { ...confirmed, raw: merged };
+};
+
+/** Some Claude snapshots have no IDs. Only match those at the same position and timestamp. */
+const sameConfirmedPrompt = (previous: ClaudeMessage, next: ClaudeMessage): boolean => {
+  if (previous.type !== 'user' || next.type !== 'user') return false;
+  const identity = sameUserIdentity(parseRawMessage(previous.raw), parseRawMessage(next.raw));
+  if (identity !== undefined) return identity;
+  const timestamp = getMessageTimestampMs(previous);
+  return timestamp !== undefined && timestamp === getMessageTimestampMs(next)
+    && getUserMessageComparableContent(previous) === getUserMessageComparableContent(next);
+};
+
+function indexUserMessages(messages: ClaudeMessage[]): Map<string, number> {
+  const positions = new Map<string, number>();
+  for (const [i, row] of messages.entries()) {
+    if (row.type !== 'user') continue;
+    const raw = parseRawMessage(row.raw);
+    if (raw?.clientMessageId) positions.set(`client:${raw.clientMessageId}`, i);
+    if (raw?.uuid) positions.set(`uuid:${raw.uuid}`, i);
+  }
+  return positions;
+}
+
+/** Keep local filenames on their own row when the backend repeats a text-only snapshot. */
+const preserveConfirmedAttachments = (previous: ClaudeMessage[], next: ClaudeMessage[]): ClaudeMessage[] => {
+  let result = next;
+  let positions: Map<string, number> | undefined;
+  for (const [index, row] of previous.entries()) {
+    if (row === next[index] || row.type !== 'user' || row.isOptimistic || getSteerIdOfMessage(row)) continue;
+    const raw = parseRawMessage(row.raw);
+    const files = fileAttachments(raw);
+    if (!files.length) continue;
+    let target = index;
+    if (!next[index] || !sameConfirmedPrompt(row, next[index])) {
+      if (!raw?.clientMessageId && !raw?.uuid) continue;
+      positions ??= indexUserMessages(next);
+      target = positions.get(`client:${raw.clientMessageId}`) ?? positions.get(`uuid:${raw.uuid}`) ?? -1;
+      if (target < 0 || !sameUserIdentity(raw, parseRawMessage(next[target].raw))) continue;
+    }
+    const confirmed = next[target];
+    if (getSteerIdOfMessage(confirmed) || isToolResultOnlyUserMessage(confirmed)
+        || fileAttachments(parseRawMessage(confirmed.raw)).length) continue;
+    if (result === next) result = [...next];
+    result[target] = withAttachments(confirmed, files);
+  }
+  return result;
 };
 
 /**
@@ -340,13 +461,9 @@ const appendLastOptimisticMessage = (
  */
 const getUserMessageComparableContent = (message: ClaudeMessage): string => {
   if (message.type !== 'user') return message.content || '';
-  const rawContent = (message.raw as any)?.message?.content ?? (message.raw as any)?.content;
-  if (!Array.isArray(rawContent)) {
-    return message.content || '';
-  }
   const rawTextParts: string[] = [];
-  for (const block of rawContent) {
-    if (block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+  for (const block of getMessageContentArray(message)) {
+    if (block.type === 'text' && typeof block.text === 'string') {
       rawTextParts.push(block.text);
     }
   }
@@ -384,6 +501,18 @@ const getAssistantComparableContent = (message: ClaudeMessage): string => {
 };
 
 /**
+ * Parse a timestamp value as milliseconds since epoch.
+ */
+const parseTimestampMs = (value: unknown): number | undefined => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = new Date(value).getTime();
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+};
+
+/**
  * Extract timestamp from a message, handling both formats:
  * - Java Message.timestamp: number (milliseconds)
  * - SDK message.raw.timestamp: string (ISO format)
@@ -392,29 +521,25 @@ const getAssistantComparableContent = (message: ClaudeMessage): string => {
  */
 export const getMessageTimestampMs = (message: ClaudeMessage): number | undefined => {
   // First check the raw.timestamp field (SDK source, ISO string format)
-  const rawTimestamp = (message.raw as any)?.timestamp;
-  if (rawTimestamp != null) {
-    if (typeof rawTimestamp === 'string') {
-      const parsed = new Date(rawTimestamp).getTime();
-      if (Number.isFinite(parsed)) return parsed;
-    } else if (typeof rawTimestamp === 'number' && Number.isFinite(rawTimestamp)) {
-      // Raw timestamp might already be milliseconds (numeric)
-      return rawTimestamp;
-    }
-  }
+  const rawTimestamp = typeof message.raw === 'object' ? parseTimestampMs(message.raw?.timestamp) : undefined;
+  if (rawTimestamp !== undefined) return rawTimestamp;
 
   // Fall back to message.timestamp field (may be number from Java or string from frontend)
-  const timestamp = message.timestamp;
-  if (timestamp != null) {
-    if (typeof timestamp === 'number' && Number.isFinite(timestamp)) {
-      return timestamp;
-    } else if (typeof timestamp === 'string') {
-      const parsed = new Date(timestamp).getTime();
-      if (Number.isFinite(parsed)) return parsed;
-    }
-  }
+  return parseTimestampMs(message.timestamp);
+};
 
-  return undefined;
+/**
+ * Timestamp used to place a steer bubble among transcript rows.
+ *
+ * A live Java row predates its latest SDK block. On history reload Java
+ * creates the row again, so the SDK timestamp is then the earlier one.
+ */
+const getSteerOrderTimestampMs = (message: ClaudeMessage): number | undefined => {
+  if (message.type !== 'assistant') return getMessageTimestampMs(message);
+  const created = parseTimestampMs(message.timestamp);
+  const block = typeof message.raw === 'object' ? parseTimestampMs(message.raw?.timestamp) : undefined;
+  if (created === undefined || block === undefined) return created ?? block;
+  return Math.min(created, block);
 };
 
 /**
@@ -438,211 +563,18 @@ export const preserveLastAssistantIdentity = (
       prevAssistant.__turnId !== nextAssistant.__turnId) {
     return nextList;
   }
+  // Without a turn ID only stabilize an in-place update. A new question
+  // can arrive with its answer in the same snapshot or one snapshot earlier.
+  if (prevAssistant.__turnId === undefined && (prevAssistantIdx !== nextAssistantIdx
+      || findLatestConversationTurnStart(prevList) > prevAssistantIdx)) {
+    return nextList;
+  }
   const stabilized = preserveMessageIdentity(prevAssistant, nextAssistant);
   if (stabilized === nextAssistant) return nextList;
 
   const copy = [...nextList];
   copy[nextAssistantIdx] = stabilized;
   return copy;
-};
-
-// ---------------------------------------------------------------------------
-// Raw blocks merging during streaming
-// ---------------------------------------------------------------------------
-
-const isTextLikeBlock = (block: unknown): block is Record<string, unknown> => {
-  if (!block || typeof block !== 'object') return false;
-  const t = (block as Record<string, unknown>).type;
-  return t === 'text' || t === 'thinking';
-};
-
-const getTextLikeLength = (block: Record<string, unknown>): number => {
-  if (block.type === 'text') return typeof block.text === 'string' ? block.text.length : 0;
-  if (block.type === 'thinking') {
-    const t = typeof block.thinking === 'string' ? block.thinking : typeof block.text === 'string' ? block.text : '';
-    return t.length;
-  }
-  return 0;
-};
-
-const getTextLikeContent = (block: Record<string, unknown>): string => {
-  if (block.type === 'text') return typeof block.text === 'string' ? block.text : '';
-  if (block.type === 'thinking') {
-    return typeof block.thinking === 'string' ? block.thinking : typeof block.text === 'string' ? block.text : '';
-  }
-  return '';
-};
-
-/**
- * Merge raw message blocks during active streaming so that the frontend's
- * accumulated segment text/thinking always wins over a stale backend snapshot,
- * while structural blocks (tool_use, tool_result, image, attachment) are
- * always taken from the backend (authoritative source for message structure).
- *
- * Match text and thinking separately so reordering the two types cannot leak
- * reasoning into visible text or discard a newer streamed suffix.
- *
- * Returns nextRaw unchanged (same reference) when no block needs protecting.
- */
-export const mergeRawBlocksDuringStreaming = (
-  prevRaw: unknown,
-  nextRaw: unknown,
-): unknown => {
-  if (!prevRaw || typeof prevRaw !== 'object') return nextRaw;
-  if (!nextRaw || typeof nextRaw !== 'object') return nextRaw;
-
-  const prevObj = prevRaw as Record<string, unknown>;
-  const nextObj = nextRaw as Record<string, unknown>;
-
-  const prevMsg = prevObj.message as Record<string, unknown> | undefined;
-  const nextMsg = nextObj.message as Record<string, unknown> | undefined;
-
-  const prevBlocks: unknown[] = Array.isArray(prevMsg?.content)
-    ? (prevMsg.content as unknown[])
-    : Array.isArray(prevObj.content)
-      ? (prevObj.content as unknown[])
-      : [];
-
-  const nextBlocks: unknown[] = Array.isArray(nextMsg?.content)
-    ? (nextMsg.content as unknown[])
-    : Array.isArray(nextObj.content)
-      ? (nextObj.content as unknown[])
-      : [];
-
-  if (nextBlocks.length === 0) return nextRaw;
-
-  const previousText = prevBlocks.filter((block) => isTextLikeBlock(block) && block.type === 'text');
-  const previousThinking = prevBlocks.filter((block) => isTextLikeBlock(block) && block.type === 'thinking');
-  let textIndex = 0;
-  let thinkingIndex = 0;
-  let changed = false;
-
-  const mergedBlocks = nextBlocks.map((nextBlock) => {
-    if (!isTextLikeBlock(nextBlock)) return nextBlock;
-
-    const prevBlock = (nextBlock.type === 'text'
-      ? previousText[textIndex++]
-      : previousThinking[thinkingIndex++]) as Record<string, unknown> | undefined;
-
-    if (!prevBlock) return nextBlock;
-
-    const prevLen = getTextLikeLength(prevBlock);
-    const nextLen = getTextLikeLength(nextBlock);
-    if (prevLen <= nextLen) return nextBlock; // next is at least as long — keep it
-
-    // prev is longer. Only let prev win when it is a prefix-extension of next
-    // (prev starts with next: the same segment, grown further on the frontend).
-    // When prev and next are unrelated content they belong to DIFFERENT segments —
-    // e.g. a new post-tool_use assistant turn whose last block is shorter than the
-    // previous turn's. Taking prev there would overwrite the new turn's text with
-    // the old turn's, the "dedup merged into the wrong part" symptom seen when
-    // several tabs stream concurrently and EDT coalescing delays the __turnId
-    // commit that normally guards this path. Keep next instead. MarkdownBlock
-    // renders from these raw blocks, so this guard directly protects the UI.
-    const prevContent = getTextLikeContent(prevBlock);
-    const nextContent = getTextLikeContent(nextBlock);
-    // An empty next is a backend snapshot lagging to an empty block while the
-    // frontend already accumulated content - the same segment, just behind - so
-    // let prev fill it ("" is a prefix of every string, which the startsWith
-    // check below already honours). Only NON-empty, non-prefix next belongs to a
-    // different segment and must be kept as-is.
-    if (nextContent && !prevContent.startsWith(nextContent)) {
-      return nextBlock; // unrelated non-empty content - do not cross-merge segments
-    }
-    changed = true;
-    if (nextBlock.type === 'thinking') {
-      return { ...nextBlock, thinking: prevContent, text: prevContent };
-    }
-    return { ...nextBlock, text: prevContent };
-  });
-
-  if (!changed) return nextRaw;
-
-  return setRawBlocks(nextObj, mergedBlocks);
-};
-
-/** Structural types mirrored by Java's MessageStructure. */
-export const STRUCTURAL_BLOCK_TYPES = ['tool_use', 'tool_result', 'attachment', 'image'] as const;
-
-/**
- * Return the identity of a structural block, or null when the block carries no
- * structure (text/thinking) or cannot be identified. Structural identity — never
- * payload — is what lets a lagging snapshot be compared against the blocks the
- * UI already holds.
- *
- * Java mirrors these rules in MessageStructure.structuralBlockKey; keep the two
- * in step via STRUCTURAL_BLOCK_TYPES above.
- */
-const structuralBlockKey = (block: unknown): string | null => {
-  if (!block || typeof block !== 'object') return null;
-  const candidate = block as Record<string, unknown>;
-  const type = candidate.type;
-  if (type === 'tool_use' && typeof candidate.id === 'string' && candidate.id) {
-    return `tool_use:${candidate.id}`;
-  }
-  if (type === 'tool_result'
-    && typeof candidate.tool_use_id === 'string' && candidate.tool_use_id) {
-    return `tool_result:${candidate.tool_use_id}`;
-  }
-  if (type === 'attachment' && typeof candidate.fileName === 'string' && candidate.fileName) {
-    return `attachment:${candidate.fileName}`;
-  }
-  if (type === 'image' && typeof candidate.src === 'string' && candidate.src) {
-    return `image:${candidate.src}`;
-  }
-  return null;
-};
-
-/**
- * Normalize a raw message that may arrive as an object or as a JSON string.
- * Returns null when it is neither, or when the string does not parse to an object.
- */
-const parseRawMessage = (value: unknown): Record<string, unknown> | null => {
-  if (!value || (typeof value !== 'object' && typeof value !== 'string')) return null;
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value) as unknown;
-      return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
-    } catch {
-      return null;
-    }
-  }
-  return value as Record<string, unknown>;
-};
-
-/**
- * Read the content block array of a raw message, whichever shape it uses.
- *
- * Nested `message.content` wins over a flat `content` — the same order
- * MessageStructure.findContentArray uses on the Java side, so a raw carrying
- * both shapes resolves to the same blocks in the history guards and here.
- */
-const getRawBlocks = (raw: Record<string, unknown> | null): unknown[] => {
-  if (!raw) return [];
-  const nested = raw.message as Record<string, unknown> | undefined;
-  if (Array.isArray(nested?.content)) return nested.content;
-  return Array.isArray(raw.content) ? raw.content : [];
-};
-
-/**
- * Write the content block array back into the shape the raw message already uses.
- *
- * A message-shaped raw whose `message` carries no content array yet — the
- * metadata-only snapshot `{uuid, type, message:{stop_reason}}` — has no existing
- * shape to follow, so the nested one is adopted: that is the shape the provider
- * uses for every other message, and the one the readers check first.
- */
-const setRawBlocks = (
-  raw: Record<string, unknown>,
-  blocks: unknown[],
-): Record<string, unknown> => {
-  const nested = raw.message as Record<string, unknown> | undefined;
-  if (nested && typeof nested === 'object') {
-    if (Array.isArray(nested.content) || !Array.isArray(raw.content)) {
-      return { ...raw, message: { ...nested, content: blocks } };
-    }
-  }
-  return { ...raw, content: blocks };
 };
 
 /**
@@ -661,163 +593,6 @@ export const chooseEndedStreamingContent = (
   if (!streamed) return pending;
   if (pending.startsWith(streamed) && pending.length > streamed.length) return pending;
   return streamed;
-};
-
-/**
- * Make the rendered text blocks show `fullContent` when they already are a
- * prefix of it. Markdown renders from raw blocks, so a longer `.content`
- * string alone stays invisible while a short text block is still there.
- * Divergent text is left untouched.
- */
-export const ensureRawTextCovers = (raw: unknown, fullContent: string): unknown => {
-  if (!fullContent) return raw;
-  const parsed = parseRawMessage(raw);
-  if (!parsed) {
-    return { message: { content: [{ type: 'text', text: fullContent }] } };
-  }
-  const blocks = getRawBlocks(parsed).map((block) => (
-    block && typeof block === 'object' ? { ...(block as Record<string, unknown>) } : block
-  ));
-  const joined = blocks
-    .filter((block): block is Record<string, unknown> => (
-      Boolean(block) && typeof block === 'object' && (block as Record<string, unknown>).type === 'text'
-    ))
-    .map((block) => (typeof block.text === 'string' ? block.text : ''))
-    .join('');
-  if (!fullContent.startsWith(joined) || fullContent.length === joined.length) return raw;
-  const suffix = fullContent.slice(joined.length);
-  const last = blocks[blocks.length - 1] as Record<string, unknown> | undefined;
-  if (last && last.type === 'text' && typeof last.text === 'string') {
-    blocks[blocks.length - 1] = { ...last, text: last.text + suffix };
-  } else {
-    blocks.push({ type: 'text', text: suffix });
-  }
-  return setRawBlocks(parsed, blocks);
-};
-
-export const mergeRawBlocksForFinalization = (
-  prevRaw: unknown,
-  backendRaw: unknown,
-): unknown => {
-  const previous = parseRawMessage(prevRaw);
-  const backend = parseRawMessage(backendRaw);
-  if (!backend) return prevRaw;
-  if (!previous) return backend;
-
-  const previousBlocks = getRawBlocks(previous);
-  const backendBlocks = getRawBlocks(backend);
-  if (previousBlocks.length === 0 && backendBlocks.length === 0) {
-    return backend;
-  }
-
-  const backendKeys = new Set<string>();
-  let backendTextCount = 0;
-  let backendThinkingCount = 0;
-  for (const block of backendBlocks) {
-    const key = structuralBlockKey(block);
-    if (key) backendKeys.add(key);
-    if (block && typeof block === 'object') {
-      const type = (block as Record<string, unknown>).type;
-      if (type === 'text') backendTextCount += 1;
-      else if (type === 'thinking') backendThinkingCount += 1;
-    }
-  }
-
-  // Keep blocks absent from a lagging snapshot in their previous relative order.
-  // Text and thinking have no IDs, so pair occurrences within each type.
-  let textSeen = 0;
-  let thinkingSeen = 0;
-  const survivors = previousBlocks.filter((block) => {
-    const key = structuralBlockKey(block);
-    if (key != null) return !backendKeys.has(key);
-    if (!block || typeof block !== 'object') return false;
-    const type = (block as Record<string, unknown>).type;
-    if (type === 'text') {
-      textSeen += 1;
-      return textSeen > backendTextCount;
-    }
-    if (type === 'thinking') {
-      thinkingSeen += 1;
-      return thinkingSeen > backendThinkingCount;
-    }
-    return false;
-  });
-  if (survivors.length === 0) {
-    return mergeRawBlocksDuringStreaming(previous, backend);
-  }
-  const mergedBlocks = mergeBlocksInPreviousOrder(previousBlocks, backendBlocks, survivors);
-  return mergeRawBlocksDuringStreaming(previous, setRawBlocks(backend, mergedBlocks));
-};
-
-/** Anchor missing blocks after the nearest retained predecessor. */
-const mergeBlocksInPreviousOrder = (
-  previousBlocks: unknown[],
-  backendBlocks: unknown[],
-  survivors: unknown[],
-): unknown[] => {
-  // Survivors are references from previousBlocks.
-  const survivorSet = new Set(survivors);
-  // First occurrence wins: a duplicated key cannot anchor to two places.
-  const backendAnchorIndex = new Map<string, number>();
-  const backendTextIndexes: number[] = [];
-  const backendThinkingIndexes: number[] = [];
-  backendBlocks.forEach((block, index) => {
-    const key = structuralBlockKey(block);
-    if (key != null) {
-      if (!backendAnchorIndex.has(key)) {
-        backendAnchorIndex.set(key, index);
-      }
-      return;
-    }
-    if (!block || typeof block !== 'object') return;
-    const type = (block as Record<string, unknown>).type;
-    if (type === 'text') backendTextIndexes.push(index);
-    else if (type === 'thinking') backendThinkingIndexes.push(index);
-  });
-
-  // Anchor index -> survivors that sat below it, in their previous relative order.
-  // -1 collects survivors that sat above every backend block.
-  const survivorsByAnchor = new Map<number, unknown[]>();
-  let currentAnchor = -1;
-  let textSeen = 0;
-  let thinkingSeen = 0;
-  for (const previousBlock of previousBlocks) {
-    if (survivorSet.has(previousBlock)) {
-      const bucket = survivorsByAnchor.get(currentAnchor);
-      if (bucket) bucket.push(previousBlock);
-      else survivorsByAnchor.set(currentAnchor, [previousBlock]);
-      continue;
-    }
-    const key = structuralBlockKey(previousBlock);
-    if (key != null) {
-      const anchorIndex = backendAnchorIndex.get(key);
-      if (anchorIndex !== undefined) currentAnchor = anchorIndex;
-      continue;
-    }
-    if (!previousBlock || typeof previousBlock !== 'object') continue;
-    const type = (previousBlock as Record<string, unknown>).type;
-    if (type === 'text') {
-      const partnerIndex = backendTextIndexes[textSeen];
-      textSeen += 1;
-      if (partnerIndex !== undefined) currentAnchor = partnerIndex;
-    } else if (type === 'thinking') {
-      const partnerIndex = backendThinkingIndexes[thinkingSeen];
-      thinkingSeen += 1;
-      if (partnerIndex !== undefined) currentAnchor = partnerIndex;
-    }
-  }
-
-  const result: unknown[] = [];
-  const emitSurvivors = (anchor: number): void => {
-    const bucket = survivorsByAnchor.get(anchor);
-    if (bucket) result.push(...bucket);
-  };
-  emitSurvivors(-1);
-  backendBlocks.forEach((block, index) => {
-    result.push(block);
-    emitSurvivors(index);
-  });
-  return result;
 };
 
 /**
@@ -888,15 +663,7 @@ export const preserveStreamingAssistantContent = (
 };
 
 const getMessageContentArray = (message: ClaudeMessage): ClaudeContentOrResultBlock[] => {
-  const raw = message.raw;
-  if (!raw || typeof raw !== 'object') return [];
-
-  const content = Array.isArray(raw.message?.content)
-    ? raw.message.content
-    : Array.isArray(raw.content)
-      ? raw.content
-      : [];
-
+  const content = getRawBlocks(parseRawMessage(message.raw));
   return content.filter((entry): entry is ClaudeContentOrResultBlock => Boolean(entry) && typeof entry === 'object');
 };
 
@@ -934,7 +701,7 @@ export const stripDuplicateTrailingToolMessages = (
   provider: string,
 ): ClaudeMessage[] => {
   if (provider !== 'codex') return nextList;
-  if (nextList.length === 0) return nextList;
+  if (nextList.length === 0 || !isToolOnlyMessage(nextList[nextList.length - 1])) return nextList;
 
   // Pre-compute keys per message once, then use a reference-count map so we
   // can walk backwards from the tail in O(n) total instead of rebuilding a
@@ -950,7 +717,7 @@ export const stripDuplicateTrailingToolMessages = (
   let endIndex = nextList.length;
   while (endIndex > 0) {
     const lastMessage = nextList[endIndex - 1];
-    if (!isToolOnlyMessage(lastMessage)) break;
+    if (endIndex < nextList.length && !isToolOnlyMessage(lastMessage)) break;
 
     const candidateKeys = allKeys[endIndex - 1];
     if (candidateKeys.length === 0) break;
@@ -986,6 +753,89 @@ const countUserTexts = (list: ClaudeMessage[]): Map<string, number> => {
   return counts;
 };
 
+/** Locate the snapshot's last prompt even when earlier assistant rows were coalesced.
+ * IDs survive compaction. Without one, a lagging prefix contains the first N
+ * occurrences of a repeated prompt, leaving later sends in the local suffix.
+ */
+const findLocalPrompt = (
+  previous: ClaudeMessage[],
+  prompt: ClaudeMessage,
+  snapshotCounts: Map<string, number>,
+): number => {
+  const raw = parseRawMessage(prompt.raw);
+  if (prompt.isOptimistic || raw?.isCompactSummary) return -1;
+  const text = getUserMessageComparableContent(prompt);
+  let remaining = snapshotCounts.get(text) ?? 0;
+  let byOccurrence = -1;
+  for (let i = 0; i < previous.length; i++) {
+    const candidate = previous[i];
+    if (candidate.type !== 'user' || isToolResultOnlyUserMessage(candidate)) continue;
+    const identity = sameUserIdentity(raw, parseRawMessage(candidate.raw));
+    if (identity) return i;
+    if (remaining === 0 || getUserMessageComparableContent(candidate) !== text) continue;
+    remaining--;
+    if (remaining === 0 && identity === undefined) byOccurrence = i;
+  }
+  return byOccurrence;
+};
+
+/** Only advance past complete plain-text fragments covered by the merged reply. */
+const endOfMergedReply = (local: ClaudeMessage[], start: number, reply: ClaudeMessage): number => {
+  const plainText = (m: ClaudeMessage) => m.type === 'assistant' && !m.isStreaming
+    && getMessageContentArray(m).every(b => b.type === 'text') ? m.content : undefined;
+  const text = plainText(reply);
+  if (!text) return start;
+  let offset = 0;
+  for (let i = start; i < local.length; i++) {
+    const part = plainText(local[i]);
+    if (!part || !text.startsWith(part, offset)) break;
+    offset += part.length;
+    if (offset === text.length) return i + 1;
+  }
+  return start;
+};
+
+/** A coalesced turn may include a call before its result has reached history.
+ * Keep only results whose call is still in that turn, before the next prompt.
+ */
+const restorePreviousToolResults = (
+  local: ClaudeMessage[], localPrompt: number, snapshot: ClaudeMessage[], prompt: number,
+): ClaudeMessage[] => {
+  if (prompt <= 0 || localPrompt <= prompt) return snapshot;
+  const events = new Set<string>();
+  for (let i = prompt - 1; i >= 0; i--) {
+    const msg = snapshot[i];
+    if (msg.type === 'user' && !isToolResultOnlyUserMessage(msg)) break;
+    for (const key of getMessageToolEventKeys(msg)) events.add(key);
+  }
+  if (events.size === 0) return snapshot;
+  const missing: ClaudeMessage[] = [];
+  for (let i = localPrompt - 1; i >= 0; i--) {
+    const msg = local[i];
+    if (msg.type !== 'user') continue;
+    if (!isToolResultOnlyUserMessage(msg)) break;
+    const blocks = getMessageContentArray(msg);
+    if (blocks.length && blocks.every(b => b.type === 'tool_result' && b.tool_use_id
+        && events.has(`tool_use:${b.tool_use_id}`) && !events.has(`tool_result:${b.tool_use_id}`))) {
+      missing.push(msg);
+    }
+  }
+  return missing.length
+    ? [...snapshot.slice(0, prompt), ...missing.reverse(), ...snapshot.slice(prompt)]
+    : snapshot;
+};
+
+// Follow the same identity rules as onInterTurnMessage. One SDK message can
+// span several records, and separate replies can have identical text.
+function assistantRecordKeys(row: ClaudeMessage): string[] {
+  const raw = parseRawMessage(row.raw);
+  const id = (raw?.message as { id?: unknown } | undefined)?.id;
+  const keys: string[] = [];
+  if (typeof raw?.uuid === 'string' && raw.uuid) keys.push(`uuid:${raw.uuid}`);
+  if (typeof id === 'string' && id) keys.push(`message:${id}`);
+  return keys;
+}
+
 /**
  * When backend snapshots briefly shrink (e.g., Codex compaction or Claude
  * conversation summarization), preserve the newest in-memory turn locally
@@ -1004,34 +854,74 @@ export const preserveLatestMessagesOnShrink = (
   if (nextList.length >= prevList.length) return nextList;
   if (prevList.length === 0 || nextList.length === 0) return nextList;
 
-  const preservedTail = prevList.slice(nextList.length);
-  if (preservedTail.length === 0) return nextList;
+  const resultUserTextCounts = countUserTexts(nextList);
+  const promptIndex = findLatestConversationTurnStart(nextList);
+  const localPromptIndex = promptIndex < 0 ? -1
+    : findLocalPrompt(prevList, nextList[promptIndex], resultUserTextCounts);
+  // A positional slice alone can start inside an already merged reply, or
+  // at an earlier send with the same text as the missing one.
+  let localStart = localPromptIndex + 1;
+  if (localPromptIndex >= 0 && promptIndex === nextList.length - 2) {
+    localStart = endOfMergedReply(prevList, localStart, nextList[promptIndex + 1]);
+  } else if (localPromptIndex >= 0 && promptIndex >= 0 && promptIndex < nextList.length - 2) {
+    // Tool rows can sit between the prompt and the merged reply; find the local fragments
+    // that compose it within the same turn, so they are not kept as a tail beside it.
+    const reply = nextList[nextList.length - 1];
+    for (let i = localStart; i < prevList.length; i++) {
+      const msg = prevList[i];
+      if (msg.type === 'user' && !isToolResultOnlyUserMessage(msg)) break;
+      const end = endOfMergedReply(prevList, i, reply);
+      if (end > i) {
+        localStart = end;
+        break;
+      }
+    }
+  }
+  let result = restorePreviousToolResults(prevList, localPromptIndex, nextList, promptIndex);
+  const preservedTail = prevList.slice(Math.max(nextList.length, localStart));
+  if (preservedTail.length === 0) return result;
 
   // Check if the preserved tail contains streaming/recent assistant messages
   const hasStreamingTail = preservedTail.some((msg) => msg.type === 'assistant' && (msg.isStreaming || !!msg.__turnId));
   const hasUserTail = preservedTail.some((msg) => msg.type === 'user');
 
-  // Codex: always preserve shrink tail (handles compaction/summarization)
-  // Other providers: only preserve if tail contains streaming/recent messages
-  if (provider !== 'codex' && !hasStreamingTail && !hasUserTail) {
-    return nextList;
+  // A known prompt or tool result can be ahead of the persisted answer,
+  // even after the streaming marker has been cleared.
+  const awaitingReply = localPromptIndex >= 0 && nextList[nextList.length - 1].type === 'user'
+    && preservedTail.some(msg => msg.type === 'assistant');
+  if (provider !== 'codex' && !hasStreamingTail && !hasUserTail && !awaitingReply) {
+    return result;
   }
 
   // FIX: Filter out messages from preservedTail that nextList already contains,
   // to avoid duplicate display when a shorter snapshot (compact / background
   // reload) still carries its own copy of the tail turn.
   const prevUserTextCounts = countUserTexts(prevList);
-  const resultUserTextCounts = countUserTexts(nextList);
   const nextListAssistantTurnIds = new Set<number>();
   const nextListAssistantTexts = new Set<string>();
+  const records = preservedTail.some(msg => msg.__interTurn) ? new Set<string>() : undefined;
+  const toolEvents = new Map<string, number>();
   // Assistant text is a weak identity — two distinct turns can share short text like "Done." or
   // "ok". Only treat a text match as a duplicate within a recency window at the END of nextList,
   // where a genuinely re-appended tail turn would live; otherwise an older turn with identical
   // text could cause the newest turn to be dropped. Turn ids are exact and collected unbounded.
-  const assistantTextWindowStart = Math.max(0, nextList.length - (preservedTail.length + 2));
+  const assistantTextWindowStart = Math.max(
+    localPromptIndex >= 0 ? promptIndex + 1 : 0,
+    nextList.length - (preservedTail.length + 2),
+  );
   for (let i = 0; i < nextList.length; i++) {
     const msg = nextList[i];
+    // A repeated answer after a steer is a separate visible segment even
+    // though both segments share the same conversation turn.
+    if (getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
+      nextListAssistantTexts.clear();
+      nextListAssistantTurnIds.clear();
+    }
+    if (i > promptIndex) {
+      for (const key of getMessageToolEventKeys(msg)) toolEvents.set(key, i + result.length - nextList.length);
+    }
     if (msg.type === 'assistant') {
+      if (records) for (const key of assistantRecordKeys(msg)) records.add(key);
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0) {
         nextListAssistantTurnIds.add(msg.__turnId);
       }
@@ -1043,16 +933,40 @@ export const preserveLatestMessagesOnShrink = (
   }
 
   const filteredTail = preservedTail.filter((msg) => {
+    // One turn can contain several calls with the same label and turn id.
+    // Key pure event rows by the call or result they represent.
+    const keys = getMessageToolEventKeys(msg);
+    if (keys.length) {
+      if (!keys.every(key => toolEvents.has(key))) return true;
+      if (getMessageContentArray(msg).every(b => getToolEventKey(b) !== null)) {
+        // A tool-only raw block can still have visible top-level text.
+        const index = toolEvents.get(keys[0]);
+        if (index !== undefined && msg.type === 'assistant' && msg.content && !getAssistantComparableContent(result[index])) {
+          if (result === nextList) result = [...nextList];
+          result[index] = { ...result[index], content: msg.content };
+        }
+        return false;
+      }
+    }
     // The tail is sliced by position, so it can hold a user row (optimistic or
     // already confirmed) that the snapshot also carries. Keep it only while the
     // result has fewer copies of that text than prev did, so a repeated text
     // ("continue") from a newer turn survives but a re-appended copy does not.
     if (msg.type === 'user') {
       const text = getUserMessageComparableContent(msg);
-      if (!text) return true;
-      const kept = resultUserTextCounts.get(text) ?? 0;
-      if (kept >= (prevUserTextCounts.get(text) ?? 0)) return false;
-      resultUserTextCounts.set(text, kept + 1);
+      if (text) {
+        const kept = resultUserTextCounts.get(text) ?? 0;
+        if (kept >= (prevUserTextCounts.get(text) ?? 0)) return false;
+        resultUserTextCounts.set(text, kept + 1);
+      }
+      // A later turn can legitimately repeat the exact same answer.
+      if (!isToolResultOnlyUserMessage(msg)) {
+        nextListAssistantTexts.clear();
+        toolEvents.clear();
+        if (getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
+          nextListAssistantTurnIds.clear();
+        }
+      }
       return true;
     }
     // Don't re-append an assistant turn the snapshot already contains. A
@@ -1062,6 +976,10 @@ export const preserveLatestMessagesOnShrink = (
     // the answer twice, and the __turnId merge-guard then refuses to collapse the
     // two — so drop it here, matched by turn id or by identical text.
     if (msg.type === 'assistant') {
+      if (msg.__interTurn && records?.size) {
+        const ids = assistantRecordKeys(msg);
+        if (ids.length) return !ids.some(id => records.has(id));
+      }
       if (typeof msg.__turnId === 'number' && msg.__turnId > 0
           && nextListAssistantTurnIds.has(msg.__turnId)) {
         return false;
@@ -1076,8 +994,8 @@ export const preserveLatestMessagesOnShrink = (
     return true;
   });
 
-  if (filteredTail.length === 0) return nextList;
-  return [...nextList, ...filteredTail];
+  if (filteredTail.length === 0) return result;
+  return [...result, ...filteredTail];
 };
 
 // ---------------------------------------------------------------------------
@@ -1112,20 +1030,16 @@ export const ensureStreamingAssistantInList = (
 
     // Match the current turn's assistant already in the snapshot. Prefer the exact turn-id match;
     // fall back to a text match only near the end of the list (the backend's persisted copy carries
-    // no __turnId). Text is a weak identity, so bounding it to the tail avoids pointing the
-    // streaming bubble at an older identical-text turn.
+    // no __turnId). Identical text before the current prompt belongs to an earlier reply.
     const streamingText = streamingAssistant ? getAssistantComparableContent(streamingAssistant) : '';
     let existingIdx = resultList.findIndex(
       (m) => m.type === 'assistant' && m.__turnId === streamingTurnId,
     );
     if (existingIdx < 0 && streamingText) {
-      const windowStart = Math.max(0, resultList.length - 3);
-      for (let i = resultList.length - 1; i >= windowStart; i--) {
-        const m = resultList[i];
-        if (m.type === 'assistant' && getAssistantComparableContent(m) === streamingText) {
-          existingIdx = i;
-          break;
-        }
+      const candidate = findStreamingAssistantIndex(resultList);
+      if (candidate >= 0 && resultList[candidate].__turnId == null
+          && getAssistantComparableContent(resultList[candidate]) === streamingText) {
+        existingIdx = candidate;
       }
     }
     if (existingIdx >= 0) {

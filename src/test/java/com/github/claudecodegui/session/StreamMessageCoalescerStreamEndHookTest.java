@@ -5,6 +5,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import org.junit.Test;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -55,16 +56,20 @@ public class StreamMessageCoalescerStreamEndHookTest {
         }
     }
 
+    private static StreamMessageCoalescer coalescerFor(HandlerContext context) {
+        return new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
+            @Override public boolean callJavaScript(String name, String... args) { return true; }
+            @Override public boolean isDisposed() { return false; }
+            @Override public HandlerContext getHandlerContext() { return context; }
+        });
+    }
+
     /** Codex snapshots keep growing before the native turn reaches its terminal. */
     @Test
     public void codexTextAndThinkingSnapshotsAreCapturedDuringTheTurn() throws Exception {
         HandlerContext context = new HandlerContext(null, null, null, null, null);
         context.setCurrentProvider("codex");
-        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
-            @Override public boolean callJavaScript(String name, String... args) { return true; }
-            @Override public boolean isDisposed() { return false; }
-            @Override public HandlerContext getHandlerContext() { return context; }
-        });
+        StreamMessageCoalescer coalescer = coalescerFor(context);
         try {
             coalescer.onStreamStart();
             for (String type : List.of("text", "thinking")) {
@@ -87,6 +92,173 @@ public class StreamMessageCoalescerStreamEndHookTest {
                                 .getAsJsonObject().get(type).getAsString());
                 assertTrue(coalescer.isStreamActive());
             }
+        } finally {
+            coalescer.dispose();
+        }
+    }
+
+    /** Count source reads under the message lock, independent of asynchronous queue delivery. */
+    @Test
+    public void historyAndSnapshotStreamsNeedOnlyOneSourceWalkPerEnqueue() throws Exception {
+        List<Integer> reads = new ArrayList<>();
+        for (boolean streaming : new boolean[] {false, true}) {
+            HandlerContext context = new HandlerContext(null, null, null, null, null);
+            context.setCurrentProvider(streaming ? "codex" : "claude");
+            StreamMessageCoalescer coalescer = coalescerFor(context);
+            try {
+                if (streaming) {
+                    coalescer.onStreamStart();
+                }
+                for (int size : List.of(100, 1_000)) {
+                    List<ClaudeSession.Message> live = messages(size);
+                    ClaudeSession.Message last = live.get(size - 1);
+                    last.type = ClaudeSession.Message.Type.ASSISTANT;
+                    last.raw = new JsonObject();
+                    JsonArray blocks = new JsonArray();
+                    JsonObject block = new JsonObject();
+                    block.addProperty("type", "text");
+                    blocks.add(block);
+                    last.raw.add("content", blocks);
+                    var source = new AbstractList<ClaudeSession.Message>() {
+                        int reads;
+                        @Override public int size() { return live.size(); }
+                        @Override public ClaudeSession.Message get(int index) {
+                            reads++;
+                            return live.get(index);
+                        }
+                    };
+                    for (int step = 0; step <= 30; step++) {
+                        block.addProperty("text", "progress " + step);
+                        coalescer.enqueue(source);
+                        assertEquals(last.raw, capturedMessages(coalescer).get(size - 1).raw);
+                    }
+                    reads.add(source.reads);
+                }
+            } finally {
+                coalescer.dispose();
+            }
+        }
+        assertEquals("initial + 30 updates at 100 and 1000 rows, idle Claude then streaming Codex",
+                List.of(3_100, 31_000, 3_100, 31_000), reads);
+    }
+
+    @Test
+    public void deltaSuppressionRestartsAfterSwitchingChannelsAndResetting() throws Exception {
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("claude");
+        StreamMessageCoalescer coalescer = coalescerFor(context);
+        try {
+            List<ClaudeSession.Message> live = messages(1);
+            coalescer.onStreamStart();
+            coalescer.enqueue(live);
+            List<ClaudeSession.Message> first = capturedMessages(coalescer);
+            live.get(0).content = "delta";
+            coalescer.enqueue(live);
+            assertSame(first, capturedMessages(coalescer));
+
+            context.setCurrentProvider("codex");
+            coalescer.enqueue(live);
+            assertEquals("delta", capturedMessages(coalescer).get(0).content);
+            context.setCurrentProvider("claude");
+            live.get(0).content = "new baseline";
+            coalescer.enqueue(live);
+            assertEquals("new baseline", capturedMessages(coalescer).get(0).content);
+            live.get(0).content = "final";
+            coalescer.enqueue(live);
+            assertEquals("new baseline", capturedMessages(coalescer).get(0).content);
+            coalescer.flush(live, null);
+            assertEquals("final", capturedMessages(coalescer).get(0).content);
+            coalescer.resetStreamState();
+            coalescer.onStreamStart();
+            live.get(0).content = "next session";
+            coalescer.enqueue(live);
+            assertEquals("next session", capturedMessages(coalescer).get(0).content);
+        } finally {
+            coalescer.dispose();
+        }
+    }
+
+    /**
+     * Claude renders a new text/thinking segment from BLOCK_RESET plus its deltas, so a
+     * new block must not force a resend of the authoritative transcript suffix. Without
+     * this, a long tool loop re-pushes megabytes every few seconds (the JCEF stall path).
+     */
+    @Test
+    public void claudeTextBlockBoundaryDoesNotForceASnapshot() throws Exception {
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("claude");
+        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
+            @Override public boolean callJavaScript(String name, String... args) { return true; }
+            @Override public boolean isDisposed() { return false; }
+            @Override public HandlerContext getHandlerContext() { return context; }
+        });
+        try {
+            coalescer.onStreamStart();
+            ClaudeSession.Message assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "first");
+            assistant.raw = new JsonObject();
+            JsonArray content = new JsonArray();
+            JsonObject firstBlock = new JsonObject();
+            firstBlock.addProperty("type", "text");
+            firstBlock.addProperty("text", "first");
+            content.add(firstBlock);
+            assistant.raw.add("content", content);
+            List<ClaudeSession.Message> live = List.of(assistant);
+            coalescer.enqueue(live);
+            List<ClaudeSession.Message> previous = capturedMessages(coalescer);
+
+            // A new text segment after a tool boundary changes the block list, not structure.
+            JsonObject toolBlock = new JsonObject();
+            toolBlock.addProperty("type", "tool_use");
+            toolBlock.addProperty("id", "t1");
+            content.add(toolBlock);
+            coalescer.enqueue(live);
+            List<ClaudeSession.Message> afterTool = capturedMessages(coalescer);
+            assertNotSame("a tool block is structural and must schedule a snapshot",
+                    previous.get(0), afterTool.get(0));
+
+            JsonObject secondBlock = new JsonObject();
+            secondBlock.addProperty("type", "text");
+            secondBlock.addProperty("text", "second");
+            content.add(secondBlock);
+            coalescer.enqueue(live);
+            assertSame("a new text block arrives via BLOCK_RESET and deltas, not a snapshot",
+                    afterTool.get(0), capturedMessages(coalescer).get(0));
+        } finally {
+            coalescer.dispose();
+        }
+    }
+
+    /** Grok has no per-segment BLOCK_RESET, so its new text block must still reach the page. */
+    @Test
+    public void grokTextBlockBoundaryStillSchedulesASnapshot() throws Exception {
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("grok");
+        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
+            @Override public boolean callJavaScript(String name, String... args) { return true; }
+            @Override public boolean isDisposed() { return false; }
+            @Override public HandlerContext getHandlerContext() { return context; }
+        });
+        try {
+            coalescer.onStreamStart();
+            ClaudeSession.Message assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "first");
+            assistant.raw = new JsonObject();
+            JsonArray content = new JsonArray();
+            JsonObject firstBlock = new JsonObject();
+            firstBlock.addProperty("type", "text");
+            firstBlock.addProperty("text", "first");
+            content.add(firstBlock);
+            assistant.raw.add("content", content);
+            List<ClaudeSession.Message> live = List.of(assistant);
+            coalescer.enqueue(live);
+            List<ClaudeSession.Message> previous = capturedMessages(coalescer);
+
+            JsonObject secondBlock = new JsonObject();
+            secondBlock.addProperty("type", "text");
+            secondBlock.addProperty("text", "second");
+            content.add(secondBlock);
+            coalescer.enqueue(live);
+            assertNotSame("Grok cannot open a text block without a snapshot",
+                    previous.get(0), capturedMessages(coalescer).get(0));
         } finally {
             coalescer.dispose();
         }
@@ -151,6 +323,11 @@ public class StreamMessageCoalescerStreamEndHookTest {
                     .getAsJsonObject().getAsJsonObject("input").get("command").getAsString());
             assertEquals("after", second.get(1).raw.getAsJsonArray("content").get(0)
                     .getAsJsonObject().getAsJsonObject("input").get("command").getAsString());
+            // Replaying to a new page must reuse the stable copy even if the live raw changed again.
+            input.addProperty("command", "not enqueued");
+            coalescer.resetDeliveryBaseline();
+            coalescer.flush(null);
+            assertSame(second, capturedMessages(coalescer));
             coalescer.resetStreamState();
             coalescer.enqueue(live);
             assertNotSame(second.get(0), capturedMessages(coalescer).get(0));
@@ -168,8 +345,11 @@ public class StreamMessageCoalescerStreamEndHookTest {
 
     @Test
     public void inPlaceToolMutationInvalidatesStructuralSignature() throws Exception {
-        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new CountingTarget());
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        context.setCurrentProvider("claude");
+        StreamMessageCoalescer coalescer = coalescerFor(context);
         try {
+            coalescer.onStreamStart();
             List<ClaudeSession.Message> live = messages(1);
             JsonObject block = new JsonObject();
             block.addProperty("type", "tool_use");
@@ -243,6 +423,30 @@ public class StreamMessageCoalescerStreamEndHookTest {
             coalescer.onStreamEnd();
             assertFalse("stream inactive after end", coalescer.isStreamActive());
         } finally {
+            coalescer.dispose();
+        }
+    }
+
+    /** A page reset keeps the stream ID, but the next turn must never claim the same bubble. */
+    @Test
+    public void publishesDistinctStreamIdsAcrossTurnsAndKeepsThemAcrossPageResets() {
+        StreamMessageCoalescer coalescer = new StreamMessageCoalescer(new CountingTarget());
+        List<String> starts = new ArrayList<>();
+        SessionCallbackAdapter adapter = new SessionCallbackAdapter(coalescer, (name, args) -> {
+            if ("onStreamStart".equals(name)) {
+                starts.add(args[3]);
+            }
+        }, null, () -> true, null);
+        try {
+            adapter.onStreamStart();
+            coalescer.resetDeliveryBaseline();
+            assertEquals(List.of(String.valueOf(coalescer.getStreamId())), starts);
+            adapter.onStreamEnd();
+            adapter.onStreamStart();
+            assertEquals(2, starts.stream().distinct().count());
+            assertEquals(String.valueOf(coalescer.getStreamId()), starts.get(1));
+        } finally {
+            adapter.dispose();
             coalescer.dispose();
         }
     }

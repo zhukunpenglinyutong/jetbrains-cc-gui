@@ -4,6 +4,7 @@ import com.github.claudecodegui.handler.core.BaseMessageHandler;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.provider.ModelProviderHandler;
 
+import com.github.claudecodegui.usage.UsageHandler;
 import com.github.claudecodegui.util.LanguageConfigService;
 import com.github.claudecodegui.util.ThemeConfigService;
 import com.google.gson.Gson;
@@ -34,7 +35,7 @@ public class SettingsHandler extends BaseMessageHandler {
     // preventing notifications to disposed webviews (issue #1586).
     private ThemeConfigService.RegisteredCallback themeCallbackHandle;
     private final CodexSubscriptionQuotaHandler codexSubscriptionQuotaHandler;
-    private final TokenTrackerHandler tokenTrackerHandler;
+    private UsageHandler usageHandler;
     private final DshPresetHandler dshPresetHandler;
 
     private static final String[] SUPPORTED_TYPES = {
@@ -44,6 +45,7 @@ public class SettingsHandler extends BaseMessageHandler {
         "set_provider",
         "set_reasoning_effort",
         "set_claude_ultracode",
+        "set_gemini_sandbox",
         "set_codex_fast_mode",
         "set_dsh_preset",
         "get_node_path",
@@ -52,11 +54,9 @@ public class SettingsHandler extends BaseMessageHandler {
         "set_claude_cli_path",
         "get_claude_config_dir",
         "set_claude_config_dir",
-        // TokenTracker local usage dashboard (vendored tokentracker-cli server)
-        "tt_detect_cli",
-        "tt_install_cli",
-        "tt_ensure_server",
-        "tt_proxy",
+        "usage_sync",
+        "usage_stop",
+        "usage_export",
         "get_codex_subscription_quota",
         "get_working_directory",
         "set_working_directory",
@@ -64,6 +64,9 @@ public class SettingsHandler extends BaseMessageHandler {
         "get_ui_font_config",
         "set_ui_font_config",
         "set_font_size_level",
+        "set_chat_zoom",
+        "reset_page_zoom",
+        "reset_pinch_zoom",
         "browse_ui_font_file",
         "get_code_font_config",
         "set_code_font_config",
@@ -102,6 +105,8 @@ public class SettingsHandler extends BaseMessageHandler {
         "get_ask_user_question_sound_notification_enabled",
         "set_ask_user_question_sound_notification_enabled",
         "get_ide_theme",
+        "get_ide_background",
+        "set_ide_background",
         "get_commit_prompt",
         "set_commit_prompt",
         "get_commit_ai_config",
@@ -138,7 +143,6 @@ public class SettingsHandler extends BaseMessageHandler {
         this.claudeConfigDirHandler = new ClaudeConfigDirHandler(context);
         this.projectConfigHandler = new ProjectConfigHandler(context);
         this.codexSubscriptionQuotaHandler = new CodexSubscriptionQuotaHandler(context);
-        this.tokenTrackerHandler = new TokenTrackerHandler(context);
         this.dshPresetHandler = new DshPresetHandler(context);
         // Register theme change listener to automatically notify frontend when IDE theme changes
         registerThemeChangeListener();
@@ -162,11 +166,21 @@ public class SettingsHandler extends BaseMessageHandler {
      * Unregister the theme change callback to prevent notifications to a disposed webview.
      * Should be called when the owning ClaudeChatWindow is disposed.
      */
-    public void dispose() {
+    public synchronized void dispose() {
+        if (usageHandler != null) {
+            usageHandler.dispose();
+        }
         if (themeCallbackHandle != null) {
             ThemeConfigService.unregisterThemeChangeListener(themeCallbackHandle);
             themeCallbackHandle = null;
         }
+    }
+
+    private synchronized void handleUsage(String type, String content) {
+        if (usageHandler == null) {
+            usageHandler = new UsageHandler(context);
+        }
+        usageHandler.handle(type, content);
     }
 
     @Override
@@ -197,6 +211,9 @@ public class SettingsHandler extends BaseMessageHandler {
             case "set_claude_ultracode":
                 modelProviderHandler.handleSetClaudeUltracode(content);
                 return true;
+            case "set_gemini_sandbox":
+                modelProviderHandler.handleSetGeminiSandbox(content);
+                return true;
             case "set_codex_fast_mode":
                 modelProviderHandler.handleSetCodexFastMode(content);
                 return true;
@@ -224,18 +241,10 @@ public class SettingsHandler extends BaseMessageHandler {
             case "set_claude_config_dir":
                 claudeConfigDirHandler.handleSetClaudeConfigDir(content);
                 return true;
-            // TokenTracker local usage dashboard
-            case "tt_detect_cli":
-                tokenTrackerHandler.handleDetectCli(content);
-                return true;
-            case "tt_install_cli":
-                tokenTrackerHandler.handleInstallCli(content);
-                return true;
-            case "tt_ensure_server":
-                tokenTrackerHandler.handleEnsureServer(content);
-                return true;
-            case "tt_proxy":
-                tokenTrackerHandler.handleProxy(content);
+            case "usage_sync":
+            case "usage_stop":
+            case "usage_export":
+                handleUsage(type, content);
                 return true;
             case "get_codex_subscription_quota":
                 this.codexSubscriptionQuotaHandler.handleGetCodexSubscriptionQuota(content);
@@ -257,6 +266,15 @@ public class SettingsHandler extends BaseMessageHandler {
                 return true;
             case "set_font_size_level":
                 this.projectConfigHandler.handleSetFontSizeLevel(content);
+                return true;
+            case "set_chat_zoom":
+                this.projectConfigHandler.handleSetChatZoom(content);
+                return true;
+            case "reset_page_zoom":
+                this.projectConfigHandler.handleResetPageZoom(content);
+                return true;
+            case "reset_pinch_zoom":
+                this.projectConfigHandler.handleResetPinchZoom();
                 return true;
             case "browse_ui_font_file":
                 projectConfigHandler.handleBrowseUiFontFile();
@@ -375,6 +393,14 @@ public class SettingsHandler extends BaseMessageHandler {
                 return true;
             case "get_ide_theme":
                 projectConfigHandler.handleGetIdeTheme();
+                return true;
+            case "get_ide_background":
+                context.syncIdeBackground(null);
+                return true;
+            case "set_ide_background":
+                if ("true".equals(content) || "false".equals(content)) {
+                    context.syncIdeBackground(Boolean.valueOf(content));
+                }
                 return true;
             case "get_commit_prompt":
                 projectConfigHandler.handleGetCommitPrompt();

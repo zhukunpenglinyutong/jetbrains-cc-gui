@@ -32,6 +32,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -93,8 +98,12 @@ class SubagentHistoryService {
 
         JsonObject response = new JsonObject();
         response.addProperty("toolUseId", toolUseId);
-        response.addProperty("agentId", agentId);
-        response.addProperty("agentPath", agentPath);
+        if (agentId != null) {
+            response.addProperty("agentId", agentId);
+        }
+        if (agentPath != null) {
+            response.addProperty("agentPath", agentPath);
+        }
         response.addProperty("sessionId", sessionId);
         response.addProperty("provider", provider);
         String nativeTaskId = getString(request, "nativeTaskId");
@@ -170,6 +179,9 @@ class SubagentHistoryService {
         CompletableFuture.runAsync(() -> {
             try {
                 GeminiSubagentHistoryLoader.SessionResult result = this.geminiLoader.loadChildSession(sessionId, toolUseId, agentId);
+                if (result.agentId() != null) {
+                    response.addProperty("agentId", result.agentId());
+                }
                 response.addProperty("success", result.success());
                 response.addProperty("status", result.status());
                 response.addProperty("completed", result.completed());
@@ -204,8 +216,6 @@ class SubagentHistoryService {
         String provider = null;
         String requestId = null;
         List<CodexSubagentHistoryLoader.StatusRequest> agents;
-        java.util.Map<String, String> nativeTasks = new java.util.HashMap<>();
-        java.util.Map<String, String> previousTurns = new java.util.HashMap<>();
         JsonArray agentArray = null;
         try {
             JsonObject request = parseRequest(content);
@@ -230,17 +240,6 @@ class SubagentHistoryService {
             }
             if ("codex".equals(provider)) {
                 agents = parseStatusRequests(agentArray);
-                for (JsonElement element : agentArray) {
-                    JsonObject agent = element.getAsJsonObject();
-                    String nativeTask = getString(agent, "nativeTaskId");
-                    if (nativeTask != null) {
-                        nativeTasks.put(getString(agent, "toolUseId"), nativeTask);
-                    }
-                    String previousTurn = getString(agent, "nativeTaskPreviousTurnId");
-                    if (previousTurn != null) {
-                        previousTurns.put(getString(agent, "toolUseId"), previousTurn);
-                    }
-                }
             } else {
                 agents = List.of();
             }
@@ -276,7 +275,9 @@ class SubagentHistoryService {
                     for (GeminiSubagentHistoryLoader.StatusResult res : results) {
                         JsonObject st = new JsonObject();
                         st.addProperty("toolUseId", res.toolUseId());
-                        st.addProperty("agentId", res.agentId());
+                        if (res.agentId() != null) {
+                            st.addProperty("agentId", res.agentId());
+                        }
                         st.addProperty("success", res.success());
                         st.addProperty("status", res.status());
                         st.addProperty("completed", res.completed());
@@ -317,22 +318,11 @@ class SubagentHistoryService {
                     if (!this.isCurrentCodexRoot(responseSessionId)) {
                         return pendingStatus(agent);
                     }
-                    JsonObject nativeResult = this.readNativeSubagent(responseSessionId, agent.agentId(), false,
-                            previousTurns.get(agent.toolUseId()));
-                    if (nativeResult != null) {
-                        return nativeResult;
-                    }
-                    var offline = this.codexLoader.loadStatuses(responseSessionId, List.of(agent));
-                    return offline.isEmpty() ? pendingStatus(agent) : toJson(offline.get(0));
-                }, STATUS_BATCH_TIMEOUT_MS, statusBatchOffset.getAndAdd(STATUS_PARALLELISM));
+                    return this.readNativeSubagent(responseSessionId, agent.agentId(), false, agent.previousTurnId());
+                }, batch -> this.isCurrentCodexRoot(responseSessionId)
+                        ? codexLoader.loadStatuses(responseSessionId, batch) : List.of(),
+                        STATUS_BATCH_TIMEOUT_MS, statusBatchOffset.getAndAdd(STATUS_PARALLELISM));
                 response.addProperty("success", true);
-                for (JsonElement element : statuses) {
-                    JsonObject status = element.getAsJsonObject();
-                    String nativeTask = nativeTasks.get(getString(status, "toolUseId"));
-                    if (nativeTask != null) {
-                        status.addProperty("nativeTaskId", nativeTask);
-                    }
-                }
                 response.add("statuses", statuses);
             } catch (Exception e) {
                 LOG.warn("[SubagentHistory] Failed to load Codex subagent statuses: " + e.getMessage());
@@ -352,48 +342,126 @@ class SubagentHistoryService {
         JsonObject read(CodexSubagentHistoryLoader.StatusRequest agent) throws Exception;
     }
 
-    /** Bound RPC fanout and the whole poll, retaining healthy siblings when one read fails. */
+    @FunctionalInterface
+    interface OfflineReader {
+        List<CodexSubagentHistoryLoader.StatusResult> read(List<CodexSubagentHistoryLoader.StatusRequest> batch)
+                throws IOException;
+    }
+
+    private record NativeStatus(int index, JsonObject value) {}
+
+    /** Rotate RPC submission and response together. Only an explicit null authorizes offline reads. */
     static JsonArray loadStatusBatch(List<CodexSubagentHistoryLoader.StatusRequest> agents,
-                                    StatusReader reader, long timeoutMillis, int offset) throws InterruptedException {
-        JsonArray statuses = new JsonArray();
-        if (agents.isEmpty()) {
-            return statuses;
+                                     StatusReader reader, OfflineReader offline, long timeoutMillis, int offset)
+            throws InterruptedException {
+        int count = agents.size();
+        if (count == 0) {
+            return new JsonArray();
         }
-        List<java.util.concurrent.Callable<JsonObject>> work = new ArrayList<>(agents.size());
-        // Rotate the first wave so a handful of unresponsive children cannot starve later ones.
-        int start = Math.floorMod(offset, agents.size());
-        for (int i = 0; i < agents.size(); i++) {
-            var agent = agents.get((start + i) % agents.size());
-            work.add(() -> {
-                JsonObject status;
-                try {
-                    status = reader.read(agent);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return pendingStatus(agent);
-                } catch (java.util.concurrent.TimeoutException timeout) {
-                    return pendingStatus(agent);
-                } catch (Exception error) {
-                    status = pendingStatus(agent);
-                    status.addProperty("status", "error");
-                    status.addProperty("error", error.getMessage() != null ? error.getMessage() : "Status read failed");
+        int start = Math.floorMod(offset, count);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        var completed = new ExecutorCompletionService<NativeStatus>(STATUS_EXECUTOR);
+        List<Future<NativeStatus>> work = new ArrayList<>(count);
+        JsonObject[] results = new JsonObject[count];
+        List<Integer> fallback = new ArrayList<>();
+        try {
+            for (int i = 0; i < count; i++) {
+                int index = (start + i) % count;
+                work.add(completed.submit(() -> new NativeStatus(index, readStatus(agents.get(index), reader))));
+            }
+            int remaining = count;
+            while (remaining > 0 || !fallback.isEmpty()) {
+                long left = deadline - System.nanoTime();
+                // Flush after a short quiet period so a stalled RPC cannot exhaust the disk read budget.
+                long wait = fallback.isEmpty() ? left : Math.min(left / 2, TimeUnit.MILLISECONDS.toNanos(50));
+                Future<NativeStatus> next = remaining == 0 ? null : completed.poll(wait, TimeUnit.NANOSECONDS);
+                if (next == null) {
+                    if (fallback.isEmpty() || left <= 0) {
+                        break;
+                    }
+                    readOfflineStatuses(agents, fallback, results, offline, deadline);
+                    fallback.clear();
+                    continue;
                 }
-                status.addProperty("toolUseId", agent.toolUseId());
-                status.addProperty("agentPath", agent.agentPath());
-                return status;
-            });
-        }
-        var results = STATUS_EXECUTOR.invokeAll(work, timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS);
-        for (int i = 0; i < results.size(); i++) {
-            var agent = agents.get((start + i) % agents.size());
-            try {
-                statuses.add(results.get(i).get());
-            } catch (java.util.concurrent.CancellationException | java.util.concurrent.ExecutionException error) {
-                // Poll timeout is not evidence that a native agent failed or completed.
-                statuses.add(pendingStatus(agent));
+                remaining--;
+                try {
+                    NativeStatus status = next.get();
+                    if (status.value() == null) {
+                        fallback.add(status.index());
+                    } else {
+                        results[status.index()] = status.value();
+                    }
+                } catch (ExecutionException ignored) {
+                    // No observation: retain pending, never authorize fallback.
+                }
+            }
+        } finally {
+            for (var future : work) {
+                future.cancel(true);
             }
         }
+
+        JsonArray statuses = new JsonArray();
+        for (int i = 0; i < count; i++) {
+            int index = (start + i) % count;
+            var agent = agents.get(index);
+            JsonObject status = results[index] != null ? results[index] : pendingStatus(agent);
+            status.addProperty("toolUseId", agent.toolUseId());
+            status.addProperty("agentPath", agent.agentPath());
+            if (agent.nativeTaskId() != null) {
+                status.addProperty("nativeTaskId", agent.nativeTaskId());
+            }
+            statuses.add(status);
+        }
         return statuses;
+    }
+
+    private static JsonObject readStatus(CodexSubagentHistoryLoader.StatusRequest agent, StatusReader reader) {
+        try {
+            JsonObject status = reader.read(agent);
+            if (status == null) {
+                CodexSubagentHistoryLoader.validateStatusRequest(agent);
+            }
+            return status;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return pendingStatus(agent);
+        } catch (TimeoutException timeout) {
+            return pendingStatus(agent);
+        } catch (Exception error) {
+            return failedStatus(agent, error);
+        }
+    }
+
+    private static void readOfflineStatuses(List<CodexSubagentHistoryLoader.StatusRequest> agents,
+                                            List<Integer> indexes, JsonObject[] results, OfflineReader offline,
+                                            long deadline) throws InterruptedException {
+        var requests = indexes.stream().map(agents::get).toList();
+        if (System.nanoTime() >= deadline) {
+            return;
+        }
+        var read = AppExecutorUtil.getAppExecutorService().submit(() -> offline.read(requests));
+        try {
+            var rows = read.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            for (int i = 0; i < Math.min(rows.size(), indexes.size()); i++) {
+                results[indexes.get(i)] = toJson(rows.get(i));
+            }
+        } catch (TimeoutException ignored) {
+            // A slow disk is not a terminal child status.
+        } catch (ExecutionException error) {
+            for (int index : indexes) {
+                results[index] = failedStatus(agents.get(index), error.getCause());
+            }
+        } finally {
+            read.cancel(true);
+        }
+    }
+
+    private static JsonObject failedStatus(CodexSubagentHistoryLoader.StatusRequest agent, Throwable error) {
+        JsonObject status = pendingStatus(agent);
+        status.addProperty("status", "error");
+        status.addProperty("error", error.getMessage() != null ? error.getMessage() : "Status read failed");
+        return status;
     }
 
     private static JsonObject pendingStatus(CodexSubagentHistoryLoader.StatusRequest agent) {
@@ -417,7 +485,9 @@ class SubagentHistoryService {
             requests.add(new CodexSubagentHistoryLoader.StatusRequest(
                     getString(agent, "toolUseId"),
                     getString(agent, "agentPath"),
-                    getString(agent, "agentId")
+                    getString(agent, "agentId"),
+                    getString(agent, "nativeTaskId"),
+                    getString(agent, "nativeTaskPreviousTurnId")
             ));
         }
         return requests;
@@ -880,13 +950,13 @@ class SubagentHistoryService {
         }
         String responseJson = GSON.toJson(response);
         String payload = JsUtils.escapeJs(responseJson);
-        if (payload.length() <= HistoryMessageInjector.HISTORY_BATCH_TARGET_CHAR_LIMIT) {
+        if (payload.length() <= HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT) {
             context.callJavaScript("onSubagentHistoryLoaded", payload);
             return;
         }
 
         String transferId = UUID.randomUUID().toString();
-        List<String> chunks = HistoryMessageInjector.splitHistoryPayload(responseJson);
+        List<String> chunks = HistoryPayloadSplitter.splitHistoryPayload(responseJson);
         for (int i = 0; i < chunks.size(); i++) {
             context.callJavaScript(
                     "onSubagentHistoryChunk",

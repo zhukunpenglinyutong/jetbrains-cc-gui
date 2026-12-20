@@ -35,3 +35,17 @@
     padding: 8px;
   }
 }
+
+.settingsContent.usageContent {
+  padding: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.settingsMain:has([data-usage-wide="true"]) > :first-child {
+  display: none;
+}
+
+@media (max-width: 384px) {
+  .settingsMain:has(.usageContent) > :first-child { display: none; }
+}

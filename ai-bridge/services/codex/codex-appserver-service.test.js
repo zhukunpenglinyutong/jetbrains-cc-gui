@@ -2460,6 +2460,48 @@ test('a retired closing retry cannot clear the replacement bootstrap while Stop 
   }
 });
 
+test('thread start keeps the sandbox mode while turns and updates send native policies', async () => {
+  const { service, dispatched } = makeService();
+  try {
+    service.updateSettings({ sandbox: 'read-only', serviceTier: null });
+    await service.send({ input: [{ type: 'text', text: 'seed' }] });
+    assert.deepEqual(dispatched.find(call => call.method === 'thread/start').params,
+      { sandbox: 'read-only', config: { project_doc_fallback_filenames: ['CLAUDE.md'] } });
+    assert.deepEqual(dispatched.find(call => call.method === 'turn/start').params.sandboxPolicy,
+      { type: 'readOnly', networkAccess: false });
+    for (const [sandbox, sandboxPolicy] of [
+      ['workspace-write', { type: 'workspaceWrite', writableRoots: [], networkAccess: false,
+        excludeTmpdirEnvVar: false, excludeSlashTmp: false }],
+      ['danger-full-access', { type: 'dangerFullAccess' }],
+    ]) {
+      service.updateSettings({ sandbox });
+      assert.equal((await service.compact()).outcome, 'completed');
+      assert.deepEqual(dispatched.filter(call => call.method === 'thread/settings/update').at(-1).params,
+        { threadId: THREAD_ID, cwd: '/tmp/codex-peer', serviceTier: null, sandboxPolicy });
+    }
+  } finally { await service.resetRuntime(); }
+});
+
+test('resumed policies allow native extras but require identical ordered writable roots', async () => {
+  const { service, dispatched } = makeService();
+  try {
+    await service.preconnect({ threadId: THREAD_ID });
+    assert.deepEqual(dispatched.find(call => call.method === 'thread/resume').params,
+      { threadId: THREAD_ID, excludeTurns: true, config: { project_doc_fallback_filenames: ['CLAUDE.md'] } });
+    const sandboxPolicy = { type: 'workspaceWrite', writableRoots: ['/a', '/b'] };
+    service.updateSettings({ sandboxPolicy, sandbox: 'read-only' });
+    assert.equal((await service.compact()).outcome, 'completed');
+    assert.deepEqual(dispatched.find(call => call.method === 'thread/settings/update').params,
+      { threadId: THREAD_ID, cwd: '/tmp/codex-peer', sandboxPolicy });
+    assert.equal(service.settingsMatchesEffective({ sandboxPolicy: { type: 'workspaceWrite' } }), true);
+    for (const writableRoots of [['/b', '/a'], ['/a'], []]) {
+      assert.equal(service.settingsMatchesEffective({ sandboxPolicy: { ...sandboxPolicy, writableRoots } }), false);
+    }
+    assert.equal((await service.compact()).outcome, 'completed');
+    assert.equal(dispatched.filter(call => call.method === 'thread/settings/update').length, 1);
+  } finally { await service.resetRuntime(); }
+});
+
 test('compact waits for the effective settings notification before starting', async () => {
   const { service, dispatchCounts, dispatched } = makeService({ scenario: 'early-notification' });
   try {
@@ -3294,4 +3336,113 @@ test('deprecated compact notification does not duplicate the current canonical b
     service.respondInteraction(request.payload.rpcId, { decision: 'accept' });
     await send;
   } finally { await service.resetRuntime(); }
+});
+
+test('queue steering injects into the active turn and emits a terminal receipt', async () => {
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, events, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    const peer = getPeer();
+    const steers = interceptSteer(peer, (params, id) => peer.reply(id, { turnId: params.expectedTurnId }));
+    const steered = await service.steerActiveTurn({
+      threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      text: 'Use B',
+      steerUuid: 'steer-attempt-1',
+    });
+    assert.deepEqual(steered, {
+      steerUuid: 'steer-attempt-1',
+      threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+    });
+    assert.equal(steers.length, 1);
+    assert.equal(steers[0].expectedTurnId, operation.nativeTurnId);
+    assert.equal(steers[0].input[0].text, 'Use B');
+    assert.equal(eventsOf(events, 'steerResult').length, 0);
+
+    peer.notify({ method: 'turn/completed', params: { threadId: operation.threadId,
+      turn: { id: operation.nativeTurnId, status: 'completed' } } });
+    await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
+    assert.equal(eventsOf(events, 'steerResult')[0].payload.steerId, 'steer-attempt-1');
+    assert.equal(eventsOf(events, 'steerResult')[0].payload.status, 'folded');
+    assert.equal((await operation.promise).outcome, 'completed');
+  } finally {
+    await fixture.service.resetRuntime();
+  }
+});
+
+test('queue steering refuses stale turn identities without sending turn/steer', async () => {
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    const steers = interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    assert.equal(await service.steerActiveTurn({
+      threadId: operation.threadId,
+      turnId: 'turn-stale',
+      text: 'Use B',
+      steerUuid: 'steer-stale',
+    }), null);
+    assert.equal(steers.length, 0);
+    await service.stopOperation(operation.clientOperationId);
+    await operation.promise;
+  } finally {
+    await fixture.service.resetRuntime();
+  }
+});
+
+test('queue steering carries images into the native input', async () => {
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    const steers = interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    const steered = await service.steerActiveTurn({
+      threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      text: '',
+      attachments: [{ path: 'C:/tmp/picture.png' }],
+      steerUuid: 'steer-image-1',
+    });
+    assert.deepEqual(steers[0].input, [{ type: 'localImage', path: 'C:/tmp/picture.png' }]);
+    assert.equal(steered.steerUuid, 'steer-image-1');
+    await service.stopOperation(operation.clientOperationId);
+    await operation.promise;
+  } finally {
+    await fixture.service.resetRuntime();
+  }
+});
+
+test('a failed turn reports queue steering as undelivered', async () => {
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, events, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    await service.steerActiveTurn({
+      threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      text: 'Use B',
+      steerUuid: 'steer-failed-1',
+    });
+    getPeer().notify({ method: 'turn/completed', params: { threadId: operation.threadId,
+      turn: { id: operation.nativeTurnId, status: 'failed' } } });
+    await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
+    const receipt = eventsOf(events, 'steerResult')[0];
+    assert.equal(receipt.payload.steerId, 'steer-failed-1');
+    assert.equal(receipt.payload.status, 'undelivered');
+    assert.equal(receipt.payload.reason, 'turn_failed');
+    await operation.promise;
+  } finally {
+    await fixture.service.resetRuntime();
+  }
 });

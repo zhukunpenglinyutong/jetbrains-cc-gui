@@ -23,9 +23,9 @@ const STEER_SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
  * instead of using that module's async API. `has()` answers whether a CLI
  * attachment's source_uuid belongs to a steer injected this session.
  */
-class SteerLedger {
+class SteerLedger extends Map {
   constructor(sessionId) {
-    this.uuids = new Set();
+    super();
     if (typeof sessionId !== 'string' || !STEER_SESSION_ID_RE.test(sessionId)) return;
     // Same directory the writer (steer-ledger.appendSteer) uses: the ledger dir
     // directly, defaulting to ~/.codemoss/steer-ledger.
@@ -39,7 +39,7 @@ class SteerLedger {
         try {
           const record = JSON.parse(trimmed);
           if (record && typeof record.steerUuid === 'string' && record.steerUuid) {
-            this.uuids.add(record.steerUuid);
+            this.set(record.steerUuid, typeof record.steerId === 'string' ? record.steerId : undefined);
           }
         } catch { /* ignore a torn line */ }
       }
@@ -49,10 +49,6 @@ class SteerLedger {
         // Other read errors are non-fatal too: history must still load.
       }
     }
-  }
-
-  has(uuid) {
-    return typeof uuid === 'string' && this.uuids.has(uuid);
   }
 }
 
@@ -72,6 +68,12 @@ function sessionIdFromMessages(messages) {
  * prompt text and never by origin.kind. Content blocks are copied verbatim.
  */
 export function rewriteSteeredQueuedCommand(msg, ledger) {
+  // A late steer runs as an ordinary user turn whose UUID is the command
+  // UUID. Preserve that distinction and match the live bubble even on reload.
+  if (msg?.type === 'user') {
+    const steerId = ledger?.get?.(msg.uuid);
+    return steerId ? { ...msg, steerId, steered: false } : msg;
+  }
   const attachment = msg?.attachment;
   if (msg?.type !== 'attachment' || !attachment || attachment.type !== 'queued_command') return msg;
   if (attachment.commandMode !== 'prompt') return msg;
@@ -84,6 +86,8 @@ export function rewriteSteeredQueuedCommand(msg, ledger) {
     steered: true,
     message: { role: 'user', content: attachment.prompt },
   };
+  const steerId = ledger.get?.(sourceUuid);
+  if (steerId) rewritten.steerId = steerId;
   // Preserve the fields rewind/uuid-sync depend on, only when present.
   for (const field of ['uuid', 'parentUuid', 'timestamp']) {
     if (Object.prototype.hasOwnProperty.call(msg, field)) rewritten[field] = msg[field];
@@ -514,18 +518,38 @@ function resolveSessionFile(sessionId, cwd = null) {
  * originating call.
  */
 function isTurnStart(message) {
+  const content = message?.message?.content;
   return Boolean(
     message &&
     message.type === 'user' &&
     typeof message.uuid === 'string' &&
+    message.isSidechain !== true &&
+    (!message.origin?.kind || message.origin.kind === 'human') &&
+    !message.toolUseResult &&
+    (typeof content === 'string' ? content.trim() && content !== '[tool_result]'
+      : Array.isArray(content) && content.some(block => block?.type === 'image'
+        || (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()))) &&
     message.isCompactSummary !== true &&
     message.isMeta !== true &&
     // A steered row is an insertion into the current turn, not a new turn
     // start; it must not become a rewind anchor (design §4 rewind decision).
     message.steered !== true &&
     !isInterruptionMarker(message) &&
-    !/^\s*<local-command-(?:caveat|std(?:out|err))>/.test(extractTextContent(message))
+    !/^\s*<(?:local-command-(?:caveat|std(?:out|err))|task-notification)>/.test(extractTextContent(message))
   );
+}
+
+// Preserve text block boundaries for the IDE context filter. Never index
+// image bytes, tool payloads, or the rest of the transcript envelope.
+function directoryPrompt(message, turn, span) {
+  const content = message.message.content;
+  return {
+    turn, span, id: message.uuid,
+    content: Array.isArray(content) ? content.flatMap(block => {
+      if (block?.type === 'text' && typeof block.text === 'string') return [{ type: 'text', text: block.text }];
+      return block?.type === 'image' ? [{ type: 'image' }] : [];
+    }) : content,
+  };
 }
 
 function isCompactCommandRecord(message) {
@@ -592,10 +616,13 @@ export function extractSessionTitle(rows) {
  * Returns the most recent `limit` turns when `beforeTurn` is omitted, or
  * the `limit` turns ending just before `beforeTurn` when provided. Turn
  * indices are 0-based over the *filtered* message list (interruption
- * markers removed).
+ * markers removed). A turn starts at a prompt or at the reply after a
+ * completed tool round trip, so one long agentic prompt spans several turns.
  *
  * Response shape:
- *   { success, messages, sessionTitle, fromTurn, toTurn, totalTurns, hasMore, cursorReset }
+ *   { success, messages, sessionTitle, fromTurn, toTurn, totalTurns, hasMore, cursorReset, directory? }
+ * The initial page also indexes earlier prompts in the same conversation chain.
+ * A direct seek uses beforeTurn = entry.turn + entry.span and limit = entry.span.
  *
  * cursorReset=true means the requested beforeTurn exceeds the current
  * history length (e.g. new messages arrived since the client computed its
@@ -639,26 +666,50 @@ export function buildSessionMessagesPagePayload(sessionFile, beforeTurn = null, 
   // Manual compact writes the boundary and summary ahead of the command.
   // Keep that group on one page so the card still has its stats and command.
   // An automatic compact stays with the turn that triggered it.
+  // A new reply after tool results also starts a turn. The API answers only
+  // after every result of its previous call, so a call and its result share a
+  // page. Pages stay near the v0.6.9 size even when one prompt runs hundreds of tools.
   const turns = [];
-  let currentTurn = null;
+  const promptStarts = [];
+  let currentTurn = [];
+  let started = false;
   let awaitingCompactCommand = false;
+  let afterToolResult = false;
+  let replyId;
   for (const msg of messages) {
     const manualBoundary = msg.type === 'system' && msg.subtype === 'compact_boundary'
       && msg.compactMetadata?.trigger === 'manual';
     const userTurn = isTurnStart(msg);
     const continuingCompact = awaitingCompactCommand && userTurn && isCompactCommandRecord(msg);
-    if (manualBoundary || (userTurn && !continuingCompact)) {
-      if (currentTurn !== null) {
+    const promptStart = manualBoundary || (userTurn && !continuingCompact);
+    // Blocks of one streamed reply can surround a fast tool result; keep them together.
+    const toolRoundTrip = started && afterToolResult && msg.type === 'assistant'
+      && (!msg.message?.id || msg.message.id !== replyId);
+    if (promptStart || toolRoundTrip) {
+      if (started) {
         turns.push(currentTurn);
+        currentTurn = [];
       }
-      currentTurn = [];
+      if (promptStart) {
+        promptStarts.push(turns.length);
+      }
+      started = true;
     }
     if (manualBoundary || userTurn) {
       awaitingCompactCommand = manualBoundary;
     }
-    (currentTurn ??= []).push(msg);
+    if (msg.type === 'assistant') {
+      afterToolResult = false;
+      replyId = msg.message?.id;
+    } else if (promptStart) {
+      afterToolResult = false;
+    } else if (msg.type === 'user' && Array.isArray(msg.message?.content)
+      && msg.message.content.some(block => block?.type === 'tool_result')) {
+      afterToolResult = true;
+    }
+    currentTurn.push(msg);
   }
-  if (currentTurn !== null) {
+  if (started) {
     turns.push(currentTurn);
   }
 
@@ -685,11 +736,20 @@ export function buildSessionMessagesPagePayload(sessionFile, beforeTurn = null, 
   }
 
   const pageTurns = turns.slice(fromTurn, toTurn);
-  const pageMessages = pageTurns.flat();
+  // A metadata-only transcript can still be displayed, but has no prompt to count.
+  const pageMessages = !started && effectiveBeforeTurn === null ? messages : pageTurns.flat();
+  const directory = [];
+  if (effectiveBeforeTurn === null) {
+    promptStarts.forEach((turn, index) => {
+      const prompt = turn < fromTurn && turns[turn].find(isTurnStart);
+      if (prompt) directory.push(directoryPrompt(prompt, turn, (promptStarts[index + 1] ?? totalTurns) - turn));
+    });
+  }
 
   return {
     success: true,
     messages: pageMessages,
+    ...(directory.length ? { directory } : {}),
     sessionTitle,
     fromTurn,
     toTurn,

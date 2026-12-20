@@ -204,7 +204,7 @@ function projectSessionEvent(event) {
     case 'assistant/message':
       return [];
     case 'tool/call': {
-      const toolId = asString(data.id) || asString(data.callId) || 'tool';
+      const toolId = asString(data.id) || asString(data.callId) || asString(data.toolCallId);
       const toolName = asString(data.name) || 'tool';
       return [{
         kind: 'tool-call',
@@ -224,10 +224,9 @@ function projectSessionEvent(event) {
         asString(data.callId) ||
         asString(data.toolCallId) ||
         (source ? asString(source.callId) : '') ||
-        (firstBlock ? asString(firstBlock.toolCallId) : '') ||
-        'tool';
+        (firstBlock ? asString(firstBlock.toolCallId) : '');
       let output = data.result ?? data.output ?? extractToolResultOutput(data);
-      let isError = message?.isError === true;
+      let isError = message?.isError === true || data.isError === true || data.is_error === true;
       if (data.error) {
         isError = true;
         if (typeof data.error === 'string') {

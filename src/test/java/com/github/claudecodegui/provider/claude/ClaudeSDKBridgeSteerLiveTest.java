@@ -151,6 +151,82 @@ public class ClaudeSDKBridgeSteerLiveTest {
         assertTrue(outcome.isUnconfirmed());
     }
 
+    /**
+     * R1: when the done line arrives after Java's reply timeout, an explicit
+     * reject must still reach the webview as a process-level steer_result. The
+     * original future was already settled as an unconfirmed accept; dropping
+     * the late reply made the UI rely on an instruction Claude never received.
+     */
+    @Test
+    public void lateRejectAfterTimeoutIsForwardedAsSteerResult() throws Exception {
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge();
+        DeferredDaemon daemon = new DeferredDaemon();
+        install(bridge, daemon);
+
+        final java.util.concurrent.atomic.AtomicReference<JsonObject> synthetic =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        daemon.onSynthetic = (event, payload) -> {
+            if ("steer_result".equals(event)) synthetic.set(payload);
+        };
+
+        // 20 ms keeps the test fast while still forcing the timeout branch.
+        JsonObject unconfirmed = bridge.steerLive("steer-late", "hello", null,
+                        "session-1", "epoch-1", 20)
+                .get(5, TimeUnit.SECONDS);
+        assertNull("a timed-out reply is an unconfirmed accept, not a reject", unconfirmed);
+
+        JsonObject reject = new JsonObject();
+        reject.addProperty("accepted", false);
+        reject.addProperty("reason", "no_active_turn");
+        daemon.answerLate(reject);
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (synthetic.get() == null && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        JsonObject receipt = synthetic.get();
+        assertNotNull("the late reject must be forwarded as a steer_result", receipt);
+        assertEquals("steer-late", receipt.get("steerId").getAsString());
+        assertEquals("session-1", receipt.get("sessionId").getAsString());
+        assertEquals("rejected", receipt.get("status").getAsString());
+        assertEquals("no_active_turn", receipt.get("reason").getAsString());
+    }
+
+    /**
+     * R8 (round 2): if the timeout fires between the completion check and
+     * {@code complete()}, the reply must still be forwarded instead of dropped.
+     * Answering after the timeout exercises the losing-complete() path.
+     */
+    @Test
+    public void replyArrivingAfterTimeoutIsNeverDropped() throws Exception {
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge();
+        DeferredDaemon daemon = new DeferredDaemon();
+        install(bridge, daemon);
+
+        final java.util.concurrent.atomic.AtomicReference<JsonObject> synthetic =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        daemon.onSynthetic = (event, payload) -> {
+            if ("steer_result".equals(event)) synthetic.set(payload);
+        };
+
+        bridge.steerLive("steer-race", "hello", null, "session-1", "epoch-1", 20)
+                .get(5, TimeUnit.SECONDS);
+
+        JsonObject accept = new JsonObject();
+        accept.addProperty("accepted", true);
+        accept.addProperty("steerUuid", "uuid-race");
+        daemon.answerLate(accept);
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (synthetic.get() == null && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        JsonObject receipt = synthetic.get();
+        assertNotNull("a reply that lost complete() must still be forwarded", receipt);
+        assertEquals("steer-race", receipt.get("steerId").getAsString());
+        assertEquals("accepted", receipt.get("status").getAsString());
+    }
+
     /** No daemon means the capability gate stays closed. */
     @Test
     public void capabilitiesWithoutDaemonAreFalse() throws Exception {
@@ -192,6 +268,27 @@ public class ClaudeSDKBridgeSteerLiveTest {
                 .get("steer").getAsBoolean());
     }
 
+    /**
+     * R3 (round 2): an explicit {@code steer:false} must reach the webview.
+     * The old code called {@code getAsJsonPrimitive()} on the {@code {steer:...}}
+     * object, which throws IllegalStateException inside handle(...) so
+     * publishSteerCapabilities never ran and the button could not be hidden.
+     */
+    @Test
+    public void capabilitiesProbeOnNonClaudeSessionPublishesFalseWithoutThrowing() throws Exception {
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge();
+        RecordingDaemon daemon = new RecordingDaemon();
+        JsonObject answer = new JsonObject();
+        answer.addProperty("steer", false);
+        daemon.answer = answer;
+        install(bridge, daemon);
+
+        // A live bridge answering steer:false must not throw on the way out.
+        JsonObject result = bridge.getCapabilities("session-1").get(5, TimeUnit.SECONDS);
+        assertFalse(result.get("steer").getAsBoolean());
+        assertEquals("claude.getCapabilities", daemon.method.get());
+    }
+
     /** A malformed answer (missing steer) is not treated as steerable. */
     @Test
     public void capabilitiesMissingSteerFieldIsFalse() throws Exception {
@@ -222,6 +319,42 @@ public class ClaudeSDKBridgeSteerLiveTest {
         Field daemonField = coordinator.getClass().getDeclaredField("daemonBridge");
         daemonField.setAccessible(true);
         daemonField.set(coordinator, daemon);
+    }
+
+    /** A daemon that captures the callback so the done line can arrive late. */
+    private static final class DeferredDaemon extends DaemonBridge {
+        volatile boolean alive = true;
+        volatile DaemonOutputCallback callback;
+        volatile java.util.function.BiConsumer<String, JsonObject> onSynthetic;
+
+        DeferredDaemon() {
+            super(null, null, null);
+        }
+
+        @Override
+        public boolean isAlive() {
+            return alive;
+        }
+
+        @Override
+        public CompletableFuture<Boolean> sendCommandToRunning(
+                String method, JsonObject params, DaemonOutputCallback cb) {
+            this.callback = cb;
+            return new CompletableFuture<>(); // never completes: done line is late
+        }
+
+        @Override
+        public void dispatchSyntheticDaemonEvent(String event, JsonObject payload) {
+            if (onSynthetic != null) onSynthetic.accept(event, payload);
+        }
+
+        void answerLate(JsonObject result) {
+            JsonObject done = new JsonObject();
+            done.addProperty("done", true);
+            done.addProperty("success", true);
+            done.add("result", result);
+            callback.onResult(done);
+        }
     }
 
     /** Answers the done line synchronously with whatever {@link #answer} holds. */

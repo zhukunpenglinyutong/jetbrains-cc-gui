@@ -215,7 +215,7 @@ const ReportFindingsToolBlock = memo(function ReportFindingsToolBlock({
   const plausibleCount = data.findings.filter((finding) => finding.verdict === 'PLAUSIBLE').length;
 
   return (
-    <div className="task-container report-findings-container">
+    <div className="task-container report-findings-container inline-tool">
       <button
         type="button"
         className={`task-header report-findings-header ${expanded ? 'task-header-expanded' : ''}`}
