@@ -613,10 +613,10 @@ describe('useMessageQueue', () => {
       result.current.queueApi.markSteeredFailed(ids[3]);
     });
 
-    // A delivered steer row is removed entirely — the message already lives
-    // in the conversation. Only the steering / failed rows remain in the queue.
+    // A delivered steer row keeps its terminal state so the user can see what
+    // happened to it; only the steering / failed / steered rows stay queued.
     expect(result.current.queueApi.queue.map(item => item.status)).toEqual([
-      undefined, 'steering', 'steered-failed',
+      undefined, 'steering', 'steered', 'steered-failed',
     ]);
     expect(result.current.queueApi.isSteering(ids[1])).toBe(true);
     expect(result.current.queueApi.isSteering(ids[0])).toBe(false);
@@ -625,10 +625,11 @@ describe('useMessageQueue', () => {
       result.current.setLoading(false);
     });
 
-    // No settled row may auto-send; the delivered row is gone from the queue.
+    // No settled row may auto-send; the delivered row keeps its terminal
+    // state and is never handed to the dispatcher.
     expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued row', undefined, {});
     expect(result.current.queueApi.queue.map(item => item.content)).toEqual([
-      'steering row', 'failed row',
+      'steering row', 'steered row', 'failed row',
     ]);
   });
 

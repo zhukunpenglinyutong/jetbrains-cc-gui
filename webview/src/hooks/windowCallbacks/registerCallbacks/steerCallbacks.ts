@@ -44,10 +44,30 @@ export interface SteerQueueApi {
   peekQueuedMessage: (id: string) => QueuedMessage | undefined;
   /** Row is injected into the live turn and waits for a receipt. */
   markSteering: (id: string) => void;
-  /** Row is delivered (fold or TTL backstop); it never auto-sends. */
+  /**
+   * Row was confirmed inserted into the live turn; it never auto-sends.
+   *
+   * The row stays visible so the user can see that this queued message was
+   * inserted.
+   */
   markSteered: (id: string) => void;
+  /**
+   * Row was sent but the CLI never confirmed the insertion (TTL or turn-end
+   * backstop). It never auto-sends and must not claim an insertion.
+   */
+  markSteeredUnconfirmed: (id: string) => void;
   /** Row was authoritatively not delivered; it never auto-sends. */
-  markSteeredFailed: (id: string) => void;
+  markSteeredFailed: (id: string, reason?: string) => void;
+  /**
+   * Row was refused before injection. It stays in the queue and can be sent
+   * again, but it keeps the refusal reason so the row can name it.
+   */
+  markSteeredRejected: (id: string, reason?: string) => void;
+  /**
+   * Drop a settled row entirely. A provider that confirms the insertion in
+   * the transcript itself (Claude) needs no queue row for it.
+   */
+  removeSteeredRow: (id: string) => void;
   /** Put a rejected row back as queued (in place, or at the head when gone). */
   restore: (item: QueuedMessage) => void;
   /** Whether the row still has an unsettled steer in flight. */
@@ -75,6 +95,11 @@ export interface SteerCallbacksOptions {
   setMessages: Dispatch<SetStateAction<ClaudeMessage[]>>;
   /** Latest session id; a receipt for another session is ignored. */
   currentSessionIdRef: MutableRefObject<string | null>;
+  /**
+   * Latest provider; a settled row is only kept when the provider cannot show
+   * the outcome in the transcript itself.
+   */
+  currentProviderRef?: MutableRefObject<string>;
   streamingTurnIdRef?: MutableRefObject<number>;
   captureStreamingAssistantPatch?: () => (assistant: ClaudeMessage) => ClaudeMessage;
   /** Queue API, resolved through a ref because callbacks register once. */
@@ -121,6 +146,14 @@ interface SteerAttempt {
   rowId: string;
   /** Session the steer was dispatched under; receipts must name it. */
   sessionId: string;
+  /**
+   * Provider the steer was dispatched under.
+   *
+   * Captured per attempt so a steer is settled by the rules of the provider
+   * that received it, even if the user switches the provider tab before the
+   * receipt arrives.
+   */
+  provider: string;
   turnId: number;
   timer: ReturnType<typeof setTimeout> | null;
   /** Recovery copy of the queued row; kept until the session switches. */
@@ -323,15 +356,44 @@ export function registerSteerCallbacks(
   };
 
   /**
-   * Settle an attempt as delivered by the TTL backstop: the row stops
-   * dispatching but stays visible. Never requeues (R1-1).
+   * Whether a settled row stays visible in the queue for this attempt.
+   *
+   * Claude confirms the insertion in the transcript itself: the CLI folds the
+   * message into the turn and the history rewrite marks the persisted row, so
+   * the bubble carries the badge and a queue row would only repeat it. Codex
+   * has no such marker on its persisted row, so the queue row is the only
+   * place where the user can see what happened to a steered message.
+   *
+   * The provider is captured per attempt, so a steer dispatched under one
+   * provider is settled by that provider's rules even if the user switches
+   * the provider tab before the receipt arrives.
    */
-  const settleAttemptAsSteered = (attempt: SteerAttempt, keepRow = false): void => {
+  const keepsSettledRow = (attempt: SteerAttempt): boolean => attempt.provider === 'codex';
+
+  /**
+   * Settle an attempt the CLI never confirmed (the TTL or the turn-end
+   * backstop): the row stops dispatching but stays visible. Never requeues
+   * (R1-1).
+   *
+   * The message may still be on its way, so the row must not claim it was
+   * inserted. Codex keeps it with a neutral "sent, not confirmed" state;
+   * Claude drops the row as it always did.
+   */
+  const settleAttemptAsUnconfirmed = (attempt: SteerAttempt, keepRow = false): void => {
     if (attempt.status !== 'steering') return;
     attempt.status = 'steered';
-    attempt.removedBySteer = !keepRow;
     disarm(attempt);
-    if (!keepRow) options.steerQueueRef.current?.markSteered(attempt.rowId);
+    const queue = options.steerQueueRef.current;
+    if (keepsSettledRow(attempt)) {
+      // The row stays visible: it names its own outcome instead of vanishing.
+      // It was never removed, so a late authoritative receipt must not treat
+      // it as one that has to be restored.
+      queue?.markSteeredUnconfirmed(attempt.rowId);
+      attempt.removedBySteer = false;
+    } else if (!keepRow) {
+      queue?.removeSteeredRow(attempt.rowId);
+      attempt.removedBySteer = true;
+    }
     // The optimistic bubble must not keep saying "inserting into this turn…"
     // after a TTL / turn-end backstop settled the row. But this backstop is NOT
     // a delivery confirmation: the CLI may never have taken the message, so the
@@ -348,7 +410,7 @@ export function registerSteerCallbacks(
     attempt.timer = setTimeout(() => {
       attempt.timer = null;
       if (attempts.get(attempt.steerId) !== attempt) return;
-      settleAttemptAsSteered(attempt);
+      settleAttemptAsUnconfirmed(attempt);
     }, STEER_TTL_MS);
   };
 
@@ -368,6 +430,7 @@ export function registerSteerCallbacks(
       steerId,
       rowId: id,
       sessionId,
+      provider: options.currentProviderRef?.current ?? '',
       turnId: options.streamingTurnIdRef?.current ?? -1,
       timer: null,
       backup: cloneQueuedMessage(item),
@@ -425,7 +488,11 @@ export function registerSteerCallbacks(
       // Also retires the copy an unconfirmed delivery left in the queue.
       if (attempt.status !== 'steered' || queue?.peekQueuedMessage(attempt.rowId)) {
         attempt.status = 'steered';
-        queue?.markSteered(attempt.rowId);
+        // A confirmed insertion is the terminal state of this row. Codex keeps
+        // it visible so the user can see which queued message was inserted;
+        // Claude drops it because its transcript carries the badge itself.
+        if (keepsSettledRow(attempt)) queue?.markSteered(attempt.rowId);
+        else queue?.removeSteeredRow(attempt.rowId);
       }
       // The CLI folds a steer with the next tool result, so the assistant can
       // grow between dispatch and the fold. Re-anchor the bubble on the text
@@ -477,6 +544,11 @@ export function registerSteerCallbacks(
         queue?.restore(attempt.backup);
       }
       const reason = payload.reason || 'no_active_turn';
+      // The row itself names the refusal, so the user sees which message was
+      // refused and why — the toast alone disappears with the next action.
+      // Claude keeps its original behaviour: the row goes back to the queue
+      // untouched and only the toast names the refusal.
+      if (keepsSettledRow(attempt)) queue?.markSteeredRejected?.(attempt.rowId, reason);
       options.addToast(
         tRef.current(`chat.steer.rejected.${reason}`, {
           defaultValue: tRef.current('chat.steer.rejected.no_active_turn', {
@@ -495,7 +567,7 @@ export function registerSteerCallbacks(
       if (attempt.deliveryConfirmed || attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
       // Mark the row in place; restore (at the head) only if a backstop already removed it.
       const present = !!queue?.peekQueuedMessage(attempt.rowId);
-      settleAttemptAsSteered(attempt, present);
+      settleAttemptAsUnconfirmed(attempt, present);
       if (!present) queue?.restore(attempt.backup);
       queue?.markSteeredFailed(attempt.rowId);
       return;
@@ -518,7 +590,13 @@ export function registerSteerCallbacks(
       if (attempt.removedBySteer || queue?.peekQueuedMessage(attempt.rowId)) {
         queue?.restore(attempt.backup);
       }
-      queue?.markSteeredFailed(attempt.rowId);
+      // The reason names the failure on the row. Claude keeps its original
+      // behaviour: the failed row stays visible without a reason and only the
+      // toast explains it.
+      queue?.markSteeredFailed(
+        attempt.rowId,
+        keepsSettledRow(attempt) ? payload.reason : undefined,
+      );
       options.addToast(
         tRef.current('chat.steer.undelivered', {
           defaultValue: 'A steered message was not delivered. It stays in the queue so you can send it again.',
@@ -539,7 +617,7 @@ export function registerSteerCallbacks(
 
   const settleUnsettledAtStreamEnd = (): void => {
     for (const attempt of attempts.values()) {
-      settleAttemptAsSteered(attempt);
+      settleAttemptAsUnconfirmed(attempt);
     }
   };
 

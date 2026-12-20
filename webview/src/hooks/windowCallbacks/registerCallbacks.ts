@@ -159,6 +159,7 @@ export function registerWindowCallbacks(
       addToast: options.addToast,
       setMessages: options.setMessages,
       currentSessionIdRef: options.currentSessionIdRef,
+      currentProviderRef: options.currentProviderRef,
       streamingTurnIdRef: options.streamingTurnIdRef,
       captureStreamingAssistantPatch: options.captureStreamingAssistantPatch,
       steerQueueRef: options.steerQueueRef,

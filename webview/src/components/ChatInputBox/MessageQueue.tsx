@@ -41,6 +41,46 @@ const isQueuedRow = (item: QueuedMessage): boolean =>
   item.status === undefined || item.status === 'queued';
 
 /**
+ * The visible state of a steered row.
+ *
+ * Every steered row carries its own state, so a row steered second never
+ * inherits or loses the state of the row steered first: the label is derived
+ * from that row alone.
+ */
+function steerStateLabel(item: QueuedMessage, t: TFunction): string | null {
+  if (item.status === 'steering') {
+    return t('chat.queue.steering', { defaultValue: 'Inserting into this turn…' });
+  }
+  if (item.status === 'steered') {
+    return t('chat.queue.steered', { defaultValue: 'Inserted into this turn' });
+  }
+  if (item.status === 'steered-unconfirmed') {
+    // The CLI never confirmed this one, so the row must not claim it was
+    // inserted — it was sent, and the outcome is still unknown.
+    return t('chat.queue.steeredUnconfirmed', { defaultValue: 'Sent, not confirmed' });
+  }
+  if (item.status === 'steered-failed') {
+    return t('chat.queue.steeredFailed', { defaultValue: 'Not delivered' });
+  }
+  // A refused steer went back to the queue but keeps its reason, so the row
+  // still says why the insertion never happened.
+  if (item.steerReason && item.status === undefined) {
+    return t('chat.queue.steerRejected', { defaultValue: 'Insertion refused' });
+  }
+  return null;
+}
+
+/** The reason a steer attempt ended, already localized where possible. */
+function steerReasonLabel(item: QueuedMessage, t: TFunction): string | null {
+  if (!item.steerReason) return null;
+  const key = item.status === 'steered-failed'
+    ? `chat.steer.undeliveredReason.${item.steerReason}`
+    : `chat.steer.rejected.${item.steerReason}`;
+  const text = t(key, { defaultValue: '' });
+  return text ? String(text) : null;
+}
+
+/**
  * MessageQueue - Displays queued messages above input box
  * Shows numbered rows with a drag handle, message preview, send, edit and remove buttons.
  * Items render in reverse order so the next message to execute (queue[0]) is at the bottom.
@@ -155,6 +195,10 @@ export function MessageQueue({
         // (higher index) draws the insert line above the row and 'before' below it.
         const isDragOver = dragOverId === item.id;
         const queuedRow = isQueuedRow(item);
+        // Each row states its own steer outcome; a settled or in-flight row
+        // keeps it visible instead of looking like an untouched message.
+        const stateLabel = steerStateLabel(item, t);
+        const reasonLabel = steerReasonLabel(item, t);
         const itemClassName = [
           'message-queue-item',
           !queuedRow && `message-queue-item-${item.status}`,
@@ -183,6 +227,16 @@ export function MessageQueue({
             <span className="message-queue-content" title={item.content}>
               {item.content || item.attachments?.map(attachment => attachment.fileName).join(', ')}
             </span>
+            {stateLabel && (
+              <span
+                className={`message-queue-state message-queue-state-${item.status ?? 'rejected'}`}
+                data-queue-state={item.status ?? 'rejected'}
+                title={reasonLabel ?? stateLabel}
+              >
+                {stateLabel}
+                {reasonLabel ? ` · ${reasonLabel}` : ''}
+              </span>
+            )}
             {onSendNow && queuedRow && !item.dispatching && (
               <button
                 type="button"

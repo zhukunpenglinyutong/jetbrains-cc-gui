@@ -162,6 +162,9 @@
       "steerLabel": "将消息 {{position}} 插入当前回合",
       "steering": "正在插入本回合…",
       "steered": "已插入本回合",
+      "steeredFailed": "未送达",
+      "steeredUnconfirmed": "已发送，未确认",
+      "steerRejected": "插入被拒绝",
       "requeueNow": "重新放回队列",
       "requeueConfirm": "该消息可能已经执行过，重新放回队列可能导致重复执行。是否继续？",
       "steer": "插入当前回合",
@@ -174,6 +177,11 @@
       "badgeSteered": "已插入本回合",
       "badgePending": "正在插入本回合…",
       "undelivered": "插入的消息未送达，已留在队列中，方便你再次发送。",
+      "undeliveredReason": {
+        "turn_failed": "回合失败",
+        "cancelled": "回合已取消",
+        "deferred_to_next_turn": "已作为新一轮开始处理"
+      },
       "rejected": {
         "no_active_turn": "当前没有运行中的回合可供插入此消息。",
         "session_mismatch": "在插入此消息前会话已切换。",

@@ -139,6 +139,9 @@
       "steerLabel": "メッセージ {{position}} をターンに挿入",
       "steering": "このターンに挿入中…",
       "steered": "このターンに挿入済み",
+      "steeredFailed": "未到達",
+      "steeredUnconfirmed": "送信済み・未確認",
+      "steerRejected": "挿入は拒否されました",
       "requeueNow": "キューに戻す",
       "requeueConfirm": "このメッセージは既に実行された可能性があります。キューに戻すと二重に実行されるおそれがあります。続行しますか？",
       "steer": "実行中のターンに挿入",
@@ -151,6 +154,11 @@
       "badgeSteered": "このターンに挿入済み",
       "badgePending": "このターンに挿入中…",
       "undelivered": "挿入したメッセージは届きませんでした。再送できるようキューに残ります。",
+      "undeliveredReason": {
+        "turn_failed": "ターンが失敗しました",
+        "cancelled": "ターンがキャンセルされました",
+        "deferred_to_next_turn": "別のターンとして開始されました"
+      },
       "rejected": {
         "no_active_turn": "このメッセージを挿入できる実行中のターンがありません。",
         "session_mismatch": "挿入する前にセッションが切り替わりました。",

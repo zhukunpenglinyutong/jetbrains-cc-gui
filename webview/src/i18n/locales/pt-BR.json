@@ -141,6 +141,9 @@
       "steerLabel": "Inserir mensagem {{position}} no turno",
       "steering": "Inserindo neste turno…",
       "steered": "Inserido neste turno",
+      "steeredFailed": "Não entregue",
+      "steeredUnconfirmed": "Enviado, não confirmado",
+      "steerRejected": "Inserção recusada",
       "requeueNow": "Colocar de volta na fila",
       "requeueConfirm": "Esta mensagem pode já ter sido executada. Colocá-la de volta na fila pode executá-la uma segunda vez. Continuar?",
       "steer": "Inserir no turno em execução",
@@ -153,6 +156,11 @@
       "badgeSteered": "Inserido neste turno",
       "badgePending": "Inserindo neste turno…",
       "undelivered": "A mensagem inserida não foi entregue. Ela permanece na fila para você enviá-la de novo.",
+      "undeliveredReason": {
+        "turn_failed": "o turno falhou",
+        "cancelled": "o turno foi cancelado",
+        "deferred_to_next_turn": "começou como um turno separado"
+      },
       "rejected": {
         "no_active_turn": "Não há nenhum turno em execução para inserir esta mensagem.",
         "session_mismatch": "A sessão mudou antes que esta mensagem pudesse ser inserida.",
