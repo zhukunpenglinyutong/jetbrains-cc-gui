@@ -1198,7 +1198,7 @@ function endSideQuestion(runtime) {
 }
 
 function sideQuestionRuntimeBusyError() {
-  const error = new Error('The active Claude turn is using a different supplier, model, or project trust setting. Wait for the turn to finish or stop it before asking a side question.');
+  const error = new Error('The active Claude turn is using different settings. Wait for the turn to finish or stop it before asking a side question.');
   error.code = 'side_question_runtime_busy';
   return error;
 }
@@ -1235,12 +1235,16 @@ async function acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelI
   const settings = supplier?.settings ?? loadClaudeSettings();
   const { resolvedModelId } = resolveRequestModelState(modelId, settings?.env);
   const targetModel = resolvedModelId || modelId || null;
+  // setModel does not clear the effort of a previous selection. A change
+  // needs a fresh idle runtime, never a mutation of the active main turn.
+  const targetEffort = resolveReasoningEffort(safeParams) ?? null;
 
   const assertSelectionCompatible = (runtime) => {
     const runtimeModel = runtime.currentResolvedModel || runtime.currentModel || null;
     const modelMismatch = !!modelId && (targetModel || null) !== runtimeModel;
     if (!runtimeMatchesSupplier(runtime, supplier)
         || modelMismatch
+        || runtime.currentEffort !== targetEffort
         || shouldRecreateRuntimeForTrust(runtime, safeParams)) {
       throw sideQuestionRuntimeBusyError();
     }
@@ -1259,6 +1263,7 @@ async function acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelI
       return current;
     }
     if (shouldRecreateRuntimeForModel(current, modelId)
+        || current.currentEffort !== targetEffort
         || shouldRecreateRuntimeForTrust(current, safeParams)
         || !runtimeMatchesSupplier(current, supplier)) return null;
 

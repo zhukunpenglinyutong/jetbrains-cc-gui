@@ -26,7 +26,7 @@ import {
 } from '../../../utils/streamLifecycle';
 import {
   appendOptimisticMessageIfMissing,
-  endsAtCompactionMarkerOrResult,
+  hasCompactionInTurn,
   ensureStreamingAssistantInList,
   getRawUuid,
   getSteerIdOfMessage,
@@ -640,8 +640,9 @@ export function registerMessageCallbacks(
         if (options.currentProviderRef.current === 'claude') {
           if (streamingAtDispatch) {
             merged = reconcileCompactionRows(prev, merged, turnAtDispatch).rows;
-          } else if (tail.length && endsAtCompactionMarkerOrResult(merged)) {
-            // A marker or tool result can arrive after stop, before the persisted reply.
+          } else if (tail.length && (hasCompactionInTurn(prev) || hasCompactionInTurn(merged))) {
+            // The backend may still be persisting the pre-cut assistant when
+            // the webview has already rendered and stopped its continuation.
             merged = preserveLatestMessagesOnShrink(prev, merged, 'claude');
           }
         }

@@ -133,7 +133,8 @@ public class SideQuestionHandler extends BaseMessageHandler {
                     state.getSessionId(), state.getCwd(), text(request, "model"), state.getRuntimeSessionEpoch(),
                     state.getRuntimeSupplierId("claude"),
                     SessionSendService.resolveEffectivePermissionMode("claude", null, state.getPermissionMode()),
-                    SessionSendService.resolveEffectiveReasoningEffort("claude", null, state.getReasoningEffort()), streaming);
+                    SessionSendService.resolveEffectiveReasoningEffort("claude", text(request, "reasoningEffort"),
+                            state.getReasoningEffort()), streaming);
         }
         return context.getClaudeSDKBridge().askSideQuestion(params, current, cancelled);
     }

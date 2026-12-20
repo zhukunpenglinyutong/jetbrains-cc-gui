@@ -1293,6 +1293,28 @@ describe('preserveStreamingAssistantContent', () => {
 });
 
 describe('preserveLatestMessagesOnShrink', () => {
+  it.each(['uuid', 'clientMessageId', 'text'])('keeps repeated prompts distinct across a compacted replay by %s', key => {
+    const prompt = (id: string) => makeUserMsg('continue', key === 'text' ? {} : { raw: { [key]: id } });
+    const first = prompt('first');
+    const second = prompt('second');
+    const closed = makeAssistantMsg('before', { __turnId: 2, __compactClosed: true });
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const live = makeAssistantMsg('after', { __turnId: 2, isStreaming: true });
+    const local = [first, makeAssistantMsg('old'), second, closed, boundary, live];
+    const correction = [prompt('first'), makeAssistantMsg('old', { raw: { uuid: 'persisted' } })];
+    expect(reconcileCompactionRows(local, correction, 2).rows).toEqual([...correction, ...local.slice(2)]);
+    expect(reconcileCompactionRows(local, [first], 2).rows).toEqual(local);
+  });
+
+  it('does not graft an old compacted answer onto an unrelated prompt with the same text', () => {
+    const first = makeUserMsg('continue', { raw: { uuid: 'old' } });
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const local = [first, makeAssistantMsg('before'), boundary, makeAssistantMsg('after', { __turnId: 2 })];
+    const other = [makeUserMsg('continue', { raw: { uuid: 'other' } }), makeAssistantMsg('new')];
+    expect(reconcileCompactionRows(local, other, 2).rows).toEqual(other);
+    expect(preserveLatestMessagesOnShrink(local, other, 'claude')).toEqual(other);
+  });
+
   it('never copies a previous turn after an unnumbered compaction marker in a new prompt', () => {
     const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
     const previous = [makeUserMsg('Old'), boundary, makeAssistantMsg('Old answer', { __turnId: 1 })];

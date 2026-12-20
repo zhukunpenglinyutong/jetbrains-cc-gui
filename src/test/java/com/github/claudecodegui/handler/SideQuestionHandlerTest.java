@@ -39,6 +39,22 @@ public class SideQuestionHandlerTest {
     }
 
     @Test
+    public void sideQuestionCanDisableInheritedSessionEffort() throws Exception {
+        ClaudeSession active = session("A");
+        active.getState().setReasoningEffort("high");
+        context.setSession(active);
+        String payload = """
+                {"requestId":"r","sessionId":"A","runtimeSessionEpoch":"epoch-A","supplierId":"p1",
+                 "question":"Explain","model":"auto/glm","reasoningEffort":"disabled"}
+                """;
+        handler.handle("ask_side_question", payload);
+        bridge.called.get(5, TimeUnit.SECONDS);
+        bridge.answer.complete(new JsonObject());
+        assertNull(bridge.params.reasoningEffort());
+        assertEquals("high", active.getState().getReasoningEffort());
+    }
+
+    @Test
     public void rejectsMissingOrStaleBindingsBeforePassingHistoryToTheBridge() throws Exception {
         context.setSession(session("A"));
         for (String request : new String[] {REQUEST.replace("epoch-A", ""), REQUEST.replace("epoch-A", "old"),

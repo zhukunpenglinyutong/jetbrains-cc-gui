@@ -2945,6 +2945,60 @@ describe('useWindowCallbacks integration', () => {
       } as ClaudeMessage['raw'],
     });
 
+    it.each(['full', 'tail'] as const)('keeps a compacted turn when a %s replay ends at an earlier prompt', mode => {
+      const old: ClaudeMessage[] = [
+        { type: 'user', content: 'earlier', raw: { uuid: 'u-1' } },
+        record('a-1', 'old answer'),
+      ];
+      const history = [...old, { ...question, raw: { uuid: 'u-2' } }];
+      const result = startStream(history);
+      const prefix = [...history, record('a-2', 'before')];
+      act(() => {
+        window.onContentDelta!('before');
+        window.updateMessages!(JSON.stringify(prefix), 2);
+        vi.advanceTimersByTime(50);
+      });
+      act(() => window.onCompactionBoundary!());
+      act(() => {
+        window.updateMessages!(JSON.stringify([...prefix, boundary, summary]), 3);
+        vi.advanceTimersByTime(50);
+      });
+      renderDelta('after');
+      const expected = ['earlier', 'old answer', 'question', 'before', undefined, 'Summary', 'after'];
+      expect(result.current.map(row => row.content)).toEqual(expected);
+      act(() => {
+        sendSnapshot(mode, old, 1, 4);
+        vi.advanceTimersByTime(50);
+      });
+      expect(result.current.map(row => row.content)).toEqual(expected);
+    });
+
+    it.each(['full', 'tail'] as const)('keeps the final delta on a late %s update after stopping before the marker arrives', mode => {
+      const result = startWithReply();
+      act(() => window.onCompactionBoundary!());
+      renderDelta('after');
+      act(() => window.onStreamEnd!('3'));
+      const expected = ['question', 'before', 'after'];
+      expect(result.current.map(row => row.content)).toEqual(expected);
+      act(() => {
+        sendSnapshot(mode, [question, record('persisted', 'before')], 1, 3);
+        vi.advanceTimersByTime(50);
+      });
+      expect(result.current.map(row => row.content)).toEqual(expected);
+    });
+
+    it.each(['full', 'tail'] as const)('preserves the last restored fragment on a partial %s replay', mode => {
+      const { result } = renderStreamingCallbacks();
+      const prefix = [question, record('first', 'before'), boundary, summary, record('second', 'after')];
+      const rows = [...prefix, record('third', 'final')];
+      act(() => window.updateMessages!(JSON.stringify(rows), 1));
+      act(() => {
+        sendSnapshot(mode, prefix, 1, 2);
+        vi.advanceTimersByTime(50);
+      });
+      expect(result.current.map(row => row.content)).toEqual(rows.map(row => row.content));
+    });
+
     it.each(['full', 'prefix', 'tail'] as const)('replays a multi-row segment once on a %s update', mode => {
       const { result } = renderStreamingCallbacks();
       const prefix = [question, record('a', 'A'), record('b', 'B'), boundary, summary];

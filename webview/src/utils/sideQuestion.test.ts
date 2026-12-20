@@ -1,3 +1,4 @@
+import { setSessionClaudeModelMapping } from './claudeModelMapping';
 import { advanceTranscriptIdentity, noteTranscriptSessionId } from './sessionTransitionState';
 import {
   closeSideQuestion,
@@ -92,6 +93,18 @@ describe('side question store', () => {
     expect(getSideQuestionState().turns[0]).toMatchObject({ status: 'done', answer: 'first' });
     resolveSideQuestion('missing', { success: true, response: 'nope' });
     expect(getSideQuestionState().turns).toHaveLength(1);
+  });
+
+  it('disables inherited effort for a side question on a model without effort support', () => {
+    setSessionClaudeModelMapping({ modelCapabilities: 'auto/glm=-effort' });
+    try {
+      expect(submitSideQuestion('what is foo?', 'auto/glm')).toBe(true);
+      const first = (window.sendToJava as any).mock.calls[0][0] as string;
+      const payload = JSON.parse(first.substring('ask_side_question:'.length));
+      expect(payload.reasoningEffort).toBe('disabled');
+    } finally {
+      setSessionClaudeModelMapping(null);
+    }
   });
 
   it('sends side questions with side-only history and never uses the main send event', () => {

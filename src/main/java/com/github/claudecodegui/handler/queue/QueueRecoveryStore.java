@@ -29,12 +29,14 @@ import java.util.stream.Stream;
 /** Host-owned snapshots. A page owns only its record, so an empty new page cannot overwrite recovery data. */
 public final class QueueRecoveryStore {
     private static final long MAX_AGE = Duration.ofDays(7).toMillis();
+    private static final long SWEEP_INTERVAL = Duration.ofHours(1).toMillis();
     private static final long MAX_ATTACHMENT_BYTES = 32L * 1024 * 1024;
     private static final long MAX_SESSION_BYTES = 256L * 1024 * 1024;
     private static final long MAX_CACHE_BYTES = 512L * 1024 * 1024;
     private static final long MAX_MANIFEST_BYTES = 8L * 1024 * 1024;
     private final Path root;
     private final Clock clock;
+    private long nextSweepAt;
     private final Map<String, Lease> leases = new HashMap<>();
     private final Map<String, Long> retiredAt = new HashMap<>();
     private final Map<String, Set<String>> stagedBlobs = new HashMap<>();
@@ -81,15 +83,22 @@ public final class QueueRecoveryStore {
     public synchronized void release(String owner) {
         Lease lease = leases.remove(owner);
         stagedBlobs.remove(owner);
-        retiredAt.put(owner, clock.millis());
         if (lease != null) {
+            retiredAt.put(owner, clock.millis());
             try {
                 JsonObject document = read(lease.key());
-                JsonObject record = document.getAsJsonObject("owners").getAsJsonObject(owner);
+                JsonObject owners = document.getAsJsonObject("owners");
+                JsonObject record = owners.getAsJsonObject(owner);
                 if (record != null) {
-                    record.addProperty("savedAt", clock.millis());
+                    if (record.getAsJsonArray("items").isEmpty()) {
+                        owners.remove(owner);
+                    } else {
+                        record.addProperty("savedAt", clock.millis());
+                    }
                     save(lease.key(), document);
+                    sweepBlobsQuietly(lease.key(), document);
                 }
+                retiredAt.remove(owner);
             } catch (IOException error) {
                 // The last acknowledged snapshot remains available when a close-time timestamp cannot be updated.
             }
@@ -403,9 +412,37 @@ public final class QueueRecoveryStore {
             if (document.get("version").getAsInt() != 1 || !document.get("owners").isJsonObject()) {
                 throw failure("INVALID_SNAPSHOT");
             }
+            for (JsonElement value : document.getAsJsonObject("owners").asMap().values()) {
+                validateRecord(value.getAsJsonObject());
+            }
             return document;
         } catch (RuntimeException error) {
             throw failure("INVALID_SNAPSHOT");
+        }
+    }
+
+    // Validate the structure used by pruning and blob collection before
+    // either can modify a partially readable manifest.
+    private static void validateRecord(JsonObject record) throws IOException {
+        for (String field : new String[]{"revision", "savedAt"}) {
+            JsonElement value = record.get(field);
+            if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+                throw failure("INVALID_SNAPSHOT");
+            }
+            value.getAsBigDecimal().longValueExact();
+        }
+        if (!record.has("items") || !record.get("items").isJsonArray()) {
+            throw failure("INVALID_SNAPSHOT");
+        }
+        for (JsonElement value : record.getAsJsonArray("items")) {
+            JsonObject item = value.getAsJsonObject();
+            string(item, "id");
+            JsonElement attachments = item.get("attachments");
+            if (attachments != null && !attachments.isJsonNull()) {
+                for (JsonElement attachment : attachments.getAsJsonArray()) {
+                    string(attachment.getAsJsonObject(), "blob");
+                }
+            }
         }
     }
 
@@ -627,12 +664,26 @@ public final class QueueRecoveryStore {
     private void sweepBlobsQuietly(String key, JsonObject document) {
         try {
             sweepBlobs(key, document);
+            if (document.getAsJsonObject("owners").size() == 0) {
+                Path directory = directory(key);
+                // Only remove known files and empty directories, never an unexpected entry.
+                Files.deleteIfExists(directory.resolve("blobs"));
+                Files.deleteIfExists(directory.resolve("manifest.json"));
+                Files.deleteIfExists(directory);
+            }
         } catch (IOException error) {
             // Cleanup may be retried later; a committed manifest must still receive its success acknowledgement.
         }
     }
 
     private void collectExpired() throws IOException {
+        // The bound session is always pruned separately. Amortize the scan
+        // of other projects instead of repeating it on every tab switch.
+        long now = clock.millis();
+        if (now < nextSweepAt) {
+            return;
+        }
+        nextSweepAt = now + SWEEP_INTERVAL;
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }

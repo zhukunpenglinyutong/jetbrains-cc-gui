@@ -15,7 +15,7 @@ import {
   OMP_APPROVAL_DEFAULT,
   apply1MContextSuffix,
 } from '../components/ChatInputBox/types';
-import { claudeEffortSupport, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
+import { getAvailableReasoningLevels, reasoningEffortPayload, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
 import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent, CodexFastMode } from '../components/ChatInputBox/types';
 import { isOversizedReview, messageText } from '../utils/claudeMessageText';
 import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
@@ -56,18 +56,6 @@ function createContextUsageRequestId(): string {
     return crypto.randomUUID();
   }
   return `context-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function effortPayload(provider: string, model: string, effort: ReasoningEffort | undefined) {
-  // Gemini encodes the tier in the model slug. Claude omission inherits the
-  // session preference, so an explicit per-turn disable must survive the bridge.
-  if (provider === 'gemini') return {};
-  if (provider === 'claude') {
-    const support = claudeEffortSupport(model);
-    if (support === 'disabled') return { reasoningEffort: 'disabled' };
-    if (support === 'unknown') return {};
-  }
-  return { reasoningEffort: effort };
 }
 
 /**
@@ -445,7 +433,7 @@ export function useMessageSender({
         ? reasoningEffort
         : resolveCurrentReasoningLevel(reasoningEffort,
           getAvailableReasoningLevels(currentProvider, selectedModel, undefined, codexEfforts))?.id;
-    const reasoningEffortPayload = effortPayload(currentProvider, selectedModel, effectiveEffort);
+    const effortPayload = reasoningEffortPayload(currentProvider, selectedModel, effectiveEffort);
     // A reloaded page can still display the initial HTML value before Java
     // replays its settings. Omit the switch so that send uses the current tab value.
     const awaitingTabRecovery = window.__CCGUI_RECOVERY_RELOAD__ === true
@@ -461,7 +449,7 @@ export function useMessageSender({
         fileTags: fileTagsInfo,
         permissionMode: effectivePermissionMode,
         clientMessageId,
-        ...reasoningEffortPayload,
+        ...effortPayload,
         ...(currentProvider === 'claude' ? { claudeUltracode } : {}),
         ...(currentProvider === 'gemini' && !awaitingTabRecovery ? { geminiSandbox } : {}),
         ...(currentProvider === 'dsh' ? { dshPreset: dshPreset || '' } : {}),

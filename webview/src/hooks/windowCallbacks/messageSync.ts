@@ -696,8 +696,22 @@ export function reconcileCompactionRows(prev: ClaudeMessage[], rows: ClaudeMessa
   if (!afterCompaction && (!hasCompactionInTurn(rows, turnId) || hasUnmatchedOptimisticPrompt(prev, rows))) {
     return { rows, afterCompaction };
   }
-  const previous = compactionSegments(prev, findLatestConversationTurnStart(prev) + 1);
-  const incoming = compactionSegments(rows, findLatestConversationTurnStart(rows) + 1);
+  const localPrompt = findLatestConversationTurnStart(prev);
+  const prompt = findLatestConversationTurnStart(rows);
+  if (afterCompaction && localPrompt >= 0 && prompt >= 0) {
+    // Segment positions are relative to a prompt. A delayed prefix can end
+    // several turns before the live cut, even if both prompts say "continue".
+    const matched = findLocalPrompt(prev, rows[prompt], rows);
+    if (matched >= 0 && matched < localPrompt) {
+      let end = matched + 1;
+      while (end < localPrompt && getStreamingTurnRole(prev[end]) !== 'user') end++;
+      const prefix = preserveLatestMessagesOnShrink(prev.slice(0, end), rows, 'claude');
+      return { rows: prefix.concat(prev.slice(end)), afterCompaction };
+    }
+    if (matched < 0 && !rows[prompt].isOptimistic) return { rows, afterCompaction: false };
+  }
+  const previous = compactionSegments(prev, localPrompt + 1);
+  const incoming = compactionSegments(rows, prompt + 1);
   let next = rows;
   incoming.forEach((segment, index) => {
     const local = previous[index]?.assistants;
@@ -971,16 +985,19 @@ const countUserTexts = (list: ClaudeMessage[]): Map<string, number> => {
 const findLocalPrompt = (
   previous: ClaudeMessage[],
   prompt: ClaudeMessage,
-  snapshotCounts: Map<string, number>,
+  snapshot: ClaudeMessage[],
 ): number => {
   const raw = parseRawMessage(prompt.raw);
   if (prompt.isOptimistic || raw?.isCompactSummary) return -1;
+  const latest = findLatestConversationTurnStart(previous);
+  if (latest < 0) return -1;
+  if (sameUserIdentity(raw, parseRawMessage(previous[latest].raw))) return latest;
   const text = getUserMessageComparableContent(prompt);
-  let remaining = snapshotCounts.get(text) ?? 0;
+  let remaining = text ? countPromptTextsMatching(snapshot, text, raw, false) : 0;
   let byOccurrence = -1;
-  for (let i = 0; i < previous.length; i++) {
+  for (let i = 0; i <= latest; i++) {
     const candidate = previous[i];
-    if (candidate.type !== 'user' || isToolResultOnlyUserMessage(candidate)) continue;
+    if (getStreamingTurnRole(candidate) !== 'user' || getSteerIdOfMessage(candidate)) continue;
     const identity = sameUserIdentity(raw, parseRawMessage(candidate.raw));
     if (identity) return i;
     if (remaining === 0 || getUserMessageComparableContent(candidate) !== text) continue;
@@ -1147,10 +1164,13 @@ export const preserveLatestMessagesOnShrink = (
   if (!shorter && (provider !== 'claude'
       || (!hasCompactionInTurn(nextList) && !hasCompactionInTurn(prevList)))) return nextList;
 
-  const resultUserTextCounts = countUserTexts(nextList);
   const promptIndex = findLatestConversationTurnStart(nextList);
   const localPromptIndex = promptIndex < 0 ? -1
-    : findLocalPrompt(prevList, nextList[promptIndex], resultUserTextCounts);
+    : findLocalPrompt(prevList, nextList[promptIndex], nextList);
+  // A different prompt can legitimately have a shorter transcript. Its
+  // assistant must not inherit the previous prompt's cut or continuation.
+  if (provider === 'claude' && promptIndex >= 0 && localPromptIndex < 0
+      && !nextList[promptIndex].isOptimistic && hasCompactionInTurn(prevList)) return nextList;
   // A positional slice alone can start inside an already merged reply, or
   // at an earlier send with the same text as the missing one.
   let localStart = localPromptIndex + 1;
@@ -1189,7 +1209,7 @@ export const preserveLatestMessagesOnShrink = (
   // Restored replies have no turn stamp. The cut may be on either side of a summary-less boundary.
   const last = nextList[nextList.length - 1];
   const awaitingReply = localPromptIndex >= 0
-    && (last.type === 'user' || isCompactionRow(last) || isCompactionRow(preservedTail[0]))
+    && (compactEnd != null || last.type === 'user' || isCompactionRow(last) || isCompactionRow(preservedTail[0]))
     && preservedTail.some(msg => msg.type === 'assistant');
   if (provider !== 'codex' && !hasStreamingTail && !hasUserTail && !awaitingReply) {
     return result;
@@ -1198,6 +1218,7 @@ export const preserveLatestMessagesOnShrink = (
   // FIX: Filter out messages from preservedTail that nextList already contains,
   // to avoid duplicate display when a shorter snapshot (compact / background
   // reload) still carries its own copy of the tail turn.
+  const resultUserTextCounts = countUserTexts(nextList);
   const prevUserTextCounts = countUserTexts(prevList);
   const nextListAssistantTurnIds = new Set<number>();
   const nextListAssistantTexts = new Set<string>();

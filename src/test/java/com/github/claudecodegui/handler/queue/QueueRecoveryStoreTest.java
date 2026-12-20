@@ -28,6 +28,45 @@ public class QueueRecoveryStoreTest {
     private static final String KEY = QueueRecoveryStore.sessionKey("project", "codex", "session");
 
     @Test
+    public void missingItemsInAnotherProjectDoesNotPreventQueueBackup() throws Exception {
+        QueueRecoveryStore store = store();
+        String key = QueueRecoveryStore.sessionKey("other-project", "claude", "broken");
+        Path directory = Files.createDirectories(temporary.getRoot().toPath().resolve(key));
+        Files.writeString(directory.resolve("manifest.json"), """
+                {"version":1,"owners":{"previous":{"revision":1,"savedAt":123}}}
+                """);
+
+        String owner = store.bind(KEY, () -> true);
+        store.write(KEY, owner, 1, items("a"));
+        store.release(owner);
+        String next = store.bind(KEY, () -> true);
+        assertEquals(1, store.candidates(KEY, next).size());
+        assertEquals("INVALID_SNAPSHOT", assertThrows(IOException.class, () -> store.bind(key, () -> true)).getMessage());
+        assertTrue(Files.exists(directory.resolve("manifest.json")));
+    }
+
+    @Test
+    public void emptyQueuesAreRemovedOnReleaseAndGlobalSweepsAreThrottled() throws Exception {
+        Path root = temporary.getRoot().toPath();
+        Clock now = Clock.fixed(Instant.parse("2026-12-02T00:00:00Z"), ZoneOffset.UTC);
+        QueueRecoveryStore store = new QueueRecoveryStore(root, now);
+        String first = store.bind(KEY, () -> true);
+        Path unrelated = root.resolve(QueueRecoveryStore.sessionKey("other", "claude", "expired"));
+        Files.createDirectories(unrelated);
+        Files.writeString(unrelated.resolve("manifest.json"), """
+                {"version":1,"owners":{}}
+                """);
+        String second = store.bind(KEY, () -> true);
+        assertTrue("Another bind should not scan all sessions", Files.exists(unrelated));
+        store.release(first);
+        assertEquals(0, store.revision(KEY, second));
+        store.release(second);
+        assertFalse(Files.exists(root.resolve(KEY)));
+        new QueueRecoveryStore(root, now).bind(KEY, () -> true);
+        assertFalse("A fresh store should collect old empty directories", Files.exists(unrelated));
+    }
+
+    @Test
     public void newPageCannotEraseOldQueueAndRestoringTwiceKeepsOrderAndStableIds() throws Exception {
         QueueRecoveryStore store = store();
         String old = store.bind(KEY, () -> true);
@@ -181,9 +220,7 @@ public class QueueRecoveryStoreTest {
         store.write(provisionalKey, owner, 4, queue);
         store.migrate(owner, provisionalKey, KEY, () -> true);
         assertEquals(4, store.revision(KEY, owner));
-        try (var paths = Files.list(temporary.getRoot().toPath().resolve(provisionalKey).resolve("blobs"))) {
-            assertEquals(0, paths.count());
-        }
+        assertFalse(Files.exists(temporary.getRoot().toPath().resolve(provisionalKey)));
         store.release(owner);
         String current = store.bind(KEY, () -> true);
         assertEquals(queue, store.restore(KEY, current, 1, new JsonArray(), sources(owner), null));

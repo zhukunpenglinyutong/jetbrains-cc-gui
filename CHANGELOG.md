@@ -1,3 +1,25 @@
+##### **2026年12月20日（v0.7.1）**
+
+English
+
+- Recover pending messages and attachments when reopening a conversation. Messages whose delivery is uncertain require an explicit retry.
+- Ask Claude a side question with /btw and follow up in a separate panel. Side questions respect the selected model’s reasoning settings and stay out of the main conversation.
+- Keep Claude questions and replies in order across automatic context compaction, including when you stop a reply or receive a delayed history update.
+- Preserve selected file paths when editing queued messages or inserting instructions into a running Claude turn.
+- Keep streamed text, thinking and tool calls in order in Codex and Gemini. Mixed right-to-left and left-to-right chat text now follows each paragraph’s direction.
+- Remove empty queue backups and isolate damaged cache files so other projects can still save their queues.
+
+中文
+
+- 重新打开会话时，可以恢复待发送的消息和附件。发送状态不明确的消息需要手动确认重试。
+- 使用 /btw 向 Claude 旁问，在独立面板中继续追问。旁问遵循所选模型的推理设置，不会写入主对话。
+- Claude 自动压缩上下文后，即使中途停止生成或延迟收到历史记录，也能保留问题和分段回答的顺序，避免内容消失或重复。
+- 编辑排队消息或向正在执行的 Claude 任务插入指令时，保留所选文件的实际路径。
+- 修复 Codex 和 Gemini 流式回复中文字、思考和工具调用的顺序问题。混排不同书写方向的文字时，聊天区会按段落确定方向。
+- 自动清理空队列备份，隔离损坏的缓存文件，避免影响其他项目保存队列。
+
+---
+
 ##### **2026年12月16日（v0.7）**
 
 English:
