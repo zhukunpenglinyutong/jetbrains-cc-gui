@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { UIStateProvider, useUIState } from '../../../contexts/UIStateContext';
 import CommunitySection from './index';
 
 const openBrowser = vi.fn();
@@ -15,7 +16,7 @@ describe('CommunitySection chips', () => {
   beforeEach(() => openBrowser.mockReset());
 
   it('shows an instant label on hover instead of a delayed native title', async () => {
-    render(<CommunitySection addToast={vi.fn()} />);
+    render(<CommunitySection addToast={vi.fn()} />, { wrapper: UIStateProvider });
     const docs = screen.getByRole('link', { name: 'settings.socialDocs' });
     expect(docs.hasAttribute('title')).toBe(false);
 
@@ -29,7 +30,7 @@ describe('CommunitySection chips', () => {
   });
 
   it('opens every link chip in the system browser', () => {
-    render(<CommunitySection addToast={vi.fn()} />);
+    render(<CommunitySection addToast={vi.fn()} />, { wrapper: UIStateProvider });
     const expected: Record<string, string> = {
       'settings.socialGithub': 'https://github.com/zhukunpenglinyutong/idea-claude-code-gui',
       'settings.socialX': 'https://x.com/ZPeng31310',
@@ -43,5 +44,20 @@ describe('CommunitySection chips', () => {
       fireEvent.click(screen.getByRole('link', { name: label }));
       expect(openBrowser).toHaveBeenLastCalledWith(url);
     }
+  });
+
+  it('opens and closes version history without rerendering other UI state consumers', () => {
+    const rendered = vi.fn();
+    function OtherConsumer() {
+      useUIState();
+      rendered();
+      return null;
+    }
+    render(<><OtherConsumer /><CommunitySection addToast={vi.fn()} /></>, { wrapper: UIStateProvider });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.versionHistory' }));
+    expect(screen.getByText('changelog.title')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByText('changelog.title')).toBeNull();
+    expect(rendered).toHaveBeenCalledOnce();
   });
 });

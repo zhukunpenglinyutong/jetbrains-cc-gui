@@ -460,6 +460,22 @@ test('opening a chat never auto-opens release notes and the version tag still op
   await page.screenshot({ path: testInfo.outputPath('chat-without-release-notes.png') });
 });
 
+test('release notes recover from a failed history read and append the translation on scroll', async ({ page }) => {
+  await page.route('**/assets/changelog-history-*.json', route => route.abort(), { times: 1 });
+  await page.locator('.version-tag').click();
+  await page.keyboard.press('ArrowRight');
+  await page.locator('.changelog-body[role="alert"] button').click();
+  const body = page.locator('.changelog-body');
+  await expect(body.locator('.changelog-content').first()).toBeVisible();
+  await expect.poll(() => body.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.querySelectorAll('.changelog-divider').length;
+  }), { intervals: [50] }).toBe(1);
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.changelog-page-text')).toHaveText(/^1 \//);
+  expect(await body.evaluate(el => el.scrollTop)).toBe(0);
+});
+
 test('Enter sends once and a held key cannot submit the next draft', async ({ page }) => {
   const editable = page.locator('.input-editable');
   await editable.fill('first message');
