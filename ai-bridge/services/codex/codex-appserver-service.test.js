@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,9 +10,19 @@ import { fileURLToPath } from 'node:url';
 import { CodexAppServerClient, ClassifiedError } from './codex-appserver-client.js';
 import { CodexAppServerService } from './codex-appserver-service.js';
 import { ASYNC_QUESTION_DISMISSED } from './codex-async-questions.js';
+import { readCodexSteerIds, __testing as steerLedgerTesting } from './codex-steer-ledger.js';
 import { startPeerWithStreams, THREAD_ID, CHILD_THREAD_ID } from './testing/codex-stdio-peer.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+// Steer attempts are recorded in the shared steer ledger; keep the test run
+// out of the real ~/.codemoss directory.
+const steerLedgerBaseDir = mkdtempSync(join(tmpdir(), 'codex-steer-ledger-'));
+steerLedgerTesting.setBaseDir(steerLedgerBaseDir);
+after(() => {
+  steerLedgerTesting.setBaseDir(null);
+  rmSync(steerLedgerBaseDir, { recursive: true, force: true });
+});
 
 /**
  * In-process service + peer harness. Every test gets isolated streams and a
@@ -3361,6 +3371,10 @@ test('queue steering injects into the active turn and emits a terminal receipt',
     assert.equal(steers.length, 1);
     assert.equal(steers[0].expectedTurnId, operation.nativeTurnId);
     assert.equal(steers[0].input[0].text, 'Use B');
+    assert.equal(steers[0].clientUserMessageId, 'steer-attempt-1',
+      'the attempt id must reach Codex so the persisted row carries it back');
+    assert.equal((await readCodexSteerIds(operation.threadId)).has('steer-attempt-1'), true,
+      'the dispatched attempt must be recorded for the thread');
     assert.equal(eventsOf(events, 'steerResult').length, 0);
 
     peer.notify({ method: 'turn/completed', params: { threadId: operation.threadId,
