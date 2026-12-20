@@ -1,6 +1,7 @@
 package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
@@ -15,7 +16,7 @@ import java.util.function.Consumer;
  * Orchestrates one steer attempt for the bound session.
  *
  * <p>Holds the in-flight records keyed by the webview attempt id, dispatches to
- * {@link ClaudeSDKBridge#steerLive} and normalises the daemon answer through
+ * the provider bridge and normalises the daemon answer through
  * {@link SteerReceiptMapper} before publishing a receipt. The receipt is the
  * only thing that settles the webview row, so every exit path publishes one.
  *
@@ -29,8 +30,10 @@ public class SessionSteerService {
 
     /** Provider ids that can inject a steer into a live turn. */
     private static final String CLAUDE_PROVIDER = "claude";
+    private static final String CODEX_PROVIDER = "codex";
 
     private final ClaudeSDKBridge claudeSDKBridge;
+    private final CodexSDKBridge codexSDKBridge;
     private final Consumer<JsonObject> receiptSink;
 
     /** In-flight attempts by webview attempt id. */
@@ -54,7 +57,16 @@ public class SessionSteerService {
     }
 
     public SessionSteerService(ClaudeSDKBridge claudeSDKBridge, Consumer<JsonObject> receiptSink) {
+        this(claudeSDKBridge, null, receiptSink);
+    }
+
+    public SessionSteerService(
+            ClaudeSDKBridge claudeSDKBridge,
+            CodexSDKBridge codexSDKBridge,
+            Consumer<JsonObject> receiptSink
+    ) {
         this.claudeSDKBridge = claudeSDKBridge;
+        this.codexSDKBridge = codexSDKBridge;
         this.receiptSink = receiptSink;
     }
 
@@ -77,7 +89,7 @@ public class SessionSteerService {
             String text,
             List<ClaudeSession.Attachment> attachments
     ) {
-        if (!CLAUDE_PROVIDER.equals(provider)) {
+        if (!CLAUDE_PROVIDER.equals(provider) && !CODEX_PROVIDER.equals(provider)) {
             LOG.info("[SessionSteerService] Rejecting steer: provider=" + provider + " cannot steer");
             return CompletableFuture.completedFuture(
                     publish(rejected(sessionId, steerId, "unsupported_provider")));
@@ -86,9 +98,9 @@ public class SessionSteerService {
             return CompletableFuture.completedFuture(
                     publish(rejected(sessionId, steerId, "invalid_session")));
         }
-        if (claudeSDKBridge == null) {
-            // No provider bridge is wired (tests, or a session created without one).
-            LOG.info("[SessionSteerService] Rejecting steer: no Claude bridge");
+        boolean codex = CODEX_PROVIDER.equals(provider);
+        if ((!codex && claudeSDKBridge == null) || (codex && codexSDKBridge == null)) {
+            LOG.info("[SessionSteerService] Rejecting steer: no live bridge for " + provider);
             return CompletableFuture.completedFuture(
                     publish(rejected(sessionId, steerId, "runtime_closed")));
         }
@@ -105,8 +117,11 @@ public class SessionSteerService {
         }
 
         pending.put(steerId, new PendingSteer(steerId, sessionId, runtimeSessionEpoch));
-        CompletableFuture<JsonObject> dispatch = claudeSDKBridge.steerLive(
-                steerId, text, attachments, sessionId, runtimeSessionEpoch);
+        CompletableFuture<JsonObject> dispatch = codex
+                ? codexSDKBridge.steerLive(
+                        steerId, text, attachments, runtimeSessionEpoch, sessionId)
+                : claudeSDKBridge.steerLive(
+                        steerId, text, attachments, sessionId, runtimeSessionEpoch);
         if (dispatch == null) {
             pending.remove(steerId);
             return CompletableFuture.completedFuture(

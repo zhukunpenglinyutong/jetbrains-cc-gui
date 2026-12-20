@@ -4274,8 +4274,8 @@ describe('useWindowCallbacks integration', () => {
       ]);
     });
 
-    it('does not probe steer capabilities for non-Claude providers', () => {
-      renderHook(() => useWindowCallbacks(steerOptions({ currentProviderRef: { current: 'codex' } })));
+    it('does not probe steer capabilities for providers without steer support', () => {
+      renderHook(() => useWindowCallbacks(steerOptions({ currentProviderRef: { current: 'grok' } })));
 
       act(() => { window.onStreamStart?.(); });
 

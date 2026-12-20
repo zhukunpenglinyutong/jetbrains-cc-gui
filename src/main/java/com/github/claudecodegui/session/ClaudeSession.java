@@ -299,7 +299,7 @@ public class ClaudeSession {
         this.providerRouter = new SessionProviderRouter(
                 claudeSDKBridge, codexSDKBridge, cliBridges, this.grokSDKBridge, this.zcodeSDKBridge);
         this.steerService = new SessionSteerService(
-                claudeSDKBridge, callbackFacade::notifySteerReceipt);
+                claudeSDKBridge, codexSDKBridge, callbackFacade::notifySteerReceipt);
         this.sendService = new SessionSendService(
                 project,
                 state,
@@ -1385,8 +1385,9 @@ public class ClaudeSession {
     /**
      * Inject a queued message into the live turn of this session.
      *
-     * <p>Only Claude can steer; any other provider is refused before a dispatch
-     * so the webview row can return to the queue. The session id and epoch are
+     * <p>Only providers with a live steer bridge can accept this request;
+     * unsupported providers are refused before a dispatch so the webview row
+     * can return to the queue. The session id and epoch are
      * read here, under the bound state, rather than passed in by the handler.
      *
      * @param steerId     webview attempt id, echoed back unchanged
@@ -1428,7 +1429,7 @@ public class ClaudeSession {
             String payloadEpoch
     ) {
         String provider = state.getProvider();
-        if (!"claude".equals(provider)) {
+        if (!"claude".equals(provider) && !"codex".equals(provider)) {
             JsonObject receipt = new JsonObject();
             receipt.addProperty("steerId", steerId != null ? steerId : "");
             receipt.addProperty("sessionId", state.getSessionId() != null ? state.getSessionId() : "");
@@ -1483,13 +1484,19 @@ public class ClaudeSession {
      */
     public CompletableFuture<Void> requestSteerCapabilities() {
         String sessionId = state.getSessionId();
-        if (!"claude".equals(state.getProvider()) || claudeSDKBridge == null) {
-            // No Claude bridge means no live runtime to probe; advertising
-            // steer:true here would render a button every steer would then reject.
+        String provider = state.getProvider();
+        if (!"claude".equals(provider) && !"codex".equals(provider)) {
             publishSteerCapabilities(sessionId, false);
             return CompletableFuture.completedFuture(null);
         }
-        return claudeSDKBridge.getCapabilities(sessionId).handle((caps, error) -> {
+        CompletableFuture<JsonObject> probe = "claude".equals(provider)
+                ? (claudeSDKBridge != null
+                    ? claudeSDKBridge.getCapabilities(sessionId)
+                    : CompletableFuture.completedFuture(null))
+                : (codexSDKBridge != null
+                    ? codexSDKBridge.getCapabilities(sessionId)
+                    : CompletableFuture.completedFuture(null));
+        return probe.handle((caps, error) -> {
             // Read the field off the {"steer": ...} object: getAsJsonPrimitive()
             // on the object itself throws IllegalStateException, which silently
             // killed publishSteerCapabilities so an explicit steer:false never

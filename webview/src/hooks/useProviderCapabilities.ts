@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { sendBridgeEvent } from '../utils/bridge';
 
-/** Capabilities the live Claude runtime advertises for the current turn. */
+/** Capabilities the live provider runtime advertises for the current turn. */
 export interface ProviderCapabilities {
   /** Whether the runtime can inject a steer into the running turn. */
   steer: boolean;
@@ -29,7 +29,7 @@ export interface UseProviderCapabilitiesReturn {
  * Holds runtime provider capabilities advertised by the daemon.
  *
  * `capabilities.steer` comes only from `onSteerCapabilities`, which Java
- * produces from the `claude.getCapabilities` done result (design §2.1). Nothing
+ * produces from the provider daemon's capability result (design §2.1). Nothing
  * is cached across turns: a stale `steer:true` would render a button every
  * steer would then reject.
  */

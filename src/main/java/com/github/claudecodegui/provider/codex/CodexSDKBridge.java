@@ -28,6 +28,7 @@ import java.util.Set;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.UUID;
@@ -65,6 +66,23 @@ public class CodexSDKBridge extends BaseSDKBridge {
     private final String ownerScope;
     private final CodexInteractionRegistry interactionRegistry = new CodexInteractionRegistry();
     private final Set<String> answeringInteractions = ConcurrentHashMap.newKeySet();
+    private final java.util.List<DaemonBridge.DaemonEventListener> steerEventListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile java.util.function.Supplier<String> steerSessionIdResolver = () -> null;
+    private volatile java.util.function.Supplier<String> steerChannelIdResolver = () -> null;
+    private volatile java.util.function.Supplier<String> steerEpochResolver = () -> null;
+
+    public void setSteerSessionIdResolver(java.util.function.Supplier<String> resolver) {
+        this.steerSessionIdResolver = resolver != null ? resolver : () -> null;
+    }
+
+    public void setSteerChannelIdResolver(java.util.function.Supplier<String> resolver) {
+        this.steerChannelIdResolver = resolver != null ? resolver : () -> null;
+    }
+
+    public void setSteerEpochResolver(java.util.function.Supplier<String> resolver) {
+        this.steerEpochResolver = resolver != null ? resolver : () -> null;
+    }
 
     /** Executor for blocking daemon round-trips; never the common pool, never the UI thread. */
     public static java.util.concurrent.Executor codexControlExecutor() {
@@ -116,8 +134,46 @@ public class CodexSDKBridge extends BaseSDKBridge {
         this.daemonCoordinator.addDaemonEventListener(this::handleCodexDaemonEvent);
     }
 
+    /** Register a window-level listener for authoritative Codex steer receipts. */
+    public void addSteerEventListener(DaemonBridge.DaemonEventListener listener) {
+        if (listener != null && !steerEventListeners.contains(listener)) {
+            steerEventListeners.add(listener);
+        }
+    }
+
+    public void removeSteerEventListener(DaemonBridge.DaemonEventListener listener) {
+        if (listener != null) {
+            steerEventListeners.remove(listener);
+        }
+    }
+
     void handleCodexDaemonEvent(String event, JsonObject data) {
+        if ("steer_result".equals(event)) {
+            for (DaemonBridge.DaemonEventListener listener : steerEventListeners) {
+                listener.onDaemonEvent(event, data);
+            }
+            return;
+        }
         if (!"codex_event".equals(event) || data == null) {
+            return;
+        }
+        String kind = data.has("kind") && !data.get("kind").isJsonNull()
+                ? data.get("kind").getAsString() : "codex_event";
+        if ("steerResult".equals(kind)) {
+            JsonObject receipt = new JsonObject();
+            if (data.has("sessionId") && !data.get("sessionId").isJsonNull()) {
+                receipt.add("sessionId", data.get("sessionId"));
+            }
+            JsonObject payload = data.has("payload") && data.get("payload").isJsonObject()
+                    ? data.getAsJsonObject("payload") : new JsonObject();
+            for (String key : new String[]{"steerId", "status", "rowUuid", "atResult", "reason"}) {
+                if (payload.has(key) && !payload.get(key).isJsonNull()) {
+                    receipt.add(key, payload.get(key));
+                }
+            }
+            for (DaemonBridge.DaemonEventListener listener : steerEventListeners) {
+                listener.onDaemonEvent("steer_result", receipt);
+            }
             return;
         }
         String channelId = data.has("channelId") && !data.get("channelId").isJsonNull()
@@ -139,8 +195,6 @@ public class CodexSDKBridge extends BaseSDKBridge {
             LOG.debug("[Codex] Dropping stale event for channel=" + channelId);
             return;
         }
-        String kind = data.has("kind") && !data.get("kind").isJsonNull()
-                ? data.get("kind").getAsString() : "codex_event";
         String runtimeGeneration = data.has("runtimeGeneration")
                 && !data.get("runtimeGeneration").isJsonNull()
                 ? data.get("runtimeGeneration").getAsString() : null;
@@ -876,6 +930,184 @@ public class CodexSDKBridge extends BaseSDKBridge {
         // succeed; the page should explain instead of reopening the dialog.
         error.addProperty("retryable", false);
         return error;
+    }
+
+    /**
+     * Inject a queued message into Codex's active native turn. The daemon owns
+     * the live-turn gate; a missing daemon is a local reject, never a spawn.
+     *
+     * @param steerId     webview attempt id, echoed by the receipt
+     * @param text        user text already expanded by the webview
+     * @param sessionEpoch runtime epoch captured when the steer was clicked
+     * @param sessionId    webview session id used to attribute the receipt
+     * @return daemon result in the shared steer shape
+     */
+    public CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionEpoch,
+            String sessionId
+    ) {
+        DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
+        if (daemon == null || !daemon.isAlive()) {
+            return CompletableFuture.completedFuture(steerReject(steerId, "no_active_turn"));
+        }
+        JsonObject params = new JsonObject();
+        params.addProperty("steerId", steerId != null ? steerId : "");
+        params.addProperty("message", text != null ? text : "");
+        // The daemon keys the Codex runtime by channelId + the epoch the send
+        // path registered under (runtimeSessionEpochs), so steer must resolve
+        // that same epoch; the session-state epoch is a different generator and
+        // would miss the service (or land on a stale one after a thread switch).
+        String steerChannelId = safeChannelId(steerChannelIdResolver.get());
+        params.addProperty("channelId", steerChannelId);
+        String bridgeEpoch = this.runtimeSessionEpochs.get(steerChannelId);
+        String steerEpoch = bridgeEpoch != null ? bridgeEpoch
+                : (sessionEpoch != null && !sessionEpoch.isBlank()
+                        ? sessionEpoch : steerEpochResolver.get());
+        if (steerEpoch != null && !steerEpoch.isBlank()) {
+            params.addProperty("sessionEpoch", steerEpoch);
+        }
+        // Images are normalized to local paths on the Java side (same shape as
+        // codex.send); the daemon turns them into native localImage inputs.
+        JsonArray steerAttachments = buildCodexAttachments(attachments);
+        if (steerAttachments.size() > 0) {
+            params.add("attachments", steerAttachments);
+        }
+        // The daemon resolves the active turn from channelId + sessionEpoch;
+        // this id only attributes the terminal receipt to the webview session.
+        String receiptSessionId = sessionId != null && !sessionId.isBlank()
+                ? sessionId : steerSessionIdResolver.get();
+        if (receiptSessionId != null && !receiptSessionId.isBlank()) {
+            params.addProperty("sessionId", receiptSessionId);
+        }
+
+        CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
+        DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            @Override
+            public void onLine(String line) { }
+            @Override
+            public void onStderr(String text) { }
+            @Override
+            public void onResult(JsonObject response) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(resultOf(response));
+                }
+            }
+            @Override
+            public void onError(String error) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(steerReject(steerId, "runtime_closed"));
+                }
+            }
+            @Override
+            public void onComplete(boolean success) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(steerReject(steerId, "no_active_turn"));
+                }
+            }
+        };
+        try {
+            CompletableFuture<Boolean> sent = daemon.sendCommandToRunning("codex.steer", params, callback);
+            sent.exceptionally(error -> {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(steerReject(steerId, "runtime_closed"));
+                }
+                return false;
+            });
+        } catch (Exception error) {
+            return CompletableFuture.completedFuture(steerReject(steerId, "runtime_closed"));
+        }
+        return resultFuture.orTimeout(10, TimeUnit.SECONDS)
+                .exceptionally(error -> steerReject(steerId, "runtime_closed"));
+    }
+
+    /** Probe the daemon for a live Codex turn that can accept a steer. */
+    public CompletableFuture<JsonObject> getCapabilities(String sessionId) {
+        DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
+        if (daemon == null || !daemon.isAlive()) {
+            return CompletableFuture.completedFuture(capabilities(false));
+        }
+        JsonObject params = new JsonObject();
+        String probeSessionId = sessionId != null && !sessionId.isEmpty()
+                ? sessionId : steerSessionIdResolver.get();
+        if (probeSessionId != null && !probeSessionId.isEmpty()) {
+            params.addProperty("sessionId", probeSessionId);
+        }
+        // Same routing key as codex.send / codex.steer: the bridge-owned epoch
+        // for this channel, never the session-state epoch.
+        String channelId = safeChannelId(steerChannelIdResolver.get());
+        params.addProperty("channelId", channelId);
+        String bridgeEpoch = this.runtimeSessionEpochs.get(channelId);
+        String epoch = bridgeEpoch != null ? bridgeEpoch : steerEpochResolver.get();
+        if (epoch != null && !epoch.isBlank()) {
+            params.addProperty("sessionEpoch", epoch);
+        }
+        CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
+        DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            @Override
+            public void onLine(String line) { }
+            @Override
+            public void onStderr(String text) { }
+            @Override
+            public void onResult(JsonObject response) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(capabilities(readSteerCapability(resultOf(response))));
+                }
+            }
+            @Override
+            public void onError(String error) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(capabilities(false));
+                }
+            }
+            @Override
+            public void onComplete(boolean success) {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(capabilities(false));
+                }
+            }
+        };
+        try {
+            CompletableFuture<Boolean> sent = daemon.sendCommandToRunning("codex.getCapabilities", params, callback);
+            sent.exceptionally(error -> {
+                if (!resultFuture.isDone()) {
+                    resultFuture.complete(capabilities(false));
+                }
+                return false;
+            });
+        } catch (Exception error) {
+            return CompletableFuture.completedFuture(capabilities(false));
+        }
+        return resultFuture.orTimeout(10, TimeUnit.SECONDS)
+                .exceptionally(error -> capabilities(false));
+    }
+
+    private static JsonObject resultOf(JsonObject response) {
+        return response != null && response.has("result") && response.get("result").isJsonObject()
+                ? response.getAsJsonObject("result") : new JsonObject();
+    }
+
+    private static boolean readSteerCapability(JsonObject result) {
+        return result != null && result.has("steer") && !result.get("steer").isJsonNull()
+                && result.get("steer").isJsonPrimitive()
+                && result.get("steer").getAsJsonPrimitive().isBoolean()
+                && result.get("steer").getAsJsonPrimitive().getAsBoolean();
+    }
+
+    private static JsonObject capabilities(boolean steer) {
+        JsonObject caps = new JsonObject();
+        caps.addProperty("steer", steer);
+        return caps;
+    }
+
+    private static JsonObject steerReject(String steerId, String reason) {
+        JsonObject reject = new JsonObject();
+        reject.addProperty("accepted", false);
+        reject.addProperty("steerId", steerId != null ? steerId : "");
+        reject.addProperty("reason", reason);
+        return reject;
     }
 
     /**

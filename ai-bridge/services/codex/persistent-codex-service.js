@@ -932,6 +932,66 @@ function serviceAwaitingReply(stdinData) {
   return service;
 }
 
+/** Control operation (bypasses queue): inject a message into the active turn. */
+export async function codexSteerPersistent(stdinData) {
+  const service = getServiceOrNull(stdinData);
+  if (!service) {
+    throw interactionNotPending('codex runtime is not connected for this session');
+  }
+  const steerUuid = typeof stdinData?.steerUuid === 'string' && stdinData.steerUuid.trim()
+    ? stdinData.steerUuid.trim() : `steer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const steerKey = typeof stdinData?.steerId === 'string' && stdinData.steerId.trim()
+    ? stdinData.steerId.trim() : steerUuid;
+  const attachments = Array.isArray(stdinData?.attachments)
+    ? stdinData.attachments.filter(attachment => attachment?.path).map(attachment => ({
+        type: 'localImage',
+        path: attachment.path,
+      }))
+    : [];
+  let steered;
+  try {
+    steered = await service.steerActiveTurn({
+      threadId: typeof stdinData?.threadId === 'string' ? stdinData.threadId.trim() : '',
+      turnId: typeof stdinData?.turnId === 'string' ? stdinData.turnId.trim() : '',
+      text: stdinData?.message,
+      attachments,
+      steerUuid: steerKey,
+      sessionId: stdinData?.sessionId,
+    });
+  } catch (error) {
+    // A written-but-unconfirmed turn/steer may still be accepted. Like Claude,
+    // report a conservative accept so the row stays pending instead of being
+    // requeued and possibly running twice.
+    if (error?.code === 'RPC_TIMEOUT' && error.phase !== 'notWritten') {
+      return {
+        accepted: true,
+        steerId: stdinData?.steerId || '',
+        steerUuid: steerKey,
+        deliveryUnconfirmed: true,
+      };
+    }
+    throw error;
+  }
+  if (!steered) {
+    throw interactionNotPending('Codex has no active turn that can accept a steer');
+  }
+  // Terminal delivery is reported by the native turn's operationDone event;
+  // the accepted done line only means `turn/steer` took the message. The
+  // returned id is the receipt key actually stored for this attempt.
+  return { accepted: true, steerId: stdinData?.steerId || '', steerUuid: steerKey };
+}
+
+/** Capability probe (bypasses queue): only an active native turn can steer. */
+export function codexGetCapabilities(stdinData) {
+  const service = getServiceOrNull(stdinData);
+  return {
+    steer: !!(service && service.canSteerActiveTurn({
+      threadId: typeof stdinData?.threadId === 'string' ? stdinData.threadId.trim() : '',
+      turnId: typeof stdinData?.turnId === 'string' ? stdinData.turnId.trim() : '',
+    })),
+  };
+}
+
 /** Control operation (bypasses queue): reply to a native interaction. */
 export async function codexRespondInteractionPersistent(stdinData) {
   const service = serviceAwaitingReply(stdinData);
