@@ -125,6 +125,23 @@ export async function hasSteer(sessionId, sourceUuid) {
   return records.some((item) => item.steerUuid === sourceUuid);
 }
 
+/**
+ * Every recorded steer uuid of a session, oldest first.
+ *
+ * A reader that recognises several ids in one pass reads the ledger once
+ * instead of calling `hasSteer` per candidate, which would re-read the file
+ * for every row it checks.
+ *
+ * @param {string} sessionId - Owning session.
+ * @returns {Promise<string[]>}
+ */
+export async function listSteerUuids(sessionId) {
+  const records = await readRecords(sessionId);
+  return records
+    .map((record) => record.steerUuid)
+    .filter((steerUuid) => typeof steerUuid === 'string' && steerUuid);
+}
+
 /** Remove a session's ledger file when the session history is deleted. */
 export async function deleteSteerLedger(sessionId) {
   await withSessionLock(sessionId, () => rm(ledgerFilePath(sessionId), { force: true }));

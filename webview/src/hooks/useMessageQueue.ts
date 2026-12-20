@@ -7,10 +7,19 @@ import type { QuoteSnapshot } from '../components/ChatInputBox/utils/quoteRegist
  * Delivery state of a queued row.
  * - `queued` waits for the idle dispatcher (absent means `queued`).
  * - `steering` is already injected into the live turn and waits for a receipt.
- * - `steered` was settled as delivered by a fold or the turn-end backstop.
+ * - `steered` was confirmed as inserted into the live turn.
+ * - `steered-unconfirmed` was sent, but the CLI never confirmed the insertion.
  * - `steered-failed` was authoritatively not delivered; it never auto-sends.
+ *
+ * Every steered row keeps its own state: the row a user steered first never
+ * hides or steals the state of a row steered after it.
  */
-export type QueuedMessageStatus = 'queued' | 'steering' | 'steered' | 'steered-failed';
+export type QueuedMessageStatus =
+  | 'queued'
+  | 'steering'
+  | 'steered'
+  | 'steered-unconfirmed'
+  | 'steered-failed';
 
 export interface QueuedMessage {
   id: string;
@@ -27,6 +36,14 @@ export interface QueuedMessage {
    * Only `queued` (and absent) rows are handed to the idle dispatcher.
    */
   status?: QueuedMessageStatus;
+  /**
+   * Why the last steer attempt on this row ended the way it did.
+   *
+   * Set for `steered-failed` (not delivered) and `steered-rejected` (refused
+   * before injection) so the row can name the reason instead of only
+   * colouring its border.
+   */
+  steerReason?: string;
 }
 
 /** Readiness can unblock a send. A bridge refusal needs an explicit retry. */
@@ -63,10 +80,39 @@ export interface UseMessageQueueReturn {
   reorder: (orderedIds: string[]) => void;
   /** Mark a row as injected into the live turn and waiting for a receipt */
   markSteering: (id: string) => void;
-  /** Settle a row as delivered (fold or turn-end backstop); it never auto-sends */
+  /**
+   * Settle a row as confirmed inserted into the live turn; it never auto-sends.
+   *
+   * The row stays visible so the user can see that this queued message was
+   * inserted. A provider that shows the outcome in the transcript itself
+   * (Claude) drops the row instead; see `removeSteeredRow`.
+   */
   markSteered: (id: string) => void;
+  /**
+   * Settle a row as sent but not confirmed (TTL or turn-end backstop).
+   *
+   * The CLI may still hold the message, so the row must not claim it was
+   * inserted. It stays visible and never auto-sends.
+   */
+  markSteeredUnconfirmed: (id: string) => void;
   /** Settle a row as authoritatively not delivered; it never auto-sends */
-  markSteeredFailed: (id: string) => void;
+  markSteeredFailed: (id: string, reason?: string) => void;
+  /**
+   * Settle a row as refused before injection.
+   *
+   * The row goes back to the queue so it can be sent again — the CLI never took
+   * it — but it keeps the refusal reason, so the row can say why instead of
+   * silently looking like an untouched message.
+   */
+  markSteeredRejected: (id: string, reason?: string) => void;
+  /**
+   * Drop a settled row from the queue entirely.
+   *
+   * Providers that confirm an insertion in the transcript itself (Claude) do
+   * not need the queue row any more: the message lives in the conversation and
+   * carries its own badge there.
+   */
+  removeSteeredRow: (id: string) => void;
   /**
    * Turn a `steered-failed` row back into `queued` in place (same id, quotes
    * and attachments). Any other status is left untouched.
@@ -87,10 +133,16 @@ export interface UseMessageQueueReturn {
   hasQueuedMessages: boolean;
 }
 
-/** Copy of the item with no `status`, i.e. back to the default `queued` state. */
+/**
+ * Copy of the item with no `status`, i.e. back to the default `queued` state.
+ *
+ * The previous steer outcome is dropped as well: a row that returns to the
+ * queue must not keep the reason of an attempt that never happened.
+ */
 function withoutStatus(item: QueuedMessage): QueuedMessage {
   const next = { ...item };
   delete next.status;
+  delete next.steerReason;
   return next;
 }
 
@@ -249,33 +301,93 @@ export function useMessageQueue({
     commitQueue(applyQueueOrder(queueRef.current, orderedIds, fixedIds));
   }, [commitQueue]);
 
-  /** Change one row's status in place, leaving the rest of the queue untouched. */
-  const setStatus = useCallback((id: string, status: QueuedMessageStatus) => {
+  /**
+   * Change one row's status in place, leaving the rest of the queue untouched.
+   *
+   * `reason` records why a steer attempt ended the way it did; a status
+   * without a reason clears the previous one.
+   */
+  const setStatus = useCallback((id: string, status: QueuedMessageStatus, reason?: string) => {
     let changed = false;
     const next = queueRef.current.map(item => {
       if (item.id !== id) return item;
       changed = true;
-      return { ...item, status };
+      const updated = { ...item, status };
+      if (reason) updated.steerReason = reason;
+      else delete updated.steerReason;
+      return updated;
     });
     if (changed) commitQueue(next);
   }, [commitQueue]);
 
-  /** A steer was injected into the live turn; the row waits for a receipt. */
+  /**
+   * A steer was injected into the live turn; the row waits for a receipt.
+   *
+   * The previous attempt's reason is dropped: the row is in flight again, so
+   * the old outcome no longer describes it.
+   */
   const markSteering = useCallback((id: string) => setStatus(id, 'steering'), [setStatus]);
 
   /**
-   * Delivered: a fold or the turn-end backstop settled it. The CLI has already
-   * consumed the message and it lives in the conversation, so drop the queue
-   * row entirely — a dead "steered" row is just clutter. The steer layer keeps
+   * Confirmed inserted: a fold receipt settled it.
+   *
+   * The row stays in the queue and shows "Inserted into this turn". Dropping it
+   * silently left the user with no terminal marker for that message: the
+   * queue shrank and nothing said what happened to it. The steer layer keeps
    * its own backup for a late authoritative `undelivered`, which can re-insert
    * the row if delivery turns out to have failed after all.
    */
-  const markSteered = useCallback((id: string) => {
-    commitQueue(queueRef.current.filter(item => item.id !== id));
+  const markSteered = useCallback((id: string) => setStatus(id, 'steered'), [setStatus]);
+
+  /**
+   * Sent but not confirmed: the TTL or the turn-end backstop settled it.
+   *
+   * The CLI may still be holding the message, so this is deliberately NOT the
+   * confirmed `steered` state: claiming an insertion nobody confirmed would
+   * be a false terminal marker. The row stays visible, never auto-sends and
+   * says so.
+   */
+  const markSteeredUnconfirmed = useCallback(
+    (id: string) => setStatus(id, 'steered-unconfirmed'),
+    [setStatus],
+  );
+
+  /**
+   * Authoritatively not delivered: visible, never auto-sends, user may requeue.
+   *
+   * The reason travels with the row so the row can name it.
+   */
+  const markSteeredFailed = useCallback((id: string, reason?: string) => {
+    setStatus(id, 'steered-failed', reason);
+  }, [setStatus]);
+
+  /**
+   * Refused before injection: the row goes back to `queued` so the dispatcher
+   * can send it later, and it keeps the refusal reason so the row can say why
+   * the insertion never happened.
+   */
+  const markSteeredRejected = useCallback((id: string, reason?: string) => {
+    let changed = false;
+    const next = queueRef.current.map(item => {
+      if (item.id !== id) return item;
+      changed = true;
+      const restored = withoutStatus(item);
+      if (reason) restored.steerReason = reason;
+      else delete restored.steerReason;
+      return restored;
+    });
+    if (changed) commitQueue(next);
   }, [commitQueue]);
 
-  /** Authoritatively not delivered: visible, never auto-sends, user may requeue. */
-  const markSteeredFailed = useCallback((id: string) => setStatus(id, 'steered-failed'), [setStatus]);
+  /**
+   * Drop a settled row from the queue entirely.
+   *
+   * This is the settled-row counterpart of `markSteered`: the message is
+   * already in the conversation, so the queue has nothing left to show.
+   */
+  const removeSteeredRow = useCallback((id: string) => {
+    commitQueue(queueRef.current.filter(item => item.id !== id));
+  }, [commitQueue]);
 
   /**
    * Turn a `steered-failed` row back into `queued` in place. The id, quotes and
@@ -287,7 +399,9 @@ export function useMessageQueue({
     const next = queueRef.current.map(item => {
       if (item.id !== id || item.status !== 'steered-failed') return item;
       changed = true;
-      return withoutStatus(item);
+      const cleared = withoutStatus(item);
+      delete cleared.steerReason;
+      return cleared;
     });
     if (changed) commitQueue(next);
   }, [commitQueue]);
@@ -386,7 +500,10 @@ export function useMessageQueue({
     reorder,
     markSteering,
     markSteered,
+    markSteeredUnconfirmed,
     markSteeredFailed,
+    markSteeredRejected,
+    removeSteeredRow,
     requeue,
     restore,
     isSteering,

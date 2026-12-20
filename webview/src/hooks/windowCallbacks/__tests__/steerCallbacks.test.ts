@@ -30,12 +30,19 @@ function renderSteer(options: {
   steerOutcome?: 'started' | 'blocked' | 'handled';
   sessionId?: string | null;
   translate?: TFunction;
+  /**
+   * Provider the steer runs under. It decides whether a settled row stays
+   * visible: Codex keeps it (its transcript carries no steer marker), Claude
+   * drops it (the transcript badge is the record).
+   */
+  provider?: string;
 } = {}) {
   const addToast = vi.fn();
   const folded: SteerFoldedInfo[] = [];
   const queueRef = ref<SteerQueueApi | null>(null);
   const senderRef = ref<SteerSenderApi | null>(null);
   const sessionRef = ref<string | null>(options.sessionId === undefined ? 'session-a' : options.sessionId);
+  const providerRef = ref<string>(options.provider ?? 'claude');
 
   const hook = renderHook(() => {
     const [messages, setMessages] = useState<ClaudeMessage[]>([]);
@@ -56,6 +63,7 @@ function renderSteer(options: {
     addToast,
     setMessages: hook.result.current.setMessages,
     currentSessionIdRef: sessionRef,
+    currentProviderRef: providerRef,
     steerQueueRef: queueRef,
     steerSenderRef: senderRef,
     onSteerFolded: info => folded.push(info),
@@ -413,8 +421,227 @@ describe('steerCallbacks state machine', () => {
     act(() => { hook.result.current.setLoading(false); });
 
     expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued', undefined);
-    // A delivered steer row is removed; only steering / failed rows remain.
-    expect(hook.result.current.queue.queue.map(item => item.content)).toEqual(['steering', 'failed']);
+    // A delivered steer row keeps its terminal state and is never dispatched.
+    expect(hook.result.current.queue.queue.map(item => item.content)).toEqual([
+      'steering', 'steered', 'failed',
+    ]);
+  });
+
+  it('gives every steered row its own steering state', () => {
+    // Three messages steered into the same turn: each row carries its own
+    // state, so the last one never hides the first.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let ids: string[] = [];
+    act(() => {
+      ids = [
+        hook.result.current.queue.enqueue('first'),
+        hook.result.current.queue.enqueue('second'),
+        hook.result.current.queue.enqueue('third'),
+      ];
+    });
+    act(() => {
+      for (const id of ids) expect(harness.steer.handleSteerFromQueue(id)).toBe('started');
+    });
+
+    // Every row is in flight on its own, and every bubble carries its own id.
+    expect(hook.result.current.queue.queue.map(item => item.status)).toEqual([
+      'steering', 'steering', 'steering',
+    ]);
+    expect(hook.result.current.messages).toHaveLength(3);
+    const steerIds = harness.sender.steerMessage.mock.calls.map(call => (call[1] as { steerId: string }).steerId);
+    expect(new Set(steerIds).size).toBe(3);
+  });
+
+  it('settles each steered row on its own receipt', () => {
+    // A fold for the second row must not settle the first or the third.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let ids: string[] = [];
+    act(() => {
+      ids = [
+        hook.result.current.queue.enqueue('first'),
+        hook.result.current.queue.enqueue('second'),
+        hook.result.current.queue.enqueue('third'),
+      ];
+    });
+    act(() => {
+      for (const id of ids) harness.steer.handleSteerFromQueue(id);
+    });
+    const secondSteerId = (harness.sender.steerMessage.mock.calls[1][1] as { steerId: string }).steerId;
+
+    receipt({ steerId: secondSteerId, sessionId: 'session-a', status: 'folded' });
+
+    // Only the second row reached its terminal state.
+    expect(hook.result.current.queue.queue.map(item => item.status)).toEqual([
+      'steering', 'steered', 'steering',
+    ]);
+  });
+
+  it('keeps a settled Codex row visible with its terminal state', () => {
+    // Codex has no steer marker on its persisted row, so the queue row is the
+    // only place that says the message was inserted.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('inserted'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'folded' });
+
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered');
+    expect(hook.result.current.queue.queue).toHaveLength(1);
+  });
+
+  it('drops a settled Claude row because its transcript carries the badge', () => {
+    // Claude confirms the insertion in the transcript itself, so the queue row
+    // has nothing left to show.
+    const { harness, hook } = renderSteer({ provider: 'claude' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('inserted'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'folded' });
+
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+  });
+
+  it('marks a Codex row unconfirmed even when the row is still present', () => {
+    // The transport was disposed while the row was still queued: the row must
+    // name its outcome instead of staying in flight forever.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('disposed'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'undelivered', reason: 'cancel_refused_disposed' });
+
+    const row = hook.result.current.queue.queue.find(item => item.id === id);
+    expect(row?.status).toBe('steered-failed');
+    // The row was never removed, so it must not be restored from the backup.
+    expect(hook.result.current.queue.queue).toHaveLength(1);
+  });
+
+  it('marks an unconfirmed Codex steer as sent rather than inserted', () => {
+    // The TTL backstop only means the CLI never answered. Claiming an
+    // insertion nobody confirmed would be a false terminal marker.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('unconfirmed'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
+
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
+    // The bubble is neutral too: sent, but not confirmed.
+    expect(hook.result.current.messages[0].steerUnconfirmed).toBe(true);
+  });
+
+  it('marks a Codex row unconfirmed when the turn ends before a receipt', () => {
+    // The turn ended and the CLI never confirmed the insertion. The row must
+    // not claim it was inserted.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('turn ended'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+
+    act(() => { harness.steer.settleUnsettledAtStreamEnd(); });
+
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
+    expect(hook.result.current.queue.queue).toHaveLength(1);
+  });
+
+  it('lets a late fold upgrade an unconfirmed row to confirmed', () => {
+    // The backstop is not the last word: a real fold receipt still arrives.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('late fold'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
+
+    receipt({ steerId, sessionId: 'session-a', status: 'folded' });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered');
+  });
+
+  it('names the reason a steer was refused on the row', () => {
+    // The toast alone disappears with the next action; the row names it.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('refused'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'no_active_turn' });
+
+    const row = hook.result.current.queue.queue.find(item => item.id === id);
+    expect(row?.steerReason).toBe('no_active_turn');
+    // The row stays sendable: the CLI never took it.
+    expect(row?.status).toBeUndefined();
+  });
+
+  it('names the reason a steer was not delivered on the row', () => {
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('not delivered'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'undelivered', reason: 'turn_failed' });
+
+    const row = hook.result.current.queue.queue.find(item => item.id === id);
+    expect(row?.status).toBe('steered-failed');
+    expect(row?.steerReason).toBe('turn_failed');
+  });
+
+  it('keeps the Claude undelivered row free of a reason', () => {
+    // Claude keeps its original behaviour: the failed row stays visible and
+    // only the toast explains the failure.
+    const { harness, hook } = renderSteer({ provider: 'claude' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('not delivered'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'undelivered', reason: 'turn_failed' });
+
+    const row = hook.result.current.queue.queue.find(item => item.id === id);
+    expect(row?.status).toBe('steered-failed');
+    expect(row?.steerReason).toBeUndefined();
+  });
+
+  it('settles a steer by the provider that received it, not the current one', () => {
+    // The user can switch the provider tab while a steer is in flight. The
+    // attempt must still be settled by the rules of the provider that took
+    // it, so a Codex steer keeps its row even if the tab moved to Claude.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('switched tab'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'folded' });
+
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered');
+  });
+
+  it('keeps the Claude refusal reason off the queue row', () => {
+    // Claude keeps its original behaviour: the row goes back to the queue
+    // untouched and only the toast names the refusal.
+    const { harness, hook } = renderSteer({ provider: 'claude' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('refused'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'no_active_turn' });
+
+    const row = hook.result.current.queue.queue.find(item => item.id === id);
+    expect(row?.status).toBeUndefined();
+    expect(row?.steerReason).toBeUndefined();
   });
 
   it('restores the row and retracts the bubble when the sender refuses the steer', () => {
