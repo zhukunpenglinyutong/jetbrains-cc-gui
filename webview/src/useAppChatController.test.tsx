@@ -1091,6 +1091,33 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     finish();
   });
 
+  it('lets a Codex turn steer when its live runtime advertises the capability', () => {
+    const { result } = renderSessionController('codex');
+    act(() => { window.showLoading?.('true'); window.onStreamStart?.(); });
+    expect(vi.mocked(window.sendToJava!).mock.calls.map(([line]) => line)).toContain('steerCapabilitiesRequest:');
+    act(() => window.onSteerCapabilities!(JSON.stringify({ sessionId: 'old-session', steer: true })));
+    expect(result.current.controller.canSteer).toBe(true);
+    act(() => result.current.controller.handleSubmit('Use B'));
+    const id = result.current.controller.messageQueue[0].id;
+    act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
+    expect(lastRequest('steer_message')).toMatchObject({ text: 'Use B', sessionId: 'old-session' });
+    const steerId = lastRequest('steer_message').steerId;
+    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, sessionId: 'old-session', status: 'folded', atResult: false })));
+    expect(result.current.controller.messageQueue.find(item => item.id === id)).toBeUndefined();
+    finish();
+  });
+
+  it('keeps Codex steer disabled when the probe reports no live turn', () => {
+    const { result } = renderSessionController('codex');
+    act(() => { window.showLoading?.('true'); window.onStreamStart?.(); });
+    act(() => window.onSteerCapabilities!(JSON.stringify({ sessionId: 'old-session', steer: false })));
+    expect(result.current.controller.canSteer).toBe(false);
+    act(() => result.current.controller.handleSubmit('Use B'));
+    const id = result.current.controller.messageQueue[0].id;
+    act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('blocked'); });
+    finish();
+  });
+
   it.each([true, false])('blocks even a stale steer click during a switch (accepted=%s)', accepted => {
     const close = vi.fn();
     const { result } = renderHook(() => {

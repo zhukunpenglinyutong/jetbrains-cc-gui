@@ -117,7 +117,7 @@ export function registerWindowCallbacks(
   const flushDeferredInterTurnOutput = registerMessageCallbacks(options, resetTransientUiState, requestHistoryRenderCommit);
   const disposeStreamingReplay = registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
 
-  // Steer capability probe (design §2.1): once per foreground Claude turn, on
+  // Steer capability probe (design §2.1): once per foreground turn, on
   // `onStreamStart`. The answer is the only source of `capabilities.steer`, so
   // nothing is cached here and a turn with no live runtime answers false. A
   // replay re-establishes a turn whose page was reloaded, so it probes too —
@@ -127,9 +127,10 @@ export function registerWindowCallbacks(
     window.onStreamStart = (...args) => {
       streamStartHandler(...args);
       if (window.__sessionTransitioning) return;
-      if (options.currentProviderRef.current !== 'claude') return;
-      // A Claude turn with a live CLI supports steer (the daemon's own gate is
-      // cancelAsyncMessage, which a live Claude SDK runtime always has). The
+      const provider = options.currentProviderRef.current;
+      if (provider !== 'claude' && provider !== 'codex') return;
+      // A live provider turn can support steer (Claude needs the SDK's
+      // cancelAsyncMessage; Codex needs an active native turn). The
       // request/response probe can be lost in the daemon-start race, so enable
       // optimistically and let an explicit `steer:false` answer turn it off.
       // A click against an unsupported runtime is rejected and requeued, never
@@ -180,7 +181,8 @@ export function registerWindowCallbacks(
   window.onSteerCapabilities = (json: string) => {
     try {
       const capabilities = JSON.parse(json) as { steer?: unknown; sessionId?: string };
-      if (options.currentProviderRef.current !== 'claude') return;
+      const provider = options.currentProviderRef.current;
+      if (provider !== 'claude' && provider !== 'codex') return;
       const sessionId = options.currentSessionIdRef.current;
       if (sessionId && capabilities.sessionId && capabilities.sessionId !== sessionId) return;
       options.applySteerCapabilities?.({ steer: capabilities.steer === true });

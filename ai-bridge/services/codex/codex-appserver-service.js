@@ -172,6 +172,10 @@ export class CodexAppServerService extends EventEmitter {
     // without trusting a browser supplied method name.
     this.pendingInteractions = new Map();
     this.seenAsyncQuestions = new Set();
+    /** steerId → sessionId the webview steered under, for receipt attribution. */
+    this.steerSessionIds = new Map();
+    /** threadId:turnId → steers awaiting the native turn's terminal. */
+    this.activeSteers = new Map();
     // Session FIFO: at most one active send/compact/review operation.
     this.queue = [];
     this.activeOperationId = null;
@@ -835,7 +839,7 @@ export class CodexAppServerService extends EventEmitter {
     }
   }
 
-  #envelope({ kind, threadId = null, turnId = null, itemId = null, clientOperationId = null, payload = {} }) {
+  #envelope({ kind, threadId = null, turnId = null, itemId = null, clientOperationId = null, sessionId = null, payload = {} }) {
     const thread = threadId ? this.threads.get(threadId) : null;
     return {
       type: 'daemon',
@@ -850,6 +854,7 @@ export class CodexAppServerService extends EventEmitter {
       turnId: turnId ?? null,
       itemId: itemId ?? null,
       kind,
+      ...(sessionId ? { sessionId } : {}),
       payload,
     };
   }
@@ -1232,6 +1237,36 @@ export class CodexAppServerService extends EventEmitter {
     }
     operation.settled = true;
     if (outcome !== 'completed') this.#closeAsyncQuestions(operation.threadId, operation.nativeTurnId);
+    if (operation.threadId && operation.nativeTurnId) {
+      const key = `${operation.threadId}:${operation.nativeTurnId}`;
+      const steers = this.activeSteers.get(key);
+      if (steers?.length) {
+        this.activeSteers.delete(key);
+        for (const steer of steers) {
+          const sessionId = this.steerSessionIds.get(steer.steerUuid) ?? null;
+          this.steerSessionIds.delete(steer.steerUuid);
+          // Only a completed turn proves the steered message was folded into a
+          // result. A failed/cancelled/interrupted turn may never read it, so
+          // report undelivered and let the webview restore the queue row.
+          const delivered = outcome === 'completed';
+          this.emit('codex_event', this.#envelope({
+            kind: 'steerResult',
+            threadId: steer.threadId,
+            turnId: steer.turnId,
+            clientOperationId: operation.clientOperationId,
+            sessionId,
+            payload: {
+              steerId: steer.steerUuid,
+              status: delivered ? 'folded' : 'undelivered',
+              atResult: false,
+              ...(delivered ? {} : {
+                reason: outcome === 'cancelled' ? 'cancelled' : 'turn_failed',
+              }),
+            },
+          }));
+        }
+      }
+    }
     operation.outcome = outcome;
     operation.dispatchPhase = 'terminal';
     for (const [key, item] of this.itemSnapshots) {
@@ -2287,6 +2322,55 @@ export class CodexAppServerService extends EventEmitter {
     }
   }
 
+  /**
+   * Whether a queued message can be injected into the active native turn.
+   * Shared by the capability probe and the dispatch gate so the webview never
+   * renders a steer button that the daemon would immediately refuse.
+   */
+  canSteerActiveTurn({ threadId, turnId } = {}) {
+    const operation = this.activeOperationId ? this.operations.get(this.activeOperationId) : null;
+    if (!operation || operation.settled || operation.cancelRequested || !this.client?.alive) return false;
+    if (threadId && operation.threadId !== threadId) return false;
+    if (turnId && operation.nativeTurnId !== turnId) return false;
+    return !!operation.nativeTurnId;
+  }
+
+  /**
+   * Inject a queued message into the active native turn. Unlike the session
+   * FIFO, a steer must reach the app-server while the current operation is
+   * still running; a stale expectedTurnId must be refused so a late click
+   * cannot rewrite a later turn.
+   *
+   * The webview attempt id is the receipt key, so it is stored verbatim as
+   * `steerUuid`; this provider has no CLI UUID to substitute.
+   *
+   * @returns {{steerUuid: string, threadId: string, turnId: string}|null}
+   */
+  async steerActiveTurn({ threadId, turnId, text, attachments = [], steerUuid, sessionId }) {
+    const operation = this.activeOperationId ? this.operations.get(this.activeOperationId) : null;
+    const targetThreadId = threadId || operation?.threadId || this.rootThreadId;
+    const targetTurnId = turnId || operation?.nativeTurnId;
+    if (!this.canSteerActiveTurn({ threadId: targetThreadId, turnId: targetTurnId })) return null;
+    const input = [];
+    const content = typeof text === 'string' ? text.trim() : '';
+    if (content) input.push({ type: 'text', text: content });
+    for (const attachment of attachments ?? []) {
+      if (attachment?.path) input.push({ type: 'localImage', path: attachment.path });
+    }
+    if (!input.length) return null;
+    await this.client.request('turn/steer', {
+      threadId: targetThreadId,
+      expectedTurnId: targetTurnId,
+      input,
+    }, { timeoutMs: this.asyncQuestionSteerTimeoutMs });
+    const key = `${targetThreadId}:${targetTurnId}`;
+    const steers = this.activeSteers.get(key) ?? [];
+    steers.push({ steerUuid, threadId: targetThreadId, turnId: targetTurnId });
+    this.activeSteers.set(key, steers);
+    if (sessionId) this.steerSessionIds.set(steerUuid, sessionId);
+    return { steerUuid, threadId: targetThreadId, turnId: targetTurnId };
+  }
+
   async #answerAsyncQuestion(id, interaction, result) {
     const answer = asyncQuestionAnswer(interaction.questions, result, interaction.itemId);
     if (answer === null || interaction.answering) return false;
@@ -2555,6 +2639,8 @@ export class CodexAppServerService extends EventEmitter {
     }
     this.queue = this.queue.filter((operation) => !operation.settled);
     this.pendingInteractions.clear();
+    this.activeSteers.clear();
+    this.steerSessionIds.clear();
     this.pendingSettingsApplication?.resolve(false);
     this.pendingSettingsApplication = null;
     this.effectiveSettings = null;
