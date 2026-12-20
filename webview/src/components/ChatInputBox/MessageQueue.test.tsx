@@ -119,6 +119,51 @@ describe('MessageQueue', () => {
     expect(screen.getByRole('button', { name: 'chat.queue.sendNowLabel:1' })).toBeTruthy();
   });
 
+  it('names each steered row state on the row itself', () => {
+    // The queue row is the only place the user can see what happened to a
+    // steered message, so every state must carry its own readable label.
+    const tWithDefaults = ((key: string, options?: Record<string, unknown>) =>
+      (options?.defaultValue as string | undefined) ?? key) as unknown as TFunction;
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'in flight', queuedAt: 1, status: 'steering' },
+      { id: 'q-2', content: 'inserted', queuedAt: 2, status: 'steered' },
+      { id: 'q-3', content: 'sent', queuedAt: 3, status: 'steered-unconfirmed' },
+      { id: 'q-4', content: 'not delivered', queuedAt: 4, status: 'steered-failed', steerReason: 'turn_failed' },
+      { id: 'q-5', content: 'refused', queuedAt: 5, steerReason: 'no_active_turn' },
+    ];
+    const { container } = render(<MessageQueue queue={queue} onRemove={vi.fn()} t={tWithDefaults} />);
+
+    const states = Array.from(container.querySelectorAll('.message-queue-state'));
+    expect(states).toHaveLength(5);
+    // Every state names itself. The rows render in reverse queue order, so the
+    // last queued row comes first.
+    expect(states[0].textContent).toContain('Insertion refused');
+    expect(states[1].textContent).toContain('Not delivered');
+    expect(states[2].textContent).toContain('Sent, not confirmed');
+    expect(states[3].textContent).toContain('Inserted into this turn');
+    expect(states[4].textContent).toContain('Inserting into this turn');
+    // Each row carries its own state.
+    expect(container.querySelectorAll('[data-queue-state]')).toHaveLength(5);
+    expect(container.querySelectorAll('[data-queue-state="steering"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-queue-state="steered"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-queue-state="steered-unconfirmed"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-queue-state="steered-failed"]')).toHaveLength(1);
+  });
+
+  it('does not claim an insertion for a row that was only sent', () => {
+    // The neutral state must never read as a confirmed insertion.
+    const tWithDefaults = ((key: string, options?: Record<string, unknown>) =>
+      (options?.defaultValue as string | undefined) ?? key) as unknown as TFunction;
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'sent', queuedAt: 1, status: 'steered-unconfirmed' },
+    ];
+    const { container } = render(<MessageQueue queue={queue} onRemove={vi.fn()} t={tWithDefaults} />);
+
+    const state = container.querySelector('.message-queue-state')!;
+    expect(state.textContent).not.toContain('Inserted into this turn');
+    expect(state.getAttribute('data-queue-state')).toBe('steered-unconfirmed');
+  });
+
   it('hides edit and drag controls for non-queued rows', () => {
     const queue: QueuedMessage[] = [
       { id: 'q-1', content: 'queued', queuedAt: 1 },
