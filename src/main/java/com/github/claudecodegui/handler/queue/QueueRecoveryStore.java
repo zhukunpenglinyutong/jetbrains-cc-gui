@@ -459,6 +459,7 @@ public final class QueueRecoveryStore {
             validateStringMap(item, "quotes");
             validateStringMap(item, "fileReferences");
             validateStringMap(item, "draftFileReferences");
+            validateFileSpans(item);
             if (item.has("draftContent") && string(item, "draftContent").length() > 4 * 1024 * 1024) {
                 throw failure("INVALID_SNAPSHOT");
             }
@@ -711,6 +712,35 @@ public final class QueueRecoveryStore {
             throw failure("INVALID_SNAPSHOT");
         }
         return value.getAsString();
+    }
+
+    private static void validateFileSpans(JsonObject item) throws IOException {
+        if (!item.has("draftFileSpans")) {
+            return;
+        }
+        if (!item.get("draftFileSpans").isJsonArray()) {
+            throw failure("INVALID_SNAPSHOT");
+        }
+        String draft = string(item, item.has("draftContent") ? "draftContent" : "content");
+        int end = 0;
+        for (JsonElement element : item.getAsJsonArray("draftFileSpans")) {
+            if (!element.isJsonObject()) {
+                throw failure("INVALID_SNAPSHOT");
+            }
+            JsonObject span = element.getAsJsonObject();
+            String label = string(span, "displayPath");
+            String target = string(span, "absolutePath");
+            JsonElement offset = span.get("offset");
+            if (label.isEmpty() || target.isEmpty() || offset == null
+                    || !offset.isJsonPrimitive() || !offset.getAsJsonPrimitive().isNumber()) {
+                throw failure("INVALID_SNAPSHOT");
+            }
+            double start = offset.getAsDouble();
+            if (start < end || start > draft.length() || start != (int) start || !draft.startsWith("@" + label, (int) start)) {
+                throw failure("INVALID_SNAPSHOT");
+            }
+            end = (int) start + 1 + label.length();
+        }
     }
 
     private static void validateStringMap(JsonObject item, String name) throws IOException {

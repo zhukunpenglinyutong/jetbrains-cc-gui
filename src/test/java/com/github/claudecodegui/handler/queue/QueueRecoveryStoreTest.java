@@ -69,6 +69,36 @@ public class QueueRecoveryStoreTest {
     }
 
     @Test
+    public void fileSpansMustMatchNonOverlappingOccurrencesInTheEditableDraft() throws Exception {
+        QueueRecoveryStore store = store();
+        String owner = store.bind(KEY, () -> true);
+        JsonArray queue = items("files");
+        JsonObject item = queue.get(0).getAsJsonObject();
+        item.addProperty("content", "see @/one/app.ts and @/two/app.ts");
+        item.addProperty("draftContent", "see @app.ts and @app.ts");
+        JsonObject first = new JsonObject();
+        first.addProperty("offset", 4);
+        first.addProperty("displayPath", "app.ts");
+        first.addProperty("absolutePath", "/one/app.ts");
+        JsonObject second = first.deepCopy();
+        second.addProperty("offset", 16);
+        second.addProperty("absolutePath", "/two/app.ts");
+        JsonArray spans = new JsonArray();
+        spans.add(first);
+        spans.add(second);
+        item.add("draftFileSpans", spans);
+        store.write(KEY, owner, 1, queue);
+        JsonArray saved = queue.deepCopy();
+        for (double invalid : new double[]{-1, 4, 12, 16.5, 80}) {
+            second.addProperty("offset", invalid);
+            assertEquals("INVALID_SNAPSHOT", assertThrows(IOException.class, () -> store.write(KEY, owner, 2, queue)).getMessage());
+        }
+        store.release(owner);
+        String current = store.bind(KEY, () -> true);
+        assertEquals(saved, store.restore(KEY, current, 1, new JsonArray(), sources(owner), null));
+    }
+
+    @Test
     public void uncertainDispatchRequiresExplicitRetryAndCompletedItemsStayGone() throws Exception {
         QueueRecoveryStore store = store();
         String old = store.bind(KEY, () -> true);

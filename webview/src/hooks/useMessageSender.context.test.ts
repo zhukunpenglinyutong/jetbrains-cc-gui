@@ -6,6 +6,7 @@ import type { UseMessageSenderOptions } from './useMessageSender';
 import { setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../utils/claudeModelMapping';
 import { updateCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { useMessageQueue } from './useMessageQueue';
+import { REVIEW_MESSAGE_MAX_CHARS } from '../utils/markdownReviewLimits';
 import {
   makeQuoteToken,
   pruneQuoteRegistry,
@@ -915,15 +916,58 @@ describe('useMessageSender - steerMessage', () => {
     const { result } = renderHook(() => useMessageSender(createOptions()));
     const quoteId = registerQuote('keep @app.ts');
     const content = `inspect @app.ts @other/app.ts#L3-L5 @a b.ts @src/user@host.ts @app.tsx ${makeQuoteToken(quoteId)}`;
-    const fileReferences = { 'app.ts': '/one/app.ts', 'other/app.ts#L3-L5': '/two/app.ts', 'a b.ts': '/external/a b.ts',
+    const fileReferences = { 'app.ts': '/one/app.ts', 'other/app.ts#L3-L5': '/two/other/app.ts', 'a b.ts': '/external/a b.ts',
       'src/user@host.ts': '/one/src/user@host.ts' };
     act(() => {
       result.current.handleSubmit(content, undefined, fileReferences);
       result.current.steerMessage({ id: 'file', content, fileReferences, queuedAt: 1 }, { steerId: 'steer-file' });
     });
-    const expected = 'inspect @/one/app.ts @/two/app.ts#L3-L5 @/external/a b.ts @/one/src/user@host.ts @app.tsx > keep @app.ts';
+    const expected = 'inspect @/one/app.ts @/two/other/app.ts#L3-L5 @/external/a b.ts @/one/src/user@host.ts @app.tsx > keep @app.ts';
     expect(getBridgePayload('send_message').text).toBe(expected);
     expect(getBridgePayload('steer_message').text).toBe(expected);
+  });
+
+  const review = '<ccgui-markdown-review>{"batches":[{"annotations":[{"id":"a","path":"plan.md",'
+    + '"kind":"review","selectedText":"test","comment":"check","startLine":1,"endLine":1}]}]}</ccgui-markdown-review>\n\n';
+
+  it('ignores stale basename matches and expanded quotes in legacy queue rows', () => {
+    const { result } = renderHook(() => useMessageSender(createOptions()));
+    const content = review + 'compare @other/app.ts @service://app.ts with @app.ts > keep @app.ts unchanged\n> @app.ts';
+    const fileReferences = { 'other/app.ts': '/one/app.ts', 'service://app.ts': '/one/app.ts', 'app.ts': '/one/app.ts' };
+    act(() => {
+      result.current.handleSubmit(content, undefined, fileReferences);
+      result.current.steerMessage({ id: 'legacy', content, fileReferences, queuedAt: 1 }, { steerId: 'old' });
+    });
+    const expected = content.replace('with @app.ts', 'with @/one/app.ts');
+    expect(getBridgePayload('send_message').text).toBe(expected);
+    expect(getBridgePayload('steer_message').text).toBe(expected);
+  });
+
+  it('blocks a restored review that exceeds the final limit after path expansion', () => {
+    const options = createOptions();
+    const { result } = renderHook(() => useMessageSender(options));
+    const content = review.padEnd(REVIEW_MESSAGE_MAX_CHARS - 12, 'x') + ' @app.ts';
+    const fileReferences = { 'app.ts': '/long/path/app.ts' };
+    act(() => {
+      expect(result.current.handleSubmit(content, undefined, fileReferences)).toBe('blocked');
+      expect(result.current.steerMessage({ id: 'old', content, fileReferences, queuedAt: 1 }, { steerId: 's' }))
+        .toBe('blocked');
+    });
+    expect(options.setMessages).not.toHaveBeenCalled();
+    expect(window.sendToJava).not.toHaveBeenCalled();
+    expect(options.addToast).toHaveBeenCalledWith('markdownReview.tooLarge', 'warning');
+  });
+
+  it('checks the Java steer limit after expansion without blocking a normal turn', () => {
+    const { result } = renderHook(() => useMessageSender(createOptions()));
+    const content = 'x'.repeat(199990) + ' @app.ts';
+    const fileReferences = { 'app.ts': '/one/app.ts' };
+    act(() => {
+      expect(result.current.steerMessage({ id: 's', content, fileReferences, queuedAt: 1 }, { steerId: 's' }))
+        .toBe('blocked');
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(result.current.handleSubmit(content, undefined, fileReferences)).toBe('started');
+    });
   });
 
   it('preserves email addresses alongside a selected Windows file', () => {

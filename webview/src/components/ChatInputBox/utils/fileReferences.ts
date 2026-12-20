@@ -57,6 +57,25 @@ function isPlausiblePastedFilePath(filePath: string): boolean {
   return COMMON_EXTENSIONLESS_FILE_NAMES.has(fileName.toLowerCase());
 }
 
+export const LINE_SUFFIX = /#L\d+(?:-L?\d+)?$/;
+
+/** A conflicting alias stays ambiguous until the draft or transcript is replaced. */
+export function registerFileAlias(mapping: FilePathMapping, name: string, target: string): void {
+  const previous = mapping.get(name);
+  mapping.set(name, previous === undefined || previous === target ? target : '');
+}
+
+/** Never redirect an explicit directory to a different one using a cached basename. */
+export function resolveFileTarget(display: string, target: string): string {
+  const absolute = normalizeAbsoluteFilePath(target);
+  if (!absolute || normalizeAbsoluteFilePath(display) || display.includes('://')) return display;
+  const lines = display.match(LINE_SUFFIX)?.[0] ?? '';
+  const relative = display.replace(LINE_SUFFIX, '').replaceAll('\\', '/');
+  const path = lines && absolute.endsWith(lines) ? absolute.slice(0, -lines.length) : absolute;
+  if (!path.replaceAll('\\', '/').endsWith('/' + relative)) return display;
+  return path + lines;
+}
+
 /**
  * Register both the complete path and its display name for exact tag lookup.
  * Returns the normalized path when registration succeeds.
@@ -71,7 +90,7 @@ export function registerAbsoluteFileReference(
   pathMapping.set(filePath, filePath);
   const fileName = getFileName(filePath);
   if (fileName) {
-    pathMapping.set(fileName, filePath);
+    registerFileAlias(pathMapping, fileName, filePath);
   }
   return filePath;
 }

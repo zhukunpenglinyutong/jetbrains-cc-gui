@@ -1,4 +1,6 @@
-import type { Attachment } from '../components/ChatInputBox/types';
+import type { Attachment, FileTagSpan } from '../components/ChatInputBox/types';
+import { resolveLegacyFiles } from '../utils/claudeMessageText';
+import { LINE_SUFFIX, normalizeAbsoluteFilePath, resolveFileTarget } from '../components/ChatInputBox/utils/fileReferences';
 import { restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import type { QueuedMessage } from './useMessageQueue';
 
@@ -22,9 +24,9 @@ export interface QueuedDraftRestore {
  * restore flow can be exercised without rendering the input box.
  */
 export interface QueuedDraftTarget {
-  getValue: () => string;
+  getValue: (spans?: FileTagSpan[]) => string;
   getAttachments: () => Attachment[];
-  setValue: (content: string, fileReferences?: Record<string, string>) => void;
+  setValue: (content: string, fileReferences?: Record<string, string>, spans?: FileTagSpan[]) => void;
   /** Returns false when the target cannot take the attachments (externally controlled) */
   setAttachments: (attachments: Attachment[]) => boolean;
   /**
@@ -112,27 +114,38 @@ export function writeQueuedMessageToDraft(
   target: QueuedDraftTarget,
   queued: QueuedMessage,
 ): QueuedDraftWrite {
-  // Preserve existing draft targets when restored chips use the same display name.
-  const basePath = (display: string) => display.replace(/#L\d+(?:-L?\d+)?$/, '');
-  const existing = new Map(target.getFileTags?.().map(tag => [basePath(tag.displayPath), tag.absolutePath]));
+  const spans: FileTagSpan[] = [];
+  const current = target.getValue(spans);
   let content = queued.draftContent ?? queued.content;
-  const references = { ...(queued.draftFileReferences ?? queued.fileReferences) };
+  const references = queued.draftFileSpans ? {} : { ...(queued.draftFileReferences ?? queued.fileReferences) };
+  // Legacy backups can contain tooltip guesses for unrelated directories.
+  const basePath = (display: string) => display.replace(LINE_SUFFIX, '');
+  const existing = new Map(target.getFileTags?.().map(tag => [basePath(tag.displayPath), tag.absolutePath]));
+  const conflicts: Record<string, string> = {};
   for (const [display, absolute] of Object.entries(references)) {
+    const unique = resolveFileTarget(display, absolute);
+    if (unique === display && !normalizeAbsoluteFilePath(display) && normalizeAbsoluteFilePath(absolute)) {
+      delete references[display];
+      continue;
+    }
     if (!existing.has(basePath(display)) || existing.get(basePath(display)) === absolute) continue;
-    const lines = display.match(/#L\d+(?:-L?\d+)?$/)?.[0] ?? '';
-    const unique = absolute + lines;
-    const escaped = display.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    content = content.replace(new RegExp(`@${escaped}(?=$|[\\s,;:)])`, 'g'), () => `@${unique}`);
+    conflicts[display] = absolute;
     delete references[display];
     references[unique] = absolute;
   }
+  content = resolveLegacyFiles(content, conflicts);
   const restored = mergeQueuedMessageIntoDraft(
-    { content: target.getValue(), attachments: target.getAttachments() },
+    { content: current, attachments: target.getAttachments() },
     { content, attachments: queued.attachments },
   );
   // setValue renders the quote chips, so their text has to be registered first.
   restoreQuotes(queued.quotes);
-  target.setValue(restored.content, references);
+  const shift = restored.content.length - content.length;
+  for (const span of queued.draftFileSpans ?? []) {
+    spans.push({ ...span, offset: shift + span.offset });
+  }
+  if (spans.length) target.setValue(restored.content, references, spans);
+  else target.setValue(restored.content, references);
   const attachmentsApplied = target.setAttachments(restored.attachments);
   target.focus();
   return {

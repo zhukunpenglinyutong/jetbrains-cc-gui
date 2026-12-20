@@ -1,32 +1,34 @@
-import { normalizeAbsoluteFilePath } from '../components/ChatInputBox/utils/fileReferences';
+import { resolveFileTarget } from '../components/ChatInputBox/utils/fileReferences';
 import { expandQuoteTokens } from '../components/ChatInputBox/utils/quoteRegistry';
-import { encodeReviewMessage, parseReviewMessage } from './markdownReviewMessage';
+import { encodeReviewMessage, parseReviewMessage, REVIEW_OPEN } from './markdownReviewMessage';
+import { REVIEW_MESSAGE_MAX_CHARS } from './markdownReviewLimits';
 
-// Older queue entries may carry only a display-name map. Leave ambiguous text untouched.
+/** Older rows have no chip positions. Ignore unverified targets, prose and expanded quotes. */
+export function resolveLegacyFiles(input: string, references: Record<string, string>): string {
+  const paths = Object.keys(references);
+  if (!paths.length || !input.includes('@')) return input;
+  const parts: string[] = [];
+  let cursor = 0;
+  // Inline quotes may begin midway through a line. Their remaining lines also start with "> ".
+  for (const { index: at, 0: token } of input.matchAll(/>[ \t][^\r\n]*|@/g)) {
+    if (token !== '@' || at < cursor || (at > 0 && !/\s/.test(input[at - 1]))) continue;
+    const matches = paths.filter(path => path && input.startsWith(path, at + 1)
+      && (at + 1 + path.length === input.length || /\s/.test(input[at + 1 + path.length])));
+    if (matches.length !== 1) continue;
+    const display = matches[0];
+    parts.push(input.slice(cursor, at + 1), resolveFileTarget(display, references[display]));
+    cursor = at + 1 + display.length;
+  }
+  return cursor ? parts.join('') + input.slice(cursor) : input;
+}
+
 export function messageText(content: string, references?: Record<string, string>): string {
   const review = parseReviewMessage(content);
-  let input = review ? review.userText : content;
-  if (references && input.includes('@')) {
-    const paths = Object.keys(references).sort((a, b) => b.length - a.length);
-    const parts: string[] = [];
-    let cursor = 0;
-    for (let at = input.indexOf('@'); at !== -1; at = input.indexOf('@', at + 1)) {
-      if (at > 0 && !/\s/.test(input[at - 1])) continue;
-      const matches = paths.filter(path => path && input.startsWith(path, at + 1)
-        && (at + 1 + path.length === input.length || /\s/.test(input[at + 1 + path.length])));
-      if (matches.length !== 1) continue;
-      const display = matches[0];
-      const absolute = normalizeAbsoluteFilePath(references[display]);
-      if (absolute && !normalizeAbsoluteFilePath(display)) {
-        const lines = display.match(/#L\d+(?:-L?\d+)?$/)?.[0] ?? '';
-        parts.push(input.slice(cursor, at + 1), absolute);
-        if (lines && !absolute.endsWith(lines)) parts.push(lines);
-        cursor = at + 1 + display.length;
-      }
-      at += display.length;
-    }
-    if (cursor) input = parts.join('') + input.slice(cursor);
-  }
-  const expanded = expandQuoteTokens(input);
-  return review ? encodeReviewMessage(review.batches, expanded) : expanded.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  const input = review ? review.userText : content;
+  const expanded = expandQuoteTokens(references ? resolveLegacyFiles(input, references) : input);
+  return review ? encodeReviewMessage(review.batches, expanded.trim()) : expanded.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+}
+
+export function isOversizedReview(text: string): boolean {
+  return text.length > REVIEW_MESSAGE_MAX_CHARS && text.startsWith(REVIEW_OPEN);
 }

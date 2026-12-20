@@ -17,7 +17,7 @@ import {
 } from '../components/ChatInputBox/types';
 import { claudeEffortSupport, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
 import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent, CodexFastMode } from '../components/ChatInputBox/types';
-import { messageText } from '../utils/claudeMessageText';
+import { isOversizedReview, messageText } from '../utils/claudeMessageText';
 import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import type { ViewMode } from './useModelProviderState';
 import { codexRequiresManualFileReview } from './modelProviderStateHelpers';
@@ -42,7 +42,8 @@ export const CODEX_REVIEW_COMMANDS = new Set(['/review']);
 
 // Hoisted regex to avoid creating new RegExp on every call
 const WHITESPACE_REGEX = /\s+/;
-
+// Mirrors SessionHandler.MAX_STEER_TEXT_CHARS. Ordinary turns have a separate limit.
+const MAX_STEER_TEXT_CHARS = 200_000;
 
 /** Whether `/context` is answered by the plugin itself. OMP has a `/context` of its own. */
 export function isLocalContextCommand(text: string, provider: string): boolean {
@@ -500,6 +501,10 @@ export function useMessageSender({
     if (getSessionTransitionPending()) return 'blocked';
     // Expand inline quote chips (tokens) into their full Markdown blockquotes.
     const text = messageText(content, currentProvider === 'claude' ? fileReferences : undefined);
+    if (isOversizedReview(text)) {
+      addToast(t('markdownReview.tooLarge'), 'warning');
+      return 'blocked';
+    }
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 
     if (!text && !hasAttachments) return 'handled';
@@ -658,6 +663,10 @@ export function useMessageSender({
     restoreQuotes(item.quotes);
     // Same text construction as executeMessage (see above).
     const text = messageText(item.content, item.fileReferences);
+    if (text.length > MAX_STEER_TEXT_CHARS) {
+      addToast(t('chat.steer.rejected.message_too_large'), 'warning');
+      return 'blocked';
+    }
     const attachments = item.attachments;
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 

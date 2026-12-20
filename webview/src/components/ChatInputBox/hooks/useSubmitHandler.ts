@@ -1,10 +1,11 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { expandQuoteTokens, restoreQuotes, snapshotQuotes } from '../utils/quoteRegistry';
-import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetadata, FileTagInfo } from '../types.js';
+import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetadata, FileTagInfo, FileTagSpan } from '../types.js';
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
 import { getSessionTransitionPending, getTranscriptIdentity } from '../../../utils/sessionTransitionState';
+import { REVIEW_OPEN } from '../../../utils/markdownReviewMessage';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
 import { hasNativeSideQuestionCommand } from '../providers/slashCommandProvider';
 import { getSideQuestionBinding } from '../../../utils/sideQuestionStore';
@@ -15,7 +16,7 @@ interface CompletionLike {
 }
 
 export interface UseSubmitHandlerOptions {
-  getTextContent: (resolveFiles?: boolean) => string;
+  getTextContent: (resolveFiles?: boolean, spans?: FileTagSpan[]) => string;
   extractFileTags?: () => FileTagInfo[];
   captureReviewSubmission?: () => { text: string; onSubmitted: () => void; isCurrent?: () => boolean };
   attachments: Attachment[];
@@ -96,7 +97,8 @@ export function useSubmitHandler({
   return useCallback(() => {
     // Force fresh DOM read to avoid stale cache (e.g., after paste)
     invalidateCache();
-    const rawInput = getTextContent();
+    const spans: FileTagSpan[] = [];
+    const rawInput = getTextContent(false, spans);
     // A slash command must stay at the head of the message to reach the CLI; drafts wait for the next message.
     // Zero-width marks are invisible to the slash menu; names may be non-ASCII (/审查); a path has a second '/'.
     const isSlashCommand = /^\/[^\s/]+(?:\s|$)/.test(rawInput.replace(/[\u200B-\u200D\uFEFF]/g, '').trimStart());
@@ -168,7 +170,9 @@ export function useSubmitHandler({
     }
 
     if (!onSubmit) return;
-    if (reviews && content.length > REVIEW_MESSAGE_MAX_CHARS) {
+    // An edited queue row already contains the review envelope, without a live card.
+    if ((reviews && content.length > REVIEW_MESSAGE_MAX_CHARS)
+      || (!reviews && content.startsWith(REVIEW_OPEN) && expandQuoteTokens(content).length > REVIEW_MESSAGE_MAX_CHARS)) {
       addToast?.(t('markdownReview.tooLarge'), 'warning');
       return;
     }
@@ -191,17 +195,20 @@ export function useSubmitHandler({
     promptCompletion.close();
     dollarCommandCompletion.close();
 
-    // Record input history
-    if (!isClaudeSideQuestion && (!reviews || input.trim())) recordInputHistory(rawInput);
+    // Review history outlives the in-memory quote registry.
+    if (!isClaudeSideQuestion && (!reviews || input.trim())) recordInputHistory(reviews ? expandQuoteTokens(rawInput) : rawInput);
 
     const references = Object.fromEntries((extractFileTags?.() ?? []).map(tag => [tag.displayPath, tag.absolutePath]));
     const resolved = currentProvider === 'claude' && taggedInput !== rawInput;
+    const quotes = snapshotQuotes(rawInput);
+    const prefix = reviews && input.trim() ? reviews + '\n\n' : '';
+    const keepDraft = resolved || (currentProvider === 'claude' && reviews.startsWith(REVIEW_OPEN) && !!quotes);
     const metadata: QueueMessageMetadata = {
-      quotes: snapshotQuotes(content),
+      quotes: reviews && !keepDraft ? undefined : quotes,
       fileReferences: resolved ? {} : references,
-      ...(resolved ? {
-        draftContent: reviews ? [reviews, expandQuoteTokens(rawInput)].join('\n\n') : rawInput,
-        draftFileReferences: references,
+      ...(keepDraft ? { draftContent: prefix + rawInput } : {}),
+      ...(currentProvider === 'claude' && spans.length ? {
+        draftFileSpans: spans.map(span => ({ ...span, offset: span.offset + prefix.length })),
       } : {}),
     };
     const attachmentsToSend = attachments.length > 0 ? [...attachments] : undefined;
@@ -222,7 +229,6 @@ export function useSubmitHandler({
     if (submittingRef.current) return;
     submittingRef.current = true;
     const transcript = getTranscriptIdentity();
-    const quotes = snapshotQuotes(content);
     if (!reviews) clearSubmittedDraft();
     setTimeout(() => {
       submittingRef.current = false;
