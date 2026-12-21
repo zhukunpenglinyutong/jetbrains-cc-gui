@@ -10,6 +10,7 @@ import { getSessionTransitionPending, getSessionTransitionToken, isRetiredSessio
   isSessionTransitionRetryable, markSessionTransitionTimedOut, prepareSessionTransition,
   acknowledgeSessionTransition, isSessionTransitionAcknowledged, retireSessionTransitionToken } from '../utils/sessionTransitionState';
 import { releaseSessionTransition } from './windowCallbacks/sessionTransition';
+import { deleteSideQuestionThreads } from '../utils/sideQuestionStore';
 
 type ViewMode = 'chat' | 'history' | 'settings';
 
@@ -327,6 +328,11 @@ export function useSessionManagement({
     pendingDeletionsRef.current.delete(requestId);
 
     const deleted = Array.isArray(result.deletedSessionIds) ? result.deletedSessionIds : [];
+    if (pendingDeletion.provider === 'claude' || result.provider === 'claude') {
+      // Side-question threads are private to a chat; confirmed deletions drop
+      // them too, including the ids that succeeded in a partially failed batch.
+      deleteSideQuestionThreads(deleted.filter((id): id is string => typeof id === 'string' && id.length > 0));
+    }
     const activeSessionId = (currentSessionIdRef ?? localSessionIdRef).current;
     const removedCurrent = awaited && activeSessionId != null && deleted.includes(activeSessionId);
     if (removedCurrent) {

@@ -6,6 +6,7 @@ import {
   closeSideQuestion,
   consumeSideQuestionFocus,
   createSideQuestionRequestId,
+  deleteSideQuestionThreads,
   getSideQuestionHistory,
   getSideQuestionState,
   openSideQuestion,
@@ -247,12 +248,75 @@ describe('side question store', () => {
     resolveSideQuestion('r1', { success: true, response: 'a1' });
     bindSideQuestionSession(null);
     expect(getSideQuestionState()).toEqual({ open: false, turns: [], focusRequested: false });
-    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A2', supplierId: 'p2' });
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A2', supplierId: 'p1' });
     expect(getSideQuestionState()).toEqual({
       open: false,
       focusRequested: false,
       turns: [expect.objectContaining({ question: 'q1', answer: 'a1', status: 'done' })],
     });
+  });
+
+  it('keeps side threads scoped to the active supplier in the same session', () => {
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('Secret for p1?')).toBe(true);
+    const first = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    resolveSideQuestion(first.requestId, { success: true, response: 'p1 secret answer' });
+    closeSideQuestion();
+
+    window.sendToJava = vi.fn();
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-B', supplierId: 'p2' });
+    expect(getSideQuestionState().turns).toEqual([]);
+    expect(getSideQuestionHistory()).toEqual([]);
+    expect(submitSideQuestion('Unrelated for p2?')).toBe(true);
+    const second = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    expect(second).toMatchObject({ supplierId: 'p2', question: 'Unrelated for p2?', history: [] });
+    resolveSideQuestion(second.requestId, { success: true, response: 'p2 answer' });
+
+    // Returning to the original supplier restores only its own thread.
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'Secret for p1?', response: 'p1 secret answer' }]);
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-B', supplierId: 'p2' });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'Unrelated for p2?', response: 'p2 answer' }]);
+  });
+
+  it('does not forward a supplier thread to another supplier after a reload', () => {
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('Private to p1?')).toBe(true);
+    const first = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    resolveSideQuestion(first.requestId, { success: true, response: 'Private p1 answer' });
+    closeSideQuestion();
+
+    resetSideQuestionState({ keepStorage: true });
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-B', supplierId: 'p2' });
+    expect(getSideQuestionState().turns).toEqual([]);
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('For p2?')).toBe(true);
+    const second = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    expect(second).toMatchObject({ supplierId: 'p2', question: 'For p2?', history: [] });
+    expect(getSideQuestionState().turns.map((turn) => turn.question)).toEqual(['For p2?']);
+  });
+
+  it.each([
+    ['supplier', { supplierId: 'p2', runtimeSessionEpoch: 'epoch-new' }],
+    ['runtime epoch', { supplierId: 'p1', runtimeSessionEpoch: 'epoch-other' }],
+  ])('cancels an anonymous pending question when the first ID changes the %s', (_label, scope) => {
+    advanceTranscriptIdentity();
+    bindSideQuestionSession({ sessionId: null, runtimeSessionEpoch: 'epoch-new', supplierId: 'p1' });
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('While anonymous?')).toBe(true);
+    const payload = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    window.sendToJava = vi.fn();
+
+    noteTranscriptSessionId('assigned-changed');
+    bindSideQuestionSession({ sessionId: 'assigned-changed', ...scope });
+    expect(window.sendToJava).toHaveBeenCalledWith(
+      'cancel_side_question:' + JSON.stringify({ requestId: payload.requestId }),
+    );
+    expect(getSideQuestionState().open).toBe(false);
+    expect(getSideQuestionState().turns).toEqual([]);
+    // A late reply for the cancelled request is ignored.
+    resolveSideQuestion(payload.requestId, { success: true, response: 'late answer' });
+    expect(getSideQuestionState().turns).toEqual([]);
   });
 
   it('keeps side threads isolated per session and restores them on return', () => {
@@ -408,5 +472,108 @@ describe('side question persistence', () => {
     resetSideQuestionState({ keepStorage: true });
     bindSideQuestionSession({ sessionId: 'S1', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
     expect(getSideQuestionState().turns).toEqual([]);
+  });
+
+  it('deletes only the confirmed sessions from memory, storage and the index', () => {
+    const bind = (sessionId: string) => bindSideQuestionSession({
+      sessionId, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1',
+    });
+    const seed = (sessionId: string, question: string, answer: string) => {
+      bind(sessionId);
+      startSideQuestionTurn(question, `${sessionId}-r`);
+      resolveSideQuestion(`${sessionId}-r`, { success: true, response: answer });
+    };
+    seed('A', 'A question', 'A secret');
+    seed('B', 'B question', 'B secret');
+    seed('C', 'C question', 'C secret');
+    expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['A', 'B', 'C']);
+
+    // B is active; deleting A and C must leave B's live thread untouched.
+    bind('B');
+    deleteSideQuestionThreads(['A', 'C']);
+    expect(getSideQuestionHistory()).toEqual([{ question: 'B question', response: 'B secret' }]);
+    expect(localStorage.getItem('ccgui:side-question:v1:A')).toBeNull();
+    expect(localStorage.getItem('ccgui:side-question:v1:C')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['B']);
+
+    resetSideQuestionState({ keepStorage: true });
+    bind('A');
+    expect(getSideQuestionState().turns).toEqual([]);
+    bind('C');
+    expect(getSideQuestionState().turns).toEqual([]);
+    bind('B');
+    expect(getSideQuestionHistory()).toEqual([{ question: 'B question', response: 'B secret' }]);
+  });
+
+  it('trims one oversized thread before evicting other saved sessions', () => {
+    const bind = (sessionId: string) => bindSideQuestionSession({
+      sessionId, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1',
+    });
+    bind('A');
+    startSideQuestionTurn('A question', 'a1');
+    resolveSideQuestion('a1', { success: true, response: 'A answer' });
+    bind('B');
+    startSideQuestionTurn('B question', 'b1');
+    resolveSideQuestion('b1', { success: true, response: 'B answer' });
+
+    bind('C');
+    startSideQuestionTurn('C question', 'c1');
+    resolveSideQuestion('c1', { success: true, response: 'x'.repeat(500_000) });
+
+    expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['A', 'B', 'C']);
+    expect(localStorage.getItem('ccgui:side-question:v1:A')).not.toBeNull();
+    expect(localStorage.getItem('ccgui:side-question:v1:B')).not.toBeNull();
+    const storedC = localStorage.getItem('ccgui:side-question:v1:C') ?? '';
+    expect(storedC.length).toBeGreaterThan(0);
+    expect(storedC.length).toBeLessThan(500_000);
+    // The in-memory answer is untouched by storage trimming.
+    expect(getSideQuestionState().turns[0].answer).toBe('x'.repeat(500_000));
+
+    resetSideQuestionState({ keepStorage: true });
+    bind('A');
+    expect(getSideQuestionHistory()).toEqual([{ question: 'A question', response: 'A answer' }]);
+    bind('B');
+    expect(getSideQuestionHistory()).toEqual([{ question: 'B question', response: 'B answer' }]);
+    bind('C');
+    expect(getSideQuestionState().turns[0].question).toBe('C question');
+    expect(getSideQuestionState().turns[0].status).toBe('done');
+  });
+
+  it('keeps other saved threads and falls back to memory when quota rejects the payload', () => {
+    const bind = (sessionId: string) => bindSideQuestionSession({
+      sessionId, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1',
+    });
+    bind('A');
+    startSideQuestionTurn('A question', 'a1');
+    resolveSideQuestion('a1', { success: true, response: 'A answer' });
+    bind('B');
+    startSideQuestionTurn('B question', 'b1');
+    resolveSideQuestion('b1', { success: true, response: 'B answer' });
+    const rawA = localStorage.getItem('ccgui:side-question:v1:A');
+    const rawB = localStorage.getItem('ccgui:side-question:v1:B');
+
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+      // Small existing sessions and the index fit; the bounded C payload does not.
+      if (key === 'ccgui:side-question:v1:C' || value.length > 400) {
+        throw new DOMException('quota exceeded', 'QuotaExceededError');
+      }
+      originalSetItem(key, value);
+    });
+    try {
+      bind('C');
+      startSideQuestionTurn('C question', 'c1');
+      resolveSideQuestion('c1', { success: true, response: 'y'.repeat(500_000) });
+
+      expect(localStorage.getItem('ccgui:side-question:v1:A')).toBe(rawA);
+      expect(localStorage.getItem('ccgui:side-question:v1:B')).toBe(rawB);
+      expect(localStorage.getItem('ccgui:side-question:v1:C')).toBeNull();
+      expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['A', 'B']);
+      // C stays available in memory even though it could not be persisted.
+      expect(getSideQuestionState().turns[0]).toMatchObject({ question: 'C question', status: 'done' });
+      expect(getSideQuestionState().turns[0].answer).toBe('y'.repeat(500_000));
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
