@@ -28,6 +28,7 @@ import { restoreQuotes } from '../../../components/ChatInputBox/utils/quoteRegis
 import { captureSteerBoundary } from '../../../utils/steerTranscript';
 import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { getSessionTransitionPending } from '../../../utils/sessionTransitionState';
+import { parseCodexCommand } from '../../codexCommandDispatcher';
 
 /** A steer the CLI never confirms is settled as delivered after this long. */
 export const STEER_TTL_MS = 60_000;
@@ -80,7 +81,7 @@ export interface SteerQueueApi {
 export interface SteerSenderApi {
   steerMessage: (
     item: QueuedMessage,
-    opts: { steerId: string; sessionId?: string; runtimeSessionEpoch?: string },
+    opts: { steerId: string; sessionId?: string; runtimeSessionEpoch?: string; threadId?: string; turnId?: string },
   ) => MessageDispatchResult;
 }
 
@@ -102,6 +103,12 @@ export interface SteerCallbacksOptions {
    * the outcome in the transcript itself.
    */
   currentProviderRef?: MutableRefObject<string>;
+  /**
+   * Native thread/turn the latest capability probe answered for. A steer is
+   * dispatched under this identity so a click that lags a turn change is
+   * refused by the daemon instead of rewriting the next turn (opinion 1).
+   */
+  steerTurnRef?: MutableRefObject<{ threadId: string; turnId: string }>;
   streamingTurnIdRef?: MutableRefObject<number>;
   captureStreamingAssistantPatch?: () => (assistant: ClaudeMessage) => ClaudeMessage;
   /** Queue API, resolved through a ref because callbacks register once. */
@@ -157,6 +164,9 @@ interface SteerAttempt {
    */
   provider: string;
   turnId: number;
+  /** Native thread/turn captured from the capability probe at click time. */
+  nativeThreadId: string;
+  nativeTurnId: string;
   timer: ReturnType<typeof setTimeout> | null;
   /** Recovery copy of the queued row; kept until the session switches. */
   backup: QueuedMessage;
@@ -245,10 +255,53 @@ export function getSteerIdOf(message: ClaudeMessage): string | undefined {
   return typeof raw.steerId === 'string' ? raw.steerId : undefined;
 }
 
-/** Drop the optimistic bubble of one attempt (rejected / undelivered). */
-function withoutSteerBubble(list: ClaudeMessage[], steerId: string): ClaudeMessage[] {
-  const next = list.filter(message => getSteerIdOf(message) !== steerId);
-  return next.length === list.length ? list : next;
+/**
+ * Commands that must never be steered into the running turn.
+ *
+ * A steer injects the message as user input, so a control command would arrive
+ * as literal text and skip what it stands for (a mode switch, a compaction, a
+ * review). The classification is provider-agnostic: the same names are control
+ * commands for every provider that accepts them, and an unknown command
+ * (`/foo`) stays steerable because it is ordinary prompt text.
+ */
+export function isSteerBlockedCommand(text: string): boolean {
+  const command = parseCodexCommand(text);
+  return command !== null && command.kind !== 'unknown';
+}
+
+/**
+ * Retract the webview-only bubble of one attempt (rejected / undelivered).
+ *
+ * Only a bubble the webview added itself may be removed: it carries the attempt
+ * id on the message, while a row the provider already persisted carries it in
+ * `raw`. A persisted row really is in the transcript, so an authoritative
+ * non-delivery keeps it and only downgrades its badge — deleting it would erase
+ * a message the user can still see.
+ */
+function withoutSteerBubble(
+  list: ClaudeMessage[],
+  steerId: string,
+  degradePersisted = false,
+): ClaudeMessage[] {
+  let changed = false;
+  const next: ClaudeMessage[] = [];
+  for (const message of list) {
+    if (getSteerIdOf(message) !== steerId) {
+      next.push(message);
+      continue;
+    }
+    if (message.type === 'user' && message.steerId === steerId) {
+      changed = true;
+      continue;
+    }
+    if (degradePersisted && message.steerUnconfirmed !== true) {
+      changed = true;
+      next.push({ ...message, steerPending: false, steerUnconfirmed: true, isOptimistic: false });
+      continue;
+    }
+    next.push(message);
+  }
+  return changed ? next : list;
 }
 
 /**
@@ -426,16 +479,32 @@ export function registerSteerCallbacks(
     if (!item) return 'blocked';
     if (item.status !== undefined && item.status !== 'queued') return 'blocked';
 
+    // A command changes the session, the mode or the transcript instead of
+    // submitting a turn, so it can never be inserted as user input. The row
+    // stays queued and the user is told why nothing was inserted.
+    if (isSteerBlockedCommand(item.content)) {
+      options.addToast(
+        tRef.current('chat.steer.commandBlocked', {
+          defaultValue: 'This command cannot be inserted into a running turn.',
+        }),
+        'warning',
+      );
+      return 'blocked';
+    }
+
     // A queued click can still hold the render from before the switch began.
     if (getSessionTransitionPending()) return 'blocked';
     const steerId = createAttemptId();
     const sessionId = options.currentSessionIdRef.current ?? '';
+    const nativeTurn = options.steerTurnRef?.current ?? { threadId: '', turnId: '' };
     const attempt: SteerAttempt = {
       steerId,
       rowId: id,
       sessionId,
       provider: options.currentProviderRef?.current ?? '',
       turnId: options.streamingTurnIdRef?.current ?? -1,
+      nativeThreadId: nativeTurn.threadId,
+      nativeTurnId: nativeTurn.turnId,
       timer: null,
       backup: cloneQueuedMessage(item),
       status: 'steering',
@@ -454,6 +523,8 @@ export function registerSteerCallbacks(
       sessionId,
       // The webview does not track the runtime epoch; Java fills it in.
       runtimeSessionEpoch: '',
+      threadId: attempt.nativeThreadId,
+      turnId: attempt.nativeTurnId,
     });
     if (outcome !== 'started') {
       // No receipt can ever arrive for this attempt: take the row back so the
@@ -586,7 +657,9 @@ export function registerSteerCallbacks(
       if (attempt.deliveryConfirmed) return;
       disarm(attempt);
       attempt.status = 'steered-failed';
-      options.setMessages(prev => withoutSteerBubble(prev, steerId));
+      // The webview bubble is retracted; a row the provider already persisted
+      // for this attempt stays visible with a neutral badge.
+      options.setMessages(prev => withoutSteerBubble(prev, steerId, true));
       // The row may have been removed already by a TTL / turn-end `steered`
       // backstop. Restore the backup first so an authoritative undelivered is
       // never lost; `restore` is a no-op for position when the row still exists.

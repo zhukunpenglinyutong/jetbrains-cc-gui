@@ -3509,3 +3509,112 @@ test('a failed turn reports queue steering as undelivered', async () => {
     await fixture.service.resetRuntime();
   }
 });
+
+test('a steer whose response names a different turn is refused and leaves no attempt', async () => {
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    const steers = interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: 'turn-someone-elses' }));
+    const steered = await service.steerActiveTurn({ threadId: operation.threadId,
+      turnId: operation.nativeTurnId, text: 'Use B', steerUuid: 'steer-mismatch' });
+    assert.equal(steered, null, 'a response naming another turn must not be credited');
+    assert.equal(steers.length, 1);
+    const key = `${operation.threadId}:${operation.nativeTurnId}`;
+    assert.equal((service.activeSteers.get(key) ?? []).length, 0, 'the refused attempt is removed');
+    await service.stopOperation(operation.clientOperationId);
+    await operation.promise;
+  } finally { await fixture.service.resetRuntime(); }
+});
+
+test('a steer already read by the model is folded even when the turn later fails', async () => {
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, events, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    await service.steerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId,
+      text: 'Use B', steerUuid: 'steer-read' });
+    getPeer().notify({ method: 'item/completed', params: { threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      item: { id: 'user-read', type: 'userMessage', clientId: 'steer-read',
+        content: [{ type: 'text', text: 'Use B' }] } } });
+    getPeer().notify({ method: 'turn/completed', params: { threadId: operation.threadId,
+      turn: { id: operation.nativeTurnId, status: 'failed' } } });
+    await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
+    assert.equal(eventsOf(events, 'steerResult')[0].payload.status, 'folded',
+      'a read row is folded regardless of turn failure');
+    await operation.promise;
+  } finally { await fixture.service.resetRuntime(); }
+});
+
+test('a terminal event that overtakes the ack still settles the steer exactly once', async () => {
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, events, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    const peer = getPeer();
+    let replySteer = null;
+    interceptSteer(peer, (params, id) => { replySteer = () => peer.reply(id, { turnId: params.expectedTurnId }); return null; });
+    const pending = service.steerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId,
+      text: 'Use B', steerUuid: 'steer-race' });
+    peer.notify({ method: 'turn/completed', params: { threadId: operation.threadId,
+      turn: { id: operation.nativeTurnId, status: 'completed' } } });
+    await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
+    replySteer?.();
+    await pending;
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(eventsOf(events, 'steerResult').length, 1, 'a late ack emits no second receipt');
+    await operation.promise;
+  } finally { await fixture.service.resetRuntime(); }
+});
+
+test('a non-send turn refuses to advertise or accept a steer', async () => {
+  // Opinion 7: only a normal send turn can steer. A compaction/review turn
+  // that bound the same native id must still refuse, so the kind gate is
+  // exercised independently of the native-id check.
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    const steers = interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    operation.kind = 'review';
+    assert.equal(service.canSteerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId }), false,
+      'a review turn must not advertise steer support');
+    assert.equal(await service.steerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId,
+      text: 'Use B', steerUuid: 'steer-review' }), null);
+    assert.equal(steers.length, 0);
+    operation.kind = 'send';
+    await service.stopOperation(operation.clientOperationId);
+    await operation.promise;
+  } finally { await fixture.service.resetRuntime(); }
+});
+
+test('queue steering carries selected skills into the native input', async () => {
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    const steers = interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    await service.steerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId,
+      text: 'use the skill', steerUuid: 'steer-skill',
+      skills: [{ name: 'pdf', path: '/skills/pdf/SKILL.md' }] });
+    assert.deepEqual(steers[0].input, [
+      { type: 'text', text: 'use the skill' },
+      { type: 'skill', name: 'pdf', path: '/skills/pdf/SKILL.md' },
+    ]);
+    await service.stopOperation(operation.clientOperationId);
+    await operation.promise;
+  } finally { await fixture.service.resetRuntime(); }
+});
+

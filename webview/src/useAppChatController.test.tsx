@@ -1,7 +1,9 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
+import { useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useAppChatController } from './useAppChatController';
+import { STEER_TTL_MS } from './hooks/windowCallbacks/registerCallbacks/steerCallbacks';
 import { useModelProviderState } from './hooks/useModelProviderState';
 import { useSubmitHandler } from './components/ChatInputBox/hooks/useSubmitHandler';
 import { UIStateProvider, useUIState } from './contexts/UIStateContext';
@@ -31,8 +33,15 @@ function Providers({ children }: { children: ReactNode }) {
 
 function useController(provider: 'claude' | 'codex' = 'codex') {
   const model = useModelProviderState({ addToast: vi.fn(), t });
+  // The registered window callbacks read the live provider through this ref.
+  // Align it with the provider this harness simulates: the hook's own ref
+  // follows the model state's default provider, so a Codex-only steer rule
+  // would otherwise run against a Claude ref and never be exercised.
+  const providerRef = useRef<string>(provider);
+  providerRef.current = provider;
   return useAppChatController({
-    model: { ...model, currentProvider: provider, selectedModel: provider === 'codex' ? 'native-model' : 'claude-opus-5',
+    model: { ...model, currentProvider: provider, currentProviderRef: providerRef,
+      selectedModel: provider === 'codex' ? 'native-model' : 'claude-opus-5',
       reasoningEffort: provider === 'codex' ? 'ultra' : 'high',
       currentSdkInstalled: true, sdkStatusLoading: false },
     applyHistoryModel: vi.fn(), setPermissionDialogTimeoutSeconds: vi.fn(),
@@ -1514,6 +1523,55 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
       steerUnconfirmed: false, raw: { steered: false },
     });
     expect(sentTurns()).toHaveLength(0);
+  });
+
+  it('keeps a Codex row as sent but unconfirmed after the TTL backstop', () => {
+    // The rows the user steered under Codex follow Codex's retention rule:
+    // the CLI never confirmed an insertion, so the row stays visible as sent
+    // but unconfirmed instead of vanishing.
+    const { result } = renderSessionController('codex');
+    start();
+    act(() => result.current.controller.handleSubmit('Use B'));
+    const id = result.current.controller.messageQueue[0].id;
+    act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
+
+    act(() => vi.advanceTimersByTime(STEER_TTL_MS));
+
+    expect(result.current.controller.messageQueue.find(item => item.id === id)).toMatchObject({
+      status: 'steered-unconfirmed',
+    });
+  });
+
+  it('keeps a Codex row as sent but unconfirmed when the turn ends without a receipt', () => {
+    const { result } = renderSessionController('codex');
+    start();
+    act(() => result.current.controller.handleSubmit('Use B'));
+    const id = result.current.controller.messageQueue[0].id;
+    act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
+
+    act(() => { window.onStreamEnd?.(); window.showLoading?.('false'); });
+
+    expect(result.current.controller.messageQueue.find(item => item.id === id)).toMatchObject({
+      status: 'steered-unconfirmed',
+    });
+  });
+
+  it('names an undelivered Codex steer failure on its queue row', () => {
+    const { result } = renderSessionController('codex');
+    start();
+    act(() => result.current.controller.handleSubmit('Use B'));
+    const id = result.current.controller.messageQueue[0].id;
+    act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
+    const steerId = lastRequest('steer_message').steerId;
+
+    act(() => window.onSteerReceipt!(JSON.stringify({
+      steerId, sessionId: 'old-session', status: 'undelivered', reason: 'turn_failed',
+    })));
+
+    // The row stays visible and names why it was not inserted.
+    expect(result.current.controller.messageQueue.find(item => item.id === id)).toMatchObject({
+      status: 'steered-failed', steerReason: 'turn_failed',
+    });
   });
 });
 

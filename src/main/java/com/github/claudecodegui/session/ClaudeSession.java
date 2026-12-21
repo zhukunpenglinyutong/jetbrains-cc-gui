@@ -1400,7 +1400,7 @@ public class ClaudeSession {
             String text,
             List<Attachment> attachments
     ) {
-        return steer(steerId, text, attachments, null, null);
+        return steer(steerId, text, attachments, null, null, null);
     }
 
     /**
@@ -1428,6 +1428,55 @@ public class ClaudeSession {
             String payloadSessionId,
             String payloadEpoch
     ) {
+        return steer(steerId, text, attachments, null, payloadSessionId, payloadEpoch);
+    }
+
+    /**
+     * Inject a queued message into the live turn of this session, using the
+     * identity the webview captured when it steered.
+     *
+     * <p>Same as {@link #steer(String, String, List, String, String)} but the
+     * selected file references are injected into the message text before the
+     * dispatch, matching the normal Codex send path (the CLI must see the
+     * referenced file as part of the steered prompt, never only the raw text).
+     *
+     * @param steerId             webview attempt id, echoed back unchanged
+     * @param text                user text, references resolved by this session
+     * @param attachments         optional attachments
+     * @param fileTagPaths        selected file references, or null
+     * @param payloadSessionId    session id captured by the webview, or null
+     * @param payloadEpoch        runtime epoch captured by the webview, or null
+     * @return completion of the dispatch attempt
+     */
+    public CompletableFuture<Void> steer(
+            String steerId,
+            String text,
+            List<Attachment> attachments,
+            List<String> fileTagPaths,
+            String payloadSessionId,
+            String payloadEpoch
+    ) {
+        return steer(steerId, text, attachments, fileTagPaths, payloadSessionId, payloadEpoch, null, null);
+    }
+
+    /**
+     * Inject a queued message into the live turn of this session, aiming it at
+     * the native turn identity the webview recorded when the steer was clicked.
+     *
+     * @param threadId native thread captured at click time, or null
+     * @param turnId   native turn captured at click time, or null
+     * @return completion of the dispatch attempt
+     */
+    public CompletableFuture<Void> steer(
+            String steerId,
+            String text,
+            List<Attachment> attachments,
+            List<String> fileTagPaths,
+            String payloadSessionId,
+            String payloadEpoch,
+            String threadId,
+            String turnId
+    ) {
         String provider = state.getProvider();
         if (!"claude".equals(provider) && !"codex".equals(provider)) {
             JsonObject receipt = new JsonObject();
@@ -1443,13 +1492,38 @@ public class ClaudeSession {
         String runtimeSessionEpoch = payloadEpoch != null && !payloadEpoch.isBlank()
                 ? payloadEpoch : state.getRuntimeSessionEpoch();
         String resolvedText = contextService.resolveReferences(text);
+        String steeredText = withFileTagContext(resolvedText, fileTagPaths);
         return steerService.steer(
                 provider,
                 sessionId,
                 runtimeSessionEpoch,
                 steerId,
-                resolvedText,
-                attachments);
+                steeredText,
+                attachments,
+                threadId,
+                turnId);
+    }
+
+    /**
+     * Append the selected file references as an explicit context block, using
+     * the same WSL-normalized path conversion as a normal Codex send so the
+     * daemon can open the referenced files.
+     */
+    private String withFileTagContext(String text, List<String> fileTagPaths) {
+        if (fileTagPaths == null || fileTagPaths.isEmpty()) {
+            return text;
+        }
+        StringBuilder appended = new StringBuilder(text != null ? text : "");
+        for (String path : fileTagPaths) {
+            if (path == null || path.isBlank()) {
+                continue;
+            }
+            String nodePath = path.startsWith("terminal://") ? path
+                    : (codexSDKBridge != null ? codexSDKBridge.normalizePathForNode(path) : path);
+            appended.append("\n\n## Referenced File\n\n")
+                    .append("The user referenced `").append(nodePath).append("`; read it to answer.\n");
+        }
+        return appended.toString();
     }
 
     /**
@@ -1508,15 +1582,38 @@ public class ClaudeSession {
                     steer = field.getAsBoolean();
                 }
             }
-            publishSteerCapabilities(sessionId, steer);
+            // Echo the active turn identity the daemon reported so the webview
+            // can stamp it on the steer it clicks, and validate a probe answer
+            // against the turn it is currently showing.
+            publishSteerCapabilities(sessionId, steer,
+                    caps != null ? primitiveField(caps, "threadId") : null,
+                    caps != null ? primitiveField(caps, "turnId") : null);
             return null;
         });
     }
 
+    private static String primitiveField(JsonObject object, String name) {
+        if (object == null || !object.has(name) || object.get(name).isJsonNull()
+                || !object.get(name).isJsonPrimitive()) {
+            return null;
+        }
+        return object.get(name).getAsString();
+    }
+
     private void publishSteerCapabilities(String sessionId, boolean steer) {
+        publishSteerCapabilities(sessionId, steer, null, null);
+    }
+
+    private void publishSteerCapabilities(String sessionId, boolean steer, String threadId, String turnId) {
         JsonObject capabilities = new JsonObject();
         capabilities.addProperty("sessionId", sessionId != null ? sessionId : "");
         capabilities.addProperty("steer", steer);
+        if (threadId != null && !threadId.isEmpty()) {
+            capabilities.addProperty("threadId", threadId);
+        }
+        if (turnId != null && !turnId.isEmpty()) {
+            capabilities.addProperty("turnId", turnId);
+        }
         callbackFacade.notifySteerCapabilities(capabilities);
     }
 

@@ -75,23 +75,32 @@ public class SessionHandler extends BaseMessageHandler {
         private final String steerId;
         private final String text;
         private final List<ClaudeSession.Attachment> attachments;
+        private final List<String> fileTagPaths;
         private final String sessionId;
         private final String runtimeSessionEpoch;
+        private final String threadId;
+        private final String turnId;
         private final ClaudeSession session;
 
         SteerRequest(
                 String steerId,
                 String text,
                 List<ClaudeSession.Attachment> attachments,
+                List<String> fileTagPaths,
                 String sessionId,
                 String runtimeSessionEpoch,
+                String threadId,
+                String turnId,
                 ClaudeSession session
         ) {
             this.steerId = steerId;
             this.text = text;
             this.attachments = attachments;
+            this.fileTagPaths = fileTagPaths;
             this.sessionId = sessionId;
             this.runtimeSessionEpoch = runtimeSessionEpoch;
+            this.threadId = threadId;
+            this.turnId = turnId;
             this.session = session;
         }
 
@@ -106,6 +115,21 @@ public class SessionHandler extends BaseMessageHandler {
         /** Attachments to carry, or null when the payload had none. */
         public List<ClaudeSession.Attachment> getAttachments() {
             return attachments;
+        }
+
+        /** Selected file references for Codex context injection, or null. */
+        public List<String> getFileTagPaths() {
+            return fileTagPaths;
+        }
+
+        /** Native thread captured at click time, or null. */
+        public String getThreadId() {
+            return threadId;
+        }
+
+        /** Native turn captured at click time, or null. */
+        public String getTurnId() {
+            return turnId;
         }
 
         public String getSessionId() {
@@ -574,12 +598,24 @@ public class SessionHandler extends BaseMessageHandler {
             return;
         }
 
+        // Selected file references travel the same context-injection path as a
+        // normal send: the session resolves them into the steered message text.
+        List<String> fileTagPaths = parseSteerFileTags(payload);
+        // The native turn the webview recorded when the steer was clicked. The
+        // daemon validates these against its active turn so a steer aimed at a
+        // finished turn is refused instead of folding into a newer one.
+        String clickThreadId = stringOrEmpty(payload, "threadId");
+        String clickTurnId = stringOrEmpty(payload, "turnId");
+
         SteerRequest request = new SteerRequest(
                 steerId,
                 text,
                 attachments.isEmpty() ? null : attachments,
+                fileTagPaths,
                 payloadSessionId.isBlank() ? sessionId : payloadSessionId,
                 runtimeSessionEpoch,
+                clickThreadId.isBlank() ? null : clickThreadId,
+                clickTurnId.isBlank() ? null : clickTurnId,
                 session
         );
         final String finalSteerId = steerId;
@@ -590,8 +626,11 @@ public class SessionHandler extends BaseMessageHandler {
                         request.getSteerId(),
                         request.getText(),
                         request.getAttachments(),
+                        request.getFileTagPaths(),
                         request.getSessionId(),
-                        request.getRuntimeSessionEpoch());
+                        request.getRuntimeSessionEpoch(),
+                        request.getThreadId(),
+                        request.getTurnId());
                 dispatch.exceptionally(error -> {
                     // The dispatcher failed before it could settle the steer;
                     // answer here so the row is not left steering forever.
@@ -630,6 +669,32 @@ public class SessionHandler extends BaseMessageHandler {
             attachments.add(new ClaudeSession.Attachment(fileName, mediaType, data));
         }
         return attachments;
+    }
+
+    /**
+     * Read the optional file-tag references of a steer payload so the session
+     * can inject their content into the steered message, exactly like a normal
+     * Codex send.
+     *
+     * @param payload steer payload
+     * @return selected absolute paths, or null when none were selected
+     */
+    private static List<String> parseSteerFileTags(JsonObject payload) {
+        if (!payload.has("fileTags") || !payload.get("fileTags").isJsonArray()) {
+            return null;
+        }
+        List<String> paths = new ArrayList<>();
+        JsonArray array = payload.getAsJsonArray("fileTags");
+        for (JsonElement element : array) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject fileTag = element.getAsJsonObject();
+            if (fileTag.has("absolutePath") && !fileTag.get("absolutePath").isJsonNull()) {
+                paths.add(fileTag.get("absolutePath").getAsString());
+            }
+        }
+        return paths.isEmpty() ? null : paths;
     }
 
     /**

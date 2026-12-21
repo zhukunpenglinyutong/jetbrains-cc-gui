@@ -970,6 +970,7 @@ export async function codexSteerPersistent(stdinData) {
       attachments,
       steerUuid: steerKey,
       sessionId: stdinData?.sessionId,
+      skills: Array.isArray(stdinData?.skills) ? stdinData.skills : [],
     });
   } catch (error) {
     // A written-but-unconfirmed turn/steer may still be accepted. Like Claude,
@@ -997,11 +998,17 @@ export async function codexSteerPersistent(stdinData) {
 /** Capability probe (bypasses queue): only an active native turn can steer. */
 export function codexGetCapabilities(stdinData) {
   const service = getServiceOrNull(stdinData);
+  const active = !!(service && service.canSteerActiveTurn({
+    threadId: typeof stdinData?.threadId === 'string' ? stdinData.threadId.trim() : '',
+    turnId: typeof stdinData?.turnId === 'string' ? stdinData.turnId.trim() : '',
+  }));
+  // The probe answers name the active turn, so the webview can tell a fresh
+  // answer from a stale one that arrives after the turn changed.
+  const operation = service?.activeOperationId ? service.operations?.get(service.activeOperationId) : null;
   return {
-    steer: !!(service && service.canSteerActiveTurn({
-      threadId: typeof stdinData?.threadId === 'string' ? stdinData.threadId.trim() : '',
-      turnId: typeof stdinData?.turnId === 'string' ? stdinData.turnId.trim() : '',
-    })),
+    steer: active,
+    threadId: operation?.threadId ?? '',
+    turnId: operation?.nativeTurnId ?? '',
   };
 }
 

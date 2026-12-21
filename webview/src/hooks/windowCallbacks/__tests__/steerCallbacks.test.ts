@@ -840,4 +840,76 @@ describe('steerCallbacks state machine', () => {
 
     expect(harness.addToast).toHaveBeenCalledWith('TRANSLATED_DUPLICATE', 'warning');
   });
+
+  it.each(['claude', 'codex'])('blocks steering a state-changing command under %s', provider => {
+    // A steer injects the message as user input, so a control command would
+    // arrive as literal text and skip the behaviour it stands for. The row
+    // stays queued and the user is told why nothing was inserted.
+    const { harness, hook } = renderSteer({ provider });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('/plan add the missing tests'); });
+
+    act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('blocked'); });
+
+    expect(harness.sender.steerMessage).not.toHaveBeenCalled();
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.queue.queue).toHaveLength(1);
+    expect(hook.result.current.messages).toHaveLength(0);
+    expect(harness.addToast).toHaveBeenCalledWith(
+      'This command cannot be inserted into a running turn.', 'warning',
+    );
+  });
+
+  it.each(['/compact', '/review', '/init', '/new', '/resume'])('blocks steering the %s command', command => {
+    const { harness, hook } = renderSteer();
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue(command); });
+
+    act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('blocked'); });
+    expect(harness.sender.steerMessage).not.toHaveBeenCalled();
+  });
+
+  it('still steers an unknown slash command', () => {
+    // Only commands the classifier recognises are refused: a custom prompt
+    // command is ordinary text the running turn can receive.
+    const { harness, hook } = renderSteer();
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('/foo use the other file'); });
+
+    act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('started'); });
+
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+    expect(harness.addToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps a persisted steer row when an undelivered receipt arrives', () => {
+    // The CLI already wrote its own row for this attempt, so the webview
+    // bubble was replaced by that row. An authoritative non-delivery must not
+    // delete a transcript row the provider persisted; it only downgrades the
+    // badge, because the attempt itself never confirmed.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('persisted'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    // A persisted row carries the attempt id in raw only (no top-level id).
+    const persisted: ClaudeMessage = {
+      type: 'user',
+      content: 'persisted',
+      steered: true,
+      raw: { uuid: 'row-1', steered: true, steerId },
+    };
+    act(() => { hook.result.current.setMessages([persisted]); });
+
+    receipt({ steerId, sessionId: 'session-a', status: 'undelivered', reason: 'turn_failed' });
+
+    expect(hook.result.current.messages).toHaveLength(1);
+    expect(hook.result.current.messages[0]).toMatchObject({
+      content: 'persisted', steerPending: false, steerUnconfirmed: true, isOptimistic: false,
+    });
+    // The queue row still names the failure so the user can send it again.
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-failed');
+    expect(hook.result.current.queue.queue.find(item => item.id === id)?.steerReason).toBe('turn_failed');
+  });
 });

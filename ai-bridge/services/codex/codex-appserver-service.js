@@ -1244,27 +1244,39 @@ export class CodexAppServerService extends EventEmitter {
       if (steers?.length) {
         this.activeSteers.delete(key);
         for (const steer of steers) {
+          // A settled attempt already emitted its receipt exactly once.
+          if (steer.settled) continue;
+          steer.settled = true;
           const sessionId = this.steerSessionIds.get(steer.steerUuid) ?? null;
           this.steerSessionIds.delete(steer.steerUuid);
-          // Only a completed turn proves the steered message was folded into a
-          // result. A failed/cancelled/interrupted turn may never read it, so
-          // report undelivered and let the webview restore the queue row.
-          const delivered = outcome === 'completed';
-          this.emit('codex_event', this.#envelope({
-            kind: 'steerResult',
-            threadId: steer.threadId,
-            turnId: steer.turnId,
-            clientOperationId: operation.clientOperationId,
-            sessionId,
-            payload: {
-              steerId: steer.steerUuid,
-              status: delivered ? 'folded' : 'undelivered',
-              atResult: false,
-              ...(delivered ? {} : {
+          // Delivery is tracked separately from the turn's outcome: a steer
+          // whose native user row already arrived was read by the runtime even
+          // when the turn then failed or was cancelled. Only a turn that never
+          // showed the row proves it did not take the message.
+          if (steer.nativeRowSeen || outcome === 'completed') {
+            this.emit('codex_event', this.#envelope({
+              kind: 'steerResult',
+              threadId: steer.threadId,
+              turnId: steer.turnId,
+              clientOperationId: operation.clientOperationId,
+              sessionId,
+              payload: { steerId: steer.steerUuid, status: 'folded', atResult: false },
+            }));
+          } else {
+            this.emit('codex_event', this.#envelope({
+              kind: 'steerResult',
+              threadId: steer.threadId,
+              turnId: steer.turnId,
+              clientOperationId: operation.clientOperationId,
+              sessionId,
+              payload: {
+                steerId: steer.steerUuid,
+                status: 'undelivered',
+                atResult: false,
                 reason: outcome === 'cancelled' ? 'cancelled' : 'turn_failed',
-              }),
-            },
-          }));
+              },
+            }));
+          }
         }
       }
     }
@@ -1619,6 +1631,16 @@ export class CodexAppServerService extends EventEmitter {
     const turnId = params?.turnId ?? null;
     const itemId = params?.item?.id ?? null;
     const itemType = params?.item?.type ?? params?.item?.itemType ?? null;
+    // A steered attempt whose native user row has arrived was read by the
+    // runtime, whatever the turn's final outcome: delivery is recorded here
+    // and stays independent of the turn's success.
+    const steerClientId = typeof params?.item?.clientId === 'string' ? params.item.clientId : null;
+    if (steerClientId && method === 'item/completed' && itemType === 'userMessage') {
+      for (const steers of this.activeSteers.values()) {
+        const attempt = steers.find(steer => steer.steerUuid === steerClientId);
+        if (attempt) attempt.nativeRowSeen = true;
+      }
+    }
     let safeItem = this.privacyIndex?.redact(params?.item, { threadId, turnId, itemId }) ?? params?.item;
     if (['contextCompaction', 'reasoning'].includes(itemType) && safeItem && !safeItem.status) {
       safeItem = { ...safeItem, status: method === 'item/completed' ? 'completed' : 'inProgress' };
@@ -1832,7 +1854,7 @@ export class CodexAppServerService extends EventEmitter {
     if (!operation?.threadId || !operation?.nativeTurnId) return null;
     const steers = this.activeSteers.get(`${operation.threadId}:${operation.nativeTurnId}`);
     if (!steers?.length) return null;
-    return new Set(steers.map((steer) => steer.steerUuid).filter(Boolean));
+    return new Set(steers.filter(steer => steer.steerUuid).map((steer) => steer.steerUuid));
   }
 
   #emitItemMarkers(operation, item, { authoritative = false } = {}) {
@@ -2347,6 +2369,10 @@ export class CodexAppServerService extends EventEmitter {
   canSteerActiveTurn({ threadId, turnId } = {}) {
     const operation = this.activeOperationId ? this.operations.get(this.activeOperationId) : null;
     if (!operation || operation.settled || operation.cancelRequested || !this.client?.alive) return false;
+    // A compaction or review turn binds a native turn id too, but the runtime
+    // refuses a steer into it; reporting support for one would only render a
+    // button the daemon immediately rejects.
+    if (operation.kind !== 'send') return false;
     if (threadId && operation.threadId !== threadId) return false;
     if (turnId && operation.nativeTurnId !== turnId) return false;
     return !!operation.nativeTurnId;
@@ -2363,7 +2389,7 @@ export class CodexAppServerService extends EventEmitter {
    *
    * @returns {{steerUuid: string, threadId: string, turnId: string}|null}
    */
-  async steerActiveTurn({ threadId, turnId, text, attachments = [], steerUuid, sessionId }) {
+  async steerActiveTurn({ threadId, turnId, text, attachments = [], steerUuid, sessionId, skills = [] }) {
     const operation = this.activeOperationId ? this.operations.get(this.activeOperationId) : null;
     const targetThreadId = threadId || operation?.threadId || this.rootThreadId;
     const targetTurnId = turnId || operation?.nativeTurnId;
@@ -2374,24 +2400,65 @@ export class CodexAppServerService extends EventEmitter {
     for (const attachment of attachments ?? []) {
       if (attachment?.path) input.push({ type: 'localImage', path: attachment.path });
     }
+    for (const skill of skills ?? []) {
+      if (typeof skill?.name === 'string' && typeof skill?.path === 'string') {
+        input.push({ type: 'skill', name: skill.name, path: skill.path });
+      }
+    }
     if (!input.length) return null;
     // The attempt id travels as `clientUserMessageId`, so Codex persists the
     // steered row with that id and a later history read can recognise it. A
     // runtime that ignores the field persists no row, and the recorded id
     // then simply never matches.
-    await recordCodexSteer({ threadId: targetThreadId, steerUuid, steerId: steerUuid });
-    await this.client.request('turn/steer', {
-      threadId: targetThreadId,
-      expectedTurnId: targetTurnId,
-      input,
-      ...(typeof steerUuid === 'string' && steerUuid ? { clientUserMessageId: steerUuid } : {}),
-    }, { timeoutMs: this.asyncQuestionSteerTimeoutMs });
+    //
+    // The attempt is registered BEFORE the dispatch so an item that arrives
+    // before the acknowledgement (or a terminal event that overtakes it) is
+    // still recognised and settled exactly once.
     const key = `${targetThreadId}:${targetTurnId}`;
+    const existing = (this.activeSteers.get(key) ?? []).find(steer => steer.steerUuid === steerUuid);
+    if (existing) return { steerUuid: existing.steerUuid, threadId: existing.threadId, turnId: existing.turnId };
+    const attempt = { steerUuid, threadId: targetThreadId, turnId: targetTurnId, ack: false, settled: false, nativeRowSeen: false };
     const steers = this.activeSteers.get(key) ?? [];
-    steers.push({ steerUuid, threadId: targetThreadId, turnId: targetTurnId });
+    steers.push(attempt);
     this.activeSteers.set(key, steers);
     if (sessionId) this.steerSessionIds.set(steerUuid, sessionId);
+    let response;
+    try {
+      response = await this.client.request('turn/steer', {
+        threadId: targetThreadId,
+        expectedTurnId: targetTurnId,
+        input,
+        ...(typeof steerUuid === 'string' && steerUuid ? { clientUserMessageId: steerUuid } : {}),
+      }, { timeoutMs: this.asyncQuestionSteerTimeoutMs });
+    } catch (error) {
+      // A written-but-unconfirmed write may still be accepted: keep the
+      // attempt so the row is never requeued and run twice. A proven refusal
+      // or a turn that never took it removes the attempt again.
+      if (error?.code === 'RPC_TIMEOUT' && error.phase !== 'notWritten') {
+        attempt.ack = true;
+        return { steerUuid, threadId: targetThreadId, turnId: targetTurnId };
+      }
+      this.#removeSteerAttempt(key, attempt);
+      throw error;
+    }
+    attempt.ack = true;
+    // The response names the turn the steer landed in; a different turn means
+    // the click was stale and the write must not be credited.
+    if (response?.turnId && response.turnId !== targetTurnId) {
+      this.#removeSteerAttempt(key, attempt);
+      return null;
+    }
+    await recordCodexSteer({ threadId: targetThreadId, steerUuid, steerId: steerUuid });
     return { steerUuid, threadId: targetThreadId, turnId: targetTurnId };
+  }
+
+  #removeSteerAttempt(key, attempt) {
+    const steers = this.activeSteers.get(key);
+    if (!steers) return;
+    const index = steers.indexOf(attempt);
+    if (index !== -1) steers.splice(index, 1);
+    if (steers.length === 0) this.activeSteers.delete(key);
+    this.steerSessionIds.delete(attempt.steerUuid);
   }
 
   async #answerAsyncQuestion(id, interaction, result) {

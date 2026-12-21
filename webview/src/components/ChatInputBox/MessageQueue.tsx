@@ -5,6 +5,7 @@ import type { QueuedMessage } from '../../hooks/useMessageQueue';
 import { createEdgeInsertResolver, useDragSort } from '../settings/hooks/useDragSort';
 import ConfirmDialog from '../ConfirmDialog';
 import { useDragAutoScroll } from './hooks/useDragAutoScroll.js';
+import { isSteerBlockedCommand } from '../../hooks/windowCallbacks/registerCallbacks/steerCallbacks';
 
 export interface MessageQueueProps {
   /** Queue items */
@@ -259,7 +260,7 @@ export function MessageQueue({
                 <span className="codicon codicon-edit" aria-hidden="true" />
               </button>
             )}
-            {canSteer && onSteer && queuedRow && !item.dispatching && (
+            {canSteer && onSteer && queuedRow && !item.dispatching && !isSteerBlockedCommand(item.content) && (
               <button
                 type="button"
                 className="message-queue-steer"

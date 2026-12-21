@@ -14,6 +14,7 @@ import com.github.claudecodegui.provider.common.DaemonBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.provider.common.SessionHistoryNotFoundException;
+import com.github.claudecodegui.session.SteerReceiptMapper;
 import com.github.claudecodegui.settings.ConfigPathManager;
 import com.github.claudecodegui.util.WslPathUtil;
 
@@ -951,12 +952,52 @@ public class CodexSDKBridge extends BaseSDKBridge {
      * @param sessionId    webview session id used to attribute the receipt
      * @return daemon result in the shared steer shape
      */
+    /** How long a steer waits for the daemon's acceptance decision. */
+    static final long STEER_REPLY_TIMEOUT_MS = 10_000;
+
     public CompletableFuture<JsonObject> steerLive(
             String steerId,
             String text,
             List<ClaudeSession.Attachment> attachments,
             String sessionEpoch,
             String sessionId
+    ) {
+        return steerLive(steerId, text, attachments, sessionEpoch, sessionId, null, null,
+                STEER_REPLY_TIMEOUT_MS);
+    }
+
+    /**
+     * Steer the turn the webview clicked into, identified by its native
+     * thread/turn ids. The daemon validates them against its active turn, so a
+     * steer aimed at a turn that already ended is refused instead of folding
+     * into a newer one.
+     *
+     * @param threadId native thread captured at click time, may be null
+     * @param turnId   native turn captured at click time, may be null
+     */
+    public CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionEpoch,
+            String sessionId,
+            String threadId,
+            String turnId
+    ) {
+        return steerLive(steerId, text, attachments, sessionEpoch, sessionId, threadId, turnId,
+                STEER_REPLY_TIMEOUT_MS);
+    }
+
+    /** Test seam: the reply timeout is injectable so a late rejection can be exercised. */
+    CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionEpoch,
+            String sessionId,
+            String threadId,
+            String turnId,
+            long replyTimeoutMs
     ) {
         DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
         if (daemon == null || !daemon.isAlive()) {
@@ -978,9 +1019,30 @@ public class CodexSDKBridge extends BaseSDKBridge {
         if (steerEpoch != null && !steerEpoch.isBlank()) {
             params.addProperty("sessionEpoch", steerEpoch);
         }
+        // Routing and turn validation are separate concerns: the epoch above is
+        // resolved to the bridge's current value so the daemon can find the
+        // runtime service, but threadId/turnId must stay exactly what the
+        // webview captured at click time. Overriding them would let the daemon
+        // fold the steer into a newer turn the user never clicked.
+        if (threadId != null && !threadId.isBlank()) {
+            params.addProperty("threadId", threadId);
+        }
+        if (turnId != null && !turnId.isBlank()) {
+            params.addProperty("turnId", turnId);
+        }
         // Images are normalized to local paths on the Java side (same shape as
         // codex.send); the daemon turns them into native localImage inputs.
-        JsonArray steerAttachments = buildCodexAttachments(attachments);
+        JsonArray steerAttachments;
+        try {
+            steerAttachments = buildCodexAttachments(attachments);
+        } catch (Exception failure) {
+            // One bad attachment rejects the whole steer: sending the text
+            // with the surviving images would deliver a partial message the
+            // webview already treats as complete.
+            LOG.warn("[Codex] steer attachments failed, rejecting steer " + steerId
+                    + ": " + failure.getMessage());
+            return CompletableFuture.completedFuture(steerReject(steerId, "attachment_failed"));
+        }
         if (steerAttachments.size() > 0) {
             params.add("attachments", steerAttachments);
         }
@@ -993,28 +1055,62 @@ public class CodexSDKBridge extends BaseSDKBridge {
         }
 
         CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
+        // Once the 10 s future has timed out the daemon reply can still arrive
+        // (attachment processing may take longer). A late explicit reject is
+        // authoritative, so forward it as a process-level steer_result event
+        // that settles the webview row even though the original future is done.
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final Consumer<JsonObject> lateReceiptSink = receipt -> {
+            JsonObject event = new JsonObject();
+            event.addProperty("type", "daemon");
+            event.addProperty("event", "steer_result");
+            event.addProperty("sessionId", receiptSessionId != null ? receiptSessionId : "");
+            event.addProperty("runtimeSessionEpoch", steerEpoch != null ? steerEpoch : "");
+            for (String key : new String[] {"steerId", "status", "reason", "steerUuid"}) {
+                if (receipt.has(key) && receipt.get(key).isJsonPrimitive()) {
+                    event.add(key, receipt.get(key));
+                }
+            }
+            daemon.dispatchSyntheticDaemonEvent("steer_result", event);
+        };
         DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            private void settle(JsonObject result) {
+                // Exactly one terminal resolution: the first reply wins, but a
+                // late reply after the timeout is still forwarded so the
+                // webview can restore the row.
+                if (!settled.compareAndSet(false, true)) {
+                    return;
+                }
+                if (resultFuture.complete(result)) {
+                    return;
+                }
+                SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
+                JsonObject receipt = new JsonObject();
+                receipt.addProperty("steerId", steerId != null ? steerId : "");
+                receipt.addProperty("sessionId", receiptSessionId != null ? receiptSessionId : "");
+                receipt.addProperty("status", outcome.getStatus());
+                if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
+                    receipt.addProperty("reason", outcome.getReason());
+                }
+                lateReceiptSink.accept(receipt);
+            }
             @Override
             public void onLine(String line) { }
             @Override
             public void onStderr(String text) { }
             @Override
             public void onResult(JsonObject response) {
-                if (!resultFuture.isDone()) {
-                    resultFuture.complete(resultOf(response));
-                }
+                settle(resultOf(response));
             }
             @Override
             public void onError(String error) {
-                if (!resultFuture.isDone()) {
-                    resultFuture.complete(steerReject(steerId, "runtime_closed"));
-                }
+                settle(steerReject(steerId, "runtime_closed"));
             }
             @Override
             public void onComplete(boolean success) {
-                if (!resultFuture.isDone()) {
-                    resultFuture.complete(steerReject(steerId, "no_active_turn"));
-                }
+                // Completed without a result object: the daemon never answered
+                // with an acceptance decision.
+                settle(steerReject(steerId, "no_active_turn"));
             }
         };
         try {
@@ -1028,15 +1124,18 @@ public class CodexSDKBridge extends BaseSDKBridge {
         } catch (Exception error) {
             return CompletableFuture.completedFuture(steerReject(steerId, "runtime_closed"));
         }
-        return resultFuture.orTimeout(10, TimeUnit.SECONDS)
-                .exceptionally(error -> steerReject(steerId, "runtime_closed"));
+        // A timeout is not a reject: the request was not cancelled on the
+        // daemon side, so it can still deliver the steer. Returning null maps
+        // to an unconfirmed accept and keeps the webview row steering.
+        return resultFuture.orTimeout(replyTimeoutMs, TimeUnit.MILLISECONDS)
+                .exceptionally(error -> null);
     }
 
     /** Probe the daemon for a live Codex turn that can accept a steer. */
     public CompletableFuture<JsonObject> getCapabilities(String sessionId) {
         DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
         if (daemon == null || !daemon.isAlive()) {
-            return CompletableFuture.completedFuture(capabilities(false));
+            return CompletableFuture.completedFuture(capabilities(false, null));
         }
         JsonObject params = new JsonObject();
         String probeSessionId = sessionId != null && !sessionId.isEmpty()
@@ -1062,19 +1161,20 @@ public class CodexSDKBridge extends BaseSDKBridge {
             @Override
             public void onResult(JsonObject response) {
                 if (!resultFuture.isDone()) {
-                    resultFuture.complete(capabilities(readSteerCapability(resultOf(response))));
+                    resultFuture.complete(capabilities(
+                            readSteerCapability(resultOf(response)), resultOf(response)));
                 }
             }
             @Override
             public void onError(String error) {
                 if (!resultFuture.isDone()) {
-                    resultFuture.complete(capabilities(false));
+                    resultFuture.complete(capabilities(false, null));
                 }
             }
             @Override
             public void onComplete(boolean success) {
                 if (!resultFuture.isDone()) {
-                    resultFuture.complete(capabilities(false));
+                    resultFuture.complete(capabilities(false, null));
                 }
             }
         };
@@ -1082,15 +1182,15 @@ public class CodexSDKBridge extends BaseSDKBridge {
             CompletableFuture<Boolean> sent = daemon.sendCommandToRunning("codex.getCapabilities", params, callback);
             sent.exceptionally(error -> {
                 if (!resultFuture.isDone()) {
-                    resultFuture.complete(capabilities(false));
+                    resultFuture.complete(capabilities(false, null));
                 }
                 return false;
             });
         } catch (Exception error) {
-            return CompletableFuture.completedFuture(capabilities(false));
+            return CompletableFuture.completedFuture(capabilities(false, null));
         }
         return resultFuture.orTimeout(10, TimeUnit.SECONDS)
-                .exceptionally(error -> capabilities(false));
+                .exceptionally(error -> capabilities(false, null));
     }
 
     private static JsonObject resultOf(JsonObject response) {
@@ -1105,10 +1205,22 @@ public class CodexSDKBridge extends BaseSDKBridge {
                 && result.get("steer").getAsJsonPrimitive().getAsBoolean();
     }
 
-    private static JsonObject capabilities(boolean steer) {
+    private static JsonObject capabilities(boolean steer, JsonObject daemonResult) {
         JsonObject caps = new JsonObject();
         caps.addProperty("steer", steer);
+        // Pass the live turn identity the daemon reported so the webview can
+        // validate its probe answer against the turn it clicked into.
+        caps.addProperty("threadId", primitiveString(daemonResult, "threadId"));
+        caps.addProperty("turnId", primitiveString(daemonResult, "turnId"));
         return caps;
+    }
+
+    private static String primitiveString(JsonObject object, String name) {
+        if (object == null || !object.has(name) || object.get(name).isJsonNull()
+                || !object.get(name).isJsonPrimitive()) {
+            return "";
+        }
+        return object.get(name).getAsString();
     }
 
     private static JsonObject steerReject(String steerId, String reason) {
@@ -2014,10 +2126,13 @@ public class CodexSDKBridge extends BaseSDKBridge {
         try {
             java.nio.file.Files.createDirectories(imageStorageDir);
         } catch (Exception e) {
-            LOG.warn("[Codex] Failed to create image storage directory: " + e.getMessage());
-            return result;
+            throw new IllegalArgumentException("Cannot create image storage directory", e);
         }
 
+        // Track every file written this call so a later failure can remove the
+        // already persisted ones: an all-or-nothing attachment set must not
+        // leave partial images behind for history to replay.
+        List<Path> written = new java.util.ArrayList<>();
         for (ClaudeSession.Attachment attachment : attachments) {
             if (attachment == null) { continue; }
 
@@ -2042,6 +2157,7 @@ public class CodexSDKBridge extends BaseSDKBridge {
                 // Decode base64 and write to file
                 byte[] imageBytes = java.util.Base64.getDecoder().decode(data);
                 java.nio.file.Files.write(imagePath, imageBytes);
+                written.add(imagePath);
 
                 LOG.info("[Codex] Saved history image: " + imagePath.toAbsolutePath() +
                          " (" + imageBytes.length + " bytes)");
@@ -2053,7 +2169,17 @@ public class CodexSDKBridge extends BaseSDKBridge {
                 result.add(imageEntry);
 
             } catch (Exception e) {
-                LOG.warn("[Codex] Failed to process image attachment: " + e.getMessage());
+                // One bad attachment rejects the whole set: the caller must not
+                // deliver a partial message. Clean up what this call wrote and
+                // surface the failure instead of silently dropping the image.
+                for (Path persisted : written) {
+                    try {
+                        java.nio.file.Files.deleteIfExists(persisted);
+                    } catch (Exception cleanup) {
+                        LOG.warn("[Codex] Failed to clean partial image: " + persisted, cleanup);
+                    }
+                }
+                throw new IllegalArgumentException("Cannot process image attachment", e);
             }
         }
 

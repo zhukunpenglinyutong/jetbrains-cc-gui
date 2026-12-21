@@ -255,6 +255,10 @@ export const useAppChatController = ({
   // It gates the steer action only; a stale copy would be a permission nobody
   // enforces, so nothing is cached beyond the current turn.
   const [steerCapabilities, setSteerCapabilities] = useState<{ steer: boolean }>({ steer: false });
+  // Native thread/turn the latest capability probe answered for. A steer is
+  // dispatched under this identity so a click that lags a turn change is
+  // refused by the daemon instead of rewriting the next turn (opinion 1).
+  const steerTurnRef = useRef<{ threadId: string; turnId: string }>({ threadId: '', turnId: '' });
 
   // ── Session management ──
   const {
@@ -329,9 +333,13 @@ export const useAppChatController = ({
     steerSenderRef,
     steerCallbacksRef,
     applySteerCapabilities: setSteerCapabilities,
+    steerTurnRef,
     // A session/provider switch invalidates the previous runtime's answer; the
     // next turn's probe must advertise support again before the button renders.
-    resetSteerCapabilities: () => setSteerCapabilities({ steer: false }),
+    resetSteerCapabilities: () => {
+      setSteerCapabilities({ steer: false });
+      steerTurnRef.current = { threadId: '', turnId: '' };
+    },
   });
 
   // ── Message processing ──

@@ -40,6 +40,14 @@ public class SessionSteerService {
     private final Map<String, PendingSteer> pending = new ConcurrentHashMap<>();
 
     /**
+     * One monitor per session id. Steers for the same session are dispatched
+     * serially so a slow image preparation cannot let a later text steer reach
+     * the daemon first: the webview clicked in order and the daemon must
+     * receive them in that order.
+     */
+    private final Map<String, Object> sessionLocks = new ConcurrentHashMap<>();
+
+    /**
      * One dispatched attempt. Kept after acceptance so a retry under the same id
      * cannot enqueue a second copy, and dropped when the attempt is rejected or
      * its session is replaced.
@@ -89,6 +97,25 @@ public class SessionSteerService {
             String text,
             List<ClaudeSession.Attachment> attachments
     ) {
+        return steer(provider, sessionId, runtimeSessionEpoch, steerId, text, attachments, null, null);
+    }
+
+    /**
+     * Inject a steer aimed at the exact native turn the webview clicked.
+     *
+     * @param threadId native thread captured at click time, or null
+     * @param turnId   native turn captured at click time, or null
+     */
+    public CompletableFuture<Void> steer(
+            String provider,
+            String sessionId,
+            String runtimeSessionEpoch,
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String threadId,
+            String turnId
+    ) {
         if (!CLAUDE_PROVIDER.equals(provider) && !CODEX_PROVIDER.equals(provider)) {
             LOG.info("[SessionSteerService] Rejecting steer: provider=" + provider + " cannot steer");
             return CompletableFuture.completedFuture(
@@ -104,7 +131,11 @@ public class SessionSteerService {
             return CompletableFuture.completedFuture(
                     publish(rejected(sessionId, steerId, "runtime_closed")));
         }
-        if (isInFlight(steerId, sessionId)) {
+        // Atomic claim: putIfAbsent closes the check-then-act window, so two
+        // concurrent attempts under the same id cannot both be dispatched.
+        PendingSteer claimed = pending.putIfAbsent(
+                steerId, new PendingSteer(steerId, sessionId, runtimeSessionEpoch));
+        if (claimed != null) {
             // Same attempt id already dispatched for this session. Re-enqueueing
             // it would run the prompt twice, but returning silently would leave
             // the webview row with no terminal receipt: the caller re-steered an
@@ -116,12 +147,27 @@ public class SessionSteerService {
                     publish(rejected(sessionId, steerId, "duplicate_steer_id")));
         }
 
-        pending.put(steerId, new PendingSteer(steerId, sessionId, runtimeSessionEpoch));
-        CompletableFuture<JsonObject> dispatch = codex
-                ? codexSDKBridge.steerLive(
-                        steerId, text, attachments, runtimeSessionEpoch, sessionId)
-                : claudeSDKBridge.steerLive(
-                        steerId, text, attachments, sessionId, runtimeSessionEpoch);
+        CompletableFuture<JsonObject> dispatch;
+        synchronized (lockFor(sessionId)) {
+            // While waiting for the lock the session can be replaced or the
+            // epoch rotate, which drops the record. Re-check identity before
+            // writing so a steer prepared against a retired turn is not pushed
+            // into the daemon, and the next steer for this session is let
+            // through instead of waiting behind a dead request (the earlier
+            // image preparation either failed or was cancelled).
+            PendingSteer current = pending.get(steerId);
+            if (current == null
+                    || !sessionId.equals(current.sessionId)
+                    || !java.util.Objects.equals(runtimeSessionEpoch, current.runtimeSessionEpoch)) {
+                return CompletableFuture.completedFuture(
+                        publish(rejected(sessionId, steerId, "runtime_closed")));
+            }
+            dispatch = codex
+                    ? codexSDKBridge.steerLive(
+                            steerId, text, attachments, runtimeSessionEpoch, sessionId, threadId, turnId)
+                    : claudeSDKBridge.steerLive(
+                            steerId, text, attachments, sessionId, runtimeSessionEpoch);
+        }
         if (dispatch == null) {
             pending.remove(steerId);
             return CompletableFuture.completedFuture(
@@ -200,9 +246,9 @@ public class SessionSteerService {
         return pending.size();
     }
 
-    private boolean isInFlight(String steerId, String sessionId) {
-        PendingSteer record = steerId != null ? pending.get(steerId) : null;
-        return record != null && record.sessionId.equals(sessionId);
+    /** Monitor that serializes dispatches per session id. */
+    private Object lockFor(String sessionId) {
+        return sessionLocks.computeIfAbsent(sessionId, ignored -> new Object());
     }
 
     private Void publish(JsonObject receipt) {

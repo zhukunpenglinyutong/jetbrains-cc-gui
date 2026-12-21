@@ -176,6 +176,7 @@
       "badgeUnconfirmed": "已发送，未确认",
       "badgeSteered": "已插入本回合",
       "badgePending": "正在插入本回合…",
+      "commandBlocked": "该命令不能插入到正在运行的回合中。",
       "undelivered": "插入的消息未送达，已留在队列中，方便你再次发送。",
       "undeliveredReason": {
         "turn_failed": "回合失败",

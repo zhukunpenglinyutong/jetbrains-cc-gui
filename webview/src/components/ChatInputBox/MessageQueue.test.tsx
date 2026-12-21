@@ -108,6 +108,27 @@ describe('MessageQueue', () => {
     expect(screen.queryAllByTitle('chat.queue.steer')).toHaveLength(0);
   });
 
+  it('hides the steer action on a command row and keeps it on custom commands', () => {
+    // A slash command cannot be inserted into the running turn: it would
+    // arrive as literal text instead of doing what it stands for.
+    const onSteer = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: '/plan rewrite the parser', queuedAt: 1 },
+      { id: 'q-2', content: '/compact', queuedAt: 2 },
+      { id: 'q-3', content: '/foo custom prompt', queuedAt: 3 },
+      { id: 'q-4', content: 'plain follow-up', queuedAt: 4 },
+    ];
+    render(<MessageQueue queue={queue} onRemove={vi.fn()} onSteer={onSteer} canSteer t={t} />);
+
+    // Only the custom command and the plain row offer a steer button; the rows
+    // render in reverse queue order.
+    const steerButtons = screen.getAllByTitle('chat.queue.steer');
+    expect(steerButtons).toHaveLength(2);
+    fireEvent.click(steerButtons[0]);
+    fireEvent.click(steerButtons[1]);
+    expect(onSteer.mock.calls.map(([id]) => id)).toEqual(['q-4', 'q-3']);
+  });
+
   it('offers Send now only on queued rows', () => {
     const queue: QueuedMessage[] = [
       { id: 'q-1', content: 'queued', queuedAt: 1 },

@@ -68,6 +68,12 @@ export interface SteerMessageOptions {
   sessionId?: string;
   /** Epoch of the turn the steer targets; empty lets Java fill it in. */
   runtimeSessionEpoch?: string;
+  /**
+   * Native thread/turn captured from the capability probe at click time. A
+   * stale pair makes the daemon refuse instead of writing into a later turn.
+   */
+  threadId?: string;
+  turnId?: string;
 }
 
 export interface UseMessageSenderOptions {
@@ -660,9 +666,12 @@ export function useMessageSender({
 
     if (!text && !hasAttachments) return 'handled';
 
-    // Contract 2.1: only these five fields travel on the bridge. Java fills a
-    // blank sessionId / runtimeSessionEpoch from the bound session, so an
-    // unknown value stays an empty string rather than a guessed one.
+    // Contract 2.1: these fields travel on the bridge. Java fills a blank
+    // sessionId / runtimeSessionEpoch from the bound session, so an unknown
+    // value stays an empty string rather than a guessed one. The click-time
+    // native turn identity and the selected Codex skills ride along so the
+    // daemon can refuse a stale steer and keep the skill inputs (opinions 1, 9).
+    const skills = currentProvider === 'codex' ? selectedCodexSkillInputs(text) : [];
     const payload = JSON.stringify({
       steerId: opts.steerId,
       text,
@@ -675,6 +684,9 @@ export function useMessageSender({
       } : {}),
       sessionId: opts.sessionId ?? '',
       runtimeSessionEpoch: opts.runtimeSessionEpoch ?? '',
+      ...(opts.threadId ? { threadId: opts.threadId } : {}),
+      ...(opts.turnId ? { turnId: opts.turnId } : {}),
+      ...(skills.length ? { skills } : {}),
     });
     if (!sendBridgeEvent('steer_message', payload)) {
       // Without the bridge no receipt can ever arrive, so fail here instead of

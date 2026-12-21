@@ -634,23 +634,66 @@ it('rebinds without the provisional owner after the host rejects it for a replac
   expect(request.mock.calls.some(([value]) => value.action === 'write' && value.owner === 'history-owner')).toBe(true);
 });
 
-it.each(['steering', 'steered-failed'])('keeps a %s row out of ordinary recovery until explicitly retried', async status => {
+it.each(['steering', 'steered-unconfirmed', 'steered-failed'] as const)(
+  'round-trips a %s row with its status so reopening never sends it again', async status => {
+    const { result, unmount } = renderHook(() => useMessageQueue({
+      isLoading: true, onExecute: () => 'started', recoveryScope: scope,
+    }));
+    await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+    let id = '';
+    act(() => {
+      id = result.current.enqueue('follow-up');
+      result.current.markSteering(id);
+      if (status === 'steered-unconfirmed') result.current.markSteeredUnconfirmed(id);
+      if (status === 'steered-failed') result.current.markSteeredFailed(id, 'turn_failed');
+    });
+    await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+    // The backup keeps the delivery state: reopening must not turn a settled
+    // steer into a fresh queued message that auto-sends again.
+    await waitFor(() => expect(stored[0]).toMatchObject({
+      content: 'follow-up', status, dispatching: true,
+    }));
+    if (status === 'steered-failed') expect(stored[0].steerReason).toBe('turn_failed');
+    const backup = structuredClone(stored);
+    // A row that leaves the queue leaves the backup too.
+    act(() => result.current.removeSteeredRow(id));
+    await waitFor(() => expect(stored).toEqual([]));
+    unmount();
+
+    const execute = vi.fn(() => 'started' as const);
+    stored = structuredClone(backup);
+    candidates = [{ owner: 'closed', revision: 2, items: backup }];
+    const next = renderHook(() => useMessageQueue({
+      isLoading: false, onExecute: execute, recoveryScope: scope,
+    }));
+    await waitFor(() => expect(next.result.current.recovery.candidates[0]?.items[0]).toMatchObject({ id, status }));
+    // A settled row never comes back through ordinary bulk recovery.
+    await act(async () => next.result.current.recovery.restore());
+    expect(next.result.current.queue.find(row => row.id === id)).toBeUndefined();
+    // An explicit retry restores it, and it still never auto-sends.
+    await act(async () => next.result.current.recovery.restore('closed', id));
+    expect(next.result.current.queue.find(row => row.id === id)).toMatchObject({ status });
+    expect(execute).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps a settled row without re-marking it as possibly sent when its pending flag is rebuilt', async () => {
+  // A settled row already states what happened. Rebuilding the pending marker
+  // must not force it into manual review as if its delivery were unknown.
+  candidates = [{ owner: 'closed', revision: 1, items: [
+    { id: 'settled', content: 'already sent', queuedAt: 1, status: 'steered-failed', verifyPending: true },
+  ] }];
+  const execute = vi.fn(() => 'started' as const);
   const { result } = renderHook(() => useMessageQueue({
-    isLoading: true, onExecute: () => 'started', recoveryScope: { ...scope, provider: 'claude' },
+    isLoading: false, onExecute: execute, recoveryScope: scope,
   }));
   await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
-  act(() => {
-    const id = result.current.enqueue('follow-up');
-    result.current.markSteering(id);
-    if (status === 'steered-failed') result.current.markSteeredFailed(id);
-  });
-  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
-  await waitFor(() => expect(stored[0]).toMatchObject({ content: 'follow-up', dispatching: true }));
-  expect(stored[0]).not.toHaveProperty('status');
-  // A settled Claude row is dropped from the queue: its transcript carries
-  // the badge, so recovery must not persist it any more.
-  act(() => result.current.removeSteeredRow(result.current.queue[0].id));
-  await waitFor(() => expect(stored).toEqual([]));
+  expect(result.current.recovery.candidates[0]?.items[0]).toMatchObject({ status: 'steered-failed' });
+  expect(result.current.recovery.candidates[0]?.items[0].dispatching).toBeUndefined();
+
+  await act(async () => result.current.recovery.restore());
+  expect(result.current.queue.find(row => row.id === 'settled')).toMatchObject({ status: 'steered-failed' });
+  expect(execute).not.toHaveBeenCalled();
 });
 
 it.each(['folded', 'failed'])('marks a %s steer independently of a later failed upload', async receipt => {

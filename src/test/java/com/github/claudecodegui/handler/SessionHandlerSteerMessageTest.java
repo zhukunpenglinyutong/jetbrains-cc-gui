@@ -1,6 +1,7 @@
 package com.github.claudecodegui.handler;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -140,6 +141,24 @@ public class SessionHandlerSteerMessageTest {
         assertEquals("epoch-steered-under", request.epoch);
     }
 
+    /**
+     * The native turn the webview clicked into is forwarded unchanged so the
+     * daemon can validate the steer against its active turn.
+     */
+    @Test
+    public void payloadTurnIdentityIsForwardedToTheSession() throws Exception {
+        Fixture fixture = new Fixture();
+        JsonObject payload = validPayloadObject("steer-turn", "use the other file");
+        payload.addProperty("threadId", "thread-click");
+        payload.addProperty("turnId", "turn-click");
+
+        fixture.handler.handle("steer_message", payload.toString());
+
+        Dispatched request = fixture.awaitDispatch();
+        assertEquals("thread-click", request.threadId);
+        assertEquals("turn-click", request.turnId);
+    }
+
     /** A payload without identity falls back to the bound session's. */
     @Test
     public void payloadWithoutIdentityFallsBackToTheBoundSession() throws Exception {
@@ -225,6 +244,61 @@ public class SessionHandlerSteerMessageTest {
                 fixture.dispatchedThread.get() == caller);
     }
 
+    /** A slow image steer must not let a later text steer reach the daemon first.
+     *  The handler dispatches asynchronously and the session serializes per session,
+     *  so with A still preparing its images the daemon must see A before B. */
+    @Test
+    public void imagePreparationDoesNotReorderTextSteer() throws Exception {
+        List<String> order = new ArrayList<>();
+        CountDownLatch aEntered = new CountDownLatch(1);
+        CountDownLatch releaseA = new CountDownLatch(1);
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge() {
+            @Override
+            public CompletableFuture<JsonObject> steerLive(
+                    String steerId, String text, List<ClaudeSession.Attachment> attachments,
+                    String sessionId, String runtimeSessionEpoch) {
+                order.add(steerId);
+                if ("steer-A".equals(steerId)) {
+                    aEntered.countDown();
+                    try {
+                        // Simulate the slow image preparation while holding the write.
+                        releaseA.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                JsonObject accepted = new JsonObject();
+                accepted.addProperty("accepted", true);
+                return CompletableFuture.completedFuture(accepted);
+            }
+        };
+        HandlerContext context = new HandlerContext(null, bridge, null, null, new HandlerContext.JsCallback() {
+            @Override
+            public void callJavaScript(String functionName, String... args) { }
+            @Override
+            public String escapeJs(String str) { return str; }
+        });
+        ClaudeSession session = new ClaudeSession(null, bridge, null, null);
+        session.getState().setProvider("claude");
+        session.getState().setSessionId(SESSION_ID);
+        session.getState().setRuntimeSessionEpoch("epoch-bound");
+        context.setSession(session);
+        SessionHandler handler = new SessionHandler(context);
+
+        handler.handle("steer_message", validPayload("steer-A", "image steer"));
+        assertTrue("A must reach the daemon first", aEntered.await(5, TimeUnit.SECONDS));
+        handler.handle("steer_message", validPayload("steer-B", "text steer"));
+        // Give B a chance to (incorrectly) overtake A before A releases the lock.
+        Thread.sleep(200);
+        assertEquals("B must not overtake a still-preparing A", List.of("steer-A"), new ArrayList<>(order));
+        releaseA.countDown();
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (order.size() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals("the daemon must receive A before B", List.of("steer-A", "steer-B"), new ArrayList<>(order));
+    }
     /** A capability probe is routable and answers through the session callback. */
     @Test
     public void capabilityRequestIsAnswered() throws Exception {
@@ -272,14 +346,23 @@ public class SessionHandlerSteerMessageTest {
         final List<ClaudeSession.Attachment> attachments;
         final String sessionId;
         final String epoch;
+        final String threadId;
+        final String turnId;
 
         Dispatched(String steerId, String text, List<ClaudeSession.Attachment> attachments,
                    String sessionId, String epoch) {
+            this(steerId, text, attachments, sessionId, epoch, null, null);
+        }
+
+        Dispatched(String steerId, String text, List<ClaudeSession.Attachment> attachments,
+                   String sessionId, String epoch, String threadId, String turnId) {
             this.steerId = steerId;
             this.text = text;
             this.attachments = attachments;
             this.sessionId = sessionId;
             this.epoch = epoch;
+            this.threadId = threadId;
+            this.turnId = turnId;
         }
     }
 
@@ -290,6 +373,8 @@ public class SessionHandlerSteerMessageTest {
         final AtomicReference<Dispatched> dispatched = new AtomicReference<>();
         final AtomicReference<Thread> dispatchedThread = new AtomicReference<>();
         final AtomicReference<Throwable> failNextSteer = new AtomicReference<>();
+        final List<String> dispatchOrder = new ArrayList<>();
+        volatile java.util.function.BiConsumer<String, String> sessionOverride = (a, b) -> { };
         final HandlerContext context;
         final SessionHandler handler;
         private final CountDownLatch dispatchLatch = new CountDownLatch(1);
@@ -315,9 +400,11 @@ public class SessionHandlerSteerMessageTest {
                 @Override
                 public CompletableFuture<Void> steer(
                         String steerId, String text, List<Attachment> attachments,
-                        String payloadSessionId, String payloadEpoch) {
+                        List<String> fileTagPaths,
+                        String payloadSessionId, String payloadEpoch,
+                        String threadId, String turnId) {
                     dispatchedThread.set(Thread.currentThread());
-                    dispatched.set(new Dispatched(steerId, text, attachments, payloadSessionId, payloadEpoch));
+                    dispatched.set(new Dispatched(steerId, text, attachments, payloadSessionId, payloadEpoch, threadId, turnId));
                     dispatchLatch.countDown();
                     Throwable failure = failNextSteer.getAndSet(null);
                     if (failure != null) {

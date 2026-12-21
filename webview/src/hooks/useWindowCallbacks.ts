@@ -178,6 +178,11 @@ export interface UseWindowCallbacksOptions {
   steerCallbacksRef?: MutableRefObject<SteerCallbacksApi | null>;
   /** Applies a capability answer from `onSteerCapabilities`. */
   applySteerCapabilities?: (capabilities: { steer: boolean }) => void;
+  /**
+   * Native thread/turn the latest capability probe answered for, written by
+   * `onSteerCapabilities` and read when a steer is dispatched (opinion 1).
+   */
+  steerTurnRef?: MutableRefObject<{ threadId: string; turnId: string }>;
   /** Resets the capability on session/provider switch (no stale `steer:true`). */
   resetSteerCapabilities?: () => void;
 }

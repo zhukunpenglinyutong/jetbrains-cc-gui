@@ -160,6 +160,7 @@ export function registerWindowCallbacks(
       setMessages: options.setMessages,
       currentSessionIdRef: options.currentSessionIdRef,
       currentProviderRef: options.currentProviderRef,
+      steerTurnRef: options.steerTurnRef,
       streamingTurnIdRef: options.streamingTurnIdRef,
       captureStreamingAssistantPatch: options.captureStreamingAssistantPatch,
       steerQueueRef: options.steerQueueRef,
@@ -181,11 +182,16 @@ export function registerWindowCallbacks(
   }
   window.onSteerCapabilities = (json: string) => {
     try {
-      const capabilities = JSON.parse(json) as { steer?: unknown; sessionId?: string };
+      const capabilities = JSON.parse(json) as { steer?: unknown; sessionId?: string; threadId?: unknown; turnId?: unknown };
       const provider = options.currentProviderRef.current;
       if (provider !== 'claude' && provider !== 'codex') return;
       const sessionId = options.currentSessionIdRef.current;
       if (sessionId && capabilities.sessionId && capabilities.sessionId !== sessionId) return;
+      // Remember the native turn this answer describes so a later click can
+      // dispatch under it; a missing/blank identity simply carries no binding.
+      const threadId = typeof capabilities.threadId === 'string' ? capabilities.threadId : '';
+      const turnId = typeof capabilities.turnId === 'string' ? capabilities.turnId : '';
+      if (options.steerTurnRef) options.steerTurnRef.current = { threadId, turnId };
       options.applySteerCapabilities?.({ steer: capabilities.steer === true });
     } catch {
       // Ignore malformed capability answers; the probe runs again next turn.
