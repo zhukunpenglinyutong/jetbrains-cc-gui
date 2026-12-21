@@ -259,10 +259,14 @@ export function publishNativeCodexSkills(skills: Record<string, unknown>[]): voi
 }
 
 /** Remembers the chosen path when several native skills share a display name. */
-export function rememberNativeCodexSkill(command: CommandItem): void {
-  if (!command.nativeSkillPath) return;
+export function rememberNativeCodexSkill(command: CommandItem): boolean {
+  if (!command.nativeSkillPath) return true;
+  if (!cachedCommands.some(item => item.nativeSkillPath === command.nativeSkillPath && item.label === command.label)) {
+    return false;
+  }
   const name = command.label.replace(/^\$/, '');
   selectedNativeSkills.set(name, { name, path: command.nativeSkillPath });
+  return true;
 }
 
 /** Passes selected skill identities as metadata without expanding file contents. */

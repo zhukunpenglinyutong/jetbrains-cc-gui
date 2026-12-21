@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
@@ -180,16 +181,14 @@ public class SkillService {
      */
     private static JsonObject scanSkillsDirectory(String dirPath, String scope, boolean enabled) {
         JsonObject skills = new JsonObject();
-        File dir = new File(dirPath);
-
-        if (!dir.exists()) {
-            LOG.info("[Skills] " + scope + " Skills 目录不存在: " + dirPath);
+        File[] entries;
+        // File.exists() also returns false when an ancestor denies access.
+        try (var files = Files.list(Path.of(dirPath))) {
+            entries = files.map(Path::toFile).toArray(File[]::new);
+        } catch (NoSuchFileException missing) {
             return skills;
-        }
-
-        File[] entries = dir.listFiles();
-        if (entries == null) {
-            return skills;
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read " + scope + " skills directory", e);
         }
 
         for (File entry : entries) {

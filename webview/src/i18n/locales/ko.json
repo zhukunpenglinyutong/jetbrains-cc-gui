@@ -2277,6 +2277,7 @@
     "enableSuccess": "스킬 활성화됨: {{name}}",
     "disableSuccess": "스킬 비활성화됨: {{name}}",
     "operationFailed": "작업 실패: {{error}}",
+    "missingCatalog": "Codex가 스킬 목록을 반환하지 않았습니다. 다시 시도하세요.",
     "operationError": "스킬 작업 실패",
     "refreshed": "스킬 목록 새로고침됨",
     "help": {

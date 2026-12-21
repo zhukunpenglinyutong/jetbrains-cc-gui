@@ -1,7 +1,16 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sendToJava } from '../../utils/bridge';
+import { CodexSkillsProvider } from '../../contexts/CodexSkillsContext';
 import { SkillsSettingsSection } from './SkillsSettingsSection';
+
+vi.mock('../../i18n/config', () => ({ default: { t: (key: string) => key } }));
+
+function Panel({ currentProvider }: { currentProvider: string }) {
+  return <CodexSkillsProvider provider={currentProvider} sessionId="current">
+    <SkillsSettingsSection currentProvider={currentProvider} />
+  </CodexSkillsProvider>;
+}
 
 vi.mock('../../utils/bridge', () => ({
   sendToJava: vi.fn(),
@@ -33,7 +42,7 @@ describe('SkillsSettingsSection', () => {
 
   it('correlates Codex toggle responses by the stable skill id', () => {
     const skillId = 'user:review:C:/skills/review/SKILL.md';
-    render(<SkillsSettingsSection currentProvider="codex" />);
+    render(<Panel currentProvider="codex" />);
 
     emitNativeSkill();
 
@@ -67,7 +76,7 @@ describe('SkillsSettingsSection', () => {
   it('ignores a late response after a timed-out toggle is retried', () => {
     vi.useFakeTimers();
     const skillId = 'user:review:C:/skills/review/SKILL.md';
-    render(<SkillsSettingsSection currentProvider="codex" />);
+    render(<Panel currentProvider="codex" />);
 
     emitNativeSkill();
 

@@ -2192,6 +2192,7 @@
     "enableSuccess": "Skill सफलतापूर्वक सक्षम: {{name}}",
     "disableSuccess": "Skill सफलतापूर्वक अक्षम: {{name}}",
     "operationFailed": "ऑपरेशन विफल: {{error}}",
+    "missingCatalog": "Codex ने स्किल सूची नहीं लौटाई। कृपया फिर से प्रयास करें।",
     "operationError": "Skill ऑपरेशन विफल",
     "refreshed": "Skills सूची ताज़ा की गई",
     "help": {

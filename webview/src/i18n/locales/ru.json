@@ -2218,6 +2218,7 @@
     "enableSuccess": "Навык успешно включён: {{name}}",
     "disableSuccess": "Навык успешно отключён: {{name}}",
     "operationFailed": "Ошибка операции: {{error}}",
+    "missingCatalog": "Codex не вернул список навыков. Повторите попытку.",
     "operationError": "Ошибка операции с навыком",
     "refreshed": "Список навыков обновлён",
     "help": {

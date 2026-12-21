@@ -2198,6 +2198,7 @@
     "enableSuccess": "Skill activé avec succès : {{name}}",
     "disableSuccess": "Skill désactivé avec succès : {{name}}",
     "operationFailed": "Échec de l'opération : {{error}}",
+    "missingCatalog": "Codex n’a pas renvoyé la liste des compétences. Réessayez.",
     "operationError": "Échec de l'opération Skill",
     "refreshed": "Liste des Skills actualisée",
     "help": {
