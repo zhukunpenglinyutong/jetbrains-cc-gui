@@ -439,6 +439,54 @@ describe('side question store', () => {
     bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
     expect(getSideQuestionHistory()).toEqual([{ question: 'A question', response: 'A answer' }]);
   });
+
+  it('clears every supplier scope of the active session', () => {
+    startSideQuestionTurn('P1 question', 'p1-q');
+    resolveSideQuestion('p1-q', { success: true, response: 'P1 answer' });
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p2' });
+    startSideQuestionTurn('P2 question', 'p2-q');
+    resolveSideQuestion('p2-q', { success: true, response: 'P2 answer' });
+
+    clearSideQuestionHistory();
+    expect(getSideQuestionState().turns).toEqual([]);
+    expect(localStorage.getItem('ccgui:side-question:v1:A')).toBeNull();
+
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
+    expect(getSideQuestionHistory()).toEqual([]);
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p2' });
+    expect(getSideQuestionHistory()).toEqual([]);
+  });
+
+  it('bounds the side-only history sent with the next question', () => {
+    startSideQuestionTurn('Huge?', 'huge-1');
+    resolveSideQuestion('huge-1', { success: true, response: 'z'.repeat(500_000) });
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('Follow-up?')).toBe(true);
+
+    const sent = (window.sendToJava as any).mock.calls[0][0] as string;
+    const payload = JSON.parse(sent.substring('ask_side_question:'.length));
+    expect(payload.question).toBe('Follow-up?');
+    expect(payload.history).toHaveLength(1);
+    expect(payload.history[0].question).toBe('Huge?');
+    expect(payload.history[0].response.length).toBeGreaterThan(0);
+    expect(payload.history[0].response.length).toBeLessThanOrEqual(128 * 1024);
+    // The in-memory answer stays intact for display.
+    expect(getSideQuestionState().turns[0].answer).toHaveLength(500_000);
+  });
+
+  it('cancels and drops anonymous threads from an earlier transcript identity', () => {
+    advanceTranscriptIdentity();
+    bindSideQuestionSession({ sessionId: null, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    window.sendToJava = vi.fn();
+    startSideQuestionTurn('Old transcript?', 'old-req');
+    expect(getSideQuestionState().open).toBe(true);
+
+    window.sendToJava = vi.fn();
+    advanceTranscriptIdentity();
+    bindSideQuestionSession({ sessionId: null, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"old-req"}');
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [], focusRequested: false });
+  });
 });
 
 describe('side question persistence', () => {
@@ -505,7 +553,7 @@ describe('side question persistence', () => {
     expect(getSideQuestionHistory()).toEqual([{ question: 'B question', response: 'B secret' }]);
   });
 
-  it('trims one oversized thread before evicting other saved sessions', () => {
+  it('trims one oversized thread instead of evicting other saved sessions', () => {
     const bind = (sessionId: string) => bindSideQuestionSession({
       sessionId, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1',
     });
@@ -539,7 +587,7 @@ describe('side question persistence', () => {
     expect(getSideQuestionState().turns[0].status).toBe('done');
   });
 
-  it('keeps other saved threads and falls back to memory when quota rejects the payload', () => {
+  it('falls back to memory without evicting when a trimmed payload is rejected', () => {
     const bind = (sessionId: string) => bindSideQuestionSession({
       sessionId, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1',
     });
@@ -555,8 +603,7 @@ describe('side question persistence', () => {
     const originalSetItem = localStorage.setItem.bind(localStorage);
     const removeSpy = vi.spyOn(localStorage, 'removeItem');
     const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
-      // Small existing sessions and the index fit; the bounded C payload does not.
-      if (key === 'ccgui:side-question:v1:C' || value.length > 400) {
+      if (key === 'ccgui:side-question:v1:C') {
         throw new DOMException('quota exceeded', 'QuotaExceededError');
       }
       originalSetItem(key, value);
@@ -570,7 +617,7 @@ describe('side question persistence', () => {
       expect(localStorage.getItem('ccgui:side-question:v1:B')).toBe(rawB);
       expect(localStorage.getItem('ccgui:side-question:v1:C')).toBeNull();
       expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['A', 'B']);
-      // An oversized thread falls back to memory without evicting other sessions.
+      // A trimmed payload never evicts other sessions when quota still rejects it.
       expect(removeSpy).not.toHaveBeenCalled();
       // C stays available in memory even though it could not be persisted.
       expect(getSideQuestionState().turns[0]).toMatchObject({ question: 'C question', status: 'done' });
@@ -578,6 +625,124 @@ describe('side question persistence', () => {
     } finally {
       spy.mockRestore();
       removeSpy.mockRestore();
+    }
+  });
+
+  it('evicts the oldest saved session only when quota requires it', () => {
+    const bind = (sessionId: string) => bindSideQuestionSession({
+      sessionId, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1',
+    });
+    bind('A');
+    startSideQuestionTurn('A question', 'a1');
+    resolveSideQuestion('a1', { success: true, response: 'A answer' });
+    bind('B');
+    startSideQuestionTurn('B question', 'b1');
+    resolveSideQuestion('b1', { success: true, response: 'B answer' });
+
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+      // Only fits once the oldest saved session has been evicted.
+      if (key === 'ccgui:side-question:v1:C' && localStorage.getItem('ccgui:side-question:v1:A') !== null) {
+        throw new DOMException('quota exceeded', 'QuotaExceededError');
+      }
+      originalSetItem(key, value);
+    });
+    try {
+      bind('C');
+      startSideQuestionTurn('C question', 'c1');
+      resolveSideQuestion('c1', { success: true, response: 'C answer' });
+
+      expect(localStorage.getItem('ccgui:side-question:v1:A')).toBeNull();
+      expect(localStorage.getItem('ccgui:side-question:v1:B')).not.toBeNull();
+      expect(localStorage.getItem('ccgui:side-question:v1:C')).not.toBeNull();
+      expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['B', 'C']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('restores evicted sessions when the payload still cannot fit', () => {
+    const bind = (sessionId: string) => bindSideQuestionSession({
+      sessionId, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1',
+    });
+    bind('A');
+    startSideQuestionTurn('A question', 'a1');
+    resolveSideQuestion('a1', { success: true, response: 'A answer' });
+    bind('B');
+    startSideQuestionTurn('B question', 'b1');
+    resolveSideQuestion('b1', { success: true, response: 'B answer' });
+    const rawA = localStorage.getItem('ccgui:side-question:v1:A');
+    const rawB = localStorage.getItem('ccgui:side-question:v1:B');
+
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    const removeSpy = vi.spyOn(localStorage, 'removeItem');
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+      if (key === 'ccgui:side-question:v1:C') {
+        throw new DOMException('quota exceeded', 'QuotaExceededError');
+      }
+      originalSetItem(key, value);
+    });
+    try {
+      bind('C');
+      startSideQuestionTurn('C question', 'c1');
+      resolveSideQuestion('c1', { success: true, response: 'C answer' });
+
+      expect(removeSpy).toHaveBeenCalled();
+      expect(localStorage.getItem('ccgui:side-question:v1:A')).toBe(rawA);
+      expect(localStorage.getItem('ccgui:side-question:v1:B')).toBe(rawB);
+      expect(localStorage.getItem('ccgui:side-question:v1:C')).toBeNull();
+      expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['A', 'B']);
+      expect(getSideQuestionState().turns[0]).toMatchObject({
+        question: 'C question', status: 'done', answer: 'C answer',
+      });
+    } finally {
+      spy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
+  it('trims only the supplier being saved when another supplier has a large thread', () => {
+    bindSideQuestionSession({ sessionId: 'S', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    startSideQuestionTurn('P1 question', 'p1-1');
+    resolveSideQuestion('p1-1', { success: true, response: 'a'.repeat(100_000) });
+    const afterP1 = JSON.parse(localStorage.getItem('ccgui:side-question:v1:S') ?? '{}');
+    expect(afterP1.p1.turns[0].answer).toHaveLength(100_000);
+
+    bindSideQuestionSession({ sessionId: 'S', runtimeSessionEpoch: 'epoch-1', supplierId: 'p2' });
+    startSideQuestionTurn('P2 question', 'p2-1');
+    resolveSideQuestion('p2-1', { success: true, response: 'b'.repeat(50_000) });
+
+    const stored = JSON.parse(localStorage.getItem('ccgui:side-question:v1:S') ?? '{}');
+    // P1's persisted thread is untouched; only the scope being saved is trimmed.
+    expect(stored.p1.turns[0].answer).toHaveLength(100_000);
+    expect(stored.p2.turns[0].answer.length).toBeLessThan(50_000);
+    expect(getSideQuestionState().turns[0].answer).toHaveLength(50_000);
+  });
+
+  it('adopts a legacy flat session record on read and migrates it on the next write', () => {
+    const legacyTurn = { id: 'r1', requestId: 'r1', question: 'Legacy?', answer: 'Old answer', status: 'done' };
+    localStorage.setItem('ccgui:side-question:v1:S1', JSON.stringify([legacyTurn]));
+    localStorage.setItem('ccgui:side-question:v1:index', JSON.stringify(['S1']));
+
+    bindSideQuestionSession({ sessionId: 'S1', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'Legacy?', response: 'Old answer' }]);
+    const stored = JSON.parse(localStorage.getItem('ccgui:side-question:v1:S1') ?? '{}');
+    expect(stored['']).toBeUndefined();
+    expect(stored.p1.turns[0]).toMatchObject({ question: 'Legacy?', answer: 'Old answer' });
+  });
+
+  it('does not rewrite persisted turns when only a pending question is added', () => {
+    bindSideQuestionSession({ sessionId: 'S1', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    startSideQuestionTurn('First?', 'r1');
+    resolveSideQuestion('r1', { success: true, response: 'answer' });
+    const raw = localStorage.getItem('ccgui:side-question:v1:S1');
+    const spy = vi.spyOn(localStorage, 'setItem');
+    try {
+      startSideQuestionTurn('Second?', 'r2');
+      expect(spy).not.toHaveBeenCalled();
+      expect(localStorage.getItem('ccgui:side-question:v1:S1')).toBe(raw);
+    } finally {
+      spy.mockRestore();
     }
   });
 });

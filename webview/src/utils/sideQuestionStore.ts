@@ -31,7 +31,6 @@ interface SideQuestionThread {
 }
 
 interface StoredThreadEntry {
-  runtimeSessionEpoch: string;
   turns: SideQuestionTurn[];
 }
 
@@ -42,6 +41,8 @@ const MAX_STORED_SESSIONS = 24;
 const MAX_TURNS_PER_SESSION = 50;
 /** Upper bound for one session's serialized side-question record. */
 const MAX_STORED_THREAD_CHARS = 128 * 1024;
+/** Upper bound for the side-only history sent with the next question. */
+const MAX_HISTORY_CHARS = 128 * 1024;
 const CANCELLED_ERROR = 'Side question cancelled.';
 const SUPERSEDED_ERROR = 'Replaced by your next question.';
 const STORAGE_PREFIX = 'ccgui:side-question:v1:';
@@ -157,7 +158,7 @@ function readStoredSessionRecord(store: Storage, sessionId: string): StoredSessi
     if (Array.isArray(parsed)) {
       // Older builds stored a flat turn array without a supplier scope.
       const turns = parseStoredTurnEntries(parsed);
-      return turns.length > 0 ? { '': { runtimeSessionEpoch: '', turns } } : {};
+      return turns.length > 0 ? { '': { turns } } : {};
     }
     if (!parsed || typeof parsed !== 'object') return {};
     const record: StoredSessionRecord = {};
@@ -166,10 +167,7 @@ function readStoredSessionRecord(store: Storage, sessionId: string): StoredSessi
       const entry = value as Record<string, unknown>;
       const turns = parseStoredTurnEntries(entry.turns);
       if (turns.length === 0) continue;
-      record[scope] = {
-        runtimeSessionEpoch: typeof entry.runtimeSessionEpoch === 'string' ? entry.runtimeSessionEpoch : '',
-        turns,
-      };
+      record[scope] = { turns };
     }
     return record;
   } catch {
@@ -180,53 +178,67 @@ function readStoredSessionRecord(store: Storage, sessionId: string): StoredSessi
 function loadStoredThread(sessionId: string, supplierId: string | null): SideQuestionTurn[] {
   const store = storage();
   if (!store) return [];
-  return readStoredSessionRecord(store, sessionId)[supplierScope(supplierId)]?.turns ?? [];
+  const record = readStoredSessionRecord(store, sessionId);
+  const scoped = record[supplierScope(supplierId)];
+  if (scoped) return scoped.turns;
+  // Builds before supplier scoping stored one flat array per session. Adopt it
+  // for the first supplier that loads the session; the next write migrates it.
+  const scopes = Object.keys(record);
+  return scopes.length === 1 && scopes[0] === '' ? record[''].turns : [];
 }
 
 /**
- * Trim the serialized record to the storage budget before touching other
- * sessions. Oldest turns are dropped first; a single oversized turn keeps a
- * prefix of its answer so one huge reply cannot erase every saved thread.
- * Returns whether the payload had to be trimmed.
+ * Trim the serialized record to the storage budget. The scope being written is
+ * trimmed first, so saving one supplier never rewrites another supplier's
+ * persisted thread; other scopes are only trimmed when the record was already
+ * over budget. Oldest turns are dropped first and a single oversized turn keeps
+ * a prefix of its answer. Returns whether anything had to be trimmed.
  */
-function boundStoredRecord(record: StoredSessionRecord): { record: StoredSessionRecord; trimmed: boolean } {
+function boundStoredRecord(
+  record: StoredSessionRecord,
+  targetScope: string,
+): { record: StoredSessionRecord; trimmed: boolean } {
   const bounded: StoredSessionRecord = {};
   for (const [scope, entry] of Object.entries(record)) {
-    bounded[scope] = {
-      runtimeSessionEpoch: entry.runtimeSessionEpoch,
-      turns: entry.turns.slice(-MAX_TURNS_PER_SESSION),
-    };
+    bounded[scope] = { turns: entry.turns.slice(-MAX_TURNS_PER_SESSION) };
   }
-  let trimmed = false;
+  let trimmed = Object.values(record).some((entry) => entry.turns.length > MAX_TURNS_PER_SESSION);
   const serializedLength = () => JSON.stringify(bounded).length;
   while (serializedLength() > MAX_STORED_THREAD_CHARS) {
     trimmed = true;
-    let largestScope: string | null = null;
-    let largestSize = -1;
-    for (const [scope, entry] of Object.entries(bounded)) {
-      const size = JSON.stringify(entry).length;
-      if (size > largestSize) {
-        largestSize = size;
-        largestScope = scope;
+    let scope: string | null = targetScope in bounded ? targetScope : null;
+    if (scope === null) {
+      let largestSize = -1;
+      for (const [candidate, entry] of Object.entries(bounded)) {
+        const size = JSON.stringify(entry).length;
+        if (size > largestSize) {
+          largestSize = size;
+          scope = candidate;
+        }
       }
     }
-    if (largestScope === null) break;
-    const entry = bounded[largestScope];
+    if (scope === null) break;
+    const entry = bounded[scope];
     if (entry.turns.length > 1) {
       entry.turns = entry.turns.slice(1);
       continue;
     }
     const turn = entry.turns[0];
     if (!turn) {
-      delete bounded[largestScope];
+      delete bounded[scope];
+      continue;
+    }
+    if (turn.status !== 'done') {
+      // Error turns carry no answer, so there is nothing left to trim.
+      delete bounded[scope];
       continue;
     }
     const withoutAnswer = JSON.stringify({
       ...bounded,
-      [largestScope]: { ...entry, turns: [{ ...turn, answer: '' }] },
+      [scope]: { turns: [{ ...turn, answer: '' }] },
     }).length;
     if (withoutAnswer > MAX_STORED_THREAD_CHARS) {
-      delete bounded[largestScope];
+      delete bounded[scope];
       continue;
     }
     const originalAnswer = turn.answer ?? '';
@@ -238,18 +250,31 @@ function boundStoredRecord(record: StoredSessionRecord): { record: StoredSession
       if (serializedLength() <= MAX_STORED_THREAD_CHARS) lo = mid;
       else hi = mid - 1;
     }
+    if (lo === 0) {
+      // An empty answer is dropped by the parser on reload; do not store it.
+      delete bounded[scope];
+      continue;
+    }
     entry.turns = [{ ...turn, answer: originalAnswer.slice(0, lo) }];
-    if (serializedLength() > MAX_STORED_THREAD_CHARS) delete bounded[largestScope];
   }
   return { record: bounded, trimmed };
 }
 
+function trySetItem(store: Storage, key: string, value: string): boolean {
+  try {
+    store.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Write one session payload. A payload that was already trimmed to the storage
- * budget falls back to memory when quota still rejects it, rather than
- * evicting other saved threads. Normal payloads evict other sessions
- * oldest-first only when quota demands it; if the payload still cannot fit,
- * the evicted sessions are restored and this thread stays in memory only.
+ * Write one bounded session payload. A payload that had to be trimmed falls
+ * back to memory when quota still rejects it instead of evicting other saved
+ * threads. Normal payloads evict the oldest saved sessions only when quota
+ * demands it; if the payload still cannot fit, the evicted sessions are
+ * restored and this thread stays in memory only.
  */
 function writeStoredSessionPayload(
   store: Storage,
@@ -257,43 +282,39 @@ function writeStoredSessionPayload(
   payload: string,
   allowEviction: boolean,
 ): void {
-  const storedIds = readStoredIndex(store).filter((id) => id !== sessionId);
-  const candidates = [...storedIds];
-  const evicted: Array<{ id: string; raw: string | null }> = [];
-  for (;;) {
-    try {
-      store.setItem(STORAGE_PREFIX + sessionId, payload);
-      break;
-    } catch {
-      if (!allowEviction) return;
-      const nextId = candidates.shift();
-      if (nextId === undefined) {
-        for (const item of evicted) {
-          if (item.raw === null) continue;
-          try {
-            store.setItem(STORAGE_PREFIX + item.id, item.raw);
-          } catch {
-            // Best effort: keep as many other sessions as the quota allows.
-          }
-        }
-        return;
-      }
+  const key = STORAGE_PREFIX + sessionId;
+  const evictedIds: string[] = [];
+  if (!trySetItem(store, key, payload)) {
+    if (!allowEviction) return;
+    const candidates = readStoredIndex(store).filter((id) => id !== sessionId);
+    const evicted: Array<{ id: string; raw: string }> = [];
+    let written = false;
+    for (const id of candidates) {
       let raw: string | null = null;
       try {
-        raw = store.getItem(STORAGE_PREFIX + nextId);
+        raw = store.getItem(STORAGE_PREFIX + id);
       } catch {
         raw = null;
       }
       try {
-        store.removeItem(STORAGE_PREFIX + nextId);
+        store.removeItem(STORAGE_PREFIX + id);
       } catch {
         // Ignore storage failures.
       }
-      evicted.push({ id: nextId, raw });
+      evictedIds.push(id);
+      if (raw !== null) evicted.push({ id, raw });
+      if (trySetItem(store, key, payload)) {
+        written = true;
+        break;
+      }
+    }
+    if (!written) {
+      for (const item of evicted) trySetItem(store, STORAGE_PREFIX + item.id, item.raw);
+      return;
     }
   }
-  const evictedIds = new Set(evicted.map((item) => item.id));
-  const ids = [...storedIds.filter((id) => !evictedIds.has(id)), sessionId];
+  const evicted = new Set(evictedIds);
+  const ids = [...readStoredIndex(store).filter((id) => id !== sessionId && !evicted.has(id)), sessionId];
   while (ids.length > MAX_STORED_SESSIONS) {
     const oldest = ids.shift();
     if (oldest !== undefined) removeStoredSession(store, oldest);
@@ -301,8 +322,13 @@ function writeStoredSessionPayload(
   writeStoredIndex(store, ids);
 }
 
-function writeBoundedSessionRecord(store: Storage, sessionId: string, record: StoredSessionRecord): void {
-  const { record: bounded, trimmed } = boundStoredRecord(record);
+function writeBoundedSessionRecord(
+  store: Storage,
+  sessionId: string,
+  record: StoredSessionRecord,
+  targetScope: string,
+): void {
+  const { record: bounded, trimmed } = boundStoredRecord(record, targetScope);
   if (Object.keys(bounded).length === 0) {
     removeStoredSession(store, sessionId);
     return;
@@ -322,22 +348,26 @@ function persistThread(key: string, turns: SideQuestionTurn[]): void {
   const { sessionId, supplierId } = parsedKey;
   const scope = supplierScope(supplierId);
   const record = readStoredSessionRecord(store, sessionId);
+  const hasLegacy = scope !== '' && '' in record;
   const settled = turns.filter((turn) => turn.status !== 'pending').slice(-MAX_TURNS_PER_SESSION);
   if (settled.length === 0) {
-    if (!(scope in record)) return;
+    if (!(scope in record) && !hasLegacy) return;
     delete record[scope];
+    if (hasLegacy) delete record[''];
     if (Object.keys(record).length === 0) {
       removeStoredSession(store, sessionId);
       return;
     }
-    writeBoundedSessionRecord(store, sessionId, record);
+    writeBoundedSessionRecord(store, sessionId, record, scope);
     return;
   }
-  record[scope] = {
-    runtimeSessionEpoch: threads.get(key)?.runtimeSessionEpoch ?? '',
-    turns: settled,
-  };
-  writeBoundedSessionRecord(store, sessionId, record);
+  const existing = record[scope];
+  if (existing && !hasLegacy && JSON.stringify(existing.turns) === JSON.stringify(settled)) return;
+  // A legacy flat record was adopted by the first scoped read; drop it now
+  // that the same turns are stored under the active supplier scope.
+  if (hasLegacy) delete record[''];
+  record[scope] = { turns: settled };
+  writeBoundedSessionRecord(store, sessionId, record, scope);
 }
 
 function clearStoredThreads(): void {
@@ -370,8 +400,8 @@ function storeThread(
 ): void {
   const existing = threads.get(key);
   const parsedKey = parseSessionThreadKey(key);
-  const supplierId = meta?.supplierId ?? existing?.supplierId ?? parsedKey?.supplierId ?? null;
-  const runtimeSessionEpoch = meta?.runtimeSessionEpoch ?? existing?.runtimeSessionEpoch ?? '';
+  const supplierId = meta ? meta.supplierId : existing?.supplierId ?? parsedKey?.supplierId ?? null;
+  const runtimeSessionEpoch = meta ? meta.runtimeSessionEpoch : existing?.runtimeSessionEpoch ?? '';
   threads.delete(key);
   if (turns.length > 0) {
     threads.set(key, {
@@ -399,16 +429,11 @@ function activeTurns(): SideQuestionTurn[] {
  * Settle in-flight turns as cancelled and tell the backend to stop waiting for
  * them. Completed turns stay in the thread so the panel can restore them.
  */
-function cancelPending(
-  key: string,
-  turns: SideQuestionTurn[],
-  code: string = SIDE_QUESTION_CANCELLED_CODE,
-  error: string = CANCELLED_ERROR,
-): SideQuestionTurn[] {
+function cancelPending(key: string, turns: SideQuestionTurn[]): SideQuestionTurn[] {
   const pending = turns.filter((turn) => turn.status === 'pending');
   if (pending.length === 0) return turns;
   const cancelled = turns.map((turn) => (turn.status === 'pending'
-    ? { ...turn, status: 'error' as const, code, error }
+    ? { ...turn, status: 'error' as const, code: SIDE_QUESTION_CANCELLED_CODE, error: CANCELLED_ERROR }
     : turn));
   storeThread(key, cancelled);
   for (const { requestId } of pending) {
@@ -421,6 +446,14 @@ function cancelPending(
 export function bindSideQuestionSession(next: SideQuestionBinding | null): void {
   const identity = getTranscriptIdentity();
   const current = getSideQuestionBinding();
+  const anonPrefix = `anon:${identity}:`;
+  // Anonymous threads from an earlier transcript identity are unreachable;
+  // cancel any pending work and drop them so they cannot occupy the memory cap.
+  for (const [key, thread] of [...threads]) {
+    if (!key.startsWith('anon:') || key.startsWith(anonPrefix)) continue;
+    cancelPending(key, thread.turns);
+    threads.delete(key);
+  }
 
   if (!next) {
     if (activeKey) cancelPending(activeKey, activeTurns());
@@ -445,7 +478,6 @@ export function bindSideQuestionSession(next: SideQuestionBinding | null): void 
     // Once the transcript gets a named session ID its anonymous threads are
     // unreachable. Only the first ID under the same supplier and runtime epoch
     // may carry its thread over; anything else is cancelled and dropped.
-    const anonPrefix = `anon:${identity}:`;
     const matchingAnonKey = makeThreadKey(null, identity, next.supplierId);
     for (const [key, thread] of [...threads]) {
       if (!key.startsWith(anonPrefix)) continue;
@@ -603,9 +635,26 @@ export function createSideQuestionRequestId(): string {
  * main conversation is never read or modified here.
  */
 export function getSideQuestionHistory(current: SideQuestionState = state): SideQuestionHistoryPair[] {
-  return current.turns
+  const pairs = current.turns
     .filter((turn) => turn.status === 'done' && turn.answer && turn.question)
     .map((turn) => ({ question: turn.question, response: turn.answer as string }));
+  // Bound the payload sent with the next question: keep the newest exchanges
+  // that fit, trimming the newest response if it alone exceeds the budget.
+  let budget = MAX_HISTORY_CHARS;
+  const kept: SideQuestionHistoryPair[] = [];
+  for (let i = pairs.length - 1; i >= 0; i -= 1) {
+    const pair = pairs[i];
+    const overhead = pair.question.length + 32;
+    if (overhead >= budget) break;
+    const room = budget - overhead;
+    if (pair.response.length > room) {
+      kept.unshift({ question: pair.question, response: pair.response.slice(0, room) });
+      break;
+    }
+    kept.unshift(pair);
+    budget -= overhead + pair.response.length;
+  }
+  return kept;
 }
 
 export function startSideQuestionTurn(question: string, requestId: string): void {
@@ -620,19 +669,24 @@ export function startSideQuestionTurn(question: string, requestId: string): void
     status: 'pending',
   };
   // Reopening /btw continues the active session's thread, so earlier turns are
-  // restored in the panel and stay available as follow-up history.
-  let previous = activeTurns();
-  if (previous.some((entry) => entry.status === 'pending')) {
-    // One in-flight side question per session: a newer question replaces the
-    // previous pending one instead of racing it.
-    previous = cancelPending(activeKey, previous, SIDE_QUESTION_SUPERSEDED_CODE, SUPERSEDED_ERROR);
-  }
+  // restored in the panel and stay available as follow-up history. One
+  // in-flight side question per session: a newer question replaces the
+  // previous pending one instead of racing it, settled in a single store pass.
+  const supersededIds: string[] = [];
+  const previous = activeTurns().map((entry) => {
+    if (entry.status !== 'pending') return entry;
+    supersededIds.push(entry.requestId);
+    return { ...entry, status: 'error' as const, code: SIDE_QUESTION_SUPERSEDED_CODE, error: SUPERSEDED_ERROR };
+  });
   const turns = [...previous, turn].slice(-MAX_TURNS_PER_SESSION);
   storeThread(activeKey, turns, activeBinding ? {
     supplierId: activeBinding.supplierId,
     runtimeSessionEpoch: activeBinding.runtimeSessionEpoch,
   } : undefined);
   emit({ open: true, turns, focusRequested: true });
+  for (const supersededId of supersededIds) {
+    sendBridgeEvent('cancel_side_question', JSON.stringify({ requestId: supersededId }));
+  }
 }
 
 export function resolveSideQuestion(requestId: string, payload: SideQuestionResultPayload): void {
@@ -694,12 +748,29 @@ export function closeSideQuestion(): void {
 /** Delete the active session's side-question thread while keeping the panel open. */
 export function clearSideQuestionHistory(): void {
   if (!activeKey) return;
-  const turns = activeTurns();
-  if (turns.length === 0) return;
-  const pending = turns.filter((turn) => turn.status === 'pending');
-  storeThread(activeKey, []);
+  const sessionId = parseSessionThreadKey(activeKey)?.sessionId ?? null;
+  const keys = sessionId === null
+    ? [activeKey]
+    : [...threads.keys()].filter((key) => parseSessionThreadKey(key)?.sessionId === sessionId);
+  if (!keys.includes(activeKey)) keys.push(activeKey);
+  const pendingIds: string[] = [];
+  let cleared = false;
+  for (const key of keys) {
+    const thread = threads.get(key);
+    if (!thread) continue;
+    if (thread.turns.length > 0) cleared = true;
+    for (const turn of thread.turns) {
+      if (turn.status === 'pending') pendingIds.push(turn.requestId);
+    }
+    threads.delete(key);
+  }
+  if (!cleared) return;
+  // Clear every supplier scope of this chat, not just the active one: the
+  // user asked to forget the session's side-question history.
+  const store = storage();
+  if (sessionId !== null && store) removeStoredSession(store, sessionId);
   emit({ open: state.open, turns: EMPTY_TURNS, focusRequested: state.open });
-  for (const { requestId } of pending) {
+  for (const requestId of pendingIds) {
     sendBridgeEvent('cancel_side_question', JSON.stringify({ requestId }));
   }
 }
