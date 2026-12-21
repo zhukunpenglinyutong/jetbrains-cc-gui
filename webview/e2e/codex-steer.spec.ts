@@ -119,11 +119,9 @@ test('a steer the Codex runtime folds leaves the queue and marks the row as inse
     }));
   }, request.steerId);
 
-  // The row keeps its terminal marker: Codex has no steer badge on the
-  // persisted row, so the queue is the only place that records the outcome.
-  await expect(page.locator('.message-queue-item')).toHaveCount(1);
-  await expect(page.locator('.message-queue-item-steered')).toHaveCount(1);
-  await expect(page.locator('.message-queue-state')).toHaveText('Inserted into this turn');
+  // The confirmed fold retires the queue row: the transcript bubble already
+  // carries the inserted badge, so keeping the row only repeats it.
+  await expect(page.locator('.message-queue-item')).toHaveCount(0);
   await expect(page.locator('.message-steer-badge-delivered')).toHaveCount(1);
   await expect(page.locator('.message .message-content')).toHaveText(['Question', 'Working', 'Use B']);
   expect(await page.evaluate(() => (window as SteerWindow).__sentMessages)).toEqual([]);
@@ -229,10 +227,10 @@ test('several queued messages are steered one after another and settle independe
     }));
   }, third.steerId);
 
-  // Every row settles on its own: the folded row keeps its terminal
-  // marker, the rejected row is queued again, the failed row stays failed.
-  await expect(page.locator('.message-queue-item')).toHaveCount(3);
-  await expect(page.locator('.message-queue-item-steered')).toHaveCount(1);
+  // Every row settles on its own: the folded row retires (transcript badge),
+  // the rejected row is queued again, the failed row stays visible as failed.
+  await expect(page.locator('.message-queue-item')).toHaveCount(2);
+  await expect(page.locator('.message-queue-item-steered')).toHaveCount(0);
   await expect(page.locator('.message-queue-item-steered-failed')).toHaveCount(1);
   await expect(page.locator('.message-steer-badge-delivered')).toHaveCount(1);
 });
@@ -265,9 +263,14 @@ test('every steered row shows its own state in the queue', async ({ page }) => {
     }));
   }, alpha.steerId);
 
-  await expect(page.locator('.message-queue-item-steered')).toHaveCount(1);
+  // The settled row is gone; the two still in flight keep their own markers.
+  await expect(page.locator('.message-queue-item')).toHaveCount(2);
   await expect(page.locator('.message-queue-item-steering')).toHaveCount(2);
-  await expect(page.locator('.message-queue-state-steered')).toHaveText('Inserted into this turn');
+  await expect(page.locator('.message-queue-state-steering')).toHaveText([
+    'Inserting into this turn…',
+    'Inserting into this turn…',
+  ]);
+  await expect(page.locator('.message-steer-badge-delivered')).toHaveCount(1);
 });
 
 test('the steer action is hidden when the runtime cannot accept a steer', async ({ page }) => {

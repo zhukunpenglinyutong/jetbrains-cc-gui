@@ -117,8 +117,9 @@ export interface UseMessageQueueReturn {
    * Settle a row as confirmed inserted into the live turn; it never auto-sends.
    *
    * The row stays visible so the user can see that this queued message was
-   * inserted. A provider that shows the outcome in the transcript itself
-   * (Claude) drops the row instead; see `removeSteeredRow`.
+   * inserted. Both Claude and Codex now mark the inserted row in the
+   * transcript itself, so a confirmed fold drops the queue row instead;
+   * see `removeSteeredRow`.
    */
   markSteered: (id: string) => void;
   /**

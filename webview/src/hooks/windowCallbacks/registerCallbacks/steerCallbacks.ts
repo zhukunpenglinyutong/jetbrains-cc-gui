@@ -47,8 +47,10 @@ export interface SteerQueueApi {
   /**
    * Row was confirmed inserted into the live turn; it never auto-sends.
    *
-   * The row stays visible so the user can see that this queued message was
-   * inserted.
+   * The row stays visible and names its outcome. A confirmed fold uses
+   * `removeSteeredRow` for every provider (the transcript carries the badge),
+   * so this primitive is kept for a provider that records no steer marker in
+   * its own transcript.
    */
   markSteered: (id: string) => void;
   /**
@@ -356,13 +358,15 @@ export function registerSteerCallbacks(
   };
 
   /**
-   * Whether a settled row stays visible in the queue for this attempt.
+   * Whether an UNCONFIRMED row (TTL / turn-end backstop, a refusal, or an
+   * authoritative non-delivery) stays visible in the queue for this attempt.
    *
-   * Claude confirms the insertion in the transcript itself: the CLI folds the
-   * message into the turn and the history rewrite marks the persisted row, so
-   * the bubble carries the badge and a queue row would only repeat it. Codex
-   * has no such marker on its persisted row, so the queue row is the only
-   * place where the user can see what happened to a steered message.
+   * A confirmed fold always retires its row, because every provider now
+   * persists the inserted badge in the transcript. The unconfirmed outcomes
+   * differ: the message may never have reached the turn, so no badge landed
+   * there and Codex keeps the queue row as the only record of what happened.
+   * Claude keeps its original behaviour of dropping the row and naming the
+   * outcome only through the toast.
    *
    * The provider is captured per attempt, so a steer dispatched under one
    * provider is settled by that provider's rules even if the user switches
@@ -488,11 +492,12 @@ export function registerSteerCallbacks(
       // Also retires the copy an unconfirmed delivery left in the queue.
       if (attempt.status !== 'steered' || queue?.peekQueuedMessage(attempt.rowId)) {
         attempt.status = 'steered';
-        // A confirmed insertion is the terminal state of this row. Codex keeps
-        // it visible so the user can see which queued message was inserted;
-        // Claude drops it because its transcript carries the badge itself.
-        if (keepsSettledRow(attempt)) queue?.markSteered(attempt.rowId);
-        else queue?.removeSteeredRow(attempt.rowId);
+        // A confirmed insertion is the terminal state of this row, and every
+        // provider now persists the steer badge in the transcript (the live
+        // bubble plus the history rewrite), so the queue row retires rather
+        // than repeat what the transcript already says. The unconfirmed
+        // backstops below still keep a Codex row, where no badge landed.
+        queue?.removeSteeredRow(attempt.rowId);
       }
       // The CLI folds a steer with the next tool result, so the assistant can
       // grow between dispatch and the fold. Re-anchor the bubble on the text

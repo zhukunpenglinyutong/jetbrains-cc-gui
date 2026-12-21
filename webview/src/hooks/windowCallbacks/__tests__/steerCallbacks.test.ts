@@ -20,6 +20,8 @@ interface Harness {
   folded: SteerFoldedInfo[];
   steer: ReturnType<typeof registerSteerCallbacks>;
   sender: SteerSenderApi & { steerMessage: ReturnType<typeof vi.fn> };
+  /** Live provider ref; tests may switch the tab mid-flight. */
+  providerRef: MutableRefObject<string>;
 }
 
 /**
@@ -32,9 +34,10 @@ function renderSteer(options: {
   sessionId?: string | null;
   translate?: TFunction;
   /**
-   * Provider the steer runs under. It decides whether a settled row stays
-   * visible: Codex keeps it (its transcript carries no steer marker), Claude
-   * drops it (the transcript badge is the record).
+   * Provider the steer runs under. A confirmed fold retires the queue row
+   * under every provider (the transcript carries the badge); the provider
+   * still decides the UNCONFIRMED backstops: Codex keeps those rows, Claude
+   * drops them with its original behaviour.
    */
   provider?: string;
 } = {}) {
@@ -77,6 +80,7 @@ function renderSteer(options: {
     folded,
     steer,
     sender,
+    providerRef,
   };
   return { harness, hook };
 }
@@ -473,15 +477,16 @@ describe('steerCallbacks state machine', () => {
 
     receipt({ steerId: secondSteerId, sessionId: 'session-a', status: 'folded' });
 
-    // Only the second row reached its terminal state.
+    // The confirmed fold retires its own row; the other two stay in flight.
     expect(hook.result.current.queue.queue.map(item => item.status)).toEqual([
-      'steering', 'steered', 'steering',
+      'steering', 'steering',
     ]);
   });
 
-  it('keeps a settled Codex row visible with its terminal state', () => {
-    // Codex has no steer marker on its persisted row, so the queue row is the
-    // only place that says the message was inserted.
+  it('retires a settled Codex row: the fold badge lives in the transcript', () => {
+    // Codex persists the steer with its own "inserted" badge (live bubble and
+    // history rewrite alike), so a queue row would only repeat what the
+    // transcript already says: a confirmed fold retires the row.
     const { harness, hook } = renderSteer({ provider: 'codex' });
     let id = '';
     act(() => { id = hook.result.current.queue.enqueue('inserted'); });
@@ -490,8 +495,8 @@ describe('steerCallbacks state machine', () => {
 
     receipt({ steerId, sessionId: 'session-a', status: 'folded' });
 
-    expect(statusOf(hook.result.current.queue, id)).toBe('steered');
-    expect(hook.result.current.queue.queue).toHaveLength(1);
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.queue.queue).toHaveLength(0);
   });
 
   it('drops a settled Claude row because its transcript carries the badge', () => {
@@ -555,8 +560,10 @@ describe('steerCallbacks state machine', () => {
     expect(hook.result.current.queue.queue).toHaveLength(1);
   });
 
-  it('lets a late fold upgrade an unconfirmed row to confirmed', () => {
+  it('lets a late fold retire a row an unconfirmed backstop kept', () => {
     // The backstop is not the last word: a real fold receipt still arrives.
+    // It upgrades the bubble to the confirmed badge and retires the row the
+    // backstop had kept visible (Codex rules, captured per attempt).
     const { harness, hook } = renderSteer({ provider: 'codex' });
     let id = '';
     act(() => { id = hook.result.current.queue.enqueue('late fold'); });
@@ -567,9 +574,26 @@ describe('steerCallbacks state machine', () => {
     expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
 
     receipt({ steerId, sessionId: 'session-a', status: 'folded' });
-    expect(statusOf(hook.result.current.queue, id)).toBe('steered');
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+    expect(hook.result.current.messages[0].steerUnconfirmed).toBe(false);
   });
 
+  it('retires a Codex deferred row: the transcript names the separate turn', () => {
+    // A steer deferred to the next turn still reaches the transcript (with
+    // its own deferred badge), so the queue row retires like a fold.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('deferred'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'undelivered', reason: 'deferred_to_next_turn' });
+
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+    expect(hook.result.current.messages[0]).toMatchObject({ steerDeferred: true, steerPending: false });
+  });
   it('names the reason a steer was refused on the row', () => {
     // The toast alone disappears with the next action; the row names it.
     const { harness, hook } = renderSteer({ provider: 'codex' });
@@ -619,16 +643,18 @@ describe('steerCallbacks state machine', () => {
   it('settles a steer by the provider that received it, not the current one', () => {
     // The user can switch the provider tab while a steer is in flight. The
     // attempt must still be settled by the rules of the provider that took
-    // it, so a Codex steer keeps its row even if the tab moved to Claude.
+    // it: a Codex backstop keeps its row visible as unconfirmed even after
+    // the tab moved to Claude (a confirmed fold retires rows for both).
     const { harness, hook } = renderSteer({ provider: 'codex' });
     let id = '';
     act(() => { id = hook.result.current.queue.enqueue('switched tab'); });
     act(() => { harness.steer.handleSteerFromQueue(id); });
-    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+    harness.providerRef.current = 'claude';
 
-    receipt({ steerId, sessionId: 'session-a', status: 'folded' });
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
 
-    expect(statusOf(hook.result.current.queue, id)).toBe('steered');
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
+    expect(hook.result.current.queue.queue).toHaveLength(1);
   });
 
   it('keeps the Claude refusal reason off the queue row', () => {
