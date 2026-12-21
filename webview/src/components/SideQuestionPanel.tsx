@@ -48,6 +48,7 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const wasOpenRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   const switching = useSyncExternalStore(subscribeSessionTransition, getSessionTransitionPending);
 
@@ -92,14 +93,18 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
   useEffect(() => {
     if (!state.open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        dismissPanel();
-      }
+      // Escape during IME composition cancels the composition, not the panel.
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.stopPropagation();
+      dismissPanel();
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [state.open, dismissPanel]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   useEffect(() => {
     const body = bodyRef.current;
@@ -120,7 +125,9 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
     const ok = await copyToClipboard(answer);
     if (!ok) return;
     setCopiedTurnId(turnId);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedTurnId((current) => (current === turnId ? null : current));
     }, 1500);
   }, []);

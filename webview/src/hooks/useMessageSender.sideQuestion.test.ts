@@ -111,6 +111,24 @@ describe('useMessageSender - /btw side question', () => {
     expect(options.addToast).toHaveBeenCalledWith('Please wait for the current session to load, then try again.', 'info');
   });
 
+  it('asks to wait when a /btw question runs before the session is bound', () => {
+    bindSideQuestionSession(null);
+    const options = createOptions();
+    const refresh = vi.fn();
+    window.addEventListener('session-suppliers-refresh', refresh);
+    try {
+      const { result } = renderHook(() => useMessageSender(options));
+      act(() => expect(result.current.handleSubmit('/btw what is foo?')).toBe('handled'));
+
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(getSideQuestionState().open).toBe(false);
+      expect(options.addToast).toHaveBeenCalledWith('Please wait for the current session to load, then try again.', 'info');
+      expect(refresh).toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('session-suppliers-refresh', refresh);
+    }
+  });
+
   it('keeps an unadvertised /btw out of a non-Claude transcript', () => {
     const options = createOptions({ currentProvider: 'codex' });
     const { result } = renderHook(() => useMessageSender(options));

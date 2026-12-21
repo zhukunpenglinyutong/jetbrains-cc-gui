@@ -5,6 +5,7 @@ import { getSessionTransitionPending } from '../utils/sessionTransitionState';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import type { TFunction } from 'i18next';
 import { sendBridgeEvent } from '../utils/bridge';
+import { getSideQuestionBinding } from '../utils/sideQuestionStore';
 import {
   openSideQuestionPanel,
   parseSideQuestionCommand,
@@ -323,14 +324,21 @@ export function useMessageSender({
       }), 'warning');
       return true;
     }
+    const waitForSession = () => {
+      addToast(t('sideQuestion.waitForSession', {
+        defaultValue: 'Please wait for the current session to load, then try again.',
+      }), 'info');
+      window.dispatchEvent(new Event('session-suppliers-refresh'));
+    };
     if (!parsed.question) {
       // Bare /btw reopens the panel with the session's previous side thread.
-      if (!openSideQuestionPanel()) {
-        addToast(t('sideQuestion.waitForSession', {
-          defaultValue: 'Please wait for the current session to load, then try again.',
-        }), 'info');
-        window.dispatchEvent(new Event('session-suppliers-refresh'));
-      }
+      if (!openSideQuestionPanel()) waitForSession();
+      return true;
+    }
+    // A question asked before the Claude binding arrives must not be reported
+    // as a bridge failure; refresh the supplier snapshot instead.
+    if (!getSideQuestionBinding()) {
+      waitForSession();
       return true;
     }
     const sent = submitSideQuestion(

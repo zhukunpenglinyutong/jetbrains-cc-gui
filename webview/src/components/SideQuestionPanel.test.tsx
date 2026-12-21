@@ -138,6 +138,21 @@ describe('SideQuestionPanel', () => {
     }
   });
 
+  it('ignores Escape while an IME composition is active', () => {
+    const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('What is foo?', 'req-ime'));
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true });
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('returns focus to the main input when the panel closes', () => {
     const focusMain = vi.fn();
     window.focusChatInput = focusMain;
