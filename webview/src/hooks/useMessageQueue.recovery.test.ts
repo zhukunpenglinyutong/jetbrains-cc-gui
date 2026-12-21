@@ -647,7 +647,9 @@ it.each(['steering', 'steered-failed'])('keeps a %s row out of ordinary recovery
   await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
   await waitFor(() => expect(stored[0]).toMatchObject({ content: 'follow-up', dispatching: true }));
   expect(stored[0]).not.toHaveProperty('status');
-  act(() => result.current.markSteered(result.current.queue[0].id));
+  // A settled Claude row is dropped from the queue: its transcript carries
+  // the badge, so recovery must not persist it any more.
+  act(() => result.current.removeSteeredRow(result.current.queue[0].id));
   await waitFor(() => expect(stored).toEqual([]));
 });
 
