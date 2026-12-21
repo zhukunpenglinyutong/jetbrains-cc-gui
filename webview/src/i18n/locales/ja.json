@@ -1700,6 +1700,7 @@
     "source": "ソース",
     "sources": "使用元",
     "tokens": "合計トークン",
+    "switchTokenFormat": "トークン数の表示形式を切り替える",
     "estimate": "推定費用",
     "chats": "会話",
     "chatCount": "会話 {{n}} 回",

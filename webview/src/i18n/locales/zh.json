@@ -2149,6 +2149,8 @@
     "source": "来源",
     "sources": "使用来源",
     "tokens": "Token 总数",
+    "switchTokenFormat": "切换 Token 数字格式",
+    "thousand": "千",
     "estimate": "预估费用",
     "chats": "对话",
     "chatCount": "{{n}} 次对话",

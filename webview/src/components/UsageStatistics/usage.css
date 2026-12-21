@@ -103,7 +103,14 @@
 .usageRoot .dates{padding-top:10px;gap:5px;font-size:11px}
 .usageRoot .dates input{min-width:0;flex:1;border:1px solid var(--edge);background:var(--soft);border-radius:6px;padding:4px}
 .usageRoot .numbers{display:flex;justify-content:space-between;align-items:flex-end;gap:6px;margin:16px 0 10px}
-.usageRoot .amount{font-size:clamp(34px,9.4cqw,46px);line-height:1.14;letter-spacing:-1.6px;font-weight:650}
+.usageRoot .amount{font-size:clamp(34px,9.4cqw,46px);line-height:1.14;letter-spacing:-1.6px;font-weight:650;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.usageRoot .amount svg{width:14px;height:14px;color:var(--dim)}
+.usageRoot .amount:is(:hover,:focus-visible) svg{color:var(--accent)}
+.usageRoot [data-token-format=full] .amount{font-size:clamp(18px,7.5cqw,36px);letter-spacing:-.04em}
+.usageRoot [data-token-format=full] .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+.usageRoot [data-token-format=full] .detailPanel{overflow-x:auto}
+.usageRoot [data-token-format=full] table{table-layout:auto}
+.usageRoot [data-token-format=full] td:not(:first-child){white-space:nowrap;padding-inline:4px}
 .usageRoot .numbers .dim{margin-bottom:4px;font-size:12px}
 .usageRoot .price{text-align:right;flex:none}
 .usageRoot .price button{margin-left:auto;font-size:12px;gap:4px}
@@ -122,14 +129,15 @@
 .usageRoot .chartHead{margin:10px 0 14px;border-top:1px solid var(--edge);padding-top:12px}
 .usageRoot .iconBtn{padding:4px;color:var(--dim);flex:none}
 .usageRoot .iconBtn svg{width:14px;height:14px}
-.usageRoot .plot{position:relative;margin-left:37px;height:118px;display:flex;gap:clamp(2px,.8cqw,6px);align-items:stretch;border-bottom:1px solid var(--edge)}
+.usageRoot .trendChart{display:grid;grid-template-columns:minmax(32px,max-content) minmax(0,1fr);column-gap:5px}
+.usageRoot .tickLabels{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-end;margin-block:-.75em;font-size:10px;color:var(--dim);white-space:nowrap}
+.usageRoot .plot{position:relative;height:118px;display:flex;gap:clamp(2px,.8cqw,6px);align-items:stretch;border-bottom:1px solid var(--edge)}
 .usageRoot .gridLine{position:absolute;width:100%;border-top:1px dashed var(--grid);pointer-events:none}
-.usageRoot .gridLine span{position:absolute;left:-40px;top:-8px;font-size:10px;width:35px;text-align:right;color:var(--dim)}
 .usageRoot .plot button{position:relative;flex:1;height:100%;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;gap:0;overflow:visible;align-items:center;border-radius:3px 3px 0 0}
 .usageRoot .bars{display:flex;flex-direction:column-reverse;max-width:36px;width:100%;border-radius:3px 3px 0 0;overflow:hidden;pointer-events:none}
 .usageRoot .bars i{width:100%}
 .usageRoot .plot button:hover .bars,.usageRoot .plot button:focus-visible .bars{filter:brightness(1.17)}
-.usageRoot .axis{margin:7px 0 0 37px;display:flex;justify-content:space-between;font-size:10px;color:var(--dim)}
+.usageRoot .axis{grid-column:2;margin-top:7px;display:flex;justify-content:space-between;font-size:10px;color:var(--dim)}
 .usageRoot .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;margin-bottom:14px}
 .usageRoot .kpis div{background:var(--soft);border-radius:8px;text-align:center;padding:9px 0 7px}
 .usageRoot .kpis b{font-size:clamp(12px,3.6cqw,16px);display:block;margin-bottom:2px;font-weight:600;letter-spacing:-.4px}

@@ -1846,6 +1846,7 @@
     "source": "Fonte",
     "sources": "Fontes",
     "tokens": "Total de tokens",
+    "switchTokenFormat": "Alterar o formato do número de tokens",
     "estimate": "Custo estimado",
     "chats": "Chats",
     "chatCount": "{{n}} chats",

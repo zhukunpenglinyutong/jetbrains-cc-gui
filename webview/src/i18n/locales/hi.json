@@ -1707,6 +1707,7 @@
     "source": "स्रोत",
     "sources": "स्रोत",
     "tokens": "कुल टोकन",
+    "switchTokenFormat": "टोकन की संख्या का प्रारूप बदलें",
     "estimate": "अनुमानित खर्च",
     "chats": "चैट",
     "chatCount": "{{n}} चैट",

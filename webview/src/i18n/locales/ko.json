@@ -1790,6 +1790,7 @@
     "source": "소스",
     "sources": "사용 소스",
     "tokens": "총 토큰",
+    "switchTokenFormat": "토큰 수 표시 형식 변경",
     "estimate": "예상 비용",
     "chats": "대화",
     "chatCount": "대화 {{n}}회",

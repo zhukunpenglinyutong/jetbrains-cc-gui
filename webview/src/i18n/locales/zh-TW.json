@@ -1730,6 +1730,7 @@
     "source": "來源",
     "sources": "使用來源",
     "tokens": "Token 總數",
+    "switchTokenFormat": "切換 Token 數字格式",
     "estimate": "預估費用",
     "chats": "對話",
     "chatCount": "{{n}} 次對話",

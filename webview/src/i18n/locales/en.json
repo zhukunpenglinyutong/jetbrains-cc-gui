@@ -2145,6 +2145,7 @@
     "source": "Source",
     "sources": "Sources",
     "tokens": "Total tokens",
+    "switchTokenFormat": "Switch token number format",
     "estimate": "Estimated cost",
     "chats": "Chats",
     "chatCount": "{{n}} chats",
