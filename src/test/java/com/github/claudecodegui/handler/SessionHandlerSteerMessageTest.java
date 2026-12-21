@@ -299,6 +299,66 @@ public class SessionHandlerSteerMessageTest {
         }
         assertEquals("the daemon must receive A before B", List.of("steer-A", "steer-B"), new ArrayList<>(order));
     }
+    /**
+     * Steer requests for one session are ordered at the handler entry: a slow
+     * first steer must not let a later steer reach the session first, so the
+     * daemon receives them in arrival order 0,1,2,3,4 (review item 6).
+     */
+    @Test
+    public void handlerOrdersSteersByArrival() throws Exception {
+        List<String> order = new ArrayList<>();
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge() {
+            @Override
+            public CompletableFuture<JsonObject> steerLive(
+                    String steerId, String text, List<ClaudeSession.Attachment> attachments,
+                    String sessionId, String runtimeSessionEpoch) {
+                order.add(steerId);
+                if (order.size() == 1) {
+                    firstEntered.countDown();
+                    try {
+                        releaseFirst.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                JsonObject accepted = new JsonObject();
+                accepted.addProperty("accepted", true);
+                return CompletableFuture.completedFuture(accepted);
+            }
+        };
+        HandlerContext context = new HandlerContext(null, bridge, null, null, new HandlerContext.JsCallback() {
+            @Override
+            public void callJavaScript(String functionName, String... args) { }
+            @Override
+            public String escapeJs(String str) { return str; }
+        });
+        ClaudeSession session = new ClaudeSession(null, bridge, null, null);
+        session.getState().setProvider("claude");
+        session.getState().setSessionId(SESSION_ID);
+        session.getState().setRuntimeSessionEpoch("epoch-bound");
+        context.setSession(session);
+        SessionHandler handler = new SessionHandler(context);
+
+        handler.handle("steer_message", validPayload("steer-0", "slow"));
+        assertTrue("the first steer must reach the session first", firstEntered.await(5, TimeUnit.SECONDS));
+        for (int i = 1; i < 5; i++) {
+            handler.handle("steer_message", validPayload("steer-" + i, "quick " + i));
+        }
+        Thread.sleep(200);
+        assertEquals("later steers must not overtake a still-preparing first steer",
+                List.of("steer-0"), new ArrayList<>(order));
+        releaseFirst.countDown();
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (order.size() < 5 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals("the daemon must receive steers in arrival order",
+                List.of("steer-0", "steer-1", "steer-2", "steer-3", "steer-4"), new ArrayList<>(order));
+    }
+
     /** A capability probe is routable and answers through the session callback. */
     @Test
     public void capabilityRequestIsAnswered() throws Exception {
@@ -348,14 +408,21 @@ public class SessionHandlerSteerMessageTest {
         final String epoch;
         final String threadId;
         final String turnId;
+        final com.google.gson.JsonArray skills;
 
         Dispatched(String steerId, String text, List<ClaudeSession.Attachment> attachments,
                    String sessionId, String epoch) {
-            this(steerId, text, attachments, sessionId, epoch, null, null);
+            this(steerId, text, attachments, sessionId, epoch, null, null, null);
         }
 
         Dispatched(String steerId, String text, List<ClaudeSession.Attachment> attachments,
                    String sessionId, String epoch, String threadId, String turnId) {
+            this(steerId, text, attachments, sessionId, epoch, threadId, turnId, null);
+        }
+
+        Dispatched(String steerId, String text, List<ClaudeSession.Attachment> attachments,
+                   String sessionId, String epoch, String threadId, String turnId,
+                   com.google.gson.JsonArray skills) {
             this.steerId = steerId;
             this.text = text;
             this.attachments = attachments;
@@ -363,6 +430,7 @@ public class SessionHandlerSteerMessageTest {
             this.epoch = epoch;
             this.threadId = threadId;
             this.turnId = turnId;
+            this.skills = skills;
         }
     }
 
@@ -403,8 +471,18 @@ public class SessionHandlerSteerMessageTest {
                         List<String> fileTagPaths,
                         String payloadSessionId, String payloadEpoch,
                         String threadId, String turnId) {
+                    return steer(steerId, text, attachments, fileTagPaths, payloadSessionId,
+                            payloadEpoch, threadId, turnId, null);
+                }
+
+                @Override
+                public CompletableFuture<Void> steer(
+                        String steerId, String text, List<Attachment> attachments,
+                        List<String> fileTagPaths,
+                        String payloadSessionId, String payloadEpoch,
+                        String threadId, String turnId, com.google.gson.JsonArray skills) {
                     dispatchedThread.set(Thread.currentThread());
-                    dispatched.set(new Dispatched(steerId, text, attachments, payloadSessionId, payloadEpoch, threadId, turnId));
+                    dispatched.set(new Dispatched(steerId, text, attachments, payloadSessionId, payloadEpoch, threadId, turnId, skills));
                     dispatchLatch.countDown();
                     Throwable failure = failNextSteer.getAndSet(null);
                     if (failure != null) {

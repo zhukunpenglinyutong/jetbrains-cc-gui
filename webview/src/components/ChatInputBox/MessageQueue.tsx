@@ -42,6 +42,25 @@ const isQueuedRow = (item: QueuedMessage): boolean =>
   item.status === undefined || item.status === 'queued';
 
 /**
+ * Whether this row was restored from a cold-restart backup rather than steered
+ * by the live page: saved steer rows always carry the recovery `dispatching`
+ * marker, a live steer never does. Only such an orphan row has no attempt left
+ * behind, so removing or retrying it cannot race a late receipt.
+ */
+const isOrphanSteeringRow = (item: QueuedMessage): boolean =>
+  item.status === 'steering' && item.dispatching === true;
+
+/**
+ * Rows the explicit-retry (requeue) action may settle back into `queued`:
+ * the two unconfirmed outcomes always, and a `steering` row only after a cold
+ * restart (the live page has no attempt to strand). One click is enough.
+ */
+const canRetryRow = (item: QueuedMessage): boolean =>
+  item.status === 'steered-failed'
+  || item.status === 'steered-unconfirmed'
+  || isOrphanSteeringRow(item);
+
+/**
  * The visible state of a steered row.
  *
  * Every steered row carries its own state, so a row steered second never
@@ -273,7 +292,7 @@ export function MessageQueue({
                 <span className="codicon codicon-run-above" aria-hidden="true" />
               </button>
             )}
-            {item.status === 'steered-failed' && onRequeue && (
+            {onRequeue && canRetryRow(item) && (
               <button
                 type="button"
                 className="message-queue-requeue"
@@ -286,9 +305,11 @@ export function MessageQueue({
                 <span className="codicon codicon-history" aria-hidden="true" />
               </button>
             )}
-            {/* A steering row is mid-injection: deleting it would let a late
-                rejected receipt re-insert it at the head and auto-send it. */}
-            {item.status !== 'steering' && (
+            {/* A live steering row is mid-injection: deleting it would let a late
+                rejected receipt re-insert it at the head and auto-send it. An
+                orphan row restored from a cold-restart backup has no attempt
+                left, so the user may still discard it (opinion 5). */}
+            {(item.status !== 'steering' || isOrphanSteeringRow(item)) && (
               <button
                 type="button"
                 className="message-queue-remove"

@@ -171,7 +171,9 @@
         "attachment_limit": "Demasiados archivos adjuntos para insertar en un turno en curso (límite 10).",
         "message_too_large": "Este mensaje es demasiado grande para insertarlo en un turno en curso.",
         "unsupported_provider": "Este proveedor no puede insertar mensajes en un turno en curso.",
-        "duplicate_steer_id": "Este mensaje ya se insertó en el turno en curso, no lo repita."
+        "duplicate_steer_id": "Este mensaje ya se insertó en el turno en curso, no lo repita.",
+        "attachment_failed": "No se pudieron preparar los archivos adjuntos, por lo que este mensaje no se insertó en el turno en curso.",
+        "codex_runtime_closed": "El entorno de ejecución de Codex se cerró antes de que se pudiera insertar este mensaje en el turno en curso."
       }
     },
     "closePreview": "Cerrar vista previa",

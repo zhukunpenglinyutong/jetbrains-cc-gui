@@ -19,6 +19,16 @@ public final class SteerReceiptMapper {
     public static final String REJECTED = "rejected";
     /** Default reject reason when the daemon does not name one. */
     public static final String NO_ACTIVE_TURN = "no_active_turn";
+    /**
+     * The daemon reported an RPC error whose write state is unknown: the
+     * request may already have been written to the native runtime even though
+     * the reply arrived as a failure (review round 2, item 4). Like a
+     * timeout, this is an unconfirmed accept, never a reject that would put
+     * the row back in the queue and re-run the message.
+     */
+    public static final String RPC_ERROR = "RPC_ERROR";
+    /** A native RPC timeout: written-but-unconfirmed, kept as an unconfirmed accept. */
+    public static final String RPC_TIMEOUT = "RPC_TIMEOUT";
 
     private SteerReceiptMapper() {
     }
@@ -71,6 +81,13 @@ public final class SteerReceiptMapper {
      */
     public static Outcome fromDaemonResult(JsonObject result) {
         if (result == null) {
+            return new Outcome(ACCEPTED, null, true);
+        }
+        // A native RPC failure whose write state is unknown (RPC_ERROR without a
+        // notWritten phase, or RPC_TIMEOUT) may already have written the steer,
+        // so keep it as an unconfirmed accept rather than re-queuing it.
+        String errorCode = stringField(result, "errorCode", null);
+        if (RPC_ERROR.equals(errorCode) || RPC_TIMEOUT.equals(errorCode)) {
             return new Outcome(ACCEPTED, null, true);
         }
         if (boolField(result, "accepted")) {

@@ -193,7 +193,9 @@
         "attachment_limit": "插入运行中的回合最多只能带 10 个附件。",
         "message_too_large": "此消息过大，无法插入运行中的回合。",
         "unsupported_provider": "此供应商无法将消息插入运行中的回合。",
-        "duplicate_steer_id": "此消息已插入运行中的回合，请勿重复操作。"
+        "duplicate_steer_id": "此消息已插入运行中的回合，请勿重复操作。",
+        "attachment_failed": "附件准备失败，此消息未插入运行中的回合。",
+        "codex_runtime_closed": "插入此消息前 Codex 运行时已关闭。"
       }
     },
     "closePreview": "关闭预览",

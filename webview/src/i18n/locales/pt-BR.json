@@ -171,7 +171,9 @@
         "attachment_limit": "Anexos demais para inserir em um turno em execução (limite 10).",
         "message_too_large": "Esta mensagem é grande demais para ser inserida em um turno em execução.",
         "unsupported_provider": "Este provedor não pode inserir mensagens em um turno em execução.",
-        "duplicate_steer_id": "Esta mensagem já foi inserida no turno em execução, não repita."
+        "duplicate_steer_id": "Esta mensagem já foi inserida no turno em execução, não repita.",
+        "attachment_failed": "Os anexos não puderam ser preparados, então esta mensagem não foi inserida no turno em execução.",
+        "codex_runtime_closed": "O runtime do Codex foi fechado antes que esta mensagem pudesse ser inserida no turno em execução."
       }
     },
     "closePreview": "Fechar visualização",

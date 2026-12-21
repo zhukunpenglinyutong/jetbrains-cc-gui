@@ -1477,6 +1477,26 @@ public class ClaudeSession {
             String threadId,
             String turnId
     ) {
+        return steer(steerId, text, attachments, fileTagPaths, payloadSessionId, payloadEpoch,
+                threadId, turnId, null);
+    }
+
+    /**
+     * Inject a steer carrying the selected Codex skill identities.
+     *
+     * @param skills Codex skill identity entries ({@code {name, path}}), or null
+     */
+    public CompletableFuture<Void> steer(
+            String steerId,
+            String text,
+            List<Attachment> attachments,
+            List<String> fileTagPaths,
+            String payloadSessionId,
+            String payloadEpoch,
+            String threadId,
+            String turnId,
+            com.google.gson.JsonArray skills
+    ) {
         String provider = state.getProvider();
         if (!"claude".equals(provider) && !"codex".equals(provider)) {
             JsonObject receipt = new JsonObject();
@@ -1501,7 +1521,8 @@ public class ClaudeSession {
                 steeredText,
                 attachments,
                 threadId,
-                turnId);
+                turnId,
+                skills);
     }
 
     /**

@@ -189,6 +189,19 @@ function withoutStatus(item: QueuedMessage): QueuedMessage {
 }
 
 /**
+ * Explicit-retry copy: `queued` with the recovery `dispatching` marker cleared,
+ * keeping id / attachments / quotes / position. Used by every surface that
+ * retries a settled steer row (the queue row button and the recovery notice),
+ * so ONE confirmation is enough — the previous two-step behaviour (restore to
+ * review state, then requeue again) left orphan rows stuck.
+ */
+function requeuedCopy(item: QueuedMessage): QueuedMessage {
+  const next = withoutStatus(item);
+  delete next.dispatching;
+  return next;
+}
+
+/**
  * Rebuild the queue in the order of `orderedIds` (index 0 executes next).
  * Kept out of the hook so the ordering rules read on their own; the hook still
  * has to move the queue mirror with the result.
@@ -398,9 +411,13 @@ export function useMessageQueue({
 
   const recover = useCallback(async (action: 'restore' | 'retryItem' | 'discard' | 'list', owner?: string, itemId?: string) => {
     if (owner === '' && itemId) {
-      if (action !== 'discard') restoredIdsRef.current.add(itemId);
+      if (action === 'retryItem') restoredIdsRef.current.add(itemId);
       commitQueue(action === 'discard' ? queueRef.current.filter(item => item.id !== itemId)
-        : queueRef.current.map(item => item.id === itemId ? { ...item, dispatching: false } : item));
+        // A live row put back through the recovery surface is an explicit retry
+        // behind its confirm dialog: clear the steer outcome AND the recovery
+        // marker in one step so it becomes a plain queued row immediately
+        // (one Requeue, not two), keeping id / attachments / quotes / position.
+        : queueRef.current.map(item => item.id === itemId ? requeuedCopy(item) : item));
       return;
     }
     if ((restoringRef.current && action !== 'list') || dispatchingRef.current) return;
@@ -432,6 +449,19 @@ export function useMessageQueue({
         for (const item of restored) {
           restoredIdsRef.current.add(item.id);
           rekeyRestoredQuotes(item);
+          // An explicit single-row retry (the recovery notice's Requeue) is a
+          // confirmed decision behind its own dialog: the host row comes back
+          // carrying the saved steer outcome and the `dispatching` review
+          // marker, so without this the row would need a SECOND requeue click
+          // in the live queue before it can be dispatched. Strip the outcome,
+          // the reason and the marker here so ONE retry returns a plain queued
+          // row — attachments, quotes, ids and the append position are kept.
+          // A bulk restore keeps the review state untouched.
+          if (itemId && action === 'retryItem') {
+            delete item.status;
+            delete item.steerReason;
+            delete item.dispatching;
+          }
         }
         commitQueue([...queueRef.current, ...restored], false);
       }
@@ -557,17 +587,33 @@ export function useMessageQueue({
   }, [commitQueue]);
 
   /**
-   * Turn a `steered-failed` row back into `queued` in place. The id, quotes and
+   * Turn a settled steer row back into `queued` in place. The id, quotes and
    * attachments are kept and the row is not re-enqueued (so it cannot move to
-   * the tail). Rows in any other status are ignored.
+   * the tail). One call is enough: it clears the delivery status, the reason
+   * and the recovery `dispatching` marker so the idle dispatcher can pick the
+   * row up again immediately (orphan steer rows come back from a cold-restart
+   * backup carrying `dispatching: true`, and leaving it set made the row look
+   * stuck and required a second action).
+   *
+   * Retryable states:
+   * - `steered-failed` / `steered-unconfirmed`: settled, always retryable;
+   * - `steering`: only when the row was restored from a backup
+   *   (`dispatching === true`). A live in-flight steer keeps its attempt
+   *   (opinion R1: never requeue what the CLI may already have read), so a
+   *   steering row without the recovery marker is left untouched.
    */
   const requeue = useCallback((id: string) => {
     let changed = false;
     const next = queueRef.current.map(item => {
-      if (item.id !== id || item.status !== 'steered-failed') return item;
+      if (item.id !== id) return item;
+      const retryable = item.status === 'steered-failed'
+        || item.status === 'steered-unconfirmed'
+        || (item.status === 'steering' && item.dispatching === true);
+      if (!retryable) return item;
       changed = true;
       const cleared = withoutStatus(item);
       delete cleared.steerReason;
+      delete cleared.dispatching;
       return cleared;
     });
     if (changed) commitQueue(next);

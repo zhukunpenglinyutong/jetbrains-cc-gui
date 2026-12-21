@@ -129,6 +129,11 @@ export function registerWindowCallbacks(
       if (window.__sessionTransitioning) return;
       const provider = options.currentProviderRef.current;
       if (provider !== 'claude' && provider !== 'codex') return;
+      // A new turn invalidates the previous turn's native binding, so the probe
+      // is re-armed from empty below. Clearing first means a late answer for the
+      // turn that just ended cannot be mistaken for this turn's binding, and a
+      // binding left over from a session/provider switch never survives here.
+      if (options.steerTurnRef) options.steerTurnRef.current = { threadId: '', turnId: '' };
       // A live provider turn can support steer (Claude needs the SDK's
       // cancelAsyncMessage; Codex needs an active native turn). The
       // request/response probe can be lost in the daemon-start race, so enable
@@ -191,7 +196,18 @@ export function registerWindowCallbacks(
       // dispatch under it; a missing/blank identity simply carries no binding.
       const threadId = typeof capabilities.threadId === 'string' ? capabilities.threadId : '';
       const turnId = typeof capabilities.turnId === 'string' ? capabilities.turnId : '';
-      if (options.steerTurnRef) options.steerTurnRef.current = { threadId, turnId };
+      if (options.steerTurnRef) {
+        // Out-of-order answers: an earlier turn's probe reply can arrive after a
+        // newer reply already bound this turn. Once a non-empty identity is
+        // stored for the current turn, an answer naming a different native turn
+        // is stale and must not overwrite it (it would bind the live turn to a
+        // dead one). An empty stored value accepts the first answer; an answer
+        // that matches the stored identity is re-applied harmlessly.
+        const stored = options.steerTurnRef.current;
+        const hasStored = !!(stored.threadId || stored.turnId);
+        if (hasStored && (stored.threadId !== threadId || stored.turnId !== turnId)) return;
+        options.steerTurnRef.current = { threadId, turnId };
+      }
       options.applySteerCapabilities?.({ steer: capabilities.steer === true });
     } catch {
       // Ignore malformed capability answers; the probe runs again next turn.

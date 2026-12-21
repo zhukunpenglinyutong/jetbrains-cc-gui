@@ -2,6 +2,7 @@ package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
@@ -97,7 +98,24 @@ public class SessionSteerService {
             String text,
             List<ClaudeSession.Attachment> attachments
     ) {
-        return steer(provider, sessionId, runtimeSessionEpoch, steerId, text, attachments, null, null);
+        return steer(provider, sessionId, runtimeSessionEpoch, steerId, text, attachments, null, null, null);
+    }
+
+    /**
+     * Inject a steer carrying the selected Codex skill inputs.
+     *
+     * @param skills Codex skill identity entries ({@code {name, path}}), or null
+     */
+    public CompletableFuture<Void> steer(
+            String provider,
+            String sessionId,
+            String runtimeSessionEpoch,
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            JsonArray skills
+    ) {
+        return steer(provider, sessionId, runtimeSessionEpoch, steerId, text, attachments, null, null, skills);
     }
 
     /**
@@ -115,6 +133,25 @@ public class SessionSteerService {
             List<ClaudeSession.Attachment> attachments,
             String threadId,
             String turnId
+    ) {
+        return steer(provider, sessionId, runtimeSessionEpoch, steerId, text, attachments,
+                threadId, turnId, null);
+    }
+
+    /**
+     * Inject a steer aimed at the exact native turn the webview clicked, with
+     * the selected Codex skill inputs.
+     */
+    public CompletableFuture<Void> steer(
+            String provider,
+            String sessionId,
+            String runtimeSessionEpoch,
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String threadId,
+            String turnId,
+            JsonArray skills
     ) {
         if (!CLAUDE_PROVIDER.equals(provider) && !CODEX_PROVIDER.equals(provider)) {
             LOG.info("[SessionSteerService] Rejecting steer: provider=" + provider + " cannot steer");
@@ -136,15 +173,15 @@ public class SessionSteerService {
         PendingSteer claimed = pending.putIfAbsent(
                 steerId, new PendingSteer(steerId, sessionId, runtimeSessionEpoch));
         if (claimed != null) {
-            // Same attempt id already dispatched for this session. Re-enqueueing
-            // it would run the prompt twice, but returning silently would leave
-            // the webview row with no terminal receipt: the caller re-steered an
-            // id the host already took, so answer it as a duplicate rather than
-            // dropping the request. The original attempt's own receipt still
-            // settles the row it belongs to.
-            LOG.info("[SessionSteerService] Duplicate steer attempt " + steerId + " is already in flight");
-            return CompletableFuture.completedFuture(
-                    publish(rejected(sessionId, steerId, "duplicate_steer_id")));
+            // Same attempt id already dispatched for this session. Do NOT publish
+            // a duplicate_steer_id reject: the webview would restore the row to
+            // the queue and the idle dispatcher would then send it as a normal
+            // message, running the prompt twice (review round 2, item 4). Keep
+            // the original pending record: its own terminal receipt settles the
+            // row exactly once, and a re-steer of a pending id is a no-op.
+            LOG.info("[SessionSteerService] Duplicate steer attempt " + steerId
+                    + " is already in flight; keeping the original pending");
+            return CompletableFuture.completedFuture(null);
         }
 
         CompletableFuture<JsonObject> dispatch;
@@ -164,7 +201,8 @@ public class SessionSteerService {
             }
             dispatch = codex
                     ? codexSDKBridge.steerLive(
-                            steerId, text, attachments, runtimeSessionEpoch, sessionId, threadId, turnId)
+                            steerId, text, attachments, runtimeSessionEpoch, sessionId, threadId, turnId,
+                            skills)
                     : claudeSDKBridge.steerLive(
                             steerId, text, attachments, sessionId, runtimeSessionEpoch);
         }
@@ -187,11 +225,12 @@ public class SessionSteerService {
                 pending.remove(steerId);
             }
             if (outcome.isUnconfirmed()) {
-                // The daemon call timed out and was not cancelled, so the steer
-                // may still be on its way. Keep the record and report an
-                // unconfirmed accept: the row stays in the steering state until
-                // an authoritative receipt or the turn end settles it.
-                LOG.info("[SessionSteerService] daemon did not answer in time for steer " + steerId);
+                // The daemon call timed out or reported an RPC error whose write
+                // state is unknown, so the steer may still be on its way. Keep the
+                // record and report an unconfirmed accept: the row stays in the
+                // steering state until an authoritative receipt or the turn end
+                // settles it (review item 4).
+                LOG.info("[SessionSteerService] steer " + steerId + " is unconfirmed");
             }
             publish(fromOutcome(sessionId, steerId, result, outcome));
             return null;
@@ -270,6 +309,12 @@ public class SessionSteerService {
         if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
             receipt.addProperty("reason", outcome.getReason());
             return receipt;
+        }
+        // An RPC error that may already have written the steer is reported as an
+        // unconfirmed accept, so the webview keeps the row steering instead of
+        // requeuing a message that may already be running.
+        if (outcome.isUnconfirmed() && result != null && result.has("errorCode")) {
+            receipt.addProperty("deliveryUnconfirmed", true);
         }
         String steerUuid = stringField(result, "steerUuid");
         if (steerUuid != null && !steerUuid.isEmpty()) {

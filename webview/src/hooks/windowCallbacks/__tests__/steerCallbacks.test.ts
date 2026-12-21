@@ -841,6 +841,47 @@ describe('steerCallbacks state machine', () => {
     expect(harness.addToast).toHaveBeenCalledWith('TRANSLATED_DUPLICATE', 'warning');
   });
 
+  it.each(['claude', 'codex'])('does not requeue a row rejected as duplicate_steer_id under %s', provider => {
+    // Opinion 4: `duplicate_steer_id` means the daemon already injected this
+    // steer, so restoring the backup would hand the message to the idle
+    // dispatcher and send it a second time. The row keeps its current steer
+    // state (still steering — the live turn has the message) and only the
+    // toast names the duplicate. No restore, no re-dispatch.
+    const { harness, hook } = renderSteer({ provider });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('duplicate message'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+    const rowsBefore = hook.result.current.queue.queue.length;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'duplicate_steer_id' });
+
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+    expect(hook.result.current.queue.queue).toHaveLength(rowsBefore);
+    expect(harness.addToast).toHaveBeenCalledWith(expect.any(String), 'warning');
+    // The idle dispatcher never gets the row: it is not queued, so turning the
+    // turn idle does not send it again.
+    act(() => { hook.result.current.setLoading(false); });
+    expect(harness.sender.steerMessage).toHaveBeenCalledOnce();
+    expect(hook.result.current.queue.queue.find(item => item.id === id)?.status).toBe('steering');
+  });
+
+  it.each(['claude', 'codex'])('still requeues an ordinary rejection under %s', provider => {
+    // Guard against over-broad skipping: only duplicate_steer_id keeps the row
+    // out of the queue. A refusal for another reason puts it back so it can
+    // still be sent as a normal message.
+    const { harness, hook } = renderSteer({ provider });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('ordinary refusal'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'no_active_turn' });
+
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.queue.queue).toHaveLength(1);
+  });
+
   it.each(['claude', 'codex'])('blocks steering a state-changing command under %s', provider => {
     // A steer injects the message as user input, so a control command would
     // arrive as literal text and skip the behaviour it stands for. The row
@@ -867,6 +908,81 @@ describe('steerCallbacks state machine', () => {
 
     act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('blocked'); });
     expect(harness.sender.steerMessage).not.toHaveBeenCalled();
+  });
+
+  it('steers an image-only row and sends the attachments with the attempt', () => {
+    // 附加 3: a row without text (pure paste) must stay steerable — the state
+    // machine classifies its empty content as ordinary prompt text, and the
+    // recovery backup carries the attachment for a late restore.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => {
+      id = hook.result.current.queue.enqueue('', [
+        { id: 'att-1', fileName: 'shot.png', mediaType: 'image/png', data: 'AAAA' },
+      ] as never);
+    });
+
+    act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('started'); });
+
+    const [item, opts] = harness.sender.steerMessage.mock.calls[0] as [
+      { attachments?: unknown[] }, { steerId: string },
+    ];
+    expect(item.attachments).toHaveLength(1);
+    expect(opts.steerId).toBeTruthy();
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+    // The bubble renders the image block, not an empty text row.
+    expect(hook.result.current.messages[0].raw).toMatchObject({ steerAttachments: [{ fileName: 'shot.png' }] });
+
+    // An authoritative non-delivery restores the image row, not a text-less ghost.
+    receipt({ steerId: opts.steerId, sessionId: 'session-a', status: 'undelivered', reason: 'turn_failed' });
+    const row = hook.result.current.queue.queue.find(item2 => item2.id === id)!;
+    expect(row.status).toBe('steered-failed');
+    expect(row.attachments).toEqual([{ id: 'att-1', fileName: 'shot.png', mediaType: 'image/png', data: 'AAAA' }]);
+  });
+
+  it('steers two rows with identical text as independent attempts', () => {
+    // 附加 3: "continue" twice. Each click owns a fresh attempt id; one
+    // receipt settles exactly one row, and the text alone never merges them.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let first = '';
+    let second = '';
+    act(() => {
+      first = hook.result.current.queue.enqueue('continue');
+      second = hook.result.current.queue.enqueue('continue');
+    });
+    act(() => {
+      harness.steer.handleSteerFromQueue(first);
+      harness.steer.handleSteerFromQueue(second);
+    });
+    const firstSteerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+    const secondSteerId = (harness.sender.steerMessage.mock.calls[1][1] as { steerId: string }).steerId;
+    expect(secondSteerId).not.toBe(firstSteerId);
+    expect(hook.result.current.messages).toHaveLength(2);
+
+    receipt({ steerId: firstSteerId, sessionId: 'session-a', status: 'folded' });
+
+    // Only the folded row retires; the identical-text twin keeps its own state.
+    expect(hook.result.current.queue.queue.map(row => row.id)).toEqual([second]);
+    expect(hook.result.current.queue.queue[0].status).toBe('steering');
+    expect(hook.result.current.messages.filter(m => m.steerPending)).toHaveLength(1);
+  });
+
+  it('drops every recovery copy when the session resets, so a late receipt cannot restore', () => {
+    // 附加 3 (webview side of the ledger cleanup): switching sessions releases
+    // the attempt map, and with it the backups. A terminal receipt that arrives
+    // after the reset must not re-insert the previous session's row into the
+    // new one, even when the old row was already cleared from the queue.
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('left behind'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = (harness.sender.steerMessage.mock.calls[0][1] as { steerId: string }).steerId;
+
+    act(() => { hook.result.current.queue.clearQueue(); });
+    act(() => { harness.steer.resetSteerState(); });
+
+    receipt({ steerId, sessionId: 'session-a', status: 'undelivered', reason: 'cancelled' });
+    expect(hook.result.current.queue.queue).toHaveLength(0);
   });
 
   it('still steers an unknown slash command', () => {

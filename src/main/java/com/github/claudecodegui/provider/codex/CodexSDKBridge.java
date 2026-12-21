@@ -56,7 +56,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
     private final CodexHistoryReader historyReader;
     private final boolean nativeHistoryEnabled;
     private final Path imageStorageDir;
-    private final CodemossSettingsService settingsService;
+    private CodemossSettingsService settingsService;
+    private volatile CodemossSettingsService testSettingsOverride;
+    private volatile Path testImageStorageOverride;
     private final CodexDaemonCoordinator daemonCoordinator;
     private final CodexAppServerRequestExecutor appServerRequestExecutor;
     private final Map<String, String> runtimeSessionEpochs = new ConcurrentHashMap<>();
@@ -94,6 +96,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
     public CodexSDKBridge() {
         super(CodexSDKBridge.class);
         this.settingsService = new CodemossSettingsService();
+        // Test-only override so a steer/capability test can simulate a
+        // re-authorization without touching the real account configuration.
+        this.testSettingsOverride = null;
         this.ownerScope = resolveOwnerScope();
         this.historyReader = new CodexHistoryReader();
         this.nativeHistoryEnabled = true;
@@ -111,6 +116,7 @@ public class CodexSDKBridge extends BaseSDKBridge {
     CodexSDKBridge(Path sessionsDir, Path imageStorageDir) {
         super(CodexSDKBridge.class);
         this.settingsService = new CodemossSettingsService();
+        this.testSettingsOverride = null;
         this.ownerScope = resolveOwnerScope();
         this.historyReader = new CodexHistoryReader(sessionsDir, gson);
         this.nativeHistoryEnabled = false;
@@ -126,6 +132,7 @@ public class CodexSDKBridge extends BaseSDKBridge {
                    Supplier<DaemonBridge> daemonFactory, String ownerScope) {
         super(CodexSDKBridge.class);
         this.settingsService = settingsService;
+        this.testSettingsOverride = null;
         this.ownerScope = ownerScope;
         this.historyReader = new CodexHistoryReader(sessionsDir, this.gson);
         this.nativeHistoryEnabled = true;
@@ -967,6 +974,22 @@ public class CodexSDKBridge extends BaseSDKBridge {
     }
 
     /**
+     * Steer with the selected Codex skill inputs so the daemon keeps them as
+     * native skill items (review round 2, item 7).
+     */
+    public CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionEpoch,
+            String sessionId,
+            JsonArray skills
+    ) {
+        return steerLive(steerId, text, attachments, sessionEpoch, sessionId, null, null,
+                skills, STEER_REPLY_TIMEOUT_MS);
+    }
+
+    /**
      * Steer the turn the webview clicked into, identified by its native
      * thread/turn ids. The daemon validates them against its active turn, so a
      * steer aimed at a turn that already ended is refused instead of folding
@@ -985,7 +1008,21 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String turnId
     ) {
         return steerLive(steerId, text, attachments, sessionEpoch, sessionId, threadId, turnId,
-                STEER_REPLY_TIMEOUT_MS);
+                null, STEER_REPLY_TIMEOUT_MS);
+    }
+
+    public CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionEpoch,
+            String sessionId,
+            String threadId,
+            String turnId,
+            JsonArray skills
+    ) {
+        return steerLive(steerId, text, attachments, sessionEpoch, sessionId, threadId, turnId,
+                skills, STEER_REPLY_TIMEOUT_MS);
     }
 
     /** Test seam: the reply timeout is injectable so a late rejection can be exercised. */
@@ -999,6 +1036,28 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String turnId,
             long replyTimeoutMs
     ) {
+        return steerLive(steerId, text, attachments, sessionEpoch, sessionId, threadId, turnId,
+                null, replyTimeoutMs);
+    }
+
+    CompletableFuture<JsonObject> steerLive(
+            String steerId,
+            String text,
+            List<ClaudeSession.Attachment> attachments,
+            String sessionEpoch,
+            String sessionId,
+            String threadId,
+            String turnId,
+            JsonArray skills,
+            long replyTimeoutMs
+    ) {
+        // The runtime/provider access gate that guards an ordinary send must
+        // guard a steer the same way: a steer is a write to the live runtime,
+        // so an inactive or unauthorized runtime must be refused up front
+        // instead of being probed. (review round 2, item 3)
+        if (!this.isCodexRuntimeAccessAllowed()) {
+            return CompletableFuture.completedFuture(steerReject(steerId, "runtime_closed"));
+        }
         DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
         if (daemon == null || !daemon.isAlive()) {
             return CompletableFuture.completedFuture(steerReject(steerId, "no_active_turn"));
@@ -1032,19 +1091,24 @@ public class CodexSDKBridge extends BaseSDKBridge {
         }
         // Images are normalized to local paths on the Java side (same shape as
         // codex.send); the daemon turns them into native localImage inputs.
+        List<Path> writtenImages = new java.util.ArrayList<>();
         JsonArray steerAttachments;
         try {
-            steerAttachments = buildCodexAttachments(attachments);
+            steerAttachments = buildCodexAttachments(attachments, writtenImages);
         } catch (Exception failure) {
             // One bad attachment rejects the whole steer: sending the text
             // with the surviving images would deliver a partial message the
             // webview already treats as complete.
             LOG.warn("[Codex] steer attachments failed, rejecting steer " + steerId
                     + ": " + failure.getMessage());
+            deleteWrittenImages(writtenImages);
             return CompletableFuture.completedFuture(steerReject(steerId, "attachment_failed"));
         }
         if (steerAttachments.size() > 0) {
             params.add("attachments", steerAttachments);
+        }
+        if (skills != null && skills.size() > 0) {
+            params.add("skills", skills);
         }
         // The daemon resolves the active turn from channelId + sessionEpoch;
         // this id only attributes the terminal receipt to the webview session.
@@ -1082,6 +1146,7 @@ public class CodexSDKBridge extends BaseSDKBridge {
                     return;
                 }
                 if (resultFuture.complete(result)) {
+                    maybeCleanupImagesOnDefiniteReject(result, writtenImages);
                     return;
                 }
                 SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
@@ -1122,6 +1187,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
                 return false;
             });
         } catch (Exception error) {
+            // The daemon never accepted the command, so the images were not
+            // delivered either: remove them before reporting the reject.
+            deleteWrittenImages(writtenImages);
             return CompletableFuture.completedFuture(steerReject(steerId, "runtime_closed"));
         }
         // A timeout is not a reject: the request was not cancelled on the
@@ -1133,6 +1201,12 @@ public class CodexSDKBridge extends BaseSDKBridge {
 
     /** Probe the daemon for a live Codex turn that can accept a steer. */
     public CompletableFuture<JsonObject> getCapabilities(String sessionId) {
+        // The same runtime/provider access gate an ordinary send goes through
+        // (review round 2, item 3): an inactive or unauthorized runtime must
+        // not advertise a steer capability it would refuse a moment later.
+        if (!this.isCodexRuntimeAccessAllowed()) {
+            return CompletableFuture.completedFuture(capabilities(false, null));
+        }
         DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
         if (daemon == null || !daemon.isAlive()) {
             return CompletableFuture.completedFuture(capabilities(false, null));
@@ -1640,13 +1714,30 @@ public class CodexSDKBridge extends BaseSDKBridge {
         return this.appServerRequestExecutor.sendLongOperationCommand(daemon, method, params);
     }
 
+    /** Test seam: override the settings service for access-gate tests. */
+    public void setTestSettingsService(CodemossSettingsService settings) {
+        this.testSettingsOverride = settings;
+    }
+
+    /** Test seam: override the image storage directory for image-cleanup tests. */
+    void setTestImageStorageDir(Path imageStorageDir) {
+        this.testImageStorageOverride = imageStorageDir;
+    }
+
+    /** Test seam: the effective image storage directory. */
+    Path imageStorageDirForTest() {
+        return this.testImageStorageOverride != null ? this.testImageStorageOverride : this.imageStorageDir;
+    }
+
     private boolean isCodexRuntimeAccessAllowed() {
         try {
+            CodemossSettingsService settings = this.testSettingsOverride != null
+                    ? this.testSettingsOverride : this.settingsService;
             String supplierId = sessionSupplierResolver.get();
             if (supplierId != null) {
-                return com.github.claudecodegui.settings.SessionSupplierCatalog.available(this.settingsService, "codex", supplierId);
+                return com.github.claudecodegui.settings.SessionSupplierCatalog.available(settings, "codex", supplierId);
             }
-            String mode = this.settingsService.getCodexRuntimeAccessMode();
+            String mode = settings.getCodexRuntimeAccessMode();
             return isCodexRuntimeAccessAllowed(mode);
         } catch (Exception e) {
             LOG.warn("[Codex] Failed to resolve runtime access mode: " + e.getMessage());
@@ -2117,6 +2208,17 @@ public class CodexSDKBridge extends BaseSDKBridge {
      * @return attachment entries normalized to localImage by the native bridge
      */
     JsonArray buildCodexAttachments(List<ClaudeSession.Attachment> attachments) {
+        return buildCodexAttachments(attachments, new java.util.ArrayList<>());
+    }
+
+    /**
+     * Build Codex-compatible attachments array, recording every file written
+     * into {@code writtenImages} so the steer path can delete them again when
+     * a definite reject proves the images were never delivered (review round
+     * 2, item 8).
+     */
+    JsonArray buildCodexAttachments(
+            List<ClaudeSession.Attachment> attachments, List<Path> writtenImages) {
         JsonArray result = new JsonArray();
 
         if (attachments == null || attachments.isEmpty()) {
@@ -2124,7 +2226,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
         }
 
         try {
-            java.nio.file.Files.createDirectories(imageStorageDir);
+            Path storageDir = this.testImageStorageOverride != null
+                    ? this.testImageStorageOverride : this.imageStorageDir;
+            java.nio.file.Files.createDirectories(storageDir);
         } catch (Exception e) {
             throw new IllegalArgumentException("Cannot create image storage directory", e);
         }
@@ -2132,7 +2236,7 @@ public class CodexSDKBridge extends BaseSDKBridge {
         // Track every file written this call so a later failure can remove the
         // already persisted ones: an all-or-nothing attachment set must not
         // leave partial images behind for history to replay.
-        List<Path> written = new java.util.ArrayList<>();
+        List<Path> written = writtenImages != null ? writtenImages : new java.util.ArrayList<>();
         for (ClaudeSession.Attachment attachment : attachments) {
             if (attachment == null) { continue; }
 
@@ -2152,7 +2256,8 @@ public class CodexSDKBridge extends BaseSDKBridge {
                 // Generate unique filename
                 String filename = "codex-img-" + System.currentTimeMillis() + "-" +
                                   java.util.UUID.randomUUID().toString().substring(0, 8) + extension;
-                Path imagePath = this.imageStorageDir.resolve(filename);
+                Path imagePath = (this.testImageStorageOverride != null
+                        ? this.testImageStorageOverride : this.imageStorageDir).resolve(filename);
 
                 // Decode base64 and write to file
                 byte[] imageBytes = java.util.Base64.getDecoder().decode(data);
@@ -2184,6 +2289,49 @@ public class CodexSDKBridge extends BaseSDKBridge {
         }
 
         return result;
+    }
+
+    /**
+     * Remove image files written for a steer whose delivery is now proven
+     * impossible. Called on a definite reject (no_active_turn / attachment
+     * failed, or a dispatch that never reached the daemon): the images were
+     * never delivered, so they must not stay in the application data directory
+     * for history to replay. A timeout or unknown outcome keeps them (review
+     * round 2, item 8).
+     */
+    private void deleteWrittenImages(List<Path> writtenImages) {
+        if (writtenImages == null) {
+            return;
+        }
+        for (Path persisted : writtenImages) {
+            try {
+                java.nio.file.Files.deleteIfExists(persisted);
+            } catch (Exception cleanup) {
+                LOG.warn("[Codex] Failed to delete steer image: " + persisted, cleanup);
+            }
+        }
+    }
+
+    /**
+     * Delete a steer's images only when the daemon answer proves the steer was
+     * never delivered. {@code no_active_turn} is a local refuse (no live turn)
+     * and {@code attachment_failed} never wrote the attachments; both prove
+     * nothing was injected, so the images are removed. An unconfirmed timeout
+     * (or any other answer) leaves them in place.
+     */
+    private void maybeCleanupImagesOnDefiniteReject(
+            JsonObject result, List<Path> writtenImages) {
+        if (writtenImages == null || writtenImages.isEmpty()) {
+            return;
+        }
+        SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
+        if (!SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
+            return;
+        }
+        String reason = outcome.getReason();
+        if ("no_active_turn".equals(reason) || "attachment_failed".equals(reason)) {
+            deleteWrittenImages(writtenImages);
+        }
     }
 
     /**

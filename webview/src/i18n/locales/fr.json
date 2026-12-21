@@ -171,7 +171,9 @@
         "attachment_limit": "Trop de pièces jointes pour une insertion dans un tour en cours (limite 10).",
         "message_too_large": "Ce message est trop volumineux pour être inséré dans un tour en cours.",
         "unsupported_provider": "Ce fournisseur ne peut pas insérer de messages dans un tour en cours.",
-        "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas."
+        "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas.",
+        "attachment_failed": "Les pièces jointes n’ont pas pu être préparées, ce message n’a pas été inséré dans le tour en cours.",
+        "codex_runtime_closed": "L’environnement d’exécution Codex s’est fermé avant que ce message puisse être inséré dans le tour en cours."
       }
     },
     "closePreview": "Fermer l'aperçu",

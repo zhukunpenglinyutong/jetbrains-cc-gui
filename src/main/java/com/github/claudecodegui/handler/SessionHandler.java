@@ -24,7 +24,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,6 +70,24 @@ public class SessionHandler extends BaseMessageHandler {
      */
     private final AtomicInteger sendsBeforeTurnStart = new AtomicInteger();
 
+    /**
+     * Per-session ordering of steer requests: a request enters this queue
+     * before its reference resolution, so two concurrent steers for one
+     * session reach the daemon in arrival order even though each dispatch
+     * runs on its own thread (review round 2, item 6). The lock is released
+     * before the daemon's reply wait, so a slow steer never blocks the next.
+     */
+    private final Map<String, Object> steerOrderLocks = new ConcurrentHashMap<>();
+
+    /**
+     * One FIFO single-thread executor per session. A steer task is submitted to
+     * its session's executor, so tasks run in the order they arrived even
+     * though the handler dispatches them off the UI thread (review round 2,
+     * item 6). Using a FIFO executor (not the shared pool, which dequeues in
+     * LIFO order) is what makes 0,1,2,3,4 hold.
+     */
+    private final Map<String, ExecutorService> steerExecutors = new ConcurrentHashMap<>();
+
     private final Runnable clearPendingPermissions;
 
     /**
@@ -80,6 +102,7 @@ public class SessionHandler extends BaseMessageHandler {
         private final String runtimeSessionEpoch;
         private final String threadId;
         private final String turnId;
+        private final com.google.gson.JsonArray skills;
         private final ClaudeSession session;
 
         SteerRequest(
@@ -91,6 +114,7 @@ public class SessionHandler extends BaseMessageHandler {
                 String runtimeSessionEpoch,
                 String threadId,
                 String turnId,
+                com.google.gson.JsonArray skills,
                 ClaudeSession session
         ) {
             this.steerId = steerId;
@@ -101,6 +125,7 @@ public class SessionHandler extends BaseMessageHandler {
             this.runtimeSessionEpoch = runtimeSessionEpoch;
             this.threadId = threadId;
             this.turnId = turnId;
+            this.skills = skills;
             this.session = session;
         }
 
@@ -120,6 +145,11 @@ public class SessionHandler extends BaseMessageHandler {
         /** Selected file references for Codex context injection, or null. */
         public List<String> getFileTagPaths() {
             return fileTagPaths;
+        }
+
+        /** Selected Codex skill identities, or null when none were selected. */
+        public com.google.gson.JsonArray getSkills() {
+            return skills;
         }
 
         /** Native thread captured at click time, or null. */
@@ -606,6 +636,9 @@ public class SessionHandler extends BaseMessageHandler {
         // finished turn is refused instead of folding into a newer one.
         String clickThreadId = stringOrEmpty(payload, "threadId");
         String clickTurnId = stringOrEmpty(payload, "turnId");
+        // Selected Codex skill identities ride along so the daemon keeps them
+        // as native skill items (review round 2, item 7).
+        JsonArray skills = parseSteerSkills(payload);
 
         SteerRequest request = new SteerRequest(
                 steerId,
@@ -616,33 +649,91 @@ public class SessionHandler extends BaseMessageHandler {
                 runtimeSessionEpoch,
                 clickThreadId.isBlank() ? null : clickThreadId,
                 clickTurnId.isBlank() ? null : clickTurnId,
+                skills,
                 session
         );
         final String finalSteerId = steerId;
         final String finalSessionId = request.getSessionId();
-        CompletableFuture.runAsync(() -> {
+        final ClaudeSession finalSession = session;
+        // Serialize dispatch entry per session before any reference resolution,
+        // so two concurrent steers reach the daemon in arrival order (review
+        // round 2, item 6). The lock covers the session.steer call (reference
+        // resolution + dispatch start) and is released before the daemon reply
+        // wait, so a slow steer never blocks the next one from starting.
+        Object orderLock = orderLockFor(request.getSessionId());
+        steerExecutorFor(request.getSessionId()).execute(() -> {
+            CompletableFuture<Void> dispatch;
             try {
-                CompletableFuture<Void> dispatch = session.steer(
-                        request.getSteerId(),
-                        request.getText(),
-                        request.getAttachments(),
-                        request.getFileTagPaths(),
-                        request.getSessionId(),
-                        request.getRuntimeSessionEpoch(),
-                        request.getThreadId(),
-                        request.getTurnId());
-                dispatch.exceptionally(error -> {
-                    // The dispatcher failed before it could settle the steer;
-                    // answer here so the row is not left steering forever.
-                    notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed");
-                    LOG.warn("[SessionHandler] steer dispatch failed: " + error.getMessage());
-                    return null;
-                });
+                synchronized (orderLock) {
+                    dispatch = finalSession.steer(
+                            request.getSteerId(),
+                            request.getText(),
+                            request.getAttachments(),
+                            request.getFileTagPaths(),
+                            request.getSessionId(),
+                            request.getRuntimeSessionEpoch(),
+                            request.getThreadId(),
+                            request.getTurnId(),
+                            request.getSkills());
+                }
             } catch (Throwable t) {
                 notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed");
                 LOG.warn("[SessionHandler] steer dispatch threw: " + t.getMessage());
+                return;
             }
+            dispatch.exceptionally(error -> {
+                // The dispatcher failed before it could settle the steer;
+                // answer here so the row is not left steering forever.
+                notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed");
+                LOG.warn("[SessionHandler] steer dispatch failed: " + error.getMessage());
+                return null;
+            });
         });
+    }
+
+    /**
+     * The per-session monitor that orders steer dispatches by arrival.
+     *
+     * @param sessionId the session the steer is bound to
+     * @return a stable monitor for that session
+     */
+    private Object orderLockFor(String sessionId) {
+        return steerOrderLocks.computeIfAbsent(
+                sessionId != null ? sessionId : "", ignored -> new Object());
+    }
+
+    /**
+     * The per-session FIFO executor that runs steer dispatches in arrival
+     * order. Lazy creation keeps the common case (no steers) from paying for
+     * an executor; callers never shut these down, matching the handler's
+     * per-session lifetime.
+     */
+    private ExecutorService steerExecutorFor(String sessionId) {
+        String key = sessionId != null ? sessionId : "";
+        ExecutorService existing = steerExecutors.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        ExecutorService created = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "steer-order-" + key);
+            thread.setDaemon(true);
+            return thread;
+        });
+        ExecutorService raced = steerExecutors.putIfAbsent(key, created);
+        return raced != null ? raced : created;
+    }
+
+    /**
+     * Read the optional Codex skill identities of a steer payload.
+     *
+     * @param payload steer payload
+     * @return skill identity entries, or null when none were selected
+     */
+    private static JsonArray parseSteerSkills(JsonObject payload) {
+        if (!payload.has("skills") || !payload.get("skills").isJsonArray()) {
+            return null;
+        }
+        return payload.getAsJsonArray("skills").deepCopy();
     }
 
     /**

@@ -257,6 +257,53 @@ describe('MessageQueue', () => {
     expect(onRemove).toHaveBeenCalledExactlyOnceWith('q-2');
   });
 
+  it('gives an orphan steering row restored from a cold restart both discard and retry', () => {
+    // Opinion 5: the saved steering row had no recovery controls at all. It
+    // carries the backup's `dispatching` marker and no live attempt, so the
+    // user must be able to discard it (remove) and to retry it (requeue).
+    const onRemove = vi.fn();
+    const onRequeue = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'orphan steering', queuedAt: 1, status: 'steering', dispatching: true },
+    ];
+    render(<MessageQueue queue={queue} onRemove={onRemove} onRequeue={onRequeue} t={t} />);
+
+    expect(screen.getAllByTitle('chat.queue.remove')).toHaveLength(1);
+    fireEvent.click(document.querySelectorAll('.message-queue-requeue')[0]);
+    fireEvent.click(document.querySelector('.confirm-dialog .confirm-button')!);
+    expect(onRequeue).toHaveBeenCalledExactlyOnceWith('q-1');
+  });
+
+  it('offers retry and discard for a steered-unconfirmed row', () => {
+    const onRemove = vi.fn();
+    const onRequeue = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'sent once', queuedAt: 1, status: 'steered-unconfirmed' },
+    ];
+    render(<MessageQueue queue={queue} onRemove={onRemove} onRequeue={onRequeue} t={t} />);
+
+    expect(document.querySelectorAll('.message-queue-requeue')).toHaveLength(1);
+    // Discard stays available: the row may already live in the transcript.
+    expect(screen.getAllByTitle('chat.queue.remove')).toHaveLength(1);
+    fireEvent.click(document.querySelectorAll('.message-queue-requeue')[0]);
+    fireEvent.click(document.querySelector('.confirm-dialog .confirm-button')!);
+    expect(onRequeue).toHaveBeenCalledExactlyOnceWith('q-1');
+  });
+
+  it('keeps a live (non-orphan) steering row without retry or discard', () => {
+    // A live attempt still owns the row: neither control may break it, matching
+    // the pre-fix behaviour for in-flight steers (no dispatching marker).
+    const onRequeue = vi.fn();
+    const onRemove = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'in flight', queuedAt: 1, status: 'steering' },
+    ];
+    render(<MessageQueue queue={queue} onRemove={onRemove} onRequeue={onRequeue} t={t} />);
+
+    expect(document.querySelectorAll('.message-queue-requeue')).toHaveLength(0);
+    expect(screen.queryAllByTitle('chat.queue.remove')).toHaveLength(0);
+  });
+
   it('keeps a pinned row at its original index when the queued rows are reordered', () => {
     // Mirrors the drag path: useDragSort reports only the sortable ids, and the
     // queue's reorder must weave the pinned row back into its slot (W1 fixedIds).

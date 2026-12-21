@@ -607,6 +607,23 @@ export function registerSteerCallbacks(
       // wins — the CLI already read it.
       if (attempt.deliveryConfirmed) return;
       if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
+      // `duplicate_steer_id` is not an ordinary refusal: the daemon already
+      // injected this steer, so the reply only names a duplicate replay of the
+      // same attempt. Restoring the backup here would hand the message back to
+      // the idle dispatcher as a fresh `queued` row and send it a second time.
+      // Leave the row in its current steer state (still steering, so a real
+      // terminal receipt can still settle it and the TTL backstop never claims
+      // an insertion it did not confirm) and only tell the user, so nothing is
+      // auto-sent. Every other refusal keeps its requeue-on-reject behaviour.
+      if (payload.reason === 'duplicate_steer_id') {
+        options.addToast(
+          tRef.current('chat.steer.rejected.duplicate_steer_id', {
+            defaultValue: 'This message was already steered into the running turn.',
+          }),
+          'warning',
+        );
+        return;
+      }
       attempt.status = 'rejected';
       disarm(attempt);
       // The CLI never took the message: retract the bubble and put the row

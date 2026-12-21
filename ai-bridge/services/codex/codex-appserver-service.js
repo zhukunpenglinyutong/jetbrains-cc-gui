@@ -177,6 +177,10 @@ export class CodexAppServerService extends EventEmitter {
     this.steerSessionIds = new Map();
     /** threadId:turnId → steers awaiting the native turn's terminal. */
     this.activeSteers = new Map();
+    // Attempts whose turn ended before the turn/steer reply resolved; the
+    // final receipt waits for the reply so a rejection cannot arrive after a
+    // folded claim (reconcile by thread, turn and attempt).
+    this.pendingSteerReceipts = new Map();
     // Session FIFO: at most one active send/compact/review operation.
     this.queue = [];
     this.activeOperationId = null;
@@ -1246,37 +1250,28 @@ export class CodexAppServerService extends EventEmitter {
         for (const steer of steers) {
           // A settled attempt already emitted its receipt exactly once.
           if (steer.settled) continue;
-          steer.settled = true;
-          const sessionId = this.steerSessionIds.get(steer.steerUuid) ?? null;
-          this.steerSessionIds.delete(steer.steerUuid);
-          // Delivery is tracked separately from the turn's outcome: a steer
-          // whose native user row already arrived was read by the runtime even
-          // when the turn then failed or was cancelled. Only a turn that never
-          // showed the row proves it did not take the message.
-          if (steer.nativeRowSeen || outcome === 'completed') {
-            this.emit('codex_event', this.#envelope({
-              kind: 'steerResult',
-              threadId: steer.threadId,
-              turnId: steer.turnId,
-              clientOperationId: operation.clientOperationId,
-              sessionId,
-              payload: { steerId: steer.steerUuid, status: 'folded', atResult: false },
-            }));
-          } else {
-            this.emit('codex_event', this.#envelope({
-              kind: 'steerResult',
-              threadId: steer.threadId,
-              turnId: steer.turnId,
-              clientOperationId: operation.clientOperationId,
-              sessionId,
-              payload: {
-                steerId: steer.steerUuid,
-                status: 'undelivered',
-                atResult: false,
-                reason: outcome === 'cancelled' ? 'cancelled' : 'turn_failed',
-              },
-            }));
+          steer.turnEnded = true;
+          steer.turnOutcome = outcome;
+          // Delivery is reconciled from two proofs: the turn/steer reply and
+          // the matching native user row. Completion alone cannot prove the
+          // runtime read the message, so an attempt whose reply is still in
+          // flight waits for it in pendingSteerReceipts; the single final
+          // receipt is issued once both outcomes are known.
+          if (!steer.nativeRowSeen && !steer.ack && !steer.timeoutUncertain) {
+            const pending = this.pendingSteerReceipts.get(key) ?? [];
+            if (pending.length < 64) pending.push(steer);
+            this.pendingSteerReceipts.set(key, pending);
+            continue;
           }
+          // A timed-out reply is answered by the conservative unconfirmed
+          // accept on the RPC-result channel; this channel stays silent so
+          // the attempt gets exactly one final receipt.
+          if (steer.timeoutUncertain && !steer.nativeRowSeen && !steer.ack) {
+            steer.settled = true;
+            this.steerSessionIds.delete(steer.steerUuid);
+            continue;
+          }
+          this.#finalizeSteerReceipt(steer);
         }
       }
     }
@@ -1639,6 +1634,18 @@ export class CodexAppServerService extends EventEmitter {
       for (const steers of this.activeSteers.values()) {
         const attempt = steers.find(steer => steer.steerUuid === steerClientId);
         if (attempt) attempt.nativeRowSeen = true;
+      }
+      // The turn may have ended while the reply was in flight; the arriving
+      // row is the missing proof, so settle the single receipt now.
+      for (const [key, pending] of this.pendingSteerReceipts) {
+        const attempt = pending.find(steer => steer.steerUuid === steerClientId);
+        if (attempt) {
+          attempt.nativeRowSeen = true;
+          this.#finalizeSteerReceipt(attempt);
+          const index = pending.indexOf(attempt);
+          if (index !== -1) pending.splice(index, 1);
+          if (pending.length === 0) this.pendingSteerReceipts.delete(key);
+        }
       }
     }
     let safeItem = this.privacyIndex?.redact(params?.item, { threadId, turnId, itemId }) ?? params?.item;
@@ -2417,7 +2424,12 @@ export class CodexAppServerService extends EventEmitter {
     const key = `${targetThreadId}:${targetTurnId}`;
     const existing = (this.activeSteers.get(key) ?? []).find(steer => steer.steerUuid === steerUuid);
     if (existing) return { steerUuid: existing.steerUuid, threadId: existing.threadId, turnId: existing.turnId };
-    const attempt = { steerUuid, threadId: targetThreadId, turnId: targetTurnId, ack: false, settled: false, nativeRowSeen: false };
+    const attempt = {
+      steerUuid, threadId: targetThreadId, turnId: targetTurnId,
+      clientOperationId: operation?.clientOperationId ?? null,
+      ack: false, settled: false, nativeRowSeen: false,
+      turnEnded: false, turnOutcome: null, timeoutUncertain: false,
+    };
     const steers = this.activeSteers.get(key) ?? [];
     steers.push(attempt);
     this.activeSteers.set(key, steers);
@@ -2435,21 +2447,76 @@ export class CodexAppServerService extends EventEmitter {
       // attempt so the row is never requeued and run twice. A proven refusal
       // or a turn that never took it removes the attempt again.
       if (error?.code === 'RPC_TIMEOUT' && error.phase !== 'notWritten') {
+        // The persistent layer answers with a conservative unconfirmed
+        // accept; the turn-end channel must not add a second receipt.
+        attempt.timeoutUncertain = true;
+        if (attempt.turnEnded) this.#retirePendingSteer(key, attempt);
+        throw error;
+      }
+      // The turn may already have settled this attempt as folded (a row seen
+      // or an ack that arrived): a late rejection must not downgrade it.
+      if (error?.code === 'RPC_ERROR' && attempt.nativeRowSeen) {
         attempt.ack = true;
+        if (attempt.turnEnded) this.#finalizeSteerReceipt(attempt);
         return { steerUuid, threadId: targetThreadId, turnId: targetTurnId };
       }
-      this.#removeSteerAttempt(key, attempt);
+      // A definitive refusal after the turn ended still means the runtime
+      // never took the message: retire the pending record so the immediate
+      // rejection stays the single final receipt.
+      if (attempt.turnEnded) this.#retirePendingSteer(key, attempt);
+      else this.#removeSteerAttempt(key, attempt);
       throw error;
     }
     attempt.ack = true;
     // The response names the turn the steer landed in; a different turn means
     // the click was stale and the write must not be credited.
     if (response?.turnId && response.turnId !== targetTurnId) {
-      this.#removeSteerAttempt(key, attempt);
+      if (attempt.turnEnded) this.#retirePendingSteer(key, attempt);
+      else this.#removeSteerAttempt(key, attempt);
       return null;
     }
     await recordCodexSteer({ threadId: targetThreadId, steerUuid, steerId: steerUuid });
+    // The turn may have completed while the reply was in flight; the awaited
+    // acknowledgement is the missing proof, so settle the receipt now.
+    if (attempt.turnEnded) this.#finalizeSteerReceipt(attempt);
     return { steerUuid, threadId: targetThreadId, turnId: targetTurnId };
+  }
+
+  /**
+   * Issue the single final receipt for an attempt whose turn ended and whose
+   * reply outcome is known. Folded requires proof — the acknowledgement or
+   * the matching native user row; a turn that merely completed is not one.
+   * Without proof the write stays recoverable (delivery_unknown) and is never
+   * retried automatically.
+   */
+  #finalizeSteerReceipt(steer) {
+    if (steer.settled) return;
+    steer.settled = true;
+    const sessionId = this.steerSessionIds.get(steer.steerUuid) ?? null;
+    this.steerSessionIds.delete(steer.steerUuid);
+    const proven = steer.nativeRowSeen || steer.ack;
+    this.emit('codex_event', this.#envelope({
+      kind: 'steerResult',
+      threadId: steer.threadId,
+      turnId: steer.turnId,
+      clientOperationId: steer.clientOperationId,
+      sessionId,
+      payload: proven
+        ? { steerId: steer.steerUuid, status: 'folded', atResult: false }
+        : { steerId: steer.steerUuid, status: 'undelivered', atResult: false, reason: 'delivery_unknown' },
+    }));
+  }
+
+  /** Drop a pending record whose reply proved it was never taken. */
+  #retirePendingSteer(key, attempt) {
+    const pending = this.pendingSteerReceipts.get(key);
+    if (pending) {
+      const index = pending.indexOf(attempt);
+      if (index !== -1) pending.splice(index, 1);
+      if (pending.length === 0) this.pendingSteerReceipts.delete(key);
+    }
+    this.steerSessionIds.delete(attempt.steerUuid);
+    attempt.settled = true;
   }
 
   #removeSteerAttempt(key, attempt) {
@@ -2730,6 +2797,7 @@ export class CodexAppServerService extends EventEmitter {
     this.queue = this.queue.filter((operation) => !operation.settled);
     this.pendingInteractions.clear();
     this.activeSteers.clear();
+    this.pendingSteerReceipts.clear();
     this.steerSessionIds.clear();
     this.pendingSettingsApplication?.resolve(false);
     this.pendingSettingsApplication = null;

@@ -195,7 +195,9 @@
         "attachment_limit": "Too many attachments to insert into a running turn (limit 10).",
         "message_too_large": "This message is too large to insert into a running turn.",
         "unsupported_provider": "This provider cannot insert messages into a running turn.",
-        "duplicate_steer_id": "This message was already steered into the running turn."
+        "duplicate_steer_id": "This message was already steered into the running turn.",
+        "attachment_failed": "The attachments could not be prepared, so this message was not inserted into the running turn.",
+        "codex_runtime_closed": "The Codex runtime closed before this message could be inserted into the running turn."
       }
     },
     "closePreview": "Close preview",

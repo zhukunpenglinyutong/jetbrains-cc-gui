@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -516,6 +517,37 @@ public class ClaudeSessionTest {
                 bridge.lastText.contains("Notes.md"));
     }
 
+    /**
+     * A steer carrying both file tags and selected skills reaches the bridge with
+     * the file context injected into the text and the skills on the steer (review
+     * item 7).
+     */
+    @Test
+    public void steerCarriesFileTagContextAndSelectedSkills() throws Exception {
+        SteerRecordingCodexBridge bridge = new SteerRecordingCodexBridge();
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        sessions.add(session);
+        session.getState().setProvider("codex");
+        session.getState().setSessionId("session-steer");
+        session.getState().setRuntimeSessionEpoch("epoch-steer");
+
+        com.google.gson.JsonArray skills = new com.google.gson.JsonArray();
+        com.google.gson.JsonObject skill = new com.google.gson.JsonObject();
+        skill.addProperty("name", "review");
+        skill.addProperty("path", "/repo/SKILL.md");
+        skills.add(skill);
+        session.steer("steer-skills", "Use this file", null, List.of("C:/repo/Notes.md"),
+                "session-steer", "epoch-steer", null, null, skills)
+                .get(5, TimeUnit.SECONDS);
+
+        assertTrue("the steered text keeps the user sentence", bridge.lastText.contains("Use this file"));
+        assertTrue("the referenced file is part of the steered message",
+                bridge.lastText.contains("Notes.md"));
+        assertNotNull("the selected skills reach the bridge", bridge.lastSkills);
+        assertEquals("review", bridge.lastSkills.getAsJsonArray().get(0)
+                .getAsJsonObject().get("name").getAsString());
+    }
+
     /** The probe answer forwarded to the webview carries the active turn identity. */
     @Test
     public void steerCapabilitiesPublishTurnIdentity() throws Exception {
@@ -544,6 +576,7 @@ public class ClaudeSessionTest {
         String lastEpoch;
         String lastThreadId;
         String lastTurnId;
+        com.google.gson.JsonArray lastSkills;
 
         @Override
         public java.util.concurrent.CompletableFuture<JsonObject> steerLive(
@@ -553,7 +586,7 @@ public class ClaudeSessionTest {
                 String sessionEpoch,
                 String sessionId
         ) {
-            return steerLive(steerId, text, attachments, sessionEpoch, sessionId, null, null);
+            return steerLive(steerId, text, attachments, sessionEpoch, sessionId, null, null, null);
         }
 
         @Override
@@ -566,12 +599,28 @@ public class ClaudeSessionTest {
                 String threadId,
                 String turnId
         ) {
+            return steerLive(steerId, text, attachments, sessionEpoch, sessionId, threadId, turnId,
+                    null);
+        }
+
+        @Override
+        public java.util.concurrent.CompletableFuture<JsonObject> steerLive(
+                String steerId,
+                String text,
+                List<ClaudeSession.Attachment> attachments,
+                String sessionEpoch,
+                String sessionId,
+                String threadId,
+                String turnId,
+                com.google.gson.JsonArray skills
+        ) {
             lastSteerId = steerId;
             lastText = text;
             lastSessionId = sessionId;
             lastEpoch = sessionEpoch;
             lastThreadId = threadId;
             lastTurnId = turnId;
+            lastSkills = skills;
             JsonObject result = new JsonObject();
             result.addProperty("accepted", true);
             return java.util.concurrent.CompletableFuture.completedFuture(result);

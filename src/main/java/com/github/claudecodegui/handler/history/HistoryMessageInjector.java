@@ -1012,7 +1012,11 @@ public class HistoryMessageInjector {
         // badge is stamped when the persisted item arrives and is bound to the row by its own
         // text, never to a neighbouring row.
         private final List<JsonObject> visibleUserRows = new ArrayList<>();
-        // The persisted UserMessage items of this thread, in file order.
+        // How many persisted UserMessage items can still arrive for a visible row.
+        private static final int PERSISTED_USER_ITEM_WINDOW = 64;
+        // The persisted UserMessage items still able to stamp a visible row. Only the recent
+        // items can follow a row still waiting for its item, so the list is windowed instead of
+        // holding every item of a long thread (review round 2, item 9).
         private final List<JsonObject> persistedUserItems = new ArrayList<>();
 
         private CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer) {
@@ -1252,6 +1256,9 @@ public class HistoryMessageInjector {
                 return;
             }
             this.persistedUserItems.add(item);
+            while (this.persistedUserItems.size() > PERSISTED_USER_ITEM_WINDOW) {
+                this.persistedUserItems.remove(0);
+            }
             this.stampSteerBadge(item);
         }
 
@@ -1717,11 +1724,24 @@ public class HistoryMessageInjector {
 
         long retainedBytes() {
             long size = this.retainedReplayBytes() + this.generatedImages.retainedBytes()
-                    + (pending == null ? 0 : pending.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+                    + (pending == null ? 0 : pending.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
+                    // The windowed persisted items may still stamp a visible row, so
+                    // their bytes count against the replay budget (review round 2, item 9).
+                    + this.persistedUserItemsBytes();
             if (latestAssistant != null && latestAssistant != pending) {
                 size += latestAssistant.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             }
             return size;
+        }
+
+        private long persistedUserItemsBytes() {
+            long bytes = 0;
+            for (JsonObject item : this.persistedUserItems) {
+                if (item != null) {
+                    bytes += item.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                }
+            }
+            return bytes;
         }
 
         private long retainedReplayBytes() {

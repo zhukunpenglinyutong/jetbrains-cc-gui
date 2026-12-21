@@ -591,6 +591,30 @@ public class HistoryMessageInjectorTest {
         assertTrue(tool.getAsJsonObject("input").get("patch").getAsString().contains("${name}"));
     }
 
+    /**
+     * Persisted UserMessage items that may still stamp a visible row count
+     * against the replay budget, and the windowed list does not hold every
+     * item of a long thread (review item 9).
+     */
+    @Test
+    public void accountsForPersistedUserItemsAndDoesNotAccumulateThem() {
+        var accumulator = new HistoryMessageInjector.CodexFrontendMessageAccumulator(message -> { }, message -> { });
+        for (int i = 0; i < 80; i++) {
+            accumulator.accept(sessionMetaRecord());
+            accumulator.accept(responseItemUserRecord("row-" + i));
+            accumulator.accept(userItemRecord("row-" + i, "steer-" + i));
+        }
+        String large = "x".repeat(16_000);
+        accumulator.accept(sessionMetaRecord());
+        accumulator.accept(responseItemUserRecord(large));
+        accumulator.accept(userItemRecord(large, "steer-large"));
+
+        assertTrue("persisted items must charge the replay budget",
+                accumulator.retainedBytes() > 0);
+        assertTrue("the windowed list must not hold every persisted item",
+                accumulator.retainedBytes() < 80 * large.length());
+    }
+
     /** Running and completed process owners must charge their command text to the replay budget. */
     @Test
     public void accountsForCommandOwnersUntilTheirNativeCompletionArrives() {

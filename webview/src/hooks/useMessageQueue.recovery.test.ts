@@ -670,12 +670,120 @@ it.each(['steering', 'steered-unconfirmed', 'steered-failed'] as const)(
     // A settled row never comes back through ordinary bulk recovery.
     await act(async () => next.result.current.recovery.restore());
     expect(next.result.current.queue.find(row => row.id === id)).toBeUndefined();
-    // An explicit retry restores it, and it still never auto-sends.
+    // ONE explicit retry (opinion 5): the confirmed Requeue behind its dialog
+    // returns the row as a plain queued message directly — no second click to
+    // clear the review marker — and the paused restore never auto-sends it.
     await act(async () => next.result.current.recovery.restore('closed', id));
-    expect(next.result.current.queue.find(row => row.id === id)).toMatchObject({ status });
+    const retried = next.result.current.queue.find(row => row.id === id);
+    expect(retried).toBeTruthy();
+    expect(retried!.status).toBeUndefined();
+    expect(retried!.steerReason).toBeUndefined();
+    expect(retried!.dispatching).toBeUndefined();
+    expect(next.result.current.recovery.paused).toBe(true);
     expect(execute).not.toHaveBeenCalled();
   },
 );
+
+/**
+ * A cold-restart host holds exactly the saved rows; retryItem and restore
+ * consume the selected row from the candidate owner into the live page, and
+ * discard removes it — same ownership rules as the real QueueRecoveryHandler.
+ */
+function mockOrphanHost(orphan: QueuedMessage & Record<string, unknown>) {
+  let hostItems: QueuedMessage[] = [structuredClone(orphan)];
+  request.mockImplementation(async value => {
+    if (value.action === 'bind') {
+      return { owner: 'active', revision: 0, candidates: [{ owner: 'closed', revision: 1, items: hostItems }] };
+    }
+    if (value.action === 'putAttachment') {
+      const blobHash = `blob-${value.attachment!.data}`;
+      blobs.set(blobHash, structuredClone(value.attachment!));
+      return { blobHash };
+    }
+    if (value.action === 'write') stored = materialize(value.items);
+    if (value.action === 'retryItem' || value.action === 'restore') {
+      const wanted = value.action === 'retryItem' ? value.itemId : value.requestedIds?.[0];
+      const picked = hostItems.filter(item => item.id === wanted);
+      hostItems = hostItems.filter(item => item.id !== wanted);
+      return { items: [...materialize(value.items), ...structuredClone(picked)],
+        candidates: [{ owner: 'closed', revision: 1, items: hostItems }] };
+    }
+    if (value.action === 'discard') {
+      if (value.itemId) hostItems = hostItems.filter(item => item.id !== value.itemId);
+      else if (value.requestedIds?.length) hostItems = hostItems.filter(item => !value.requestedIds!.includes(item.id));
+      else hostItems = [];
+      return { items: materialize(value.items), candidates: [{ owner: 'closed', revision: 1, items: hostItems }] };
+    }
+    return { items: stored, candidates: [{ owner: 'closed', revision: 1, items: hostItems }] };
+  });
+  return () => hostItems;
+}
+
+it.each(['claude', 'codex'] as const)('re-queues an orphan steering row with one explicit retry under %s', async provider => {
+  // Opinion 5: after a cold restart the saved steering row is an orphan — the
+  // page has no attempt left behind. ONE explicit retry behind its dialog
+  // returns it as a plain queued row (attachments kept), and Continue sending
+  // dispatches it as an ordinary message.
+  const orphan = { id: 'orphan', content: 'steered before restart', queuedAt: 1,
+    status: 'steering', dispatching: true, attachments: [file] } as QueuedMessage & Record<string, unknown>;
+  mockOrphanHost(orphan);
+  const execute = vi.fn(() => 'started' as const);
+  // Idle page: only the restore pause may gate dispatch, never a live turn.
+  const { result } = renderHook(() => useMessageQueue({
+    isLoading: false, onExecute: execute, recoveryScope: { ...scope, provider },
+  }));
+  await waitFor(() => expect(result.current.recovery.candidates[0]?.items[0]).toMatchObject({ id: 'orphan', status: 'steering' }));
+
+  await act(async () => result.current.recovery.restore('closed', 'orphan'));
+  const retried = result.current.queue.find(row => row.id === 'orphan');
+  expect(retried).toBeTruthy();
+  // One step: no steer outcome, no review marker, nothing lost.
+  expect(retried!.status).toBeUndefined();
+  expect(retried!.dispatching).toBeUndefined();
+  expect(retried!.attachments).toEqual([file]);
+  // Restoring pauses the queue, so it still never auto-sends.
+  expect(result.current.recovery.paused).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
+
+  // Continue sending dispatches it exactly once.
+  act(() => result.current.recovery.resume());
+  await waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith('steered before restart', [file], {}));
+});
+
+it('discards an orphan steering row instead of leaving it stranded', async () => {
+  const orphan = { id: 'orphan', content: 'steered before restart', queuedAt: 1,
+    status: 'steering', dispatching: true } as QueuedMessage & Record<string, unknown>;
+  const host = mockOrphanHost(orphan);
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({
+    isLoading: false, onExecute: execute, recoveryScope: scope,
+  }));
+  await waitFor(() => expect(result.current.recovery.candidates[0]?.items[0]).toMatchObject({ id: 'orphan', status: 'steering' }));
+
+  // Discard the host row (the review entry before restore): gone, never sent.
+  await act(async () => result.current.recovery.discard('closed', 'orphan'));
+  expect(result.current.queue.find(row => row.id === 'orphan')).toBeUndefined();
+  expect(host()).toEqual([]);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('discards a restored orphan row through its live review entry', async () => {
+  const orphan = { id: 'orphan', content: 'steered before restart', queuedAt: 1,
+    status: 'steering', dispatching: true } as QueuedMessage & Record<string, unknown>;
+  mockOrphanHost(orphan);
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({
+    isLoading: true, onExecute: execute, recoveryScope: scope,
+  }));
+  await waitFor(() => expect(result.current.recovery.candidates[0]?.items[0]).toMatchObject({ id: 'orphan', status: 'steering' }));
+  // Explicit retry brings the host row into the live queue.
+  await act(async () => result.current.recovery.restore('closed', 'orphan'));
+  expect(result.current.queue.find(row => row.id === 'orphan')).toBeTruthy();
+  // The live review entry's Remove (owner '' + id) discards the row in place.
+  await act(async () => result.current.recovery.discard('', 'orphan'));
+  expect(result.current.queue.find(row => row.id === 'orphan')).toBeUndefined();
+  expect(execute).not.toHaveBeenCalled();
+});
 
 it('keeps a settled row without re-marking it as possibly sent when its pending flag is rebuilt', async () => {
   // A settled row already states what happened. Rebuilding the pending marker
