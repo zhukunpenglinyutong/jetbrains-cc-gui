@@ -68,6 +68,10 @@ public class CodexMcpServerManager {
         this.accessGuard = accessGuard;
     }
 
+    public String sourceToken() {
+        return McpConfigGuard.token(settingsManager.getConfigTomlPath().toAbsolutePath().normalize().toString());
+    }
+
     /**
      * Get all MCP servers from config.toml
      * Reads [mcp_servers.*] sections
@@ -103,6 +107,8 @@ public class CodexMcpServerManager {
             Map<String, Object> serverConfig = (Map<String, Object>) serverConfigObj;
 
             JsonObject server = convertToJsonObject(serverId, serverConfig);
+            server.addProperty("sourceToken", sourceToken());
+            server.addProperty("entryRevision", McpConfigGuard.revision(serverConfig));
             result.add(server);
         }
 
@@ -238,6 +244,10 @@ public class CodexMcpServerManager {
         });
         Map<String, Object> baseline = request.has("originalConfig")
                 ? buildServerConfigMap(request.getAsJsonObject("originalConfig")) : null;
+        if (baseline != null && (!sameValue(baseline.get("command"), merged.get("command"))
+                || !sameValue(baseline.get("url"), merged.get("url")))) {
+            throw new IOException("MCP endpoint changed. Reload before editing.");
+        }
         for (String key : EDITABLE_FIELDS) {
             Object value = edited.get(key);
             if (baseline != null) {
@@ -270,6 +280,7 @@ public class CodexMcpServerManager {
         String serverId = server.get("id").getAsString();
         Map<String, Object> serverConfig = buildServerConfigMap(server);
         settingsManager.updateConfigToml(accessGuard, config -> {
+            McpConfigGuard.checkSource(server.has("originalConfig") ? server.getAsJsonObject("originalConfig") : server, sourceToken());
             @SuppressWarnings("unchecked")
             Map<String, Object> mcpServers = (Map<String, Object>) config.computeIfAbsent(
                     "mcp_servers", key -> new LinkedHashMap<String, Object>());
@@ -287,6 +298,7 @@ public class CodexMcpServerManager {
         String newServerId = server.get("id").getAsString();
         Map<String, Object> serverConfig = buildServerConfigMap(server);
         settingsManager.updateConfigToml(accessGuard, config -> {
+            McpConfigGuard.checkSource(server.has("originalConfig") ? server.getAsJsonObject("originalConfig") : server, sourceToken());
             Object mcpServersValue = config.get("mcp_servers");
             if (!(mcpServersValue instanceof Map)) {
                 throw new IOException("MCP server '" + oldServerId + "' not found");
@@ -319,6 +331,7 @@ public class CodexMcpServerManager {
         }
 
         if (serverSpec != null) {
+            McpConfigGuard.validate(serverSpec);
             // STDIO fields
             if (serverSpec.has("command")) {
                 config.put("command", serverSpec.get("command").getAsString());
@@ -405,6 +418,11 @@ public class CodexMcpServerManager {
             @SuppressWarnings("unchecked")
             Map<String, Object> mcpServers = (Map<String, Object>) mcpServersObj;
             if (original != null && mcpServers.get(serverId) instanceof Map<?, ?> current) {
+                McpConfigGuard.checkSource(original, sourceToken());
+                if (!original.has("entryRevision")
+                        || !McpConfigGuard.revision(current).equals(original.get("entryRevision").getAsString())) {
+                    throw new IOException("MCP configuration changed before deletion");
+                }
                 Map<String, Object> baseline = buildServerConfigMap(original);
                 for (String key : EDITABLE_FIELDS) {
                     Object actual = current.containsKey(key) ? current.get(key) : "enabled".equals(key) ? Boolean.TRUE : null;

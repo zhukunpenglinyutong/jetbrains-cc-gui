@@ -85,7 +85,11 @@ public class McpServerHandler extends BaseMessageHandler {
                 ? context.getProject().getBasePath()
                 : null;
 
+            String token = context.getSettingsService().mcpSourceToken(projectPath);
             List<JsonObject> servers = context.getSettingsService().getMcpServersWithProjectPath(projectPath);
+            if (!token.equals(context.getSettingsService().mcpSourceToken(projectPath))) {
+                throw new IOException("MCP source changed while loading");
+            }
             Gson gson = new Gson();
             String serversJson = gson.toJson(servers);
             JsonObject syncStatus = new JsonObject();
@@ -95,7 +99,7 @@ public class McpServerHandler extends BaseMessageHandler {
                 + (projectPath != null ? projectPath : "(no project)"));
 
             ApplicationManager.getApplication().invokeLater(() -> {
-                callJavaScript("window.updateMcpServers", escapeJs(serversJson));
+                callJavaScript("window.updateMcpServers", escapeJs(serversJson), token);
                 callJavaScript("window.onMcpMutationResult", escapeJs(syncStatus.toString()));
             });
         } catch (Exception e) {
@@ -300,20 +304,27 @@ public class McpServerHandler extends BaseMessageHandler {
                 if (!context.getSettingsService().retryMcpSync()) {
                     throw new IOException("MCP synchronization is still pending");
                 }
-            } else if ("delete".equals(operation)) {
-                if (server.has("sourceScope")) {
-                    server.addProperty("oldId", id);
-                    server.addProperty("deleteOnly", true);
-                    context.getSettingsService().upsertMcpServer(server, project);
-                } else if (!context.getSettingsService().deleteMcpServer(id)) {
-                    throw new IOException("MCP server not found");
+            } else if ("delete".equals(operation) || "toggle".equals(operation)) {
+                if (!server.has("sourceToken")) {
+                    throw new IOException("Reload MCP servers before changing them");
                 }
+                server.addProperty("oldId", id);
+                server.remove("editShadowedGlobal");
+                if ("delete".equals(operation)) {
+                    server.addProperty("deleteOnly", true);
+                } else {
+                    server.add("originalSpec", server.get("server"));
+                    server.addProperty("originalEnabled", !server.get("enabled").getAsBoolean());
+                }
+                context.getSettingsService().upsertMcpServer(server, project);
             } else {
-                if ("add".equals(operation) && reply.has("requestId")) {
+                if (!server.has("sourceToken")) {
+                    throw new IOException("Reload MCP servers before editing");
+                }
+                if ("add".equals(operation)) {
                     server.addProperty("createOnly", true);
                 }
-                context.getSettingsService().upsertMcpServer(server,
-                        server.has("oldId") || server.has("createOnly") ? project : null);
+                context.getSettingsService().upsertMcpServer(server, project);
             }
             reply.addProperty("ok", true);
             reply.addProperty("syncPending", context.getSettingsService().isMcpSyncPending());
@@ -332,43 +343,14 @@ public class McpServerHandler extends BaseMessageHandler {
             }
             if (reply.get("ok").getAsBoolean()) {
                 handleGetMcpServers();
+                if ("toggle".equals(operation)) {
+                    handleGetMcpServerStatus();
+                }
             }
         });
     }
 
     private void handleToggleMcpServer(String content) {
-        try {
-            Gson gson = new Gson();
-            JsonObject server = gson.fromJson(content, JsonObject.class);
-            server.remove("deleteOnly");
-            server.remove("createOnly");
-
-            if (server.has("sourceScope")) {
-                server.add("oldId", server.get("id"));
-                server.add("originalSpec", server.get("server"));
-                server.addProperty("originalEnabled", !server.get("enabled").getAsBoolean());
-            }
-            String projectPath = context.getProject() != null
-                ? context.getProject().getBasePath()
-                : null;
-            context.getSettingsService().upsertMcpServer(server, projectPath);
-
-            boolean isEnabled = !server.has("enabled") || server.get("enabled").getAsBoolean();
-            String serverId = server.get("id").getAsString();
-            String serverName = server.has("name") ? server.get("name").getAsString() : serverId;
-
-            LOG.info("[McpServerHandler] Toggled MCP server: " + serverName + " (enabled: " + isEnabled + ")");
-
-            ApplicationManager.getApplication().invokeLater(() -> {
-                handleGetMcpServers();
-                // Also refresh status so the UI shows the latest connection state
-                handleGetMcpServerStatus();
-            });
-        } catch (Exception e) {
-            LOG.error("[McpServerHandler] Failed to toggle MCP server: " + e.getMessage(), e);
-            ApplicationManager.getApplication().invokeLater(() -> {
-                callJavaScript("window.showError", escapeJs("切换 MCP 服务器状态失败: " + e.getMessage()));
-            });
-        }
+        mutateServer(content, "toggle");
     }
 }

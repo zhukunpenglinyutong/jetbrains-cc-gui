@@ -372,7 +372,7 @@ interface Window {
   /**
    * Update MCP servers list
    */
-  updateMcpServers?: (json: string) => void;
+  updateMcpServers?: (json: string, sourceToken?: string) => void;
 
   /**
    * Update MCP server connection status
@@ -390,7 +390,7 @@ interface Window {
   /**
    * Update Codex MCP servers list (from ~/.codex/config.toml)
    */
-  updateCodexMcpServers?: (json: string) => void;
+  updateCodexMcpServers?: (json: string, sourceToken?: string) => void;
 
   /**
    * Update Codex MCP server connection status

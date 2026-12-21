@@ -73,3 +73,33 @@ it('selects the raw global entry when the project overrides it', () => {
   fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
   expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ editShadowedGlobal: true }));
 });
+
+it('round trips a stored Claude display name without adding transport defaults', () => {
+  const spec = { command: 'one', name: 'Pretty' };
+  const { onSave } = edit({ ...original, name: 'Pretty', server: spec });
+  fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
+  expect(onSave.mock.calls[0][0].server).toEqual(spec);
+});
+
+it.each(['args', 'env', 'headers', 'http_headers', 'env_http_headers', 'env_vars'])(
+  'rejects an invalid %s without discarding the draft', field => {
+    const { editor, onSave, save, onClose } = edit(original, 'codex');
+    const draft = { command: 'one', [field]: 'oops' };
+    save(draft);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(JSON.parse(editor.value)).toEqual(draft);
+  },
+);
+
+it('keeps newer text when a delayed save succeeds', async () => {
+  const { editor, onSave, save, onClose } = edit(original);
+  let finish!: (ok: boolean) => void;
+  onSave.mockImplementation(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  save({ command: 'first' });
+  fireEvent.change(editor, { target: { value: 'new unsaved draft' } });
+  finish(true);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'common.confirm' })).toBeTruthy());
+  expect(editor.value).toBe('new unsaved draft');
+  expect(onClose).not.toHaveBeenCalled();
+});

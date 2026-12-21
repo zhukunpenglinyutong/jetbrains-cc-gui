@@ -156,4 +156,40 @@ public class CodexMcpServerManagerTest {
         field.setAccessible(true);
         field.set(null, homeDir);
     }
+
+    @Test
+    public void refusesReplacedToggleAndDeletionOfUnmodelledChanges() throws Exception {
+        String initial = "[mcp_servers.old]\ncommand = 'one'\nenabled = false\nrequired = true\n";
+        CodexSettingsManager settings = settingsWithConfig(initial);
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        JsonObject original = manager.getMcpServers().get(0);
+        JsonObject request = original.deepCopy();
+        request.add("originalConfig", original);
+        request.addProperty("enabled", true);
+        Path file = settings.getConfigTomlPath();
+        String replaced = initial.replace("one", "two");
+        Files.writeString(file, replaced);
+        assertThrows(IOException.class, () -> manager.upsertMcpServer(request));
+        assertEquals(replaced, Files.readString(file));
+        String changed = initial.replace("true", "false");
+        Files.writeString(file, changed);
+        assertThrows(IOException.class, () -> manager.deleteMcpServer("old", original));
+        assertEquals(changed, Files.readString(file));
+        assertTrue(manager.deleteMcpServer("old", manager.getMcpServers().get(0)));
+    }
+
+    @Test
+    public void validatesTheRealEditorEnvelopeBeforeMerging() throws Exception {
+        String initial = "[mcp_servers.old]\ncommand = 'one'\n[mcp_servers.old.env]\nX = 'keep'\n";
+        CodexSettingsManager settings = settingsWithConfig(initial);
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        JsonObject original = manager.getMcpServers().get(0);
+        for (String field : new String[]{"args", "env", "http_headers", "env_http_headers", "env_vars"}) {
+            JsonObject request = original.deepCopy();
+            request.add("originalConfig", original);
+            request.getAsJsonObject("server").addProperty(field, "oops");
+            assertThrows(IllegalArgumentException.class, () -> manager.upsertMcpServer(request));
+            assertEquals(initial, Files.readString(settings.getConfigTomlPath()));
+        }
+    }
 }

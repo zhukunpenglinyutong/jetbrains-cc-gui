@@ -2220,12 +2220,13 @@
     "firstHint": "History is processed locally. Progress is saved when you leave."
   },
   "mcp": {
-    "syncPending": "Configuration saved. Synchronizing settings.json failed.",
+    "syncPending": "Configuration saved. Check settings.json for invalid JSON or conflicting MCP entries before retrying sync.",
     "retrySync": "Retry sync",
     "checkResult": "No response. Check the refreshed list before retrying.",
     "source": "Edit scope",
     "projectSource": "Project",
     "globalSource": "Global",
+    "globalEnableRequired": "This server is disabled globally. Enable it in the global Claude configuration first.",
     "globalDisabled": "Disabled globally",
     "projectDisabled": "Disabled in this project",
     "nativeToolCount": "{{count}} tools",

@@ -1571,6 +1571,10 @@ public class CodemossSettingsService {
         runConfigTransaction(() -> mcpServerManager.upsertMcpServer(server, projectPath));
     }
 
+    public String mcpSourceToken(String projectPath) {
+        return mcpServerManager.sourceToken(projectPath);
+    }
+
     public boolean isMcpSyncPending() {
         return mcpServerManager.syncPending();
     }

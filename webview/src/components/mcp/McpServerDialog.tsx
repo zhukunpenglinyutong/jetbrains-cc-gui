@@ -21,6 +21,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
   const isCodexMode = currentProvider === 'codex';
   const [saving, setSaving] = useState(false);
   const generation = useRef(0);
+  const draftRevision = useRef(0);
   const drafts = useRef(new Map<boolean, string>());
   const close = () => {
     generation.current++;
@@ -95,6 +96,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
 
   // Handle input
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    draftRevision.current++;
     setJsonContent(e.target.value);
     setParseError('');
   };
@@ -110,6 +112,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
       const end = textarea.selectionEnd;
       const value = textarea.value;
 
+      draftRevision.current++;
       setJsonContent(value.substring(0, start) + '  ' + value.substring(end));
 
       setTimeout(() => {
@@ -153,12 +156,22 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
           value !== undefined && (!Array.isArray(value) || value.some(tool => typeof tool !== 'string' || !tool.trim())));
         const invalidTimeout = isCodexMode && [config.startup_timeout_sec, config.tool_timeout_sec].some(value =>
           value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0));
-        if (hasCommand === hasUrl || invalidTools || invalidTimeout) {
+        const invalidList = [config.args, config.env_vars].some(value => value !== undefined
+          && (!Array.isArray(value) || value.some(item => typeof item !== 'string')));
+        const invalidMap = [config.env, config.headers, config.http_headers, config.env_http_headers].some(value =>
+          value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value)
+            || Object.values(value).some(item => typeof item !== 'string')));
+        if (hasCommand === hasUrl || invalidTools || invalidTimeout || invalidMap || invalidList) {
           setParseError(t('mcp.serverDialog.errors.unrecognizedFormat') + ' (' + id + ')');
           return null;
         }
         const { name, enabled, ...spec } = config;
-        spec.type ??= spec.command ? 'stdio' : spec.url ? 'http' : 'stdio';
+        if (!isCodexMode && server?.globalDisabled && enabled === true && !editGlobal) {
+          setParseError(t('mcp.globalEnableRequired'));
+          return null;
+        }
+        if (!isCodexMode && name !== undefined) spec.name = name;
+        if (!server || isCodexMode) spec.type ??= spec.command ? 'stdio' : 'http';
         const entry: McpServer = {
           id,
           name: name || (server?.name !== server?.id && server?.name) || id,
@@ -193,6 +206,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
     const servers = parseConfig();
     if (!servers) return;
 
+    const revision = draftRevision.current;
     const batch = ++generation.current;
     setSaving(true);
     try {
@@ -200,7 +214,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
       for (const [index, srv] of servers.entries()) {
         if (editGlobal) srv.editShadowedGlobal = true;
         const saved = await onSave(srv);
-        if (generation.current !== batch) return;
+        if (generation.current !== batch || revision !== draftRevision.current) return;
         if (saved === false) {
           if (index > 0) {
             const remaining = JSON.parse(jsonContent.split('\n')

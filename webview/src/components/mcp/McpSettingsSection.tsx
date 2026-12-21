@@ -103,6 +103,7 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
   // Use server data hook
   const {
     servers,
+    sourceToken,
     serverStatus,
     loading,
     statusLoading,
@@ -119,25 +120,6 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     cacheKeys,
     t,
     onLog: addLog,
-  });
-
-  // Use server management hook
-  const {
-    serverRefreshStates,
-    handleRefresh,
-    handleRefreshSingleServer,
-    handleToggleServer,
-  } = useServerManagement({
-    isCodexMode,
-    messagePrefix,
-    cacheKeys,
-    setServerTools,
-    loadServers,
-    loadServerStatus,
-    loadServerTools,
-    onLog: addLog,
-    onToast: addToast,
-    t,
   });
 
   // Use tools list update hook
@@ -186,16 +168,38 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     handleImportServers,
     syncPending,
     retrySync,
+    toggleClaude,
     handleSaveServer,
     handleSelectPreset,
     handleCopyUrl,
     handleCopyConfig,
   } = useServerActions({
+    sourceToken,
     messagePrefix,
     isCodexMode,
     addToast,
     loadServers,
     closeDropdown,
+    t,
+  });
+
+  // Use server management hook
+  const {
+    serverRefreshStates,
+    handleRefresh,
+    handleRefreshSingleServer,
+    handleToggleServer,
+  } = useServerManagement({
+    isCodexMode,
+    messagePrefix,
+    cacheKeys,
+    toggleClaude,
+    setServerTools,
+    loadServers,
+    loadServerStatus,
+    loadServerTools,
+    onLog: addLog,
+    onToast: addToast,
     t,
   });
 

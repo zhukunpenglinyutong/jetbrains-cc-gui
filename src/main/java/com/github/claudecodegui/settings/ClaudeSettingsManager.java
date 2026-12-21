@@ -275,7 +275,7 @@ public class ClaudeSettingsManager {
      * @throws IOException on read/write failures
      */
     public void syncMcpToClaudeSettings(boolean allowEmptyOverwrite) throws IOException {
-        syncMcpToClaudeSettings(ClaudeConfigDir.claudeJson(), mcpSettingsPath(), allowEmptyOverwrite, null);
+        syncMcpToClaudeSettings(ClaudeConfigDir.claudeJson(), mcpSettingsPath(), allowEmptyOverwrite, null, Set.of());
     }
 
     Path mcpSettingsPath() {
@@ -283,27 +283,30 @@ public class ClaudeSettingsManager {
     }
 
     void syncMcpToClaudeSettings(Path source, Path destination, boolean intentionalEmpty,
-                                 JsonObject deletedServers) throws IOException {
+                                 JsonObject previousServers, Set<String> deletions) throws IOException {
         mutateClaudeSettings(destination, settings -> {
             JsonObject document = SafeJsonFileOps.readJsonObjectStrict(source, READ_ATTEMPTS, READ_RETRY_DELAY_MS);
             if (document == null) {
-                if (deletedServers != null) {
+                if (previousServers != null) {
                     throw new IOException("MCP source is missing");
                 }
                 return null;
             }
-            if (deletedServers != null) {
+            if (previousServers != null) {
                 if (document.has("mcpServers") && !document.get("mcpServers").isJsonObject()) {
                     throw new IOException("Invalid MCP source");
                 }
                 JsonObject servers = document.getAsJsonObject("mcpServers");
-                if ((servers == null || servers.size() == 0) && settings.has("mcpServers")) {
+                if (settings.has("mcpServers")) {
                     if (!settings.get("mcpServers").isJsonObject()) {
                         throw new IOException("Invalid MCP destination");
                     }
                     JsonObject target = settings.getAsJsonObject("mcpServers");
                     for (String id : target.keySet()) {
-                        if (!intentionalEmpty || !target.get(id).equals(deletedServers.get(id))) {
+                        JsonElement value = target.get(id);
+                        JsonElement next = servers == null ? null : servers.get(id);
+                        if ((next == null && !deletions.contains(id))
+                                || (!value.equals(next) && !value.equals(previousServers.get(id)))) {
                             throw new IOException("MCP destination changed. Reload before syncing.");
                         }
                     }
@@ -370,10 +373,17 @@ public class ClaudeSettingsManager {
      * @throws IOException when settings.json is unreadable or keeps changing
      */
     public void removeMcpServerFromClaudeSettings(String serverId) throws IOException {
+        removeMcpServerFromClaudeSettings(serverId, null);
+    }
+
+    void removeMcpServerFromClaudeSettings(String serverId, JsonElement expected) throws IOException {
         mutateClaudeSettings(settings -> {
             if (!settings.has("mcpServers") || !settings.get("mcpServers").isJsonObject()
                     || !settings.getAsJsonObject("mcpServers").has(serverId)) {
                 return null;
+            }
+            if (expected != null && !expected.equals(settings.getAsJsonObject("mcpServers").get(serverId))) {
+                throw new IOException("MCP destination changed. Reload before syncing.");
             }
             settings.getAsJsonObject("mcpServers").remove(serverId);
             LOG.info("[ClaudeSettingsManager] Removed MCP server from settings.json: " + serverId);

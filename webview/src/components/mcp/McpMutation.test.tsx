@@ -1,0 +1,108 @@
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { McpImportDialog } from './McpImportDialog';
+import { useServerActions } from './McpSettingsSection/useServerActions';
+import type { McpServer } from '../../types/mcp';
+
+const send = vi.hoisted(() => vi.fn((_command: string, _payload: string) => true));
+const preview = vi.hoisted(() => vi.fn());
+vi.mock('../../utils/bridge', () => ({ sendBridgeEvent: send, sendToJava: preview }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+const options = {
+  isCodexMode: false, messagePrefix: '', sourceToken: 'profile-a',
+  addToast: vi.fn(), loadServers: vi.fn(), closeDropdown: vi.fn(), t: (key: string) => key,
+};
+const server: McpServer = {
+  id: 'a', sourceToken: 'profile-a', enabled: false, server: { command: 'one' },
+};
+function payload(index: number) {
+  return JSON.parse(send.mock.calls[index][1]);
+}
+function reply(index: number, ok: boolean) {
+  window.onMcpMutationResult?.(JSON.stringify({ requestId: payload(index).requestId, ok }));
+}
+
+it('keeps the original source on edits and deletes across profile changes', async () => {
+  const { result, rerender } = renderHook((sourceToken: string) => useServerActions({ ...options, sourceToken }),
+    { initialProps: 'profile-a' });
+  act(() => result.current.handleEdit(server));
+  rerender('profile-b');
+  const edit = result.current.handleSaveServer({ id: 'a', server: { command: 'two' } });
+  expect(payload(0)).toMatchObject({ sourceToken: 'profile-a', originalSpec: server.server });
+  await act(async () => { reply(0, false); await edit; });
+  expect(result.current.showServerDialog).toBe(true);
+  act(() => result.current.handleDelete(server));
+  const deletion = result.current.confirmDelete();
+  expect(payload(1)).toMatchObject({ sourceToken: 'profile-a', originalSpec: server.server });
+  await act(async () => { reply(1, false); await deletion; });
+  expect(result.current.showConfirmDialog).toBe(true);
+});
+
+it('uses the original Codex configuration including its unmodelled field revision', async () => {
+  const { result } = renderHook(() => useServerActions({ ...options, messagePrefix: 'codex_', isCodexMode: true }));
+  const original = { ...server, entryRevision: 'revision', tool_timeout_sec: 1.75 };
+  act(() => result.current.handleEdit(original));
+  const save = result.current.handleSaveServer({ id: 'b', server: { command: 'two' } });
+  expect(payload(0)).toMatchObject({ oldId: 'a', originalConfig: original });
+  await act(async () => { reply(0, true); await save; });
+});
+
+it('reports a Claude switch only after the matching host acknowledgement', async () => {
+  const { result } = renderHook(() => useServerActions(options));
+  const pending = result.current.toggleClaude({ ...server, enabled: true });
+  window.onMcpMutationResult?.(JSON.stringify({ requestId: 'stale', ok: true }));
+  expect(options.addToast).not.toHaveBeenCalled();
+  await act(async () => { reply(0, true); await pending; });
+  expect(options.addToast).toHaveBeenCalledExactlyOnceWith('mcp.enabled a', 'success');
+});
+
+it('keeps failed and unsent Copilot rows and retries only those rows', async () => {
+  const onClose = vi.fn();
+  function Panel() {
+    const actions = useServerActions(options);
+    return actions.showImportDialog
+      ? <McpImportDialog onClose={onClose} onImport={actions.handleImportServers} />
+      : <button onClick={actions.handleImportFromCopilot}>open</button>;
+  }
+  render(<Panel />);
+  fireEvent.click(screen.getByText('open'));
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+  const ids = ['X', 'Y', 'Z'];
+  const servers = Object.fromEntries(ids.map(id => [id, { command: id }]));
+  fireEvent.change(input, { target: { value: JSON.stringify({ servers }) } });
+  fireEvent.click(screen.getByText('mcp.import.previewButton'));
+  act(() => window.updateCopilotImportPreview?.(JSON.stringify({
+    requestId: preview.mock.calls[0][1].requestId,
+    servers: ids.map(id => ({ id, server: servers[id] })),
+  })));
+  fireEvent.click(screen.getByText('mcp.import.confirm'));
+  expect(payload(0)).toMatchObject({ id: 'X', sourceToken: 'profile-a' });
+  await act(async () => reply(0, true));
+  expect(payload(1).id).toBe('Y');
+  await act(async () => reply(1, false));
+  await waitFor(() => expect(Object.keys(JSON.parse(input.value).servers)).toEqual(['Y', 'Z']));
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('mcp.import.confirm'));
+  await act(async () => reply(2, true));
+  await act(async () => reply(3, true));
+  expect([0, 1, 2, 3].map(index => payload(index).id)).toEqual(['X', 'Y', 'Y', 'Z']);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it('ignores a delayed preview for input that was replaced', () => {
+  render(<McpImportDialog onClose={vi.fn()} onImport={vi.fn()} />);
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: '{"servers":{"a":{"command":"one"}}}' } });
+  fireEvent.click(screen.getByText('mcp.import.previewButton'));
+  fireEvent.change(input, { target: { value: '{"servers":{}}' } });
+  act(() => window.updateCopilotImportPreview?.(JSON.stringify({
+    requestId: preview.mock.calls[0][1].requestId, servers: [server],
+  })));
+  expect((screen.getByText('mcp.import.confirm') as HTMLButtonElement).disabled).toBe(true);
+});

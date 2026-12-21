@@ -10,6 +10,7 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.util.concurrency.AppExecutorUtil;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -96,7 +97,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 LOG.info("[CodexMcpServerHandler] Loaded " + servers.size() + " Codex MCP servers");
 
                 ApplicationManager.getApplication().invokeLater(() -> {
-                    callJavaScript("window.updateCodexMcpServers", escapeJs(serversJson));
+                    callJavaScript("window.updateCodexMcpServers", escapeJs(serversJson), codexMcpServerManager.sourceToken());
                 });
             } catch (Exception e) {
                 LOG.error("[CodexMcpServerHandler] Failed to get Codex MCP servers: " + e.getMessage(), e);
@@ -309,9 +310,8 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
-            if (server.has("requestId")) {
-                server.addProperty("createOnly", true);
-            }
+            requireOriginalSource(server);
+            server.addProperty("createOnly", true);
             codexMcpServerManager.upsertMcpServer(server);
 
             notifyMutation(content, true);
@@ -343,6 +343,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
+            requireOriginalSource(server.getAsJsonObject("originalConfig"));
             String oldServerId = server.has("oldId") && server.get("oldId").isJsonPrimitive()
                     ? server.get("oldId").getAsString()
                     : null;
@@ -382,6 +383,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             JsonObject json = gson.fromJson(content, JsonObject.class);
             String serverId = json.get("id").getAsString();
 
+            requireOriginalSource(json.getAsJsonObject("originalConfig"));
             boolean success = codexMcpServerManager.deleteMcpServer(serverId, json.getAsJsonObject("originalConfig"));
 
             notifyMutation(content, success);
@@ -418,6 +420,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
+            requireOriginalSource(server);
             JsonObject original = server.deepCopy();
             original.addProperty("enabled", !server.get("enabled").getAsBoolean());
             server.add("originalConfig", original);
@@ -438,6 +441,12 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 String errorMsg = escapeJs("Failed to toggle Codex MCP server: " + e.getMessage());
                 callJavaScript("window.showError", errorMsg);
             });
+        }
+    }
+
+    private static void requireOriginalSource(JsonObject original) throws IOException {
+        if (original == null || !original.has("sourceToken")) {
+            throw new IOException("Reload MCP servers before changing them");
         }
     }
 }

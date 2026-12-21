@@ -50,6 +50,8 @@ export interface McpApps {
  * MCP server full configuration
  */
 export interface McpServer {
+  sourceToken?: string;
+  entryRevision?: string;
   sourceScope?: 'global' | 'project';
   shadowedGlobal?: McpServer['server'];
   editShadowedGlobal?: boolean;
@@ -320,6 +322,7 @@ export interface McpMarketplaceSearchResponse {
  * The servers are already mapped to internal entries by the Java backend.
  */
 export interface McpImportPreviewResponse {
+  requestId?: string;
   servers: McpServer[];
   error?: string;
 }

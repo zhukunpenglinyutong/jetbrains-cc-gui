@@ -9,6 +9,7 @@ import { copyToClipboard } from '../../../utils/copyUtils';
 import type { ToastMessage } from '../../Toast';
 
 export interface UseServerActionsOptions {
+  sourceToken?: string;
   messagePrefix: string;
   isCodexMode: boolean;
   addToast: (message: string, type?: ToastMessage['type']) => void;
@@ -18,6 +19,7 @@ export interface UseServerActionsOptions {
 }
 
 export function useServerActions({
+  sourceToken,
   messagePrefix,
   isCodexMode,
   addToast,
@@ -38,6 +40,7 @@ export function useServerActions({
 
   const [syncPending, setSyncPending] = useState(false);
   const generation = useRef(0);
+  const createSource = useRef<string | undefined>(undefined);
   const inFlight = useRef(new Map<string, Promise<boolean>>());
   const pending = useRef(new Map<string, (ok: boolean, syncFailed?: boolean, timedOut?: boolean) => void>());
   useEffect(() => {
@@ -61,7 +64,8 @@ export function useServerActions({
     };
   }, [isCodexMode]);
 
-  const mutate = useCallback((operation: 'add' | 'update' | 'delete' | 'retry', server: Pick<McpServer, 'id'> & Partial<McpServer>) => {
+  const mutate = useCallback((operation: 'add' | 'update' | 'delete' | 'retry' | 'toggle', server: Pick<McpServer, 'id'> & Partial<McpServer>) => {
+    if (operation === 'add') server = { ...server, sourceToken: createSource.current };
     const command = `${operation}_${messagePrefix}mcp_server`;
     const key = JSON.stringify([generation.current, command, server]);
     const existing = inFlight.current.get(key);
@@ -75,7 +79,8 @@ export function useServerActions({
       const finish = (ok: boolean, syncFailed?: boolean, timedOut?: boolean) => {
         window.clearTimeout(timer);
         pending.current.delete(requestId);
-        const label = operation === 'delete' ? 'mcp.deleted' : operation === 'add' ? 'mcp.added' : 'mcp.saved';
+        const label = operation === 'toggle' ? (server.enabled ? 'mcp.enabled' : 'mcp.disabled')
+          : operation === 'delete' ? 'mcp.deleted' : operation === 'add' ? 'mcp.added' : 'mcp.saved';
         if (syncFailed !== undefined) setSyncPending(syncFailed);
         if (timedOut) addToast(t('mcp.checkResult'), 'error');
         else if (!ok) addToast(`${t('toast.operationFailed')} ${server.id}`, 'error');
@@ -107,7 +112,7 @@ export function useServerActions({
   const confirmDelete = useCallback(async () => {
     const operation = generation.current;
     if (deletingServer && !await mutate('delete', {
-      id: deletingServer.id, sourceScope: deletingServer.sourceScope, originalSpec: deletingServer.server,
+      id: deletingServer.id, sourceToken: deletingServer.sourceToken, sourceScope: deletingServer.sourceScope, originalSpec: deletingServer.server,
       ...(isCodexMode ? { originalConfig: deletingServer } : {}),
     })) return;
     if (generation.current !== operation) return;
@@ -124,30 +129,34 @@ export function useServerActions({
 
   // Add server manually
   const handleAddManual = useCallback(() => {
+    createSource.current = sourceToken;
     closeDropdown();
     generation.current++;
     setEditingServer(null);
     setShowServerDialog(true);
-  }, [closeDropdown]);
+  }, [closeDropdown, sourceToken]);
 
   // Add server from marketplace
   const handleAddFromMarket = useCallback(() => {
+    createSource.current = sourceToken;
     closeDropdown();
     setShowMarketplaceDialog(true);
-  }, [closeDropdown]);
+  }, [closeDropdown, sourceToken]);
 
   // Import servers from a GitHub Copilot configuration
   const handleImportFromCopilot = useCallback(() => {
+    createSource.current = sourceToken;
     closeDropdown();
     setShowImportDialog(true);
-  }, [closeDropdown]);
+  }, [closeDropdown, sourceToken]);
 
   // Persist imported servers via the same save path as handleSaveServer
   const handleImportServers = useCallback(async (importedServers: McpServer[]) => {
     const batch = ++generation.current;
-    for (const server of importedServers) {
-      if (batch !== generation.current || !await mutate('add', server)) return;
+    for (const [index, server] of importedServers.entries()) {
+      if (batch !== generation.current || !await mutate('add', server)) return index;
     }
+    return importedServers.length;
   }, [mutate]);
 
   // Save server
@@ -168,6 +177,7 @@ export function useServerActions({
         ...server,
         ...edit,
         ...legacyEdit,
+        sourceToken: editingServer.sourceToken,
         ...(isCodexMode ? { oldId: editingServer.id, originalConfig: editingServer } : {}),
       });
     }
@@ -234,15 +244,22 @@ export function useServerActions({
 
   return {
     syncPending: syncPending && !isCodexMode,
+    toggleClaude: (server: McpServer) => mutate('toggle', server),
     retrySync: () => mutate('retry', { id: '' }),
     showServerDialog,
     setShowServerDialog,
     showPresetDialog,
-    setShowPresetDialog,
+    setShowPresetDialog: (open: boolean) => {
+      if (open) createSource.current = sourceToken;
+      setShowPresetDialog(open);
+    },
     showMarketplaceDialog,
     setShowMarketplaceDialog,
     showImportDialog,
-    setShowImportDialog,
+    setShowImportDialog: (open: boolean) => {
+      if (!open) generation.current++;
+      setShowImportDialog(open);
+    },
     showHelpDialog,
     setShowHelpDialog,
     showConfirmDialog,

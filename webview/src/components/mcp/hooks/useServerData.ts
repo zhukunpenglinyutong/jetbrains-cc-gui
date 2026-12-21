@@ -62,6 +62,7 @@ export interface UseServerDataOptions {
 export interface UseServerDataReturn {
   // State
   servers: McpServer[];
+  sourceToken?: string;
   serverStatus: Map<string, McpServerStatusInfo>;
   loading: boolean;
   statusLoading: boolean;
@@ -91,6 +92,7 @@ export function useServerData({
   onLog
 }: UseServerDataOptions): UseServerDataReturn {
   // State
+  const [sourceToken, setSourceToken] = useState<string>();
   const [servers, setServersState] = useState<McpServer[]>([]);
   const [serverStatus, setServerStatus] = useState<Map<string, McpServerStatusInfo>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -223,6 +225,7 @@ export function useServerData({
 
     terminalStatusNamesRef.current = new Set();
     refreshExpandedToolsRef.current = false;
+    setSourceToken(undefined);
     setServers([]);
     setExpandedServers(new Set());
     setServerTools({});
@@ -252,9 +255,10 @@ export function useServerData({
 
   // Register server list update callback
   useEffect(() => {
-    const handleServerListUpdate = (jsonStr: string) => {
+    const handleServerListUpdate = (jsonStr: string, token?: string) => {
       try {
         const serverList: McpServer[] = JSON.parse(jsonStr);
+        setSourceToken(token ?? serverList[0]?.sourceToken);
         setServers(serverList);
         clearToolsForTerminalStatuses(serverList, terminalStatusNamesRef.current);
         setLoading(false);
@@ -344,6 +348,7 @@ export function useServerData({
   return {
     // State
     servers,
+    sourceToken,
     serverStatus,
     loading,
     statusLoading,
