@@ -441,7 +441,7 @@ describe('MessageList paged collapse', () => {
 
     fireEvent.click(container.querySelector('.collapsed-messages-indicator')!);
     expect(sendToJava).toHaveBeenCalledWith(
-      'load_codex_history_page:{"sessionId":"session-1","beforeTurn":70}',
+      'load_codex_history_page:{"sessionId":"session-1","beforeTurn":70,"sequenceAtRequest":0}',
     );
     expect(container.querySelector('.collapsed-messages-indicator')?.textContent)
       .toBe('Loading earlier turns...');

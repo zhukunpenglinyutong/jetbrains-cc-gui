@@ -1,5 +1,10 @@
 {
   "codexHistoryTransfer": {
+    "metadata": "Codex 历史页信息无效",
+    "timeout": "加载 Codex 历史页超时",
+    "initialize": "无法初始化 Codex 历史页",
+    "complete": "无法完成 Codex 历史页加载",
+    "changed": "加载过程中 Codex 历史记录已更新，请重试。",
     "mixed": "Codex 历史分片格式不一致",
     "invalidIndex": "Codex 历史批次编号无效",
     "conflict": "Codex 历史批次内容冲突",

@@ -1198,7 +1198,7 @@ describe('useWindowCallbacks integration', () => {
 
     expect(buffer.current.map(message => message.content)).toEqual(['current']);
     expect(opts.addToast).toHaveBeenCalledWith(
-      'Codex history changed while loading; please retry',
+      'Codex history changed while loading. Please retry.',
       'error',
     );
   });

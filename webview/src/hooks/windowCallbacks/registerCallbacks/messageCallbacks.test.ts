@@ -831,3 +831,49 @@ it('accepts a host-sized single turn over 64 Mi UTF-16 units and counts retries 
   expect(harness.getMessages()).toHaveLength(1);
   expect(harness.getMessages()[0]?.content?.length).toBe(text.length);
 });
+
+it.each(['batch', 'chunk'])('rejects entirely unnumbered %s callbacks on a numbered page', kind => {
+  const harness = createHarness('s1');
+  harness.provider.current = 'codex';
+  const initial = { pageId: 'visible', sessionId: 's1', mode: 'replace', fromTurn: 30, hasMore: true, loadedMessageCount: 1 };
+  window.beginCodexHistoryPage!(JSON.stringify(initial));
+  window.appendCodexHistoryPageBatch!('visible', '[{"type":"user","content":"visible"}]');
+  window.completeCodexHistoryPage!(JSON.stringify(initial));
+  const cursor = window.__codexHistoryPageInfo;
+  const batch = '[{"type":"user","content":"A"}]';
+  for (const metadata of [{ serializedChars: 2 * batch.length }, { batchCount: 2 }, {}]) {
+    const page = { pageId: 'duplicate', sessionId: 's1', mode: 'replace', cursorReset: true };
+    window.beginCodexHistoryPage!(JSON.stringify({ ...page, ...metadata }));
+    for (const transfer of ['a', 'b']) {
+      if (kind === 'batch') window.appendCodexHistoryPageBatch!(page.pageId, batch);
+      else window.appendCodexHistoryPageChunk!(page.pageId, batch, transfer, true);
+    }
+    window.completeCodexHistoryPage!(JSON.stringify({ ...page, batchCount: 2, loadedMessageCount: 2 }));
+    expect(harness.getMessages().map(row => row.content)).toEqual(['visible']);
+    expect(window.__codexHistoryPageInfo).toBe(cursor);
+  }
+});
+
+it.each(['replace', 'prepend'])('accepts legacy %s pages crossing 64 Mi UTF-16 units', mode => {
+  const harness = createHarness('s1');
+  harness.provider.current = 'codex';
+  const initial = { pageId: 'current', sessionId: 's1', mode: 'replace', fromTurn: 1, hasMore: true, loadedMessageCount: 1 };
+  window.beginCodexHistoryPage!(JSON.stringify(initial));
+  window.appendCodexHistoryPageBatch!('current', '[{"type":"user","content":"current"}]');
+  window.completeCodexHistoryPage!(JSON.stringify(initial));
+  const page = { pageId: 'large-old', sessionId: 's1', mode, toTurn: 1, fromTurn: 0, loadedMessageCount: 2 };
+  window.beginCodexHistoryPage!(JSON.stringify(page));
+  // Old senders bound individual calls, but never declared or limited the total page length.
+  const part = 'x'.repeat(128 * 1024);
+  // Cross the former limit inside a chunk on restore and with an ordinary batch on prepend.
+  const parts = mode === 'replace' ? 512 : 511;
+  window.appendCodexHistoryPageChunk!(page.pageId, '[{"type":"user","content":"', 'large', false);
+  for (let i = 0; i < parts; i++) window.appendCodexHistoryPageChunk!(page.pageId, part, 'large', false);
+  window.appendCodexHistoryPageChunk!(page.pageId, '"}]', 'large', true);
+  window.appendCodexHistoryPageBatch!(page.pageId, JSON.stringify([{ type: 'user', content: 'end', padding: part }]));
+  window.completeCodexHistoryPage!(JSON.stringify(page));
+  const rows = harness.getMessages();
+  expect(rows[0]?.content?.length).toBe(parts * part.length);
+  expect(rows.slice(1).map(row => row.content)).toEqual(mode === 'prepend' ? ['end', 'current'] : ['end']);
+  expect(window.__codexHistoryPageInfo?.pageId).toBe(page.pageId);
+});

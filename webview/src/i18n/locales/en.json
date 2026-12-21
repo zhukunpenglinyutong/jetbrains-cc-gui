@@ -1,5 +1,10 @@
 {
   "codexHistoryTransfer": {
+    "metadata": "Invalid Codex history page metadata",
+    "timeout": "Timed out while loading the Codex history page",
+    "initialize": "Failed to initialize the Codex history page",
+    "complete": "Failed to complete the Codex history page",
+    "changed": "Codex history changed while loading. Please retry.",
     "mixed": "Mixed Codex history fragment formats",
     "invalidIndex": "Invalid Codex history batch index",
     "conflict": "Conflicting Codex history batch",
