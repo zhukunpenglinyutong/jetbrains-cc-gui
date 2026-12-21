@@ -1135,6 +1135,43 @@ for (const source of ['legacy', 'native'] as const) {
   });
 }
 
+test('Codex keeps a snapshot received before a cursor reset starts and retries the same cursor', async ({ page }) => {
+  await switchToCodex(page);
+  await page.evaluate(() => {
+    window.setSessionId!('reset-thread');
+    const info = JSON.stringify({ pageId: 'current', sessionId: 'reset-thread', mode: 'replace',
+      fromTurn: 30, toTurn: 31, totalTurns: 31, hasMore: true, loadedMessageCount: 1, source: 'legacy' });
+    window.beginCodexHistoryPage!(info);
+    window.appendCodexHistoryPageBatch!('current', '[{"type":"user","content":"from-file"}]');
+    window.completeCodexHistoryPage!(info);
+  });
+  const turns = page.locator('.message.user .message-content');
+  const earlier = page.locator('.collapsed-messages-indicator');
+  const requests = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(line => line.startsWith('load_codex_history_page:'))
+    .map(line => JSON.parse(line.slice('load_codex_history_page:'.length))));
+  await earlier.click();
+  const [first] = await requests();
+  await page.evaluate(() => {
+    window.updateMessages!(JSON.stringify(['from-file', 'sent'].map(content => ({ type: 'user', content }))), 20);
+  });
+  await expect(turns).toHaveText(['from-file', 'sent']);
+  await page.evaluate(sequenceAtRequest => {
+    const json = '[{"type":"user","content":"from-file"}]';
+    const page = { pageId: 'stale', sessionId: 'reset-thread', mode: 'replace' };
+    window.beginCodexHistoryPage!(JSON.stringify({ ...page, serializedChars: json.length, sequenceAtRequest }));
+    window.appendCodexHistoryPageBatch!('stale', json, '0');
+    window.completeCodexHistoryPage!(JSON.stringify({ ...page, source: 'legacy', fromTurn: 0, toTurn: 1,
+      totalTurns: 1, hasMore: false, cursorReset: true, loadedMessageCount: 1, batchCount: 1 }));
+  }, first.sequenceAtRequest);
+  await expect(turns).toHaveText(['from-file', 'sent']);
+  await earlier.click();
+  expect(await requests()).toMatchObject([
+    { beforeTurn: 30, sequenceAtRequest: 0 },
+    { beforeTurn: 30, sequenceAtRequest: 20 },
+  ]);
+});
+
 test('Codex growing item snapshots render before stream end after history restore', async ({ page }, testInfo) => {
   await switchToCodex(page);
   await page.evaluate(() => {

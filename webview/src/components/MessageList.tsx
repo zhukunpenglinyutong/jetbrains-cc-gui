@@ -283,6 +283,10 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
       ...(historyProvider === 'codex' && historyPageInfo.source === 'native'
         ? { cursor: historyPageInfo.cursor }
         : { beforeTurn: historyPageInfo.fromTurn }),
+      // File-backed Codex pagination can reset the cursor and replace the whole transcript.
+      ...(historyProvider === 'codex' && historyPageInfo.source !== 'native'
+        ? { sequenceAtRequest: window.__minAcceptedUpdateSequence ?? 0 }
+        : {}),
     }));
     if (!sent) {
       loadingEarlierHistoryRef.current = false;
