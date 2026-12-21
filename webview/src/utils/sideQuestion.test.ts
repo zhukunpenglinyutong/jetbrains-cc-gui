@@ -376,3 +376,37 @@ describe('side question store', () => {
     expect(getSideQuestionHistory()).toEqual([{ question: 'A question', response: 'A answer' }]);
   });
 });
+
+describe('side question persistence', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetSideQuestionState();
+  });
+
+  it('restores a named session thread after a webview reload', () => {
+    bindSideQuestionSession({ sessionId: 'S1', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    startSideQuestionTurn('Persisted?', 'r1');
+    resolveSideQuestion('r1', { success: true, response: 'Saved answer' });
+    // An unfinished question is not persisted.
+    startSideQuestionTurn('Unfinished?', 'r2');
+
+    // Simulate a full webview reload that keeps localStorage but drops memory.
+    resetSideQuestionState({ keepStorage: true });
+    bindSideQuestionSession({ sessionId: 'S1', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    expect(getSideQuestionState().turns).toMatchObject([
+      { question: 'Persisted?', answer: 'Saved answer', status: 'done' },
+    ]);
+    expect(getSideQuestionHistory()).toEqual([{ question: 'Persisted?', response: 'Saved answer' }]);
+  });
+
+  it('does not restore a cleared session thread and ignores anonymous threads', () => {
+    bindSideQuestionSession({ sessionId: 'S1', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    startSideQuestionTurn('To clear?', 'r1');
+    resolveSideQuestion('r1', { success: true, response: 'answer' });
+    clearSideQuestionHistory();
+
+    resetSideQuestionState({ keepStorage: true });
+    bindSideQuestionSession({ sessionId: 'S1', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+    expect(getSideQuestionState().turns).toEqual([]);
+  });
+});

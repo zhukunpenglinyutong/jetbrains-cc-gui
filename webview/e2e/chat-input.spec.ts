@@ -3669,6 +3669,19 @@ test('/btw restores the previous side thread after closing and clears it from th
   expect(third).toMatchObject({ question: 'Third?', history: [] });
   await expect(page.locator('.side-question-question')).toHaveText(['Third?']);
   expect(await sentMessages(page)).toEqual([]);
+
+  // While the third question is still pending, the panel input stays usable and
+  // a new question replaces the in-flight one instead of racing it.
+  await followUp.fill('Fourth?');
+  await followUp.press('Enter');
+  expect((await cancels()).some(message => message.includes(third.requestId))).toBe(true);
+  const fourth = (await asks())[3];
+  expect(fourth).toMatchObject({ question: 'Fourth?', history: [] });
+  await answer(fourth.requestId, 'Fourth answer');
+
+  // Closing the panel returns focus to the main chat input.
+  await page.locator('.side-question-close').click();
+  await expect(page.locator('.input-editable')).toBeFocused();
 });
 
 test('/btw advertised by Codex reaches its native send path', async ({ page }) => {

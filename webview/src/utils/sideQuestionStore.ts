@@ -23,9 +23,11 @@ interface SideQuestionBinding {
 }
 
 const MAX_STORED_SESSIONS = 24;
-const MAX_TURNS_PER_SESSION = 100;
+const MAX_TURNS_PER_SESSION = 50;
 const CANCELLED_ERROR = 'Side question cancelled.';
 const SUPERSEDED_ERROR = 'Replaced by your next question.';
+const STORAGE_PREFIX = 'ccgui:side-question:v1:';
+const STORAGE_INDEX_KEY = `${STORAGE_PREFIX}index`;
 
 export const SIDE_QUESTION_CANCELLED_CODE = 'side_question_cancelled';
 export const SIDE_QUESTION_SUPERSEDED_CODE = 'side_question_superseded';
@@ -44,6 +46,139 @@ function sessionKey(sessionId: string | null, identity: string): string {
   return sessionId ? `session:${sessionId}` : `anon:${identity}`;
 }
 
+function sessionIdFromKey(key: string): string | null {
+  return key.startsWith('session:') ? key.slice('session:'.length) : null;
+}
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredIndex(store: Storage): string[] {
+  try {
+    const parsed = JSON.parse(store.getItem(STORAGE_INDEX_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredIndex(store: Storage, ids: string[]): void {
+  try {
+    store.setItem(STORAGE_INDEX_KEY, JSON.stringify(ids));
+  } catch {
+    // Storage is unavailable or full; the in-memory thread still works.
+  }
+}
+
+function removeStoredSession(store: Storage, sessionId: string): void {
+  try {
+    store.removeItem(STORAGE_PREFIX + sessionId);
+  } catch {
+    // Ignore storage failures.
+  }
+  writeStoredIndex(store, readStoredIndex(store).filter((id) => id !== sessionId));
+}
+
+function parseStoredTurns(raw: string): SideQuestionTurn[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const turns: SideQuestionTurn[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as Record<string, unknown>;
+      const question = typeof item.question === 'string' ? item.question.trim() : '';
+      if (!question) continue;
+      const id = typeof item.id === 'string' && item.id ? item.id : createSideQuestionRequestId();
+      const requestId = typeof item.requestId === 'string' && item.requestId ? item.requestId : id;
+      if (item.status === 'done' && typeof item.answer === 'string' && item.answer) {
+        turns.push({ id, requestId, question, answer: item.answer, status: 'done' });
+      } else if (item.status === 'error') {
+        turns.push({
+          id,
+          requestId,
+          question,
+          answer: null,
+          status: 'error',
+          ...(typeof item.code === 'string' ? { code: item.code } : {}),
+          ...(typeof item.error === 'string' ? { error: item.error } : {}),
+        });
+      }
+    }
+    return turns.slice(-MAX_TURNS_PER_SESSION);
+  } catch {
+    return [];
+  }
+}
+
+function loadStoredThread(sessionId: string): SideQuestionTurn[] {
+  const store = storage();
+  if (!store) return [];
+  try {
+    const raw = store.getItem(STORAGE_PREFIX + sessionId);
+    return raw ? parseStoredTurns(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persist the settled turns of a named session so a webview reload can restore
+ * the thread. Pending turns are never written; a reload drops them like the
+ * VS Code side-question panel does.
+ */
+function persistThread(key: string, turns: SideQuestionTurn[]): void {
+  const sessionId = sessionIdFromKey(key);
+  const store = storage();
+  if (!sessionId || !store) return;
+  const settled = turns.filter((turn) => turn.status !== 'pending').slice(-MAX_TURNS_PER_SESSION);
+  if (settled.length === 0) {
+    removeStoredSession(store, sessionId);
+    return;
+  }
+  const payload = JSON.stringify(settled);
+  const stored = readStoredIndex(store).filter((id) => id !== sessionId);
+  for (;;) {
+    try {
+      store.setItem(STORAGE_PREFIX + sessionId, payload);
+      break;
+    } catch {
+      const evicted = stored.shift();
+      if (evicted === undefined) {
+        writeStoredIndex(store, stored);
+        return;
+      }
+      removeStoredSession(store, evicted);
+    }
+  }
+  const ids = [...stored, sessionId];
+  while (ids.length > MAX_STORED_SESSIONS) {
+    const evicted = ids.shift();
+    if (evicted !== undefined) removeStoredSession(store, evicted);
+  }
+  writeStoredIndex(store, ids);
+}
+
+function clearStoredThreads(): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < store.length; i += 1) {
+      const key = store.key(i);
+      if (key && key.startsWith(STORAGE_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) store.removeItem(key);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
 function touchThread(key: string): void {
   const turns = threads.get(key);
   if (!turns) return;
@@ -55,9 +190,11 @@ function touchThread(key: string): void {
 function storeThread(key: string, turns: SideQuestionTurn[]): void {
   threads.delete(key);
   if (turns.length > 0) threads.set(key, turns);
+  persistThread(key, turns);
   while (threads.size > MAX_STORED_SESSIONS) {
     const oldest = threads.keys().next().value;
     if (oldest === undefined) break;
+    // Only drop the in-memory copy; persisted sessions rehydrate on return.
     threads.delete(oldest);
   }
 }
@@ -122,6 +259,11 @@ export function bindSideQuestionSession(next: SideQuestionBinding | null): void 
     } else if (anonKey !== nextKey) {
       // The transcript now belongs to a named session; its anonymous thread is unreachable.
       threads.delete(anonKey);
+    }
+    if (!threads.has(nextKey)) {
+      // First visit in this webview: restore the session's persisted side thread.
+      const stored = loadStoredThread(next.sessionId);
+      if (stored.length > 0) storeThread(nextKey, stored);
     }
   }
 
@@ -303,19 +445,23 @@ export function clearSideQuestionHistory(): void {
   const turns = activeTurns();
   if (turns.length === 0) return;
   const pending = turns.filter((turn) => turn.status === 'pending');
-  threads.delete(activeKey);
+  storeThread(activeKey, []);
   emit({ open: state.open, turns: EMPTY_TURNS, focusRequested: state.open });
   for (const { requestId } of pending) {
     sendBridgeEvent('cancel_side_question', JSON.stringify({ requestId }));
   }
 }
 
-/** Test helper: drop all side-question state and listeners' cached snapshot. */
-export function resetSideQuestionState(): void {
+/**
+ * Test helper: drop all side-question state and listeners' cached snapshot.
+ * Pass `keepStorage` to simulate a webview reload while keeping persisted data.
+ */
+export function resetSideQuestionState(options: { keepStorage?: boolean } = {}): void {
   binding = null;
   transcript = null;
   activeKey = null;
   threads.clear();
   state = CLOSED_STATE;
+  if (!options.keepStorage) clearStoredThreads();
   listeners.forEach((listener) => listener());
 }

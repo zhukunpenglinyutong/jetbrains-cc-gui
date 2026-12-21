@@ -49,13 +49,15 @@ describe('SideQuestionPanel', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('sends a follow-up with the side-only history and clears the input', () => {
+  it('sends a follow-up with the side-only history, clears the input and keeps focus', () => {
     const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" longContextEnabled />);
     act(() => startSideQuestionTurn('First?', 'req-1'));
     act(() => resolveSideQuestion('req-1', { success: true, response: 'First answer' }));
     rerender(<SideQuestionPanel selectedModel="claude-opus-5" longContextEnabled />);
 
-    const input = screen.getByPlaceholderText('Ask a follow-up…');
+    const input = screen.getByPlaceholderText('Ask a follow-up…') as HTMLInputElement;
+    input.blur();
+    expect(document.activeElement).not.toBe(input);
     fireEvent.change(input, { target: { value: 'Second?' } });
     fireEvent.submit(input.closest('form')!);
 
@@ -65,8 +67,8 @@ describe('SideQuestionPanel', () => {
     expect(payload.question).toBe('Second?');
     expect(payload.history).toEqual([{ question: 'First?', response: 'First answer' }]);
     expect(payload.model).toBe('claude-opus-5[1m]');
-    expect((input as HTMLInputElement).value).toBe('');
-    input.blur();
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
     act(() => resolveSideQuestion(payload.requestId, { success: true, response: 'Second answer' }));
     expect(document.activeElement).toBe(input);
   });
@@ -89,33 +91,37 @@ describe('SideQuestionPanel', () => {
     expect(input.disabled).toBe(false);
   });
 
-  it('renders errors and disables the input while a side question is pending', () => {
-    const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+  it('keeps the input usable while pending and lets the next question replace the pending one', () => {
+    render(<SideQuestionPanel selectedModel="claude-opus-5" />);
     act(() => startSideQuestionTurn('Broken?', 'req-1'));
     act(() => resolveSideQuestion('req-1', { success: false, error: 'SDK too old' }));
     act(() => startSideQuestionTurn('Still waiting?', 'req-2'));
-    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
 
     expect(screen.getByRole('alert').textContent).toBe('SDK too old');
-    expect((screen.getByPlaceholderText('Ask a follow-up…') as HTMLInputElement).disabled).toBe(true);
+    const input = screen.getByPlaceholderText('Ask a follow-up…') as HTMLInputElement;
+    expect(input.disabled).toBe(false);
+    fireEvent.change(input, { target: { value: 'Next?' } });
+    fireEvent.submit(input.closest('form')!);
+
+    const events = (window.sendToJava as any).mock.calls.map(([event]: [string]) => event);
+    expect(events).toContain('cancel_side_question:{"requestId":"req-2"}');
+    expect(events.some((event: string) => event.startsWith('ask_side_question:'))).toBe(true);
+    expect(screen.getByText('Next?')).toBeTruthy();
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts[alerts.length - 1].textContent).toBe('Replaced by your next question.');
   });
 
-  it('focuses the follow-up input once the first answer enables it', () => {
+  it('keeps the follow-up input enabled and focused while a side question is pending', () => {
     const { rerender } = render(<SideQuestionPanel selectedModel="claude-opus-5" />);
     act(() => startSideQuestionTurn('First?', 'req-focus-1'));
     rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
 
     const input = screen.getByPlaceholderText('Ask a follow-up…') as HTMLInputElement;
-    expect(input.disabled).toBe(true);
-    expect(document.activeElement).not.toBe(input);
-
-    act(() => resolveSideQuestion('req-focus-1', { success: true, response: 'Answer' }));
-    rerender(<SideQuestionPanel selectedModel="claude-opus-5" />);
     expect(input.disabled).toBe(false);
     expect(document.activeElement).toBe(input);
   });
 
-  it('does not steal focus when the user moved it elsewhere while waiting', () => {
+  it('does not steal focus when the user moved it elsewhere after asking', () => {
     const outside = document.createElement('input');
     document.body.appendChild(outside);
     try {
@@ -129,6 +135,23 @@ describe('SideQuestionPanel', () => {
       expect(document.activeElement).toBe(outside);
     } finally {
       outside.remove();
+    }
+  });
+
+  it('returns focus to the main input when the panel closes', () => {
+    const focusMain = vi.fn();
+    window.focusChatInput = focusMain;
+    try {
+      render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+      act(() => { openSideQuestion(); });
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(focusMain).toHaveBeenCalledTimes(1);
+
+      act(() => { openSideQuestion(); });
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(focusMain).toHaveBeenCalledTimes(2);
+    } finally {
+      delete window.focusChatInput;
     }
   });
 

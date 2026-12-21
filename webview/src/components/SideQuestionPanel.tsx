@@ -50,7 +50,6 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
   const wasOpenRef = useRef(false);
 
   const switching = useSyncExternalStore(subscribeSessionTransition, getSessionTransitionPending);
-  const pending = switching || state.turns.some((turn) => turn.status === 'pending');
 
   useEffect(() => {
     if (state.open && !wasOpenRef.current) {
@@ -62,9 +61,10 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
 
   useEffect(() => {
     if (!state.open || !state.focusRequested) return;
-    if (pending) {
-      // The input is disabled until the answer arrives. Any interaction outside
-      // the panel means the user moved focus elsewhere; do not steal it back.
+    const input = inputRef.current;
+    if (switching) {
+      // The input is disabled during a session switch; wait for the switch to
+      // settle unless the user moves focus elsewhere first.
       const cancelAutoFocus = (event: Event) => {
         const target = event.target as Node | null;
         if (target && panelRef.current?.contains(target)) return;
@@ -79,23 +79,27 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
         document.removeEventListener('focusin', cancelAutoFocus, true);
       };
     }
-    const input = inputRef.current;
     if (!input || input.disabled) return;
     input.focus();
     consumeSideQuestionFocus();
-  }, [state.open, state.focusRequested, pending]);
+  }, [state.open, state.focusRequested, switching]);
+
+  const dismissPanel = useCallback(() => {
+    closeSideQuestion();
+    window.focusChatInput?.();
+  }, []);
 
   useEffect(() => {
     if (!state.open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        closeSideQuestion();
+        dismissPanel();
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [state.open]);
+  }, [state.open, dismissPanel]);
 
   useEffect(() => {
     const body = bodyRef.current;
@@ -107,10 +111,10 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
   const handleSubmit = useCallback((event: React.FormEvent) => {
     event.preventDefault();
     const question = draft.trim();
-    if (!question || pending || getSessionTransitionPending()) return;
+    if (!question || switching || getSessionTransitionPending()) return;
     const model = apply1MContextSuffix(selectedModel, longContextEnabled);
     if (submitSideQuestion(question, model)) setDraft('');
-  }, [draft, pending, selectedModel, longContextEnabled]);
+  }, [draft, switching, selectedModel, longContextEnabled]);
 
   const handleCopy = useCallback(async (turnId: string, answer: string) => {
     const ok = await copyToClipboard(answer);
@@ -151,7 +155,7 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
           <button
             type="button"
             className="side-question-close"
-            onClick={() => closeSideQuestion()}
+            onClick={dismissPanel}
             aria-label={t('common.close', { defaultValue: 'Close' })}
             title={t('common.close', { defaultValue: 'Close' })}
           >
@@ -203,12 +207,12 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
           onChange={(event) => setDraft(event.target.value)}
           placeholder={t('sideQuestion.followUpPlaceholder', { defaultValue: 'Ask a follow-up…' })}
           aria-label={t('sideQuestion.followUpPlaceholder', { defaultValue: 'Ask a follow-up…' })}
-          disabled={pending}
+          disabled={switching}
         />
         <button
           type="submit"
           className="side-question-send"
-          disabled={pending || !draft.trim()}
+          disabled={switching || !draft.trim()}
           aria-label={t('sideQuestion.send', { defaultValue: 'Send' })}
           title={t('sideQuestion.send', { defaultValue: 'Send' })}
         >
