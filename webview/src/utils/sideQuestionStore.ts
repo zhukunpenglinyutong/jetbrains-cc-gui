@@ -187,8 +187,9 @@ function loadStoredThread(sessionId: string, supplierId: string | null): SideQue
  * Trim the serialized record to the storage budget before touching other
  * sessions. Oldest turns are dropped first; a single oversized turn keeps a
  * prefix of its answer so one huge reply cannot erase every saved thread.
+ * Returns whether the payload had to be trimmed.
  */
-function boundStoredRecord(record: StoredSessionRecord): StoredSessionRecord {
+function boundStoredRecord(record: StoredSessionRecord): { record: StoredSessionRecord; trimmed: boolean } {
   const bounded: StoredSessionRecord = {};
   for (const [scope, entry] of Object.entries(record)) {
     bounded[scope] = {
@@ -196,8 +197,10 @@ function boundStoredRecord(record: StoredSessionRecord): StoredSessionRecord {
       turns: entry.turns.slice(-MAX_TURNS_PER_SESSION),
     };
   }
+  let trimmed = false;
   const serializedLength = () => JSON.stringify(bounded).length;
   while (serializedLength() > MAX_STORED_THREAD_CHARS) {
+    trimmed = true;
     let largestScope: string | null = null;
     let largestSize = -1;
     for (const [scope, entry] of Object.entries(bounded)) {
@@ -238,15 +241,22 @@ function boundStoredRecord(record: StoredSessionRecord): StoredSessionRecord {
     entry.turns = [{ ...turn, answer: originalAnswer.slice(0, lo) }];
     if (serializedLength() > MAX_STORED_THREAD_CHARS) delete bounded[largestScope];
   }
-  return bounded;
+  return { record: bounded, trimmed };
 }
 
 /**
- * Write one session payload. Other sessions are evicted oldest-first only when
- * quota demands it; if the payload still cannot fit, the evicted sessions are
- * restored and this thread stays in memory only.
+ * Write one session payload. A payload that was already trimmed to the storage
+ * budget falls back to memory when quota still rejects it, rather than
+ * evicting other saved threads. Normal payloads evict other sessions
+ * oldest-first only when quota demands it; if the payload still cannot fit,
+ * the evicted sessions are restored and this thread stays in memory only.
  */
-function writeStoredSessionPayload(store: Storage, sessionId: string, payload: string): void {
+function writeStoredSessionPayload(
+  store: Storage,
+  sessionId: string,
+  payload: string,
+  allowEviction: boolean,
+): void {
   const storedIds = readStoredIndex(store).filter((id) => id !== sessionId);
   const candidates = [...storedIds];
   const evicted: Array<{ id: string; raw: string | null }> = [];
@@ -255,6 +265,7 @@ function writeStoredSessionPayload(store: Storage, sessionId: string, payload: s
       store.setItem(STORAGE_PREFIX + sessionId, payload);
       break;
     } catch {
+      if (!allowEviction) return;
       const nextId = candidates.shift();
       if (nextId === undefined) {
         for (const item of evicted) {
@@ -291,12 +302,12 @@ function writeStoredSessionPayload(store: Storage, sessionId: string, payload: s
 }
 
 function writeBoundedSessionRecord(store: Storage, sessionId: string, record: StoredSessionRecord): void {
-  const bounded = boundStoredRecord(record);
+  const { record: bounded, trimmed } = boundStoredRecord(record);
   if (Object.keys(bounded).length === 0) {
     removeStoredSession(store, sessionId);
     return;
   }
-  writeStoredSessionPayload(store, sessionId, JSON.stringify(bounded));
+  writeStoredSessionPayload(store, sessionId, JSON.stringify(bounded), !trimmed);
 }
 
 /**

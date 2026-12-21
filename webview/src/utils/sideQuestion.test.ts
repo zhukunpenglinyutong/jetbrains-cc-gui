@@ -553,6 +553,7 @@ describe('side question persistence', () => {
     const rawB = localStorage.getItem('ccgui:side-question:v1:B');
 
     const originalSetItem = localStorage.setItem.bind(localStorage);
+    const removeSpy = vi.spyOn(localStorage, 'removeItem');
     const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
       // Small existing sessions and the index fit; the bounded C payload does not.
       if (key === 'ccgui:side-question:v1:C' || value.length > 400) {
@@ -569,11 +570,14 @@ describe('side question persistence', () => {
       expect(localStorage.getItem('ccgui:side-question:v1:B')).toBe(rawB);
       expect(localStorage.getItem('ccgui:side-question:v1:C')).toBeNull();
       expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['A', 'B']);
+      // An oversized thread falls back to memory without evicting other sessions.
+      expect(removeSpy).not.toHaveBeenCalled();
       // C stays available in memory even though it could not be persisted.
       expect(getSideQuestionState().turns[0]).toMatchObject({ question: 'C question', status: 'done' });
       expect(getSideQuestionState().turns[0].answer).toBe('y'.repeat(500_000));
     } finally {
       spy.mockRestore();
+      removeSpy.mockRestore();
     }
   });
 });
