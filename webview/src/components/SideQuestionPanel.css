@@ -47,6 +47,7 @@
   white-space: nowrap;
 }
 
+.side-question-clear,
 .side-question-close,
 .side-question-copy,
 .side-question-send {
@@ -61,15 +62,29 @@
   cursor: pointer;
 }
 
+.side-question-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.side-question-clear,
 .side-question-close {
   width: 26px;
   height: 26px;
 }
 
+.side-question-clear:not(:disabled):hover,
 .side-question-close:hover,
 .side-question-copy:hover {
   background: var(--bg-hover, rgba(128, 128, 128, 0.18));
   color: var(--text-primary, #e6e6e6);
+}
+
+.side-question-clear:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .side-question-body {

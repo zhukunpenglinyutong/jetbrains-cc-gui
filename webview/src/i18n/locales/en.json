@@ -3526,6 +3526,8 @@
     "unsupported": "Update the Claude Agent SDK to use side questions.",
     "noAnswer": "No answer received. Try again, or ask in the main conversation.",
     "failed": "Could not answer the side question. Please try again.",
+    "cancelled": "Side question cancelled.",
+    "clearHistory": "Clear side questions",
     "send": "Send"
   }
 }

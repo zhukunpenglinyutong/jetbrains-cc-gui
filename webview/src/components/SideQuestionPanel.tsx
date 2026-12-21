@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Send, X } from 'lucide-react';
+import { Check, Copy, Send, Trash2, X } from 'lucide-react';
 import MarkdownBlock from './MarkdownBlock';
 import { apply1MContextSuffix } from './ChatInputBox/types';
 import { copyToClipboard } from '../utils/copyUtils';
-import { closeSideQuestion, getSideQuestionState, subscribeSideQuestion } from '../utils/sideQuestionStore';
+import {
+  SIDE_QUESTION_CANCELLED_CODE,
+  clearSideQuestionHistory,
+  closeSideQuestion,
+  getSideQuestionState,
+  subscribeSideQuestion,
+} from '../utils/sideQuestionStore';
 import { getSessionTransitionPending, subscribeSessionTransition } from '../utils/sessionTransitionState';
 import { submitSideQuestion } from '../utils/sideQuestion';
 import './SideQuestionPanel.css';
@@ -18,6 +24,7 @@ const errorKeys = new Map([
   ['side_question_unsupported', 'sideQuestion.unsupported'],
   ['daemon_unavailable', 'chat.bridgeUnavailable'],
   ['side_question_no_answer', 'sideQuestion.noAnswer'],
+  [SIDE_QUESTION_CANCELLED_CODE, 'sideQuestion.cancelled'],
 ]);
 
 interface SideQuestionPanelProps {
@@ -101,7 +108,7 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
     if (body) {
       body.scrollTop = body.scrollHeight;
     }
-  }, [state.turns]);
+  }, [state.turns, state.open]);
 
   const handleSubmit = useCallback((event: React.FormEvent) => {
     event.preventDefault();
@@ -137,15 +144,27 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
             {t('sideQuestion.subtitle', { defaultValue: 'Side question · not added to conversation' })}
           </span>
         </div>
-        <button
-          type="button"
-          className="side-question-close"
-          onClick={() => closeSideQuestion()}
-          aria-label={t('common.close', { defaultValue: 'Close' })}
-          title={t('common.close', { defaultValue: 'Close' })}
-        >
-          <X size={16} />
-        </button>
+        <div className="side-question-header-actions">
+          <button
+            type="button"
+            className="side-question-clear"
+            onClick={() => clearSideQuestionHistory()}
+            disabled={state.turns.length === 0}
+            aria-label={t('sideQuestion.clearHistory', { defaultValue: 'Clear side questions' })}
+            title={t('sideQuestion.clearHistory', { defaultValue: 'Clear side questions' })}
+          >
+            <Trash2 size={15} />
+          </button>
+          <button
+            type="button"
+            className="side-question-close"
+            onClick={() => closeSideQuestion()}
+            aria-label={t('common.close', { defaultValue: 'Close' })}
+            title={t('common.close', { defaultValue: 'Close' })}
+          >
+            <X size={16} />
+          </button>
+        </div>
       </header>
 
       <div className="side-question-body" ref={bodyRef}>

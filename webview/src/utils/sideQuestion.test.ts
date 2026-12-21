@@ -1,11 +1,12 @@
 import { setSessionClaudeModelMapping } from './claudeModelMapping';
 import { advanceTranscriptIdentity, noteTranscriptSessionId } from './sessionTransitionState';
 import {
+  bindSideQuestionSession,
+  clearSideQuestionHistory,
   closeSideQuestion,
   createSideQuestionRequestId,
   getSideQuestionHistory,
   getSideQuestionState,
-  bindSideQuestionSession,
   resetSideQuestionState,
   resolveSideQuestion,
   startSideQuestionTurn,
@@ -142,21 +143,121 @@ describe('side question store', () => {
     expect(getSideQuestionHistory()).toHaveLength(1);
     bindSideQuestionSession({ ...scope, sessionId: 'different' });
     expect(getSideQuestionHistory()).toEqual([]);
+    bindSideQuestionSession({ ...scope, sessionId: 'assigned' });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'First', response: 'Private' }]);
     advanceTranscriptIdentity();
     expect(submitSideQuestion('no fresh binding')).toBe(false);
   });
 
-  it('cancels pending work and drops history on a same-ID epoch change', () => {
+  it('carries the anonymous thread to the first assigned session ID after a binding reset', () => {
+    advanceTranscriptIdentity();
+    const scope = { supplierId: 'p1', runtimeSessionEpoch: 'epoch-new' };
+    bindSideQuestionSession({ ...scope, sessionId: null });
+    startSideQuestionTurn('Before ID', 'r1');
+    resolveSideQuestion('r1', { success: true, response: 'kept' });
+    closeSideQuestion();
+    bindSideQuestionSession(null);
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
+    noteTranscriptSessionId('assigned-1');
+    bindSideQuestionSession({ ...scope, sessionId: 'assigned-1' });
+    expect(getSideQuestionState()).toEqual({
+      open: false,
+      turns: [expect.objectContaining({ question: 'Before ID', answer: 'kept', status: 'done' })],
+    });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'Before ID', response: 'kept' }]);
+  });
+
+  it('keeps a pending side question running when the first session ID is assigned', () => {
+    advanceTranscriptIdentity();
+    const scope = { supplierId: 'p1', runtimeSessionEpoch: 'epoch-new' };
+    bindSideQuestionSession({ ...scope, sessionId: null });
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('While anonymous?')).toBe(true);
+    const payload = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+
+    noteTranscriptSessionId('assigned-live');
+    bindSideQuestionSession({ ...scope, sessionId: 'assigned-live' });
+    expect(window.sendToJava).toHaveBeenCalledTimes(1);
+    expect(getSideQuestionState().open).toBe(true);
+    resolveSideQuestion(payload.requestId, { success: true, response: 'Answer' });
+    expect(getSideQuestionState().turns).toMatchObject([
+      { question: 'While anonymous?', status: 'done', answer: 'Answer' },
+    ]);
+    expect(getSideQuestionHistory()).toEqual([{ question: 'While anonymous?', response: 'Answer' }]);
+  });
+
+  it('closes the panel and settles pending work on a same-ID epoch change while keeping completed history', () => {
     startSideQuestionTurn('Private', 'req-1');
     resolveSideQuestion('req-1', { success: true, response: 'answer' });
     startSideQuestionTurn('Follow up', 'req-2');
     bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-B', supplierId: 'p1' });
     expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"req-2"}');
     expect(getSideQuestionState().open).toBe(false);
-    expect(getSideQuestionHistory()).toEqual([]);
+    expect(getSideQuestionState().turns).toMatchObject([
+      { question: 'Private', status: 'done', answer: 'answer' },
+      { question: 'Follow up', status: 'error', code: 'side_question_cancelled' },
+    ]);
+    expect(getSideQuestionHistory()).toEqual([{ question: 'Private', response: 'answer' }]);
+    // A late reply for the cancelled request is ignored.
+    resolveSideQuestion('req-2', { success: true, response: 'late' });
+    expect(getSideQuestionState().turns[1].status).toBe('error');
+
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('Again?')).toBe(true);
+    const sent = (window.sendToJava as any).mock.calls[0][0] as string;
+    const payload = JSON.parse(sent.substring('ask_side_question:'.length));
+    expect(payload).toMatchObject({
+      runtimeSessionEpoch: 'epoch-B', question: 'Again?', history: [{ question: 'Private', response: 'answer' }],
+    });
+    expect(getSideQuestionState().turns.map((turn) => turn.question)).toEqual(['Private', 'Follow up', 'Again?']);
+    resolveSideQuestion(payload.requestId, { success: true, response: 'ok' });
     bindSideQuestionSession(null);
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
     expect(submitSideQuestion('no session')).toBe(false);
     expect(window.sendToJava).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores the thread when the supplier snapshot is re-read for the same session', () => {
+    startSideQuestionTurn('q1', 'r1');
+    resolveSideQuestion('r1', { success: true, response: 'a1' });
+    bindSideQuestionSession(null);
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A2', supplierId: 'p2' });
+    expect(getSideQuestionState()).toEqual({
+      open: false,
+      turns: [expect.objectContaining({ question: 'q1', answer: 'a1', status: 'done' })],
+    });
+  });
+
+  it('keeps side threads isolated per session and restores them on return', () => {
+    startSideQuestionTurn('A question', 'a-1');
+    resolveSideQuestion('a-1', { success: true, response: 'A answer' });
+    closeSideQuestion();
+    window.sendToJava = vi.fn();
+
+    bindSideQuestionSession({ sessionId: 'B', runtimeSessionEpoch: 'epoch-B', supplierId: 'p1' });
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
+    expect(submitSideQuestion('B question')).toBe(true);
+    const bPayload = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    expect(bPayload).toMatchObject({ sessionId: 'B', history: [] });
+    resolveSideQuestion(bPayload.requestId, { success: true, response: 'B answer' });
+
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
+    expect(getSideQuestionState().open).toBe(false);
+    expect(getSideQuestionState().turns).toMatchObject([{ question: 'A question', answer: 'A answer', status: 'done' }]);
+    expect(getSideQuestionHistory()).toEqual([{ question: 'A question', response: 'A answer' }]);
+
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('A follow-up')).toBe(true);
+    const aPayload = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    expect(aPayload).toMatchObject({
+      sessionId: 'A', history: [{ question: 'A question', response: 'A answer' }],
+    });
+    expect(getSideQuestionState().turns.map((turn) => turn.question)).toEqual(['A question', 'A follow-up']);
+
+    bindSideQuestionSession({ sessionId: 'B', runtimeSessionEpoch: 'epoch-B', supplierId: 'p1' });
+    expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:' + JSON.stringify({ requestId: aPayload.requestId }));
+    expect(getSideQuestionState().turns).toMatchObject([{ question: 'B question', answer: 'B answer', status: 'done' }]);
   });
 
   it('records an error turn when the bridge refuses the request', () => {
@@ -165,12 +266,68 @@ describe('side question store', () => {
     expect(getSideQuestionState().turns[0]).toMatchObject({ status: 'error' });
   });
 
-  it('closes and clears side-only state', () => {
+  it('keeps the thread when the panel closes and restores it on the next /btw', () => {
     startSideQuestionTurn('q1', 'req-1');
     resolveSideQuestion('req-1', { success: true, response: 'a1' });
     closeSideQuestion();
-    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
-    expect(getSideQuestionHistory()).toEqual([]);
+    expect(getSideQuestionState()).toEqual({
+      open: false,
+      turns: [expect.objectContaining({ question: 'q1', status: 'done', answer: 'a1' })],
+    });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'q1', response: 'a1' }]);
     expect(createSideQuestionRequestId()).toBeTruthy();
+
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('q2')).toBe(true);
+    const sent = (window.sendToJava as any).mock.calls[0][0] as string;
+    const payload = JSON.parse(sent.substring('ask_side_question:'.length));
+    expect(payload).toMatchObject({ question: 'q2', history: [{ question: 'q1', response: 'a1' }] });
+    expect(getSideQuestionState().open).toBe(true);
+    expect(getSideQuestionState().turns.map((turn) => turn.question)).toEqual(['q1', 'q2']);
+  });
+
+  it('cancels a pending turn when the panel closes and ignores its late answer', () => {
+    startSideQuestionTurn('q1', 'req-1');
+    resolveSideQuestion('req-1', { success: true, response: 'a1' });
+    startSideQuestionTurn('q2', 'req-2');
+    closeSideQuestion();
+    expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"req-2"}');
+    expect(getSideQuestionState().open).toBe(false);
+    expect(getSideQuestionState().turns[1]).toMatchObject({
+      question: 'q2', status: 'error', code: 'side_question_cancelled',
+    });
+    resolveSideQuestion('req-2', { success: true, response: 'late' });
+    expect(getSideQuestionState().turns[1]).toMatchObject({ status: 'error', code: 'side_question_cancelled' });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'q1', response: 'a1' }]);
+  });
+
+  it('clears the active session history from the panel without closing it', () => {
+    startSideQuestionTurn('q1', 'req-1');
+    resolveSideQuestion('req-1', { success: true, response: 'a1' });
+    startSideQuestionTurn('q2', 'req-2');
+    clearSideQuestionHistory();
+    expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"req-2"}');
+    expect(getSideQuestionState()).toEqual({ open: true, turns: [] });
+    expect(getSideQuestionHistory()).toEqual([]);
+    resolveSideQuestion('req-2', { success: true, response: 'late' });
+    expect(getSideQuestionState().turns).toEqual([]);
+
+    window.sendToJava = vi.fn();
+    expect(submitSideQuestion('fresh?')).toBe(true);
+    const payload = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    expect(payload.history).toEqual([]);
+    expect(getSideQuestionState().turns.map((turn) => turn.question)).toEqual(['fresh?']);
+  });
+
+  it('clears only the active session thread', () => {
+    startSideQuestionTurn('A question', 'a-1');
+    resolveSideQuestion('a-1', { success: true, response: 'A answer' });
+    bindSideQuestionSession({ sessionId: 'B', runtimeSessionEpoch: 'epoch-B', supplierId: 'p1' });
+    startSideQuestionTurn('B question', 'b-1');
+    resolveSideQuestion('b-1', { success: true, response: 'B answer' });
+    clearSideQuestionHistory();
+    expect(getSideQuestionState().turns).toEqual([]);
+    bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A', supplierId: 'p1' });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'A question', response: 'A answer' }]);
   });
 });

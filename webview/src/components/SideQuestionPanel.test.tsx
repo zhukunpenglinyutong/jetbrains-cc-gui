@@ -130,4 +130,55 @@ describe('SideQuestionPanel', () => {
       outside.remove();
     }
   });
+
+  it('restores the previous side thread when /btw is used again after closing', () => {
+    render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('First?', 'req-1'));
+    act(() => resolveSideQuestion('req-1', { success: true, response: 'First answer' }));
+    expect(screen.getByText('First answer')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    act(() => startSideQuestionTurn('Second?', 'req-2'));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByText('First?')).toBeTruthy();
+    expect(screen.getByTestId('markdown').textContent).toBe('First answer');
+    expect(screen.getByText('Second?')).toBeTruthy();
+    expect(screen.getByText('Thinking…')).toBeTruthy();
+  });
+
+  it('clears the side thread from the header button without closing the panel', () => {
+    render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('First?', 'req-1'));
+    act(() => resolveSideQuestion('req-1', { success: true, response: 'First answer' }));
+
+    const clearButton = screen.getByRole('button', { name: 'Clear side questions' }) as HTMLButtonElement;
+    expect(clearButton.disabled).toBe(false);
+    fireEvent.click(clearButton);
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.queryByText('First?')).toBeNull();
+    expect(screen.queryByTestId('markdown')).toBeNull();
+    expect(clearButton.disabled).toBe(true);
+
+    const input = screen.getByPlaceholderText('Ask a follow-up…');
+    fireEvent.change(input, { target: { value: 'Fresh?' } });
+    fireEvent.submit(input.closest('form')!);
+    const sent = (window.sendToJava as any).mock.calls[0][0] as string;
+    const payload = JSON.parse(sent.substring('ask_side_question:'.length));
+    expect(payload.question).toBe('Fresh?');
+    expect(payload.history).toEqual([]);
+  });
+
+  it('shows a cancelled notice for a pending question when the panel closes', () => {
+    render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('Slow?', 'req-slow'));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    act(() => startSideQuestionTurn('Next?', 'req-next'));
+    expect(screen.getByText('Slow?')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Side question cancelled.');
+    expect(screen.getByText('Next?')).toBeTruthy();
+  });
 });

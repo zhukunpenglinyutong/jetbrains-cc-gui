@@ -3524,6 +3524,8 @@
     "unsupported": "请更新 Claude Agent SDK 后再使用旁问。",
     "noAnswer": "没有收到回答，请重试或在主对话中提问。",
     "failed": "旁问失败，请重试。",
+    "cancelled": "已取消旁问。",
+    "clearHistory": "清空旁问记录",
     "send": "发送"
   }
 }
