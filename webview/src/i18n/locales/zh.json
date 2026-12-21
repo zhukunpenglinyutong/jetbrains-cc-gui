@@ -254,7 +254,6 @@
     "collapse": "收起",
     "expand": "展开",
     "bridgeUnavailable": "桥接当前不可用",
-    "sideQuestionUsage": "用法：/btw <你的问题>",
     "sideQuestionAttachmentsUnsupported": "/btw 旁问仅支持文本，请移除附件后再提问。",
     "sideQuestionCommandDescription": "旁问一个小问题，不会加入主对话上下文",
     "backToTop": "回到顶部",
@@ -3525,6 +3524,7 @@
     "noAnswer": "没有收到回答，请重试或在主对话中提问。",
     "failed": "旁问失败，请重试。",
     "cancelled": "已取消旁问。",
+    "superseded": "已被下一个问题替换。",
     "clearHistory": "清空旁问记录",
     "send": "发送"
   }

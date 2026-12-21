@@ -6,8 +6,10 @@ import { apply1MContextSuffix } from './ChatInputBox/types';
 import { copyToClipboard } from '../utils/copyUtils';
 import {
   SIDE_QUESTION_CANCELLED_CODE,
+  SIDE_QUESTION_SUPERSEDED_CODE,
   clearSideQuestionHistory,
   closeSideQuestion,
+  consumeSideQuestionFocus,
   getSideQuestionState,
   subscribeSideQuestion,
 } from '../utils/sideQuestionStore';
@@ -25,6 +27,7 @@ const errorKeys = new Map([
   ['daemon_unavailable', 'chat.bridgeUnavailable'],
   ['side_question_no_answer', 'sideQuestion.noAnswer'],
   [SIDE_QUESTION_CANCELLED_CODE, 'sideQuestion.cancelled'],
+  [SIDE_QUESTION_SUPERSEDED_CODE, 'sideQuestion.superseded'],
 ]);
 
 interface SideQuestionPanelProps {
@@ -45,7 +48,6 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const wasOpenRef = useRef(false);
-  const focusPendingRef = useRef(false);
 
   const switching = useSyncExternalStore(subscribeSessionTransition, getSessionTransitionPending);
   const pending = switching || state.turns.some((turn) => turn.status === 'pending');
@@ -54,42 +56,34 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
     if (state.open && !wasOpenRef.current) {
       setDraft('');
       setCopiedTurnId(null);
-      // The input is disabled while the first answer is pending, so focus is
-      // deferred until it becomes enabled (see the effect below).
-      focusPendingRef.current = true;
-    }
-    if (!state.open) {
-      focusPendingRef.current = false;
     }
     wasOpenRef.current = state.open;
   }, [state.open]);
 
   useEffect(() => {
-    if (!state.open || !focusPendingRef.current) return;
-    // Any interaction outside the panel means the user moved focus elsewhere;
-    // do not steal it back when the pending answer arrives.
-    const cancelAutoFocus = (event: Event) => {
-      const target = event.target as Node | null;
-      if (target && panelRef.current?.contains(target)) return;
-      focusPendingRef.current = false;
-    };
-    document.addEventListener('pointerdown', cancelAutoFocus, true);
-    document.addEventListener('keydown', cancelAutoFocus, true);
-    document.addEventListener('focusin', cancelAutoFocus, true);
-    return () => {
-      document.removeEventListener('pointerdown', cancelAutoFocus, true);
-      document.removeEventListener('keydown', cancelAutoFocus, true);
-      document.removeEventListener('focusin', cancelAutoFocus, true);
-    };
-  }, [state.open, pending]);
-
-  useEffect(() => {
-    if (!state.open || pending || !focusPendingRef.current) return;
+    if (!state.open || !state.focusRequested) return;
+    if (pending) {
+      // The input is disabled until the answer arrives. Any interaction outside
+      // the panel means the user moved focus elsewhere; do not steal it back.
+      const cancelAutoFocus = (event: Event) => {
+        const target = event.target as Node | null;
+        if (target && panelRef.current?.contains(target)) return;
+        consumeSideQuestionFocus();
+      };
+      document.addEventListener('pointerdown', cancelAutoFocus, true);
+      document.addEventListener('keydown', cancelAutoFocus, true);
+      document.addEventListener('focusin', cancelAutoFocus, true);
+      return () => {
+        document.removeEventListener('pointerdown', cancelAutoFocus, true);
+        document.removeEventListener('keydown', cancelAutoFocus, true);
+        document.removeEventListener('focusin', cancelAutoFocus, true);
+      };
+    }
     const input = inputRef.current;
     if (!input || input.disabled) return;
-    focusPendingRef.current = false;
     input.focus();
-  }, [state.open, pending]);
+    consumeSideQuestionFocus();
+  }, [state.open, state.focusRequested, pending]);
 
   useEffect(() => {
     if (!state.open) return;
@@ -115,7 +109,6 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
     const question = draft.trim();
     if (!question || pending || getSessionTransitionPending()) return;
     const model = apply1MContextSuffix(selectedModel, longContextEnabled);
-    focusPendingRef.current = true;
     if (submitSideQuestion(question, model)) setDraft('');
   }, [draft, pending, selectedModel, longContextEnabled]);
 

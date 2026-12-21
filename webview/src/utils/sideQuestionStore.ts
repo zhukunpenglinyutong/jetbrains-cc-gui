@@ -8,8 +8,9 @@
  *
  * Each chat session keeps its own side-question thread. Closing the panel only
  * hides it, so the previous questions and answers are restored the next time
- * /btw is used in the same session. The panel's clear action is the explicit
- * way to drop a session's side-question history.
+ * /btw is used in the same session (bare /btw reopens the panel with that
+ * thread). The panel's clear action is the explicit way to drop a session's
+ * side-question history.
  */
 
 import { sendBridgeEvent } from './bridge';
@@ -24,8 +25,10 @@ interface SideQuestionBinding {
 const MAX_STORED_SESSIONS = 24;
 const MAX_TURNS_PER_SESSION = 100;
 const CANCELLED_ERROR = 'Side question cancelled.';
+const SUPERSEDED_ERROR = 'Replaced by your next question.';
 
 export const SIDE_QUESTION_CANCELLED_CODE = 'side_question_cancelled';
+export const SIDE_QUESTION_SUPERSEDED_CODE = 'side_question_superseded';
 
 let binding: SideQuestionBinding | null = null;
 let transcript: string | null = null;
@@ -69,11 +72,16 @@ function activeTurns(): SideQuestionTurn[] {
  * Settle in-flight turns as cancelled and tell the backend to stop waiting for
  * them. Completed turns stay in the thread so the panel can restore them.
  */
-function cancelPending(key: string, turns: SideQuestionTurn[]): SideQuestionTurn[] {
+function cancelPending(
+  key: string,
+  turns: SideQuestionTurn[],
+  code: string = SIDE_QUESTION_CANCELLED_CODE,
+  error: string = CANCELLED_ERROR,
+): SideQuestionTurn[] {
   const pending = turns.filter((turn) => turn.status === 'pending');
   if (pending.length === 0) return turns;
   const cancelled = turns.map((turn) => (turn.status === 'pending'
-    ? { ...turn, status: 'error' as const, code: SIDE_QUESTION_CANCELLED_CODE, error: CANCELLED_ERROR }
+    ? { ...turn, status: 'error' as const, code, error }
     : turn));
   storeThread(key, cancelled);
   for (const { requestId } of pending) {
@@ -89,11 +97,11 @@ export function bindSideQuestionSession(next: SideQuestionBinding | null): void 
 
   if (!next) {
     if (activeKey) cancelPending(activeKey, activeTurns());
-    const changed = state.open || state.turns.length > 0 || activeKey !== null;
+    const changed = state.open || state.turns.length > 0 || state.focusRequested || activeKey !== null;
     binding = null;
     transcript = identity;
     activeKey = null;
-    if (changed) emit({ open: false, turns: EMPTY_TURNS });
+    if (changed) emit(CLOSED_STATE);
     return;
   }
 
@@ -127,7 +135,11 @@ export function bindSideQuestionSession(next: SideQuestionBinding | null): void 
   transcript = identity;
   binding = next;
   touchThread(nextKey);
-  emit({ open: keepOpen, turns: activeTurns() });
+  emit({
+    open: keepOpen,
+    turns: activeTurns(),
+    focusRequested: keepOpen ? state.focusRequested : false,
+  });
 }
 
 export interface SideQuestionHistoryPair {
@@ -156,6 +168,8 @@ export interface SideQuestionTurn {
 export interface SideQuestionState {
   open: boolean;
   turns: SideQuestionTurn[];
+  /** Set when the panel should move focus to its input; consumed by the panel. */
+  focusRequested: boolean;
 }
 
 export interface SideQuestionResultPayload {
@@ -167,7 +181,7 @@ export interface SideQuestionResultPayload {
   error?: string;
 }
 
-const CLOSED_STATE: SideQuestionState = { open: false, turns: [] };
+const CLOSED_STATE: SideQuestionState = { open: false, turns: [], focusRequested: false };
 
 let state: SideQuestionState = CLOSED_STATE;
 const listeners = new Set<() => void>();
@@ -217,9 +231,15 @@ export function startSideQuestionTurn(question: string, requestId: string): void
   };
   // Reopening /btw continues the active session's thread, so earlier turns are
   // restored in the panel and stay available as follow-up history.
-  const turns = [...activeTurns(), turn].slice(-MAX_TURNS_PER_SESSION);
+  let previous = activeTurns();
+  if (previous.some((entry) => entry.status === 'pending')) {
+    // One in-flight side question per session: a newer question replaces the
+    // previous pending one instead of racing it.
+    previous = cancelPending(activeKey, previous, SIDE_QUESTION_SUPERSEDED_CODE, SUPERSEDED_ERROR);
+  }
+  const turns = [...previous, turn].slice(-MAX_TURNS_PER_SESSION);
   storeThread(activeKey, turns);
-  emit({ open: true, turns });
+  emit({ open: true, turns, focusRequested: true });
 }
 
 export function resolveSideQuestion(requestId: string, payload: SideQuestionResultPayload): void {
@@ -254,11 +274,27 @@ export function resolveSideQuestion(requestId: string, payload: SideQuestionResu
   }
 }
 
-/** Hide the panel; the active session's thread is kept for the next /btw. */
+/** Show the panel for the active session, restoring its side-question thread. */
+export function openSideQuestion(): boolean {
+  if (!activeKey || !getSideQuestionBinding()) return false;
+  if (state.open && state.focusRequested) return true;
+  emit({ open: true, turns: activeTurns(), focusRequested: true });
+  return true;
+}
+
+/** Clear the panel's focus request once its input has taken focus. */
+export function consumeSideQuestionFocus(): void {
+  if (!state.focusRequested) return;
+  emit({ ...state, focusRequested: false });
+}
+
+/**
+ * Hide the panel only. An in-flight question keeps running and its answer
+ * lands in the session's thread, so reopening /btw shows it.
+ */
 export function closeSideQuestion(): void {
-  if (!state.open && activeTurns().every((turn) => turn.status !== 'pending')) return;
-  const turns = activeKey ? cancelPending(activeKey, activeTurns()) : EMPTY_TURNS;
-  emit({ open: false, turns });
+  if (!state.open && !state.focusRequested) return;
+  emit({ open: false, turns: activeTurns(), focusRequested: false });
 }
 
 /** Delete the active session's side-question thread while keeping the panel open. */
@@ -268,7 +304,7 @@ export function clearSideQuestionHistory(): void {
   if (turns.length === 0) return;
   const pending = turns.filter((turn) => turn.status === 'pending');
   threads.delete(activeKey);
-  emit({ open: state.open, turns: EMPTY_TURNS });
+  emit({ open: state.open, turns: EMPTY_TURNS, focusRequested: state.open });
   for (const { requestId } of pending) {
     sendBridgeEvent('cancel_side_question', JSON.stringify({ requestId }));
   }

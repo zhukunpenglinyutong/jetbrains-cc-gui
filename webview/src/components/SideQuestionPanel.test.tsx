@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import SideQuestionPanel from './SideQuestionPanel';
 import {
   bindSideQuestionSession,
+  openSideQuestion,
   resetSideQuestionState,
   resolveSideQuestion,
   startSideQuestionTurn,
@@ -163,6 +164,7 @@ describe('SideQuestionPanel', () => {
     expect(clearButton.disabled).toBe(true);
 
     const input = screen.getByPlaceholderText('Ask a follow-up…');
+    expect(document.activeElement).toBe(input);
     fireEvent.change(input, { target: { value: 'Fresh?' } });
     fireEvent.submit(input.closest('form')!);
     const sent = (window.sendToJava as any).mock.calls[0][0] as string;
@@ -171,14 +173,36 @@ describe('SideQuestionPanel', () => {
     expect(payload.history).toEqual([]);
   });
 
-  it('shows a cancelled notice for a pending question when the panel closes', () => {
+  it('opens an empty panel with the input focused when bare /btw reopens it', () => {
+    render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => { expect(openSideQuestion()).toBe(true); });
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    const input = screen.getByPlaceholderText('Ask a follow-up…');
+    expect(document.activeElement).toBe(input);
+    expect((screen.getByRole('button', { name: 'Clear side questions' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('shows the answer that arrived after the panel was closed when reopened', () => {
     render(<SideQuestionPanel selectedModel="claude-opus-5" />);
     act(() => startSideQuestionTurn('Slow?', 'req-slow'));
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(window.sendToJava).not.toHaveBeenCalled();
 
-    act(() => startSideQuestionTurn('Next?', 'req-next'));
+    act(() => resolveSideQuestion('req-slow', { success: true, response: 'Arrived later' }));
+    act(() => { expect(openSideQuestion()).toBe(true); });
     expect(screen.getByText('Slow?')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toBe('Side question cancelled.');
+    expect(screen.getByTestId('markdown').textContent).toBe('Arrived later');
+  });
+
+  it('shows a notice when a pending question is replaced by the next one', () => {
+    render(<SideQuestionPanel selectedModel="claude-opus-5" />);
+    act(() => startSideQuestionTurn('Slow?', 'req-slow'));
+    act(() => startSideQuestionTurn('Next?', 'req-next'));
+
+    expect(screen.getByText('Slow?')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Replaced by your next question.');
     expect(screen.getByText('Next?')).toBeTruthy();
   });
 });

@@ -6,6 +6,7 @@ import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/d
 import type { TFunction } from 'i18next';
 import { sendBridgeEvent } from '../utils/bridge';
 import {
+  openSideQuestionPanel,
   parseSideQuestionCommand,
   submitSideQuestion,
 } from '../utils/sideQuestion';
@@ -323,7 +324,13 @@ export function useMessageSender({
       return true;
     }
     if (!parsed.question) {
-      addToast(t('chat.sideQuestionUsage', { defaultValue: 'Usage: /btw <your question>' }), 'info');
+      // Bare /btw reopens the panel with the session's previous side thread.
+      if (!openSideQuestionPanel()) {
+        addToast(t('sideQuestion.waitForSession', {
+          defaultValue: 'Please wait for the current session to load, then try again.',
+        }), 'info');
+        window.dispatchEvent(new Event('session-suppliers-refresh'));
+      }
       return true;
     }
     const sent = submitSideQuestion(

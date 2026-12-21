@@ -3609,6 +3609,8 @@ test('/btw restores the previous side thread after closing and clears it from th
   const asks = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
     .filter(message => message.startsWith('ask_side_question:'))
     .map(message => JSON.parse(message.slice('ask_side_question:'.length))));
+  const cancels = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('cancel_side_question:')));
   const answer = (requestId: string, response: string) => page.evaluate(
     result => window.onSideQuestionResult!(JSON.stringify(result)), { success: true, requestId, response });
   const main = page.locator('.input-editable');
@@ -3623,6 +3625,16 @@ test('/btw restores the previous side thread after closing and clears it from th
   await page.locator('.side-question-close').click();
   await expect(page.locator('.side-question-panel')).toHaveCount(0);
 
+  // Bare /btw reopens the panel with the previous thread and focuses its input.
+  await main.fill('/btw');
+  await main.press('Enter');
+  await expect(page.locator('.side-question-panel')).toBeVisible();
+  await expect(page.locator('.side-question-question')).toHaveText(['First?']);
+  await expect(page.locator('.side-question-answer')).toContainText('Private answer');
+  await expect(page.locator('.side-question-input')).toBeFocused();
+  expect(await asks()).toHaveLength(1);
+
+  await page.locator('.side-question-close').click();
   await main.fill('/btw Second?');
   await main.press('Enter');
   await expect(page.locator('.side-question-pending')).toBeVisible();
@@ -3630,8 +3642,16 @@ test('/btw restores the previous side thread after closing and clears it from th
   await expect(page.locator('.side-question-answer')).toContainText('Private answer');
   const second = (await asks())[1];
   expect(second.history).toEqual([{ question: 'First?', response: 'Private answer' }]);
+
+  // Closing the panel leaves the in-flight question running; reopening shows its answer.
+  await page.locator('.side-question-close').click();
+  await expect(page.locator('.side-question-panel')).toHaveCount(0);
+  expect(await cancels()).toEqual([]);
   await answer(second.requestId, 'Second answer');
+  await main.fill('/btw');
+  await main.press('Enter');
   await expect(page.locator('.side-question-answer')).toHaveCount(2);
+  await expect(page.locator('.side-question-answer').nth(1)).toContainText('Second answer');
 
   const clear = page.locator('.side-question-clear');
   await expect(clear).toBeEnabled();
@@ -3641,6 +3661,7 @@ test('/btw restores the previous side thread after closing and clears it from th
   await expect(clear).toBeDisabled();
 
   const followUp = page.locator('.side-question-input');
+  await expect(followUp).toBeFocused();
   await followUp.fill('Third?');
   await followUp.press('Enter');
   await expect(page.locator('.side-question-pending')).toBeVisible();

@@ -256,7 +256,6 @@
     "collapse": "Collapse",
     "expand": "Expand",
     "bridgeUnavailable": "Bridge is not available right now",
-    "sideQuestionUsage": "Usage: /btw <your question>",
     "sideQuestionAttachmentsUnsupported": "/btw side questions only support text. Remove the attachment to ask a side question.",
     "sideQuestionCommandDescription": "Ask a side question without adding it to the conversation",
     "backToTop": "Back to top",
@@ -3527,6 +3526,7 @@
     "noAnswer": "No answer received. Try again, or ask in the main conversation.",
     "failed": "Could not answer the side question. Please try again.",
     "cancelled": "Side question cancelled.",
+    "superseded": "Replaced by your next question.",
     "clearHistory": "Clear side questions",
     "send": "Send"
   }

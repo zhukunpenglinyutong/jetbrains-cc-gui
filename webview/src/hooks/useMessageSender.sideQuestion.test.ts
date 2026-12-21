@@ -78,7 +78,29 @@ describe('useMessageSender - /btw side question', () => {
     expect(getSideQuestionState().turns[0]).toMatchObject({ question: 'what is foo?', status: 'pending' });
   });
 
-  it('shows usage instead of sending when /btw has no question', () => {
+  it('reopens the side panel with the previous thread when /btw has no question', () => {
+    const options = createOptions();
+    const { result } = renderHook(() => useMessageSender(options));
+
+    act(() => { result.current.handleSubmit('/btw first question'); });
+    const first = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    act(() => resolveSideQuestion(first.requestId, { success: true, response: 'first answer' }));
+    act(() => closeSideQuestion());
+    expect(getSideQuestionState().open).toBe(false);
+
+    act(() => expect(result.current.handleSubmit('/btw')).toBe('handled'));
+
+    expect(window.sendToJava).toHaveBeenCalledTimes(1);
+    expect(options.addToast).not.toHaveBeenCalled();
+    expect(getSideQuestionState()).toMatchObject({
+      open: true,
+      focusRequested: true,
+      turns: [{ question: 'first question', status: 'done', answer: 'first answer' }],
+    });
+  });
+
+  it('asks to wait when bare /btw runs before the session is bound', () => {
+    bindSideQuestionSession(null);
     const options = createOptions();
     const { result } = renderHook(() => useMessageSender(options));
 
@@ -86,7 +108,7 @@ describe('useMessageSender - /btw side question', () => {
 
     expect(window.sendToJava).not.toHaveBeenCalled();
     expect(getSideQuestionState().open).toBe(false);
-    expect(options.addToast).toHaveBeenCalledWith('Usage: /btw <your question>', 'info');
+    expect(options.addToast).toHaveBeenCalledWith('Please wait for the current session to load, then try again.', 'info');
   });
 
   it('keeps an unadvertised /btw out of a non-Claude transcript', () => {

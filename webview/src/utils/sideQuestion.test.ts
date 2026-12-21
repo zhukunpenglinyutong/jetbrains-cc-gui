@@ -4,9 +4,11 @@ import {
   bindSideQuestionSession,
   clearSideQuestionHistory,
   closeSideQuestion,
+  consumeSideQuestionFocus,
   createSideQuestionRequestId,
   getSideQuestionHistory,
   getSideQuestionState,
+  openSideQuestion,
   resetSideQuestionState,
   resolveSideQuestion,
   startSideQuestionTurn,
@@ -132,6 +134,28 @@ describe('side question store', () => {
     expect(submitSideQuestion('   ')).toBe(false);
   });
 
+  it('opens the panel without asking and restores the session thread', () => {
+    expect(openSideQuestion()).toBe(true);
+    expect(getSideQuestionState()).toEqual({ open: true, turns: [], focusRequested: true });
+    expect(window.sendToJava).not.toHaveBeenCalled();
+    consumeSideQuestionFocus();
+    expect(getSideQuestionState().focusRequested).toBe(false);
+
+    startSideQuestionTurn('q1', 'r1');
+    resolveSideQuestion('r1', { success: true, response: 'a1' });
+    closeSideQuestion();
+    expect(openSideQuestion()).toBe(true);
+    expect(getSideQuestionState()).toMatchObject({
+      open: true,
+      turns: [{ question: 'q1', answer: 'a1', status: 'done' }],
+      focusRequested: true,
+    });
+    expect(window.sendToJava).not.toHaveBeenCalled();
+
+    bindSideQuestionSession(null);
+    expect(openSideQuestion()).toBe(false);
+  });
+
   it('keeps answers for the first ID of this transcript, never for a later ID', () => {
     advanceTranscriptIdentity();
     const scope = { supplierId: 'a', runtimeSessionEpoch: 'epoch' };
@@ -157,11 +181,12 @@ describe('side question store', () => {
     resolveSideQuestion('r1', { success: true, response: 'kept' });
     closeSideQuestion();
     bindSideQuestionSession(null);
-    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [], focusRequested: false });
     noteTranscriptSessionId('assigned-1');
     bindSideQuestionSession({ ...scope, sessionId: 'assigned-1' });
     expect(getSideQuestionState()).toEqual({
       open: false,
+      focusRequested: false,
       turns: [expect.objectContaining({ question: 'Before ID', answer: 'kept', status: 'done' })],
     });
     expect(getSideQuestionHistory()).toEqual([{ question: 'Before ID', response: 'kept' }]);
@@ -212,7 +237,7 @@ describe('side question store', () => {
     expect(getSideQuestionState().turns.map((turn) => turn.question)).toEqual(['Private', 'Follow up', 'Again?']);
     resolveSideQuestion(payload.requestId, { success: true, response: 'ok' });
     bindSideQuestionSession(null);
-    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [], focusRequested: false });
     expect(submitSideQuestion('no session')).toBe(false);
     expect(window.sendToJava).toHaveBeenCalledTimes(1);
   });
@@ -221,10 +246,11 @@ describe('side question store', () => {
     startSideQuestionTurn('q1', 'r1');
     resolveSideQuestion('r1', { success: true, response: 'a1' });
     bindSideQuestionSession(null);
-    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [], focusRequested: false });
     bindSideQuestionSession({ sessionId: 'A', runtimeSessionEpoch: 'epoch-A2', supplierId: 'p2' });
     expect(getSideQuestionState()).toEqual({
       open: false,
+      focusRequested: false,
       turns: [expect.objectContaining({ question: 'q1', answer: 'a1', status: 'done' })],
     });
   });
@@ -236,7 +262,7 @@ describe('side question store', () => {
     window.sendToJava = vi.fn();
 
     bindSideQuestionSession({ sessionId: 'B', runtimeSessionEpoch: 'epoch-B', supplierId: 'p1' });
-    expect(getSideQuestionState()).toEqual({ open: false, turns: [] });
+    expect(getSideQuestionState()).toEqual({ open: false, turns: [], focusRequested: false });
     expect(submitSideQuestion('B question')).toBe(true);
     const bPayload = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
     expect(bPayload).toMatchObject({ sessionId: 'B', history: [] });
@@ -272,6 +298,7 @@ describe('side question store', () => {
     closeSideQuestion();
     expect(getSideQuestionState()).toEqual({
       open: false,
+      focusRequested: false,
       turns: [expect.objectContaining({ question: 'q1', status: 'done', answer: 'a1' })],
     });
     expect(getSideQuestionHistory()).toEqual([{ question: 'q1', response: 'a1' }]);
@@ -286,19 +313,37 @@ describe('side question store', () => {
     expect(getSideQuestionState().turns.map((turn) => turn.question)).toEqual(['q1', 'q2']);
   });
 
-  it('cancels a pending turn when the panel closes and ignores its late answer', () => {
+  it('keeps a pending turn running when the panel closes and resolves it into the restored thread', () => {
     startSideQuestionTurn('q1', 'req-1');
     resolveSideQuestion('req-1', { success: true, response: 'a1' });
     startSideQuestionTurn('q2', 'req-2');
     closeSideQuestion();
-    expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"req-2"}');
+    expect(window.sendToJava).not.toHaveBeenCalled();
     expect(getSideQuestionState().open).toBe(false);
-    expect(getSideQuestionState().turns[1]).toMatchObject({
-      question: 'q2', status: 'error', code: 'side_question_cancelled',
-    });
-    resolveSideQuestion('req-2', { success: true, response: 'late' });
-    expect(getSideQuestionState().turns[1]).toMatchObject({ status: 'error', code: 'side_question_cancelled' });
-    expect(getSideQuestionHistory()).toEqual([{ question: 'q1', response: 'a1' }]);
+    expect(getSideQuestionState().turns[1]).toMatchObject({ question: 'q2', status: 'pending' });
+
+    resolveSideQuestion('req-2', { success: true, response: 'late answer' });
+    expect(getSideQuestionState().turns[1]).toMatchObject({ status: 'done', answer: 'late answer' });
+    expect(getSideQuestionHistory()).toEqual([
+      { question: 'q1', response: 'a1' },
+      { question: 'q2', response: 'late answer' },
+    ]);
+    expect(openSideQuestion()).toBe(true);
+    expect(getSideQuestionState()).toMatchObject({ open: true, focusRequested: true });
+  });
+
+  it('supersedes a pending side question when a new one is asked', () => {
+    startSideQuestionTurn('q1', 'r1');
+    startSideQuestionTurn('q2', 'r2');
+    expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"r1"}');
+    expect(getSideQuestionState().turns).toMatchObject([
+      { question: 'q1', status: 'error', code: 'side_question_superseded' },
+      { question: 'q2', status: 'pending' },
+    ]);
+    resolveSideQuestion('r1', { success: true, response: 'late' });
+    expect(getSideQuestionState().turns[0]).toMatchObject({ status: 'error', code: 'side_question_superseded' });
+    resolveSideQuestion('r2', { success: true, response: 'a2' });
+    expect(getSideQuestionHistory()).toEqual([{ question: 'q2', response: 'a2' }]);
   });
 
   it('clears the active session history from the panel without closing it', () => {
@@ -307,7 +352,7 @@ describe('side question store', () => {
     startSideQuestionTurn('q2', 'req-2');
     clearSideQuestionHistory();
     expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"req-2"}');
-    expect(getSideQuestionState()).toEqual({ open: true, turns: [] });
+    expect(getSideQuestionState()).toEqual({ open: true, turns: [], focusRequested: true });
     expect(getSideQuestionHistory()).toEqual([]);
     resolveSideQuestion('req-2', { success: true, response: 'late' });
     expect(getSideQuestionState().turns).toEqual([]);
