@@ -73,6 +73,38 @@ public class ClaudeMessageHandlerResultUsageTest {
         };
     }
 
+    /** A turn may stop at compaction before the next assistant starts. */
+    @Test
+    public void resultStampsLastAssistantWhenCompactionEndsTheTurn() throws Exception {
+        Message msg = newAssistantMessageWithUsage(37, 353);
+        this.state.addMessage(msg);
+        this.setCurrentAssistantMessage(msg);
+        this.handler.onMessage("system", """
+                {"type":"system","subtype":"compact_boundary"}
+                """);
+        this.handler.onMessage("result", """
+                {"type":"result","usage":{"output_tokens":4560}}
+                """);
+        assertTrue(msg.raw.has("turnUsage"));
+        assertEquals(4560, msg.raw.getAsJsonObject("turnUsage").get("output_tokens").getAsInt());
+    }
+
+    /** A subsequent turn ending without an assistant row must not stamp onto an earlier closed row. */
+    @Test
+    public void resultAfterStreamEndDoesNotStampPreviousTurnClosedAssistant() throws Exception {
+        Message msg = newAssistantMessageWithUsage(37, 353);
+        this.state.addMessage(msg);
+        this.setCurrentAssistantMessage(msg);
+        this.handler.onMessage("system", """
+                {"type":"system","subtype":"compact_boundary"}
+                """);
+        this.handler.onMessage("stream_end", "");
+        this.handler.onMessage("result", """
+                {"type":"result","usage":{"output_tokens":999}}
+                """);
+        assertTrue(!msg.raw.has("turnUsage"));
+    }
+
     @Test
     public void resultStampsTurnUsageOnAssistantMessage() throws Exception {
         Message msg = newAssistantMessageWithUsage(37, 353);

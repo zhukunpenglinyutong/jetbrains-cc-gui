@@ -102,13 +102,13 @@ public class MessageParser {
     }
 
     /** Whether this raw row carries the stats for a following summary. */
-    static boolean isCompactBoundaryRaw(JsonObject raw) {
+    public static boolean isCompactBoundaryRaw(JsonObject raw) {
         return raw != null && raw.get("subtype") instanceof JsonPrimitive subtype
                 && subtype.isString() && "compact_boundary".equals(subtype.getAsString());
     }
 
     /** Whether this raw row is a persisted compaction summary. */
-    static boolean isCompactSummaryRaw(JsonObject raw) {
+    public static boolean isCompactSummaryRaw(JsonObject raw) {
         return raw != null && raw.get("isCompactSummary") instanceof JsonPrimitive summary
                 && summary.isBoolean() && summary.getAsBoolean();
     }

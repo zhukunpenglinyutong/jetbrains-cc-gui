@@ -1117,9 +1117,10 @@ function assertSideQuestionRuntimeCompatible(runtime, requestContext) {
   const modelCompatible = !requestContext.modelId || requestedModel === runtimeModel;
   const compatible = runtimeSupplierRevision(runtime) === (requestContext.supplier?.revision || null)
     && modelCompatible
+    && runtime.currentEffort === (requestContext.options?.effort ?? null)
     && sameSettingSources(runtime.settingSources, requestContext.options?.settingSources);
   if (!compatible) {
-    const error = new Error('The active Claude turn is using a different supplier, model, or project trust setting. Wait for the turn to finish or stop it before asking a side question.');
+    const error = new Error('The active Claude turn is using different settings. Wait for the turn to finish or stop it before asking a side question.');
     error.code = 'side_question_runtime_busy';
     throw error;
   }

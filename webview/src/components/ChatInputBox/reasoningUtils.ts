@@ -165,6 +165,18 @@ export function claudeEffortSupport(selectedModel?: string): 'enabled' | 'disabl
   return configured || capabilities || EFFORT_SUPPORTED_CLAUDE_MODELS.has(id) ? 'enabled' : 'unknown';
 }
 
+export function reasoningEffortPayload(provider: string, model?: string, effort?: ReasoningEffort) {
+  // Gemini encodes the tier in the model slug. Claude omission inherits the
+  // session preference, so an explicit per-turn disable must survive the bridge.
+  if (provider === 'gemini') return {};
+  if (provider === 'claude') {
+    const support = claudeEffortSupport(model);
+    if (support === 'disabled') return { reasoningEffort: 'disabled' };
+    if (support === 'unknown') return {};
+  }
+  return { reasoningEffort: effort };
+}
+
 export function claudeModelAllowsEffort(selectedModel?: string): boolean {
   return claudeEffortSupport(selectedModel) === 'enabled';
 }

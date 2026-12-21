@@ -718,6 +718,11 @@
     overflow-wrap: break-word;
 }
 
+/* Resolve hard breaks and nested prose independently, including mixed table cells. */
+.markdown-content :is(p, h1, h2, h3, h4, h5, h6, li, th, td) {
+    unicode-bidi: plaintext;
+}
+
 .markdown-content p {
     margin-bottom: 10px;
     word-wrap: break-word;
@@ -964,12 +969,13 @@
 
 .markdown-content ul, .markdown-content ol {
     margin: 10px 0;
-    /* Logical side: RTL lists put their markers on the right, so the gutter must follow. */
-    padding-inline-start: 24px;
+    padding-inline: 0;
     max-width: 100%;
 }
 
 .markdown-content li {
+    /* Each item needs marker space on its own start side in a mixed list. */
+    margin-inline-start: 24px;
     margin-bottom: 4px;
     word-wrap: break-word;
     overflow-wrap: break-word;

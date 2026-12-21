@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { changelogPages as pages, type ChangelogPage } from '../version/loadChangelog';
 import type { ChangelogEntry } from '../version/changelog';
 import { openBrowser, GITHUB_REPO_URL } from '../utils/bridge';
+
 interface ChangelogDialogProps {
   isOpen: boolean;
   onClose: () => void;
-  entries: ChangelogEntry[];
+  entries?: ChangelogPage[];
   initialPage?: number;
 }
 
@@ -22,8 +24,7 @@ function prefersChineseChangelog(language: string | undefined): boolean {
  * Resolve content to display. Shows both EN and ZH when both exist,
  * ordered by the active UI language (Chinese first for zh / zh-TW).
  */
-function resolveContent(entry: ChangelogEntry, language?: string): string[] {
-  const { en, zh } = entry.content;
+function resolveContent({ en, zh }: ChangelogEntry['content'], language?: string): string[] {
   const parts: string[] = [];
   if (prefersChineseChangelog(language)) {
     if (zh) parts.push(zh);
@@ -126,21 +127,87 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-const ChangelogDialog = ({ isOpen, onClose, entries, initialPage = 0 }: ChangelogDialogProps) => {
-  const { t, i18n } = useTranslation();
-  const [currentPage, setCurrentPage] = useState(initialPage);
+// Keep list items intact and avoid parsing or laying out both languages on the first frame.
+const LINES_PER_BATCH = 6;
 
-  // Reset page when dialog opens
-  useEffect(() => {
-    if (isOpen) {
-      setCurrentPage(initialPage);
+const ChangelogBlock = memo(function ChangelogBlock({ text }: { text: string }) {
+  return <div className="changelog-content" dangerouslySetInnerHTML={{ __html: renderChangelogMarkdown(text) }} />;
+});
+
+function ChangelogText({ content, language }: { content: ChangelogEntry['content']; language: string }) {
+  const blocks = useMemo(() => resolveContent(content, language).flatMap((part, index) => {
+    const lines = part.split('\n');
+    const result = [];
+    for (let i = 0; i < lines.length; i += LINES_PER_BATCH) {
+      result.push({ text: lines.slice(i, i + LINES_PER_BATCH).join('\n'), divider: index > 0 && i === 0 });
     }
-  }, [isOpen, initialPage]);
+    return result;
+  }), [content, language]);
+  const [visible, setVisible] = useState(1);
+  const sentinel = useRef<HTMLDivElement>(null);
+  // Short bilingual notes fit in two blocks and need no observer.
+  const hasMore = blocks.length > 2 && visible < blocks.length && typeof IntersectionObserver !== 'undefined';
+
+  useEffect(() => {
+    const target = sentinel.current;
+    if (!target) return;
+    // Recheck after each append, including when short notes don't fill the viewport yet.
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setVisible(visible + 1);
+    }, { root: target.parentElement, rootMargin: '0px 0px 300px' });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [visible, hasMore]);
+
+  return (
+    <div className="changelog-body">
+      {(hasMore ? blocks.slice(0, visible) : blocks).map(({ text, divider }, idx) => (
+        <div key={idx}>
+          {divider && <hr className="changelog-divider" />}
+          <ChangelogBlock text={text} />
+        </div>
+      ))}
+      {hasMore && <div ref={sentinel} aria-hidden="true" />}
+    </div>
+  );
+}
+
+function ChangelogBody({ content }: Pick<ChangelogPage, 'content'>) {
+  const { t, i18n } = useTranslation();
+  const [loaded, setLoaded] = useState<ChangelogEntry['content'] | 'error'>();
+  const value = typeof content === 'function' ? loaded : content;
+
+  useEffect(() => {
+    if (typeof content !== 'function' || value) return;
+    let active = true;
+    content().then(
+      value => { if (active) setLoaded(value); },
+      () => { if (active) setLoaded('error'); },
+    );
+    return () => { active = false; };
+  }, [content, value]);
+
+  if (!value) return <div className="changelog-body" role="status">{t('common.loading')}</div>;
+  if (value === 'error') {
+    return (
+      <div className="changelog-body" role="alert">
+        {t('chat.loadingFailed')}
+        <button className="changelog-nav-btn" onClick={() => setLoaded(undefined)}>
+          {t('chat.refresh')}
+        </button>
+      </div>
+    );
+  }
+
+  return <ChangelogText key={i18n.language} content={value} language={i18n.language} />;
+}
+
+function OpenChangelog({ onClose, entries, initialPage }: Required<Omit<ChangelogDialogProps, 'isOpen'>>) {
+  const { t } = useTranslation();
+  const [currentPage, setCurrentPage] = useState(initialPage);
 
   // Keyboard navigation
   useEffect(() => {
-    if (!isOpen) return;
-
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -153,7 +220,7 @@ const ChangelogDialog = ({ isOpen, onClose, entries, initialPage = 0 }: Changelo
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, entries.length, onClose]);
+  }, [entries.length, onClose]);
 
   const handlePrev = useCallback(() => {
     setCurrentPage(prev => Math.max(0, prev - 1));
@@ -163,10 +230,8 @@ const ChangelogDialog = ({ isOpen, onClose, entries, initialPage = 0 }: Changelo
     setCurrentPage(prev => Math.min(entries.length - 1, prev + 1));
   }, [entries.length]);
 
-  if (!isOpen || entries.length === 0) return null;
-
   const entry = entries[currentPage];
-  const contentParts = resolveContent(entry, i18n.language);
+  if (!entry) return null;
   const totalPages = entries.length;
   const hasPrev = currentPage > 0;
   const hasNext = currentPage < totalPages - 1;
@@ -202,18 +267,8 @@ const ChangelogDialog = ({ isOpen, onClose, entries, initialPage = 0 }: Changelo
           </button>
         </div>
 
-        {/* Body */}
-        <div className="changelog-body">
-          {contentParts.map((part, idx) => (
-            <div key={idx}>
-              {idx > 0 && <hr className="changelog-divider" />}
-              <div
-                className="changelog-content"
-                dangerouslySetInnerHTML={{ __html: renderChangelogMarkdown(part) }}
-              />
-            </div>
-          ))}
-        </div>
+        {/* Remount the scroll container and isolate pending reads on every page change. */}
+        <ChangelogBody key={currentPage} content={entry.content} />
 
         {/* Footer with pagination */}
         <div className="changelog-footer">
@@ -257,6 +312,13 @@ const ChangelogDialog = ({ isOpen, onClose, entries, initialPage = 0 }: Changelo
       </div>
     </div>
   );
-};
+}
+
+const ChangelogDialog = memo(function ChangelogDialog({
+  isOpen, onClose, entries = pages, initialPage = 0,
+}: ChangelogDialogProps) {
+  if (!isOpen || !entries.length) return null;
+  return <OpenChangelog key={initialPage} onClose={onClose} entries={entries} initialPage={initialPage} />;
+});
 
 export default ChangelogDialog;

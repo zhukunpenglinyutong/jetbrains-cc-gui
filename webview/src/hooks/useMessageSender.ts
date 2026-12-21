@@ -16,10 +16,10 @@ import {
   OMP_APPROVAL_DEFAULT,
   apply1MContextSuffix,
 } from '../components/ChatInputBox/types';
-import { claudeEffortSupport, getAvailableReasoningLevels, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
+import { getAvailableReasoningLevels, reasoningEffortPayload, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
 import type { Attachment, ChatInputBoxHandle, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent, CodexFastMode } from '../components/ChatInputBox/types';
+import { isOversizedReview, messageText } from '../utils/claudeMessageText';
 import { expandQuoteTokens, restoreQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
-import { encodeReviewMessage, parseReviewMessage } from '../utils/markdownReviewMessage';
 import type { ViewMode } from './useModelProviderState';
 import { codexRequiresManualFileReview } from './modelProviderStateHelpers';
 import { parseCodexCommand } from './codexCommandDispatcher';
@@ -43,6 +43,8 @@ export const CODEX_REVIEW_COMMANDS = new Set(['/review']);
 
 // Hoisted regex to avoid creating new RegExp on every call
 const WHITESPACE_REGEX = /\s+/;
+// Mirrors SessionHandler.MAX_STEER_TEXT_CHARS. Ordinary turns have a separate limit.
+const MAX_STEER_TEXT_CHARS = 200_000;
 
 /** Whether `/context` is answered by the plugin itself. OMP has a `/context` of its own. */
 export function isLocalContextCommand(text: string, provider: string): boolean {
@@ -55,18 +57,6 @@ function createContextUsageRequestId(): string {
     return crypto.randomUUID();
   }
   return `context-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function effortPayload(provider: string, model: string, effort: ReasoningEffort | undefined) {
-  // Gemini encodes the tier in the model slug. Claude omission inherits the
-  // session preference, so an explicit per-turn disable must survive the bridge.
-  if (provider === 'gemini') return {};
-  if (provider === 'claude') {
-    const support = claudeEffortSupport(model);
-    if (support === 'disabled') return { reasoningEffort: 'disabled' };
-    if (support === 'unknown') return {};
-  }
-  return { reasoningEffort: effort };
 }
 
 /**
@@ -445,7 +435,7 @@ export function useMessageSender({
         ? reasoningEffort
         : resolveCurrentReasoningLevel(reasoningEffort,
           getAvailableReasoningLevels(currentProvider, selectedModel, undefined, codexEfforts))?.id;
-    const reasoningEffortPayload = effortPayload(currentProvider, selectedModel, effectiveEffort);
+    const effortPayload = reasoningEffortPayload(currentProvider, selectedModel, effectiveEffort);
     // A reloaded page can still display the initial HTML value before Java
     // replays its settings. Omit the switch so that send uses the current tab value.
     const awaitingTabRecovery = window.__CCGUI_RECOVERY_RELOAD__ === true
@@ -461,7 +451,7 @@ export function useMessageSender({
         fileTags: fileTagsInfo,
         permissionMode: effectivePermissionMode,
         clientMessageId,
-        ...reasoningEffortPayload,
+        ...effortPayload,
         ...(currentProvider === 'claude' ? { claudeUltracode } : {}),
         ...(currentProvider === 'gemini' && !awaitingTabRecovery ? { geminiSandbox } : {}),
         ...(currentProvider === 'dsh' ? { dshPreset: dshPreset || '' } : {}),
@@ -500,9 +490,11 @@ export function useMessageSender({
   ): MessageDispatchResult => {
     if (getSessionTransitionPending() || (currentProvider === 'codex' && isCodexModelSwitchPending())) return 'blocked';
     // Expand inline quote chips (tokens) into their full Markdown blockquotes.
-    const review = parseReviewMessage(content);
-    const text = review ? encodeReviewMessage(review.batches, expandQuoteTokens(review.userText))
-      : expandQuoteTokens(content).replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const text = messageText(content, currentProvider === 'claude' ? fileReferences : undefined);
+    if (isOversizedReview(text)) {
+      addToast(t('markdownReview.tooLarge'), 'warning');
+      return 'blocked';
+    }
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 
     if (!text && !hasAttachments) return 'handled';
@@ -660,9 +652,11 @@ export function useMessageSender({
     // tokens are expanded or the quote text becomes an empty string (R2-4).
     restoreQuotes(item.quotes);
     // Same text construction as executeMessage (see above).
-    const review = parseReviewMessage(item.content);
-    const text = review ? encodeReviewMessage(review.batches, expandQuoteTokens(review.userText))
-      : expandQuoteTokens(item.content).replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const text = messageText(item.content, item.fileReferences);
+    if (text.length > MAX_STEER_TEXT_CHARS) {
+      addToast(t('chat.steer.rejected.message_too_large'), 'warning');
+      return 'blocked';
+    }
     const attachments = item.attachments;
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 

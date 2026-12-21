@@ -16,6 +16,7 @@ import {
   preserveLatestMessagesOnShrink,
   preserveMessageIdentity,
   preserveStreamingAssistantContent,
+  reconcileCompactionRows,
   sliceBackendPrefix,
   stripDuplicateTrailingToolMessages,
   stripUuidFromRaw,
@@ -1292,6 +1293,229 @@ describe('preserveStreamingAssistantContent', () => {
 });
 
 describe('preserveLatestMessagesOnShrink', () => {
+  it.each(['uuid', 'clientMessageId', 'text'])('keeps repeated prompts distinct across a compacted replay by %s', key => {
+    const prompt = (id: string) => makeUserMsg('continue', key === 'text' ? {} : { raw: { [key]: id } });
+    const first = prompt('first');
+    const second = prompt('second');
+    const closed = makeAssistantMsg('before', { __turnId: 2, __compactClosed: true });
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const live = makeAssistantMsg('after', { __turnId: 2, isStreaming: true });
+    const local = [first, makeAssistantMsg('old'), second, closed, boundary, live];
+    const correction = [prompt('first'), makeAssistantMsg('old', { raw: { uuid: 'persisted' } })];
+    expect(reconcileCompactionRows(local, correction, 2).rows).toEqual([...correction, ...local.slice(2)]);
+    expect(reconcileCompactionRows(local, [first], 2).rows).toEqual(local);
+  });
+
+  it('does not graft an old compacted answer onto an unrelated prompt with the same text', () => {
+    const first = makeUserMsg('continue', { raw: { uuid: 'old' } });
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const local = [first, makeAssistantMsg('before'), boundary, makeAssistantMsg('after', { __turnId: 2 })];
+    const other = [makeUserMsg('continue', { raw: { uuid: 'other' } }), makeAssistantMsg('new')];
+    expect(reconcileCompactionRows(local, other, 2).rows).toEqual(other);
+    expect(preserveLatestMessagesOnShrink(local, other, 'claude')).toEqual(other);
+  });
+
+  it('never copies a previous turn after an unnumbered compaction marker in a new prompt', () => {
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const previous = [makeUserMsg('Old'), boundary, makeAssistantMsg('Old answer', { __turnId: 1 })];
+    const incoming = [...previous, makeUserMsg('Next'), boundary];
+    expect(reconcileCompactionRows(previous, incoming, 2).rows).toEqual(incoming);
+  });
+
+  it('does not attach a continuation to a different closed record with the same text', () => {
+    const question = makeUserMsg('Check');
+    const saved = makeAssistantMsg('same', { raw: { uuid: 'original' }, __turnId: 2, __compactClosed: true });
+    const prev = [question, saved, makeAssistantMsg('after', { __turnId: 2 })];
+    const other = makeAssistantMsg('same', { raw: { uuid: 'other' } });
+    const incoming = [question, other, makeMsg('system', '', { raw: { subtype: 'compact_boundary' } })];
+    expect(preserveLatestMessagesOnShrink(prev, incoming, 'claude')).toEqual(incoming);
+    expect(reconcileCompactionRows(prev, incoming, 2).rows).toMatchObject(incoming);
+  });
+
+  it('rejects conflicting boundary UUIDs even when both summaries lack UUIDs', () => {
+    const question = makeUserMsg('Check');
+    const before = makeAssistantMsg('before');
+    const summary = makeUserMsg('summary', { raw: { isCompactSummary: true } });
+    const after = makeAssistantMsg('after', { __turnId: 2, __compactClosed: true });
+    const cut1 = makeMsg('system', '', { raw: { subtype: 'compact_boundary', uuid: 'cut-1' } });
+    const cut2 = makeMsg('system', '', { raw: { subtype: 'compact_boundary', uuid: 'cut-2' } });
+    const prev = [question, before, cut1, summary, after];
+    const incoming = [question, before, cut2, summary];
+    expect(preserveLatestMessagesOnShrink(prev, incoming, 'claude')).toEqual(incoming);
+    expect(reconcileCompactionRows(prev, incoming, 2).rows).toMatchObject([
+      question,
+      { ...before, __compactClosed: true, __turnId: 2, isStreaming: false },
+      cut2,
+      summary,
+    ]);
+  });
+
+  it('keeps an open continuation when a marker arrives or a later marker is missing', () => {
+    const question = makeUserMsg('Check');
+    const first = makeAssistantMsg('before', { __turnId: 2, __compactClosed: true });
+    const middle = makeAssistantMsg('middle', { __turnId: 2, __compactClosed: true });
+    const live = makeAssistantMsg('after', { __turnId: 2, isStreaming: true });
+    const boundary1 = makeMsg('system', '', { raw: { subtype: 'compact_boundary', uuid: 'b1' } });
+    const boundary2 = makeMsg('system', '', { raw: { subtype: 'compact_boundary', uuid: 'b2' } });
+    const summary = makeUserMsg('summary', { raw: { isCompactSummary: true } });
+    expect(reconcileCompactionRows([question, first, live], [question, first, boundary1, summary], 2).rows)
+      .toEqual([question, first, boundary1, summary, live]);
+    expect(reconcileCompactionRows(
+      [question, first, boundary1, summary, middle, boundary2, live],
+      [question, first, boundary1, summary, middle],
+      2,
+    ).rows).toEqual([question, first, boundary1, summary, middle, boundary2, live]);
+  });
+
+  it('does not stamp a new turn id onto an older compacted turn before the optimistic prompt arrives', () => {
+    const oldQuestion = makeUserMsg('Old');
+    const oldBefore = makeAssistantMsg('old before');
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const oldAfter = makeAssistantMsg('old after');
+    const pending = makeUserMsg('Next', { isOptimistic: true });
+    const staleSnapshot = [oldQuestion, oldBefore, boundary, oldAfter];
+    expect(reconcileCompactionRows([...staleSnapshot, pending], staleSnapshot, 2)).toEqual({
+      rows: staleSnapshot,
+      afterCompaction: false,
+    });
+
+    const olderSameText = makeUserMsg('Continue', { raw: { clientMessageId: 'old-send' } });
+    const summarySameText = makeUserMsg('Continue', { raw: { isCompactSummary: true } });
+    const pendingSameText = makeUserMsg('Continue', { isOptimistic: true, raw: { clientMessageId: 'new-send' } });
+    const olderWithSummary = [olderSameText, oldBefore, boundary, summarySameText, oldAfter];
+    expect(reconcileCompactionRows([...olderWithSummary, pendingSameText], olderWithSummary, 2)).toEqual({
+      rows: olderWithSummary,
+      afterCompaction: false,
+    });
+  });
+
+  it('aligns both sides of a cut even when the split prefix has more rows than the local transcript', () => {
+    const question = makeUserMsg('Check');
+    const a = makeAssistantMsg('A', { raw: { uuid: 'a' } });
+    const split = [question, a, makeAssistantMsg('B'), makeAssistantMsg('C')];
+    const joined = [question, { ...a, content: 'ABC' }];
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary', uuid: 'cut' } });
+    const summary = makeUserMsg('summary', { raw: { isCompactSummary: true, uuid: 'summary' } });
+    const tail = [boundary, summary, makeAssistantMsg('ABC', { raw: { uuid: 'final' } })];
+    expect(preserveLatestMessagesOnShrink([...split, ...tail], joined, 'claude')).toEqual([...joined, ...tail]);
+    for (const length of [0, 1, 2]) {
+      const prefix = [...split, ...tail.slice(0, length)];
+      expect(preserveLatestMessagesOnShrink([...joined, ...tail], prefix, 'claude')).toEqual([...split, ...tail]);
+    }
+    const later = [makeUserMsg('Next'), makeAssistantMsg('Done')];
+    expect(preserveLatestMessagesOnShrink([...joined, ...tail, ...later], [...split, ...tail], 'claude'))
+      .toEqual([...split, ...tail, ...later]);
+    const withoutSummary = [...joined, boundary, tail[2]];
+    expect(preserveLatestMessagesOnShrink(withoutSummary, [...joined, boundary, summary], 'claude'))
+      .toEqual([...joined, ...tail]);
+    const differentCut = makeMsg('system', '', { raw: { subtype: 'compact_boundary', uuid: 'other' } });
+    expect(preserveLatestMessagesOnShrink(withoutSummary, [...joined, differentCut, summary], 'claude'))
+      .toEqual([...joined, differentCut, summary]);
+  });
+
+  it('keeps an unstamped history continuation when replay stops at or just before the boundary', () => {
+    const rows = [makeUserMsg('question'), makeAssistantMsg('ok'),
+      makeMsg('system', '', { raw: { subtype: 'compact_boundary' } }), makeAssistantMsg('ok')];
+    for (const count of [2, 3]) {
+      expect(preserveLatestMessagesOnShrink(rows, rows.slice(0, count), 'claude')).toEqual(rows);
+    }
+  });
+
+  it('keeps a repeated reply after a compaction missing from the snapshot', () => {
+    const before = makeAssistantMsg('ok', { __turnId: 7, __compactClosed: true });
+    const after = makeAssistantMsg('ok', { __turnId: 7 });
+    const prefix = [makeUserMsg('question'), before];
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const summary = makeUserMsg('summary', { raw: { isCompactSummary: true } });
+    for (const row of [boundary, summary]) {
+      const prev = [...prefix, row, after];
+      expect(preserveLatestMessagesOnShrink(prev, prefix, 'claude')).toEqual(prev);
+    }
+    const prevWithoutBoundaryRow = [...prefix, after];
+    expect(preserveLatestMessagesOnShrink(prevWithoutBoundaryRow, prefix, 'claude')).toEqual(prevWithoutBoundaryRow);
+
+    const snapshot = [makeUserMsg('question'), makeAssistantMsg('ok')];
+    const prev = [makeUserMsg('question'), makeAssistantMsg('older'), before, boundary, after];
+    expect(preserveLatestMessagesOnShrink(prev, snapshot, 'claude')).toEqual([...snapshot, before, boundary, after]);
+
+    // When the snapshot lacks __compactClosed and prev lacks the marker row, the closed
+    // segment matched by compactEnd must still stay isolated from the continuation.
+    expect(preserveLatestMessagesOnShrink([makeUserMsg('question'), before, after], snapshot, 'claude'))
+      .toEqual([...snapshot, after]);
+
+    // Same isolation when the closed pre-compaction segment carries a non-text block and no UUID.
+    const toolBlocks = [{ type: 'tool_use' as const, id: 'call-1', name: 'Bash', input: {} }, { type: 'text' as const, text: 'ok' }];
+    const closedWithTool = makeAssistantMsg('ok', { __turnId: 7, __compactClosed: true, raw: { message: { content: toolBlocks } } });
+    const snapshotWithTool = [makeUserMsg('question'), makeAssistantMsg('ok', { raw: { message: { content: toolBlocks } } })];
+    expect(preserveLatestMessagesOnShrink([makeUserMsg('question'), closedWithTool, after], snapshotWithTool, 'claude'))
+      .toEqual([...snapshotWithTool, after]);
+
+    // A JSON-parsed tool_result inside a UUID-less closed segment must still match structurally.
+    const toolResult = makeUserMsg('[tool_result]', {
+      raw: { message: { content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'done' }] } },
+    });
+    const clonedToolResult = JSON.parse(JSON.stringify(toolResult)) as ClaudeMessage;
+    const openToolCall = makeAssistantMsg('', {
+      __turnId: 7,
+      raw: { message: { content: [{ type: 'tool_use', id: 'call-1', name: 'Bash', input: {} }] } },
+    });
+    const closedToolCall = { ...openToolCall, __compactClosed: true };
+    const snapshotWithToolResult = [
+      makeUserMsg('question'),
+      makeAssistantMsg('', { raw: { message: { content: [{ type: 'tool_use', id: 'call-1', name: 'Bash', input: {} }] } } }),
+      clonedToolResult,
+      makeAssistantMsg('ok', { raw: { message: { content: toolBlocks } } }),
+    ];
+    expect(preserveLatestMessagesOnShrink(
+      [makeUserMsg('question'), openToolCall, toolResult, closedWithTool, after],
+      snapshotWithToolResult,
+      'claude',
+    )).toEqual([...snapshotWithToolResult, after]);
+
+    // A closed segment ending with a trailing tool_result still separates the next assistant.
+    const localQuestion = makeUserMsg('question', { timestamp: '2024-01-01T00:00:00.000Z' });
+    const snapshotQuestion = makeUserMsg('question', { timestamp: '2024-01-01T00:00:00.001Z' });
+    expect(preserveLatestMessagesOnShrink(
+      [localQuestion, closedToolCall, toolResult, after],
+      [snapshotQuestion, closedToolCall, clonedToolResult],
+      'claude',
+    )).toEqual([snapshotQuestion, closedToolCall, clonedToolResult, after]);
+  });
+
+  it('retains intermediate tool_result rows when restoring a same-segment continuation', () => {
+    const question = makeUserMsg('Check');
+    const closed = makeAssistantMsg('before', { __turnId: 2, __compactClosed: true });
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary', uuid: 'b1' } });
+    const summary = makeUserMsg('summary', { raw: { isCompactSummary: true } });
+    const toolCall = makeAssistantMsg('', {
+      __turnId: 2,
+      raw: { message: { content: [{ type: 'tool_use', id: 'call-1', name: 'Bash', input: {} }] } },
+    });
+    const toolResult = (id: string) => makeUserMsg('[tool_result]', {
+      raw: { message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'done' }] } },
+    });
+    const live = makeAssistantMsg('after', { __turnId: 2, isStreaming: true });
+    const result1 = toolResult('call-1');
+    const result2 = toolResult('call-2');
+
+    const otherTool = [question, closed, boundary, summary, { ...toolCall, __turnId: undefined }, result2];
+    expect(preserveLatestMessagesOnShrink(
+      [question, closed, boundary, summary, toolCall, result1, live], otherTool, 'claude',
+    )).toEqual(otherTool);
+
+    expect(reconcileCompactionRows(
+      [question, closed, boundary, summary, toolCall, result1, live],
+      [question, closed, boundary, summary, toolCall],
+      2,
+    ).rows).toEqual([question, closed, boundary, summary, toolCall, result1, live]);
+
+    expect(reconcileCompactionRows(
+      [question, closed, boundary, summary, toolCall, result1, result2, live],
+      [question, closed, boundary, summary, toolCall, result1],
+      2,
+    ).rows).toEqual([question, closed, boundary, summary, toolCall, result1, result2, live]);
+  });
+
   it('preserves shrink tail when list shrinks for codex', () => {
     const oldAssistant = makeAssistantMsg('old response');
     const optimistic = makeUserMsg('new question', { isOptimistic: true });
@@ -1649,6 +1873,61 @@ describe('ensureStreamingAssistantInList', () => {
     const { list, streamingIndex } = ensureStreamingAssistantInList(prev, result, false, 0);
     expect(list).toBe(result);
     expect(streamingIndex).toBe(-1);
+  });
+
+  it('does not re-append a shifted empty placeholder or closed row when compaction appears', () => {
+    const question = makeUserMsg('q');
+    const steerBubble = makeUserMsg('steer', { steered: true, steerId: 's1' });
+    const boundary = makeMsg('system', '', { raw: { subtype: 'compact_boundary' } });
+    const emptyPlaceholder = makeAssistantMsg('', { __turnId: 4, isStreaming: true });
+    expect(ensureStreamingAssistantInList(
+      [question, steerBubble, emptyPlaceholder],
+      [question, boundary],
+      true,
+      4,
+    ).list).toEqual([question, boundary]);
+
+    const blocks = [{ type: 'text' as const, text: 'before' }];
+    const liveBefore = makeAssistantMsg('before', { __turnId: 4, isStreaming: true, raw: { message: { content: blocks } } });
+    const closedBefore = { ...liveBefore, isStreaming: false, __compactClosed: true };
+    const compacted = [question, closedBefore, boundary];
+    expect(ensureStreamingAssistantInList(
+      [question, steerBubble, liveBefore],
+      compacted,
+      true,
+      4,
+    ).list).toBe(compacted);
+
+    // A second compaction with shifted indexes (steer bubble removed) must not re-append the closed middle row.
+    const boundary2 = makeMsg('system', '', { raw: { subtype: 'compact_boundary', uuid: 'b2' } });
+    const middleBlocks = [{ type: 'text' as const, text: 'middle' }];
+    const liveMiddle = makeAssistantMsg('middle', {
+      __turnId: 4,
+      isStreaming: true,
+      raw: { uuid: 'mid-1', message: { content: middleBlocks } },
+    });
+    const closedMiddle = { ...liveMiddle, isStreaming: false, __compactClosed: true };
+    const secondCompacted = [question, closedBefore, boundary, closedMiddle, boundary2];
+    expect(ensureStreamingAssistantInList(
+      [question, steerBubble, closedBefore, boundary, liveMiddle],
+      secondCompacted,
+      true,
+      4,
+    ).list).toBe(secondCompacted);
+
+    // A different closed row shifted into slot i must not suppress a genuinely live continuation.
+    const liveAfter = makeAssistantMsg('after', {
+      __turnId: 4,
+      isStreaming: true,
+      raw: { uuid: 'after-1', message: { content: [{ type: 'text', text: 'after' }] } },
+    });
+    const withoutLiveAfter = [question, closedBefore, boundary, closedMiddle, boundary2];
+    expect(ensureStreamingAssistantInList(
+      [question, closedBefore, boundary, liveAfter],
+      withoutLiveAfter,
+      true,
+      4,
+    ).list).toEqual([...withoutLiveAfter, liveAfter]);
   });
 });
 

@@ -29,6 +29,7 @@ import {
   thinkingEnabled,
 } from './message-service.js';
 import { compareSemver, parseSemver } from './agy-binary-verifier.js';
+import { applyAgyNoAutoUpdate } from './agy-env.js';
 import {
   beginStream,
   emitJsonStringMarker,
@@ -382,7 +383,7 @@ export function createAgyAcpTurnHandler({
 // =============================================================================
 
 async function supportsAcp(bin, cwd, signal) {
-  const env = { ...process.env };
+  const env = applyAgyNoAutoUpdate(process.env);
   enrichPathWithBinDirs(env, commonCliBinDirs(env.HOME || env.USERPROFILE || homedir()));
   const invocation = resolveCliSpawn(bin, ['--version'], { cwd, env, signal, timeout: 3000, windowsHide: true });
   try {
@@ -435,7 +436,7 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
     bin,
     extraArgs: modeSpec.spawnArgs,
     cwd: workCwd,
-    env: process.env,
+    env: applyAgyNoAutoUpdate(process.env),
     onStderr: (chunk) => {
       const text = String(chunk || '').trim();
       if (text) console.error('[GEMINI-ACP]', text.slice(0, 400));

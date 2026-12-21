@@ -247,38 +247,27 @@ public class SessionCallbackAdapterStreamEndTest {
         assertEquals("onStreamEnd:77", jsTarget.calls.get(0));
     }
 
-    /**
-     * Regression: block boundaries now fire mid-response (one per content-block
-     * edge), so deltas still buffered in the delta throttlers when onBlockReset
-     * runs belong to the ending block. The adapter must flush them to the
-     * frontend BEFORE resetting; a bare reset() silently drops the buffered tail
-     * and forces the frontend onto updateMessages snapshot rendering (visible as
-     * thinking text jumping in chunks instead of streaming).
-     *
-     * <p>Exercised through the real SessionCallbackAdapter with test-friendly
-     * collaborators; the throttlers' default constructor flushes synchronously
-     * via flushNow(), and the ordered webview target records the callbacks directly.
-     */
+    /** Both boundaries flush pending deltas, but only a block reset keeps the current row open. */
     @Test
-    public void blockResetFlushesBufferedDeltasBeforeClearing() throws Exception {
+    public void boundariesFlushDeltasBeforeResetting() {
         RecordingJsTarget jsTarget = new RecordingJsTarget();
-        SessionCallbackAdapter adapter = new SessionCallbackAdapter(
-                null,
-                jsTarget,
-                null,
-                () -> true,
-                null
-        );
+        SessionCallbackAdapter adapter = new SessionCallbackAdapter(null, jsTarget, null, () -> true, null);
+        try {
+            this.assertFlushBeforeBoundary(adapter, jsTarget, adapter::onBlockReset, "onBlockReset");
+            this.assertFlushBeforeBoundary(adapter, jsTarget, adapter::onCompactionBoundary, "onCompactionBoundary");
+        } finally {
+            adapter.dispose();
+        }
+    }
 
-        // Deltas arrive and sit in the throttlers' 33ms window...
+    private void assertFlushBeforeBoundary(SessionCallbackAdapter adapter, RecordingJsTarget target, Runnable boundary, String event) {
+        target.calls.clear();
         adapter.onContentDelta("text-tail");
         adapter.onThinkingDelta("thinking-tail");
-
-        adapter.onBlockReset();
-
-        assertTrue(jsTarget.calls.contains("onContentDelta:text-tail"));
-        assertTrue(jsTarget.calls.contains("onThinkingDelta:thinking-tail"));
-        adapter.deactivate();
+        boundary.run();
+        assertTrue(target.calls.contains("onContentDelta:text-tail"));
+        assertTrue(target.calls.contains("onThinkingDelta:thinking-tail"));
+        assertEquals(event, target.calls.get(target.calls.size() - 1));
     }
 
     /** Recovery preserves a block reset until the next text or thinking delta arrives. */
@@ -290,6 +279,9 @@ public class SessionCallbackAdapterStreamEndTest {
             assertFalse(adapter.flushPendingDeltasForReplay());
             adapter.onBlockReset();
             assertTrue(adapter.flushPendingDeltasForReplay());
+            adapter.onCompactionBoundary();
+            assertFalse(adapter.flushPendingDeltasForReplay());
+            adapter.onBlockReset();
             adapter.onThinkingDelta("next segment");
             assertFalse(adapter.flushPendingDeltasForReplay());
             adapter.onThinkingStatusChanged(true);

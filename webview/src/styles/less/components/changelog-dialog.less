@@ -11,7 +11,6 @@
   align-items: center;
   justify-content: center;
   z-index: 1200;
-  animation: fadeIn 0.2s ease-out;
 }
 
 .changelog-dialog {
@@ -21,10 +20,10 @@
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
   width: 90%;
   max-width: 520px;
-  max-height: 80vh;
+  // Keep the footer in place as notes load or more sections become visible.
+  height: 80vh;
   display: flex;
   flex-direction: column;
-  animation: slideIn 0.2s ease-out;
   overflow: hidden;
 }
 
@@ -97,6 +96,14 @@
   overflow-y: auto;
   padding: 16px 20px;
   min-height: 0;
+
+  &[role="status"], &[role="alert"] {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: var(--text-secondary);
+  }
 }
 
 .changelog-date {

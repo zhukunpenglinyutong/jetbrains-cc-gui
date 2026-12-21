@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { perfTimer } from '../../../utils/debug.js';
+import { resolveFileTarget } from '../utils/fileReferences';
+import type { FileTagSpan } from '../types';
 import { makeQuoteToken } from '../utils/quoteRegistry.js';
 
 interface TextContentCache {
@@ -13,7 +15,7 @@ interface UseTextContentOptions {
 
 interface UseTextContentReturn {
   /** Get text content from editable element (with cache optimization) */
-  getTextContent: () => string;
+  getTextContent: (resolveFiles?: boolean, spans?: FileTagSpan[]) => string;
   /** Invalidate cache to force fresh content read */
   invalidateCache: () => void;
 }
@@ -65,7 +67,7 @@ export function useTextContent({
    * - Uses array + join instead of string concatenation (O(n) vs O(n²))
    * - Tracks last character type to avoid repeated string operations
    */
-  const getTextContent = useCallback((): string => {
+  const getTextContent = useCallback((resolveFiles = false, spans?: FileTagSpan[]): string => {
     const timer = perfTimer('getTextContent');
     const editable = editableRef.current;
     if (observedElementRef.current !== editable) {
@@ -96,7 +98,7 @@ export function useTextContent({
     }
     const cache = textCacheRef.current;
 
-    if (cache.version === contentVersionRef.current) {
+    if (!spans && !resolveFiles && cache.version === contentVersionRef.current) {
       timer.mark('cache-hit');
       timer.end();
       return cache.content;
@@ -106,6 +108,11 @@ export function useTextContent({
     // Extract plain text from DOM, including file tag references
     // Use array + join for O(n) complexity instead of string concatenation O(n²)
     const textParts: string[] = [];
+    let offset = 0;
+    const append = (part: string) => {
+      textParts.push(part);
+      offset += part.length;
+    };
     let endsWithNewline = false;
 
     // Recursive traversal, but for file-tag only read data-file-path without descending
@@ -113,7 +120,7 @@ export function useTextContent({
       if (node.nodeType === Node.TEXT_NODE) {
         const content = node.textContent || '';
         if (content) {
-          textParts.push(content);
+          append(content);
           endsWithNewline = content.endsWith('\n');
         }
       } else if (node.nodeType === Node.ELEMENT_NODE) {
@@ -122,23 +129,25 @@ export function useTextContent({
 
         // Handle line break elements
         if (tagName === 'br') {
-          textParts.push('\n');
+          append('\n');
           endsWithNewline = true;
         } else if (tagName === 'div' || tagName === 'p') {
           // Add newline before div/p (if not first element and doesn't already end with newline)
           if (textParts.length > 0 && !endsWithNewline) {
-            textParts.push('\n');
+            append('\n');
             endsWithNewline = true;
           }
           node.childNodes.forEach(walk);
         } else if (element.classList.contains('file-tag')) {
           const filePath = element.getAttribute('data-file-path') || '';
-          textParts.push(`@${filePath}`);
+          const absolutePath = element.getAttribute('data-absolute-path') || filePath;
+          spans?.push({ offset, displayPath: filePath, absolutePath });
+          append('@' + (resolveFiles ? resolveFileTarget(filePath, absolutePath) : filePath));
           endsWithNewline = false;
           // Don't traverse file-tag children to avoid duplicate filename and close button text
         } else if (element.classList.contains('quote-tag')) {
           const quoteId = element.getAttribute('data-quote-id') || '';
-          textParts.push(makeQuoteToken(quoteId));
+          append(makeQuoteToken(quoteId));
           endsWithNewline = false;
           // Don't traverse quote-tag children (preview + close button are decorative)
         } else {
@@ -168,6 +177,10 @@ export function useTextContent({
       }
     }
 
+    if (resolveFiles) {
+      timer.end();
+      return text;
+    }
     // Update cache
     textCacheRef.current = {
       content: text,

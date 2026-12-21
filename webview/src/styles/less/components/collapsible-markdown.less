@@ -10,7 +10,13 @@
 
     .plain-text-content {
         white-space: pre-wrap;
+        unicode-bidi: plaintext;
         word-break: break-word;
+
+        a.file-link {
+            direction: ltr;
+            unicode-bidi: isolate;
+        }
     }
 
     .collapse-overlay {

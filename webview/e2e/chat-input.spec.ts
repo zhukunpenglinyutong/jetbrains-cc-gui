@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { APP_VERSION } from '../src/version/version';
 import { projectCodexItemMessages } from '../../ai-bridge/services/codex/codex-item-projection.js';
@@ -196,6 +196,89 @@ async function openChat(page: Page) {
 
 test.beforeEach(async ({ page }) => openChat(page));
 
+// A block can contain several bidi paragraphs. Its computed direction alone
+// cannot tell us where Chromium placed the text or its final punctuation.
+async function expectRtlLine(container: Locator, line: string) {
+  await expect(container).toContainText(line);
+  const layout = await container.evaluate((element, text) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const start = node.textContent!.indexOf(text);
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const first = range.getBoundingClientRect();
+      range.setStart(node, start + text.length - 1);
+      range.setEnd(node, start + text.length);
+      const last = range.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return {
+        startsOnRight: first.right > box.left + box.width / 2,
+        punctuationOnLeft: last.right <= first.left,
+      };
+    }
+  }, line);
+  expect(layout).toEqual({ startsOnRight: true, punctuationOnLeft: true });
+}
+
+test('RTL lines keep their punctuation in a mixed draft and sent message', async ({ page }) => {
+  const editable = page.locator('.input-editable');
+  const first = 'Please check the following error.';
+  const second = 'لطفاً بررسی کنید.';
+  await editable.fill(first);
+  await editable.press('Shift+Enter');
+  await page.keyboard.insertText(second);
+  await expectRtlLine(editable, second);
+  await editable.press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual([first + '\n' + second]);
+  await expectRtlLine(page.locator('.message.user .plain-text-content'), second);
+});
+
+test('a leading file reference stays LTR without changing RTL prose', async ({ page }) => {
+  const editable = page.locator('.input-editable');
+  const line = 'را بررسی کنید.';
+  const message = '@/src/app.ts#L42 ' + line + '\nPlease check the following error in the server logs.';
+  await editable.fill(message);
+  await expect(editable.locator('.file-tag')).toHaveCSS('direction', 'ltr');
+  await expectRtlLine(editable, line);
+  await editable.press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual([message]);
+  const bubble = page.locator('.message.user .plain-text-content');
+  await expect(bubble.locator('a.file-link')).toHaveAttribute('href', '/src/app.ts:42');
+  await expectRtlLine(bubble, line);
+});
+
+test('RTL text follows each Markdown paragraph, list item and table cell', async ({ page }) => {
+  const line = 'این خطا در نسخه 2.0 رفع شد.';
+  const content = [
+    '## Result\n' + line,
+    '## Result\n\n' + line,
+    'Status  \nשלום עולם!',
+    '/src/app.ts را بررسی کنید.',
+    'Status:\n- تحقق من النتيجة!\n- Run tests',
+    '| Name | Value |\n| --- | --- |\n| Error | خطا رخ داد. |',
+    '```js\nconst x = 1;\n```\n`npm install` را اجرا کنید.',
+  ].join('\n\n');
+  await page.evaluate(text => window.updateMessages!(JSON.stringify([
+    { type: 'assistant', content: text, raw: { message: { content: [{ type: 'text', text }] } } },
+  ])), content);
+
+  const reply = page.locator('.message.assistant .markdown-content');
+  const paragraphs = reply.locator('p').filter({ hasText: line });
+  await expectRtlLine(paragraphs.nth(0), line);
+  await expectRtlLine(paragraphs.nth(1), line);
+  await expect(reply.locator('h2').first()).toHaveCSS('direction', 'ltr');
+  await expectRtlLine(reply.locator('p').filter({ has: page.locator('br') }), 'שלום עולם!');
+  await expectRtlLine(reply.locator('p').filter({ has: page.locator('a.file-link') }), 'را بررسی کنید.');
+  await expect(reply.locator('li').first()).toHaveCSS('direction', 'rtl');
+  await expect(reply.locator('li').last()).toHaveCSS('direction', 'ltr');
+  await expectRtlLine(reply.locator('td').last(), 'خطا رخ داد.');
+  await expect(reply.locator('pre')).toHaveCSS('direction', 'ltr');
+  await expect(reply.locator('p code')).toHaveCSS('direction', 'ltr');
+  await expectRtlLine(reply.locator('p').last(), 'را اجرا کنید.');
+});
+
 test('keeps reordered history isolated in two windows sharing a session id', async ({ page, context }) => {
   const second = await context.newPage();
   await openChat(second);
@@ -375,6 +458,22 @@ test('opening a chat never auto-opens release notes and the version tag still op
   await expect(page.locator('.input-editable')).toBeVisible();
   await expect(page.locator('.changelog-overlay')).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('chat-without-release-notes.png') });
+});
+
+test('release notes recover from a failed history read and append the translation on scroll', async ({ page }) => {
+  await page.route('**/assets/changelog-history-*.json', route => route.abort(), { times: 1 });
+  await page.locator('.version-tag').click();
+  await page.keyboard.press('ArrowRight');
+  await page.locator('.changelog-body[role="alert"] button').click();
+  const body = page.locator('.changelog-body');
+  await expect(body.locator('.changelog-content').first()).toBeVisible();
+  await expect.poll(() => body.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.querySelectorAll('.changelog-divider').length;
+  }), { intervals: [50] }).toBe(1);
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.changelog-page-text')).toHaveText(/^1 \//);
+  expect(await body.evaluate(el => el.scrollTop)).toBe(0);
 });
 
 test('Enter sends once and a held key cannot submit the next draft', async ({ page }) => {
@@ -789,6 +888,100 @@ for (const includesReply of [false, true]) {
     expect(await users.last().getAttribute('data-message-anchor-id')).toBe(newestAnchor);
   });
 }
+
+test('Claude compaction keeps identical answers separate through stop and history replay', async ({ page }) => {
+  const question = { type: 'user', content: 'Check twice' };
+  const reply = (content: string) => ({ type: 'assistant', content, raw: { message: { content: [{ type: 'text', text: content }] } } });
+  const answer = reply('Checked.');
+  const boundary = { type: 'system', content: '', raw: { subtype: 'compact_boundary' } };
+  await page.evaluate(prompt => {
+    window.updateMessages!(JSON.stringify([prompt]), 1);
+    window.onStreamStart!();
+    window.onContentDelta!('Checked.');
+  }, question);
+  const replies = page.locator('.message.assistant .message-content');
+  await expect(replies).toHaveText(['Checked.']);
+  await page.evaluate(rows => {
+    window.onCompactionBoundary!();
+    window.updateMessageTail!(JSON.stringify(rows), 1, 2);
+    window.onContentDelta!('Checked.');
+  }, [answer, boundary]);
+  await expect(replies).toHaveText(['Checked.', 'Checked.']);
+  await page.evaluate(rows => {
+    window.updateMessages!(JSON.stringify(rows), 3);
+    window.onStreamEnd!('3');
+  }, [question, answer, boundary, reply('Checked. Again.')]);
+  await expect(replies).toHaveText(['Checked.', 'Checked. Again.']);
+  await page.evaluate(rows => window.updateMessages!(JSON.stringify(rows), 4),
+    [question, answer, boundary, answer, { type: 'user', content: 'Next question' }]);
+  await expect(page.locator('.message.user').last()).toContainText('Next question');
+  await expect(replies).toHaveText(['Checked.', 'Checked.']);
+});
+
+test('Claude compaction replays a multi-row segment once when the final snapshot and stop arrive together', async ({ page }) => {
+  const reply = (uuid: string, text: string) => ({
+    type: 'assistant', content: text, raw: { uuid, message: { content: [{ type: 'text', text }] } },
+  });
+  const snapshot = JSON.stringify([
+    { type: 'user', content: 'Question' }, reply('a', 'A'), reply('b', 'B'),
+    { type: 'system', raw: { subtype: 'compact_boundary', uuid: 'cut' } },
+    { type: 'user', content: 'Summary', raw: { isCompactSummary: true, uuid: 'summary' } },
+    reply('final', 'Result.'),
+  ]);
+  await page.evaluate(json => {
+    window.onStreamStart!('replay', JSON.stringify({ content: 'Result.' }), '40');
+    window.updateMessages!(json, 40);
+  }, snapshot);
+  const replies = page.locator('.message.assistant .message-content');
+  await expect(replies.last()).toHaveText('Result.');
+  await page.evaluate(json => {
+    window.updateMessages!(json, 41);
+    window.onStreamEnd!('41');
+  }, snapshot);
+  await expect(page.locator('.message-duration-value')).toHaveCount(1);
+  expect((await replies.allTextContents()).join('')).toBe('ABResult.');
+});
+
+test('Claude compaction retains a single final reply and footer after regrouping and repeated prefixes', async ({ page }) => {
+  const question = { type: 'user', content: 'Check', raw: { timestamp: 1000 } };
+  const answer = (uuid: string, content: string, timestamp = 2000) => ({
+    type: 'assistant', content, raw: { uuid, timestamp, message: {
+      id: uuid, usage: { output_tokens: 1 }, content: [{ type: 'text', text: content }],
+    } },
+  });
+  const cut = [
+    { type: 'system', raw: { subtype: 'compact_boundary' } },
+    { type: 'user', content: 'Summary', raw: { isCompactSummary: true } },
+  ];
+  const final = answer('final', 'Result.', 4000);
+  const deliver = (rows: unknown[]) => page.evaluate(list => window.updateMessages!(JSON.stringify(list)), rows);
+  const replies = page.locator('.message.assistant .message-content');
+  await deliver([question, answer('a', 'A'), answer('b', 'B'), answer('c', 'C'), ...cut, final]);
+  await expect(replies.last()).toHaveText('Result.');
+  const prefix = [question, answer('a', 'ABC'), ...cut];
+  await deliver([...prefix, final]);
+  await expect(replies).toHaveText(['ABC', 'Result.']);
+  for (let i = 0; i < 2; i++) {
+    await deliver(prefix);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(replies).toHaveText(['ABC', 'Result.']);
+    await expect(page.locator('.message-duration-value')).toHaveText(['0:03']);
+    await expect(page.locator('.message.assistant').last().locator('.message-duration-tokens')).toHaveText('0 in / 2 out');
+  }
+
+  // The prefix grows past the old row count but still ends one answer early.
+  const toolRows = [
+    { type: 'assistant', raw: { message: { content: [{ type: 'tool_use', id: 't', name: 'Read', input: {} }] } } },
+    { type: 'user', raw: { message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } } },
+  ];
+  await deliver([...prefix, ...toolRows, final]);
+  await expect(replies.getByText('Read', { exact: true })).toHaveCount(1);
+  await expect(page.locator('.message-duration-value')).toHaveText(['0:03']);
+  await deliver([question, answer('a', 'A'), answer('b', 'B'), answer('c', 'C'), ...cut, ...toolRows]);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(replies.getByText('Result.', { exact: true })).toHaveCount(1);
+  await expect(page.locator('.message-duration-value')).toHaveText(['0:03']);
+});
 
 test('Claude follow-up keeps Stop and holds queued input until the runtime is idle', async ({ page }) => {
   await page.evaluate(() => {

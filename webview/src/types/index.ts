@@ -103,6 +103,8 @@ export interface ClaudeMessage {
    * be merged. Undefined for history messages loaded from JSONL files.
    */
   __turnId?: number;
+  /** Runtime-only: the last assistant row before a Claude compaction boundary. */
+  __compactClosed?: boolean;
   /**
    * Runtime-only: marks assistant fragments received via window.onInterTurnMessage
    * during a background follow-up turn so multi-step tool loops share one bubble
@@ -126,7 +128,7 @@ export interface ClaudeMessage {
    * Webview-only position inside the assistant row for this steer. Captured at
    * dispatch and re-anchored to the fold receipt for a live tool-boundary fold.
    */
-  steerBoundary?: { text: string; blockCount: number };
+  steerBoundary?: { text: string; blockCount: number; afterClosed?: boolean };
   [key: string]: unknown;
 }
 

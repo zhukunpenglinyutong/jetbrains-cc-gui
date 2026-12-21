@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { emitAccumulatedUsage, mergeUsage } from '../../utils/usage-utils.js';
 import { truncateErrorContent, truncateToolResultBlock } from './message-output-filter.js';
 import {
@@ -59,6 +60,37 @@ export function flushPendingStreamDelta(turnState, next) {
   if (pending) emitLiveDelta(turnState, pending);
 }
 
+function resetAssistantMessage(turnState) {
+  resetTurnBlockState(turnState);
+  turnState.streamedKindsThisMessage = new Set();
+}
+
+/** Flush before a message or cut. Return false for an exact assistant replay after compaction. */
+export function prepareMessageOutput(msg, turnState) {
+  const compaction = (msg?.type === 'system' && msg.subtype === 'compact_boundary')
+    || (msg?.type === 'user' && msg.isCompactSummary === true);
+  // Java discards replayed marker UUIDs. Keep the matching snapshot cursor intact too.
+  if (compaction && msg.uuid) {
+    const seen = turnState.compactionIds ??= new Set();
+    if (seen.has(msg.uuid)) return true;
+    seen.add(msg.uuid);
+  }
+  if (turnState.compactionIds?.size && msg?.type === 'assistant' && msg.uuid && msg.message) {
+    // The current block cursor only remembers the last segment. Retain a
+    // per-turn fingerprint so replaying an older pair cannot rewind it.
+    // A corrected snapshot with the same UUID must still reach the cursor.
+    const records = turnState.compactedAssistantRecords ??= new Map();
+    const fingerprint = createHash('sha256').update(JSON.stringify(msg.message)).digest('hex');
+    if (records.get(msg.uuid) === fingerprint) return false;
+    records.set(msg.uuid, fingerprint);
+  }
+  if (compaction || msg?.type === 'assistant' || msg?.type === 'result') {
+    flushPendingStreamDelta(turnState);
+  }
+  if (compaction) resetAssistantMessage(turnState);
+  return true;
+}
+
 export function processStreamEvent(msg, turnState) {
   const event = msg.event;
   if (!event) return;
@@ -86,8 +118,7 @@ export function processStreamEvent(msg, turnState) {
     // so the prior turn's accumulator / locked stream-mode cannot corrupt or
     // duplicate this turn's index-0 block (see resetTurnBlockState). Usage still
     // accumulates across turns.
-    resetTurnBlockState(turnState);
-    turnState.streamedKindsThisMessage = new Set();
+    resetAssistantMessage(turnState);
     // Emit BLOCK_RESET before subsequent deltas so the frontend can record the
     // new block's offset while retaining cumulative buffers for earlier blocks.
     // Emit it here, rather than in a delta handler, to guarantee ordering.

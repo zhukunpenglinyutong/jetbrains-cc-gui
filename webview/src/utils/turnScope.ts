@@ -1,11 +1,13 @@
-import type { ClaudeMessage, TodoItem, SubagentInfo } from '../types';
+import type { ClaudeMessage, ClaudeRawMessage, TodoItem, SubagentInfo } from '../types';
+import { parseRawMessage } from './rawMessage';
+import { isCompactBoundaryMessage } from './messageUtils';
 
 export function isToolResultOnlyUserMessage(message: ClaudeMessage): boolean {
   if (message.type !== 'user') return false;
   if ((message.content ?? '').trim() === '[tool_result]') return true;
 
-  const raw = message.raw;
-  if (!raw || typeof raw === 'string') return false;
+  const raw = parseRawMessage(message.raw) as ClaudeRawMessage | null;
+  if (!raw) return false;
 
   const content = raw.content ?? raw.message?.content;
   if (!Array.isArray(content)) return false;
@@ -31,15 +33,18 @@ export function isSteeredUserMessage(message: ClaudeMessage): boolean {
   return raw.steered === true;
 }
 
-export function findLatestConversationTurnStart(messages: ClaudeMessage[]): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    if (message.type !== 'user') continue;
-    if (isToolResultOnlyUserMessage(message)) continue;
-    if (isSteeredUserMessage(message)) continue;
-    return i;
-  }
-  return -1;
+export function findLatestConversationTurnStart(messages: readonly ClaudeMessage[]): number {
+  return findConversationTurnStartAt(messages, messages.length - 1);
+}
+
+/** A row inserted where compaction divides the live assistant transcript. */
+export function isCompactionRow(message: ClaudeMessage): boolean {
+  if (isCompactBoundaryMessage(message)) return true;
+  if (message.type !== 'user' && message.type !== 'notification') return false;
+  const raw = typeof message.raw === 'object' ? message.raw : undefined;
+  // Claude partial summaries also carry summarizeMetadata, without the native checkpoint flag.
+  return raw?.isCompactSummary === true && !raw.codexSnapshot && !raw.codexAuthoritative
+    && (raw.summarizeMetadata as { native?: boolean } | undefined)?.native !== true;
 }
 
 /** Steers and tool results continue the same reply. Only native Codex summaries own a snapshot. */
@@ -53,8 +58,10 @@ export function getStreamingTurnRole(message: ClaudeMessage): 'user' | 'assistan
 /** Stop at the current prompt so a matching prefix cannot revive an older answer. */
 export function findStreamingAssistantIndex(messages: ClaudeMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const role = getStreamingTurnRole(messages[i]);
-    if (role === 'assistant') return i;
+    const message = messages[i];
+    if (isCompactionRow(message)) break;
+    const role = getStreamingTurnRole(message);
+    if (role === 'assistant') return message.__compactClosed === true ? -1 : i;
     if (role === 'user') break;
   }
   return -1;
@@ -87,13 +94,12 @@ export function computeStatusScopeMessages(
   return latestTurnMessages.length > 0 && latestTurnHasToolUse ? latestTurnMessages : messages;
 }
 
-function findConversationTurnStartAt(messages: ClaudeMessage[], messageIndex: number): number {
+function findConversationTurnStartAt(messages: readonly ClaudeMessage[], messageIndex: number): number {
   for (let i = Math.min(messageIndex, messages.length - 1); i >= 0; i -= 1) {
     const message = messages[i];
     if (message.type !== 'user' || isToolResultOnlyUserMessage(message)) continue;
-    // A steered row belongs to the turn that was already running; the turn it
-    // belongs to starts at the original user message.
-    if (isSteeredUserMessage(message)) continue;
+    // A compaction starts another assistant row under the original prompt.
+    if (isSteeredUserMessage(message) || isCompactionRow(message)) continue;
     return i;
   }
   return -1;

@@ -1,4 +1,6 @@
-import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { getTranscriptIdentity, subscribeTranscript } from '../../../utils/sessionTransitionState';
+import { LINE_SUFFIX, registerFileAlias } from '../utils/fileReferences';
 import type { TFunction } from 'i18next';
 import type {
   Attachment,
@@ -132,7 +134,10 @@ export function useChatInputController({
   useEffect(() => {
     const next = sessionCtx?.currentSessionId ?? null;
     // null -> first assigned ID is the same conversation, not a session reset.
-    if (reviewSessionRef.current !== null && reviewSessionRef.current !== next) artifactReviews.reset();
+    if (reviewSessionRef.current !== null && reviewSessionRef.current !== next) {
+      pathMappingRef.current.clear();
+      artifactReviews.reset();
+    }
     reviewSessionRef.current = next;
   }, [sessionCtx?.currentSessionId, artifactReviews.reset]);
   const clearInternalAttachments = useCallback(() => {
@@ -189,6 +194,17 @@ export function useChatInputController({
     onOpenAgentSettings,
     onOpenPromptSettings,
   });
+
+  // An accepted history load can replace a chat before it ever gets an ID.
+  // First ID assignment in the same transcript must keep the draft aliases.
+  useLayoutEffect(() => {
+    let identity = getTranscriptIdentity();
+    return subscribeTranscript(() => {
+      if (identity === getTranscriptIdentity()) return;
+      identity = getTranscriptIdentity();
+      pathMappingRef.current.clear();
+    });
+  }, [pathMappingRef]);
 
   // Tooltip hook
   const { tooltip, handleMouseOver, handleMouseLeave } = useTooltip({
@@ -314,9 +330,12 @@ export function useChatInputController({
     hasPendingImagePastes,
     renderTags: renderTagsNowIfSafe,
     restoreFileReferences: references => {
+      // Existing chips already carry their own targets. Later selections must
+      // not turn plain text in an older draft into new file references.
+      pathMappingRef.current.clear();
       for (const [display, absolute] of Object.entries(references)) {
-        pathMappingRef.current.set(display, absolute);
-        pathMappingRef.current.set(display.replace(/#L\d+(?:-L?\d+)?$/, ''), absolute);
+        registerFileAlias(pathMappingRef.current, display, absolute);
+        registerFileAlias(pathMappingRef.current, display.replace(LINE_SUFFIX, ''), absolute);
       }
     },
     inlineCompletion,

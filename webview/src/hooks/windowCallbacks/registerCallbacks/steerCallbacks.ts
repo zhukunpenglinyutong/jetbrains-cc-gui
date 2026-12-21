@@ -23,10 +23,11 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeRawMessage } from '../../../types';
 import type { MessageDispatchResult, QueuedMessage } from '../../useMessageQueue';
+import { messageText } from '../../../utils/claudeMessageText';
+import { restoreQuotes } from '../../../components/ChatInputBox/utils/quoteRegistry';
 import { captureSteerBoundary } from '../../../utils/steerTranscript';
 import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { getSessionTransitionPending } from '../../../utils/sessionTransitionState';
-import { expandQuoteTokens } from '../../../components/ChatInputBox/utils/quoteRegistry';
 
 /** A steer the CLI never confirms is settled as delivered after this long. */
 export const STEER_TTL_MS = 60_000;
@@ -159,13 +160,14 @@ function createAttemptId(): string {
  *
  * The bubble must show what the user will actually see in the transcript:
  * `item.content` still carries quote TOKENS, so the chip placeholder would be
- * rendered instead of the quoted text. The sender already restores the quote
- * registry before expanding, so the bubble expands the same way (review round
- * 2, item 6). Image attachments are emitted as real image blocks, otherwise
+ * rendered instead of the quoted text. The bubble is built before the sender,
+ * so it must restore the queue's quote snapshot too.
+ * Image attachments are emitted as real image blocks, otherwise
  * `raw.steerAttachments` is stored but never rendered.
  */
 function buildSteerBubble(item: QueuedMessage, steerId: string): ClaudeMessage {
-  const content = expandQuoteTokens(item.content);
+  restoreQuotes(item.quotes);
+  const content = messageText(item.content, item.fileReferences);
   const imageBlocks = (item.attachments ?? [])
     .filter(attachment => typeof attachment.data === 'string' && attachment.data.length > 0
       && (attachment.mediaType ?? '').startsWith('image/'))

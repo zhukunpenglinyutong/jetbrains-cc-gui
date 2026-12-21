@@ -398,6 +398,28 @@ const restored = {
   model: 'claude-sonnet-4-6', permissionMode: 'default', streaming: true,
 };
 
+test('a side question without effort cannot inherit an old runtime effort', async () => {
+  const factory = createSideQuestionQueryFactory();
+  __testing.setQueryFn(factory.queryFn);
+  const request = { ...restored, model: 'auto/glm', question: 'Explain' };
+  const runtime = await __testing.acquireRuntime(await __testing.buildRequestContext({
+    ...request, reasoningEffort: 'high',
+  }));
+  assert.equal(runtime.currentEffort, 'high');
+  runtime.activeTurnCount = 1;
+  try {
+    await assert.rejects(askSideQuestionPersistent(request), { code: 'side_question_runtime_busy' });
+    assert.equal(runtime.closed, false);
+  } finally {
+    runtime.activeTurnCount = 0;
+  }
+  await askSideQuestionPersistent(request);
+  assert.equal(factory.runtimes.length, 2);
+  assert.equal(factory.runtimes[0].closed, true);
+  assert.equal(factory.runtimes[1].options.effort, undefined);
+  assert.equal(factory.runtimes[1].sideQuestions.length, 1);
+});
+
 for (const restart of [false, true]) {
   test(`a pending restored side question survives a main send (restart=${restart})`, async () => {
     const { sendMessagePersistent } = await import('./persistent-query-service.js');

@@ -1,3 +1,4 @@
+import { reasoningEffortPayload } from '../components/ChatInputBox/reasoningUtils';
 import { getSessionTransitionPending } from './sessionTransitionState';
 import { sendBridgeEvent } from './bridge';
 import {
@@ -43,6 +44,7 @@ export function submitSideQuestion(question: string, model?: string): boolean {
     history: getSideQuestionHistory().slice(-50),
     requestId,
     ...(model ? { model } : {}),
+    ...reasoningEffortPayload('claude', model),
   });
   startSideQuestionTurn(trimmed, requestId);
   const sent = sendBridgeEvent('ask_side_question', payload);
