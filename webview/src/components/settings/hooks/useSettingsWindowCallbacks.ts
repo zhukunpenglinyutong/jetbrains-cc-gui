@@ -235,17 +235,12 @@ export function useSettingsWindowCallbacks(deps: SettingsWindowCallbacksDeps) {
       d().setSavingClaudeConfigDir(false);
     };
 
-    window.updateWorkingDirectory = (jsonStr: string) => {
-      try {
-        const data = JSON.parse(jsonStr);
-        d().setWorkingDirectory(data.customWorkingDir || '');
-        d().setSavingWorkingDirectory(false);
-        window.dispatchEvent(new Event('codex-working-directory-changed'));
-      } catch (error) {
-        console.error('[SettingsView] Failed to parse working directory:', error);
-        d().setSavingWorkingDirectory(false);
-      }
+    const onWorkingDirectory = (event: Event) => {
+      const directory = (event as CustomEvent<string>).detail;
+      if (typeof directory === 'string') d().setWorkingDirectory(directory);
+      d().setSavingWorkingDirectory(false);
     };
+    window.addEventListener('working-directory-updated', onWorkingDirectory);
 
     window.showSuccess = (message: string) => {
       d().showAlert('success', t('toast.operationSuccess'), message);
@@ -699,7 +694,7 @@ export function useSettingsWindowCallbacks(deps: SettingsWindowCallbacksDeps) {
       window.updateNodePath = undefined;
       window.updateClaudeCliPath = undefined;
       window.updateClaudeConfigDir = undefined;
-      window.updateWorkingDirectory = undefined;
+      window.removeEventListener('working-directory-updated', onWorkingDirectory);
       window.showSuccess = undefined;
       window.showSuccessI18n = undefined;
       window.onEditorFontConfigReceived = undefined;

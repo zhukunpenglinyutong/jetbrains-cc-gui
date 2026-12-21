@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import i18n from '../i18n/config';
 import * as bridge from '../utils/bridge';
 import { subscribeActiveCodexProvider } from '../utils/runtimeProviderCapabilities';
 
@@ -9,6 +10,8 @@ export interface CodexNativeCatalogState {
   loading: boolean;
   error: string | null;
   skillRequestId?: string;
+  hasSkillResult: boolean;
+  applySkillChange: (path: string, enabled?: boolean) => void;
   refresh: () => string | undefined;
   reloadMcp: () => void;
   /**
@@ -24,6 +27,7 @@ interface NativeDataEnvelope {
   error?: string;
   requestId?: string;
   cwd?: string;
+  cwdExplicit?: boolean;
   nextCursor?: unknown;
 }
 
@@ -64,17 +68,28 @@ export function useCodexNativeCatalog(
   cwd = '',
   enabled = true,
   catalog: 'all' | 'skills' | 'mcp' = 'all',
+  sessionId?: string | null,
 ): CodexNativeCatalogState {
   const [models, setModels] = useState<Record<string, unknown>[]>([]);
   const [skills, setSkills] = useState<Record<string, unknown>[]>([]);
   const [mcpServers, setMcpServers] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(false);
   const [skillRequestId, setSkillRequestId] = useState<string>();
-  const workspace = useRef(cwd);
-  const lastCompleteSkills = useRef<Record<string, unknown>[]>([]);
+  const [hasSkillResult, setHasSkillResult] = useState(false);
+  const lastCompleteSkills = useRef<Record<string, unknown>[] | null>(null);
+  const applySkillChange = useCallback((path: string, enabled?: boolean) => {
+    const update = (rows: Record<string, unknown>[]) => enabled === undefined
+      ? rows.filter(row => row.path !== path)
+      : rows.map(row => row.path === path ? { ...row, enabled } : row);
+    if (lastCompleteSkills.current) lastCompleteSkills.current = update(lastCompleteSkills.current);
+    setSkills(update);
+  }, []);
+  const restoreSkills = useCallback(() => {
+    if (lastCompleteSkills.current) setSkills(lastCompleteSkills.current);
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const pendingRef = useRef(new Map<string, { requestId: string; rows: Record<string, unknown>[];
-    cursors: Set<unknown>; timeout: ReturnType<typeof setTimeout> }>());
+    warnings: boolean; cursors: Set<unknown>; timeout: ReturnType<typeof setTimeout> }>());
   const clearPending = useCallback(() => {
     pendingRef.current.forEach(request => clearTimeout(request.timeout));
     pendingRef.current.clear();
@@ -88,18 +103,20 @@ export function useCodexNativeCatalog(
       if (pendingRef.current.get(type)?.requestId !== requestId) return;
       pendingRef.current.delete(type);
       setLoading(pendingRef.current.size > 0);
+      if (type === 'codex_native_list_skills') restoreSkills();
       setError('Native Codex catalog request timed out; refresh to retry');
     }, 45_000);
-    pendingRef.current.set(type, { requestId, rows: [], cursors: new Set(), timeout });
-    if (!sendNativeBridge(type, JSON.stringify({ ...(workspace.current ? { cwd: workspace.current } : {}), requestId,
+    pendingRef.current.set(type, { requestId, rows: [], warnings: false, cursors: new Set(), timeout });
+    if (!sendNativeBridge(type, JSON.stringify({ ...(cwd ? { cwd } : {}), requestId,
       ...(type === 'codex_native_list_skills' ? { params: { forceReload } } : {}) }))) {
       clearTimeout(timeout);
       pendingRef.current.delete(type);
       setLoading(pendingRef.current.size > 0);
+      if (type === 'codex_native_list_skills') restoreSkills();
       setError('Native Codex bridge is unavailable');
     }
     return requestId;
-  }, []);
+  }, [cwd, restoreSkills]);
 
   const refreshCatalog = useCallback((forceReload = true) => {
     if (provider !== 'codex' || !enabled) return;
@@ -122,8 +139,12 @@ export function useCodexNativeCatalog(
   }, [enabled, provider, requestCatalog]);
 
   useEffect(() => {
-    workspace.current = cwd;
-    lastCompleteSkills.current = [];
+    // For a session catalog the IDE owns the effective cwd, including explicit overrides.
+    // Runtime notifications can invalidate a request, but cannot override its destination.
+    let confirmedCwd = cwd;
+    let explicitCwd = false;
+    lastCompleteSkills.current = null;
+    setHasSkillResult(false);
     setError(null);
     setSkillRequestId(undefined);
     setModels((previous) => previous.length ? [] : previous);
@@ -132,23 +153,40 @@ export function useCodexNativeCatalog(
     setLoading(false);
     if (provider !== 'codex' || !enabled) return;
     let live = true;
+    const invalidateSkills = () => {
+      lastCompleteSkills.current = null;
+      setHasSkillResult(false);
+      setSkills([]);
+      if (catalog === 'skills') window.dispatchEvent(new Event('codex-skill-context-reset'));
+    };
     const onData = (event: Event) => {
       const envelope = (event as CustomEvent<NativeDataEnvelope>).detail;
       if (!envelope?.requestType) return;
       const pending = pendingRef.current.get(envelope.requestType);
       if (!pending || pending.requestId !== envelope.requestId
-          || (workspace.current && envelope.cwd && workspace.current !== envelope.cwd)) return;
+          || (cwd && envelope.cwd && cwd !== envelope.cwd)) return;
       let failed = Boolean(envelope.error);
       if (envelope.error) setError(envelope.error);
       const rows = records(envelope.data);
       if (envelope.requestType === 'codex_native_list_skills') {
+        if (envelope.cwd && confirmedCwd && confirmedCwd !== envelope.cwd) {
+          invalidateSkills();
+          // Pages from different directories must never be concatenated.
+          if (pending.cursors.size) {
+            failed = true;
+            setError(i18n.t('skills.missingCatalog'));
+          }
+        }
+        if (envelope.cwd) confirmedCwd = envelope.cwd;
+        if (envelope.cwdExplicit !== undefined) explicitCwd = envelope.cwdExplicit;
         if (!Array.isArray(envelope.data)) {
           failed = true;
-          if (!envelope.error) setError('Missing native skill catalog');
+          if (!envelope.error) setError(i18n.t('skills.missingCatalog'));
         }
-        const errors = rows.flatMap((row) => records(row.errors)).map((entry) => entry.message).filter(Boolean);
+        const errors = rows.flatMap(row => records(row.errors));
         if (errors.length) {
-          setError(errors.join('\n'));
+          pending.warnings = true;
+          setError(errors.map(entry => entry.message).filter(Boolean).join('\n') || i18n.t('skills.operationError'));
         }
       }
       pending.rows.push(...(envelope.requestType === 'codex_native_list_skills'
@@ -161,7 +199,7 @@ export function useCodexNativeCatalog(
           setError('Native catalog exceeded its pagination limit');
         } else {
           pending.cursors.add(envelope.nextCursor);
-          if (sendNativeBridge(envelope.requestType, JSON.stringify({ ...(workspace.current ? { cwd: workspace.current } : {}),
+          if (sendNativeBridge(envelope.requestType, JSON.stringify({ ...(cwd ? { cwd } : {}),
             requestId: pending.requestId, params: { cursor: envelope.nextCursor } }))) return;
           setError('Native Codex bridge is unavailable');
         }
@@ -170,10 +208,19 @@ export function useCodexNativeCatalog(
       clearTimeout(pending.timeout);
       if (envelope.requestType === 'codex_native_list_models') setModels(pending.rows);
       if (envelope.requestType === 'codex_native_list_skills') {
-        const warnings = rows.some(row => records(row.errors).length > 0);
-        if (!failed && !warnings) lastCompleteSkills.current = pending.rows;
-        if (!failed && (!warnings || pending.rows.length)) setSkills(pending.rows);
-        else if (!pending.rows.length) setSkills(current => current.length ? current : lastCompleteSkills.current);
+        if (failed) {
+          restoreSkills();
+        } else {
+          if (!pending.warnings) {
+            lastCompleteSkills.current = pending.rows;
+          } else if (lastCompleteSkills.current) {
+            // Reconcile verified rows (including disables) without losing the complete fallback.
+            const verified = new Map(pending.rows.filter(row => row.path).map(row => [row.path, row]));
+            lastCompleteSkills.current = lastCompleteSkills.current.map(row => verified.get(row.path) ?? row);
+          }
+          setSkills(pending.rows);
+          setHasSkillResult(true);
+        }
       }
       if (envelope.requestType === 'codex_native_mcp_status') setMcpServers(pending.rows);
       setLoading(pendingRef.current.size > 0);
@@ -181,14 +228,12 @@ export function useCodexNativeCatalog(
     };
     let refreshScheduled = false;
     let forceScheduled = false;
-    const resetWorkspace = (next: string) => {
+    const resetWorkspace = () => {
       clearPending();
-      workspace.current = next;
-      lastCompleteSkills.current = [];
-      setSkills([]);
+      confirmedCwd = cwd;
+      invalidateSkills();
       setError(null);
       setSkillRequestId(undefined);
-      if (catalog === 'skills') window.dispatchEvent(new Event('codex-skill-context-reset'));
     };
     const scheduleRefresh = (forceReload = true) => {
       forceScheduled ||= forceReload;
@@ -202,7 +247,7 @@ export function useCodexNativeCatalog(
       });
     };
     const onWorkingDirectoryChanged = () => {
-      resetWorkspace(cwd);
+      resetWorkspace();
       scheduleRefresh();
     };
     const onRuntime = (event: Event) => {
@@ -211,19 +256,22 @@ export function useCodexNativeCatalog(
       // A forced list itself emits skills/changed. Do not replace its request or force another scan.
       if (detail?.payload?.method === 'skills/changed' && catalog !== 'mcp'
           && !pendingRef.current.has('codex_native_list_skills')) scheduleRefresh(false);
-      if (detail?.threadId && detail.threadId === detail.rootThreadId) {
-        const nextCwd = detail.payload?.settings?.cwd ?? detail.payload?.cwd;
-        if (nextCwd && nextCwd !== workspace.current) {
-          resetWorkspace(nextCwd);
-          scheduleRefresh();
-        }
+      if (detail?.kind === 'runtimeReset') {
+        resetWorkspace();
+        scheduleRefresh();
+        return;
       }
+      if ((detail?.kind ?? detail?.payload?.method) !== 'thread/settings/updated'
+          || !detail.threadId || detail.threadId !== detail.rootThreadId
+          || (sessionId && detail.threadId !== sessionId)) return;
+      const nextCwd = detail.payload?.settings?.cwd ?? detail.payload?.cwd;
+      if (!explicitCwd && nextCwd && nextCwd !== confirmedCwd) onWorkingDirectoryChanged();
     };
     window.addEventListener('codex-native-data', onData);
     window.addEventListener('codex-runtime-event', onRuntime);
     window.addEventListener('codex-working-directory-changed', onWorkingDirectoryChanged);
     const unsubscribeProvider = subscribeActiveCodexProvider(() => {
-      resetWorkspace(workspace.current);
+      resetWorkspace();
       refresh();
     });
     refresh();
@@ -235,11 +283,12 @@ export function useCodexNativeCatalog(
       window.removeEventListener('codex-runtime-event', onRuntime);
       window.removeEventListener('codex-working-directory-changed', onWorkingDirectoryChanged);
     };
-  }, [catalog, clearPending, cwd, enabled, provider, refresh, refreshCatalog]);
+  }, [catalog, clearPending, cwd, enabled, provider, refresh, refreshCatalog, restoreSkills, sessionId]);
 
   const hasPendingRequests = useCallback(() => pendingRef.current.size > 0, []);
 
-  return useMemo(() => ({ models, skills, mcpServers, loading, error, refresh, reloadMcp, hasPendingRequests, skillRequestId }), [
-    error, loading, mcpServers, models, refresh, reloadMcp, skills, hasPendingRequests, skillRequestId,
+  return useMemo(() => ({ models, skills, mcpServers, loading, error, refresh, reloadMcp, hasPendingRequests, skillRequestId,
+    hasSkillResult, applySkillChange }), [
+    error, loading, mcpServers, models, refresh, reloadMcp, skills, hasPendingRequests, skillRequestId, hasSkillResult, applySkillChange,
   ]);
 }

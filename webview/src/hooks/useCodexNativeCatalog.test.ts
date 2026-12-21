@@ -170,9 +170,9 @@ describe('useCodexNativeCatalog', () => {
   });
 });
 
-it('retires old paths synchronously and requests skills for the new root workspace', async () => {
+it('retires old paths and asks the IDE for the new effective workspace', async () => {
   sendBridgeEvent.mockClear();
-  const { result, unmount } = renderHook(() => useCodexNativeCatalog('codex', '/a', true, 'skills'));
+  const { result, unmount } = renderHook(() => useCodexNativeCatalog('codex', '', true, 'skills'));
   const deliver = (data: unknown) => act(() => window.dispatchEvent(new CustomEvent('codex-native-data', { detail: {
     requestType: 'codex_native_list_skills', requestId: result.current.skillRequestId, data,
   } })));
@@ -183,7 +183,7 @@ it('retires old paths synchronously and requests skills for the new root workspa
     } }));
     await Promise.resolve();
   });
-  expect(JSON.parse(sendBridgeEvent.mock.calls.at(-1)![1]).cwd).toBe('/b');
+  expect(JSON.parse(sendBridgeEvent.mock.calls.at(-1)![1]).cwd).toBeUndefined();
   expect(result.current.skills).toEqual([]);
   deliver([{ skills: [{ name: 'b', path: '/b/b' }], errors: [{ message: 'one skipped' }] }]);
   expect(result.current.skills).toEqual([{ name: 'b', path: '/b/b' }]);

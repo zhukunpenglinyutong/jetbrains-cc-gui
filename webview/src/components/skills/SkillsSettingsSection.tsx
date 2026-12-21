@@ -9,7 +9,7 @@ import { SkillList } from './SkillList';
 import { useSkillToggle } from './useSkillToggle';
 import { useFilteredSkills } from './useFilteredSkills';
 import { ToastContainer, type ToastMessage } from '../Toast';
-import { useCodexNativeCatalog } from '../../hooks/useCodexNativeCatalog';
+import { useCodexSkills } from '../../contexts/CodexSkillsContext';
 import { projectNativeSkills } from './nativeSkillCatalog';
 
 interface SkillsSettingsSectionProps {
@@ -55,13 +55,13 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
   };
 
   const isCodex = currentProvider === 'codex';
-  const nativeCatalog = useCodexNativeCatalog(currentProvider, '', isCodex, 'skills');
+  const nativeCatalog = useCodexSkills();
 
   const translate = useRef(t);
   translate.current = t;
   const pending = useRef<string | null>(null);
   const refreshRequested = useRef<string | undefined>(undefined);
-  const lastFeedback = useRef<string | undefined>(undefined);
+  const lastFeedback = useRef(nativeCatalog.hasPendingRequests() ? undefined : nativeCatalog.skillRequestId);
   const timeout = useRef<number | undefined>(undefined);
   const finish = useCallback((ok: boolean) => {
     window.clearTimeout(timeout.current);
@@ -100,8 +100,10 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     refreshRequested.current = undefined;
   }, [isCodex, nativeCatalog.skills, nativeCatalog.loading, nativeCatalog.error, nativeCatalog.skillRequestId, addToast]);
 
-  // Enable/disable toggle state machine
-  const { togglingSkills, handleToggle, handleToggleResult } = useSkillToggle(currentProvider, loadSkills, addToast);
+  // Keep the fallback consistent with confirmed changes even if the next fetch fails.
+  const { togglingSkills, handleToggle, handleToggleResult } = useSkillToggle(
+    currentProvider, loadSkills, addToast, nativeCatalog.applySkillChange,
+  );
 
   // Filtered/sorted skill lists and tab counts
   const {
@@ -113,6 +115,12 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     disabledCount,
   } = useFilteredSkills(skills, isCodex, currentFilter, enabledFilter, searchQuery);
 
+  useEffect(() => {
+    setCurrentFilter('all');
+    setToasts([]);
+    if (!isCodex) setSkills({ global: {}, local: {}, user: {}, repo: {} });
+  }, [currentProvider, isCodex]);
+
   // Initialization
   useEffect(() => {
     // Register callback: Java side returns Skills list
@@ -120,7 +128,7 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
       if (isCodex) return;
       try {
         const data: SkillsConfig & { requestId?: string; ok?: boolean } = JSON.parse(jsonStr);
-        if (!pending.current || (data.requestId && data.requestId !== pending.current)) return;
+        if (!pending.current || data.requestId !== pending.current) return;
         if (data.ok === false || !data.global || !data.local) {
           finish(false);
           return;
@@ -128,12 +136,13 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
         setSkills(data);
         finish(true);
       } catch {
-        if (pending.current) finish(false);
+        // An unparseable reply cannot be correlated. The active request still has its timeout.
       }
     };
 
     // Register callback: import result
-    window.skillImportResult = (jsonStr: string) => {
+    const callbacks = nativeCatalog.settingsCallbacks.current;
+    callbacks.skillImportResult = (jsonStr: string) => {
       try {
         const result = JSON.parse(jsonStr);
         if (result.success) {
@@ -157,10 +166,11 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     };
 
     // Register callback: delete result
-    window.skillDeleteResult = (jsonStr: string) => {
+    callbacks.skillDeleteResult = (jsonStr: string) => {
       try {
         const result = JSON.parse(jsonStr);
         if (result.success) {
+          if (isCodex && result.skillPath) nativeCatalog.applySkillChange(result.skillPath);
           addToast(t('skills.deleteSuccess'), 'success');
           loadSkills();
         } else {
@@ -172,10 +182,10 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     };
 
     // Register callback: enable/disable result
-    window.skillToggleResult = handleToggleResult;
+    callbacks.skillToggleResult = handleToggleResult;
 
     // Load Skills
-    if (!isCodex) loadSkills();
+    if (!isCodex || (nativeCatalog.skillRequestId && !nativeCatalog.hasPendingRequests())) loadSkills();
 
     // Close dropdown when clicking outside
     const handleClickOutside = (event: MouseEvent) => {
@@ -190,18 +200,12 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
       pending.current = null;
       refreshRequested.current = undefined;
       window.updateSkills = undefined;
-      window.skillImportResult = undefined;
-      window.skillDeleteResult = undefined;
-      window.skillToggleResult = undefined;
+      callbacks.skillImportResult = undefined;
+      callbacks.skillDeleteResult = undefined;
+      callbacks.skillToggleResult = undefined;
       document.removeEventListener('click', handleClickOutside);
     };
-  }, [isCodex, loadSkills, addToast, handleToggleResult]);
-
-  useEffect(() => {
-    setCurrentFilter('all');
-    setToasts([]);
-    if (!isCodex) setSkills({ global: {}, local: {}, user: {}, repo: {} });
-  }, [currentProvider, isCodex]);
+  }, [isCodex, loadSkills, addToast, handleToggleResult, nativeCatalog.applySkillChange, nativeCatalog.settingsCallbacks]);
 
   // Toggle expand state (accordion behavior)
   const toggleExpand = (skillId: string) => {

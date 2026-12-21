@@ -10,6 +10,7 @@ interface SkillToggleResult {
   id?: string;
   requestId?: string;
   name?: string;
+  skillPath?: string;
   error?: string;
   conflict?: boolean;
 }
@@ -22,7 +23,8 @@ interface SkillToggleResult {
 export function useSkillToggle(
   currentProvider: string,
   loadSkills: () => void,
-  addToast: (message: string, type?: ToastMessage['type']) => void
+  addToast: (message: string, type?: ToastMessage['type']) => void,
+  applySkillChange: (path: string, enabled: boolean) => void
 ) {
   const { t } = useTranslation();
   const isCodex = currentProvider === 'codex';
@@ -44,7 +46,7 @@ export function useSkillToggle(
       toggleTimeoutsRef.current.clear();
       latestToggleRequestsRef.current.clear();
     };
-  }, []);
+  }, [currentProvider]);
 
   // Enable/disable Skill
   const handleToggle = (skill: Skill, e: React.MouseEvent) => {
@@ -100,6 +102,9 @@ export function useSkillToggle(
       });
 
       if (result.success) {
+        if (isCodex && result.skillPath && typeof result.enabled === 'boolean') {
+          applySkillChange(result.skillPath, result.enabled);
+        }
         addToast(result.enabled ? t('skills.enableSuccess', { name: result.name }) : t('skills.disableSuccess', { name: result.name }), 'success');
         loadSkills();
       } else {
@@ -112,7 +117,7 @@ export function useSkillToggle(
     } catch (error) {
       console.error('[SkillsSettings] Failed to parse toggle result:', error);
     }
-  }, [addToast, loadSkills]);
+  }, [addToast, applySkillChange, isCodex, loadSkills]);
 
   return { togglingSkills, handleToggle, handleToggleResult };
 }

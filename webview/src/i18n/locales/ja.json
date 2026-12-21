@@ -2186,6 +2186,7 @@
     "enableSuccess": "Skillを有効化しました: {{name}}",
     "disableSuccess": "Skillを無効化しました: {{name}}",
     "operationFailed": "操作に失敗しました: {{error}}",
+    "missingCatalog": "Codex からスキル一覧が返されませんでした。もう一度お試しください。",
     "operationError": "Skill操作に失敗しました",
     "refreshed": "Skillsリストを更新しました",
     "help": {

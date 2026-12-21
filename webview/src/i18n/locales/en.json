@@ -2644,6 +2644,7 @@
     "enableSuccess": "Successfully enabled Skill: {{name}}",
     "disableSuccess": "Successfully disabled Skill: {{name}}",
     "operationFailed": "Operation failed: {{error}}",
+    "missingCatalog": "Codex did not return a skill list. Please try again.",
     "operationError": "Skill operation failed",
     "refreshed": "Skills list refreshed",
     "help": {

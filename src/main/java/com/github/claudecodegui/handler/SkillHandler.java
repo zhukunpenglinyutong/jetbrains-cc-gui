@@ -230,6 +230,7 @@ public class SkillHandler extends BaseMessageHandler {
                             result.addProperty("error", "Invalid skill path");
                         } else {
                             result = CodexSkillService.deleteSkill(skillName, scope, skillPath, workspaceRoot);
+                            result.addProperty("skillPath", skillPath);
                         }
                     } else {
                         result = SkillService.deleteSkill(skillName, scope, enabled, workspaceRoot);
@@ -289,6 +290,7 @@ public class SkillHandler extends BaseMessageHandler {
                             result.addProperty("error", "Invalid skill path");
                         } else {
                             result = CodexSkillService.toggleSkill(skillPath, currentEnabled, workspaceRoot);
+                            result.addProperty("skillPath", skillPath);
                         }
                         // The frontend's skillToggleResult handler clears its in-progress
                         // set by matching on result.name. CodexSkillService.toggleSkill only

@@ -53,6 +53,7 @@ public class CodexNativeDataHandler extends BaseMessageHandler {
                 session == null ? null : session.getChannelId());
         String cwd = nonEmpty(stringValue(payload, "cwd"),
                 session == null ? null : session.getCwd());
+        boolean cwdExplicit = session != null && session.getState().isCodexCwdExplicit();
         String threadId = nonEmpty(stringValue(payload, "threadId"),
                 session == null ? null : session.getSessionId());
         JsonObject params = payload != null && payload.has("params") && payload.get("params").isJsonObject()
@@ -92,6 +93,9 @@ public class CodexNativeDataHandler extends BaseMessageHandler {
                 output.add("requestId", payload.get("requestId").deepCopy());
             }
             output.addProperty("cwd", cwd);
+            if ("codex.listSkills".equals(method)) {
+                output.addProperty("cwdExplicit", cwdExplicit);
+            }
             if (failure != null) {
                 output.addProperty("error", failure.getMessage() == null
                         ? "Native Codex request failed" : failure.getMessage());

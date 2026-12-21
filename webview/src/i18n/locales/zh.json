@@ -2643,6 +2643,7 @@
     "enableSuccess": "已成功启用 Skill: {{name}}",
     "disableSuccess": "已成功停用 Skill: {{name}}",
     "operationFailed": "操作失败: {{error}}",
+    "missingCatalog": "Codex 未返回技能清单，请重试。",
     "operationError": "操作 Skill 失败",
     "refreshed": "已刷新 Skills 列表",
     "help": {

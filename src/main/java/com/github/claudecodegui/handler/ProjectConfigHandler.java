@@ -270,6 +270,7 @@ public class ProjectConfigHandler {
             JsonObject response = new JsonObject();
             response.addProperty("projectPath", projectPath);
             response.addProperty("customWorkingDir", customWorkingDir == null ? "" : customWorkingDir);
+            response.addProperty("saved", true);
             this.pushJson("window.updateWorkingDirectory", response);
             LOG.info("[ProjectConfigHandler] Set custom working directory: " + customWorkingDir);
             showSuccess("Working directory config saved");
