@@ -7,7 +7,6 @@
  */
 
 import { sendBridgeEvent } from '../../utils/bridge';
-
 import { BRIDGE_READY_EVENT } from '../../utils/bridgeStartup';
 
 const preloaded = new Set<string>();
@@ -16,7 +15,8 @@ const scheduled = new Map<string, () => void>();
 function scheduleRequest(type: string) {
   if (typeof window === 'undefined' || scheduled.has(type) || preloaded.delete(type)) return;
   const host = window;
-  let attempts = 0;
+  let bridgePolls = 0;
+  let rejectedReads = 0;
   let timer: number;
   const cancel = () => {
     host.clearTimeout(timer);
@@ -30,10 +30,15 @@ function scheduleRequest(type: string) {
       cancel();
       return;
     }
-    if (host.sendToJava && sendBridgeEvent(type)) {
+    const ready = typeof host.sendToJava === 'function';
+    if (ready && sendBridgeEvent(type)) {
       cancel();
-    } else if (++attempts < 30) {
-      timer = window.setTimeout(check, Math.min(100 * attempts, 500));
+      return;
+    }
+    // Waiting for injection must leave the full retry budget for a late bridge.
+    const attempts = ready ? ++rejectedReads : ++bridgePolls;
+    if (attempts < 30) {
+      timer = host.setTimeout(check, Math.min(100 * attempts, 500));
     }
   };
   scheduled.set(type, cancel);
@@ -63,7 +68,7 @@ export const startThinkingEnabledRequest = () => scheduleRequest('get_thinking_e
  * the React callbacks were registered.  Must be called after the corresponding
  * window.updateXxx / window.onXxx callbacks have been assigned.
  */
-export const drainPendingSettings = (): void => {
+export const drainPendingSettings = (applyMode?: (mode: string) => void): void => {
   if (typeof window === 'undefined') {
     return;
   }
@@ -91,11 +96,10 @@ export const drainPendingSettings = (): void => {
   drain('__pendingPermissionDialogTimeout', 'get_permission_dialog_timeout', 'permissionDialogTimeoutSeconds',
     window.updatePermissionDialogTimeout);
 
-  if (w.__pendingModeReceived) {
-    const pending = w.__pendingModeReceived as string;
-    // The restored provider may still change before the first host read.
-    delete w.__pendingModeReceived;
-    window.onModeReceived?.(pending);
+  if (typeof window.__pendingModeReceived === 'string') {
+    const pending = window.__pendingModeReceived;
+    delete window.__pendingModeReceived;
+    (applyMode ?? window.onModeReceived)?.(pending);
   }
 };
 

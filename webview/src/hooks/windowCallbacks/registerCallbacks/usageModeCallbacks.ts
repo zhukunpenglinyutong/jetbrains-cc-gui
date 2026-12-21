@@ -111,7 +111,11 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
   };
 
   window.onModeChanged = (mode) => updateMode(mode as PermissionMode);
-  window.onModeReceived = (mode) => updateMode(mode as PermissionMode);
+  window.onModeReceived = (mode) => {
+    // A recovery reload reuses the original HTML until Java identifies the current provider.
+    if (window.__CCGUI_RECOVERY_RELOAD__ && !window.__CCGUI_RECOVERY_STATE_APPLIED__) return;
+    updateMode(mode as PermissionMode);
+  };
 
   window.onModelChanged = (modelId) => {
     const provider = currentProviderRef.current;
@@ -193,10 +197,10 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
     }
   };
 
-  if (typeof window.__pendingBackendTabState === 'string') {
-    const pending = window.__pendingBackendTabState;
+  const pendingTabState = window.__pendingBackendTabState;
+  if (typeof pendingTabState === 'string') {
     delete window.__pendingBackendTabState;
-    window.applyBackendTabState(pending);
+    window.applyBackendTabState(pendingTabState);
   }
 
   const providerEventDispatcher = window.updateActiveProvider;
@@ -280,11 +284,12 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
     }
   };
 
-  // Apply an early mode to the restored tab, then reconcile after hydration.
-  const restoredProvider = window.__INITIAL_TAB_PROVIDER__?.trim();
-  window.onModeReceived = (mode) => updateMode(mode as PermissionMode, restoredProvider);
-  drainPendingSettings();
-  window.onModeReceived = (mode) => updateMode(mode as PermissionMode);
+  drainPendingSettings(mode => {
+    // Recovery supplies the mode and provider together. A buffered mode has no provider of its own.
+    if (pendingTabState !== undefined || window.__CCGUI_RECOVERY_RELOAD__) return;
+    const provider = window.__INITIAL_TAB_PROVIDER__?.trim();
+    if (provider) updateMode(mode as PermissionMode, provider);
+  });
   // Kick off initial settings requests
   startInitialSettingsRequest();
 }

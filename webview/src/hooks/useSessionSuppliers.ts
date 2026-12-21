@@ -162,13 +162,17 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
         finishRequest(false);
         return;
       }
-      // Validate ownership before publishing any catalog or unblocking queued work.
-      if ((reply.sessionId ?? null) !== currentSessionId) {
+      // An invalidated read must not publish a stale catalog or release queued work.
+      // A selection still needs its acknowledgement before the follow-up read.
+      const mismatch = (reply.sessionId ?? null) !== currentSessionId;
+      const supersededRead = refreshAfterPending.current && !selectionBinding.current;
+      if (mismatch || supersededRead) {
         finishRequest(false);
-        setError(true);
-        refreshAfterPending.current = false;
-        if (!retriedMismatch) {
-          retriedMismatch = true;
+        setError(mismatch);
+        // A change during the corrective read still needs one fresh snapshot.
+        if (!retriedMismatch || refreshAfterPending.current) {
+          refreshAfterPending.current = false;
+          retriedMismatch = mismatch;
           void request();
         }
         return;
@@ -212,8 +216,9 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       window.clearTimeout(timer);
       if (!snapshotRef.current && !pendingRef.current) load();
     };
-    const refresh = (event: Event) => {
-      if (pendingRef.current && event.type === 'session-suppliers-refresh') {
+    const refresh = () => {
+      // Refocusing can be the only notification of an external settings change.
+      if (pendingRef.current) {
         refreshAfterPending.current = true;
         return;
       }

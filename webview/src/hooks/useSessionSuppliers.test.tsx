@@ -366,6 +366,44 @@ it('coalesces busy and configuration changes into one follow-up read', async () 
   expect(result.current.supplierId).toBe('b');
 });
 
+it('rechecks the model mapping once when focus returns during a read', () => {
+  vi.useFakeTimers();
+  renderHook(() => useSessionSuppliers('claude', false));
+  act(() => vi.advanceTimersByTime(0));
+  reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'confirmed' } });
+  fireEvent(window, new Event('focus'));
+  fireEvent(window, new Event('focus'));
+  fireEvent(window, new Event('focus'));
+  expect(bridge).toHaveBeenCalledTimes(2);
+  reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'old' } });
+  expect(bridge).toHaveBeenCalledTimes(3);
+  expect(readClaudeModelMapping().main).toBe('confirmed');
+  expect(getClaudeModelMappingPending()).toBe(true);
+  reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'new' } });
+  expect(readClaudeModelMapping().main).toBe('new');
+  expect(getClaudeModelMappingPending()).toBe(false);
+  expect(bridge).toHaveBeenCalledTimes(3);
+});
+
+it('keeps one configuration refresh when the corrective reply also belongs to another session', () => {
+  vi.useFakeTimers();
+  const { result } = renderHook(() => useSessionSuppliers('claude', false));
+  act(() => vi.advanceTimersByTime(0));
+  reply({ sessionId: 'other' });
+  expect(bridge).toHaveBeenCalledTimes(2);
+  fireEvent(window, new Event('session-suppliers-refresh'));
+  fireEvent(window, new Event('session-suppliers-refresh'));
+  reply({ sessionId: 'other' });
+  expect(bridge).toHaveBeenCalledTimes(3);
+  expect(bridge.mock.calls.every(([type]) => type === 'get_session_suppliers')).toBe(true);
+  expect(getClaudeModelMappingPending()).toBe(true);
+  reply({ supplierId: 'b' });
+  expect(result.current.supplierId).toBe('b');
+  expect(result.current.error).toBe(false);
+  expect(getClaudeModelMappingPending()).toBe(false);
+  expect(bridge).toHaveBeenCalledTimes(3);
+});
+
 it('automatically retries a refused startup read and stops after acceptance', () => {
   vi.useFakeTimers();
   bridge.mockReturnValueOnce(false).mockReturnValue(true);
