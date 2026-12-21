@@ -73,11 +73,11 @@ public class CodexSteerTransportIntegrationTest {
     }
 
     /**
-     * A turn that fails never reads the steered message, so the receipt is
-     * undelivered and the queue row can go back to a resendable state.
+     * A turn that fails after the steer was acknowledged still counts as
+     * delivered: the acknowledgement proves the runtime took the message.
      */
     @Test
-    public void steerIntoAFailingTurnIsReportedUndelivered() throws Exception {
+    public void steerIntoAFailingTurnIsReportedFolded() throws Exception {
         try (Fixture fixture = this.fixture("steer-turn")) {
             CompletableFuture<SDKResult> send = fixture.send();
             fixture.awaitEvent("turnStarted");
@@ -88,8 +88,7 @@ public class CodexSteerTransportIntegrationTest {
 
             JsonObject receipt = fixture.awaitSteerReceipt();
             assertEquals("steer-fail-1", receipt.get("steerId").getAsString());
-            assertEquals("undelivered", receipt.get("status").getAsString());
-            assertEquals("turn_failed", receipt.get("reason").getAsString());
+            assertEquals("folded", receipt.get("status").getAsString());
             assertFalse(send.get(20, TimeUnit.SECONDS).success);
         }
     }
