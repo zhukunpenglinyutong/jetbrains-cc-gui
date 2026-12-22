@@ -867,6 +867,8 @@ export const EFFORT_SUPPORTED_CLAUDE_MODELS = new Set([
  * Claude models that additionally support the 'xhigh' effort level.
  */
 export const XHIGH_EFFORT_CLAUDE_MODELS = new Set([
+  'claude-sonnet-5-6',
+  'claude-sonnet-5-5',
   'claude-fable-5-2',
   'claude-fable-5-1',
   'claude-fable-5',

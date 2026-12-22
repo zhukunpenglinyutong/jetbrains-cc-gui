@@ -20,6 +20,21 @@ import static org.junit.Assert.assertTrue;
 public class CodexNativeDataHandlerTest {
 
     @Test
+    public void skillScanCannotFollowAChangedRuntimeDirectoryOrSession() {
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        session.setProvider("codex");
+        session.setCwd("/a");
+        var scan = new CodexNativeDataHandler.SkillScan(session);
+        assertTrue(scan.isCurrent(session));
+        session.setCwd("/b");
+        assertFalse(scan.isCurrent(session));
+        session.setCwd("/a");
+        session.getState().setRuntimeSessionEpoch("another-runtime");
+        assertFalse(scan.isCurrent(session));
+        assertFalse(new CodexNativeDataHandler.SkillScan(session).isCurrent(null));
+    }
+
+    @Test
     public void skillReplyIdentifiesTheExplicitSessionDirectoryAtDispatch() {
         CompletableFuture<JsonObject> pending = new CompletableFuture<>();
         List<JsonObject> published = new ArrayList<>();

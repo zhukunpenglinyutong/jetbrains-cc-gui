@@ -59,37 +59,28 @@ public class PermissionModeHandler {
      * Get current permission mode.
      */
     public void handleGetMode() {
-        try {
-            String currentMode = "default";  // Default value (prompt on each tool call)
+        ApplicationManager.getApplication().invokeLater(captureModeReply());
+    }
 
-            // Prefer getting from session first
-            if (this.context.getSession() != null) {
-                String sessionMode = this.context.getSession().getPermissionMode();
-                if (sessionMode != null && !sessionMode.trim().isEmpty()) {
-                    currentMode = sessionMode;
-                }
-            } else {
-                // If session does not exist, load from persistent storage
-                PropertiesComponent props = PropertiesComponent.getInstance();
-                String savedMode = props.getValue(PERMISSION_MODE_PROPERTY_KEY);
-                if (savedMode != null && !savedMode.trim().isEmpty()) {
-                    // Keep the raw trimmed value here — the legacy autoEdit alias
-                    // and per-provider fallbacks are all handled by the shared
-                    // normalizeModeForCurrentProvider below, so read and write
-                    // paths map the same stored value to the same effective mode.
-                    currentMode = savedMode.trim();
-                }
+    // Bind the request to its original tab and provider, but read the mode at delivery.
+    Runnable captureModeReply() {
+        ClaudeSession session = context.getSession();
+        String provider = session == null ? context.getCurrentProvider() : session.getProvider();
+        return () -> {
+            if (context.isDisposed() || context.getSession() != session
+                    || !java.util.Objects.equals(provider, session == null ? context.getCurrentProvider() : session.getProvider())) {
+                return;
             }
-
-            currentMode = normalizeModeForCurrentProvider(currentMode);
-            final String modeToSend = currentMode;
-
-            ApplicationManager.getApplication().invokeLater(() -> {
-                this.context.callJavaScript("window.onModeReceived", this.context.escapeJs(modeToSend));
-            });
-        } catch (Exception e) {
-            LOG.error("[PermissionModeHandler] Failed to get mode: " + e.getMessage(), e);
-        }
+            try {
+                String mode = session == null
+                        ? PropertiesComponent.getInstance().getValue(PERMISSION_MODE_PROPERTY_KEY)
+                        : session.getPermissionMode();
+                String currentMode = normalizeModeForCurrentProvider(mode == null || mode.isBlank() ? "default" : mode);
+                context.callJavaScript("window.onModeReceived", context.escapeJs(currentMode), context.escapeJs(provider));
+            } catch (Exception e) {
+                LOG.error("[PermissionModeHandler] Failed to get mode: " + e.getMessage(), e);
+            }
+        };
     }
 
     /**

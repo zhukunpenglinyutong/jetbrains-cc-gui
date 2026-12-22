@@ -52,6 +52,17 @@ describe('cc-switch aggregation in the chat toolbar', () => {
     expect(onModelSelect).not.toHaveBeenCalled();
   });
 
+  it('migrates a delisted preference only after the supplier stops offering the exact id', () => {
+    const onModelSelect = vi.fn();
+    const id = 'claude-opus-5';
+    render(<ButtonArea currentProvider="claude" selectedModel={id} onModelSelect={onModelSelect} />);
+    expect(onModelSelect).not.toHaveBeenCalled();
+    emit({ success: true, provider: 'claude', models: [{ id, label: 'Pinned Opus' }] });
+    expect(onModelSelect).not.toHaveBeenCalled();
+    emit({ success: true, provider: 'claude', models: [] });
+    expect(onModelSelect).toHaveBeenCalledExactlyOnceWith('claude-opus-5-5');
+  });
+
   it('returns to the default Claude slot when cc-switch exits aggregation', () => {
     const onModelSelect = vi.fn();
     render(<ButtonArea currentProvider="claude" selectedModel={models[0].id} onModelSelect={onModelSelect} />);

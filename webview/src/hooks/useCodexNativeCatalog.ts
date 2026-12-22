@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import i18n from '../i18n/config';
 import * as bridge from '../utils/bridge';
 import { subscribeActiveCodexProvider } from '../utils/runtimeProviderCapabilities';
@@ -69,7 +69,10 @@ export function useCodexNativeCatalog(
   enabled = true,
   catalog: 'all' | 'skills' | 'mcp' = 'all',
   sessionId?: string | null,
+  workspaceKey = sessionId,
 ): CodexNativeCatalogState {
+  // The first SDK ID scopes notifications without replacing the anonymous chat's catalog.
+  const isCurrentThread = useEffectEvent((threadId: string) => !sessionId || sessionId === threadId);
   const [models, setModels] = useState<Record<string, unknown>[]>([]);
   const [skills, setSkills] = useState<Record<string, unknown>[]>([]);
   const [mcpServers, setMcpServers] = useState<Record<string, unknown>[]>([]);
@@ -246,8 +249,14 @@ export function useCodexNativeCatalog(
         if (live) refreshCatalog(force);
       });
     };
-    const onWorkingDirectoryChanged = () => {
-      resetWorkspace();
+    const onWorkingDirectoryChanged = (event?: Event) => {
+      const savedCwd = (event as CustomEvent<string> | undefined)?.detail;
+      if (savedCwd && savedCwd === confirmedCwd) {
+        explicitCwd = true;
+        clearPending();
+      } else {
+        resetWorkspace();
+      }
       scheduleRefresh();
     };
     const onRuntime = (event: Event) => {
@@ -263,7 +272,7 @@ export function useCodexNativeCatalog(
       }
       if ((detail?.kind ?? detail?.payload?.method) !== 'thread/settings/updated'
           || !detail.threadId || detail.threadId !== detail.rootThreadId
-          || (sessionId && detail.threadId !== sessionId)) return;
+          || !isCurrentThread(detail.threadId)) return;
       const nextCwd = detail.payload?.settings?.cwd ?? detail.payload?.cwd;
       if (!explicitCwd && nextCwd && nextCwd !== confirmedCwd) onWorkingDirectoryChanged();
     };
@@ -283,7 +292,7 @@ export function useCodexNativeCatalog(
       window.removeEventListener('codex-runtime-event', onRuntime);
       window.removeEventListener('codex-working-directory-changed', onWorkingDirectoryChanged);
     };
-  }, [catalog, clearPending, cwd, enabled, provider, refresh, refreshCatalog, restoreSkills, sessionId]);
+  }, [catalog, clearPending, cwd, enabled, provider, refresh, refreshCatalog, restoreSkills, workspaceKey]);
 
   const hasPendingRequests = useCallback(() => pendingRef.current.size > 0, []);
 

@@ -9,6 +9,8 @@
  * cut off the whole subscriber registry.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { useModelProviderState } from '../../useModelProviderState';
 import {
   installRuntimeProviderDispatchers,
   subscribeActiveProvider,
@@ -66,6 +68,50 @@ afterEach(() => {
 });
 
 describe('early permission mode ownership', () => {
+  it.each(['opencode', 'grok', 'kimi', 'minimax', 'pi', 'dsh', 'zcode', 'omp'])(
+    'routes a buffered %s recovery and later mode changes to that CLI only',
+    provider => {
+      const { options } = createOptions();
+      window.__CCGUI_RECOVERY_RELOAD__ = true;
+      window.__CCGUI_PAGE_CONTEXT_READY__ = true;
+      window.__INITIAL_TAB_PROVIDER__ = 'claude';
+      window.__pendingModeReceived = 'bypassPermissions';
+      window.__pendingBackendTabState = JSON.stringify({ provider, model: 'my-model', permissionMode: 'auto' });
+      localStorage.clear();
+      try {
+        const { result } = renderHook(() => useModelProviderState({ addToast: vi.fn(), t: options.t }));
+        act(() => registerUsageModeCallbacks({ ...options, ...result.current }));
+        expect(window.__CCGUI_RECOVERY_STATE_APPLIED__).toBe(true);
+        expect(result.current.currentProvider).toBe(provider);
+        expect(result.current.selectedModel).toBe('my-model');
+        expect(result.current.permissionMode).toBe('default');
+        act(() => window.onModeReceived?.('bypassPermissions'));
+        expect(result.current.permissionMode).toBe('bypassPermissions');
+        expect(result.current.claudePermissionMode).toBe('default');
+        act(() => result.current.handleProviderSelect('claude'));
+        expect(result.current.permissionMode).toBe('default');
+        act(() => result.current.handleProviderSelect(provider));
+        expect(result.current.permissionMode).toBe('bypassPermissions');
+        expect(result.current.selectedModel).toBe('my-model');
+      } finally {
+        delete window.__CCGUI_PAGE_CONTEXT_READY__;
+        localStorage.clear();
+      }
+    },
+  );
+
+  it.each(['claude', 'codex', 'gemini', 'opencode'])(
+    'defaults to a safe mode for a malformed %s recovery snapshot',
+    provider => {
+      const { options } = createOptions();
+      const setPermissionMode = vi.fn();
+      window.__CCGUI_RECOVERY_RELOAD__ = true;
+      registerUsageModeCallbacks({ ...options, setPermissionMode });
+      window.applyBackendTabState?.(JSON.stringify({ provider, permissionMode: 'unknown' }));
+      expect(setPermissionMode.mock.calls.at(-1)?.[0]('bypassPermissions')).toBe('default');
+    },
+  );
+
   it.each(['codex', 'gemini'])('keeps a recovered Claude mode out of the original %s tab', (provider) => {
     const { options } = createOptions();
     const setClaudePermissionMode = vi.fn();
@@ -82,6 +128,18 @@ describe('early permission mode ownership', () => {
     expect(setCodexPermissionMode).not.toHaveBeenCalled();
     expect(setGeminiPermissionMode).not.toHaveBeenCalled();
     expect(window.__pendingModeReceived).toBeUndefined();
+  });
+
+  it('ignores a permission read delivered after switching to another CLI', () => {
+    const { options } = createOptions();
+    const setPermissionMode = vi.fn();
+    registerUsageModeCallbacks({ ...options, setPermissionMode });
+    window.applyBackendTabState?.(JSON.stringify({ provider: 'codex', permissionMode: 'default' }));
+    setPermissionMode.mockClear();
+    window.onModeReceived?.('bypassPermissions', 'claude');
+    expect(setPermissionMode).not.toHaveBeenCalled();
+    window.onModeReceived?.('plan', 'codex');
+    expect(setPermissionMode.mock.calls.at(-1)?.[0]('default')).toBe('plan');
   });
 
   it('waits for the backend provider when recovery is still pending', () => {

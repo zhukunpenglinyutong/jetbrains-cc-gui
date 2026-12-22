@@ -210,7 +210,9 @@ export function registerWindowCallbacks(
       const directory = data.customWorkingDir || '';
       window.dispatchEvent(new CustomEvent('working-directory-updated', { detail: directory }));
       if (data.saved || (previousDirectory !== undefined && previousDirectory !== directory)) {
-        window.dispatchEvent(new Event('codex-working-directory-changed'));
+        // The IDE resolves relative paths and dot segments before adopting the directory.
+        const savedCwd = data.saved ? data.effectiveWorkingDir || directory || data.projectPath : undefined;
+        window.dispatchEvent(new CustomEvent('codex-working-directory-changed', { detail: savedCwd }));
       }
       previousDirectory = directory;
     } catch {

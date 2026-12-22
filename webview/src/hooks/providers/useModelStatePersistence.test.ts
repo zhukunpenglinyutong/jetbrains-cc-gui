@@ -344,6 +344,32 @@ describe('useModelStatePersistence — retired model migration', () => {
     expect(bridgeEventsFor('set_model')).toEqual([['set_model', 'claude-opus-4-8[1m]']]);
   });
 
+  it('preserves a tab-provided 1M picker id before the supplier replies', () => {
+    window.__INITIAL_TAB_PROVIDER__ = 'claude';
+    window.__INITIAL_TAB_MODEL__ = 'claude-opus-5[1m]';
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      claudeModel: DEFAULT_CLAUDE_MODEL_ID, longContextEnabled: false,
+    }));
+    const options = makeOptions();
+    renderHook(() => useModelStatePersistence(options));
+    vi.advanceTimersByTime(200);
+    expect(options.setSelectedClaudeModel).toHaveBeenLastCalledWith('claude-opus-5');
+    expect(options.setLongContextEnabled).toHaveBeenLastCalledWith(true);
+    expect(bridgeEventsFor('set_model')).toEqual([['set_model', 'claude-opus-5[1m]']]);
+  });
+
+  it('does not overwrite a supplier choice made before the deferred boot sync', () => {
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'claude', claudeModel: DEFAULT_CLAUDE_MODEL_ID, longContextEnabled: false,
+    }));
+    const { rerender } = renderHook((options) => useModelStatePersistence(options), {
+      initialProps: makeOptions({ selectedClaudeModel: DEFAULT_CLAUDE_MODEL_ID }),
+    });
+    rerender(makeOptions({ selectedClaudeModel: 'claude-opus-5', longContextEnabled: true }));
+    vi.advanceTimersByTime(200);
+    expect(bridgeEventsFor('set_model')).toEqual([['set_model', 'claude-opus-5[1m]']]);
+  });
+
   it('migrates a backend-supplied retired model via __INITIAL_TAB_MODEL__', () => {
     const setSelectedClaudeModel = vi.fn();
     (window as unknown as { __INITIAL_TAB_PROVIDER__?: unknown }).__INITIAL_TAB_PROVIDER__ = 'claude';

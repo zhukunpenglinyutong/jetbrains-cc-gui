@@ -111,10 +111,17 @@ describe('createApplyHistoryModel — claude normalization preserved', () => {
 
   it('re-applies [1m] on the wire when longContextEnabled', () => {
     const deps = makeDeps({ longContextEnabled: true });
-    makeApply(deps)('claude', 'claude-sonnet-5[1m]');
+    makeApply(deps)('claude', 'claude-sonnet-4-6[1m]');
 
     expectOnlySetter(deps, 'setSelectedClaudeModel', 'claude-sonnet-5-5');
     expect(sendBridge).toHaveBeenCalledWith('set_model', 'claude-sonnet-5-5[1m]');
+  });
+
+  it('keeps a live model until the incoming conversation confirms its picker', () => {
+    const deps = makeDeps({ longContextEnabled: true });
+    makeApply(deps)('claude', 'claude-sonnet-5[1m]');
+    expectOnlySetter(deps, 'setSelectedClaudeModel', 'claude-sonnet-5');
+    expect(sendBridge).toHaveBeenCalledWith('set_model', 'claude-sonnet-5[1m]');
   });
 
   it('treats an unrecognized provider as claude (fallback branch)', () => {

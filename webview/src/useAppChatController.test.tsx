@@ -84,6 +84,27 @@ function permutations<T>(events: readonly T[]): T[][] {
 describe('session lifecycle through the registered bridge callbacks', () => {
   const attachment = { id: 'queued-file', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' };
 
+  it('keeps a send in the same task as tab recovery from echoing stale permissions', () => {
+    window.__CCGUI_PAGE_CONTEXT_READY__ = true;
+    window.__CCGUI_RECOVERY_RELOAD__ = true;
+    window.__CCGUI_RECOVERY_STATE_APPLIED__ = false;
+    localStorage.setItem('model-selection-state', JSON.stringify({ provider: 'claude', claudePermissionMode: 'bypassPermissions' }));
+    try {
+      const { result } = renderSessionController();
+      act(() => {
+        window.applyBackendTabState?.(JSON.stringify({ provider: 'claude', permissionMode: 'default' }));
+        result.current.controller.handleSubmit('before commit', [attachment]);
+      });
+      expect(sentTurns()).toHaveLength(0);
+      act(() => result.current.controller.handleSubmit('after commit'));
+      expect(lastRequest('send_message').permissionMode).toBe('default');
+    } finally {
+      delete window.__CCGUI_PAGE_CONTEXT_READY__;
+      delete window.__CCGUI_RECOVERY_RELOAD__;
+      delete window.__CCGUI_RECOVERY_STATE_APPLIED__;
+    }
+  });
+
   it('keeps the Claude completion title aligned with the header across compact and manual renames', () => {
     const { result } = renderSessionController();
     const event = 'sync_completion_title';
@@ -732,6 +753,65 @@ function renderDeferredSubmission() {
 }
 
 describe('the gap between clearing the input and handing off the send', () => {
+  it('preserves a draft and its attachment during tab recovery, including the task that delivers the snapshot', () => {
+    window.__CCGUI_RECOVERY_RELOAD__ = true;
+    window.__CCGUI_RECOVERY_STATE_APPLIED__ = false;
+    try {
+      const { result, clearInput } = renderDeferredSubmission();
+      act(() => result.current.submit());
+      act(() => {
+        window.applyBackendTabState?.(JSON.stringify({ provider: 'codex', permissionMode: 'default' }));
+        result.current.submit();
+      });
+      expect(clearInput).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(10));
+      expect(sentTurns()).toHaveLength(0);
+      act(() => result.current.submit());
+      act(() => vi.advanceTimersByTime(10));
+      expect(lastRequest('send_message_with_attachments')).toMatchObject({
+        text: 'preserve deferred draft', attachments: [{ fileName: 'context.txt' }], permissionMode: 'default',
+      });
+    } finally {
+      delete window.__CCGUI_RECOVERY_RELOAD__;
+      delete window.__CCGUI_RECOVERY_STATE_APPLIED__;
+    }
+  });
+
+  it.each([
+    { source: undefined, sandbox: undefined, mode: 'acceptEdits', preset: 'request', expected: 'workspace-write' },
+    { source: 'default', sandbox: 'danger-full-access', mode: 'acceptEdits', preset: 'request', expected: 'workspace-write' },
+    { source: 'user', sandbox: 'danger-full-access', mode: 'acceptEdits', preset: 'request', expected: 'workspace-write' },
+    { source: 'migrated', sandbox: 'read-only', mode: 'acceptEdits', preset: 'request', expected: 'read-only' },
+    { source: 'native', sandbox: 'workspace-write', mode: 'acceptEdits', preset: 'request', expected: 'workspace-write' },
+    { source: 'user', sandbox: 'danger-full-access', mode: 'auto', preset: 'auto', expected: 'workspace-write' },
+    { source: 'user', sandbox: 'read-only', mode: 'auto', preset: 'auto', expected: 'read-only' },
+    { source: 'native', sandbox: 'read-only', mode: 'bypassPermissions', preset: 'full-access', expected: 'read-only' },
+    { source: 'migrated', sandbox: 'workspace-write', mode: 'plan', preset: 'full-access', expected: 'workspace-write' },
+  ])('resumes a queued Codex turn in $mode with the recovered scope ($source, $sandbox)', ({ source, sandbox, mode, preset, expected }) => {
+    window.__CCGUI_RECOVERY_RELOAD__ = true;
+    window.__CCGUI_RECOVERY_STATE_APPLIED__ = false;
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'codex', codexPermissionMode: 'bypassPermissions',
+      codexCollaborationMode: mode === 'plan' ? 'default' : 'plan',
+      codexSandboxSource: source, codexSandboxSelection: sandbox, codexApprovalPreset: source ? 'full-access' : undefined,
+    }));
+    try {
+      const { result, attachment } = renderDeferredSubmission();
+      act(() => result.current.controller.handleSubmit('already queued', [attachment], undefined, 'outgoing'));
+      expect(sentTurns()).toHaveLength(0);
+      expect(result.current.controller.messageQueue).toHaveLength(1);
+      act(() => window.applyBackendTabState?.(JSON.stringify({ provider: 'codex', permissionMode: mode })));
+      expect(sentTurns()).toHaveLength(1);
+      expect(lastRequest('send_message_with_attachments')).toMatchObject({
+        permissionMode: mode, attachments: [{ fileName: 'context.txt' }],
+        codexSettings: { collaborationMode: mode === 'plan' ? 'plan' : 'default', approvalPreset: preset, sandboxSelection: expected },
+      });
+    } finally {
+      delete window.__CCGUI_RECOVERY_RELOAD__;
+      delete window.__CCGUI_RECOVERY_STATE_APPLIED__;
+    }
+  });
+
   const orders = permutations(['handoff', 'clear', 'complete'] as const);
   it.each(orders.map(order => ({ order, trace: order.join(' → ') })))(
     'never sends the old text or attachment to a replacement transcript ($trace)', ({ order }) => {

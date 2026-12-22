@@ -419,12 +419,14 @@ test('buildEnhanceAskRequest uses between_tools for Claude Sonnet 5.5', () => {
   assert.equal(request.max_tokens, 1024);
 });
 
-test('buildEnhanceAskRequest omits thinking and lowers effort for Claude Opus 5.5', () => {
-  const request = buildEnhanceAskRequest('claude-opus-5-5', 'Improve this prompt', null, 1024);
-  assert.equal('thinking' in request, false);
-  assert.deepEqual(request.output_config, { effort: 'low' });
-  assert.ok(request.max_tokens >= 4096);
-});
+for (const id of ['claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-6[1m]']) {
+  test(`buildEnhanceAskRequest omits thinking and lowers effort for ${id}`, () => {
+    const request = buildEnhanceAskRequest(id, 'Improve this prompt', null, 1024);
+    assert.equal('thinking' in request, false);
+    assert.deepEqual(request.output_config, { effort: 'low' });
+    assert.ok(request.max_tokens >= 4096);
+  });
+}
 
 // ---------- empty stream fallback (same relay quirk as #1805) ----------
 

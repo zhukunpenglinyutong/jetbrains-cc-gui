@@ -37,7 +37,7 @@ export async function codexCommandProvider(
   const [commands, skills] = await Promise.all([
     // /btw is a Claude-only plugin command; keep Codex's native commands untouched.
     slashCommandProvider(query, signal, undefined, false),
-    dollarCommandProvider(query, signal),
+    dollarCommandProvider(query, signal, true),
   ]);
   const candidates = mergeUniqueCandidates([...commands, ...skills]
     .filter(command => !isCommandPlaceholder(command))

@@ -454,21 +454,9 @@ public class ModelProviderHandler {
             var commands = SlashCommandRegistry.getCommands(provider, finalCwd, currentFilePath);
             String json = SlashCommandRegistry.toJson(commands);
 
-            final String codexJson;
-            if ("codex".equalsIgnoreCase(provider)) {
-                var codexSkills = SlashCommandRegistry.getCodexSkills(finalCwd);
-                codexJson = SlashCommandRegistry.toJson(codexSkills);
-                LOG.info("[ModelProviderHandler] Codex skills refreshed: " + codexSkills.size() + " skills");
-            } else {
-                codexJson = null;
-            }
-
             ApplicationManager.getApplication().invokeLater(() -> {
                 try {
                     context.callJavaScript("updateSlashCommands", context.escapeJs(json));
-                    if (codexJson != null) {
-                        context.callJavaScript("window.updateDollarCommands", context.escapeJs(codexJson));
-                    }
                 } catch (Exception e) {
                     LOG.warn("[ModelProviderHandler] Failed to refresh slash commands: " + e.getMessage());
                 }

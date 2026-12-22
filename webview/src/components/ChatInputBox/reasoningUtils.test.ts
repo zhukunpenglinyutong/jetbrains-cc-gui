@@ -68,11 +68,12 @@ describe('cc-switch aggregated model effort', () => {
     expect(onChange).toHaveBeenCalledWith('high');
   });
 
-  it.each(['opus', 'sonnet'])('keeps the %s 5.5 effort levels on 5.6', (family) => {
-    const id = `claude-${family}-5-6[1m]`;
+  it.each(['opus-5-5', 'opus-5-6', 'sonnet-5-5', 'sonnet-5-6'])('keeps all five efforts on %s', (model) => {
+    const id = `claude-${model}[1m]`;
     expect(isReasoningVisible('claude', id)).toBe(true);
-    expect(getAvailableReasoningLevels('claude', id))
-      .toEqual(getAvailableReasoningLevels('claude', `claude-${family}-5-5`));
+    const levels = getAvailableReasoningLevels('claude', id);
+    expect(levels.map(level => level.id)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(resolveCurrentReasoningLevel('xhigh', levels)?.id).toBe('xhigh');
   });
 
   it('preserves all five effort levels for gateway models', () => {

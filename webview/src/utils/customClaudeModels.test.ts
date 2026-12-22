@@ -51,6 +51,9 @@ describe('customClaudeModels', () => {
     });
 
     it('passes live and unknown ids through unchanged', () => {
+      // The target session's picker may still publish these exact ids.
+      expect(normalizeClaudeModelForBridge('claude-opus-5[1m]')).toBe('claude-opus-5[1m]');
+      expect(normalizeClaudeModelForBridge('claude-sonnet-5')).toBe('claude-sonnet-5');
       expect(normalizeClaudeModelForBridge('claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
       expect(normalizeClaudeModelForBridge('MiniMax-M2.5')).toBe('MiniMax-M2.5');
     });

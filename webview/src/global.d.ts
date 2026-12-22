@@ -270,7 +270,7 @@ interface Window {
   /**
    * Mode received callback - backend pushes the permission mode (called during window initialization)
    */
-  onModeReceived?: (mode: string) => void;
+  onModeReceived?: (mode: string, provider?: string) => void;
 
   /**
    * Model changed callback

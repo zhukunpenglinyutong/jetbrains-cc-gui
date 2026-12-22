@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { useCodexNativeCatalog } from '../../hooks/useCodexNativeCatalog';
-import { dollarCommandProvider } from '../ChatInputBox/providers/dollarCommandProvider';
+import { dollarCommandProvider, rememberNativeCodexSkill, selectedCodexSkillInputs } from '../ChatInputBox/providers/dollarCommandProvider';
+import { advanceTranscriptIdentity } from '../../utils/sessionTransitionState';
 import { CodexSkillsProvider } from '../../contexts/CodexSkillsContext';
 import { SkillsSettingsSection } from './SkillsSettingsSection';
 
@@ -163,6 +164,56 @@ it('honors a confirmed disable that arrives after leaving Settings even if the n
   expect(calls.at(-1)).toMatch(/^codex_native_list_skills:/);
   deliver(lastRequest().requestId, { error: 'unavailable' });
   expect(await dollarCommandProvider('', new AbortController().signal)).toEqual([]);
+});
+
+it('a retired workspace cannot disable a skill with the same path in the new workspace', async () => {
+  render(<Panel currentProvider="codex" />);
+  deliver(lastRequest().requestId, { cwd: '/a', data: [enabled] });
+  fireEvent.click(screen.getByTitle('chat.clickToDisable'));
+  const oldToggle = lastRequest();
+  await act(async () => {
+    window.dispatchEvent(new Event('codex-working-directory-changed'));
+    await Promise.resolve();
+  });
+  deliver(lastRequest().requestId, { cwd: '/b', data: [enabled] });
+  const previous = calls.length;
+  act(() => window.skillToggleResult?.(JSON.stringify({ ...oldToggle, success: true, enabled: false })));
+  expect(calls).toHaveLength(previous);
+  expect((screen.getByTitle('chat.clickToDisable') as HTMLButtonElement).disabled).toBe(false);
+  expect(await dollarCommandProvider('', new AbortController().signal)).toHaveLength(1);
+});
+
+it('a toggle result with the wrong path cannot consume a matching request ID', () => {
+  render(<Panel currentProvider="codex" />);
+  deliver(lastRequest().requestId, { cwd: '/a', data: [enabled] });
+  fireEvent.click(screen.getByTitle('chat.clickToDisable'));
+  const result = { ...lastRequest(), success: true, enabled: false };
+  act(() => window.skillToggleResult?.(JSON.stringify({ ...result, skillPath: '/other/SKILL.md' })));
+  expect((screen.getByTitle('chat.clickToDisable') as HTMLButtonElement).disabled).toBe(true);
+  act(() => window.skillToggleResult?.(JSON.stringify(result)));
+  expect(calls.at(-1)).toMatch(/^codex_native_list_skills:/);
+});
+
+it('a Claude toggle refreshes its own list and shows the success toast', () => {
+  render(<Panel currentProvider="claude" />);
+  claude(lastRequest().requestId, { global: {}, local: { example: { ...enabled, id: 'test', scope: 'local' } } });
+  fireEvent.click(screen.getByTitle('chat.clickToDisable'));
+  expect(calls.at(-1)).toMatch(/^toggle_skill:/);
+  act(() => window.skillToggleResult?.(JSON.stringify({ ...lastRequest(), success: true, enabled: false })));
+  expect(calls.at(-1)).toMatch(/^get_all_skills:/);
+  expect(successToasts()).toHaveLength(1);
+});
+
+it('a new transcript retires the selected path even before either chat receives an SDK ID', async () => {
+  render(<CodexSkillsProvider provider="codex" sessionId={null}>{null}</CodexSkillsProvider>);
+  deliver(lastRequest().requestId, { cwd: '/a', data: [enabled] });
+  const [choice] = await dollarCommandProvider('', new AbortController().signal);
+  expect(rememberNativeCodexSkill(choice)).toBe(true);
+  expect(selectedCodexSkillInputs('$example')).toHaveLength(1);
+  const oldRequest = lastRequest().requestId;
+  act(() => advanceTranscriptIdentity());
+  expect(lastRequest().requestId).not.toBe(oldRequest);
+  expect(selectedCodexSkillInputs('$example')).toEqual([]);
 });
 
 it('keeps the last confirmed deletion out of Settings and completion even if another file fails', async () => {

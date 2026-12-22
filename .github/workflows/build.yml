@@ -43,10 +43,32 @@ jobs:
       - name: Locate plugin zip
         id: extract
         run: |
-          ZIP_FILE=$(ls build/distributions/*.zip | head -n 1)
+          zips=(build/distributions/*.zip)
+          [[ ${#zips[@]} == 1 && -f "${zips[0]}" ]] || { echo "Expected one plugin ZIP"; exit 1; }
+          ZIP_FILE=${zips[0]}
           ZIP_NAME=$(basename "$ZIP_FILE")
           echo "zip-file=$ZIP_FILE" >> $GITHUB_OUTPUT
           echo "artifact-name=$ZIP_NAME" >> $GITHUB_OUTPUT
+
+      - name: Verify release versions
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          PLUGIN_ZIP: ${{ steps.extract.outputs.zip-file }}
+        shell: python
+        run: |
+          import io, os, pathlib, xml.etree.ElementTree as ET, zipfile
+
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          archive = pathlib.Path(os.environ["PLUGIN_ZIP"])
+          webview = pathlib.Path("webview/src/version/version.ts").read_text()
+          if not archive.name.endswith(f"-{version}.zip") or f"APP_VERSION = '{version}';" not in webview:
+              raise SystemExit(f"Expected ZIP and webview version {version}, got {archive.name} and {webview}")
+          with zipfile.ZipFile(archive) as package:
+              jar, = [name for name in package.namelist() if name.endswith(f"/lib/{archive.stem}.jar")]
+              with zipfile.ZipFile(io.BytesIO(package.read(jar))) as plugin:
+                  actual = ET.fromstring(plugin.read("META-INF/plugin.xml")).findtext("version")
+          if actual != version:
+              raise SystemExit(f"Expected plugin version {version}, got {actual}")
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

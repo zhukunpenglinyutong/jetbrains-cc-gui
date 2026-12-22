@@ -27,6 +27,9 @@ const retiredTokens = new Set<string>();
 const listeners = new Set<() => void>();
 
 export const getSessionTransitionPending = (): boolean => transition !== null;
+/** A watchdog reload must receive and commit the Java tab settings before it can route a send. */
+export const isTabRecoveryPending = (committed = window.__CCGUI_RECOVERY_STATE_APPLIED__): boolean =>
+  window.__CCGUI_RECOVERY_RELOAD__ === true && committed !== true;
 /** The first assigned ID owns reviews submitted while this transcript was anonymous. */
 export const getTranscriptSnapshot = () => transcript;
 export const getTranscriptIdentity = (): string => transcript.identity;

@@ -6,7 +6,6 @@ import { SkillHelpDialog } from './SkillHelpDialog';
 import { SkillConfirmDialog } from './SkillConfirmDialog';
 import { SkillToolbar } from './SkillToolbar';
 import { SkillList } from './SkillList';
-import { useSkillToggle } from './useSkillToggle';
 import { useFilteredSkills } from './useFilteredSkills';
 import { ToastContainer, type ToastMessage } from '../Toast';
 import { useCodexSkills } from '../../contexts/CodexSkillsContext';
@@ -100,11 +99,6 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     refreshRequested.current = undefined;
   }, [isCodex, nativeCatalog.skills, nativeCatalog.loading, nativeCatalog.error, nativeCatalog.skillRequestId, addToast]);
 
-  // Keep the fallback consistent with confirmed changes even if the next fetch fails.
-  const { togglingSkills, handleToggle, handleToggleResult } = useSkillToggle(
-    currentProvider, loadSkills, addToast, nativeCatalog.applySkillChange,
-  );
-
   // Filtered/sorted skill lists and tab counts
   const {
     filteredSkills,
@@ -181,8 +175,8 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
       }
     };
 
-    // Register callback: enable/disable result
-    callbacks.skillToggleResult = handleToggleResult;
+    callbacks.loadSkills = loadSkills;
+    callbacks.addToast = addToast;
 
     // Load Skills
     if (!isCodex || (nativeCatalog.skillRequestId && !nativeCatalog.hasPendingRequests())) loadSkills();
@@ -202,10 +196,11 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
       window.updateSkills = undefined;
       callbacks.skillImportResult = undefined;
       callbacks.skillDeleteResult = undefined;
-      callbacks.skillToggleResult = undefined;
+      callbacks.loadSkills = undefined;
+      callbacks.addToast = undefined;
       document.removeEventListener('click', handleClickOutside);
     };
-  }, [isCodex, loadSkills, addToast, handleToggleResult, nativeCatalog.applySkillChange, nativeCatalog.settingsCallbacks]);
+  }, [isCodex, loadSkills, addToast, nativeCatalog.applySkillChange, nativeCatalog.settingsCallbacks]);
 
   // Toggle expand state (accordion behavior)
   const toggleExpand = (skillId: string) => {
@@ -303,9 +298,9 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
         skills={filteredSkills}
         loading={loading}
         expandedSkills={expandedSkills}
-        togglingSkills={togglingSkills}
+        togglingSkills={nativeCatalog.togglingSkills}
         onToggleExpand={toggleExpand}
-        onToggle={handleToggle}
+        onToggle={nativeCatalog.handleToggle}
         onOpen={handleOpen}
         onDelete={handleDelete}
       />

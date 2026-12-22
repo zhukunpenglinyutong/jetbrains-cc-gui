@@ -1,9 +1,17 @@
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore,
+  type ReactNode, type RefObject } from 'react';
 import { useCodexNativeCatalog, type CodexNativeCatalogState } from '../hooks/useCodexNativeCatalog';
-import { publishNativeCodexSkills } from '../components/ChatInputBox/providers/dollarCommandProvider';
+import { invalidateCodexSkills, publishNativeCodexSkills } from '../components/ChatInputBox/providers/dollarCommandProvider';
+import { useSkillToggle } from '../components/skills/useSkillToggle';
+import type { ToastMessage } from '../components/Toast';
+import { getDraftIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
 
-type SkillCallbacks = Pick<Window, 'skillToggleResult' | 'skillDeleteResult' | 'skillImportResult'>;
-type SkillState = CodexNativeCatalogState & { settingsCallbacks: RefObject<SkillCallbacks> };
+type SkillCallbacks = Pick<Window, 'skillDeleteResult' | 'skillImportResult'> & {
+  loadSkills?: () => void;
+  addToast?: (message: string, type?: ToastMessage['type']) => void;
+};
+type SkillState = CodexNativeCatalogState & { settingsCallbacks: RefObject<SkillCallbacks> }
+  & Pick<ReturnType<typeof useSkillToggle>, 'togglingSkills' | 'handleToggle'>;
 const CodexSkillsContext = createContext<SkillState | null>(null);
 
 /** Keep the catalog and selection in sync even while Settings replaces the chat input. */
@@ -13,13 +21,24 @@ export function CodexSkillsProvider({ provider, sessionId, children }: {
   children: ReactNode;
 }) {
   const active = provider === 'codex';
-  const catalog = useCodexNativeCatalog(provider, '', active, 'skills', sessionId);
+  const draftIdentity = useSyncExternalStore(subscribeTranscript, getDraftIdentity);
+  const catalog = useCodexNativeCatalog(provider, '', active, 'skills', sessionId, draftIdentity);
   const settingsCallbacks = useRef<SkillCallbacks>({});
-  const value = useMemo(() => ({ ...catalog, settingsCallbacks }), [catalog]);
   const { applySkillChange, refresh } = catalog;
 
+  // The write may outlive a Settings panel. Keep request correlation and timeouts with the catalog.
+  const reload = useCallback(() => {
+    if (active) refresh();
+    else settingsCallbacks.current.loadSkills?.();
+  }, [active, refresh]);
+  const toast = useCallback((message: string, type?: ToastMessage['type']) =>
+    settingsCallbacks.current.addToast?.(message, type), []);
+  const { togglingSkills, handleToggle, handleToggleResult } = useSkillToggle(provider, reload, toast, applySkillChange);
+  const value = useMemo(() => ({ ...catalog, settingsCallbacks, togglingSkills, handleToggle }),
+    [catalog, togglingSkills, handleToggle]);
+
   useLayoutEffect(() => {
-    const route = (key: keyof SkillCallbacks) => (json: string) => {
+    const route = (key: 'skillDeleteResult' | 'skillImportResult') => (json: string) => {
       const handler = settingsCallbacks.current[key];
       if (handler) return handler(json);
       // The user may already have returned to chat while the IDE was writing the change.
@@ -28,15 +47,12 @@ export function CodexSkillsProvider({ provider, sessionId, children }: {
         const result = JSON.parse(json);
         if (!result.success) return;
         if (result.skillPath && key === 'skillDeleteResult') applySkillChange(result.skillPath);
-        if (result.skillPath && key === 'skillToggleResult' && typeof result.enabled === 'boolean') {
-          applySkillChange(result.skillPath, result.enabled);
-        }
         refresh();
       } catch {
         // An invalid reply does not confirm a change.
       }
     };
-    window.skillToggleResult = route('skillToggleResult');
+    window.skillToggleResult = handleToggleResult;
     window.skillDeleteResult = route('skillDeleteResult');
     window.skillImportResult = route('skillImportResult');
     return () => {
@@ -44,17 +60,16 @@ export function CodexSkillsProvider({ provider, sessionId, children }: {
       window.skillDeleteResult = undefined;
       window.skillImportResult = undefined;
     };
-  }, [active, applySkillChange, refresh]);
+  }, [active, applySkillChange, refresh, handleToggleResult]);
 
   useLayoutEffect(() => {
     if (!active) return;
-    const invalidate = () => publishNativeCodexSkills([]);
-    window.addEventListener('codex-skill-context-reset', invalidate);
+    window.addEventListener('codex-skill-context-reset', invalidateCodexSkills);
     return () => {
       window.dispatchEvent(new Event('codex-skill-context-reset'));
-      window.removeEventListener('codex-skill-context-reset', invalidate);
+      window.removeEventListener('codex-skill-context-reset', invalidateCodexSkills);
     };
-  }, [active, sessionId]);
+  }, [active, draftIdentity]);
 
   useLayoutEffect(() => {
     // A failed first read leaves the backend-scanned commands available.

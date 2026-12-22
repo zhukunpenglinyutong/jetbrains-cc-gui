@@ -19,7 +19,6 @@ import com.intellij.openapi.project.Project;
 import com.intellij.ui.jcef.JBCefBrowser;
 
 import java.io.File;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.LongConsumer;
@@ -511,26 +510,9 @@ public class SessionLifecycleManager {
         host.setSlashCommandsFetched(true);
         LOG.info("Slash commands resolved locally: " + commands.size() + " commands");
 
-        // Pre-compute Codex skills outside EDT to avoid file I/O on UI thread
-        final List<SlashCommandRegistry.SlashCommand> codexSkills;
-        final String codexSkillsJson;
-        if ("codex".equalsIgnoreCase(provider)) {
-            codexSkills = SlashCommandRegistry.getCodexSkills(cwd);
-            codexSkillsJson = SlashCommandRegistry.toJson(codexSkills);
-            LOG.info("Codex skills resolved: " + codexSkills.size() + " skills");
-        } else {
-            codexSkills = null;
-            codexSkillsJson = null;
-        }
-
         ApplicationManager.getApplication().invokeLater(() -> {
             try {
                 host.callJavaScript("updateSlashCommands", JsUtils.escapeJs(commandsJson));
-
-                // Push Codex skills as separate channel for $ autocomplete
-                if (codexSkillsJson != null) {
-                    host.callJavaScript("window.updateDollarCommands", JsUtils.escapeJs(codexSkillsJson));
-                }
             } catch (Exception e) {
                 LOG.warn("Failed to send slash commands to frontend: " + e.getMessage(), e);
             }
@@ -567,22 +549,15 @@ public class SessionLifecycleManager {
      */
     public void sendCurrentPermissionMode() {
         try {
-            String currentMode = "default";
-
-            ClaudeSession currentSession = host.getSession();
-            if (currentSession != null) {
-                String sessionMode = currentSession.getPermissionMode();
-                if (sessionMode != null && !sessionMode.trim().isEmpty()) {
-                    currentMode = sessionMode;
-                }
-            }
-
-            final String modeToSend = currentMode;
-
+            ClaudeSession session = host.getSession();
             ApplicationManager.getApplication().invokeLater(() -> {
-                if (!host.isDisposed() && host.getBrowser() != null) {
-                    host.callJavaScript("window.onModeReceived", JsUtils.escapeJs(modeToSend));
+                if (host.isDisposed() || host.getBrowser() == null || host.getSession() != session) {
+                    return;
                 }
+                String mode = session == null ? null : session.getPermissionMode();
+                String provider = session == null ? HandlerContext.DEFAULT_PROVIDER : session.getProvider();
+                host.callJavaScript("window.onModeReceived",
+                        JsUtils.escapeJs(mode == null || mode.isBlank() ? "default" : mode), JsUtils.escapeJs(provider));
             });
         } catch (Exception e) {
             LOG.error("Failed to send current permission mode: " + e.getMessage(), e);

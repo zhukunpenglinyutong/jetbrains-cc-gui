@@ -133,12 +133,14 @@ test('buildCommitAskRequest uses between_tools for Claude Sonnet 5.5', () => {
   assert.equal(request.max_tokens, 2048);
 });
 
-test('buildCommitAskRequest omits thinking and lowers effort for Claude Opus 5.5', () => {
-  const request = buildCommitAskRequest('claude-opus-5-5', 'write a commit message');
-  assert.equal('thinking' in request, false);
-  assert.deepEqual(request.output_config, { effort: 'low' });
-  assert.ok(request.max_tokens >= 4096);
-});
+for (const id of ['claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-6[1m]']) {
+  test(`buildCommitAskRequest omits thinking and lowers effort for ${id}`, () => {
+    const request = buildCommitAskRequest(id, 'write a commit message');
+    assert.equal('thinking' in request, false);
+    assert.deepEqual(request.output_config, { effort: 'low' });
+    assert.ok(request.max_tokens >= 4096);
+  });
+}
 
 test('askClaudeNonStreaming retries without thinking when a relay rejects it', async () => {
   const requests = [];
