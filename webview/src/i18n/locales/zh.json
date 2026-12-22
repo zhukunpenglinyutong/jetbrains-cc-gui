@@ -1029,6 +1029,7 @@
           "checking": "检测中…",
           "notInstalled": "未安装",
           "notRunning": "未运行",
+          "connectionFailed": "连接失败",
           "connected": "已连接"
         },
         "adopted": "已接管",

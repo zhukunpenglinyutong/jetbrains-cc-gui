@@ -1257,6 +1257,7 @@
           "checking": "檢測中…",
           "notInstalled": "未安裝",
           "notRunning": "未執行",
+          "connectionFailed": "連線失敗",
           "connected": "已連線"
         },
         "adopted": "已接管",

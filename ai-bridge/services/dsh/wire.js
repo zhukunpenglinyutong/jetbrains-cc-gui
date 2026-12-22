@@ -56,8 +56,8 @@ const DIALECTS = {
     authenticated: true,
     muxPath: '/api/remote.mux',
     respondPath: '/api/$events/result',
-    /** Modern has no `host.describe`; the cheapest "is this a live host" call. */
-    probeMethod: 'session.list',
+    /** The model catalog also supplies the modern host's default selection. */
+    probeMethod: 'llm.models',
   },
 };
 

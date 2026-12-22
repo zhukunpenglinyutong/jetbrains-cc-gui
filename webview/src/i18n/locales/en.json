@@ -1031,6 +1031,7 @@
           "checking": "Checking…",
           "notInstalled": "Not installed",
           "notRunning": "Not running",
+          "connectionFailed": "Connection failed",
           "connected": "Connected"
         },
         "adopted": "adopted",
