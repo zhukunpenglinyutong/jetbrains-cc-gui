@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectCodexItemMessages } from './codex-item-projection.js';
+import { isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
 
 test('file changes emit their own terminal receipt so stream cleanup cannot mark a successful edit as denied', () => {
   for (const status of ['completed', 'failed', 'declined', 'interrupted', 'inProgress', 'proposed']) {
@@ -341,4 +341,12 @@ test('image generation extensions retain native failures and stop states without
   }
   const interrupted = projectCodexItemMessages({ ...extension, status: 'interrupted' });
   assert.deepEqual(interrupted[1].message.content[0].content, []);
+});
+
+test('isUserMessageItemType recognises both user-row spellings and nothing else', () => {
+  assert.equal(isUserMessageItemType('userMessage'), true, 'camelCase is a user row');
+  assert.equal(isUserMessageItemType('user_message'), true, 'underscore is a user row');
+  for (const other of ['agentMessage', 'reasoning', 'fileChange', 'plan', 'contextCompaction', null, undefined, '']) {
+    assert.equal(isUserMessageItemType(other), false, String(other) + ' is not a user row');
+  }
 });

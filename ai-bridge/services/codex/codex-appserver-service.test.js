@@ -3437,6 +3437,89 @@ test('a live steered row is badged before the history replay', async () => {
   }
 });
 
+test('a native user row in the underscore naming settles the steer while its turn runs', async () => {
+  // The projection and the history reader both recognise a userMessage item
+  // under its user_message spelling, so the steer settlement must too: a
+  // native row named that way is the same insertion proof. Without this the
+  // folded receipt waits for the turn to end again (the same class of bug).
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, events, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    await service.steerActiveTurn({
+      threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      text: 'Use B',
+      steerUuid: 'steer-underscore',
+    });
+    assert.equal(eventsOf(events, 'steerResult').length, 0, 'no receipt before the row arrives');
+
+    getPeer().notify({ method: 'item/completed', params: { threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      item: { id: 'user-underscore', itemType: 'user_message', clientId: 'steer-underscore',
+        content: [{ type: 'text', text: 'Use B' }] } } });
+    await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
+    assert.equal(eventsOf(events, 'steerResult')[0].payload.status, 'folded',
+      'an underscore-named row read by the running turn must fold immediately');
+
+    getPeer().notify({ method: 'turn/completed', params: { threadId: operation.threadId,
+      turn: { id: operation.nativeTurnId, status: 'completed' } } });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(eventsOf(events, 'steerResult').length, 1, 'turn end emits no duplicate receipt');
+    await operation.promise;
+  } finally {
+    await fixture.service.resetRuntime();
+  }
+});
+
+test('a native user row settles the steer while its turn is still running', async () => {
+  // Regression: the folded receipt used to wait for the whole turn to end, so
+  // a message already read into the running turn kept the queue row in
+  // "Inserting into this turn…" (or, past the TTL, "Sent, not confirmed")
+  // until the turn finished. A native user row is the insertion proof, so the
+  // attempt must settle the moment the row arrives, not at turn end.
+  const fixture = makeService({ scenario: 'never-respond' });
+  try {
+    const { service, events, getPeer } = fixture;
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
+    interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    await service.steerActiveTurn({
+      threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      text: 'Use B',
+      steerUuid: 'steer-mid-turn',
+    });
+    assert.equal(eventsOf(events, 'steerResult').length, 0, 'no receipt before the row arrives');
+
+    // The row arrives while the turn is still running: this is the proof the
+    // runtime read the message, so the folded receipt must be emitted now.
+    getPeer().notify({ method: 'item/completed', params: { threadId: operation.threadId,
+      turnId: operation.nativeTurnId,
+      item: { id: 'user-mid-turn', type: 'userMessage', clientId: 'steer-mid-turn',
+        content: [{ type: 'text', text: 'Use B' }] } } });
+    await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
+    const receipt = eventsOf(events, 'steerResult')[0];
+    assert.equal(receipt.payload.steerId, 'steer-mid-turn');
+    assert.equal(receipt.payload.status, 'folded',
+      'a row read by the running turn must fold immediately, without waiting for turn end');
+    assert.equal(receipt.payload.atResult, false);
+
+    // The later turn end must not emit a second receipt for the same attempt.
+    getPeer().notify({ method: 'turn/completed', params: { threadId: operation.threadId,
+      turn: { id: operation.nativeTurnId, status: 'completed' } } });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(eventsOf(events, 'steerResult').length, 1, 'turn end emits no duplicate receipt');
+    await operation.promise;
+  } finally {
+    await fixture.service.resetRuntime();
+  }
+});
+
 test('queue steering refuses stale turn identities without sending turn/steer', async () => {
   const fixture = makeService({ scenario: 'never-respond' });
   try {

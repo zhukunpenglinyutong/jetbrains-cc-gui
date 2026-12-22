@@ -32,7 +32,7 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout as pause } from 'node:timers/promises';
 import { dressContextForTurn } from './codex-ide-context.js';
-import { projectCodexItemMessages } from './codex-item-projection.js';
+import { isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
 import { recordCodexSteer } from './codex-steer-ledger.js';
 import { ASYNC_QUESTION_METHOD, normalizeAsyncQuestions, asyncQuestionAnswer, asyncQuestionDismissal }
   from './codex-async-questions.js';
@@ -1630,13 +1630,19 @@ export class CodexAppServerService extends EventEmitter {
     // runtime, whatever the turn's final outcome: delivery is recorded here
     // and stays independent of the turn's success.
     const steerClientId = typeof params?.item?.clientId === 'string' ? params.item.clientId : null;
-    if (steerClientId && method === 'item/completed' && itemType === 'userMessage') {
+    if (steerClientId && method === 'item/completed' && isUserMessageItemType(itemType)) {
       for (const steers of this.activeSteers.values()) {
         const attempt = steers.find(steer => steer.steerUuid === steerClientId);
         if (attempt) attempt.nativeRowSeen = true;
       }
-      // The turn may have ended while the reply was in flight; the arriving
-      // row is the missing proof, so settle the single receipt now.
+      // The native user row is the insertion proof: the runtime read the
+      // message into the running turn, so the folded receipt is issued now
+      // instead of waiting for the whole turn to end. Waiting left the queue
+      // row in "Inserting into this turn…" (or, past the TTL, "Sent, not
+      // confirmed") until the turn finished, and a failed turn would have
+      // kept an inserted row looking undelivered. Deduplication stays safe:
+      // #finalizeSteerReceipt no-ops on a settled attempt, and the turn-end
+      // channel skips settled steers.
       for (const [key, pending] of this.pendingSteerReceipts) {
         const attempt = pending.find(steer => steer.steerUuid === steerClientId);
         if (attempt) {
@@ -1646,6 +1652,11 @@ export class CodexAppServerService extends EventEmitter {
           if (index !== -1) pending.splice(index, 1);
           if (pending.length === 0) this.pendingSteerReceipts.delete(key);
         }
+      }
+      // Settle attempts still in the active turn now that the proof exists.
+      for (const steers of this.activeSteers.values()) {
+        const attempt = steers.find(steer => steer.steerUuid === steerClientId && !steer.settled);
+        if (attempt) this.#finalizeSteerReceipt(attempt);
       }
     }
     let safeItem = this.privacyIndex?.redact(params?.item, { threadId, turnId, itemId }) ?? params?.item;

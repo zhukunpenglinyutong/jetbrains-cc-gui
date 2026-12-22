@@ -6,7 +6,7 @@
  * metadata-only page from an authoritative empty transcript.
  */
 
-import { projectCodexItemMessages } from './codex-item-projection.js';
+import { isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
 import { readCodexSteerIds } from './codex-steer-ledger.js';
 
 const ID_FIELDS = Object.freeze(['id', 'turnId', 'turn_id', 'itemId', 'item_id']);
@@ -126,7 +126,7 @@ export async function readNativeHistoryPage(read, { threadId, cursor = null, lim
     for (const entry of entries) {
       const item = entry.item ?? entry;
       const itemType = item.type ?? item.itemType;
-      if (promptsOnly && itemType !== 'userMessage' && itemType !== 'user_message') continue;
+      if (promptsOnly && !isUserMessageItemType(itemType)) continue;
       const turnId = entry.turnId ?? turn.id;
       // Native abort records close the turn while retaining started tool snapshots.
       // Legacy ImageGenerationBegin materializes an empty status until its end event.
