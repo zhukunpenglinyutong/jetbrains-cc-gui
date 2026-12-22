@@ -341,13 +341,11 @@ export const useAppChatController = ({
   } = useMessageProcessing({ messages, currentSessionId, t });
 
   // ── Message sender ──
-  // Wrap handleProviderSelect to also clear messages and input (like creating a new session)
+  // A CLI switch starts a new conversation but keeps the unsent draft in place.
   const wrappedHandleProviderSelect = useCallback((providerId: string) => {
-    forceCreateNewSessionWithProvider(providerId, () => {
-      chatInputRef.current?.clear();
-      handleProviderSelect(providerId);
-    });
-  }, [forceCreateNewSessionWithProvider, handleProviderSelect]);
+    if (providerId === currentProvider) return;
+    forceCreateNewSessionWithProvider(providerId, () => handleProviderSelect(providerId));
+  }, [currentProvider, forceCreateNewSessionWithProvider, handleProviderSelect]);
 
   const {
     handleSubmit: hookHandleSubmit,

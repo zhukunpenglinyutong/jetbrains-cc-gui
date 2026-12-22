@@ -11,7 +11,9 @@ import { TaskEventProvider } from './contexts/SubagentContext';
 import { DialogProvider } from './contexts/DialogContext';
 import { updateCodexReasoningCapabilities } from './utils/codexReasoningCapabilities';
 import { setSessionClaudeModelMappingPending } from './utils/claudeModelMapping';
-import { finishSessionTransition, getSessionTransitionPending, getSessionTransitionToken } from './utils/sessionTransitionState';
+import {
+  finishSessionTransition, getDraftIdentity, getSessionTransitionPending, getSessionTransitionToken, getTranscriptIdentity,
+} from './utils/sessionTransitionState';
 import { clearPendingStreamStart } from './utils/streamLifecycle';
 import { bindSideQuestionSession, getSideQuestionState, resetSideQuestionState } from './utils/sideQuestionStore';
 
@@ -509,8 +511,17 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     expect(result.current.session.currentSessionId).toBe('real-first-sdk-session');
   });
 
-  it('changes provider, model and draft only after cleanup acceptance, preserving them on failure', () => {
+  it('leaves the current session intact when the active CLI is selected again', () => {
     const { result } = renderSessionController();
+    act(() => result.current.controller.wrappedHandleProviderSelect('claude'));
+    expect(getSessionTransitionPending()).toBe(false);
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^create_new_session:/));
+  });
+
+  it('preserves the draft through failed and accepted CLI changes and applies settings only on acceptance', () => {
+    const { result } = renderSessionController();
+    const draft = getDraftIdentity();
+    const transcript = getTranscriptIdentity();
     const clear = vi.fn();
     result.current.controller.chatInputRef.current = {
       clear, getValue: () => 'draft to preserve', setValue: vi.fn(), focus: vi.fn(), hasContent: () => true,
@@ -527,6 +538,7 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     expect(changes()).toEqual([]);
     act(() => window.sessionTransitionFailed?.('Could not retire old runtime', failed.transitionToken));
     expect(result.current.session.currentSessionId).toBe('old-session');
+    expect(getDraftIdentity()).toBe(draft);
     expect(clear).not.toHaveBeenCalled();
     expect(changes()).toEqual([]);
     act(() => result.current.controller.wrappedHandleProviderSelect('codex'));
@@ -534,12 +546,31 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     act(() => window.clearMessages?.(undefined, failed.transitionToken));
     expect(changes()).toEqual([]);
     act(() => window.clearMessages?.(undefined, accepted.transitionToken));
-    expect(clear).toHaveBeenCalledOnce();
+    expect(clear).not.toHaveBeenCalled();
+    expect(result.current.messages.messages).toEqual([]);
     expect(changes()).toContain('set_provider:codex');
     expect(changes().some(line => line.startsWith('set_model:'))).toBe(true);
     expect(changes().some(line => line.startsWith('set_mode:'))).toBe(true);
     expect(result.current.session.currentSessionId).toBeNull();
     act(() => window.historyLoadComplete?.(0, accepted.transitionToken));
+    expect(getTranscriptIdentity()).not.toBe(transcript);
+    expect(getDraftIdentity()).toBe(draft);
+    expect(clear).not.toHaveBeenCalled();
+    expect(sentTurns()).toEqual([]);
+  });
+
+  it('keeps draft attachments for the first SDK identity and retires them on direct session replacement', () => {
+    renderHook(() => useController('claude'), { wrapper: Providers });
+    const initial = getDraftIdentity();
+    act(() => window.setSessionId?.('first-session'));
+    expect(getDraftIdentity()).toBe(initial);
+    act(() => window.setSessionId?.('other-session'));
+    const next = getDraftIdentity();
+    expect(next).not.toBe(initial);
+    act(() => window.setSessionId?.('other-session'));
+    expect(getDraftIdentity()).toBe(next);
+    act(() => window.clearMessages?.());
+    expect(getDraftIdentity()).not.toBe(next);
   });
 
   it.each([true, false])('keeps a Codex turn and its queued message across a soft reload (streaming=%s)', streaming => {
