@@ -1619,6 +1619,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex에서 몇 가지 질문이 있습니다",
+    "dshTitle": "DeepSeek Harness에서 몇 가지 질문이 있습니다",
+    "grokTitle": "Grok에서 몇 가지 질문이 있습니다",
+    "planDetail": "계획 내용",
+    "loading": "질문을 불러오는 중...",
+    "invalidFormat": "지원되지 않는 질문 형식입니다. 취소 후 다시 시도해 주세요.",
     "ompTitle": "OMP에서 몇 가지 질문이 있습니다",
     "title": "Claude가 질문이 있습니다",
     "progress": "질문 {{current}} / {{total}}",

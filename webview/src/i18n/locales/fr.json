@@ -1536,6 +1536,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex a quelques questions à vous poser",
+    "dshTitle": "DeepSeek Harness a quelques questions à vous poser",
+    "grokTitle": "Grok a quelques questions à vous poser",
+    "planDetail": "Détails du plan",
+    "loading": "Chargement des questions...",
+    "invalidFormat": "Format de question non pris en charge. Veuillez annuler et réessayer.",
     "ompTitle": "OMP a quelques questions à vous poser",
     "title": "Claude a quelques questions pour vous",
     "progress": "Question {{current}} / {{total}}",

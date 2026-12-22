@@ -1529,6 +1529,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex からいくつか質問があります",
+    "dshTitle": "DeepSeek Harness からいくつか質問があります",
+    "grokTitle": "Grok からいくつか質問があります",
+    "planDetail": "プランの内容",
+    "loading": "質問を読み込んでいます...",
+    "invalidFormat": "サポートされていない質問形式です。キャンセルして再試行してください。",
     "ompTitle": "OMP からいくつか質問があります",
     "title": "Claudeからの質問があります",
     "progress": "質問 {{current}} / {{total}}",

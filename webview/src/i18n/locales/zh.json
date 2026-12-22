@@ -1977,6 +1977,12 @@
     "codexDeliveryUnconfirmed": "Codex 还没有确认收到你的选择（{{error}}）。它可能仍会生效，请不要重复作答；如果对话没有继续，请点击停止后重新发送。"
   },
   "askUserQuestion": {
+    "codexTitle": "Codex 有一些问题想问你",
+    "dshTitle": "DeepSeek Harness 有一些问题想问你",
+    "grokTitle": "Grok 有一些问题想问你",
+    "planDetail": "计划内容",
+    "loading": "正在加载问题...",
+    "invalidFormat": "问题数据格式不支持，请取消后重试。",
     "ompTitle": "OMP 有一些问题想问你",
     "title": "Claude 有一些问题想问你",
     "progress": "问题 {{current}} / {{total}}",

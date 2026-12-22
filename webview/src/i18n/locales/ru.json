@@ -1552,6 +1552,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "У Codex есть несколько вопросов к вам",
+    "dshTitle": "У DeepSeek Harness есть несколько вопросов к вам",
+    "grokTitle": "У Grok есть несколько вопросов к вам",
+    "planDetail": "Содержание плана",
+    "loading": "Загрузка вопросов...",
+    "invalidFormat": "Неподдерживаемый формат вопроса. Отмените и попробуйте снова.",
     "ompTitle": "У OMP есть несколько вопросов к вам",
     "title": "У Claude есть вопросы к вам",
     "progress": "Вопрос {{current}} / {{total}}",
