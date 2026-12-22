@@ -73,6 +73,8 @@ const BasicTab = ({ themeSync, basicActions, addToast }: BasicTabProps) => {
       onBashGroupCollapsedByDefaultChange={basicActions.handleBashGroupCollapsedByDefaultChange}
       editGroupCollapsedByDefault={basicActions.editGroupCollapsedByDefault}
       onEditGroupCollapsedByDefaultChange={basicActions.handleEditGroupCollapsedByDefaultChange}
+      toolActivityExpandedByDefault={basicActions.toolActivityExpandedByDefault}
+      onToolActivityExpandedByDefaultChange={basicActions.handleToolActivityExpandedByDefaultChange}
       commitGenerationEnabled={basicActions.commitGenerationEnabled}
       onCommitGenerationEnabledChange={(enabled) => {
         basicActions.handleCommitGenerationEnabledChange(enabled);

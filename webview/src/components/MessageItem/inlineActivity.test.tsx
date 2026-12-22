@@ -5,6 +5,7 @@ import type { TFunction } from 'i18next';
 import { MessageList } from '../MessageList';
 import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../../types';
 import { openFile, sendBridgeEvent } from '../../utils/bridge';
+import { toolActivityExpandPreference } from '../../utils/toolActivityExpandPreference';
 import { groupBlocks } from './groupBlocks';
 
 vi.mock('../../utils/bridge', () => ({ openFile: vi.fn(), sendBridgeEvent: vi.fn() }));
@@ -56,6 +57,43 @@ describe('shared inline transcript', () => {
     expect(expanded()).toEqual(['true', 'false', 'true']);
     rerender(view([...next, assistant(text, tool('l', 'Glob'))], 'different', false));
     expect(expanded()).toEqual(['false', 'false', 'true']);
+  });
+
+  it('expands every activity and edit group when the expand preference is on', () => {
+    toolActivityExpandPreference.set(true);
+    try {
+      const messages = [
+        assistant(tool('c1', 'Bash', { command: 'echo one' })),
+        assistant(text, tool('c2', 'Bash', { command: 'echo two' })),
+        assistant(text,
+          tool('e1', 'Edit', { file_path: '/src/One.ts', old_string: 'a', new_string: 'b' }),
+          tool('e2', 'Edit', { file_path: '/src/Two.ts', old_string: 'a', new_string: 'b' })),
+        assistant(text),
+      ];
+      const { container } = render(view(messages, 'claude', false));
+      const expanded = () => Array.from(
+        container.querySelectorAll('.activity-summary:not(.edit-group-header)'),
+        el => el.getAttribute('aria-expanded'),
+      );
+      const editExpanded = () => container.querySelector('.edit-group-header')?.getAttribute('aria-expanded');
+      expect(expanded()).toEqual(['true', 'true']);
+      expect(editExpanded()).toBe('true');
+      expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+
+      // A manual collapse still sticks for that group.
+      fireEvent.click(container.querySelectorAll('.activity-summary')[0]);
+      expect(expanded()).toEqual(['false', 'true']);
+
+      // Turning the preference off returns other groups to follow-latest.
+      act(() => toolActivityExpandPreference.set(false));
+      expect(expanded()).toEqual(['false', 'false']);
+      expect(editExpanded()).toBe('true');
+
+      act(() => toolActivityExpandPreference.set(true));
+      expect(expanded()).toEqual(['false', 'true']);
+    } finally {
+      act(() => toolActivityExpandPreference.set(false));
+    }
   });
 
   it('keeps unanswered calls of earlier groups running while the turn streams', () => {
