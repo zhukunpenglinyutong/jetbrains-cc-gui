@@ -73,7 +73,8 @@ jobs:
   # No build step is needed — the vitest suite operates against source, not dist.
   webview:
     name: webview unit tests
-    runs-on: ubuntu-latest
+    # Playwright 1.60.0 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v6
