@@ -76,7 +76,7 @@ export function registerSessionAndSdkCallbacks(
     // canonical no-session state and wait for a real ID before migrating titles.
     currentSessionIdRef.current = sessionId || null;
     setCurrentSessionId(sessionId || null);
-    if (sessionId) noteTranscriptSessionId(sessionId);
+    if (sessionId) noteTranscriptSessionId(sessionId, oldId);
     else if (oldId) advanceTranscriptIdentity();
     if (!sessionId) return;
 

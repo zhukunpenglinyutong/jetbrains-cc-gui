@@ -94,6 +94,24 @@ describe('useCodexNativeCatalog', () => {
     expect(result.current.skills).toEqual([]);
   });
 
+  it('publishes valid partial skills with a warning', () => {
+    const { result } = renderHook(() => useCodexNativeCatalog('codex', '', true, 'skills'));
+    const reply = (data: unknown) => {
+      const [, payload] = sendBridgeEvent.mock.calls.at(-1)!;
+      const { requestId } = JSON.parse(payload);
+      act(() => window.dispatchEvent(new CustomEvent('codex-native-data', {
+        detail: { requestType: 'codex_native_list_skills', requestId, data },
+      })));
+    };
+    reply([{ skills: [{ name: 'existing' }] }]);
+    expect(result.current.skills).toEqual([{ name: 'existing' }]);
+    act(() => result.current.refresh());
+    reply([{ skills: [{ name: 'partial' }], errors: [{ message: 'read failed' }] }]);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBe('read failed');
+    expect(result.current.skills).toEqual([{ name: 'partial' }]);
+  });
+
   it('keeps a forced skills request when native reload emits skills/changed', async () => {
     const { result } = renderHook(() => useCodexNativeCatalog('codex', '', true, 'skills'));
     const requestId = JSON.parse(sendBridgeEvent.mock.calls[0][1]).requestId;
@@ -150,4 +168,30 @@ describe('useCodexNativeCatalog', () => {
     expect(result.current.skills[0].name).toBe('current');
     expect(result.current.loading).toBe(true);
   });
+});
+
+it('retires old paths and asks the IDE for the new effective workspace', async () => {
+  sendBridgeEvent.mockClear();
+  const { result, unmount } = renderHook(() => useCodexNativeCatalog('codex', '', true, 'skills'));
+  const deliver = (data: unknown) => act(() => window.dispatchEvent(new CustomEvent('codex-native-data', { detail: {
+    requestType: 'codex_native_list_skills', requestId: result.current.skillRequestId, data,
+  } })));
+  deliver([{ name: 'a', path: '/a/a' }]);
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('codex-runtime-event', { detail: {
+      threadId: 't', rootThreadId: 't', payload: { method: 'thread/settings/updated', settings: { cwd: '/b' } },
+    } }));
+    await Promise.resolve();
+  });
+  expect(JSON.parse(sendBridgeEvent.mock.calls.at(-1)![1]).cwd).toBeUndefined();
+  expect(result.current.skills).toEqual([]);
+  deliver([{ skills: [{ name: 'b', path: '/b/b' }], errors: [{ message: 'one skipped' }] }]);
+  expect(result.current.skills).toEqual([{ name: 'b', path: '/b/b' }]);
+  act(() => { result.current.refresh(); });
+  deliver(undefined);
+  expect(result.current.skills).toHaveLength(1);
+  act(() => { result.current.refresh(); });
+  deliver([]);
+  expect(result.current.skills).toEqual([]);
+  unmount();
 });

@@ -107,6 +107,7 @@ public class ClaudeMessageHandlerResultUsageTest {
 
     @Test
     public void resultStampsTurnUsageOnAssistantMessage() throws Exception {
+        state.setModel("claude-sonnet-5-5");
         Message msg = newAssistantMessageWithUsage(37, 353);
         setCurrentAssistantMessage(msg);
 
@@ -122,7 +123,9 @@ public class ClaudeMessageHandlerResultUsageTest {
         assertEquals(4096, turnUsage.get("cache_creation_input_tokens").getAsInt());
         assertEquals(363100, turnUsage.get("cache_read_input_tokens").getAsInt());
         assertEquals(4560, turnUsage.get("output_tokens").getAsInt());
-        assertEquals(0.19629, msg.raw.get("turnCostUsd").getAsDouble(), 0.000001);
+        // Sonnet 5.5 input, cache writes, cache reads and output, in USD per million.
+        double expected = (1200 * 2 + 4096 * 2.5 + 363100 * 0.1 + 4560 * 10) / 1_000_000;
+        assertEquals(expected, msg.raw.get("turnCostUsd").getAsDouble(), 0.000001);
 
         // The status-bar channel (message.usage = per-call context occupancy)
         // must keep the assistant message's own value, NOT the turn aggregate.

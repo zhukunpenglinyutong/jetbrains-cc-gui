@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { sendBridgeEvent } from '../utils/bridge';
+import { isTabRecoveryPending } from '../utils/sessionTransitionState';
 import {
   apply1MContextSuffix,
   GEMINI_DEFAULT_MODEL_ID,
@@ -66,9 +67,11 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   // ── Cross-slice state owned by the orchestrator ──
   const [currentProvider, setCurrentProvider] = useState('claude');
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
+  // Commit the recovered provider and permissions before releasing the input and queue.
+  const [tabRecoveryApplied, setTabRecoveryApplied] = useState(false);
   const [codexCollaborationMode, setCodexCollaborationMode] = useState<CodexCollaborationMode>('default');
-  const [codexApprovalPreset, setCodexApprovalPreset] = useState<CodexApprovalPreset>('request');
-  const [codexSandboxSelection, setCodexSandboxSelection] = useState<CodexSandboxSelection>('workspace-write');
+  const [storedCodexPreset, setCodexApprovalPreset] = useState<CodexApprovalPreset>('request');
+  const [storedCodexSandbox, setCodexSandboxSelection] = useState<CodexSandboxSelection>('workspace-write');
   const [codexSandboxSource, setCodexSandboxSource] = useState<CodexSandboxSource>('default');
   const [codexEffectiveSettings, setCodexEffectiveSettings] = useState<Record<string, unknown> | null>(null);
   const [codexSettingsPending, setCodexSettingsPending] = useState(false);
@@ -99,6 +102,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   const [geminiPermissionMode, setGeminiPermissionMode] = useState<PermissionMode>('default');
   const [geminiSandbox, setGeminiSandbox] = useState(false);
   const handleGeminiSandboxChange = useCallback((enabled: boolean) => {
+    if (isTabRecoveryPending()) return;
     setGeminiSandbox(enabled);
     sendBridgeEvent('set_gemini_sandbox', String(enabled));
   }, []);
@@ -148,6 +152,25 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     reasoningEffort, setReasoningEffort,
     codexFastMode, setCodexFastMode,
   } = codex;
+
+  // The shared snapshot may have inherited Full Auto from another tab. Resolve
+  // it during render so even the first queued turn sees the recovered scope.
+  // Plan owns its approval policy independently. Keep explicitly narrower scopes.
+  const recoveredCodex = tabRecoveryApplied && currentProvider === 'codex';
+  const recoveredAuto = recoveredCodex && codexPermissionMode === 'auto';
+  const recoveredManual = recoveredCodex && (codexPermissionMode === 'acceptEdits' || codexPermissionMode === 'default');
+  const resetDerivedAccess = recoveredManual && (codexSandboxSource === 'default'
+    || (codexSandboxSource === 'user' && storedCodexPreset === 'full-access'));
+  const codexApprovalPreset = recoveredAuto ? 'auto' : recoveredManual ? 'request' : storedCodexPreset;
+  const codexSandboxSelection = (recoveredAuto || resetDerivedAccess) && storedCodexSandbox === 'danger-full-access'
+    ? 'workspace-write' : storedCodexSandbox;
+  useLayoutEffect(() => {
+    if (!tabRecoveryApplied) return;
+    // Retire the provisional values so switching into Plan cannot revive them.
+    if (storedCodexPreset !== codexApprovalPreset) setCodexApprovalPreset(codexApprovalPreset);
+    if (storedCodexSandbox !== codexSandboxSelection) setCodexSandboxSelection(codexSandboxSelection);
+    window.__CCGUI_RECOVERY_STATE_APPLIED__ = true;
+  }, [tabRecoveryApplied, storedCodexPreset, storedCodexSandbox, codexApprovalPreset, codexSandboxSelection]);
 
   // Native settings acknowledgements only become effective after the app
   // server emits thread/settings/updated. Keep that boundary visible to the
@@ -236,6 +259,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   // the app-server still runs workspace-write and denies writes outside the
   // project. An explicit 'user'/'native'/'migrated' choice is never overridden.
   useEffect(() => {
+    if (isTabRecoveryPending(tabRecoveryApplied)) return;
     if (currentProvider !== 'codex' || codexSandboxSource !== 'default') {
       return;
     }
@@ -252,7 +276,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     submitCodexSettings({ collaborationMode: codexCollaborationMode,
       approvalPreset: derived.approvalPreset, sandboxSelection: derived.sandboxSelection,
       sandboxSource: codexSandboxSource, permissionMode: codexPermissionMode });
-  }, [currentProvider, codexApprovalPreset, codexPermissionMode, codexSandboxSelection, codexSandboxSource, codexCollaborationMode, submitCodexSettings]);
+  }, [currentProvider, tabRecoveryApplied, codexApprovalPreset, codexPermissionMode, codexSandboxSelection, codexSandboxSource, codexCollaborationMode, submitCodexSettings]);
 
   const {
     selectedGrokModel, setSelectedGrokModel,
@@ -390,6 +414,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   // the CLI itself and capability decisions come from the native runtime.
   const claudeSdkMeetsMinimum = sdkStatus?.['claude-sdk']?.meetsMinimumVersion;
   const handleModeSelect = useCallback((mode: PermissionMode) => {
+    if (isTabRecoveryPending()) return;
     const normalizedMode: PermissionMode = mode === 'sandbox' && currentProvider !== 'gemini'
       ? 'default'
       : mode;
@@ -484,6 +509,11 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
    * the boot reconciliation from re-deriving it from the permission mode.
    */
   const handleCodexSandboxSelectionChange = useCallback((mode: CodexSandboxSelection) => {
+    if (isTabRecoveryPending()) return;
+    if (codexPermissionMode === 'auto' && mode === 'danger-full-access') {
+      addToast(t('chat.codexSandboxConflict'), 'warning');
+      return;
+    }
     setCodexSandboxSelection(mode);
     setCodexSandboxSource('user');
     submitCodexSettings({
@@ -493,9 +523,11 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
       sandboxSource: 'user',
       permissionMode: codexPermissionMode,
     });
-  }, [codexCollaborationMode, codexApprovalPreset, codexPermissionMode, submitCodexSettings, setCodexSandboxSelection, setCodexSandboxSource]);
+  }, [codexCollaborationMode, codexApprovalPreset, codexPermissionMode, submitCodexSettings,
+    setCodexSandboxSelection, setCodexSandboxSource, addToast, t]);
 
   const handleModelSelect = useCallback((modelId: string) => {
+    if (isTabRecoveryPending()) return;
     if (currentProvider === 'gemini') {
       setSelectedGeminiModel(modelId);
       sendBridgeEvent('set_model', modelId);
@@ -534,6 +566,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   ]);
 
   const handleProviderSelect = useCallback((providerId: string) => {
+    if (isTabRecoveryPending()) return;
     pendingCodexSettingsRequest.current = null;
     setCurrentProvider(providerId);
     sendBridgeEvent('set_provider', providerId);
@@ -603,6 +636,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
   ]);
 
   const handleLongContextChange = useCallback((enabled: boolean) => {
+    if (isTabRecoveryPending()) return;
     setLongContextEnabled(enabled);
     if (currentProvider === 'claude') {
       sendBridgeEvent('set_model', apply1MContextSuffix(selectedClaudeModel, enabled));
@@ -652,6 +686,17 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     sdkStatus,
     sdkStatusError: currentSdkStatusError,
     currentProvider, setCurrentProvider,
+    tabRecoveryApplied, setTabRecoveryApplied,
+    cliStateSetters: {
+      grok: { setSelectedModel: setSelectedGrokModel, setPermissionMode: setGrokPermissionMode },
+      kimi: { setSelectedModel: setSelectedKimiModel, setPermissionMode: setKimiPermissionMode },
+      minimax: { setSelectedModel: setSelectedMiniMaxModel, setPermissionMode: setMiniMaxPermissionMode },
+      zcode: { setSelectedModel: setSelectedZcodeModel, setPermissionMode: setZcodePermissionMode },
+      opencode: { setSelectedModel: setSelectedOpenCodeModel, setPermissionMode: setOpenCodePermissionMode },
+      pi: { setSelectedModel: setSelectedPiModel, setPermissionMode: setPiPermissionMode },
+      omp: { setSelectedModel: setSelectedOmpModel, setPermissionMode: setOmpPermissionMode },
+      dsh: { setSelectedModel: setSelectedDshModel, setPermissionMode: setDshPermissionMode },
+    },
     selectedGeminiModel, setSelectedGeminiModel, setGeminiPermissionMode,
     geminiSandbox, setGeminiSandbox, handleGeminiSandboxChange,
     permissionMode, setPermissionMode,

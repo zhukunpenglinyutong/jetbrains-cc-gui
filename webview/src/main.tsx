@@ -632,7 +632,9 @@ if (typeof window !== 'undefined' && !window.updatePermissionDialogTimeout) {
 // Pre-register onModeReceived to avoid losing early backend push before React callbacks are ready.
 if (typeof window !== 'undefined' && !window.onModeReceived) {
   debugLog('[Main] Pre-registering onModeReceived placeholder');
-  window.onModeReceived = (mode: string) => {
+  window.onModeReceived = (mode: string, provider?: string) => {
+    // A buffered mode is later applied only to the initial tab provider.
+    if (provider && provider !== window.__INITIAL_TAB_PROVIDER__) return;
     debugLog('[Main] Storing pending mode:', mode);
     window.__pendingModeReceived = mode;
   };

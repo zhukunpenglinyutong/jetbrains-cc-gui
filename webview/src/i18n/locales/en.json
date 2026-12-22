@@ -1,4 +1,19 @@
 {
+  "codexHistoryTransfer": {
+    "metadata": "Invalid Codex history page metadata",
+    "timeout": "Timed out while loading the Codex history page",
+    "initialize": "Failed to initialize the Codex history page",
+    "complete": "Failed to complete the Codex history page",
+    "changed": "Codex history changed while loading. Please retry.",
+    "mixed": "Mixed Codex history fragment formats",
+    "invalidIndex": "Invalid Codex history batch index",
+    "conflict": "Conflicting Codex history batch",
+    "tooLarge": "Codex history page too large",
+    "parse": "Failed to parse the Codex history page",
+    "invalidFragment": "Invalid Codex history fragment",
+    "fragmentConflict": "Conflicting Codex history fragment",
+    "missing": "Incomplete Codex history page. Please retry."
+  },
   "sessionSupplier": {
     "label": "Supplier",
     "choose": "Select a supplier",
@@ -2130,6 +2145,7 @@
     "source": "Source",
     "sources": "Sources",
     "tokens": "Total tokens",
+    "switchTokenFormat": "Switch token number format",
     "estimate": "Estimated cost",
     "chats": "Chats",
     "chatCount": "{{n}} chats",
@@ -2644,6 +2660,7 @@
     "enableSuccess": "Successfully enabled Skill: {{name}}",
     "disableSuccess": "Successfully disabled Skill: {{name}}",
     "operationFailed": "Operation failed: {{error}}",
+    "missingCatalog": "Codex did not return a skill list. Please try again.",
     "operationError": "Skill operation failed",
     "refreshed": "Skills list refreshed",
     "help": {
@@ -2792,21 +2809,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Use the default model"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Use the default model"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Latest Sonnet upgrade"
+        "description": "Sonnet 5.5 · Use the default model"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Latest Sonnet upgrade"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Latest Opus upgrade"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Latest Opus upgrade"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Previous Opus generation"
+        "description": "Opus 5.5 · Previous Opus generation"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

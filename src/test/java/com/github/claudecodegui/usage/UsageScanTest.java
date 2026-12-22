@@ -1,6 +1,8 @@
 package com.github.claudecodegui.usage;
 
+import com.github.claudecodegui.util.UsageCostCalculator;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -84,7 +86,7 @@ public class UsageScanTest {
         Files.move(file("new",line+claude("x")),a,StandardCopyOption.REPLACE_EXISTING);
         scan(null);
         assertEquals(48,total(Source.Claude));
-        Path db = roots().directory().resolve("usage-v2.db");
+        Path db = roots().directory().resolve("usage-v3.db");
         String raw = new String(Files.readAllBytes(db),java.nio.charset.StandardCharsets.ISO_8859_1);
         for (String secret : List.of("private-id","sk-SECRET","/private/","main.jsonl")) assertFalse(raw.contains(secret));
         Files.writeString(db,"corrupted");
@@ -287,6 +289,29 @@ public class UsageScanTest {
         } finally {
             locked.toFile().setReadable(true);
         }
+    }
+
+    @Test public void claudeFiveCostsAgreeWithTurnFooter() {
+        assertClaudeCost("claude-opus-5", 0.75, 0.8225);
+        assertClaudeCost("claude-sonnet-5", 0.30, 0.329);
+        for (String version : List.of("5-5", "5-6", "5.5", "5.6")) {
+            assertClaudeCost("claude-opus-" + version, 0.60, 0.654);
+            assertClaudeCost("claude-sonnet-" + version, 0.30, 0.327);
+        }
+    }
+
+    private static void assertClaudeCost(String id, double standardCost, double cachedCost) {
+        JsonObject usage = new JsonObject();
+        usage.addProperty("input_tokens", 100_000);
+        usage.addProperty("output_tokens", 10_000);
+        assertEquals(id, standardCost, UsageCache.cost(model(id), new Tokens(100_000, 10_000, 0, 0, 0), 12), 1e-9);
+        assertEquals(id, standardCost, UsageCostCalculator.calculateTurnCostUsd("claude", usage, id), 1e-9);
+
+        usage.addProperty("cache_read_input_tokens", 20_000);
+        usage.addProperty("cache_creation_input_tokens", 10_000);
+        Tokens tokens = new Tokens(100_000, 10_000, 20_000, 10_000, 0);
+        assertEquals(id, cachedCost, UsageCache.cost(model(id + "[1m]"), tokens, 12), 1e-9);
+        assertEquals(id, cachedCost, UsageCostCalculator.calculateTurnCostUsd("claude", usage, id + "[1m]"), 1e-9);
     }
 
     @Test public void normalizesVendorAndEffortModelNames() {

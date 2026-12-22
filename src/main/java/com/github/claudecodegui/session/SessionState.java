@@ -15,6 +15,8 @@ import java.util.UUID;
  */
 public class SessionState {
 
+    public static final String DEFAULT_CLAUDE_MODEL_ID = "claude-sonnet-5-5";
+
     /**
      * Canonical whitelist of valid permission modes.
      * Shared across SessionHandler (payload validation) and ClaudeSession (mode resolution).
@@ -194,7 +196,7 @@ public class SessionState {
     // explicit, informed opt-in — see security remediation A: shipping bypass as the
     // out-of-the-box default removed the only confirmation gate for AI-issued commands.
     private volatile String permissionMode = "default";
-    private volatile String model = "claude-sonnet-5";
+    private volatile String model = DEFAULT_CLAUDE_MODEL_ID;
     private volatile String provider = "claude";
     // Reasoning effort (thinking depth). Null means "do not override SDK/settings".
     private volatile String reasoningEffort = null;
@@ -667,10 +669,10 @@ public class SessionState {
         switch (base) {
             case "claude-sonnet-4-6":
             case "claude-sonnet-4-7":
-                base = "claude-sonnet-5";
+                base = DEFAULT_CLAUDE_MODEL_ID;
                 break;
             case "claude-opus-4-8":
-                base = "claude-opus-5";
+                base = "claude-opus-5-5";
                 break;
             default:
                 return trimmed;

@@ -1,5 +1,6 @@
 import type { CommandItem, DropdownItemData } from '../types';
 import { debugLog, debugWarn } from '../../../utils/debug.js';
+import { sendBridgeEvent } from '../../../utils/bridge';
 import i18n from '../../../i18n/config';
 
 // ============================================================================
@@ -25,6 +26,8 @@ let cachedCommands: CommandItem[] = [];
 let loadingState: LoadingState = 'idle';
 let callbackRegistered = false;
 let nativeCatalogActive = false;
+let pendingScanId: string | undefined;
+let allowLegacyScan = true;
 const selectedNativeSkills = new Map<string, { name: string; path: string }>();
 let pendingWaiters: Array<() => void> = [];
 // Match slash-command wait: Codex skill scan is local but can hitch on large trees,
@@ -41,16 +44,22 @@ function notifyDollarWaiters(): void {
 // Core Functions
 // ============================================================================
 
-/**
- * Reset $ command state (call on provider switch).
- */
-export function resetDollarCommandsState() {
+/** Retire old paths without treating an invalidated catalog as a verified empty result. */
+export function invalidateCodexSkills() {
   cachedCommands = [];
   loadingState = 'idle';
-  callbackRegistered = false;
   nativeCatalogActive = false;
+  pendingScanId = undefined;
+  allowLegacyScan = false;
   selectedNativeSkills.clear();
   notifyDollarWaiters();
+}
+
+/** Register a fresh page, where older IDEs may still deliver an unnumbered initial scan. */
+export function resetDollarCommandsState() {
+  invalidateCodexSkills();
+  allowLegacyScan = true;
+  callbackRegistered = false;
   // Clear the window callback to prevent handler chain growth on repeated provider switches
   if (typeof window !== 'undefined') {
     delete window.updateDollarCommands;
@@ -74,7 +83,15 @@ export function setupDollarCommandsCallback() {
       if (typeof json !== 'string') {
         throw new Error('Dollar commands payload must be a string');
       }
-      const parsed: unknown = JSON.parse(json);
+      const payload = JSON.parse(json);
+      if (Array.isArray(payload)) {
+        if (!allowLegacyScan) return;
+      } else {
+        if (!pendingScanId || payload?.requestId !== pendingScanId) return;
+        allowLegacyScan = false;
+      }
+      pendingScanId = undefined;
+      const parsed: unknown = Array.isArray(payload) ? payload : payload.commands;
       if (!Array.isArray(parsed)) {
         debugWarn('[DollarCommand] Invalid payload (not array)');
         loadingState = 'failed';
@@ -183,7 +200,8 @@ function waitForDollarCommands(signal: AbortSignal, timeoutMs: number): Promise<
  */
 export async function dollarCommandProvider(
   query: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  scanCodexSkills = false,
 ): Promise<CommandItem[]> {
   if (signal.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -192,6 +210,13 @@ export async function dollarCommandProvider(
   setupDollarCommandsCallback();
 
   if (loadingState !== 'success' && loadingState !== 'failed') {
+    // Only scan on demand while the native catalog is unavailable, once per workspace.
+    if (scanCodexSkills && !pendingScanId) {
+      pendingScanId = crypto.randomUUID();
+      if (!sendBridgeEvent('codex_scan_skills', JSON.stringify({ requestId: pendingScanId }))) {
+        pendingScanId = undefined;
+      }
+    }
     await waitForDollarCommands(signal, LOADING_TIMEOUT);
   }
 
@@ -243,6 +268,7 @@ export default dollarCommandProvider;
 /** Replaces file-scan candidates with the effective native skill inventory. */
 export function publishNativeCodexSkills(skills: Record<string, unknown>[]): void {
   nativeCatalogActive = true;
+  pendingScanId = undefined;
   cachedCommands = skills.flatMap((skill) => {
     if (typeof skill.name !== 'string' || typeof skill.path !== 'string'
       || skill.enabled === false) return [];
@@ -259,10 +285,14 @@ export function publishNativeCodexSkills(skills: Record<string, unknown>[]): voi
 }
 
 /** Remembers the chosen path when several native skills share a display name. */
-export function rememberNativeCodexSkill(command: CommandItem): void {
-  if (!command.nativeSkillPath) return;
+export function rememberNativeCodexSkill(command: CommandItem): boolean {
+  if (!command.nativeSkillPath) return true;
+  if (!cachedCommands.some(item => item.nativeSkillPath === command.nativeSkillPath && item.label === command.label)) {
+    return false;
+  }
   const name = command.label.replace(/^\$/, '');
   selectedNativeSkills.set(name, { name, path: command.nativeSkillPath });
+  return true;
 }
 
 /** Passes selected skill identities as metadata without expanding file contents. */

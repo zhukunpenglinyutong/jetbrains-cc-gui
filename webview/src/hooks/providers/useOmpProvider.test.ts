@@ -22,11 +22,10 @@ describe('useOmpProvider approval mode', () => {
     expect(sendBridgeEvent).toHaveBeenCalledExactlyOnceWith('set_omp_approval_mode', 'always-ask');
   });
 
-  // After a page reload the hook starts at "default" again, which means OMP's
-  // own setting (usually full auto). Java puts the tab's choice back.
+  // Until Java restores this tab, omit the override rather than requesting OMP's default.
   it('takes the tab\'s choice back from Java without echoing it', () => {
     const { result } = renderHook(() => useOmpProvider());
-    expect(result.current.ompApprovalMode).toBe('default');
+    expect(result.current.ompApprovalMode).toBeUndefined();
 
     act(() => window.onOmpApprovalModeReceived?.('always-ask'));
 
@@ -43,10 +42,15 @@ describe('useOmpProvider approval mode', () => {
     expect(window.__pendingOmpApprovalMode).toBeUndefined();
   });
 
+  it('keeps the user selection when an older startup reply arrives late', () => {
+    const { result } = renderHook(() => useOmpProvider());
+    act(() => result.current.handleOmpApprovalModeChange('always-ask'));
+    act(() => window.onOmpApprovalModeReceived?.('default'));
+    expect(result.current.ompApprovalMode).toBe('always-ask');
+  });
+
   it('falls back to default for a mode it does not know', () => {
     const { result } = renderHook(() => useOmpProvider());
-    act(() => result.current.handleOmpApprovalModeChange('yolo'));
-
     act(() => window.onOmpApprovalModeReceived?.('always-ask-cached'));
 
     expect(result.current.ompApprovalMode).toBe('default');

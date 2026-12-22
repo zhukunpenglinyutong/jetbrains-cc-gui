@@ -14,29 +14,36 @@ final class HistoryPayloadSplitter {
 
     private HistoryPayloadSplitter() {}
 
-    static List<List<JsonObject>> partitionHistoryMessages(List<JsonObject> frontendMessages) {
+    record Batches(List<List<JsonObject>> rows, long serializedChars) { }
+
+    static Batches partitionHistoryMessages(List<JsonObject> frontendMessages) {
         List<List<JsonObject>> batches = new ArrayList<>();
         if (frontendMessages == null || frontendMessages.isEmpty()) {
-            return batches;
+            return new Batches(List.of(), 0);
         }
         Gson gson = new Gson();
         List<JsonObject> batch = new ArrayList<>(HISTORY_BATCH_MESSAGE_LIMIT);
         int estimatedChars = 2;
+        long serializedChars = 0;
         for (JsonObject message : frontendMessages) {
-            int messageChars = JsUtils.escapeJs(gson.toJson(message)).length() + 1;
+            String json = gson.toJson(message);
+            int messageChars = JsUtils.escapeJs(json).length() + 1;
             if (!batch.isEmpty() && (batch.size() >= HISTORY_BATCH_MESSAGE_LIMIT
                     || estimatedChars + messageChars > HISTORY_BATCH_TARGET_CHAR_LIMIT)) {
                 batches.add(List.copyOf(batch));
                 batch = new ArrayList<>(HISTORY_BATCH_MESSAGE_LIMIT);
                 estimatedChars = 2;
             }
+            // Count the opening bracket or comma before each row, before JS escaping.
+            serializedChars += 1L + json.length();
             batch.add(message);
             estimatedChars += messageChars;
         }
         if (!batch.isEmpty()) {
             batches.add(List.copyOf(batch));
         }
-        return batches;
+        // Each nonempty batch also has one closing bracket.
+        return new Batches(List.copyOf(batches), serializedChars + batches.size());
     }
 
     static List<String> splitHistoryPayload(String payload) {

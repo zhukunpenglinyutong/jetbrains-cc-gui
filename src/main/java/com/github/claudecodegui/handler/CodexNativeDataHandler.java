@@ -5,6 +5,8 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.history.CodexHistoryActivity;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.skill.SlashCommandRegistry;
+import com.github.claudecodegui.util.JsUtils;
 import com.github.claudecodegui.provider.common.GitRepositorySessionMatcher;
 import com.google.gson.JsonArray;
 import com.intellij.util.concurrency.AppExecutorUtil;
@@ -13,13 +15,16 @@ import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 
 /** Routes native Codex history and catalog reads through app-server. */
 public class CodexNativeDataHandler extends BaseMessageHandler {
 
     private static final Logger LOG = Logger.getInstance(CodexNativeDataHandler.class);
     private static final Gson GSON = new Gson();
+    private static final String SCAN_SKILLS = "codex_scan_skills";
     private static final Map<String, String> METHODS = Map.of(
             "codex_native_list_threads", "codex.listThreads",
             "codex_native_list_threads_page", "codex.listThreads",
@@ -38,11 +43,15 @@ public class CodexNativeDataHandler extends BaseMessageHandler {
 
     @Override
     public String[] getSupportedTypes() {
-        return METHODS.keySet().toArray(new String[0]);
+        return Stream.concat(METHODS.keySet().stream(), Stream.of(SCAN_SKILLS)).toArray(String[]::new);
     }
 
     @Override
     public boolean handle(String type, String content) {
+        if (SCAN_SKILLS.equals(type)) {
+            scanSkills(stringValue(parseObject(content), "requestId"));
+            return true;
+        }
         String method = METHODS.get(type);
         if (method == null) {
             return false;
@@ -53,6 +62,7 @@ public class CodexNativeDataHandler extends BaseMessageHandler {
                 session == null ? null : session.getChannelId());
         String cwd = nonEmpty(stringValue(payload, "cwd"),
                 session == null ? null : session.getCwd());
+        boolean cwdExplicit = session != null && session.getState().isCodexCwdExplicit();
         String threadId = nonEmpty(stringValue(payload, "threadId"),
                 session == null ? null : session.getSessionId());
         JsonObject params = payload != null && payload.has("params") && payload.get("params").isJsonObject()
@@ -92,6 +102,9 @@ public class CodexNativeDataHandler extends BaseMessageHandler {
                 output.add("requestId", payload.get("requestId").deepCopy());
             }
             output.addProperty("cwd", cwd);
+            if ("codex.listSkills".equals(method)) {
+                output.addProperty("cwdExplicit", cwdExplicit);
+            }
             if (failure != null) {
                 output.addProperty("error", failure.getMessage() == null
                         ? "Native Codex request failed" : failure.getMessage());
@@ -102,6 +115,44 @@ public class CodexNativeDataHandler extends BaseMessageHandler {
             publish(type, output);
         });
         return true;
+    }
+
+    /** Local fallback only. Never use a page-supplied directory for the filesystem scan. */
+    private void scanSkills(String requestId) {
+        ClaudeSession session = context.getSession();
+        if (requestId == null || requestId.isBlank() || session == null || !"codex".equals(session.getProvider())) {
+            return;
+        }
+        HandlerContext.JsSender sender = context.captureJavaScriptExecutor();
+        SkillScan scan = new SkillScan(session);
+        CompletableFuture.runAsync(() -> {
+            if (context.isDisposed() || !scan.isCurrent(context.getSession())) {
+                return;
+            }
+            String cwd = scan.cwd() != null ? scan.cwd() : context.resolveEffectiveWorkingDirectory();
+            var commands = SlashCommandRegistry.getCodexSkills(cwd);
+            if (context.isDisposed() || !scan.isCurrent(context.getSession())) {
+                return;
+            }
+            JsonObject reply = new JsonObject();
+            reply.addProperty("requestId", requestId);
+            reply.add("commands", GSON.toJsonTree(commands));
+            sender.send(JsUtils.buildJsCall("window.updateDollarCommands", JsUtils.escapeJs(GSON.toJson(reply))));
+        }, AppExecutorUtil.getAppExecutorService()).exceptionally(error -> {
+            LOG.warn("Failed to scan Codex skills", error);
+            return null;
+        });
+    }
+
+    record SkillScan(ClaudeSession session, String cwd, String epoch) {
+        SkillScan(ClaudeSession session) {
+            this(session, session.getCwd(), session.getRuntimeSessionEpoch());
+        }
+
+        boolean isCurrent(ClaudeSession current) {
+            return current == session && "codex".equals(current.getProvider())
+                    && Objects.equals(cwd, current.getCwd()) && Objects.equals(epoch, current.getRuntimeSessionEpoch());
+        }
     }
 
     /**

@@ -21,6 +21,9 @@
 
 A powerful IntelliJ IDEA plugin that provides a visual interface for **Claude Code**, **OpenAI Codex** and more AI coding CLIs, making AI-assisted programming more efficient and intuitive.
 
+> [!NOTE]
+> The CC GUI project and community fully endorse [MITNC (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc). We’re holding off on adopting it so developers who use Claude Code can continue contributing without disruption. CC GUI remains under the [MIT License](./LICENSE).
+
 <img width="850" alt="Image" src="/docs/img/banner.png" />
 
 ---
