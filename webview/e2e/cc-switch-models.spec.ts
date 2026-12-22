@@ -43,7 +43,7 @@ const fixtures = [
     },
   },
   {
-    mode: 'route', selectedModel: 'claude-sonnet-5', label: 'GLM Flash Route',
+    mode: 'route', selectedModel: 'claude-sonnet-5-6', label: 'GLM Flash Route',
     settings: { env: {
       ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-flash',
       ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: 'GLM Flash Route',
@@ -52,7 +52,7 @@ const fixtures = [
     } },
   },
   {
-    mode: 'direct', selectedModel: 'claude-sonnet-5', label: 'GLM Flash Direct',
+    mode: 'direct', selectedModel: 'claude-sonnet-5-6', label: 'GLM Flash Direct',
     settings: { env: {
       ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-flash',
       ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: 'GLM Flash Direct',
@@ -104,9 +104,9 @@ for (const fixture of fixtures) {
     await trigger.click();
     if (fixture.mode === 'aggregate') {
       await expect(page.getByTestId(`model-option-${route}`)).toContainText(fixture.label);
-      await expect(page.getByTestId('model-option-claude-sonnet-5')).toHaveCount(0);
+      await expect(page.getByTestId('model-option-claude-sonnet-5-6')).toHaveCount(0);
     } else {
-      await expect(page.getByTestId('model-option-claude-sonnet-5')).toContainText(fixture.label);
+      await expect(page.getByTestId('model-option-claude-sonnet-5-6')).toContainText(fixture.label);
     }
     await page.screenshot({ path: testInfo.outputPath(`${fixture.mode}-models.png`), animations: 'disabled' });
     await page.getByTestId('model-config-option-effort').click();

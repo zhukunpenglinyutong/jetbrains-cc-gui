@@ -2398,21 +2398,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · 기본 모델 사용"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · 기본 모델 사용"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · 최신 Sonnet 업그레이드"
+        "description": "Sonnet 5.5 · 기본 모델 사용"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · 최신 Sonnet 업그레이드"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · 최신 Opus 업그레이드"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · 최신 Opus 업그레이드"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · 이전 세대 Opus 모델"
+        "description": "Opus 5.5 · 이전 세대 Opus 모델"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

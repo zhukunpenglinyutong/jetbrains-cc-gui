@@ -832,7 +832,7 @@ public class ChatWindowDelegate {
             String mode = session != null ? session.getPermissionMode() : "default";
             com.github.claudecodegui.notifications.ClaudeNotifier.setMode(project, mode);
 
-            String model = session != null ? session.getModel() : "claude-sonnet-5";
+            String model = session != null ? session.getModel() : SessionState.DEFAULT_CLAUDE_MODEL_ID;
             com.github.claudecodegui.notifications.ClaudeNotifier.setModel(project, model);
 
             try {

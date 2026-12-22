@@ -1,5 +1,6 @@
 package com.github.claudecodegui.handler.core;
 
+import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
@@ -20,7 +21,7 @@ import java.util.function.Supplier;
  */
 public class HandlerContext {
 
-    public static final String DEFAULT_MODEL = "claude-sonnet-5";
+    public static final String DEFAULT_MODEL = SessionState.DEFAULT_CLAUDE_MODEL_ID;
     public static final String DEFAULT_PROVIDER = "claude";
 
     private final Project project;

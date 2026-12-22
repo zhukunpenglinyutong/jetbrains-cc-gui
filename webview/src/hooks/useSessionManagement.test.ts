@@ -146,7 +146,7 @@ describe('useSessionManagement', () => {
     expect(window.sendToJava).not.toHaveBeenCalledWith('interrupt_session:');
     // The payload model is normalized webview-side: the retired sonnet-4-6 is
     // mapped to its live replacement before Java stores it verbatim.
-    expect(sentTransition('load_session')).toMatchObject({"sessionId":"history-1","provider":"claude","model":"claude-sonnet-5"});
+    expect(sentTransition('load_session')).toMatchObject({"sessionId":"history-1","provider":"claude","model":"claude-sonnet-5-5"});
     expect(window.__sessionTransitioning).toBe(true);
     expect(window.__sessionTransitionToken).toBeTruthy();
     // Java accepts the transition only after stopping/releasing the old runtime.
@@ -940,7 +940,7 @@ describe('useSessionManagement', () => {
     const calls = (window.sendToJava as any).mock.calls.map((c: any) => c[0]);
     expect(calls).not.toContain('interrupt_session:');
     // The retired sonnet-4-6 is normalized to its live replacement in the payload.
-    expect(sentTransition('load_session')).toMatchObject({"sessionId":"hist-2","provider":"claude","model":"claude-sonnet-5"});
+    expect(sentTransition('load_session')).toMatchObject({"sessionId":"hist-2","provider":"claude","model":"claude-sonnet-5-5"});
 
     // But should still set transition guard
     expect(window.__sessionTransitioning).toBe(true);

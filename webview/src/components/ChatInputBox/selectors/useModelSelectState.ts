@@ -38,7 +38,7 @@ export function useModelSelectState({ value, models, currentProvider, longContex
   // Strip [1m] suffix for finding the model in the list
   const strippedValue = strip1MContextSuffix(value);
   // User-defined models are never alias-migrated: a custom claude-opus-4-8
-  // must match its own row, not the built-in Opus 5 row (double check mark).
+  // must match its own row, not its built-in replacement (double check mark).
   const customModelIds = useMemo(
     () => new Set(models.filter(m => m.isCustom).map(m => m.id)),
     [models],

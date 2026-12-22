@@ -47,7 +47,7 @@ public class CodemossSettingsServicePromptEnhancerConfigTest {
         assertEquals("auto", config.get("resolutionSource").getAsString());
         assertTrue(config.getAsJsonObject("availability").get("claude").getAsBoolean());
         assertTrue(config.getAsJsonObject("availability").get("codex").getAsBoolean());
-        assertEquals("claude-sonnet-5", config.getAsJsonObject("models").get("claude").getAsString());
+        assertEquals("claude-sonnet-5-5", config.getAsJsonObject("models").get("claude").getAsString());
         assertEquals("gpt-5.5", config.getAsJsonObject("models").get("codex").getAsString());
         // Same CLI set as the main chat selector
         assertEquals("grok", config.getAsJsonObject("models").get("grok").getAsString());

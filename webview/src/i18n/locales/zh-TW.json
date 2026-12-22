@@ -2337,21 +2337,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · 預設推薦模型"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · 預設推薦模型"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Sonnet 最新升級模型"
+        "description": "Sonnet 5.5 · 預設推薦模型"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Sonnet 最新升級模型"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Opus 最新升級模型"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Opus 最新升級模型"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · 保留的前代 Opus 模型"
+        "description": "Opus 5.5 · 保留的前代 Opus 模型"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

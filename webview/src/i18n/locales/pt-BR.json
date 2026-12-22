@@ -2460,21 +2460,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Usar o modelo padrão"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Usar o modelo padrão"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Upgrade mais recente do Sonnet"
+        "description": "Sonnet 5.5 · Usar o modelo padrão"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Upgrade mais recente do Sonnet"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Upgrade mais recente do Opus"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Upgrade mais recente do Opus"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Geração anterior do Opus"
+        "description": "Opus 5.5 · Geração anterior do Opus"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

@@ -2809,21 +2809,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Use the default model"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Use the default model"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Latest Sonnet upgrade"
+        "description": "Sonnet 5.5 · Use the default model"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Latest Sonnet upgrade"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Latest Opus upgrade"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Latest Opus upgrade"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Previous Opus generation"
+        "description": "Opus 5.5 · Previous Opus generation"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

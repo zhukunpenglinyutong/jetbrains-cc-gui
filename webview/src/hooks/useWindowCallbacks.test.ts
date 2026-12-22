@@ -4202,7 +4202,7 @@ describe('useWindowCallbacks integration', () => {
         window.onModelConfirmed?.('claude-opus-4-8[1m]', 'claude');
       });
 
-      expect(opts.setSelectedClaudeModel).toHaveBeenCalledWith('claude-opus-5');
+      expect(opts.setSelectedClaudeModel).toHaveBeenCalledWith('claude-opus-5-5');
       expect(opts.setSelectedGeminiModel).not.toHaveBeenCalled();
     });
 

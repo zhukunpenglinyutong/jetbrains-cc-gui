@@ -12,6 +12,11 @@ import {
   runEnhanceAsk,
 } from './prompt-enhancer.js';
 
+test('Claude prompt enhancement defaults to Sonnet 5.5 and respects explicit model IDs', () => {
+  assert.equal(resolvePromptEnhancerRuntimeConfig().model, 'claude-sonnet-5-5');
+  assert.equal(resolvePromptEnhancerRuntimeConfig({ legacyModel: 'claude-sonnet-5-6' }).model, 'claude-sonnet-5-6');
+});
+
 test('resolvePromptEnhancerRuntimeConfig prefers Codex when auto mode has both providers available', () => {
   const resolved = resolvePromptEnhancerRuntimeConfig({
     promptEnhancerConfig: {

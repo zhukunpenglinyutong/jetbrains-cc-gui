@@ -67,6 +67,14 @@ describe('cc-switch aggregated model effort', () => {
     renderHook(() => useReasoningEffortGuard('ultra', onChange, 'claude-opus-5', 'claude'));
     expect(onChange).toHaveBeenCalledWith('high');
   });
+
+  it.each(['opus', 'sonnet'])('keeps the %s 5.5 effort levels on 5.6', (family) => {
+    const id = `claude-${family}-5-6[1m]`;
+    expect(isReasoningVisible('claude', id)).toBe(true);
+    expect(getAvailableReasoningLevels('claude', id))
+      .toEqual(getAvailableReasoningLevels('claude', `claude-${family}-5-5`));
+  });
+
   it('preserves all five effort levels for gateway models', () => {
     const id = 'ccs-claude-provider-a--glm-pro[1M]';
     expect(isReasoningVisible('claude', id)).toBe(true);
