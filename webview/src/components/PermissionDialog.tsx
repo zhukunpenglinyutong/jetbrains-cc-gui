@@ -16,6 +16,8 @@ import EditDiffView, { computeTextDiff } from './toolBlocks/EditDiffView';
 export interface PermissionRequest {
   channelId: string;
   toolName: string;
+  /** Claude's transcript call ID survives regrouping of assistant messages. */
+  toolUseId?: string;
   inputs: Record<string, unknown>;
   suggestions?: unknown;
   deadlineMs?: number;

@@ -611,8 +611,8 @@ public class ChatWindowDelegate {
 
         PermissionService permissionService = PermissionService.getInstance(project, sessionId);
         permissionService.start();
-        permissionService.registerDialogShower(project, (toolName, inputs) ->
-            host.getPermissionHandler().showFrontendPermissionDialog(toolName, inputs));
+        permissionService.registerDialogShower(project, (toolName, inputs, toolUseId) ->
+            host.getPermissionHandler().showFrontendPermissionDialog(toolName, inputs, toolUseId));
         permissionService.registerAskUserQuestionDialogShower(project, (requestId, questionsData) ->
             host.getPermissionHandler().showAskUserQuestionDialog(requestId, questionsData));
         permissionService.registerPlanApprovalDialogShower(project, (requestId, planData) ->

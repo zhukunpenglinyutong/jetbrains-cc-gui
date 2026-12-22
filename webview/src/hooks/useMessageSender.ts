@@ -544,12 +544,13 @@ export function useMessageSender({
     if (userContentBlocks.length === 0) return 'handled';
 
     // Create and add user message (optimistic update)
+    const clientMessageId = createContextUsageRequestId();
     const userMessage: ClaudeMessage = {
       type: 'user',
       content: text || '',
       timestamp: new Date().toISOString(),
       isOptimistic: true,
-      raw: { clientMessageId: createContextUsageRequestId(), message: { content: userContentBlocks } },
+      raw: { clientMessageId, message: { content: userContentBlocks } },
     };
     window.__resetActiveInterTurnId?.();
     setMessages((prev) => [...prev, userMessage]);
@@ -560,8 +561,7 @@ export function useMessageSender({
     // Arm the pending-stream-start marker: until this turn's [STREAM_START]
     // (or an error snapshot) arrives, late backend cleanup echoes from a just
     // interrupted turn must not reset the loading state (see streamLifecycle.ts).
-    markPendingStreamStart(currentProvider === 'codex'
-      ? (userMessage.raw as { clientMessageId: string }).clientMessageId : undefined);
+    markPendingStreamStart(currentProvider === 'codex' || currentProvider === 'claude' ? clientMessageId : undefined);
 
     // Scroll to bottom
     userPausedRef.current = false;
@@ -593,7 +593,7 @@ export function useMessageSender({
       agentInfo,
       fileTags.length ? fileTags : null,
       turnMode,
-      (userMessage.raw as { clientMessageId: string }).clientMessageId,
+      clientMessageId,
     );
     if (!sent) {
       clearPendingStreamStart();

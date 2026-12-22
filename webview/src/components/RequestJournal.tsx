@@ -1,7 +1,8 @@
 import { createContext, memo, useContext, useLayoutEffect, useMemo, useState, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DialogContext } from '../contexts/DialogContext';
-import type { QuestionCall } from './MessageItem/activityTimeline';
+import { deepEqual } from '../utils/deepEqual';
+import type { ToolCall } from './MessageItem/activityTimeline';
 
 type Kind = 'permission' | 'question' | 'plan';
 interface RequestIdentity { id: string; kind: Kind; toolUseId?: string }
@@ -42,8 +43,10 @@ export function RequestJournalProvider({ children }: { children: ReactNode }) {
   const plan = dialogs?.currentPlanApprovalRequest;
   const waiting = useMemo(() => {
     const entries: RequestIdentity[] = [];
-    if (permission) entries.push({ kind: 'permission', id: 'permission:' + (permission.dialogToken ?? permission.channelId) });
-    if (plan) entries.push({ kind: 'plan', id: 'plan:' + (plan.dialogToken ?? plan.requestId) });
+    if (permission) entries.push({
+      kind: 'permission', id: 'permission:' + (permission.dialogToken ?? permission.channelId), toolUseId: permission.toolUseId,
+    });
+    if (plan) entries.push({ kind: 'plan', id: 'plan:' + (plan.dialogToken ?? plan.requestId), toolUseId: plan.toolUseId });
     if (question) entries.push({
       kind: 'question', id: 'question:' + (question.dialogToken ?? question.requestId), toolUseId: question.toolUseId,
     });
@@ -62,75 +65,64 @@ export function RequestJournalProvider({ children }: { children: ReactNode }) {
     record(label: string, detail?: string) {
       if (active) setLast({ ...active, label, detail });
     },
-  }), [active, queued, last, control]);
+  }), [active, queued, last, control, register]);
   return <JournalContext.Provider value={journal}>{children}</JournalContext.Provider>;
 }
 
-export function questionSlotKey(messageKey: string, blockIndex: number): string {
-  return JSON.stringify([messageKey, blockIndex]);
-}
-
-interface QuestionSlot {
-  turn: string | undefined;
-  row: string;
+interface CallSlot {
+  turn?: string;
   id: string;
+  row: string;
   blockIndex: number;
 }
-const emptySlots: QuestionSlot[] = [];
-const emptyEntries: RecordedRequest[] = [];
-const emptyRecords = { records: new Map<string, Receipt[]>(), questionRecords: new Map<string, Receipt>() };
 
-function turnCallKey(turn: string | undefined, id: string): string {
+export interface RequestSlot {
+  records: Receipt[];
+  pending: boolean;
+}
+
+export const FALLBACK_SLOT = 'fallback';
+export type RowRequests = Map<number | typeof FALLBACK_SLOT, RequestSlot>;
+const emptySlots: CallSlot[] = [];
+const emptyEntries: RecordedRequest[] = [];
+const emptyRows = new Map<string, RowRequests>();
+
+function callKey(turn: string | undefined, id: string) {
   return JSON.stringify([turn ?? null, id]);
 }
 
-function sameQuestionSlots(a: readonly QuestionSlot[], b: readonly QuestionSlot[]): boolean {
-  return a.length === b.length && a.every((slot, i) => {
-    const other = b[i];
-    return slot.turn === other.turn && slot.row === other.row && slot.id === other.id && slot.blockIndex === other.blockIndex;
-  });
-}
-
-function computeQuestionSlots(
-  keys: readonly string[], turns: readonly number[], questions: readonly QuestionCall[],
-): QuestionSlot[] {
-  let turn = -1;
-  return questions.map(({ id, row, blockIndex }) => {
-    while (turn + 1 < turns.length && turns[turn + 1] <= row) turn++;
-    return { turn: turn >= 0 ? keys[turns[turn]] : undefined, row: keys[row], id, blockIndex };
-  });
-}
-
-function buildRecordViews(entries: readonly RecordedRequest[], questionSlots: readonly QuestionSlot[]) {
-  if (!entries.length) return emptyRecords;
-  const records = new Map<string, Receipt[]>();
-  const slots = new Map<string, string[]>();
-  const questionRecords = new Map<string, Receipt>();
-  // Work backwards so each answer consumes the earliest unmatched call in its turn.
-  for (let i = questionSlots.length - 1; i >= 0; i--) {
-    const { turn, row, id, blockIndex } = questionSlots[i];
-    const key = turnCallKey(turn, id);
+function buildRecordViews(
+  entries: readonly RecordedRequest[], callSlots: readonly CallSlot[],
+  active?: RequestIdentity, anchor?: string, turn?: string,
+) {
+  if (!entries.length && !active) return emptyRows;
+  const rows = new Map<string, RowRequests>();
+  const slots = new Map<string, CallSlot[]>();
+  // Match repeated IDs in display order, with the open dialog after past decisions.
+  for (let i = callSlots.length - 1; i >= 0; i--) {
+    const slot = callSlots[i];
+    const key = callKey(slot.turn, slot.id);
     const list = slots.get(key) ?? [];
-    list.push(questionSlotKey(row, blockIndex));
+    list.push(slot);
     slots.set(key, list);
   }
-  for (const entry of entries) {
-    const slot = entry.toolUseId && slots.get(turnCallKey(entry.turn, entry.toolUseId))?.pop();
-    if (slot) {
-      questionRecords.set(slot, entry);
-    } else if (entry.anchor) {
-      // Show the decision on its original row until the tool snapshot arrives.
-      const row = records.get(entry.anchor) ?? [];
-      row.push(entry);
-      records.set(entry.anchor, row);
-    }
+  function locate(request: RequestIdentity, rowAnchor?: string, rowTurn?: string) {
+    const call = request.toolUseId ? slots.get(callKey(rowTurn, request.toolUseId))?.pop() : undefined;
+    const row = call?.row ?? rowAnchor;
+    if (!row) return;
+    const groups: RowRequests = rows.get(row) ?? new Map();
+    rows.set(row, groups);
+    const index = call?.blockIndex ?? FALLBACK_SLOT;
+    const slot = groups.get(index) ?? { records: [], pending: false };
+    groups.set(index, slot);
+    return slot;
   }
-  return records.size || questionRecords.size ? { records, questionRecords } : emptyRecords;
-}
-
-function tailPosition(keys: readonly string[], turns: readonly number[]) {
-  const lastTurn = turns.at(-1);
-  return { anchor: keys.at(-1), turn: lastTurn === undefined ? undefined : keys[lastTurn] };
+  for (const entry of entries) locate(entry, entry.anchor, entry.turn)?.records.push(entry);
+  if (active) {
+    const open = locate(active, anchor, turn);
+    if (open) open.pending = true;
+  }
+  return rows.size ? rows : emptyRows;
 }
 
 function turnKeyAt(keys: readonly string[], turns: readonly number[], row: number): string | undefined {
@@ -139,14 +131,21 @@ function turnKeyAt(keys: readonly string[], turns: readonly number[], row: numbe
   return index >= 0 ? keys[turns[index]] : undefined;
 }
 
+function tailPosition(keys: readonly string[], turns: readonly number[]) {
+  return { anchor: keys.at(-1), turn: turnKeyAt(keys, turns, keys.length - 1) };
+}
+
 // On recovery a dialog may precede several turns of history. Resolve both
-// pending and submitted questions against the same first snapshot.
+// pending and submitted requests against the same first snapshot. Live dialogs
+// pass minRow so a reused ID in the current turn never matches an earlier turn.
 function restoredPosition(
-  keys: readonly string[], turns: readonly number[], questions: readonly QuestionCall[], toolUseId?: string,
+  keys: readonly string[], turns: readonly number[], calls: readonly ToolCall[], toolUseId?: string,
+  minRow = 0,
 ) {
   if (toolUseId) {
-    for (let i = questions.length - 1; i >= 0; i--) {
-      const { id, row } = questions[i];
+    for (let i = calls.length - 1; i >= 0; i--) {
+      const { id, row } = calls[i];
+      if (row < minRow) break;
       if (id !== toolUseId) continue;
       return { anchor: keys[row], turn: turnKeyAt(keys, turns, row) };
     }
@@ -157,16 +156,14 @@ function restoredPosition(
 // Anchor UI-only decisions to the message present at request time. Do not
 // write them into provider messages, history, export or model context.
 export function useRequestRecords(
-  session: string, keys: readonly string[], turns: readonly number[], questions: readonly QuestionCall[],
+  session: string, keys: readonly string[], turns: readonly number[], calls: readonly ToolCall[],
 ) {
   const { active, last } = useRequestJournal();
   const [state, setState] = useState(() => ({
-    session, active, ...restoredPosition(keys, turns, questions, active?.toolUseId), last, detached: false,
+    session, active, ...restoredPosition(keys, turns, calls, active?.toolUseId), last, detached: false,
     records: emptyEntries, slots: emptySlots,
   }));
-  const view = useMemo(() => buildRecordViews(state.records, state.slots), [state.records, state.slots]);
-  const tail = tailPosition(keys, turns);
-  const restored = Boolean(!state.anchor && tail.anchor && session === state.session);
+  const restored = Boolean(!state.anchor && keys.at(-1) && session === state.session);
   const eventChanged = session !== state.session || active !== state.active || last !== state.last || restored;
   let nextRecords = session === state.session ? state.records : emptyEntries;
   if (eventChanged) {
@@ -176,40 +173,52 @@ export function useRequestRecords(
     }
     if (restored) {
       nextRecords = nextRecords.map(entry => entry.anchor
-        ? entry : { ...entry, ...restoredPosition(keys, turns, questions, entry.toolUseId) });
+        ? entry : { ...entry, ...restoredPosition(keys, turns, calls, entry.toolUseId) });
     }
     // A rejected transport can reopen the exact same native request.
     if (active && nextRecords.some(entry => entry.id === active.id)) {
       nextRecords = nextRecords.filter(entry => entry.id !== active.id);
     }
   }
-  // Text deltas rebuild the timeline array; retain equal slots inside state so context stays stable without an extra render.
-  const nextSlots = questions.length && nextRecords.some(entry => entry.toolUseId)
-    ? computeQuestionSlots(keys, turns, questions)
-    : emptySlots;
-  const slotsChanged = !sameQuestionSlots(state.slots, nextSlots);
+  // Text deltas rebuild the timeline. Keep row props stable when the tracked calls haven't moved.
+  const trackedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of nextRecords) {
+      if (entry.toolUseId) ids.add(entry.toolUseId);
+    }
+    if (active?.toolUseId) ids.add(active.toolUseId);
+    return ids;
+  }, [nextRecords, active]);
+  const nextSlots = useMemo(() => {
+    if (!trackedIds.size) return emptySlots;
+    const slots: CallSlot[] = [];
+    for (const { id, row, blockIndex } of calls) {
+      if (trackedIds.has(id)) slots.push({ id, row: keys[row], blockIndex, turn: turnKeyAt(keys, turns, row) });
+    }
+    return slots.length ? slots : emptySlots;
+  }, [trackedIds, keys, turns, calls]);
+  const slotsChanged = !deepEqual(state.slots, nextSlots);
   if (eventChanged || slotsChanged) {
     const detached = eventChanged
       ? Boolean(active && active === state.active && (session !== state.session || state.detached))
       : state.detached;
-    const switchedWithDialog = session !== state.session && Boolean(active && active !== state.active);
-    const position = eventChanged
-      ? (restored || switchedWithDialog ? restoredPosition(keys, turns, questions, active?.toolUseId) : tail)
-      : { anchor: state.anchor, turn: state.turn };
+    const newDialog = Boolean(active && active !== state.active);
+    const position = !eventChanged
+      ? { anchor: state.anchor, turn: state.turn }
+      : restored || newDialog
+        ? restoredPosition(keys, turns, calls, active?.toolUseId,
+          restored || session !== state.session ? 0 : (turns.at(-1) ?? 0))
+        : tailPosition(keys, turns);
     setState({
       session, active, ...position, last, detached, records: nextRecords,
       slots: slotsChanged ? nextSlots : state.slots,
     });
   }
-  return { ...view, pendingAt: active && !state.detached ? state.anchor : undefined };
+  return useMemo(() => {
+    const { records, slots, active: current, detached, anchor, turn } = state;
+    return buildRecordViews(records, slots, current && !detached ? current : undefined, anchor, turn);
+  }, [state]);
 }
-
-export const QuestionRecordsContext = createContext<ReadonlyMap<string, Receipt>>(emptyRecords.questionRecords);
-
-export const QuestionRecords = memo(function QuestionRecords({ slotKey }: { slotKey: string }) {
-  const entry = useContext(QuestionRecordsContext).get(slotKey);
-  return entry ? <div className="request-records inline-activity"><RequestRecord entry={entry} /></div> : null;
-});
 
 const symbols = { permission: 'shield', plan: 'checklist', question: 'comment' };
 const RequestRecord = memo(function RequestRecord({ entry }: { entry: Receipt }) {
@@ -224,17 +233,22 @@ const RequestRecord = memo(function RequestRecord({ entry }: { entry: Receipt })
   </details>;
 });
 
-export function RequestRecords({ records, pending }: { records?: Receipt[]; pending: boolean }) {
+const RequestPendingButton = memo(function RequestPendingButton() {
   const { t } = useTranslation();
   const { active, queued, control } = useRequestJournal();
+  if (!active || !control) return null;
+  return <button className="activity-summary request-pending" type="button"
+    aria-expanded={!control.collapsed} onClick={() => control.setCollapsed(value => !value)}>
+    <span className={`codicon codicon-${symbols[active.kind]}`} />
+    {t('permission.waiting.' + active.kind)}
+    {queued > 0 && <small>{t('permission.waiting.queued', { count: queued })}</small>}
+    <span className={`codicon codicon-chevron-${control.collapsed ? 'up' : 'down'}`} />
+  </button>;
+});
+
+export const RequestRecords = memo(function RequestRecords({ records, pending }: RequestSlot) {
   return <div className="request-records inline-activity">
-    {records?.map(entry => <RequestRecord key={entry.id} entry={entry} />)}
-    {pending && active && control && <button className="activity-summary request-pending" type="button"
-      aria-expanded={!control.collapsed} onClick={() => control.setCollapsed(value => !value)}>
-      <span className={`codicon codicon-${symbols[active.kind]}`} />
-      {t('permission.waiting.' + active.kind)}
-      {queued > 0 && <small>{t('permission.waiting.queued', { count: queued })}</small>}
-      <span className={`codicon codicon-chevron-${control.collapsed ? 'up' : 'down'}`} />
-    </button>}
+    {records.map(entry => <RequestRecord key={entry.id} entry={entry} />)}
+    {pending ? <RequestPendingButton /> : null}
   </div>;
-}
+});

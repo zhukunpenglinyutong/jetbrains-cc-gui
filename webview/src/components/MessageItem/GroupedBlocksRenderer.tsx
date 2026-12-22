@@ -3,15 +3,14 @@ import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ToolResultBlock } from '../../types';
 
 import MarkdownBlock from '../MarkdownBlock';
-import { QuestionRecords, questionSlotKey } from '../RequestJournal';
-import { isAskUserQuestionGroup } from './activityTimeline';
+import { RequestRecords, type RequestSlot, type RowRequests } from '../RequestJournal';
 import { ProviderNotConfiguredCard } from './ProviderNotConfiguredCard';
 import { ErrorDiagnosticCard } from './ErrorDiagnosticCard';
 import type { DiagnosticPattern } from '../../utils/errorMatcher';
 import { AgentGroupBlock, EditToolBlock } from '../toolBlocks';
 import { InlineActivity } from './InlineActivity';
 import { ContentBlockRenderer } from './ContentBlockRenderer';
-import type { GroupedBlock, ToolBlock } from './groupBlocks';
+import { groupSlotIndex, type GroupedBlock, type ToolBlock } from './groupBlocks';
 
 /** Map provider id to a human-readable label used in UI text. */
 function getProviderDisplayName(providerId?: string): string {
@@ -49,7 +48,7 @@ interface GroupedBlockViewProps {
   groupKey: string;
   autoOpen: boolean;
   live: boolean;
-  messageKey: string;
+  request?: RequestSlot;
   messageIndex: number;
   messageType: ClaudeMessage['type'];
   renderedBlockCount: number;
@@ -64,7 +63,7 @@ interface GroupedBlockViewProps {
 
 const GroupedBlockView = memo(function GroupedBlockView({
   grouped, groupKey, autoOpen, live,
-  messageKey,
+  request,
   messageIndex,
   messageType,
   renderedBlockCount,
@@ -119,9 +118,7 @@ const GroupedBlockView = memo(function GroupedBlockView({
   }
   return <div className="content-block">
     {content}
-    {messageType === 'assistant' && isAskUserQuestionGroup(grouped)
-      ? <QuestionRecords slotKey={questionSlotKey(messageKey, grouped.originalIndex)} />
-      : null}
+    {request && <RequestRecords {...request} />}
   </div>;
 });
 
@@ -129,6 +126,7 @@ interface GroupedBlocksRendererProps {
   message: ClaudeMessage;
   messageIndex: number;
   messageKey: string;
+  requests?: RowRequests;
   t: TFunction;
   getMessageText: (message: ClaudeMessage) => string;
   findToolResult: (toolId: string | undefined, messageIndex: number, block?: ToolBlock) => ToolResultBlock | null | undefined;
@@ -154,6 +152,7 @@ export const GroupedBlocksRenderer = memo(function GroupedBlocksRenderer({
   message,
   messageIndex,
   messageKey,
+  requests,
   t,
   getMessageText,
   findToolResult,
@@ -212,7 +211,8 @@ export const GroupedBlocksRenderer = memo(function GroupedBlocksRenderer({
     <>
       {groupedBlocks.map((grouped) => {
         const base = getGroupedBlockKey(grouped, messageIndex, messageKey, activityScope);
-        const groupKey = keys.has(base) ? base + ':' + (grouped.type === 'single' ? grouped.originalIndex : grouped.startIndex) : base;
+        const blockIndex = groupSlotIndex(grouped);
+        const groupKey = keys.has(base) ? base + ':' + blockIndex : base;
         keys.add(groupKey);
         return <GroupedBlockView
           key={groupKey}
@@ -220,7 +220,7 @@ export const GroupedBlocksRenderer = memo(function GroupedBlocksRenderer({
           autoOpen={grouped === latest}
           live={liveActivity ?? isMessageStreaming}
           grouped={grouped}
-          messageKey={messageKey}
+          request={requests?.get(blockIndex)}
           messageIndex={messageIndex}
           messageType={message.type}
           renderedBlockCount={renderedBlockCount}

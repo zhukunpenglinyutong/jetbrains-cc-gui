@@ -93,7 +93,7 @@ export { requestPlanApproval, requestPermissionFromJava };
 /**
  * canUseTool callback function.
  * Used by Claude SDK.
- * Signature: (toolName: string, input: ToolInput, options: { signal: AbortSignal; toolUseID: string; suggestions?: PermissionUpdate[] }) => Promise<PermissionResult>
+ * Signature: (toolName: string, input: ToolInput, options: { signal: AbortSignal; toolUseID?: string; suggestions?: PermissionUpdate[] }) => Promise<PermissionResult>
  * SDK expected return format: { behavior: 'allow' | 'deny', updatedInput?: object, message?: string }
  */
 export async function canUseTool(toolName, input, options = {}) {
@@ -178,7 +178,7 @@ export async function canUseTool(toolName, input, options = {}) {
 
   // All other tools require explicit permission
   debugLog('PERMISSION_NEEDED', `Tool ${toolName} requires permission, calling requestPermissionFromJava`);
-  const allowed = await requestPermissionFromJava(toolName, input);
+  const allowed = await requestPermissionFromJava(toolName, input, { toolUseId: options?.toolUseID });
   const elapsed = Date.now() - callStartTime;
 
   if (allowed) {

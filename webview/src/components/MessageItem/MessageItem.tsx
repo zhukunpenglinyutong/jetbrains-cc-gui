@@ -9,6 +9,7 @@ import { MessageDurationFooter } from './MessageDurationFooter';
 import { GroupedBlocksRenderer } from './GroupedBlocksRenderer';
 import { copyToClipboard } from '../../utils/copyUtils';
 import { quoteToChatInput } from '../../utils/quoteUtils';
+import type { RowRequests } from '../RequestJournal';
 import type { AssistantLayout } from './activityTimeline';
 import { groupBlocks, visibleBlocks } from './groupBlocks';
 import { ImageBlock } from './blocks/ImageBlock';
@@ -22,6 +23,7 @@ export interface MessageItemProps {
   message: ClaudeMessage;
   messageIndex: number;
   messageKey: string;
+  requests?: RowRequests;
   isLast: boolean;
   streamingActive: boolean;
   isThinking: boolean;
@@ -45,6 +47,7 @@ export const MessageItem = memo(function MessageItem({
   message,
   messageIndex,
   messageKey,
+  requests,
   isLast,
   streamingActive,
   isThinking,
@@ -298,6 +301,7 @@ export const MessageItem = memo(function MessageItem({
           message={message}
           messageIndex={messageIndex}
           messageKey={messageKey}
+          requests={requests}
           t={t}
           getMessageText={getMessageText}
           findToolResult={findToolResult}

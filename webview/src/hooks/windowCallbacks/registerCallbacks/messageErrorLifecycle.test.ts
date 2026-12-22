@@ -13,11 +13,11 @@ const error: ClaudeMessage = {
   type: 'error', content: 'thread already has an active writer', timestamp: '2026-10-04T15:01:01Z',
 };
 
-function createHarness() {
+function createHarness(provider = 'codex') {
   let messages: ClaudeMessage[] = [];
   let loading = false;
   const options = {
-    currentProviderRef: ref('codex'), currentSessionIdRef: ref('thread'),
+    currentProviderRef: ref(provider), currentSessionIdRef: ref('thread'),
     streamingContentRef: ref(''), streamingThinkingRef: ref(''), isStreamingRef: ref(false),
     streamingMessageIndexRef: ref(-1), streamingTurnIdRef: ref(-1),
     turnIdCounterRef: ref(0), autoExpandedThinkingKeysRef: ref(new Set()),
@@ -41,7 +41,7 @@ function createHarness() {
   return { options, getMessages: () => messages, isLoading: () => loading };
 }
 
-describe('Codex startup errors across full and tail transports', () => {
+describe('Startup errors across full and tail transports', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     clearPendingStreamStart();
@@ -70,8 +70,8 @@ describe('Codex startup errors across full and tail transports', () => {
     expect(window.__pendingStreamClientMessageId).toBeUndefined();
   });
 
-  it('ends startup waiting when Java tags an error-only tail with the failed submission identity', () => {
-    const state = createHarness();
+  it.each(['codex', 'claude'] as const)('ends %s startup waiting when Java tags an error-only tail with the failed submission identity', (provider) => {
+    const state = createHarness(provider);
     markPendingStreamStart('current');
     window.showLoading!('true');
     window.updateMessages!(JSON.stringify([user('previous'), user('current')]), 1);
@@ -80,6 +80,7 @@ describe('Codex startup errors across full and tail transports', () => {
     window.updateMessageTail!(JSON.stringify([{ ...error, raw: { clientMessageId: 'current' } }]), 2, 2);
     expect(state.getMessages().at(-1)).toMatchObject({ type: 'error' });
     expect(state.isLoading()).toBe(false);
+    expect(window.__pendingStreamClientMessageId).toBeUndefined();
   });
 
   it('does not lose the only loading reset when an owned full error arrives after startup immunity expires', () => {

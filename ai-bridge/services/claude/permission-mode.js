@@ -215,7 +215,7 @@ export function createPreToolUseHook(permissionModeState, cwd = null, onModeChan
       // because ExitPlanMode is in SAFE_ALWAYS_ALLOW_TOOLS but needs special handling here)
       if (toolName === 'ExitPlanMode') {
         try {
-          const result = await requestPlanApproval(input?.tool_input);
+          const result = await requestPlanApproval(input?.tool_input, input?.tool_use_id);
           if (result?.approved) {
             const nextMode = result.targetMode || 'default';
             currentPermissionMode = await updatePermissionMode(nextMode);
@@ -281,7 +281,7 @@ export function createPreToolUseHook(permissionModeState, cwd = null, onModeChan
           };
         }
         try {
-          const result = await canUseTool(toolName, input?.tool_input);
+          const result = await canUseTool(toolName, input?.tool_input, { toolUseID: input?.tool_use_id });
           if (result?.behavior === 'allow') {
             return {
               hookSpecificOutput: {
@@ -311,7 +311,7 @@ export function createPreToolUseHook(permissionModeState, cwd = null, onModeChan
 
       if (toolName === 'Bash') {
         try {
-          const result = await canUseTool(toolName, input?.tool_input);
+          const result = await canUseTool(toolName, input?.tool_input, { toolUseID: input?.tool_use_id });
           if (result?.behavior === 'allow') {
             return {
               hookSpecificOutput: {

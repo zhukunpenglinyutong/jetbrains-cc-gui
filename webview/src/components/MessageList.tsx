@@ -1,4 +1,4 @@
-import { useRequestRecords, RequestRecords, QuestionRecordsContext } from './RequestJournal';
+import { FALLBACK_SLOT, RequestRecords, useRequestRecords } from './RequestJournal';
 import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
@@ -362,8 +362,8 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     () => new WeakMap<ClaudeMessage, { messageIndex: number; signature: string }>(),
     [getContentBlocks, findToolResult, currentSessionId],
   );
-  const { records, questionRecords, pendingAt } = useRequestRecords(
-    sessionIdentity, messageKeys, userTurnStartIndexes, timeline.questions,
+  const requests = useRequestRecords(
+    sessionIdentity, messageKeys, userTurnStartIndexes, timeline.calls,
   );
   let turnAnchor = '';
   return (
@@ -419,11 +419,11 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
       )}
 
       <ActivityChoices.Provider value={activityChoices}>
-      <QuestionRecordsContext.Provider value={questionRecords}>
       {visibleMessages.map((message, visibleIndex) => {
         const messageIndex = shouldCollapse ? visibleIndex + collapsedCount : visibleIndex;
         const messageKey = messageKeys[messageIndex];
-        const rowRecords = records.get(messageKey);
+        const rowRequests = requests.get(messageKey);
+        const fallback = rowRequests?.get(FALLBACK_SLOT);
         if (message.type === 'user') turnAnchor = messageKey;
         const layout = timeline.layouts.get(messageIndex);
         let cachedSignature = toolSignatureCache.get(message);
@@ -446,6 +446,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             message={message}
             messageIndex={messageIndex}
             messageKey={messageKey}
+            requests={rowRequests}
             isLast={messageIndex === messages.length - 1}
             streamingActive={streamingActive}
             isThinking={isThinking}
@@ -461,14 +462,11 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             currentProvider={currentProvider}
             detailedOutputEnabled={detailedOutputEnabled}
           />
-          {(rowRecords || pendingAt === messageKey) && (
-            <RequestRecords records={rowRecords} pending={pendingAt === messageKey} />
-          )}
+          {fallback && <RequestRecords {...fallback} />}
           </Fragment>
         );
       })}
 
-      </QuestionRecordsContext.Provider>
       </ActivityChoices.Provider>
 
       {/* Loading indicator */}

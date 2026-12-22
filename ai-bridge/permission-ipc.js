@@ -42,6 +42,8 @@ export function describeContentForLog(content) {
   return { byteLength: Buffer.byteLength(String(content ?? ''), 'utf8') };
 }
 
+const normalizeToolUseId = (toolUseId) => toolUseId?.trim() || undefined;
+
 // Strict-parse the Java -> Node permission response. Only an explicit
 // boolean `true` counts as allow; any other shape (string "true", numeric 1,
 // missing field, malformed JSON) denies. Prevents a corrupted or partially
@@ -133,7 +135,7 @@ export async function requestAskUserQuestionAnswers(input, toolUseId) {
       requestId,
       executionScope: currentExecutionScope(),
       toolName: 'AskUserQuestion',
-      toolUseId: toolUseId?.trim() || undefined,
+      toolUseId: normalizeToolUseId(toolUseId),
       questions: input.questions || [],
       timestamp: new Date().toISOString(),
       cwd: process.cwd()
@@ -216,9 +218,10 @@ export async function requestAskUserQuestionAnswers(input, toolUseId) {
 /**
  * Request plan approval via file system communication with Java process.
  * @param {Object} input - ExitPlanMode tool parameters (contains allowedPrompts)
+ * @param {string} [toolUseId] Claude call owning the approval in the transcript
  * @returns {Promise<Object>} - { approved: boolean, targetMode: string, message?: string }
  */
-export async function requestPlanApproval(input) {
+export async function requestPlanApproval(input, toolUseId) {
   const requestStartTime = Date.now();
   debugLog('PLAN_APPROVAL_START', 'Requesting plan approval', describeInputForLog(input));
 
@@ -239,6 +242,7 @@ export async function requestPlanApproval(input) {
       requestId,
       executionScope: currentExecutionScope(),
       toolName: 'ExitPlanMode',
+      toolUseId: normalizeToolUseId(toolUseId),
       plan,
       allowedPrompts,
       timestamp: new Date().toISOString(),
@@ -322,10 +326,10 @@ export async function requestPlanApproval(input) {
  * Request permission via file system communication with Java process.
  * @param {string} toolName - Tool name
  * @param {Object} input - Tool parameters
- * @param {{ signal?: AbortSignal, cwd?: string }} [options]
+ * @param {{ signal?: AbortSignal, cwd?: string, toolUseId?: string }} [options]
  * @returns {Promise<boolean>} - Whether allowed
  */
-export async function requestPermissionFromJava(toolName, input, { signal, cwd = process.cwd() } = {}) {
+export async function requestPermissionFromJava(toolName, input, { signal, cwd = process.cwd(), toolUseId } = {}) {
   const requestStartTime = Date.now();
   debugLog('REQUEST_START', `Tool: ${toolName}`, describeInputForLog(input));
 
@@ -349,6 +353,7 @@ export async function requestPermissionFromJava(toolName, input, { signal, cwd =
     const requestData = {
       requestId,
       toolName,
+      toolUseId: normalizeToolUseId(toolUseId),
       executionScope: currentExecutionScope(),
       inputs: input,
       timestamp: new Date().toISOString(),

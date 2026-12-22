@@ -528,8 +528,13 @@ public class PermissionHandler extends BaseMessageHandler {
 
     /**
      * Show the frontend permission dialog.
+     *
+     * @param toolName tool name
+     * @param inputs tool inputs
+     * @param toolUseId provider tool call id, when available
+     * @return dialog decision future
      */
-    public CompletableFuture<Integer> showFrontendPermissionDialog(String toolName, JsonObject inputs) {
+    public CompletableFuture<Integer> showFrontendPermissionDialog(String toolName, JsonObject inputs, String toolUseId) {
         String channelId = UUID.randomUUID().toString();
         CompletableFuture<Integer> future = new CompletableFuture<>();
         bindExecutionInteraction(SessionExecutionState.WaitReason.PERMISSION, future);
@@ -541,6 +546,9 @@ public class PermissionHandler extends BaseMessageHandler {
             requestData.addProperty("channelId", channelId);
             requestData.addProperty("toolName", toolName);
             requestData.add("inputs", inputs);
+            if (toolUseId != null && !toolUseId.isBlank()) {
+                requestData.addProperty("toolUseId", toolUseId);
+            }
             long deadlineMs = dialogDeadlineMs();
             requestData.addProperty("deadlineMs", deadlineMs);
             String dialogToken = UUID.randomUUID().toString();

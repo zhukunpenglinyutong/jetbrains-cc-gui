@@ -3601,11 +3601,48 @@ test('Claude keeps each AskUserQuestion answer beside its call as the same reply
   await expect(page.locator('.request-record')).toHaveCount(0);
 });
 
+for (const timing of ['before', 'after']) {
+  test(`Claude keeps an approval beside its command when the call arrives ${timing} the decision`, async ({ page }) => {
+    const prompt = { type: 'user', content: 'Run the checks' };
+    const command = { type: 'tool_use', id: 'bash-0', name: 'Bash', input: { command: 'ls' } };
+    const publish = (...blocks: object[]) => page.evaluate(rows => window.updateMessages?.(JSON.stringify(rows)),
+      [prompt, { type: 'assistant', raw: { content: blocks } }]);
+    await page.evaluate(prompt => {
+      window.updateMessages?.(JSON.stringify([prompt]));
+      window.showPermissionDialog?.(JSON.stringify({
+        channelId: 'p0', toolName: 'Bash', toolUseId: 'bash-0', dialogToken: 'p0-token', inputs: { command: 'ls' },
+      }));
+    }, prompt);
+    const sheet = page.locator('.permission-dialog-v3');
+    const group = page.locator('.message.assistant .content-block').first();
+    await expect(page.locator('.message.user + .request-records .request-pending')).toBeVisible();
+    if (timing === 'before') {
+      await publish(command);
+      await expect(group.locator('[data-tool-id="bash-0"]')).toBeVisible();
+      await expect(group.locator('.request-pending')).toBeVisible();
+      await expect(page.locator('.request-pending')).toHaveCount(1);
+    }
+    await sheet.locator('.permission-dialog-v3-option').first().click();
+    await expect(page.locator('.request-pending')).toHaveCount(0);
+    if (timing === 'after') await expect(page.locator('.message.user + .request-records .request-record')).toBeVisible();
+
+    await publish(command, { type: 'text', text: 'Checking matches' },
+      { ...command, id: 'bash-1', input: { command: 'grep pattern file' } },
+      { type: 'thinking', thinking: 'Reviewing results' });
+    await expect(page.locator('.thinking-header')).toBeVisible();
+    await expect(page.locator('.request-record')).toHaveCount(1);
+    await expect(group.locator('.inline-activity + .request-records summary')).toContainText('Execute Command');
+  });
+}
+
 test('bottom requests share one keyboard owner and preserve the answer, permissions and plan feedback', async ({ page }) => {
   await page.evaluate(() => {
     window.updateMessages?.(JSON.stringify([
       { type: 'user', content: 'Update the checkout' },
-      { type: 'assistant', content: 'Checking the display rules.' },
+      { type: 'assistant', raw: { content: [
+        { type: 'tool_use', id: 'plan-1', name: 'ExitPlanMode', input: {} },
+        { type: 'text', text: 'Checking the display rules.' },
+      ] } },
     ]));
     window.showAskUserQuestionDialog?.(JSON.stringify({ requestId: 'q1', toolName: 'AskUserQuestion', dialogToken: 'q1-token',
       questions: [{ question: 'What should checkout show?', multiSelect: false, options: [{ label: 'Total', description: 'Final price' }] }] }));
@@ -3616,7 +3653,7 @@ test('bottom requests share one keyboard owner and preserve the answer, permissi
   await page.evaluate(() => {
     window.showPermissionDialog?.(JSON.stringify({ channelId: 'p1', toolName: 'Edit', dialogToken: 'permission-token',
       inputs: { file_path: 'src/cart.less', old_string: 'color: grey', new_string: 'color: green' } }));
-    window.showPlanApprovalDialog?.(JSON.stringify({ requestId: 'a1', toolName: 'ExitPlanMode', dialogToken: 'plan-token',
+    window.showPlanApprovalDialog?.(JSON.stringify({ requestId: 'a1', toolName: 'ExitPlanMode', toolUseId: 'plan-1', dialogToken: 'plan-token',
       plan: '## Checkout\n1. Update prices\n2. Verify totals' }));
   });
   await expect(page.locator('.permission-dialog-overlay')).toHaveCount(1);
@@ -3641,6 +3678,8 @@ test('bottom requests share one keyboard owner and preserve the answer, permissi
   await permission.locator('.permission-dialog-v3-option').last().click();
   const plan = page.locator('.plan-approval-dialog');
   await expect(plan).toBeVisible();
+  const planBlock = page.locator('.message.assistant .content-block').first();
+  await expect(planBlock.locator('.request-pending')).toBeVisible();
   await plan.locator('.action-buttons-right .secondary').click();
   await plan.locator('textarea').fill('Please add a zero-total case.');
   await plan.locator('.collapse-button').click();
@@ -3662,6 +3701,7 @@ test('bottom requests share one keyboard owner and preserve the answer, permissi
   await expect(page.locator('.permission-dialog-overlay')).toHaveCount(0);
   await expect(pending).toHaveCount(0);
   await expect(page.locator('.request-records details')).toHaveCount(3);
+  await expect(planBlock.locator('.request-record')).toContainText('Please add a zero-total case.');
   await expect(page.locator('.input-editable')).toBeVisible();
   const results = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
     .filter(m => /^(plan_approval_response|permission_decision|ask_user_question_response):/.test(m))

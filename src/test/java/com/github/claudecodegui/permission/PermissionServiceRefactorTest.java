@@ -2,15 +2,18 @@ package com.github.claudecodegui.permission;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import com.intellij.openapi.project.Project;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -318,11 +321,54 @@ public class PermissionServiceRefactorTest {
         }
     }
 
+    @Test
+    public void watcherForwardsPermissionToolUseIdToDialogShower() throws Exception {
+        Path permissionDir = Files.createTempDirectory("permission-tool-use-id");
+        String sessionId = "session-a";
+        Project project = fakeProject();
+        PermissionService service = PermissionService.createForTest(project, sessionId, permissionDir);
+        AtomicReference<String> shownToolUseId = new AtomicReference<>();
+        CountDownLatch shown = new CountDownLatch(1);
+        try {
+            service.registerDialogShower(project, (toolName, inputs, toolUseId) -> {
+                shownToolUseId.set(toolUseId);
+                shown.countDown();
+                return CompletableFuture.completedFuture(PermissionService.PermissionResponse.ALLOW.getValue());
+            });
+            service.start();
+            JsonObject request = new JsonObject();
+            request.addProperty("requestId", "req-1");
+            request.addProperty("toolName", "Bash");
+            request.addProperty("toolUseId", "call-1");
+            request.add("inputs", new JsonObject());
+            Files.writeString(permissionDir.resolve("request-" + sessionId + "-req-1.json"), request.toString());
+
+            assertTrue("request must reach the registered dialog shower", shown.await(5, TimeUnit.SECONDS));
+            assertEquals("call-1", shownToolUseId.get());
+        } finally {
+            service.stop();
+            deleteDirectory(permissionDir);
+        }
+    }
+
     private JsonObject readJson(Path path) throws IOException {
         assertTrue(Files.exists(path));
         JsonObject object = new Gson().fromJson(Files.readString(path), JsonObject.class);
         assertNotNull(object);
         return object;
+    }
+
+    private static Project fakeProject() {
+        return (Project) Proxy.newProxyInstance(
+                Project.class.getClassLoader(),
+                new Class<?>[]{Project.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getName", "toString" -> "permission-test";
+                    case "isDisposed" -> false;
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> null;
+                });
     }
 
     private void deleteDirectory(Path dir) throws IOException {

@@ -35,6 +35,7 @@ public class ClaudeMessageHandler implements MessageCallback {
     private final TurnGuard turnGuard;
     private final SessionExecutionState.Turn executionTurn;
     private final CallbackHandler callbackHandler;
+    private final String clientMessageId;
     private final MessageParser messageParser;
     private final MessageMerger messageMerger;
     private final ReplayDeduplicator replayDedup = new ReplayDeduplicator();
@@ -105,11 +106,20 @@ public class ClaudeMessageHandler implements MessageCallback {
     ClaudeMessageHandler(Project project, SessionState state, CallbackHandler callbackHandler,
                          MessageParser messageParser, MessageMerger messageMerger, Gson gson,
                          CodemossSettingsService settingsService, Object expectedTurnOwner) {
+        this(project, state, callbackHandler, messageParser, messageMerger, gson, settingsService,
+                expectedTurnOwner, null);
+    }
+
+    ClaudeMessageHandler(Project project, SessionState state, CallbackHandler callbackHandler,
+                         MessageParser messageParser, MessageMerger messageMerger, Gson gson,
+                         CodemossSettingsService settingsService, Object expectedTurnOwner,
+                         String clientMessageId) {
         this.project = project;
         this.state = state;
         this.turnGuard = new TurnGuard(state, expectedTurnOwner);
         this.executionTurn = state.executionTurnForOwner(expectedTurnOwner);
         this.callbackHandler = callbackHandler;
+        this.clientMessageId = clientMessageId;
         this.messageParser = messageParser;
         this.messageMerger = messageMerger;
         this.gson = gson;
@@ -260,8 +270,7 @@ public class ClaudeMessageHandler implements MessageCallback {
             state.setBusy(false);
             state.setLoading(false);
 
-            Message errorMessage = new Message(Message.Type.ERROR, error);
-            state.addMessage(errorMessage);
+            state.addMessage(Message.error(error, this.clientMessageId));
 
             // Signal stream-end BEFORE pushing the error snapshot, and do it
             // unconditionally (not only when wasStreaming):

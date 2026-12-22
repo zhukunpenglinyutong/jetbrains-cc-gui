@@ -41,6 +41,20 @@ public class ClaudeIncrementalMaterializationTest {
     }
 
     @Test
+    public void startupErrorCarriesSubmittingClientMessageId() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler taggedHandler = new ClaudeMessageHandler(null, state, new CallbackHandler(),
+                new MessageParser(), new MessageMerger(), new Gson(), null, state.getTurnOwner(), "submitted-client");
+
+        taggedHandler.onError("startup failed");
+
+        ClaudeSession.Message error = state.getMessages().get(state.getMessages().size() - 1);
+        assertEquals(ClaudeSession.Message.Type.ERROR, error.type);
+        assertTrue(error.raw != null);
+        assertEquals("submitted-client", error.raw.get("clientMessageId").getAsString());
+    }
+
+    @Test
     public void thirtyDeltasMaterializeOnlyAtCaptureBoundary() {
         SessionState state = new SessionState();
         ClaudeMessageHandler handler = new ClaudeMessageHandler(null, state, new CallbackHandler(),

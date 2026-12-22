@@ -31,13 +31,18 @@ export function assistantRaw(raw: ClaudeMessage['raw']): ClaudeMessage['raw'] {
   return raw;
 }
 
+interface UserIdentity {
+  clientMessageId?: unknown;
+  uuid?: unknown;
+}
+
 /** A missing identity allows text fallback. A conflicting one rules it out. */
 export const sameUserIdentity = (
-  a: Record<string, unknown> | null,
-  b: Record<string, unknown> | null,
+  a: UserIdentity | null,
+  b: UserIdentity | null,
 ): boolean | undefined => {
   let matches: boolean | undefined;
-  for (const key of ['clientMessageId', 'uuid']) {
+  for (const key of ['clientMessageId', 'uuid'] as const) {
     const left = a?.[key];
     const right = b?.[key];
     if (typeof left !== 'string' || !left || typeof right !== 'string' || !right) continue;

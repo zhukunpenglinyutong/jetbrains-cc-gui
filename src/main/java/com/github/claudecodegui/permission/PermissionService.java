@@ -4,6 +4,7 @@ import com.github.claudecodegui.session.SessionExecutionOwnership;
 import com.github.claudecodegui.session.SessionExecutionState;
 import com.github.claudecodegui.session.SessionInteractionScope;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
@@ -45,8 +46,8 @@ public class PermissionService {
         } catch (RuntimeException error) {
             LOG.warn("[SessionExecution] Native review observation unavailable", error);
         }
-        String correlation = request.has("executionScope") && request.get("executionScope").isJsonPrimitive()
-                && request.getAsJsonPrimitive("executionScope").isString() ? request.get("executionScope").getAsString() : "";
+        String scope = jsonString(request, "executionScope");
+        String correlation = scope == null ? "" : scope;
         SessionExecutionOwnership captured = owner;
         return SessionInteractionScope.forFileRequest(correlation, captured, () -> {
             CompletableFuture<T> future = create.get();
@@ -63,6 +64,14 @@ public class PermissionService {
         });
     }
 
+
+    private static String jsonString(JsonObject object, String key) {
+        JsonElement value = object.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+            return null;
+        }
+        return value.getAsString();
+    }
 
     private static final int DIALOG_SHOWER_POLL_INTERVAL_MS = 100;
     private static final int DIALOG_SHOWER_POLL_MAX_ATTEMPTS = 20;
@@ -136,7 +145,15 @@ public class PermissionService {
     }
 
     public interface PermissionDialogShower {
-        CompletableFuture<Integer> showPermissionDialog(String toolName, JsonObject inputs);
+        /**
+         * Shows the frontend permission dialog for a tool request.
+         *
+         * @param toolName tool name
+         * @param inputs tool inputs
+         * @param toolUseId provider tool call id, when available
+         * @return dialog decision
+         */
+        CompletableFuture<Integer> showPermissionDialog(String toolName, JsonObject inputs, String toolUseId);
     }
 
     public interface AskUserQuestionDialogShower {
@@ -376,6 +393,7 @@ public class PermissionService {
             String requestId = request.get("requestId").getAsString();
             String toolName = request.get("toolName").getAsString();
             JsonObject inputs = request.get("inputs").getAsJsonObject();
+            String toolUseId = jsonString(request, "toolUseId");
 
             // Check tool-level permission memory
             PermissionResponse toolDecision = decisionStore.getToolDecision(toolName);
@@ -409,7 +427,7 @@ public class PermissionService {
             PermissionDialogShower shower = dialogRouter.findPermissionDialogShower(request, "MATCH_PROJECT");
             if (shower != null) {
                 safeDeleteFile(requestFile, "PERM");
-                dispatchPermissionDialog(shower, requestId, toolName, inputs, fileName, request);
+                dispatchPermissionDialog(shower, requestId, toolName, inputs, toolUseId, fileName, request);
             } else {
                 dispatchPermissionFallback(requestId, toolName, inputs, requestFile, fileName, request);
             }
@@ -422,11 +440,13 @@ public class PermissionService {
     }
 
     private void dispatchPermissionDialog(PermissionDialogShower shower, String requestId,
-                                          String toolName, JsonObject inputs, String fileName, JsonObject request) {
+                                          String toolName, JsonObject inputs, String toolUseId,
+                                          String fileName, JsonObject request) {
         processingRequests.add(fileName); // re-add: caller's finally will remove, but async needs it
         final long dialogStart = System.currentTimeMillis();
 
-        CompletableFuture<Integer> future = observeFileDialog(request, () -> shower.showPermissionDialog(toolName, inputs),
+        CompletableFuture<Integer> future = observeFileDialog(request,
+                () -> shower.showPermissionDialog(toolName, inputs, toolUseId),
                 SessionExecutionState.WaitReason.PERMISSION);
         future.thenAccept(response -> {
             LOG.info("[PERM_FUTURE] response=" + response + ", elapsed="

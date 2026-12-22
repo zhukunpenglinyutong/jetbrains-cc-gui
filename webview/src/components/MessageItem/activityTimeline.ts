@@ -1,6 +1,6 @@
 import { createContext } from 'react';
 import type { ClaudeContentBlock, ClaudeMessage } from '../../types';
-import { groupBlocks, visibleBlocks, type ActivityGroup, type EditGroup, type GroupedBlock } from './groupBlocks';
+import { groupBlocks, groupSlotIndex, groupToolBlocks, visibleBlocks, type ActivityGroup, type EditGroup, type GroupedBlock } from './groupBlocks';
 
 // Session-local choices survive a streaming fragment moving into a merged
 // message. Only explicit user clicks write to this cache.
@@ -12,21 +12,10 @@ export interface AssistantLayout {
   groups: GroupedBlock[];
 }
 
-export interface QuestionCall {
+export interface ToolCall {
   id: string;
   row: number;
   blockIndex: number;
-}
-
-type AskUserQuestionGroup = {
-  type: 'single';
-  originalIndex: number;
-  block: Extract<ClaudeContentBlock, { type: 'tool_use' }> & { id: string };
-};
-
-export function isAskUserQuestionGroup(group: GroupedBlock): group is AskUserQuestionGroup {
-  return group.type === 'single' && group.block.type === 'tool_use'
-    && group.block.name === 'AskUserQuestion' && Boolean(group.block.id);
 }
 
 export function assistantLayout(blocks: ClaudeContentBlock[], streaming: boolean): AssistantLayout {
@@ -52,7 +41,12 @@ export function activityTimeline(
   layoutFor: (message: ClaudeMessage, index: number) => AssistantLayout,
 ) {
   const layouts = new Map<number, AssistantLayout>();
-  const questions: QuestionCall[] = [];
+  const calls: ToolCall[] = [];
+  function addGroupCalls(group: GroupedBlock, row: number, blockIndex: number) {
+    for (const block of groupToolBlocks(group)) {
+      if (typeof block.id === 'string' && block.id) calls.push({ id: block.id, row, blockIndex });
+    }
+  }
   let latest: number | undefined;
   // Standalone calls may still be running even if the turn has no grouped activity.
   let turnStart: number | undefined;
@@ -76,10 +70,8 @@ export function activityTimeline(
     const layout = layoutFor(message, row);
     layouts.set(row, layout);
     for (const group of layout.groups) {
-      if (isAskUserQuestionGroup(group)) {
-        questions.push({ id: group.block.id, row, blockIndex: group.originalIndex });
-      }
-      if (group.type !== 'activity' && group.type !== 'edit_group') {
+      if (group.type === 'single' || group.type === 'agent_group') {
+        addGroupCalls(group, row, groupSlotIndex(group));
         tail = undefined;
         continue;
       }
@@ -101,8 +93,10 @@ export function activityTimeline(
       } else {
         tail = { group, owner: row };
       }
+      // Joined tools render in the first row, even when their results belong to a later row.
+      addGroupCalls(group, tail.owner, groupSlotIndex(tail.group));
       latest = tail.owner;
     }
   });
-  return { layouts, latest, live: turnStart, questions };
+  return { layouts, latest, live: turnStart, calls };
 }
