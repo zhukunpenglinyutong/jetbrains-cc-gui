@@ -72,15 +72,18 @@ test('real permission/question/plan file exchange carries correlation without ch
       import { readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
       import { join } from 'node:path';
       import { withExecutionScope } from './utils/execution-scope.js';
-      import { requestAskUserQuestionAnswers, requestPermissionFromJava, requestPlanApproval } from './permission-ipc.js';
+      import { canUseTool, requestPermissionFromJava, requestPlanApproval } from './permission-handler.js';
       const directory = process.env.CLAUDE_PERMISSION_DIR;
       const scope = process.env.CCGUI_TEST_EXECUTION_SCOPE;
+      const ask = options => () => canUseTool('AskUserQuestion', { questions: [] }, options);
+      const answer = { answers: { selected: 'ok' } };
       const cases = [
-        ['ask-user-question-', () => requestAskUserQuestionAnswers({ questions: [] }), { answers: { selected: 'ok' } }],
+        ['ask-user-question-', ask({ toolUseID: 'ask-1' }), answer, 'ask-1'],
+        ['ask-user-question-', ask(), answer],
         ['request-', () => requestPermissionFromJava('Bash', { command: 'TEST_ONLY' }), { allow: false }],
         ['plan-approval-', () => requestPlanApproval({ plan: 'TEST_ONLY', allowedPrompts: [] }), { approved: false, targetMode: 'default' }]
       ];
-      for (const [prefix, start, response] of cases) {
+      for (const [prefix, start, response, toolUseId] of cases) {
         const pending = withExecutionScope(scope, start);
         const filename = readdirSync(directory).find(name => name.startsWith(prefix) && !name.includes('-response-'));
         assert.ok(filename);
@@ -92,7 +95,11 @@ test('real permission/question/plan file exchange carries correlation without ch
         const result = await pending;
         if (prefix === 'request-') assert.equal(result, false);
         if (prefix === 'plan-approval-') assert.equal(result.approved, false);
-        if (prefix === 'ask-user-question-') assert.equal(result.selected, 'ok');
+        if (prefix === 'ask-user-question-') {
+          assert.equal(request.toolUseId, toolUseId);
+          assert.equal(result.behavior, 'allow');
+          assert.deepEqual(result.updatedInput, { questions: [], ...answer });
+        }
       }
     `;
     execFileSync(process.execPath, ['--input-type=module', '-e', script], {

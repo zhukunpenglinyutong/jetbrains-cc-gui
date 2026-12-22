@@ -553,6 +553,27 @@ test('release notes recover from a failed history read and append the translatio
   expect(await body.evaluate(el => el.scrollTop)).toBe(0);
 });
 
+test('Claude replaces the optimistic send in place before the first reply', async ({ page }) => {
+  const input = page.locator('.input-editable');
+  await input.fill('check @terminal://build');
+  await page.getByRole('button', { name: 'Send message (Enter)' }).click();
+  await expect.poll(() => sentMessages(page)).toEqual(['check @terminal://build']);
+  const bubble = page.locator('.message.user');
+  const anchor = await bubble.getAttribute('data-message-anchor-id');
+  expect(anchor).toBeTruthy();
+  await page.evaluate(() => {
+    const send = (window as InputTestWindow).__bridgeMessages.find(message => message.startsWith('send_message:'))!;
+    const { clientMessageId } = JSON.parse(send.slice('send_message:'.length));
+    window.updateMessages?.(JSON.stringify([{
+      type: 'user', content: 'check Terminal Output (build)', timestamp: '2026-01-01T00:00:00Z', raw: { clientMessageId },
+    }]));
+  });
+  await expect(bubble.locator('.message-content')).toHaveText(['check Terminal Output (build)']);
+  await expect(bubble).toHaveAttribute('data-message-anchor-id', anchor!);
+  await page.evaluate(() => window.setSessionId?.('first-session'));
+  await expect(bubble).toHaveAttribute('data-message-anchor-id', anchor!);
+});
+
 test('Enter sends once and a held key cannot submit the next draft', async ({ page }) => {
   const editable = page.locator('.input-editable');
   await editable.fill('first message');
@@ -3502,6 +3523,83 @@ for (const [provider, name] of [
     expect(await sentMessages(page)).toEqual([]);
   });
 }
+
+const colorQuestions = [{ question: 'Which color?', multiSelect: false, options: [{ label: 'Blue', description: '' }] }];
+
+async function answerColorQuestion(page: Page, requestId: string, toolUseId: string, answer: string) {
+  await page.evaluate(request => window.showAskUserQuestionDialog?.(JSON.stringify(request)),
+    { requestId, toolUseId, toolName: 'AskUserQuestion', questions: colorQuestions });
+  const dialog = page.locator('.ask-user-question-dialog');
+  await dialog.locator('textarea').fill(answer);
+  await dialog.locator('.action-button.primary').click();
+  await expect(dialog).toBeHidden();
+}
+
+test('Claude retains an early AskUserQuestion answer only until the transcript clears', async ({ page }) => {
+  await answerColorQuestion(page, 'early', 'call', 'Green');
+  await page.evaluate(() => window.setSessionId?.('first'));
+  const restore = () => page.evaluate(questions => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Choose', raw: { uuid: 'prompt' } },
+    { type: 'assistant', raw: { content: [
+      { type: 'tool_use', name: 'AskUserQuestion', id: 'call', input: { questions } },
+    ] } },
+  ])), colorQuestions);
+  await restore();
+  const prompt = page.locator('.message.user');
+  const anchor = await prompt.getAttribute('data-message-anchor-id');
+  await expect(page.locator('.message.assistant .request-record summary')).toContainText('Green');
+  await page.evaluate(() => window.clearMessages?.());
+  await expect(prompt).toHaveCount(0);
+  await restore();
+  await expect(page.locator('.message.assistant .inline-tool')).toHaveCount(1);
+  await expect(page.locator('.request-record')).toHaveCount(0);
+  await expect(prompt).not.toHaveAttribute('data-message-anchor-id', anchor!);
+
+  const restoredAnchor = await prompt.getAttribute('data-message-anchor-id');
+  await answerColorQuestion(page, 'after-clear', 'call', 'Orange');
+  await expect(page.locator('.request-record summary')).toContainText('Orange');
+  // Replaying the current session ID after clear must not flip the scope back to anonymous.
+  await page.evaluate(() => window.setSessionId?.('first'));
+  await expect(page.locator('.request-record summary')).toContainText('Orange');
+  await expect(prompt).toHaveAttribute('data-message-anchor-id', restoredAnchor!);
+});
+
+test('Claude keeps each AskUserQuestion answer beside its call as the same reply grows', async ({ page }) => {
+  const call = (id: string) => ({ type: 'tool_use', name: 'AskUserQuestion', id, input: { questions: colorQuestions } });
+  const blocks: object[] = [{ type: 'text', text: 'Opening' }];
+  const messages = [
+    { type: 'user', content: 'Choose colors' },
+    { type: 'assistant', raw: { message: { content: blocks } } },
+  ];
+  const publish = () => page.evaluate(rows => window.updateMessages?.(JSON.stringify(rows)), messages);
+  await publish();
+  await expect(page.locator('.message.assistant')).toContainText('Opening');
+  // The first dialog beats its tool snapshot, the second follows it.
+  await answerColorQuestion(page, 'first', 'q-0', 'Green');
+  await expect(page.locator('.request-record')).toHaveCount(1);
+  blocks.push(call('q-0'), { type: 'text', text: 'After Green' }, call('q-1'));
+  await publish();
+  await expect(page.locator('.message.assistant .inline-tool')).toHaveCount(2);
+  await answerColorQuestion(page, 'second', 'q-1', 'Orange');
+  blocks.push({ type: 'text', text: 'After Orange' });
+  await publish();
+  const order = page.locator('.message.assistant .inline-tool, .request-record summary, .message.assistant .markdown-content');
+  await expect(order).toHaveText([/Opening/, /Ask User Question/, /Green/, /After Green/, /Ask User Question/, /Orange/, /After Orange/]);
+  messages.push({ type: 'user', content: 'Choose again' },
+    { type: 'assistant', raw: { message: { content: [call('q-0')] } } });
+  await publish();
+  await expect(page.locator('.message.assistant .inline-tool')).toHaveCount(3);
+  await expect(page.locator('.request-record')).toHaveCount(2);
+  const first = page.locator('.request-record').first();
+  await first.locator('summary').click();
+  await page.evaluate(() => window.setSessionId?.('colors'));
+  await answerColorQuestion(page, 'next', 'q-0', 'Purple');
+  await expect(first.locator('.activity-list')).toBeVisible();
+  await expect(page.locator('.message.assistant').last().locator('.request-record summary')).toHaveText([/Purple/]);
+  await expect(page.locator('.request-record summary')).toHaveText([/Green/, /Orange/, /Purple/]);
+  await page.evaluate(() => window.setSessionId?.('other'));
+  await expect(page.locator('.request-record')).toHaveCount(0);
+});
 
 test('bottom requests share one keyboard owner and preserve the answer, permissions and plan feedback', async ({ page }) => {
   await page.evaluate(() => {

@@ -10,7 +10,7 @@ import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
 import { deepEqual } from '../../utils/deepEqual';
 import { isCompactBoundaryMessage } from '../../utils/messageUtils';
-import { parseRawMessage } from '../../utils/rawMessage';
+import { parseRawMessage, sameUserIdentity } from '../../utils/rawMessage';
 import {
   findLatestConversationTurnStart, findStreamingAssistantIndex, getStreamingTurnRole,
   isCompactionRow, isSteeredUserMessage, isToolResultOnlyUserMessage,
@@ -97,20 +97,6 @@ export const preserveMessageIdentity = (
 
   return nextWithStableTimestamp;
 };
-
-/** A missing identity allows text fallback. A conflicting one rules it out. */
-const sameUserIdentity = (
-  a: Record<string, unknown> | null,
-  b: Record<string, unknown> | null,
-): boolean | undefined => {
-  for (const key of ['clientMessageId', 'uuid']) {
-    const left = a?.[key];
-    const right = b?.[key];
-    if (typeof left === 'string' && left && typeof right === 'string' && right) return left === right;
-  }
-  return undefined;
-};
-
 
 /**
  * Read a steer field (`steerId` / `steerPending`) from either the message or
@@ -449,7 +435,9 @@ const preserveConfirmedAttachments = (previous: ClaudeMessage[], next: ClaudeMes
     if (!next[index] || !sameConfirmedPrompt(row, next[index])) {
       if (!raw?.clientMessageId && !raw?.uuid) continue;
       positions ??= indexUserMessages(next);
-      target = positions.get(`client:${raw.clientMessageId}`) ?? positions.get(`uuid:${raw.uuid}`) ?? -1;
+      target = (raw.uuid ? positions.get(`uuid:${raw.uuid}`) : undefined)
+        ?? (raw.clientMessageId ? positions.get(`client:${raw.clientMessageId}`) : undefined)
+        ?? -1;
       if (target < 0 || !sameUserIdentity(raw, parseRawMessage(next[target].raw))) continue;
     }
     const confirmed = next[target];

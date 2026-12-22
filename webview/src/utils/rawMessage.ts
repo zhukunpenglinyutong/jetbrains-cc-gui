@@ -30,3 +30,19 @@ export function assistantRaw(raw: ClaudeMessage['raw']): ClaudeMessage['raw'] {
   if (typeof content === 'string' && (parsed.message || parsed.type === 'assistant')) return parsed;
   return raw;
 }
+
+/** A missing identity allows text fallback. A conflicting one rules it out. */
+export const sameUserIdentity = (
+  a: Record<string, unknown> | null,
+  b: Record<string, unknown> | null,
+): boolean | undefined => {
+  let matches: boolean | undefined;
+  for (const key of ['clientMessageId', 'uuid']) {
+    const left = a?.[key];
+    const right = b?.[key];
+    if (typeof left !== 'string' || !left || typeof right !== 'string' || !right) continue;
+    if (left !== right) return false;
+    matches = true;
+  }
+  return matches;
+};

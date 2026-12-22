@@ -36,6 +36,7 @@ import { CodexPetStatusBridge } from './codexPet/CodexPetStatusBridge';
 import { shouldToggleCodexPet } from './codexPet/petState';
 import { useCodexPetPreference } from './codexPet/useCodexPetPreference';
 import { reconcileMessageKeys, type MessageKeySnapshot } from '../utils/messageUtils';
+import { getTranscriptSnapshot, subscribeTranscript } from '../utils/sessionTransitionState';
 import { StartupHistoryLoadBanner } from './StartupHistoryLoadBanner';
 import type { StartupHistoryLoadState } from '../types/startupHistory';
 import { CodexPlanActions } from './CodexPlanActions';
@@ -223,14 +224,19 @@ export const ChatScreen = ({
     if (container) container.scrollTop = container.scrollHeight;
   }, [directory.clear, isUserAtBottomRef, messagesContainerRef]);
   const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
-  const messageKeySnapshot = useMemo(
-    () => reconcileMessageKeys(
-      mergedMessages,
-      previousMessageKeySnapshotRef.current,
-      `${currentProvider}:${currentSessionId ?? 'active-session'}`,
-    ),
-    [currentProvider, currentSessionId, mergedMessages],
-  );
+  const { identity, firstSessionId } = useSyncExternalStore(subscribeTranscript, getTranscriptSnapshot);
+  const messageKeySnapshot = useMemo(() => {
+    const previous = previousMessageKeySnapshotRef.current;
+    let scope = `${currentProvider}:${currentSessionId ?? 'active-session'}`;
+    if (currentProvider === 'claude') {
+      // Preserve the anonymous turn on first assignment. A clear always starts a new transcript.
+      const anonymous = `claude:${identity}`;
+      const keepsAnonymous = !currentSessionId
+        || (previous?.scope === anonymous && currentSessionId === firstSessionId);
+      scope = keepsAnonymous ? anonymous : `${anonymous}:${currentSessionId}`;
+    }
+    return reconcileMessageKeys(mergedMessages, previous, scope);
+  }, [currentProvider, currentSessionId, identity, firstSessionId, mergedMessages]);
   useLayoutEffect(() => {
     previousMessageKeySnapshotRef.current = messageKeySnapshot;
   }, [messageKeySnapshot]);
@@ -360,6 +366,7 @@ export const ChatScreen = ({
                   ref={messageListRef}
                   messages={mergedMessages}
                   messageKeys={messageKeySnapshot.keys}
+                  messageScope={currentProvider === 'claude' ? messageKeySnapshot.scope : undefined}
                   streamingActive={streamingActive}
                   isThinking={isThinking}
                   loading={waiting}

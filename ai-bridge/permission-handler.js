@@ -93,7 +93,7 @@ export { requestPlanApproval, requestPermissionFromJava };
 /**
  * canUseTool callback function.
  * Used by Claude SDK.
- * Signature: (toolName: string, input: ToolInput, options: { signal: AbortSignal; suggestions?: PermissionUpdate[] }) => Promise<PermissionResult>
+ * Signature: (toolName: string, input: ToolInput, options: { signal: AbortSignal; toolUseID: string; suggestions?: PermissionUpdate[] }) => Promise<PermissionResult>
  * SDK expected return format: { behavior: 'allow' | 'deny', updatedInput?: object, message?: string }
  */
 export async function canUseTool(toolName, input, options = {}) {
@@ -108,7 +108,7 @@ export async function canUseTool(toolName, input, options = {}) {
   if (toolName === 'AskUserQuestion') {
     debugLog('ASK_USER_QUESTION', 'Handling AskUserQuestion tool', describeInputForLog(input));
 
-    const answers = await requestAskUserQuestionAnswers(input);
+    const answers = await requestAskUserQuestionAnswers(input, options?.toolUseID);
     const elapsed = Date.now() - callStartTime;
 
     if (answers !== null) {

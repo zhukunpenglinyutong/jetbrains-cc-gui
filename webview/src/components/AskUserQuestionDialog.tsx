@@ -54,6 +54,8 @@ export interface Question {
 
 export interface AskUserQuestionRequest {
   requestId: string;
+  /** Claude's transcript call ID survives regrouping of assistant messages. */
+  toolUseId?: string;
   toolName: string;
   questions: Question[];
   provider?: 'claude' | 'codex' | 'dsh' | 'grok' | 'omp';

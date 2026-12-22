@@ -1,4 +1,4 @@
-import { useRequestRecords, RequestRecords } from './RequestJournal';
+import { useRequestRecords, RequestRecords, QuestionRecordsContext } from './RequestJournal';
 import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
@@ -92,6 +92,7 @@ export interface TurnWindow {
 interface MessageListProps {
   messages: ClaudeMessage[];
   messageKeys: readonly string[];
+  messageScope?: string;
   streamingActive: boolean;
   isThinking: boolean;
   loading: boolean;
@@ -117,6 +118,7 @@ interface MessageListProps {
 export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListProps>(function MessageList({
   messages,
   messageKeys,
+  messageScope,
   streamingActive,
   isThinking,
   loading,
@@ -179,9 +181,9 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
 
   // A provider switch can reuse a session ID. Reset both the visible window
   // and the disk cursor before rendering a different conversation.
-  const sessionIdentity = currentSessionId != null
+  const sessionIdentity = messageScope ?? (currentSessionId != null
     ? `session:${currentProvider}:${currentSessionId}`
-    : `boundary:${currentProvider}:${getFirstMessageBoundaryKey(messages[0]) ?? ''}`;
+    : `boundary:${currentProvider}:${getFirstMessageBoundaryKey(messages[0]) ?? ''}`);
   const [prevSessionIdentity, setPrevSessionIdentity] = useState(sessionIdentity);
   if (prevSessionIdentity !== sessionIdentity) {
     setPrevSessionIdentity(sessionIdentity);
@@ -360,7 +362,9 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     () => new WeakMap<ClaudeMessage, { messageIndex: number; signature: string }>(),
     [getContentBlocks, findToolResult, currentSessionId],
   );
-  const { records, pendingAt } = useRequestRecords(sessionIdentity, messageKeys.at(-1));
+  const { records, questionRecords, pendingAt } = useRequestRecords(
+    sessionIdentity, messageKeys, userTurnStartIndexes, timeline.questions,
+  );
   let turnAnchor = '';
   return (
     // The root carries the conversation zoom so Ctrl+wheel scales messages only, never the input area.
@@ -415,9 +419,11 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
       )}
 
       <ActivityChoices.Provider value={activityChoices}>
+      <QuestionRecordsContext.Provider value={questionRecords}>
       {visibleMessages.map((message, visibleIndex) => {
         const messageIndex = shouldCollapse ? visibleIndex + collapsedCount : visibleIndex;
         const messageKey = messageKeys[messageIndex];
+        const rowRecords = records.get(messageKey);
         if (message.type === 'user') turnAnchor = messageKey;
         const layout = timeline.layouts.get(messageIndex);
         let cachedSignature = toolSignatureCache.get(message);
@@ -455,13 +461,14 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             currentProvider={currentProvider}
             detailedOutputEnabled={detailedOutputEnabled}
           />
-          {(records.has(messageKey) || pendingAt === messageKey) && (
-            <RequestRecords records={records.get(messageKey)} pending={pendingAt === messageKey} />
+          {(rowRecords || pendingAt === messageKey) && (
+            <RequestRecords records={rowRecords} pending={pendingAt === messageKey} />
           )}
           </Fragment>
         );
       })}
 
+      </QuestionRecordsContext.Provider>
       </ActivityChoices.Provider>
 
       {/* Loading indicator */}

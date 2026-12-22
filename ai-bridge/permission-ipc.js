@@ -115,9 +115,10 @@ try {
 /**
  * Request AskUserQuestion answers via file system communication with Java process.
  * @param {Object} input - AskUserQuestion tool parameters (contains questions array)
+ * @param {string} [toolUseId] Claude call owning the answer in the transcript, independent of the IPC request ID
  * @returns {Promise<Object|null>} - User answers object, returns null on failure
  */
-export async function requestAskUserQuestionAnswers(input) {
+export async function requestAskUserQuestionAnswers(input, toolUseId) {
   const requestStartTime = Date.now();
   debugLog('ASK_USER_QUESTION_START', 'Requesting answers for questions', describeInputForLog(input));
 
@@ -132,6 +133,7 @@ export async function requestAskUserQuestionAnswers(input) {
       requestId,
       executionScope: currentExecutionScope(),
       toolName: 'AskUserQuestion',
+      toolUseId: toolUseId?.trim() || undefined,
       questions: input.questions || [],
       timestamp: new Date().toISOString(),
       cwd: process.cwd()

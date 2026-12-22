@@ -14,6 +14,8 @@ regression checks on work repeated during streaming.
 | --- | --- | --- |
 | Shorter history snapshot | Replaying a delayed prefix preserves the identity, order and number of later sends. Coalesced assistant fragments appear once. | [Generated conversations](../../webview/src/hooks/windowCallbacks/__tests__/messageSync.properties.test.ts), [window callbacks](../../webview/src/hooks/useWindowCallbacks.test.ts) |
 | Confirmation | A file stays with its own send, including when two prompts have identical text. Replaying a confirmation does not duplicate the file. | [Message synchronization](../../webview/src/hooks/windowCallbacks/__tests__/messageSync.properties.test.ts) |
+| Claude sends | The first snapshot echoes the client message ID even when reference expansion changes the prompt. Assigning the first session ID preserves the existing message anchor. A shared timestamp or client ID must not transfer an anchor or attachment between conflicting UUIDs, including after a UUID-only replay. | [Send](../../src/test/java/com/github/claudecodegui/session/PendingSendTest.java), [message keys](../../webview/src/utils/messageUtils.test.ts), [browser](../../webview/e2e/chat-input.spec.ts) |
+| Claude questions | Show each answer once beside its call, even when a later turn reuses the call ID. A restored dialog can mount with a multi-turn snapshot or receive it before, during or after submission. The first session ID preserves expanded answers. A clear or session switch retires them, even if the next snapshot reuses the same session ID. The SDK call ID locates the block within the turn while the IPC request ID and dialog token still route the answer. | [IPC](../../ai-bridge/utils/execution-scope.test.js), [journal](../../webview/src/components/RequestJournal.test.tsx), [browser](../../webview/e2e/chat-input.spec.ts) |
 | Tool events | Calls and results with different IDs survive repeated labels. Finalization preserves the order of known structural blocks and applies updated payloads. | [Tool and block cases](../../webview/src/hooks/windowCallbacks/__tests__/messageSync.properties.test.ts) |
 | Streaming | Ordered batches of the same deltas produce the same text and thinking blocks. Revising an earlier block preserves the active suffix and the order of tools. | [Streaming hook](../../webview/src/hooks/useStreamingMessages.test.ts) |
 | Claude compaction | A boundary or standalone summary (including `messagesSummarized`) closes one assistant segment. Only the last assistant fragment closes the segment. Replaying an older marker and reply must leave the latest snapshot cursor intact in both send paths. Buffered deltas stay in their segment across React batches, multiple cuts before marker delivery, and replay snapshots arriving on either side of a cut. A late snapshot ending between paired markers preserves the summary and later segments. Stopping before replay keeps the baseline separate from the continuation, even for an empty baseline. A tail that flushes a pending snapshot resumes deferred rendering. | [Bridge](../../ai-bridge/services/claude/stream-event-processor.test.js), [handler](../../src/test/java/com/github/claudecodegui/session/ClaudeMessageHandlerDedupTest.java), [Webview](../../webview/src/hooks/useWindowCallbacks.test.ts) |
@@ -62,9 +64,12 @@ Generate the version file on a fresh checkout.
 npm run prebuild
 ./node_modules/.bin/vitest run src/hooks/windowCallbacks/ src/hooks/useWindowCallbacks.test.ts \
   src/hooks/useStreamingMessages.test.ts src/hooks/useMessageQueue.test.ts \
-  src/hooks/useMessageSender.context.test.ts src/useAppChatController.test.tsx
+  src/hooks/useMessageSender.context.test.ts src/useAppChatController.test.tsx src/utils/messageUtils.test.ts \
+  src/components/RequestJournal.test.tsx
 ./node_modules/.bin/playwright test e2e/chat-input.spec.ts e2e/message-queue-edit.spec.ts \
   -g 'shorter Claude snapshot|Claude compaction|Codex message dispatch failure|during deferred submit|mid-turn steer'
+./node_modules/.bin/playwright test e2e/chat-input.spec.ts \
+  -g 'Claude replaces the optimistic|AskUserQuestion answer|bottom requests share'
 ```
 
 ## Extending a regression

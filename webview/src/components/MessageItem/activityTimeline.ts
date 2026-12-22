@@ -12,6 +12,23 @@ export interface AssistantLayout {
   groups: GroupedBlock[];
 }
 
+export interface QuestionCall {
+  id: string;
+  row: number;
+  blockIndex: number;
+}
+
+type AskUserQuestionGroup = {
+  type: 'single';
+  originalIndex: number;
+  block: Extract<ClaudeContentBlock, { type: 'tool_use' }> & { id: string };
+};
+
+export function isAskUserQuestionGroup(group: GroupedBlock): group is AskUserQuestionGroup {
+  return group.type === 'single' && group.block.type === 'tool_use'
+    && group.block.name === 'AskUserQuestion' && Boolean(group.block.id);
+}
+
 export function assistantLayout(blocks: ClaudeContentBlock[], streaming: boolean): AssistantLayout {
   const visible = visibleBlocks(blocks, streaming);
   return { blocks, visible, groups: groupBlocks(visible) };
@@ -35,6 +52,7 @@ export function activityTimeline(
   layoutFor: (message: ClaudeMessage, index: number) => AssistantLayout,
 ) {
   const layouts = new Map<number, AssistantLayout>();
+  const questions: QuestionCall[] = [];
   let latest: number | undefined;
   // Standalone calls may still be running even if the turn has no grouped activity.
   let turnStart: number | undefined;
@@ -58,6 +76,9 @@ export function activityTimeline(
     const layout = layoutFor(message, row);
     layouts.set(row, layout);
     for (const group of layout.groups) {
+      if (isAskUserQuestionGroup(group)) {
+        questions.push({ id: group.block.id, row, blockIndex: group.originalIndex });
+      }
       if (group.type !== 'activity' && group.type !== 'edit_group') {
         tail = undefined;
         continue;
@@ -83,5 +104,5 @@ export function activityTimeline(
       latest = tail.owner;
     }
   });
-  return { layouts, latest, live: turnStart };
+  return { layouts, latest, live: turnStart, questions };
 }

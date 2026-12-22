@@ -1058,7 +1058,9 @@ public class ClaudeSession {
         String requestedClientMessageId = effectivePrefs.clientMessageId();
         String clientMessageId = requestedClientMessageId == null || requestedClientMessageId.trim().isEmpty()
                 ? "cm-" + UUID.randomUUID() : requestedClientMessageId;
-        if ("codex".equals(state.getProvider()) && userMessage.raw != null) {
+        // Claude can expand references before the first snapshot, so text alone cannot identify the optimistic send.
+        String provider = this.state.getProvider();
+        if (userMessage.raw != null && ("codex".equals(provider) || "claude".equals(provider))) {
             userMessage.raw.addProperty("clientMessageId", clientMessageId);
         }
         Object turnOwner = sendService.updateSessionStateForSend(userMessage, normalizedInput);
