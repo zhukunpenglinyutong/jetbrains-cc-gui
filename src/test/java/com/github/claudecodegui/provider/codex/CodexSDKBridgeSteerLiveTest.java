@@ -34,6 +34,10 @@ public class CodexSDKBridgeSteerLiveTest {
     @Test
     public void steerWithoutDaemonIsRejectedLocally() throws Exception {
         CodexSDKBridge bridge = new CodexSDKBridge();
+        // The runtime access gate also guards a steer. Grant access so this
+        // test reaches the path it names: no daemon -> no_active_turn. The
+        // gate itself is covered by steerAndCapabilitiesAreGatedByRuntimeAccess.
+        bridge.setTestSettingsService(new CodexSDKBridgeTestSettings());
 
         JsonObject result = bridge.steerLive("steer-1", "Use B", null, "epoch-1", "session-1")
                 .get(5, TimeUnit.SECONDS);
