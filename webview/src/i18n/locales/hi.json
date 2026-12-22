@@ -1707,6 +1707,7 @@
     "source": "स्रोत",
     "sources": "स्रोत",
     "tokens": "कुल टोकन",
+    "switchTokenFormat": "टोकन की संख्या का प्रारूप बदलें",
     "estimate": "अनुमानित खर्च",
     "chats": "चैट",
     "chatCount": "{{n}} चैट",
@@ -2192,6 +2193,7 @@
     "enableSuccess": "Skill सफलतापूर्वक सक्षम: {{name}}",
     "disableSuccess": "Skill सफलतापूर्वक अक्षम: {{name}}",
     "operationFailed": "ऑपरेशन विफल: {{error}}",
+    "missingCatalog": "Codex ने स्किल सूची नहीं लौटाई। कृपया फिर से प्रयास करें।",
     "operationError": "Skill ऑपरेशन विफल",
     "refreshed": "Skills सूची ताज़ा की गई",
     "help": {
@@ -2311,21 +2313,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · डिफ़ॉल्ट अनुशंसित मॉडल"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · डिफ़ॉल्ट अनुशंसित मॉडल"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · नवीनतम Sonnet अपग्रेड"
+        "description": "Sonnet 5.5 · डिफ़ॉल्ट अनुशंसित मॉडल"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · नवीनतम Sonnet अपग्रेड"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · नवीनतम Opus अपग्रेड"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · नवीनतम Opus अपग्रेड"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · पिछली Opus पीढ़ी"
+        "description": "Opus 5.5 · पिछली Opus पीढ़ी"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

@@ -1700,6 +1700,7 @@
     "source": "ソース",
     "sources": "使用元",
     "tokens": "合計トークン",
+    "switchTokenFormat": "トークン数の表示形式を切り替える",
     "estimate": "推定費用",
     "chats": "会話",
     "chatCount": "会話 {{n}} 回",
@@ -2186,6 +2187,7 @@
     "enableSuccess": "Skillを有効化しました: {{name}}",
     "disableSuccess": "Skillを無効化しました: {{name}}",
     "operationFailed": "操作に失敗しました: {{error}}",
+    "missingCatalog": "Codex からスキル一覧が返されませんでした。もう一度お試しください。",
     "operationError": "Skill操作に失敗しました",
     "refreshed": "Skillsリストを更新しました",
     "help": {
@@ -2311,21 +2313,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · デフォルトモデルを使用"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · デフォルトモデルを使用"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · 最新の Sonnet アップグレード"
+        "description": "Sonnet 5.5 · デフォルトモデルを使用"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · 最新の Sonnet アップグレード"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · 最新の Opus アップグレード"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · 最新の Opus アップグレード"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · 前世代の Opus モデル"
+        "description": "Opus 5.5 · 前世代の Opus モデル"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

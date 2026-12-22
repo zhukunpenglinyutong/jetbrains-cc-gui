@@ -47,7 +47,7 @@ public class CodemossSettingsServiceCommitAiConfigTest {
         assertEquals("auto", config.get("resolutionSource").getAsString());
         assertTrue(config.getAsJsonObject("availability").get("claude").getAsBoolean());
         assertTrue(config.getAsJsonObject("availability").get("codex").getAsBoolean());
-        assertEquals("claude-sonnet-5", config.getAsJsonObject("models").get("claude").getAsString());
+        assertEquals("claude-sonnet-5-5", config.getAsJsonObject("models").get("claude").getAsString());
         assertEquals("gpt-5.5", config.getAsJsonObject("models").get("codex").getAsString());
     }
 
@@ -163,7 +163,7 @@ public class CodemossSettingsServiceCommitAiConfigTest {
         CodemossSettingsService service = new CodemossSettingsService();
         JsonObject resolved = invokeGetCommitAiConfig(service);
 
-        assertEquals("claude-sonnet-5", resolved.getAsJsonObject("models").get("claude").getAsString());
+        assertEquals("claude-sonnet-5-5", resolved.getAsJsonObject("models").get("claude").getAsString());
     }
 
     @Test
@@ -188,7 +188,7 @@ public class CodemossSettingsServiceCommitAiConfigTest {
         JsonObject resolved = service.getCommitAiConfig("codex");
         assertTrue(resolved.get("provider").isJsonNull());
         assertEquals("claude", resolved.get("effectiveProvider").getAsString());
-        assertEquals("claude-sonnet-5", resolved.getAsJsonObject("models").get("claude").getAsString());
+        assertEquals("claude-sonnet-5-5", resolved.getAsJsonObject("models").get("claude").getAsString());
         assertEquals("auto", resolved.getAsJsonObject("models").get("kimi").getAsString());
 
         JsonObject patch = new JsonObject();

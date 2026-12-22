@@ -71,8 +71,8 @@ final class UsageScan {
                 send("busy", true);
                 return;
             }
-            // v2: parser and price fixes need a full rescan.
-            Path path = dir.resolve("usage-v2.db");
+            // v3: cached totals include prices, so rebuild them with the Claude 5.5 and 5.6 rates.
+            Path path = dir.resolve("usage-v3.db");
             try {
                 sync(path, only, requested);
             } catch (SQLException | JsonParseException e) {

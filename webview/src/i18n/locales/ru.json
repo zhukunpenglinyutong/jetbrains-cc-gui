@@ -1723,6 +1723,7 @@
     "source": "Источник",
     "sources": "Источники",
     "tokens": "Всего токенов",
+    "switchTokenFormat": "Изменить формат отображения числа токенов",
     "estimate": "Оценка затрат",
     "chats": "Чаты",
     "chatCount": "Чатов {{n}}",
@@ -2218,6 +2219,7 @@
     "enableSuccess": "Навык успешно включён: {{name}}",
     "disableSuccess": "Навык успешно отключён: {{name}}",
     "operationFailed": "Ошибка операции: {{error}}",
+    "missingCatalog": "Codex не вернул список навыков. Повторите попытку.",
     "operationError": "Ошибка операции с навыком",
     "refreshed": "Список навыков обновлён",
     "help": {
@@ -2337,21 +2339,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Модель по умолчанию"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Модель по умолчанию"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Последнее обновление Sonnet"
+        "description": "Sonnet 5.5 · Модель по умолчанию"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Последнее обновление Sonnet"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Последнее обновление Opus"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Последнее обновление Opus"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Предыдущее поколение Opus"
+        "description": "Opus 5.5 · Предыдущее поколение Opus"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

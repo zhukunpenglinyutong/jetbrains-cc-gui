@@ -372,7 +372,7 @@ export function strip1MContextSuffix(modelId: string | undefined | null): string
  * CLAUDE_MODELS[0], which is the newest tier and the most likely to be missing
  * from a user's API relay.
  */
-export const DEFAULT_CLAUDE_MODEL_ID = 'claude-sonnet-5';
+export const DEFAULT_CLAUDE_MODEL_ID = 'claude-sonnet-5-5';
 
 /**
  * Retired model IDs -> their current-generation replacement. Lookup happens after
@@ -382,12 +382,12 @@ export const DEFAULT_CLAUDE_MODEL_ID = 'claude-sonnet-5';
  * (sonnet-4-6 -> sonnet-4-7) kept restoring tabs pinned to a dead model (#1678).
  * Only list ids that actually fail at the API: claude-opus-4-6 is still served
  * (verified with `claude -p --model claude-opus-4-6[1m]`) and users add it as a
- * custom model, so it must NOT be here or it gets rewritten to opus-5.
+ * custom model, so it must NOT be rewritten.
  */
 const LEGACY_CLAUDE_MODEL_ID_ALIASES: Record<string, string> = {
-  'claude-sonnet-4-6': 'claude-sonnet-5',
-  'claude-sonnet-4-7': 'claude-sonnet-5',
-  'claude-opus-4-8': 'claude-opus-5',
+  'claude-sonnet-4-6': DEFAULT_CLAUDE_MODEL_ID,
+  'claude-sonnet-4-7': DEFAULT_CLAUDE_MODEL_ID,
+  'claude-opus-4-8': 'claude-opus-5-5',
 };
 
 /**
@@ -398,6 +398,8 @@ const LEGACY_CLAUDE_MODEL_ID_ALIASES: Record<string, string> = {
  */
 const DELISTED_CLAUDE_MODEL_ID_ALIASES: Record<string, string> = {
   'claude-fable-5': 'claude-fable-5-2',
+  'claude-opus-5': 'claude-opus-5-5',
+  'claude-sonnet-5': DEFAULT_CLAUDE_MODEL_ID,
 };
 
 /**
@@ -454,24 +456,24 @@ export const CLAUDE_MODELS: ModelInfo[] = [
     description: 'Fable 5.1 · Previous Fable generation',
   },
   {
-    id: 'claude-opus-5-5',
-    label: 'Opus 5.5',
-    description: 'Opus 5.5 · Latest Opus upgrade',
+    id: 'claude-opus-5-6',
+    label: 'Opus 5.6',
+    description: 'Opus 5.6 · Latest Opus upgrade',
   },
   {
-    id: 'claude-opus-5',
-    label: 'Opus 5',
-    description: 'Opus 5 · Previous Opus generation',
+    id: 'claude-opus-5-5',
+    label: 'Opus 5.5',
+    description: 'Opus 5.5 · Previous Opus generation',
+  },
+  {
+    id: 'claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
+    description: 'Sonnet 5.6 · Latest Sonnet upgrade',
   },
   {
     id: 'claude-sonnet-5-5',
     label: 'Sonnet 5.5',
-    description: 'Sonnet 5.5 · Latest Sonnet upgrade',
-  },
-  {
-    id: 'claude-sonnet-5',
-    label: 'Sonnet 5',
-    description: 'Sonnet 5 · Use the default model',
+    description: 'Sonnet 5.5 · Use the default model',
   },
   {
     id: 'claude-haiku-4-5',
@@ -848,11 +850,13 @@ export const EFFORT_SUPPORTED_CLAUDE_MODELS = new Set([
   'claude-fable-5-2',
   'claude-fable-5-1',
   'claude-fable-5',
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
   'claude-opus-4-8',
   'claude-opus-4-6',
   'claude-opus-4-6[1m]',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
   'claude-sonnet-4-7',
@@ -863,9 +867,12 @@ export const EFFORT_SUPPORTED_CLAUDE_MODELS = new Set([
  * Claude models that additionally support the 'xhigh' effort level.
  */
 export const XHIGH_EFFORT_CLAUDE_MODELS = new Set([
+  'claude-sonnet-5-6',
+  'claude-sonnet-5-5',
   'claude-fable-5-2',
   'claude-fable-5-1',
   'claude-fable-5',
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
   'claude-opus-4-8',
@@ -878,11 +885,13 @@ export const MAX_EFFORT_CLAUDE_MODELS = new Set([
   'claude-fable-5-2',
   'claude-fable-5-1',
   'claude-fable-5',
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
   'claude-opus-4-8',
   'claude-opus-4-6',
   'claude-opus-4-6[1m]',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
   'claude-sonnet-4-7',

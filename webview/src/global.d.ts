@@ -109,12 +109,15 @@ interface Window {
 
   onSubagentHistoryChunk?: (transferId: string, chunk: string, isFinal: string | boolean) => void;
   beginCodexHistoryPage?: (json: string) => void;
-  appendCodexHistoryPageBatch?: (pageId: string, json: string) => void;
+  appendCodexHistoryPageBatch?: (pageId: string, json: string, batchIndex?: string) => void;
   appendCodexHistoryPageChunk?: (
     pageId: string,
     chunk: string,
     transferId: string,
     isFinal: string | boolean,
+    batchIndex?: string,
+    chunkIndex?: string,
+    chunkCount?: string,
   ) => void;
   completeCodexHistoryPage?: (json: string) => void;
   codexHistoryPageError?: (json: string) => void;
@@ -267,7 +270,7 @@ interface Window {
   /**
    * Mode received callback - backend pushes the permission mode (called during window initialization)
    */
-  onModeReceived?: (mode: string) => void;
+  onModeReceived?: (mode: string, provider?: string) => void;
 
   /**
    * Model changed callback

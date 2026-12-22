@@ -81,7 +81,7 @@ describe('AiFeatureProviderModelPanel', () => {
     localStorage.clear();
     writeClaudeModelMapping({ sonnet: 'glm-flash', sonnetName: 'Old alias' });
     const view = render(<AiFeatureProviderModelPanel
-      config={{ ...config, provider: 'claude', effectiveProvider: 'claude', models: { ...DEFAULT_AI_FEATURE_MODELS, claude: 'claude-sonnet-5' } }}
+      config={{ ...config, provider: 'claude', effectiveProvider: 'claude' }}
       settingsKeyPrefix="settings.commit.providerModel" providerKeyPrefix="providers"
     />);
     const selector = screen.getByTestId('ai-feature-model-select');

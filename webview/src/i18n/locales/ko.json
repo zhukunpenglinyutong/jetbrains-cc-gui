@@ -1790,6 +1790,7 @@
     "source": "소스",
     "sources": "사용 소스",
     "tokens": "총 토큰",
+    "switchTokenFormat": "토큰 수 표시 형식 변경",
     "estimate": "예상 비용",
     "chats": "대화",
     "chatCount": "대화 {{n}}회",
@@ -2277,6 +2278,7 @@
     "enableSuccess": "스킬 활성화됨: {{name}}",
     "disableSuccess": "스킬 비활성화됨: {{name}}",
     "operationFailed": "작업 실패: {{error}}",
+    "missingCatalog": "Codex가 스킬 목록을 반환하지 않았습니다. 다시 시도하세요.",
     "operationError": "스킬 작업 실패",
     "refreshed": "스킬 목록 새로고침됨",
     "help": {
@@ -2396,21 +2398,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · 기본 모델 사용"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · 기본 모델 사용"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · 최신 Sonnet 업그레이드"
+        "description": "Sonnet 5.5 · 기본 모델 사용"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · 최신 Sonnet 업그레이드"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · 최신 Opus 업그레이드"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · 최신 Opus 업그레이드"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · 이전 세대 Opus 모델"
+        "description": "Opus 5.5 · 이전 세대 Opus 모델"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

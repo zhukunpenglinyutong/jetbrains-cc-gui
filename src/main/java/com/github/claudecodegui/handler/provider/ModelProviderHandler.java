@@ -46,8 +46,10 @@ public class ModelProviderHandler {
         // Claude models with 1M context (base IDs)
         MODEL_CONTEXT_LIMITS.put("claude-fable-5-2", 200_000);
         MODEL_CONTEXT_LIMITS.put("claude-fable-5-1", 200_000);
+        MODEL_CONTEXT_LIMITS.put("claude-opus-5-6", 200_000);
         MODEL_CONTEXT_LIMITS.put("claude-opus-5-5", 200_000);
         MODEL_CONTEXT_LIMITS.put("claude-opus-5", 200_000);
+        MODEL_CONTEXT_LIMITS.put("claude-sonnet-5-6", 200_000);
         MODEL_CONTEXT_LIMITS.put("claude-sonnet-5-5", 200_000);
         MODEL_CONTEXT_LIMITS.put("claude-sonnet-5", 200_000);
         MODEL_CONTEXT_LIMITS.put("claude-sonnet-4-7", 200_000);
@@ -58,8 +60,10 @@ public class ModelProviderHandler {
         // Claude models with [1m] suffix - 1M context
         MODEL_CONTEXT_LIMITS.put("claude-fable-5-2[1m]", 1_000_000);
         MODEL_CONTEXT_LIMITS.put("claude-fable-5-1[1m]", 1_000_000);
+        MODEL_CONTEXT_LIMITS.put("claude-opus-5-6[1m]", 1_000_000);
         MODEL_CONTEXT_LIMITS.put("claude-opus-5-5[1m]", 1_000_000);
         MODEL_CONTEXT_LIMITS.put("claude-opus-5[1m]", 1_000_000);
+        MODEL_CONTEXT_LIMITS.put("claude-sonnet-5-6[1m]", 1_000_000);
         MODEL_CONTEXT_LIMITS.put("claude-sonnet-5-5[1m]", 1_000_000);
         MODEL_CONTEXT_LIMITS.put("claude-sonnet-5[1m]", 1_000_000);
         MODEL_CONTEXT_LIMITS.put("claude-sonnet-4-7[1m]", 1_000_000);
@@ -450,21 +454,9 @@ public class ModelProviderHandler {
             var commands = SlashCommandRegistry.getCommands(provider, finalCwd, currentFilePath);
             String json = SlashCommandRegistry.toJson(commands);
 
-            final String codexJson;
-            if ("codex".equalsIgnoreCase(provider)) {
-                var codexSkills = SlashCommandRegistry.getCodexSkills(finalCwd);
-                codexJson = SlashCommandRegistry.toJson(codexSkills);
-                LOG.info("[ModelProviderHandler] Codex skills refreshed: " + codexSkills.size() + " skills");
-            } else {
-                codexJson = null;
-            }
-
             ApplicationManager.getApplication().invokeLater(() -> {
                 try {
                     context.callJavaScript("updateSlashCommands", context.escapeJs(json));
-                    if (codexJson != null) {
-                        context.callJavaScript("window.updateDollarCommands", context.escapeJs(codexJson));
-                    }
                 } catch (Exception e) {
                     LOG.warn("[ModelProviderHandler] Failed to refresh slash commands: " + e.getMessage());
                 }

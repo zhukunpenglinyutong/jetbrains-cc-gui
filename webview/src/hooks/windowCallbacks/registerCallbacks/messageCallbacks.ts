@@ -891,7 +891,7 @@ export function registerMessageCallbacks(
     // not retire a more recent transcript or cancel its buffered render.
     if (!getSessionTransitionPending() && (isOlderSequence(barrierSequence, window.__minAcceptedUpdateSequence)
         || isOlderSequence(barrierSequence, pendingUpdateSequence))) return;
-    advanceTranscriptIdentity();
+    advanceTranscriptIdentity(transitionToken);
     const committedTransition = commitPendingSessionTransition(transitionToken);
     // Advance the sequence barrier so any updateMessages still in flight from
     // the previous session are rejected. Such a snapshot may already have been

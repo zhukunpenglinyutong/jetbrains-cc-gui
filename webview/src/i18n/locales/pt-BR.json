@@ -1846,6 +1846,7 @@
     "source": "Fonte",
     "sources": "Fontes",
     "tokens": "Total de tokens",
+    "switchTokenFormat": "Alterar o formato do número de tokens",
     "estimate": "Custo estimado",
     "chats": "Chats",
     "chatCount": "{{n}} chats",
@@ -2339,6 +2340,7 @@
     "enableSuccess": "Skill ativada com sucesso: {{name}}",
     "disableSuccess": "Skill desativada com sucesso: {{name}}",
     "operationFailed": "Operação falhou: {{error}}",
+    "missingCatalog": "O Codex não retornou a lista de habilidades. Tente novamente.",
     "operationError": "Falha na operação da Skill",
     "refreshed": "Lista de Skills atualizada",
     "help": {
@@ -2458,21 +2460,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Usar o modelo padrão"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Usar o modelo padrão"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Upgrade mais recente do Sonnet"
+        "description": "Sonnet 5.5 · Usar o modelo padrão"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Upgrade mais recente do Sonnet"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Upgrade mais recente do Opus"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Upgrade mais recente do Opus"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Geração anterior do Opus"
+        "description": "Opus 5.5 · Geração anterior do Opus"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

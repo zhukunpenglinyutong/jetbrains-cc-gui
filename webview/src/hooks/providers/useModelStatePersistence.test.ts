@@ -318,14 +318,14 @@ describe('useModelStatePersistence — retired model migration', () => {
     renderHook(() => useModelStatePersistence(makeOptions({ setSelectedClaudeModel })));
     vi.advanceTimersByTime(200);
 
-    expect(setSelectedClaudeModel).toHaveBeenCalledWith('claude-sonnet-5');
+    expect(setSelectedClaudeModel).toHaveBeenCalledWith(DEFAULT_CLAUDE_MODEL_ID);
     expect(setSelectedClaudeModel).not.toHaveBeenCalledWith('claude-fable-5');
-    expect(bridgeEventsFor('set_model')).toEqual([['set_model', 'claude-sonnet-5']]);
+    expect(bridgeEventsFor('set_model')).toEqual([['set_model', DEFAULT_CLAUDE_MODEL_ID]]);
   });
 
   it('restores a saved custom model verbatim even when its id is in the retired table', () => {
     // The user added claude-opus-4-8 as a custom model on purpose. Restoring it
-    // must not rewrite it to opus-5 the way a stale built-in id would be.
+    // must not rewrite it to opus-5-5 the way a stale built-in id would be.
     const setSelectedClaudeModel = vi.fn();
     localStorage.setItem('claude-custom-models', JSON.stringify([
       { id: 'claude-opus-4-8', label: 'My Opus 4.8' },
@@ -340,8 +340,34 @@ describe('useModelStatePersistence — retired model migration', () => {
     vi.advanceTimersByTime(200);
 
     expect(setSelectedClaudeModel).toHaveBeenCalledWith('claude-opus-4-8');
-    expect(setSelectedClaudeModel).not.toHaveBeenCalledWith('claude-opus-5');
+    expect(setSelectedClaudeModel).not.toHaveBeenCalledWith('claude-opus-5-5');
     expect(bridgeEventsFor('set_model')).toEqual([['set_model', 'claude-opus-4-8[1m]']]);
+  });
+
+  it('preserves a tab-provided 1M picker id before the supplier replies', () => {
+    window.__INITIAL_TAB_PROVIDER__ = 'claude';
+    window.__INITIAL_TAB_MODEL__ = 'claude-opus-5[1m]';
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      claudeModel: DEFAULT_CLAUDE_MODEL_ID, longContextEnabled: false,
+    }));
+    const options = makeOptions();
+    renderHook(() => useModelStatePersistence(options));
+    vi.advanceTimersByTime(200);
+    expect(options.setSelectedClaudeModel).toHaveBeenLastCalledWith('claude-opus-5');
+    expect(options.setLongContextEnabled).toHaveBeenLastCalledWith(true);
+    expect(bridgeEventsFor('set_model')).toEqual([['set_model', 'claude-opus-5[1m]']]);
+  });
+
+  it('does not overwrite a supplier choice made before the deferred boot sync', () => {
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'claude', claudeModel: DEFAULT_CLAUDE_MODEL_ID, longContextEnabled: false,
+    }));
+    const { rerender } = renderHook((options) => useModelStatePersistence(options), {
+      initialProps: makeOptions({ selectedClaudeModel: DEFAULT_CLAUDE_MODEL_ID }),
+    });
+    rerender(makeOptions({ selectedClaudeModel: 'claude-opus-5', longContextEnabled: true }));
+    vi.advanceTimersByTime(200);
+    expect(bridgeEventsFor('set_model')).toEqual([['set_model', 'claude-opus-5[1m]']]);
   });
 
   it('migrates a backend-supplied retired model via __INITIAL_TAB_MODEL__', () => {
@@ -357,8 +383,8 @@ describe('useModelStatePersistence — retired model migration', () => {
     renderHook(() => useModelStatePersistence(makeOptions({ setSelectedClaudeModel })));
     vi.advanceTimersByTime(200);
 
-    expect(setSelectedClaudeModel).toHaveBeenCalledWith('claude-sonnet-5');
-    expect(bridgeEventsFor('set_model')).toEqual([['set_model', 'claude-sonnet-5']]);
+    expect(setSelectedClaudeModel).toHaveBeenCalledWith(DEFAULT_CLAUDE_MODEL_ID);
+    expect(bridgeEventsFor('set_model')).toEqual([['set_model', DEFAULT_CLAUDE_MODEL_ID]]);
   });
 
   it('falls back to the default model (not the list head) for unrecognized saved models', () => {

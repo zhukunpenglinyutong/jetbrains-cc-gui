@@ -321,6 +321,83 @@ async function switchToCodex(page: Page) {
   await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'codex');
 }
 
+test('switching CLI on the welcome screen keeps the editable draft and file references', async ({ page }) => {
+  const editable = page.locator('.input-editable');
+  await page.evaluate(() => window.insertFileReferencesAtCursor!(['/private/old.ts']));
+  await editable.locator('.file-tag-close').click();
+  const prompt = '请检查 @/src/app.ts#L42 的实现';
+  await editable.fill(prompt);
+  await expect(editable.locator('.file-tag')).toHaveCount(1);
+  await page.locator('.messages-container [role="button"]:has(svg)').click();
+  await page.locator('.provider-dropdown .selector-option').filter({ hasText: 'Codex' }).click();
+  await expect(page.locator('.button-area')).toHaveAttribute('data-provider', 'codex');
+  await expect(editable.locator('.file-tag')).toHaveCount(1);
+  expect(await sentMessages(page)).toEqual([]);
+
+  await editable.press('End');
+  await page.keyboard.insertText(' 和 @old.ts ');
+  await page.evaluate(() => window.insertFileReferencesAtCursor!(['/src/next.ts']));
+  await expect(editable.locator('.file-tag')).toHaveCount(2);
+  await editable.press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual([prompt + ' 和 @old.ts @/src/next.ts']);
+});
+
+async function requestScreenshot(page: Page) {
+  const requestId = await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('java-request-paste-image'));
+    return (window as InputTestWindow).__nativePasteRequests.at(-1);
+  });
+  expect(requestId).toBeTruthy();
+  return requestId!;
+}
+
+async function deliverScreenshot(page: Page, requestId: string) {
+  await page.evaluate(requestId => {
+    const base64 = document.createElement('canvas').toDataURL().split(',')[1];
+    window.dispatchEvent(new CustomEvent('java-paste-image', { detail: { requestId, mediaType: 'image/png', base64 } }));
+  }, requestId);
+  await expect(page.locator('.chat-input-box .attachment-item')).toHaveCount(1);
+}
+
+test('switching CLI in a conversation keeps a multiline draft and its screenshot until submit', async ({ page }) => {
+  await page.evaluate(() => {
+    window.setSessionId!('existing-claude-session');
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'previous turn' }]));
+  });
+  await expect(page.locator('.message.user')).toHaveCount(1);
+  const editable = page.locator('.input-editable');
+  const prompt = '检查这张截图\n保留这一行';
+  await editable.fill(prompt);
+  await deliverScreenshot(page, await requestScreenshot(page));
+  const screenshot = page.locator('.chat-input-box .attachment-item');
+  await switchToCodex(page);
+  await expect(page.locator('.message.user')).toHaveCount(0);
+  await expect(editable).toHaveText(prompt, { useInnerText: true });
+  await expect(screenshot).toHaveCount(1);
+  expect(await sentMessages(page)).toEqual([]);
+
+  await editable.press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual([prompt]);
+  expect(await page.evaluate(() => (window as InputTestWindow).__sentAttachments[0])).toHaveLength(1);
+  await expect(editable).toBeEmpty();
+  await expect(screenshot).toHaveCount(0);
+});
+
+test('a pending screenshot follows a CLI switch but stays out of a subsequently opened history', async ({ page }) => {
+  await page.evaluate(() => window.setSessionId!('old-session'));
+  const requestId = await requestScreenshot(page);
+  await switchToCodex(page);
+  await deliverScreenshot(page, requestId);
+  await page.evaluate(() => {
+    const token = 'backend:open-history';
+    window.sessionTransitionStarted!('other-session', '', token);
+    window.clearMessages!(undefined, token);
+    window.historyLoadComplete!(1, token);
+  });
+  await expect(page.locator('.chat-input-box .attachment-item')).toHaveCount(0);
+  expect(await sentMessages(page)).toEqual([]);
+});
+
 async function showCodexUpdate(page: Page) {
   await switchToCodex(page);
   const editable = page.locator('.input-editable');
@@ -1134,6 +1211,43 @@ for (const source of ['legacy', 'native'] as const) {
     await expect(earlier).toHaveCount(0);
   });
 }
+
+test('Codex keeps a snapshot received before a cursor reset starts and retries the same cursor', async ({ page }) => {
+  await switchToCodex(page);
+  await page.evaluate(() => {
+    window.setSessionId!('reset-thread');
+    const info = JSON.stringify({ pageId: 'current', sessionId: 'reset-thread', mode: 'replace',
+      fromTurn: 30, toTurn: 31, totalTurns: 31, hasMore: true, loadedMessageCount: 1, source: 'legacy' });
+    window.beginCodexHistoryPage!(info);
+    window.appendCodexHistoryPageBatch!('current', '[{"type":"user","content":"from-file"}]');
+    window.completeCodexHistoryPage!(info);
+  });
+  const turns = page.locator('.message.user .message-content');
+  const earlier = page.locator('.collapsed-messages-indicator');
+  const requests = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(line => line.startsWith('load_codex_history_page:'))
+    .map(line => JSON.parse(line.slice('load_codex_history_page:'.length))));
+  await earlier.click();
+  const [first] = await requests();
+  await page.evaluate(() => {
+    window.updateMessages!(JSON.stringify(['from-file', 'sent'].map(content => ({ type: 'user', content }))), 20);
+  });
+  await expect(turns).toHaveText(['from-file', 'sent']);
+  await page.evaluate(sequenceAtRequest => {
+    const json = '[{"type":"user","content":"from-file"}]';
+    const page = { pageId: 'stale', sessionId: 'reset-thread', mode: 'replace' };
+    window.beginCodexHistoryPage!(JSON.stringify({ ...page, serializedChars: json.length, sequenceAtRequest }));
+    window.appendCodexHistoryPageBatch!('stale', json, '0');
+    window.completeCodexHistoryPage!(JSON.stringify({ ...page, source: 'legacy', fromTurn: 0, toTurn: 1,
+      totalTurns: 1, hasMore: false, cursorReset: true, loadedMessageCount: 1, batchCount: 1 }));
+  }, first.sequenceAtRequest);
+  await expect(turns).toHaveText(['from-file', 'sent']);
+  await earlier.click();
+  expect(await requests()).toMatchObject([
+    { beforeTurn: 30, sequenceAtRequest: 0 },
+    { beforeTurn: 30, sequenceAtRequest: 20 },
+  ]);
+});
 
 test('Codex growing item snapshots render before stream end after history restore', async ({ page }, testInfo) => {
   await switchToCodex(page);
@@ -2975,19 +3089,12 @@ test('image drafts stay in their webview when another tab opens or remounts its 
 test('native image preparation preserves the draft until the owned reply arrives', async ({ page }) => {
   const editable = page.locator('.input-editable');
   await editable.fill('prompt with screenshot');
-  const requestId = await page.evaluate(() => {
-    window.dispatchEvent(new CustomEvent('java-request-paste-image'));
-    return (window as InputTestWindow).__nativePasteRequests[0];
-  });
-  expect(requestId).toBeTruthy();
+  const requestId = await requestScreenshot(page);
   await editable.press('Enter');
   await expect(editable).toHaveText('prompt with screenshot');
   expect(await sentMessages(page)).toEqual([]);
 
-  await page.evaluate((requestId) => window.dispatchEvent(new CustomEvent('java-paste-image', {
-    detail: { requestId, mediaType: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==' },
-  })), requestId);
-  await expect(page.locator('.attachment-item')).toHaveCount(1);
+  await deliverScreenshot(page, requestId);
   await editable.press('Enter');
   await expect.poll(() => sentMessages(page)).toEqual(['prompt with screenshot']);
   expect(await page.evaluate(() => (window as InputTestWindow).__sentAttachments[0])).toHaveLength(1);

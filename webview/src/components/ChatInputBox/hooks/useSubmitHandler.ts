@@ -4,7 +4,7 @@ import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetada
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
-import { getSessionTransitionPending, getTranscriptIdentity } from '../../../utils/sessionTransitionState';
+import { getSessionTransitionPending, getTranscriptIdentity, isTabRecoveryPending } from '../../../utils/sessionTransitionState';
 import { REVIEW_OPEN } from '../../../utils/markdownReviewMessage';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
 import { hasNativeSideQuestionCommand } from '../providers/slashCommandProvider';
@@ -95,6 +95,8 @@ export function useSubmitHandler({
   useLayoutEffect(() => { latestSubmit.current = onSubmit; }, [onSubmit]);
 
   return useCallback(() => {
+    // Preserve text, file references and attachments while the tab's provider is provisional.
+    if (isTabRecoveryPending()) return;
     // Force fresh DOM read to avoid stale cache (e.g., after paste)
     invalidateCache();
     const spans: FileTagSpan[] = [];

@@ -150,7 +150,7 @@ export function useSessionManagement({
   }, [addToast, t]);
 
   const beginSessionTransition = useCallback((nextSessionId: string | null, nextTitle: string | null,
-    applyTarget?: () => void, backendToken?: string, waitForDeletion = false) => {
+    target?: { apply?: () => void; preserveDraft?: boolean }, backendToken?: string, waitForDeletion = false) => {
     if (getSessionTransitionPending() && !backendToken && !isSessionTransitionRetryable()) {
       addToast(t('chat.sessionTransitionInProgress', {
         defaultValue: 'A session change is already in progress. Please wait a moment.',
@@ -209,8 +209,8 @@ export function useSessionManagement({
       setUsagePercentage(0);
       setUsageUsedTokens(undefined);
       setUsageMaxTokens(undefined);
-      applyTarget?.();
-    }, window.__sessionTransitionToken);
+      target?.apply?.();
+    }, window.__sessionTransitionToken, target?.preserveDraft);
 
     // A slow/missing reply is not evidence that Java abandoned this swap. Keep
     // the queue barrier, but let an explicit retry supersede this generation.
@@ -403,7 +403,7 @@ export function useSessionManagement({
   }, [beginSessionTransition, dispatchTransition]);
 
   const forceCreateNewSessionWithProvider = useCallback((providerId: string, onAccepted?: () => void) => {
-    if (!beginSessionTransition(null, null, onAccepted)) return;
+    if (!beginSessionTransition(null, null, { apply: onAccepted, preserveDraft: true })) return;
     dispatchTransition('create_new_session', { provider: providerId });
   }, [beginSessionTransition, dispatchTransition]);
 
@@ -480,7 +480,7 @@ export function useSessionManagement({
 
     // Switching to a different session: interrupt first
     // if the AI is mid-reply, then do a full session swap.
-    if (!beginSessionTransition(sessionId, session?.title ?? null, applyTargetModel)) return;
+    if (!beginSessionTransition(sessionId, session?.title ?? null, { apply: applyTargetModel })) return;
     dispatchTransition('load_session', {
       sessionId,
       provider: effectiveProvider,

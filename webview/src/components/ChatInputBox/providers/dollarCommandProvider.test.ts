@@ -1,6 +1,7 @@
 import {
   dollarCommandProvider,
   resetDollarCommandsState,
+  invalidateCodexSkills,
   publishNativeCodexSkills,
   rememberNativeCodexSkill,
   selectedCodexSkillInputs,
@@ -11,6 +12,37 @@ describe('dollarCommandProvider', () => {
     resetDollarCommandsState();
     delete window.updateDollarCommands;
     delete window.__pendingDollarCommands;
+  });
+
+  it('distinguishes invalidation from native empty and rejects retired scan replies', async () => {
+    const scans: string[] = [];
+    window.sendToJava = payload => { scans.push(JSON.parse(payload.slice(payload.indexOf(':') + 1)).requestId); };
+    try {
+      const signal = new AbortController().signal;
+      publishNativeCodexSkills([]);
+      expect(await dollarCommandProvider('', signal, true)).toEqual([]);
+      expect(scans).toHaveLength(0);
+      invalidateCodexSkills();
+      const old = dollarCommandProvider('', signal, true);
+      invalidateCodexSkills();
+      await old;
+      const current = dollarCommandProvider('', signal, true);
+      expect(scans).toHaveLength(2);
+      const reply = (requestId: string) => window.updateDollarCommands?.(JSON.stringify({
+        requestId, commands: [{ name: 'review', description: requestId }],
+      }));
+      reply(scans[0]);
+      window.updateDollarCommands?.(JSON.stringify([{ name: 'stale' }]));
+      reply(scans[1]);
+      reply(scans[0]);
+      expect(await current).toEqual([expect.objectContaining({ description: scans[1] })]);
+      publishNativeCodexSkills([]);
+      reply(scans[1]);
+      expect(await dollarCommandProvider('', signal, true)).toEqual([]);
+      expect(scans).toHaveLength(2);
+    } finally {
+      delete window.sendToJava;
+    }
   });
 
   it('excludes disabled Skills and clears a selection after disabling and refreshing', async () => {

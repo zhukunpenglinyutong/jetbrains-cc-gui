@@ -258,18 +258,20 @@ public class ProjectConfigHandler {
                 }
             }
             this.settingsService.setCustomWorkingDirectory(projectPath, customWorkingDir);
+            String effectiveWorkingDir = this.settingsService.getEffectiveWorkingDirectory(projectPath);
             if (this.context.getSession() != null && "codex".equals(this.context.getSession().getProvider())) {
-                this.context.getSession().setCwd(this.settingsService.getEffectiveWorkingDirectory(projectPath));
+                this.context.getSession().setCwd(effectiveWorkingDir);
                 this.context.getSession().getState().setCodexCwdExplicit(true);
             }
             if (this.context.getSession() != null
                     && OmpSlashCommandService.isOmp(this.context.getSession().getProvider())) {
-                this.refreshOmpSlashCommandsForWorkingDirectory(
-                        this.settingsService.getEffectiveWorkingDirectory(projectPath));
+                this.refreshOmpSlashCommandsForWorkingDirectory(effectiveWorkingDir);
             }
             JsonObject response = new JsonObject();
             response.addProperty("projectPath", projectPath);
             response.addProperty("customWorkingDir", customWorkingDir == null ? "" : customWorkingDir);
+            response.addProperty("effectiveWorkingDir", effectiveWorkingDir);
+            response.addProperty("saved", true);
             this.pushJson("window.updateWorkingDirectory", response);
             LOG.info("[ProjectConfigHandler] Set custom working directory: " + customWorkingDir);
             showSuccess("Working directory config saved");

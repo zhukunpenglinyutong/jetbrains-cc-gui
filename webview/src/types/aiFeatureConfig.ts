@@ -1,3 +1,5 @@
+import { DEFAULT_CLAUDE_MODEL_ID } from '../components/ChatInputBox/types';
+
 /**
  * AI feature providers used by Prompt Enhancer / Commit AI settings.
  * Mirrors the main chat CLI selector (`AVAILABLE_PROVIDERS`).
@@ -19,7 +21,7 @@ export type AiFeatureResolutionSource = 'manual' | 'auto' | 'unavailable';
 
 /** Default model id per provider — keep in sync with ChatInputBox/types defaults. */
 export const DEFAULT_AI_FEATURE_MODELS: Record<AiFeatureProvider, string> = {
-  claude: 'claude-sonnet-4-6',
+  claude: DEFAULT_CLAUDE_MODEL_ID,
   codex: 'gpt-5.5',
   grok: 'grok',
   kimi: 'auto',

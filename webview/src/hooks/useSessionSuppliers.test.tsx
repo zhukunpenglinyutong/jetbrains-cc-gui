@@ -8,7 +8,10 @@ import { getSessionClaudeModelCatalog } from '../utils/sessionClaudeModelCatalog
 import { useReasoningEffortGuard } from '../components/ChatInputBox/reasoningUtils';
 
 const bridge = vi.hoisted(() => vi.fn());
-const session = vi.hoisted(() => ({ currentSessionId: 'history-a' as string | null }));
+const session = vi.hoisted(() => ({
+  currentSessionId: 'history-a' as string | null,
+  get currentSessionIdRef() { return { get current() { return session.currentSessionId; } }; },
+}));
 vi.mock('../utils/bridge', () => ({ sendBridgeEvent: bridge }));
 vi.mock('../contexts/SessionContext', () => ({ useSession: () => session }));
 vi.mock('../contexts/UIStateContext', () => ({ useUIState: () => ({ currentView: 'chat' }) }));
@@ -301,4 +304,114 @@ describe('session supplier selection', () => {
     expect(await outcome).toBe(false);
     expect(window.onSessionSuppliers).toBeUndefined();
   });
+});
+
+it('coalesces manual refreshes while a corrective supplier read is in flight', async () => {
+  const { result } = renderHook(() => useSessionSuppliers('codex', false));
+  await waitFor(() => expect(bridge).toHaveBeenCalledTimes(1));
+  reply({ sessionId: 'another' });
+  expect(bridge).toHaveBeenCalledTimes(2);
+  act(() => result.current.refresh());
+  reply({ supplierId: 'b' });
+  expect(result.current.supplierId).toBe('b');
+  expect(result.current.pending).toBe(false);
+  expect(bridge).toHaveBeenCalledTimes(2);
+});
+
+it('rejects another session before publishing and bounds corrective reloads', async () => {
+  const publish = vi.fn();
+  window.addEventListener('session-supplier-snapshot', publish);
+  try {
+    renderHook(() => useSessionSuppliers('claude', false));
+    await waitFor(() => expect(bridge).toHaveBeenCalledTimes(1));
+    reply({ sessionId: 'other' });
+    reply({ sessionId: 'other' });
+    expect(publish).not.toHaveBeenCalled();
+    expect(bridge).toHaveBeenCalledTimes(2);
+  } finally {
+    window.removeEventListener('session-supplier-snapshot', publish);
+  }
+});
+
+it('does not publish a same-task reply after the synchronous session switch', async () => {
+  const listener = vi.fn();
+  window.addEventListener('session-supplier-snapshot', listener);
+  try {
+    const { rerender } = renderHook(() => useSessionSuppliers('codex', false));
+    await waitFor(() => expect(bridge).toHaveBeenCalledOnce());
+    session.currentSessionId = 'history-b';
+    reply({ sessionId: 'history-a' });
+    expect(listener).not.toHaveBeenCalled();
+    rerender();
+    await waitFor(() => expect(bridge).toHaveBeenCalledTimes(2));
+    reply();
+    expect(listener).toHaveBeenCalledOnce();
+  } finally {
+    window.removeEventListener('session-supplier-snapshot', listener);
+  }
+});
+
+it('coalesces busy and configuration changes into one follow-up read', async () => {
+  const { result, rerender } = renderHook((busy: boolean) => useSessionSuppliers('claude', busy), { initialProps: true });
+  await waitFor(() => expect(bridge).toHaveBeenCalledOnce());
+  rerender(false);
+  act(() => {
+    window.dispatchEvent(new Event('session-suppliers-refresh'));
+    window.dispatchEvent(new Event('session-suppliers-refresh'));
+  });
+  reply({ busy: true });
+  await waitFor(() => expect(bridge).toHaveBeenCalledTimes(2));
+  reply({ busy: false, supplierId: 'b' });
+  expect(result.current.busy).toBe(false);
+  expect(result.current.supplierId).toBe('b');
+});
+
+it('rechecks the model mapping once when focus returns during a read', () => {
+  vi.useFakeTimers();
+  renderHook(() => useSessionSuppliers('claude', false));
+  act(() => vi.advanceTimersByTime(0));
+  reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'confirmed' } });
+  fireEvent(window, new Event('focus'));
+  fireEvent(window, new Event('focus'));
+  fireEvent(window, new Event('focus'));
+  expect(bridge).toHaveBeenCalledTimes(2);
+  reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'old' } });
+  expect(bridge).toHaveBeenCalledTimes(3);
+  expect(readClaudeModelMapping().main).toBe('confirmed');
+  expect(getClaudeModelMappingPending()).toBe(true);
+  reply({ modelMappingEnv: { ANTHROPIC_MODEL: 'new' } });
+  expect(readClaudeModelMapping().main).toBe('new');
+  expect(getClaudeModelMappingPending()).toBe(false);
+  expect(bridge).toHaveBeenCalledTimes(3);
+});
+
+it('keeps one configuration refresh when the corrective reply also belongs to another session', () => {
+  vi.useFakeTimers();
+  const { result } = renderHook(() => useSessionSuppliers('claude', false));
+  act(() => vi.advanceTimersByTime(0));
+  reply({ sessionId: 'other' });
+  expect(bridge).toHaveBeenCalledTimes(2);
+  fireEvent(window, new Event('session-suppliers-refresh'));
+  fireEvent(window, new Event('session-suppliers-refresh'));
+  reply({ sessionId: 'other' });
+  expect(bridge).toHaveBeenCalledTimes(3);
+  expect(bridge.mock.calls.every(([type]) => type === 'get_session_suppliers')).toBe(true);
+  expect(getClaudeModelMappingPending()).toBe(true);
+  reply({ supplierId: 'b' });
+  expect(result.current.supplierId).toBe('b');
+  expect(result.current.error).toBe(false);
+  expect(getClaudeModelMappingPending()).toBe(false);
+  expect(bridge).toHaveBeenCalledTimes(3);
+});
+
+it('automatically retries a refused startup read and stops after acceptance', () => {
+  vi.useFakeTimers();
+  bridge.mockReturnValueOnce(false).mockReturnValue(true);
+  const { result } = renderHook(() => useSessionSuppliers('claude', false));
+  act(() => vi.advanceTimersByTime(300));
+  expect(bridge).toHaveBeenCalledTimes(2);
+  reply();
+  expect(result.current.error).toBe(false);
+  act(() => vi.advanceTimersByTime(2000));
+  expect(bridge).toHaveBeenCalledTimes(2);
 });

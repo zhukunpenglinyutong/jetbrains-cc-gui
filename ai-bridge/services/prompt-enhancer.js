@@ -46,7 +46,7 @@ const DEFAULT_PROMPT_ENHANCER_CONFIG = {
   resolutionSource: 'auto',
   models: {
     // claude-sonnet-4-6/4-7 are retired - defaults must stay on live models (#1678, #1693).
-    claude: 'claude-sonnet-5',
+    claude: 'claude-sonnet-5-5',
     codex: 'gpt-5.5',
     grok: 'grok',
     kimi: 'auto',

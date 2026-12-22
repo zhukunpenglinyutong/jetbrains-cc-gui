@@ -727,21 +727,37 @@ describe('useMessageSender - /context command', () => {
     expect(payload.geminiSandbox).toBe(true);
   });
 
-  it('uses the Java tab sandbox while the reloaded Webview still has provisional settings', () => {
-    vi.stubGlobal('__CCGUI_RECOVERY_RELOAD__', true);
-    vi.stubGlobal('__CCGUI_RECOVERY_STATE_APPLIED__', false);
-    try {
-      const { result } = renderHook(() => useMessageSender(createOptions({
-        currentProvider: 'gemini',
-        geminiSandbox: false,
-      })));
-      act(() => result.current.handleSubmit('hello'));
-
-      expect(getBridgePayload('send_message')).not.toHaveProperty('geminiSandbox');
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
+  it.each(['claude', 'codex', 'gemini', 'opencode', 'omp'])(
+    'blocks direct and queued %s sends until tab recovery commits', currentProvider => {
+      vi.stubGlobal('__CCGUI_RECOVERY_RELOAD__', true);
+      vi.stubGlobal('__CCGUI_RECOVERY_STATE_APPLIED__', false);
+      try {
+        const { result, rerender } = renderHook(({ applied }) => useMessageSender(createOptions({
+          currentProvider,
+          tabRecoveryApplied: applied,
+          permissionMode: 'bypassPermissions',
+          selectedModel: 'current-model',
+          codexApprovalPreset: 'full-access',
+          codexSandboxSelection: 'read-only',
+          geminiSandbox: false,
+        })), { initialProps: { applied: false } });
+        const attachments = [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }];
+        for (const files of [undefined, attachments]) {
+          act(() => expect(result.current.handleSubmit('hello', files)).toBe('blocked'));
+          act(() => expect(result.current.executeMessage('hello', files)).toBe('blocked'));
+        }
+        expect(window.sendToJava).not.toHaveBeenCalled();
+        window.__CCGUI_RECOVERY_STATE_APPLIED__ = true;
+        rerender({ applied: true });
+        act(() => expect(result.current.handleSubmit('hello', attachments)).toBe('started'));
+        const payload = getBridgePayload('send_message_with_attachments');
+        if (currentProvider === 'gemini') expect(payload.geminiSandbox).toBe(false);
+        if (currentProvider === 'codex') expect(payload.codexSettings.sandboxSelection).toBe('read-only');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it('includes explicit non-default Claude reasoning effort in plain message payload', () => {
     const opts = createOptions({
@@ -776,6 +792,16 @@ describe('useMessageSender - /context command', () => {
 
     const payload = getBridgePayload('send_message_with_attachments');
     expect(payload.reasoningEffort).toBe('low');
+  });
+
+  it.each([undefined, 'default'] as const)('distinguishes pending OMP approval from explicit default (%s)', mode => {
+    const { result } = renderHook(() => useMessageSender(createOptions({
+      currentProvider: 'omp', selectedModel: 'auto', ompApprovalMode: mode,
+    })));
+    act(() => result.current.handleSubmit('hello'));
+    const payload = getBridgePayload('send_message');
+    if (mode === undefined) expect(payload).not.toHaveProperty('ompApprovalMode');
+    else expect(payload.ompApprovalMode).toBe('default');
   });
 
   it.each([false, true])('sends ompApprovalMode for omp and never for claude (attachments: %s)', (withAttachments) => {

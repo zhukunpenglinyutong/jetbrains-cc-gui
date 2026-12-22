@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { amount, chats, money, color, sources, usageSummary, type Point, type Totals } from './data';
+import { chats, money, color, sources, usageSummary, type Point, type TokenFormatter, type Totals } from './data';
 import { Group } from './common';
 
 type Detail = (value: Totals) => void;
@@ -9,11 +9,13 @@ export function Trend({
   date,
   cost,
   detail,
+  format,
 }: {
   rows: Point[];
   date: string;
   cost: number;
   detail: Detail;
+  format: TokenFormatter;
 }) {
   const { t } = useTranslation(undefined, { keyPrefix: 'usage' });
   const value = (row: Totals) => (cost ? row.usd : row.n);
@@ -25,18 +27,21 @@ export function Trend({
     return label.length > 5 ? label.slice(5, 10).replace('-', '/') : label;
   });
   return (
-    <>
+    <div className="trendChart">
+      <div className="tickLabels">
+        {[ceiling, ceiling / 2, 0].map((n) => (
+          <span key={n}>{n ? (cost ? '$' + +n.toPrecision(2) : format(n)) : 0}</span>
+        ))}
+      </div>
       <div className="plot">
-        {[0, 0.5, 1].map((k) => (
-          <div key={k} className="gridLine" style={{ bottom: k * 100 + '%' }}>
-            <span>{k ? (cost ? '$' + +(k * ceiling).toPrecision(2) : amount(k * ceiling)) : 0}</span>
-          </div>
+        {[0, 50, 100].map((y) => (
+          <div key={y} className="gridLine" style={{ bottom: y + '%' }} />
         ))}
         {rows.map((row) => {
           const label = row.label.includes(':')
             ? date + ' · ' + row.label + ' – ' + row.label.slice(0, 3) + '59'
             : row.label;
-          const title = usageSummary(label, row, t('chatCount', { n: chats(row) }));
+          const title = usageSummary(label, row, format, t('chatCount', { n: chats(row) }));
           const sum = value(row);
           return (
             <button key={row.label} aria-label={title} onClick={() => detail(row)}>
@@ -50,7 +55,7 @@ export function Trend({
                       <i
                         key={source}
                         data-series={source}
-                        data-value={cost ? money(v) : amount(v.n)}
+                        data-value={cost ? money(v) : format(v.n)}
                         style={{ background: color(source), height: (value(v) / sum) * 100 + '%' }}
                       />
                     ) : null;
@@ -66,7 +71,7 @@ export function Trend({
           <span key={i}>{label}</span>
         ))}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -76,11 +81,13 @@ export function Heatmap({
   active,
   today,
   detail,
+  format,
 }: {
   days: Point[];
   active: string[];
   today: string;
   detail: Detail;
+  format: TokenFormatter;
 }) {
   const [mode, set] = useState(0);
   const { t, i18n } = useTranslation(undefined, { keyPrefix: 'usage' });
@@ -91,7 +98,7 @@ export function Heatmap({
     const min = i ? limit(i - 1) + 1 : 0;
     const max = limit(i);
     if (min > max) return undefined;
-    return (min === max ? amount(min) : amount(min) + ' – ' + amount(max)) + ' Token';
+    return (min === max ? format(min) : format(min) + ' – ' + format(max)) + ' Token';
   };
   const weekday = new Intl.DateTimeFormat(i18n.language, { timeZone: 'UTC', weekday: 'short' });
   const items = days.map((day, i) => ({
@@ -99,13 +106,14 @@ export function Heatmap({
     title: usageSummary(
       day.label + ' · ' + weekday.format(new Date(day.label)),
       day,
+      format,
       t('chatCount', { n: chats(day) }),
     ),
     fill: scale[Math.ceil(Math.sqrt(day.n / peak) * levels)],
     x: Math.floor(i / 7),
     y: i % 7,
   }));
-  const format = (day: string, options: Intl.DateTimeFormatOptions) =>
+  const formatDate = (day: string, options: Intl.DateTimeFormatOptions) =>
     new Date(day).toLocaleDateString(i18n.language, { ...options, timeZone: 'UTC' });
   const months = [...new Set(days.map((d) => d.label.slice(0, 7)))];
   const localTime = new Intl.DateTimeFormat('en', { timeZoneName: 'shortOffset' });
@@ -155,13 +163,13 @@ export function Heatmap({
         <>
           <div className="row dim between">
             {months.map((m) => (
-              <span key={m}>{format(m + '-01', { month: 'short' })}</span>
+              <span key={m}>{formatDate(m + '-01', { month: 'short' })}</span>
             ))}
           </div>
           <div className="calendar">
             <div className="weekdays">
               {days.slice(0, 7).map((d, i) => (
-                <span key={i}>{i % 2 ? format(d.label, { weekday: 'narrow' }) : ''}</span>
+                <span key={i}>{i % 2 ? formatDate(d.label, { weekday: 'narrow' }) : ''}</span>
               ))}
             </div>
             <div className="heat">
