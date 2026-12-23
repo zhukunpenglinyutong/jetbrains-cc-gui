@@ -1946,6 +1946,7 @@
       "queued": "排队中：{{count}}"
     },
     "timedOut": "已超时",
+    "receiptGroup": "{{count}} 条权限记录",
     "allowSession": "本次会话允许",
     "dialogTitle": "权限请求",
     "allow": "允许一次",
@@ -1959,6 +1960,9 @@
       "Read": "读取文件",
       "ReadBatch": "批量读取文件",
       "Bash": "执行命令",
+      "codexCommandExecution": "执行命令",
+      "codexFileChange": "修改文件",
+      "codexPermissions": "额外权限",
       "TodoWrite": "写入待办",
       "TodoRead": "读取待办",
       "WebSearch": "网页搜索",

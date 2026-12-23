@@ -1494,6 +1494,7 @@
       "queued": "En file d’attente : {{count}}"
     },
     "timedOut": "Délai expiré",
+    "receiptGroup": "{{count}} décisions d'autorisation",
     "allowSession": "Autoriser pour cette session",
     "dialogTitle": "Demande de permission",
     "allow": "Autoriser une fois",
@@ -1507,6 +1508,9 @@
       "Read": "Lire le fichier",
       "ReadBatch": "Lire les fichiers en lot",
       "Bash": "Exécuter la commande",
+      "codexCommandExecution": "Exécuter la commande",
+      "codexFileChange": "Modifier les fichiers",
+      "codexPermissions": "Autorisations supplémentaires",
       "TodoWrite": "Écrire la tâche",
       "TodoRead": "Lire la tâche",
       "WebSearch": "Recherche web",

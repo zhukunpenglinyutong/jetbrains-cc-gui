@@ -1577,6 +1577,7 @@
       "queued": "대기열: {{count}}"
     },
     "timedOut": "시간 초과",
+    "receiptGroup": "권한 기록 {{count}}건",
     "allowSession": "이번 세션에서 허용",
     "dialogTitle": "권한 요청",
     "allow": "한 번 허용",
@@ -1590,6 +1591,9 @@
       "Read": "파일 읽기",
       "ReadBatch": "파일 일괄 읽기",
       "Bash": "명령 실행",
+      "codexCommandExecution": "명령 실행",
+      "codexFileChange": "파일 수정",
+      "codexPermissions": "추가 권한",
       "TodoWrite": "할 일 쓰기",
       "TodoRead": "할 일 읽기",
       "WebSearch": "웹 검색",

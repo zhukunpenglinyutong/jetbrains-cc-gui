@@ -1494,6 +1494,7 @@
       "queued": "En cola: {{count}}"
     },
     "timedOut": "Tiempo agotado",
+    "receiptGroup": "{{count}} registros de permisos",
     "allowSession": "Permitir en esta sesión",
     "dialogTitle": "Solicitud de permiso",
     "allow": "Permitir una vez",
@@ -1507,6 +1508,9 @@
       "Read": "Leer archivo",
       "ReadBatch": "Leer archivos en lote",
       "Bash": "Ejecutar comando",
+      "codexCommandExecution": "Ejecutar comando",
+      "codexFileChange": "Editar archivos",
+      "codexPermissions": "Permisos adicionales",
       "TodoWrite": "Escribir tarea",
       "TodoRead": "Leer tarea",
       "WebSearch": "Búsqueda web",

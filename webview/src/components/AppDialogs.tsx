@@ -16,6 +16,7 @@ import ContextUsageDialog from './ContextUsageDialog';
 import WorkspaceDiffDialog from './WorkspaceDiffDialog';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../utils/permissionDialogTimeout';
 import { useRequestJournal } from './RequestJournal';
+import { buildPermissionReceipt } from './permissionReceipt';
 import './RequestSheet.less';
 import { setSkipNewSessionConfirm } from '../utils/skipNewSessionConfirm';
 
@@ -123,10 +124,8 @@ export const AppDialogs = ({
   const recordExpiry = () => record(t('permission.timedOut'));
   const permissionReceipt = (sent: void | boolean, label: string) => {
     if (sent !== false && currentPermissionRequest) {
-      const { toolName, inputs } = currentPermissionRequest;
-      const tool = t('permission.tools.' + toolName, { defaultValue: toolName });
-      const path = typeof inputs.file_path === 'string' ? inputs.file_path : '';
-      record(tool + ' · ' + label, [t('permission.dialogTitle'), path || toolName, label].join(' · '));
+      const receipt = buildPermissionReceipt(currentPermissionRequest, label, t);
+      record(receipt.label, receipt.detail, { tool: receipt.tool, target: receipt.target });
     }
     return sent;
   };

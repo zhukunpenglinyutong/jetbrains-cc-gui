@@ -1494,6 +1494,7 @@
       "queued": "कतार में: {{count}}"
     },
     "timedOut": "समय समाप्त",
+    "receiptGroup": "{{count}} अनुमति निर्णय",
     "allowSession": "इस सत्र के लिए अनुमति दें",
     "dialogTitle": "अनुमति अनुरोध",
     "allow": "एक बार अनुमति दें",
@@ -1507,6 +1508,9 @@
       "Read": "फ़ाइल पढ़ें",
       "ReadBatch": "फ़ाइलें बैच में पढ़ें",
       "Bash": "कमांड निष्पादित करें",
+      "codexCommandExecution": "कमांड चलाएँ",
+      "codexFileChange": "फ़ाइलें संपादित करें",
+      "codexPermissions": "अतिरिक्त अनुमतियाँ",
       "TodoWrite": "कार्य लिखें",
       "TodoRead": "कार्य पढ़ें",
       "WebSearch": "वेब खोज",

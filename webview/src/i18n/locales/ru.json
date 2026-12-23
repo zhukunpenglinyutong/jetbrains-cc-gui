@@ -1510,6 +1510,7 @@
       "queued": "В очереди: {{count}}"
     },
     "timedOut": "Время истекло",
+    "receiptGroup": "{{count}} записей разрешений",
     "allowSession": "Разрешить для этого сеанса",
     "dialogTitle": "Запрос разрешения",
     "allow": "Разрешить однократно",
@@ -1523,6 +1524,9 @@
       "Read": "Читаю файл",
       "ReadBatch": "Читаю файлы",
       "Bash": "Выполняю команду",
+      "codexCommandExecution": "Выполнить команду",
+      "codexFileChange": "Изменить файлы",
+      "codexPermissions": "Дополнительные разрешения",
       "TodoWrite": "Записываю задачу",
       "TodoRead": "Читаю задачи",
       "WebSearch": "Ищу в интернете",

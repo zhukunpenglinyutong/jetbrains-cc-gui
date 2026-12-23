@@ -500,4 +500,38 @@ describe('PermissionDialog', () => {
     expect(onApprove).toHaveBeenCalledWith('perm-1');
     chatInput.remove();
   });
+
+  it('displays localized Codex approval titles instead of raw RPC method names', () => {
+    const { rerender } = render(
+      <PermissionDialog
+        isOpen
+        request={buildRequest({
+          provider: 'codex',
+          toolName: 'item/commandExecution/requestApproval',
+          codexMethod: 'item/commandExecution/requestApproval',
+          inputs: { command: 'npm test' },
+        })}
+        onApprove={vi.fn()}
+        onSkip={vi.fn()}
+        onApproveAlways={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('permission.tools.codexCommandExecution')).toBeTruthy();
+
+    rerender(
+      <PermissionDialog
+        isOpen
+        request={buildRequest({
+          provider: 'codex',
+          toolName: 'item/fileChange/requestApproval',
+          codexMethod: 'item/fileChange/requestApproval',
+          inputs: { proposedChanges: [{ path: 'src/app.ts', diff: '+hello' }] },
+        })}
+        onApprove={vi.fn()}
+        onSkip={vi.fn()}
+        onApproveAlways={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('permission.tools.codexFileChange')).toBeTruthy();
+  });
 });
