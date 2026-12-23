@@ -207,6 +207,16 @@ public class SelectionFloatingToolbarPositionerTest {
         Assert.assertEquals(6, SelectionFloatingToolbarController.resolveAnchorOffset(editor, document, 0, 9));
     }
 
+    @Test
+    public void checksWhetherPointerOffsetFallsInsideSelectionRange() {
+        Assert.assertFalse(SelectionFloatingToolbarController.isOffsetInSelection(5, 5, 5));
+        Assert.assertFalse(SelectionFloatingToolbarController.isOffsetInSelection(4, 5, 12));
+        Assert.assertTrue(SelectionFloatingToolbarController.isOffsetInSelection(5, 5, 12));
+        Assert.assertTrue(SelectionFloatingToolbarController.isOffsetInSelection(8, 5, 12));
+        Assert.assertTrue(SelectionFloatingToolbarController.isOffsetInSelection(12, 5, 12));
+        Assert.assertFalse(SelectionFloatingToolbarController.isOffsetInSelection(13, 5, 12));
+    }
+
     private interface OffsetToPosition {
         LogicalPosition map(int offset);
     }

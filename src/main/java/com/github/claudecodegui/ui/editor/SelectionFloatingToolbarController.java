@@ -20,7 +20,9 @@ import com.intellij.openapi.editor.event.EditorEventMulticaster;
 import com.intellij.openapi.editor.event.EditorFactoryEvent;
 import com.intellij.openapi.editor.event.EditorFactoryListener;
 import com.intellij.openapi.editor.event.EditorMouseEvent;
+import com.intellij.openapi.editor.event.EditorMouseEventArea;
 import com.intellij.openapi.editor.event.EditorMouseListener;
+import com.intellij.openapi.editor.event.EditorMouseMotionListener;
 import com.intellij.openapi.editor.event.SelectionEvent;
 import com.intellij.openapi.editor.event.SelectionListener;
 import com.intellij.openapi.editor.event.VisibleAreaEvent;
@@ -52,6 +54,7 @@ import javax.swing.JRootPane;
 import javax.swing.JSeparator;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import java.awt.AWTEvent;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
@@ -62,8 +65,14 @@ import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.AWTEventListener;
+import java.awt.event.ContainerAdapter;
+import java.awt.event.ContainerEvent;
+import java.awt.event.ContainerListener;
 import java.awt.event.MouseEvent;
+import java.awt.event.WindowEvent;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -80,6 +89,7 @@ public final class SelectionFloatingToolbarController implements Disposable {
     private static final int MOUSE_SHOW_DELAY_MS = 120;
     private static final int KEYBOARD_SHOW_DELAY_MS = 250;
     private static final int RECHECK_OBSTACLE_DELAY_MS = 180;
+    private static final int MOUSE_RECHECK_DELAY_MS = 140;
     private static final int VERTICAL_GAP_PX = 6;
     private static final int VIEWPORT_MARGIN_PX = 8;
     private static final int OBSTACLE_GAP_PX = 6;
@@ -104,10 +114,14 @@ public final class SelectionFloatingToolbarController implements Disposable {
 
     private volatile boolean disposed;
     private boolean mouseSelecting;
+    private boolean pointerInsideSelection;
     private @Nullable JBPopup activePopup;
     private @Nullable Editor activeEditor;
     private int activeSelectionStart = -1;
     private int activeSelectionEnd = -1;
+    private @Nullable JLayeredPane watchedLayeredPane;
+    private @Nullable ContainerListener layeredPaneListener;
+    private @Nullable AWTEventListener windowOpenedListener;
 
     public SelectionFloatingToolbarController(@NotNull Project project) {
         this.project = project;
@@ -140,6 +154,19 @@ public final class SelectionFloatingToolbarController implements Disposable {
             @Override
             public void mouseReleased(@NotNull EditorMouseEvent event) {
                 handleMouseReleased(event);
+            }
+
+            @Override
+            public void mouseExited(@NotNull EditorMouseEvent event) {
+                if (event.getEditor() == activeEditor) {
+                    pointerInsideSelection = false;
+                }
+            }
+        }, this);
+        multicaster.addEditorMouseMotionListener(new EditorMouseMotionListener() {
+            @Override
+            public void mouseMoved(@NotNull EditorMouseEvent event) {
+                handleMouseMoved(event);
             }
         }, this);
         multicaster.addDocumentListener(new DocumentListener() {
@@ -188,6 +215,21 @@ public final class SelectionFloatingToolbarController implements Disposable {
         Editor editor = event.getEditor();
         if (wasSelecting && isEligibleEditor(editor) && hasNonBlankSelection(editor)) {
             scheduleShow(editor, MOUSE_SHOW_DELAY_MS);
+        }
+    }
+
+    private void handleMouseMoved(@NotNull EditorMouseEvent event) {
+        if (disposed || activePopup == null || event.getEditor() != activeEditor) {
+            return;
+        }
+        boolean insideNow = event.getArea() == EditorMouseEventArea.EDITING_AREA
+                && event.isOverText()
+                && isOffsetInSelection(event.getOffset(), activeSelectionStart, activeSelectionEnd);
+        boolean entered = insideNow && !pointerInsideSelection;
+        pointerInsideSelection = insideNow;
+        if (entered) {
+            // Re-check after the native toolbar's 50ms debounce (e.g. re-entering a double-clicked selection).
+            scheduleRepositionCheck(event.getEditor(), activePopup, MOUSE_RECHECK_DELAY_MS);
         }
     }
 
@@ -302,13 +344,71 @@ public final class SelectionFloatingToolbarController implements Disposable {
         activeSelectionEnd = end;
         try {
             popup.show(new RelativePoint(editor.getContentComponent(), targetPoint));
+            attachObstacleWatchers(editor, popup);
             // Re-check once after showing in case the native toolbar finishes appearing right after us.
             if (obstacle == null) {
-                repositionAlarm.addRequest(() -> repositionIfOverlapping(editor, popup), RECHECK_OBSTACLE_DELAY_MS);
+                scheduleRepositionCheck(editor, popup, RECHECK_OBSTACLE_DELAY_MS);
             }
         } catch (Exception ex) {
             LOG.debug("Failed to show selection floating toolbar", ex);
             clearActivePopupState();
+        }
+    }
+
+    private void scheduleRepositionCheck(@NotNull Editor editor, @NotNull JBPopup popup, int delayMs) {
+        repositionAlarm.cancelAllRequests();
+        if (!disposed && !project.isDisposed() && activePopup == popup) {
+            repositionAlarm.addRequest(() -> repositionIfOverlapping(editor, popup), delayMs);
+        }
+    }
+
+    private void attachObstacleWatchers(@NotNull Editor editor, @NotNull JBPopup popup) {
+        detachObstacleWatchers();
+
+        JRootPane rootPane = SwingUtilities.getRootPane(editor.getContentComponent());
+        if (rootPane != null) {
+            JLayeredPane layeredPane = rootPane.getLayeredPane();
+            ContainerListener containerListener = new ContainerAdapter() {
+                @Override
+                public void componentAdded(ContainerEvent e) {
+                    Component ownContent = popup.isDisposed() ? null : popup.getContent();
+                    Component child = e.getChild();
+                    if (ownContent != null && (child == ownContent || SwingUtilities.isDescendingFrom(ownContent, child))) {
+                        return;
+                    }
+                    ApplicationManager.getApplication().invokeLater(() -> repositionIfOverlapping(editor, popup));
+                }
+            };
+            layeredPane.addContainerListener(containerListener);
+            watchedLayeredPane = layeredPane;
+            layeredPaneListener = containerListener;
+        }
+
+        AWTEventListener windowListener = event -> {
+            if (event.getID() != WindowEvent.WINDOW_OPENED) {
+                return;
+            }
+            Component ownContent = popup.isDisposed() ? null : popup.getContent();
+            Window ownWindow = ownContent != null ? SwingUtilities.getWindowAncestor(ownContent) : null;
+            if (event.getSource() == ownWindow) {
+                return;
+            }
+            ApplicationManager.getApplication().invokeLater(() -> repositionIfOverlapping(editor, popup));
+        };
+        Toolkit.getDefaultToolkit().addAWTEventListener(windowListener, AWTEvent.WINDOW_EVENT_MASK);
+        windowOpenedListener = windowListener;
+    }
+
+    private void detachObstacleWatchers() {
+        if (watchedLayeredPane != null && layeredPaneListener != null) {
+            watchedLayeredPane.removeContainerListener(layeredPaneListener);
+        }
+        watchedLayeredPane = null;
+        layeredPaneListener = null;
+
+        if (windowOpenedListener != null) {
+            Toolkit.getDefaultToolkit().removeAWTEventListener(windowOpenedListener);
+            windowOpenedListener = null;
         }
     }
 
@@ -582,10 +682,16 @@ public final class SelectionFloatingToolbarController implements Disposable {
     }
 
     private void clearActivePopupState() {
+        detachObstacleWatchers();
+        pointerInsideSelection = false;
         activePopup = null;
         activeEditor = null;
         activeSelectionStart = -1;
         activeSelectionEnd = -1;
+    }
+
+    static boolean isOffsetInSelection(int offset, int selectionStart, int selectionEnd) {
+        return selectionEnd > selectionStart && offset >= selectionStart && offset <= selectionEnd;
     }
 
     private boolean isEligibleEditor(@Nullable Editor editor) {
