@@ -39,18 +39,18 @@ function Approval({ onClose }: { onClose: () => void }) {
 
 describe('shared inline transcript', () => {
   it.each([
-    ['command', [assistant(search), assistant(command, text)]],
-    ['edit', [assistant(tool('e', 'Edit')), assistant(tool('c', 'Edit'), text)]],
-    ['agent', [assistant(tool('a', 'Agent'), command, text)]],
-    ['standalone', [assistant(tool('c', 'mcp__server__tool'), text)]],
-  ] as const)('keeps a %s approval in its group when a later group reuses the call ID', (_, rows) => {
-    const dialogs = { currentPermissionRequest: { channelId: 'p', toolUseId: 'c', toolName: 'Bash', inputs: {} } };
+    ['Bash', [assistant(search), assistant(command, text)]],
+    ['Edit', [assistant(tool('e', 'Edit')), assistant(tool('c', 'Edit'), text)]],
+    ['Bash', [assistant(tool('a', 'Agent'), command, text)]],
+    ['mcp__server__tool', [assistant(tool('c', 'mcp__server__tool'), text)]],
+  ] as const)('keeps a %s approval in its group when a later group reuses the call ID (#%#)', (toolName, rows) => {
+    const dialogs = { currentPermissionRequest: { channelId: 'p', toolUseId: 'c', toolName, inputs: {} } };
     const close = () => rerender(transcript(false));
     const transcript = (open: boolean) => (
       <DialogContext.Provider value={open ? dialogs as React.ContextType<typeof DialogContext> : null}>
         <RequestJournalProvider>
           <Approval onClose={close} />
-          {view([...rows, assistant(command)], 'claude')}
+          {view([...rows, assistant(tool('c', toolName))], 'claude')}
         </RequestJournalProvider>
       </DialogContext.Provider>
     );

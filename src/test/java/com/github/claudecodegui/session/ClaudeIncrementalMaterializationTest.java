@@ -40,6 +40,7 @@ public class ClaudeIncrementalMaterializationTest {
         ApplicationManager.setApplication(previousApplication);
     }
 
+    /** An error-only tail must identify its submission without a preceding user row. */
     @Test
     public void startupErrorCarriesSubmittingClientMessageId() {
         SessionState state = new SessionState();
@@ -48,9 +49,8 @@ public class ClaudeIncrementalMaterializationTest {
 
         taggedHandler.onError("startup failed");
 
-        ClaudeSession.Message error = state.getMessages().get(state.getMessages().size() - 1);
+        ClaudeSession.Message error = state.getMessages().get(0);
         assertEquals(ClaudeSession.Message.Type.ERROR, error.type);
-        assertTrue(error.raw != null);
         assertEquals("submitted-client", error.raw.get("clientMessageId").getAsString());
     }
 

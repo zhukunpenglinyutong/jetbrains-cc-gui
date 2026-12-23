@@ -479,19 +479,7 @@ public class PermissionHandlerTest {
         assertTrue("close replay must precede the new show injection", closeIndex < nextShowIndex);
     }
 
-    @Test
-    public void frontendPermissionDialogCarriesToolCallId() {
-        PermissionHandler configuredHandler = new PermissionHandler(
-                contextStub(), new FakeSafetyNetScheduler(), new FakeEdtDispatcher(),
-                new FakeAskUserQuestionVisualNotifier(), new FakeAskUserQuestionSoundNotifier());
-
-        configuredHandler.showFrontendPermissionDialog("Bash", new JsonObject(), "tool-1");
-
-        String script = findScriptContaining("showPermissionDialog");
-        assertNotNull(script);
-        assertTrue(script.contains("\"toolUseId\":\"tool-1\""));
-    }
-
+    /** Verifies that decisions still use the dialog token when the tool ID is present. */
     @Test
     public void answeredPermissionDialogIgnoresDuplicateResponses() throws Exception {
         FakeSafetyNetScheduler scheduler = new FakeSafetyNetScheduler();
@@ -499,7 +487,10 @@ public class PermissionHandlerTest {
                 contextStub(), scheduler, new FakeEdtDispatcher(),
                 new FakeAskUserQuestionVisualNotifier(), new FakeAskUserQuestionSoundNotifier());
 
-        configuredHandler.showFrontendPermissionDialog("Bash", new JsonObject(), null);
+        configuredHandler.showFrontendPermissionDialog("Bash", new JsonObject(), "tool-1");
+        String script = this.findScriptContaining("showPermissionDialog");
+        assertNotNull(script);
+        assertTrue(script.contains("\"toolUseId\":\"tool-1\""));
         String channelId = getPermissionMapOf(configuredHandler).keySet().iterator().next();
         PermissionHandler.PendingDialogShow<Integer> pending =
                 getPermissionMapOf(configuredHandler).get(channelId);

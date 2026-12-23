@@ -1,6 +1,6 @@
 import { createContext } from 'react';
 import type { ClaudeContentBlock, ClaudeMessage } from '../../types';
-import { groupBlocks, groupSlotIndex, groupToolBlocks, visibleBlocks, type ActivityGroup, type EditGroup, type GroupedBlock } from './groupBlocks';
+import { groupBlocks, visibleBlocks, type ActivityGroup, type EditGroup, type GroupedBlock } from './groupBlocks';
 
 // Session-local choices survive a streaming fragment moving into a merged
 // message. Only explicit user clicks write to this cache.
@@ -10,12 +10,6 @@ export interface AssistantLayout {
   blocks: ClaudeContentBlock[];
   visible: ClaudeContentBlock[];
   groups: GroupedBlock[];
-}
-
-export interface ToolCall {
-  id: string;
-  row: number;
-  blockIndex: number;
 }
 
 export function assistantLayout(blocks: ClaudeContentBlock[], streaming: boolean): AssistantLayout {
@@ -41,12 +35,6 @@ export function activityTimeline(
   layoutFor: (message: ClaudeMessage, index: number) => AssistantLayout,
 ) {
   const layouts = new Map<number, AssistantLayout>();
-  const calls: ToolCall[] = [];
-  function addGroupCalls(group: GroupedBlock, row: number, blockIndex: number) {
-    for (const block of groupToolBlocks(group)) {
-      if (typeof block.id === 'string' && block.id) calls.push({ id: block.id, row, blockIndex });
-    }
-  }
   let latest: number | undefined;
   // Standalone calls may still be running even if the turn has no grouped activity.
   let turnStart: number | undefined;
@@ -71,7 +59,6 @@ export function activityTimeline(
     layouts.set(row, layout);
     for (const group of layout.groups) {
       if (group.type === 'single' || group.type === 'agent_group') {
-        addGroupCalls(group, row, groupSlotIndex(group));
         tail = undefined;
         continue;
       }
@@ -93,10 +80,8 @@ export function activityTimeline(
       } else {
         tail = { group, owner: row };
       }
-      // Joined tools render in the first row, even when their results belong to a later row.
-      addGroupCalls(group, tail.owner, groupSlotIndex(tail.group));
       latest = tail.owner;
     }
   });
-  return { layouts, latest, live: turnStart, calls };
+  return { layouts, latest, live: turnStart };
 }

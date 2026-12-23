@@ -46,8 +46,7 @@ public class PermissionService {
         } catch (RuntimeException error) {
             LOG.warn("[SessionExecution] Native review observation unavailable", error);
         }
-        String scope = jsonString(request, "executionScope");
-        String correlation = scope == null ? "" : scope;
+        String correlation = jsonString(request, "executionScope");
         SessionExecutionOwnership captured = owner;
         return SessionInteractionScope.forFileRequest(correlation, captured, () -> {
             CompletableFuture<T> future = create.get();
@@ -63,7 +62,6 @@ public class PermissionService {
             return future;
         });
     }
-
 
     private static String jsonString(JsonObject object, String key) {
         JsonElement value = object.get(key);
@@ -393,7 +391,6 @@ public class PermissionService {
             String requestId = request.get("requestId").getAsString();
             String toolName = request.get("toolName").getAsString();
             JsonObject inputs = request.get("inputs").getAsJsonObject();
-            String toolUseId = jsonString(request, "toolUseId");
 
             // Check tool-level permission memory
             PermissionResponse toolDecision = decisionStore.getToolDecision(toolName);
@@ -427,7 +424,7 @@ public class PermissionService {
             PermissionDialogShower shower = dialogRouter.findPermissionDialogShower(request, "MATCH_PROJECT");
             if (shower != null) {
                 safeDeleteFile(requestFile, "PERM");
-                dispatchPermissionDialog(shower, requestId, toolName, inputs, toolUseId, fileName, request);
+                this.dispatchPermissionDialog(shower, requestId, toolName, inputs, fileName, request);
             } else {
                 dispatchPermissionFallback(requestId, toolName, inputs, requestFile, fileName, request);
             }
@@ -440,13 +437,12 @@ public class PermissionService {
     }
 
     private void dispatchPermissionDialog(PermissionDialogShower shower, String requestId,
-                                          String toolName, JsonObject inputs, String toolUseId,
-                                          String fileName, JsonObject request) {
+                                          String toolName, JsonObject inputs, String fileName, JsonObject request) {
         processingRequests.add(fileName); // re-add: caller's finally will remove, but async needs it
         final long dialogStart = System.currentTimeMillis();
 
         CompletableFuture<Integer> future = observeFileDialog(request,
-                () -> shower.showPermissionDialog(toolName, inputs, toolUseId),
+                () -> shower.showPermissionDialog(toolName, inputs, jsonString(request, "toolUseId")),
                 SessionExecutionState.WaitReason.PERMISSION);
         future.thenAccept(response -> {
             LOG.info("[PERM_FUTURE] response=" + response + ", elapsed="

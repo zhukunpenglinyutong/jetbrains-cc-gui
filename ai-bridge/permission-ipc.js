@@ -44,6 +44,19 @@ export function describeContentForLog(content) {
 
 const normalizeToolUseId = (toolUseId) => toolUseId?.trim() || undefined;
 
+// A response written during the polling delay must not revive a cancelled call.
+function discardCancelledRequest(signal, requestFile, responseFile) {
+  if (!signal?.aborted) return false;
+  for (const file of [requestFile, responseFile]) {
+    try {
+      unlinkSync(file);
+    } catch (error) {
+      if (error.code !== 'ENOENT') debugLog('CANCEL_CLEANUP_ERROR', errorClass(error));
+    }
+  }
+  return true;
+}
+
 // Strict-parse the Java -> Node permission response. Only an explicit
 // boolean `true` counts as allow; any other shape (string "true", numeric 1,
 // missing field, malformed JSON) denies. Prevents a corrupted or partially
@@ -118,9 +131,11 @@ try {
  * Request AskUserQuestion answers via file system communication with Java process.
  * @param {Object} input - AskUserQuestion tool parameters (contains questions array)
  * @param {string} [toolUseId] Claude call owning the answer in the transcript, independent of the IPC request ID
+ * @param {AbortSignal} [signal] SDK cancellation
  * @returns {Promise<Object|null>} - User answers object, returns null on failure
  */
-export async function requestAskUserQuestionAnswers(input, toolUseId) {
+export async function requestAskUserQuestionAnswers(input, toolUseId, signal) {
+  if (signal?.aborted) return null;
   const requestStartTime = Date.now();
   debugLog('ASK_USER_QUESTION_START', 'Requesting answers for questions', describeInputForLog(input));
 
@@ -170,6 +185,7 @@ export async function requestAskUserQuestionAnswers(input, toolUseId) {
 
     while (Date.now() - requestStartTime < timeout) {
       await new Promise(resolve => setTimeout(resolve, pollInterval));
+      if (discardCancelledRequest(signal, requestFile, responseFile)) return null;
       pollCount++;
 
       if (pollCount % 50 === 0) {
@@ -219,9 +235,11 @@ export async function requestAskUserQuestionAnswers(input, toolUseId) {
  * Request plan approval via file system communication with Java process.
  * @param {Object} input - ExitPlanMode tool parameters (contains allowedPrompts)
  * @param {string} [toolUseId] Claude call owning the approval in the transcript
+ * @param {AbortSignal} [signal] SDK cancellation
  * @returns {Promise<Object>} - { approved: boolean, targetMode: string, message?: string }
  */
-export async function requestPlanApproval(input, toolUseId) {
+export async function requestPlanApproval(input, toolUseId, signal) {
+  if (signal?.aborted) return { approved: false };
   const requestStartTime = Date.now();
   debugLog('PLAN_APPROVAL_START', 'Requesting plan approval', describeInputForLog(input));
 
@@ -273,6 +291,7 @@ export async function requestPlanApproval(input, toolUseId) {
 
     while (Date.now() - requestStartTime < timeout) {
       await new Promise(resolve => setTimeout(resolve, pollInterval));
+      if (discardCancelledRequest(signal, requestFile, responseFile)) return { approved: false };
       pollCount++;
 
       if (pollCount % 100 === 0) {
@@ -333,8 +352,6 @@ export async function requestPermissionFromJava(toolName, input, { signal, cwd =
   const requestStartTime = Date.now();
   debugLog('REQUEST_START', `Tool: ${toolName}`, describeInputForLog(input));
 
-  let requestFile;
-  let responseFile;
   try {
     if (signal?.aborted) return false;
     try {
@@ -347,8 +364,8 @@ export async function requestPermissionFromJava(toolName, input, { signal, cwd =
     const requestId = randomUUID();
     debugLog('REQUEST_ID', `Generated request ID: ${requestId}`);
 
-    requestFile = join(PERMISSION_DIR, `request-${SESSION_ID}-${requestId}.json`);
-    responseFile = join(PERMISSION_DIR, `response-${SESSION_ID}-${requestId}.json`);
+    const requestFile = join(PERMISSION_DIR, `request-${SESSION_ID}-${requestId}.json`);
+    const responseFile = join(PERMISSION_DIR, `response-${SESSION_ID}-${requestId}.json`);
 
     const requestData = {
       requestId,
@@ -384,7 +401,7 @@ export async function requestPermissionFromJava(toolName, input, { signal, cwd =
 
     while (Date.now() - requestStartTime < timeout) {
       await new Promise(resolve => setTimeout(resolve, pollInterval));
-      if (signal?.aborted) return false;
+      if (discardCancelledRequest(signal, requestFile, responseFile)) return false;
       pollCount++;
 
       if (pollCount % 50 === 0) {
@@ -438,16 +455,5 @@ export async function requestPermissionFromJava(toolName, input, { signal, cwd =
   } catch (error) {
     debugLog('FATAL_ERROR', `Unexpected error in requestPermissionFromJava: ${errorClass(error)}`);
     return false;
-  } finally {
-    if (signal?.aborted) {
-      for (const file of [requestFile, responseFile]) {
-        if (!file) continue;
-        try {
-          unlinkSync(file);
-        } catch (error) {
-          if (error.code !== 'ENOENT') debugLog('CANCEL_CLEANUP_ERROR', errorClass(error));
-        }
-      }
-    }
   }
 }

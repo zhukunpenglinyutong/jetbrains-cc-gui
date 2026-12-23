@@ -100,14 +100,8 @@ public class ClaudeMessageHandler implements MessageCallback {
             Gson gson,
             CodemossSettingsService settingsService
     ) {
-        this(project, state, callbackHandler, messageParser, messageMerger, gson, settingsService, state.getTurnOwner());
-    }
-
-    ClaudeMessageHandler(Project project, SessionState state, CallbackHandler callbackHandler,
-                         MessageParser messageParser, MessageMerger messageMerger, Gson gson,
-                         CodemossSettingsService settingsService, Object expectedTurnOwner) {
         this(project, state, callbackHandler, messageParser, messageMerger, gson, settingsService,
-                expectedTurnOwner, null);
+                state.getTurnOwner(), null);
     }
 
     ClaudeMessageHandler(Project project, SessionState state, CallbackHandler callbackHandler,
@@ -270,12 +264,12 @@ public class ClaudeMessageHandler implements MessageCallback {
             state.setBusy(false);
             state.setLoading(false);
 
-            state.addMessage(Message.error(error, this.clientMessageId));
+            this.state.addMessage(Message.error(error, this.clientMessageId));
 
             // Signal stream-end BEFORE pushing the error snapshot, and do it
             // unconditionally (not only when wasStreaming):
             //  - Ordering: the webview's onStreamEnd cancels any pending
-            //    updateMessages rAF. If we pushed the error snapshot first, that
+            //    updateMessages timer. If we pushed the error snapshot first, that
             //    cancellation could drop it and the error would never render. Ending
             //    the stream first lets the subsequent snapshot land normally.
             //  - Unconditional: a non-streaming turn, or a turn that failed before

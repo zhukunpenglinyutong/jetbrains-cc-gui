@@ -2,12 +2,14 @@ import { createContext, memo, useContext, useLayoutEffect, useMemo, useState, ty
 import { useTranslation } from 'react-i18next';
 import { DialogContext } from '../contexts/DialogContext';
 import { deepEqual } from '../utils/deepEqual';
-import type { ToolCall } from './MessageItem/activityTimeline';
+import type { AssistantLayout } from './MessageItem/activityTimeline';
+import { groupSlotIndex, groupToolBlocks } from './MessageItem/groupBlocks';
 
 type Kind = 'permission' | 'question' | 'plan';
-interface RequestIdentity { id: string; kind: Kind; toolUseId?: string }
+interface RequestIdentity { id: string; kind: Kind; toolName: string; toolUseId?: string }
 interface Receipt extends RequestIdentity { label: string; detail?: string }
-interface RecordedRequest extends Receipt { anchor?: string; turn?: string }
+interface Position { anchor?: string; turn?: string }
+type RecordedRequest = Receipt & Position;
 interface SheetControl {
   collapsed: boolean;
   setCollapsed: Dispatch<SetStateAction<boolean>>;
@@ -44,11 +46,16 @@ export function RequestJournalProvider({ children }: { children: ReactNode }) {
   const waiting = useMemo(() => {
     const entries: RequestIdentity[] = [];
     if (permission) entries.push({
-      kind: 'permission', id: 'permission:' + (permission.dialogToken ?? permission.channelId), toolUseId: permission.toolUseId,
+      kind: 'permission', id: 'permission:' + (permission.dialogToken ?? permission.channelId),
+      toolName: permission.toolName, toolUseId: permission.toolUseId,
     });
-    if (plan) entries.push({ kind: 'plan', id: 'plan:' + (plan.dialogToken ?? plan.requestId), toolUseId: plan.toolUseId });
+    if (plan) entries.push({
+      kind: 'plan', id: 'plan:' + (plan.dialogToken ?? plan.requestId),
+      toolName: plan.toolName, toolUseId: plan.toolUseId,
+    });
     if (question) entries.push({
-      kind: 'question', id: 'question:' + (question.dialogToken ?? question.requestId), toolUseId: question.toolUseId,
+      kind: 'question', id: 'question:' + (question.dialogToken ?? question.requestId),
+      toolName: question.toolName, toolUseId: question.toolUseId,
     });
     return entries;
   }, [permission, plan, question]);
@@ -71,7 +78,8 @@ export function RequestJournalProvider({ children }: { children: ReactNode }) {
 
 interface CallSlot {
   turn?: string;
-  id: string;
+  toolUseId: string;
+  toolName: string;
   row: string;
   blockIndex: number;
 }
@@ -87,13 +95,38 @@ const emptySlots: CallSlot[] = [];
 const emptyEntries: RecordedRequest[] = [];
 const emptyRows = new Map<string, RowRequests>();
 
-function callKey(turn: string | undefined, id: string) {
-  return JSON.stringify([turn ?? null, id]);
+function callKey(turn: string | undefined, { toolName, toolUseId }: Pick<RequestIdentity, 'toolName' | 'toolUseId'>) {
+  return JSON.stringify([turn, toolName, toolUseId]);
+}
+
+// Read the final groups so calls spanning multiple rows use their visible owner.
+function collectSlots(
+  layouts: ReadonlyMap<number, AssistantLayout>, keys: readonly string[], turns: readonly number[],
+  tracked: ReadonlySet<string>,
+): CallSlot[] {
+  if (!tracked.size) return emptySlots;
+  const slots: CallSlot[] = [];
+  let turn = -1;
+  for (const [row, { groups }] of layouts) {
+    while (turn + 1 < turns.length && turns[turn + 1] <= row) turn++;
+    const rowKey = keys[row];
+    const rowTurn = turn < 0 ? undefined : keys[turns[turn]];
+    for (const group of groups) {
+      for (const block of groupToolBlocks(group)) {
+        if (!block.id || !tracked.has(block.id) || !block.name) continue;
+        slots.push({
+          toolUseId: block.id, toolName: block.name, row: rowKey, turn: rowTurn,
+          blockIndex: groupSlotIndex(group),
+        });
+      }
+    }
+  }
+  return slots;
 }
 
 function buildRecordViews(
-  entries: readonly RecordedRequest[], callSlots: readonly CallSlot[],
-  active?: RequestIdentity, anchor?: string, turn?: string,
+  entries: readonly RecordedRequest[], callSlots: readonly CallSlot[], keys: readonly string[],
+  position: Position, active?: RequestIdentity,
 ) {
   if (!entries.length && !active) return emptyRows;
   const rows = new Map<string, RowRequests>();
@@ -101,14 +134,16 @@ function buildRecordViews(
   // Match repeated IDs in display order, with the open dialog after past decisions.
   for (let i = callSlots.length - 1; i >= 0; i--) {
     const slot = callSlots[i];
-    const key = callKey(slot.turn, slot.id);
+    const key = callKey(slot.turn, slot);
     const list = slots.get(key) ?? [];
     list.push(slot);
     slots.set(key, list);
   }
-  function locate(request: RequestIdentity, rowAnchor?: string, rowTurn?: string) {
-    const call = request.toolUseId ? slots.get(callKey(rowTurn, request.toolUseId))?.pop() : undefined;
-    const row = call?.row ?? rowAnchor;
+  function locate(request: RequestIdentity, { anchor, turn }: Position) {
+    const call = request.toolUseId ? slots.get(callKey(turn, request))?.pop() : undefined;
+    // A streaming placeholder can disappear before its tool arrives.
+    if (!call && anchor && turn && anchor !== turn && !keys.includes(anchor)) anchor = turn;
+    const row = call?.row ?? anchor;
     if (!row) return;
     const groups: RowRequests = rows.get(row) ?? new Map();
     rows.set(row, groups);
@@ -117,63 +152,53 @@ function buildRecordViews(
     groups.set(index, slot);
     return slot;
   }
-  for (const entry of entries) locate(entry, entry.anchor, entry.turn)?.records.push(entry);
+  for (const entry of entries) locate(entry, entry)?.records.push(entry);
   if (active) {
-    const open = locate(active, anchor, turn);
+    const open = locate(active, position);
     if (open) open.pending = true;
   }
   return rows.size ? rows : emptyRows;
 }
 
-function turnKeyAt(keys: readonly string[], turns: readonly number[], row: number): string | undefined {
-  let index = turns.length - 1;
-  while (index >= 0 && turns[index] > row) index--;
-  return index >= 0 ? keys[turns[index]] : undefined;
+function tailPosition(keys: readonly string[], turns: readonly number[]): Position {
+  const lastTurn = turns.at(-1);
+  return { anchor: keys.at(-1), turn: lastTurn === undefined ? undefined : keys[lastTurn] };
 }
 
-function tailPosition(keys: readonly string[], turns: readonly number[]) {
-  return { anchor: keys.at(-1), turn: turnKeyAt(keys, turns, keys.length - 1) };
-}
-
-// On recovery a dialog may precede several turns of history. Resolve both
-// pending and submitted requests against the same first snapshot. Live dialogs
-// pass minRow so a reused ID in the current turn never matches an earlier turn.
-function restoredPosition(
-  keys: readonly string[], turns: readonly number[], calls: readonly ToolCall[], toolUseId?: string,
-  minRow = 0,
-) {
-  if (toolUseId) {
-    for (let i = calls.length - 1; i >= 0; i--) {
-      const { id, row } = calls[i];
-      if (row < minRow) break;
-      if (id !== toolUseId) continue;
-      return { anchor: keys[row], turn: turnKeyAt(keys, turns, row) };
+// Only recovery may look beyond the current turn. A live request keeps its
+// original fallback row even if a previous call reused the same ID.
+function restoredPosition(slots: readonly CallSlot[], request: RequestIdentity, tail: Position): Position {
+  for (let i = slots.length - 1; i >= 0; i--) {
+    const slot = slots[i];
+    if (slot.toolUseId === request.toolUseId && slot.toolName === request.toolName) {
+      return { anchor: slot.row, turn: slot.turn };
     }
   }
-  return tailPosition(keys, turns);
+  return tail;
 }
 
 // Anchor UI-only decisions to the message present at request time. Do not
 // write them into provider messages, history, export or model context.
 export function useRequestRecords(
-  session: string, keys: readonly string[], turns: readonly number[], calls: readonly ToolCall[],
+  session: string, keys: readonly string[], turns: readonly number[], layouts: ReadonlyMap<number, AssistantLayout>,
 ) {
   const { active, last } = useRequestJournal();
-  const [state, setState] = useState(() => ({
-    session, active, ...restoredPosition(keys, turns, calls, active?.toolUseId), last, detached: false,
-    records: emptyEntries, slots: emptySlots,
-  }));
-  const restored = Boolean(!state.anchor && keys.at(-1) && session === state.session);
+  const [state, setState] = useState(() => {
+    const tail = tailPosition(keys, turns);
+    const tracked = new Set(active?.toolUseId ? [active.toolUseId] : []);
+    const slots = collectSlots(layouts, keys, turns, tracked);
+    return {
+      session, active, last, detached: false, records: emptyEntries, slots,
+      position: active ? restoredPosition(slots, active, tail) : tail,
+    };
+  });
+  const restored = Boolean(!state.position.anchor && keys.length && session === state.session);
   const eventChanged = session !== state.session || active !== state.active || last !== state.last || restored;
   let nextRecords = session === state.session ? state.records : emptyEntries;
   if (eventChanged) {
     if (!state.detached && session === state.session && last && last !== state.last && state.active?.id === last.id
-        && (state.anchor || last.toolUseId)) {
-      nextRecords = [...nextRecords, { ...last, anchor: state.anchor, turn: state.turn }];
-    }
-    if (restored) {
-      nextRecords = nextRecords.map(entry => entry.anchor
-        ? entry : { ...entry, ...restoredPosition(keys, turns, calls, entry.toolUseId) });
+        && (state.position.anchor || last.toolUseId)) {
+      nextRecords = [...nextRecords, { ...last, ...state.position }];
     }
     // A rejected transport can reopen the exact same native request.
     if (active && nextRecords.some(entry => entry.id === active.id)) {
@@ -189,35 +214,24 @@ export function useRequestRecords(
     if (active?.toolUseId) ids.add(active.toolUseId);
     return ids;
   }, [nextRecords, active]);
-  const nextSlots = useMemo(() => {
-    if (!trackedIds.size) return emptySlots;
-    const slots: CallSlot[] = [];
-    for (const { id, row, blockIndex } of calls) {
-      if (trackedIds.has(id)) slots.push({ id, row: keys[row], blockIndex, turn: turnKeyAt(keys, turns, row) });
+  const slots = useMemo(() => collectSlots(layouts, keys, turns, trackedIds), [layouts, keys, turns, trackedIds]);
+  if (eventChanged || !deepEqual(state.slots, slots)) {
+    const detached = Boolean(active && active === state.active && (session !== state.session || state.detached));
+    const tail = tailPosition(keys, turns);
+    if (restored && nextRecords.length) {
+      nextRecords = nextRecords.map(entry => entry.anchor
+        ? entry : { ...entry, ...restoredPosition(slots, entry, tail) });
     }
-    return slots.length ? slots : emptySlots;
-  }, [trackedIds, keys, turns, calls]);
-  const slotsChanged = !deepEqual(state.slots, nextSlots);
-  if (eventChanged || slotsChanged) {
-    const detached = eventChanged
-      ? Boolean(active && active === state.active && (session !== state.session || state.detached))
-      : state.detached;
-    const newDialog = Boolean(active && active !== state.active);
-    const position = !eventChanged
-      ? { anchor: state.anchor, turn: state.turn }
-      : restored || newDialog
-        ? restoredPosition(keys, turns, calls, active?.toolUseId,
-          restored || session !== state.session ? 0 : (turns.at(-1) ?? 0))
-        : tailPosition(keys, turns);
-    setState({
-      session, active, ...position, last, detached, records: nextRecords,
-      slots: slotsChanged ? nextSlots : state.slots,
-    });
+    let position = state.position;
+    if (restored || session !== state.session) {
+      position = active ? restoredPosition(slots, active, tail) : tail;
+    } else if (active !== state.active) {
+      position = tail;
+    }
+    setState({ session, active, position, last, detached, records: nextRecords, slots });
   }
-  return useMemo(() => {
-    const { records, slots, active: current, detached, anchor, turn } = state;
-    return buildRecordViews(records, slots, current && !detached ? current : undefined, anchor, turn);
-  }, [state]);
+  return useMemo(() => buildRecordViews(state.records, state.slots, keys, state.position,
+    state.detached ? undefined : state.active), [state, keys]);
 }
 
 const symbols = { permission: 'shield', plan: 'checklist', question: 'comment' };

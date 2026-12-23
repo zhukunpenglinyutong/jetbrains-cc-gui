@@ -321,21 +321,19 @@ public class PermissionServiceRefactorTest {
         }
     }
 
+    /** Verifies that the IPC request ID does not replace the transcript call ID. */
     @Test
     public void watcherForwardsPermissionToolUseIdToDialogShower() throws Exception {
         Path permissionDir = Files.createTempDirectory("permission-tool-use-id");
         String sessionId = "session-a";
         Project project = fakeProject();
         PermissionService service = PermissionService.createForTest(project, sessionId, permissionDir);
-        AtomicReference<String> shownToolUseId = new AtomicReference<>();
-        CountDownLatch shown = new CountDownLatch(1);
+        CompletableFuture<String> shownToolUseId = new CompletableFuture<>();
         try {
             service.registerDialogShower(project, (toolName, inputs, toolUseId) -> {
-                shownToolUseId.set(toolUseId);
-                shown.countDown();
+                shownToolUseId.complete(toolUseId);
                 return CompletableFuture.completedFuture(PermissionService.PermissionResponse.ALLOW.getValue());
             });
-            service.start();
             JsonObject request = new JsonObject();
             request.addProperty("requestId", "req-1");
             request.addProperty("toolName", "Bash");
@@ -343,8 +341,8 @@ public class PermissionServiceRefactorTest {
             request.add("inputs", new JsonObject());
             Files.writeString(permissionDir.resolve("request-" + sessionId + "-req-1.json"), request.toString());
 
-            assertTrue("request must reach the registered dialog shower", shown.await(5, TimeUnit.SECONDS));
-            assertEquals("call-1", shownToolUseId.get());
+            service.start();
+            assertEquals("call-1", shownToolUseId.get(5, TimeUnit.SECONDS));
         } finally {
             service.stop();
             deleteDirectory(permissionDir);

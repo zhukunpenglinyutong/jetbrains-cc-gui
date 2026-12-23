@@ -69,16 +69,17 @@ test('real permission/question/plan file exchange carries correlation without ch
   try {
     const script = `
       import assert from 'node:assert/strict';
-      import { readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+      import { readdirSync, readFileSync, writeFileSync, unlinkSync, symlinkSync } from 'node:fs';
       import { join } from 'node:path';
       import { withExecutionScope } from './utils/execution-scope.js';
       import { canUseTool, requestPermissionFromJava, requestPlanApproval } from './permission-handler.js';
       import { createPreToolUseHook } from './services/claude/permission-mode.js';
       const directory = process.env.CLAUDE_PERMISSION_DIR;
       const scope = process.env.CCGUI_TEST_EXECUTION_SCOPE;
-      const ask = options => () => canUseTool('AskUserQuestion', { questions: [] }, options);
+      const ask = options => canUseTool('AskUserQuestion', { questions: [] }, options);
       const answer = { answers: { selected: 'ok' } };
-      const respond = (prefix, pending, response, toolUseId) => {
+      const exchange = (prefix, start, response, toolUseId) => {
+        const pending = withExecutionScope(scope, start);
         const filename = readdirSync(directory).find(name => name.startsWith(prefix) && !name.includes('-response-'));
         assert.ok(filename, 'request file for ' + prefix);
         const request = JSON.parse(readFileSync(join(directory, filename), 'utf8'));
@@ -90,32 +91,53 @@ test('real permission/question/plan file exchange carries correlation without ch
         return pending;
       };
       const planResponse = { approved: false, targetMode: 'default' };
-      const cases = [
-        ['ask-user-question-', ask({ toolUseID: 'ask-1' }), answer, 'ask-1'],
-        ['ask-user-question-', ask(), answer],
-        ['request-', () => requestPermissionFromJava('Bash', { command: 'TEST_ONLY' }), { allow: false }],
-        ['request-', () => requestPermissionFromJava('Bash', { command: 'TEST_ONLY' }, { toolUseId: 'perm-1' }), { allow: false }, 'perm-1'],
-        ['plan-approval-', () => requestPlanApproval({ plan: 'TEST_ONLY', allowedPrompts: [] }), planResponse],
-        ['plan-approval-', () => requestPlanApproval({ plan: 'TEST_ONLY', allowedPrompts: [] }, 'plan-1'), planResponse, 'plan-1']
-      ];
-      for (const [prefix, start, response, toolUseId] of cases) {
-        const result = await respond(prefix, withExecutionScope(scope, start), response, toolUseId);
-        if (prefix === 'request-') assert.equal(result, false);
-        if (prefix === 'plan-approval-') assert.equal(result.approved, false);
-        if (prefix === 'ask-user-question-') {
-          assert.equal(result.behavior, 'allow');
-          assert.deepEqual(result.updatedInput, { questions: [], ...answer });
-        }
+      for (const toolUseID of ['ask-1', undefined]) {
+        const result = await exchange('ask-user-question-', () => ask({ toolUseID }), answer, toolUseID);
+        assert.equal(result.behavior, 'allow');
+        assert.deepEqual(result.updatedInput, { questions: [], ...answer });
       }
-      const hook = createPreToolUseHook({ value: 'plan' }, process.cwd());
-      const hookCases = [
-        ['plan-approval-', { tool_name: 'ExitPlanMode', tool_use_id: 'plan-hook-1', tool_input: { plan: 'TEST_ONLY', allowedPrompts: [] } }, planResponse, 'plan-hook-1'],
-        ['request-', { tool_name: 'Edit', tool_use_id: 'edit-hook-1', tool_input: { file_path: join(process.cwd(), 'notes.txt') } }, { allow: false }, 'edit-hook-1'],
-        ['request-', { tool_name: 'Bash', tool_use_id: 'bash-hook-1', tool_input: { command: 'TEST_ONLY' } }, { allow: false }, 'bash-hook-1']
+      const bash = { command: 'TEST_ONLY' };
+      const allowed = await exchange('request-', () => requestPermissionFromJava('Bash', bash), { allow: false });
+      assert.equal(allowed, false);
+      const rejected = await exchange('plan-approval-', () => requestPlanApproval({}), planResponse);
+      assert.equal(rejected.approved, false);
+
+      const hook = createPreToolUseHook({ value: 'plan' }, directory);
+      const plan = join(directory, 'PLAN.md');
+      const write = await hook({ tool_name: 'Write', tool_input: { file_path: plan } });
+      assert.equal(write.hookSpecificOutput.permissionDecision, 'allow');
+      const expectDenied = async (tool_name, tool_input) => {
+        const isPlan = tool_name === 'ExitPlanMode';
+        const tool_use_id = tool_name + '-call';
+        const start = () => hook({ tool_name, tool_input, tool_use_id });
+        const result = await exchange(isPlan ? 'plan-approval-' : 'request-', start,
+          isPlan ? planResponse : { allow: false }, tool_use_id);
+        assert.equal(result.hookSpecificOutput.permissionDecision, 'deny');
+      };
+      await expectDenied('ExitPlanMode', { plan: 'TEST_ONLY' });
+      await expectDenied('Bash', bash);
+      await expectDenied('Edit', { file_path: join(directory + '-other', 'PLAN.md') });
+      await expectDenied('MultiEdit', { file_path: 'notes.txt', edits: [{ file_path: plan }] });
+      if (process.platform !== 'win32') {
+        symlinkSync('notes.txt', plan);
+        await expectDenied('Edit', { file_path: plan });
+        unlinkSync(plan);
+      }
+      // Cancellation wins even when the reply is on disk before the next poll.
+      const cancelled = [
+        ['request-', options => canUseTool('Bash', bash, options), { allow: true }],
+        ['ask-user-question-', ask, answer],
+        ['plan-approval-', options => hook({ tool_name: 'ExitPlanMode', tool_input: {} }, options.toolUseID, options), { approved: true }],
       ];
-      for (const [prefix, payload, response, toolUseId] of hookCases) {
-        const decision = await respond(prefix, withExecutionScope(scope, () => hook(payload)), response, toolUseId);
-        assert.equal(decision.hookSpecificOutput.permissionDecision, 'deny');
+      for (const [prefix, start, reply] of cancelled) {
+        const result = await exchange(prefix, () => {
+          const controller = new AbortController();
+          const pending = start({ signal: controller.signal, toolUseID: 'cancelled' });
+          controller.abort();
+          return pending;
+        }, reply, 'cancelled');
+        assert.equal(result.behavior ?? result.hookSpecificOutput.permissionDecision, 'deny');
+        assert.deepEqual(readdirSync(directory), []);
       }
     `;
     execFileSync(process.execPath, ['--input-type=module', '-e', script], {
