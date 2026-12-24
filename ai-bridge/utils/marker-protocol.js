@@ -14,8 +14,8 @@ export function emitSendError(message, label = 'CLI') {
 }
 
 export function emitSessionId(sessionId) {
-  if (sessionId) {
-    console.log(`[SESSION_ID] ${sessionId}`);
+  if (isNonEmptySessionId(sessionId)) {
+    console.log(`[SESSION_ID] ${sessionId.trim()}`);
   }
 }
 
@@ -116,7 +116,7 @@ export function safePromptArg(text) {
 }
 
 export function isNonEmptySessionId(value) {
-  if (typeof value !== 'string') return false;
+  if (typeof value !== 'string' || /[\r\n]/.test(value)) return false;
   const trimmed = value.trim();
   if (!trimmed || trimmed === '.' || trimmed.includes('..')) return false;
   if (trimmed.includes('/') || trimmed.includes('\\')) return false;
