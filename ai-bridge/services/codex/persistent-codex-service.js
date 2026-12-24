@@ -90,6 +90,11 @@ function sessionKeyOf(stdinData) {
 }
 
 function emitProcessLevel(obj) {
+  const safeWrite = process.stdout._safeWriteLine;
+  if (typeof safeWrite === 'function') {
+    safeWrite(obj);
+    return;
+  }
   const write = process.stdout._originalStdoutWrite;
   if (write) {
     write.call(process.stdout, JSON.stringify(obj) + '\n', 'utf8');

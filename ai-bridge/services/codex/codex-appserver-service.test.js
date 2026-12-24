@@ -1120,6 +1120,111 @@ test('received native reasoning survives empty updated and terminal snapshots', 
   }
 });
 
+test('high-frequency reasoning deltas emit coalesced snapshots and preserve the final text', async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const markers = [];
+  const { service, getClient, getPeer, events } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === 'burst-reasoning');
+  try {
+    const send = service.send({ input: [{ type: 'text', text: 'long reasoning' }] });
+    await waitFor(() => [...service.operations.values()][0]?.nativeTurnId);
+    const operation = [...service.operations.values()][0];
+    for (const id of getPeer().pendingAcks.keys()) getPeer().ackPending(id, { turn: { id: operation.nativeTurnId } });
+    const identity = { threadId: operation.threadId, turnId: operation.nativeTurnId, itemId: 'burst-reasoning' };
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: identity.itemId, type: 'reasoning', summary: [], content: [] } } });
+
+    const before = messages().length;
+    const deltas = Array.from({ length: 200 }, (_, index) => `d${index % 10}`);
+    for (const delta of deltas) {
+      getClient().emit('notification', { method: 'item/reasoning/textDelta', params: { ...identity, delta } });
+    }
+    assert.equal(messages().length - before, 1, 'only one snapshot emits within the interval');
+    assert.equal(events.filter(event => event.kind === 'item/reasoning/textDelta').length, 0,
+      'raw per-delta events do not flood the webview bridge');
+    assert.equal(messages().at(-1).message.content[0].thinking, deltas[0]);
+
+    now += 500;
+    getClient().emit('notification', { method: 'item/reasoning/textDelta', params: { ...identity, delta: '!' } });
+    assert.equal(messages().length - before, 2, 'the next interval emits one full snapshot');
+    assert.equal(messages().at(-1).message.content[0].thinking, `${deltas.join('')}!`);
+
+    getClient().emit('notification', { method: 'item/completed', params: { ...identity,
+      item: { id: identity.itemId, type: 'reasoning', summary: [], content: [] } } });
+    getClient().emit('notification', { method: 'turn/completed', params: {
+      threadId: operation.threadId, turn: { id: operation.nativeTurnId, status: 'completed' } } });
+    assert.equal((await send).outcome, 'completed');
+    assert.equal(messages().at(-1).message.content[0].thinking, `${deltas.join('')}!`);
+    assert.equal(messages().at(-1).codexAuthoritative, true);
+    assert.equal(service.streamBuffers.size, 0);
+  } finally { await service.resetRuntime(); }
+});
+
+test('high-frequency agent message deltas also coalesce into throttled snapshots', async (t) => {
+  let now = 2_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const markers = [];
+  const { service, getClient, getPeer } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === 'burst-answer');
+  try {
+    const send = service.send({ input: [{ type: 'text', text: 'long answer' }] });
+    await waitFor(() => [...service.operations.values()][0]?.nativeTurnId);
+    const operation = [...service.operations.values()][0];
+    for (const id of getPeer().pendingAcks.keys()) getPeer().ackPending(id, { turn: { id: operation.nativeTurnId } });
+    const identity = { threadId: operation.threadId, turnId: operation.nativeTurnId, itemId: 'burst-answer' };
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: identity.itemId, type: 'agentMessage', content: [] } } });
+
+    const before = messages().length;
+    const deltas = Array.from({ length: 100 }, (_, index) => `a${index % 10}`);
+    for (const delta of deltas) {
+      getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, delta } });
+    }
+    assert.equal(messages().length - before, 1, 'only one snapshot emits within the interval');
+
+    now += 500;
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, delta: '!' } });
+    assert.equal(messages().at(-1).message.content[0].text, `${deltas.join('')}!`);
+  } finally { await service.resetRuntime(); }
+});
+
+test('turn settlement flushes buffered reasoning deltas before closing the item', async (t) => {
+  let now = 3_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const markers = [];
+  const { service, getClient, getPeer } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === 'interrupted-reasoning');
+  try {
+    const send = service.send({ input: [{ type: 'text', text: 'interrupt reasoning' }] });
+    await waitFor(() => [...service.operations.values()][0]?.nativeTurnId);
+    const operation = [...service.operations.values()][0];
+    for (const id of getPeer().pendingAcks.keys()) getPeer().ackPending(id, { turn: { id: operation.nativeTurnId } });
+    const identity = { threadId: operation.threadId, turnId: operation.nativeTurnId, itemId: 'interrupted-reasoning' };
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: identity.itemId, type: 'reasoning', summary: [], content: [] } } });
+    getClient().emit('notification', { method: 'item/reasoning/textDelta', params: { ...identity, delta: 'first' } });
+    getClient().emit('notification', { method: 'item/reasoning/textDelta', params: { ...identity, delta: ' tail' } });
+    getClient().emit('notification', { method: 'turn/completed', params: {
+      threadId: operation.threadId, turn: { id: operation.nativeTurnId, status: 'interrupted' } } });
+
+    assert.equal((await send).outcome, 'interrupted');
+    const terminal = messages().at(-1);
+    assert.equal(terminal.message.content[0].thinking, 'first tail');
+    assert.equal(terminal.message.content[0].status, 'interrupted');
+    assert.equal(service.streamBuffers.size, 0);
+  } finally { await service.resetRuntime(); }
+});
+
 test('nonempty native reasoning completion remains authoritative over streamed text', async () => {
   const markers = [];
   const { service, getClient, getPeer } = makeService({ scenario: 'never-respond',
@@ -2867,7 +2972,8 @@ test('a legacy empty content snapshot cannot mask the subsequent native text del
     const send = service.send({ input: [{ type: 'text', text: 'show live text' }], clientMessageId: 'cm-live-text' });
     await waitFor(() => eventsOf(events, 'interactionRequested').length === 1, 3000, 'terminal gate');
     assert.equal(service.busy, true);
-    assert.ok(markers.some(marker => String(marker).includes('first and second')));
+    await waitFor(() => markers.some(marker => String(marker).includes('first and second')),
+      1500, 'coalesced live text');
     const emptyReasoning = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
       .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
       .filter(message => message.codexItemId === 'empty-reasoning');

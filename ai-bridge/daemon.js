@@ -267,11 +267,48 @@ _originalStderrWrite(
   'utf8',
 );
 
+// Bound daemon-to-IDE NDJSON writes so a stalled reader or a large snapshot
+// cannot grow the stdout buffer until Node terminates with an OOM.
+const MAX_RAW_LINE_CHARS = 8 * 1024 * 1024;
+const MAX_STDOUT_BUFFER_BYTES = 64 * 1024 * 1024;
+const CRITICAL_DAEMON_EVENTS = new Set(['ready', 'shutdown', 'error', 'startup_failed']);
+let lastOutputDropNoticeAt = 0;
+
+function notifyDroppedOutput(reason) {
+  const now = Date.now();
+  if (now - lastOutputDropNoticeAt < 5000) return;
+  lastOutputDropNoticeAt = now;
+  try {
+    _originalStderrWrite(`[daemon] ${reason}\n`, 'utf8');
+  } catch {
+    // Best effort only; the stdout protocol must stay readable.
+  }
+}
+
+function isCriticalDaemonLine(obj) {
+  return obj?.done === true
+    || obj?.type === 'daemon' && CRITICAL_DAEMON_EVENTS.has(obj.event);
+}
+
 /**
  * Write a raw NDJSON line to stdout (bypasses interception).
  */
 function writeRawLine(obj) {
-  _originalStdoutWrite(JSON.stringify(obj) + '\n', 'utf8');
+  let line;
+  try {
+    line = JSON.stringify(obj);
+  } catch {
+    return false;
+  }
+  if (line.length > MAX_RAW_LINE_CHARS) {
+    notifyDroppedOutput(`dropped oversized NDJSON line (${line.length} chars)`);
+    return false;
+  }
+  if (process.stdout.writableLength > MAX_STDOUT_BUFFER_BYTES && !isCriticalDaemonLine(obj)) {
+    notifyDroppedOutput('dropped NDJSON line while stdout is backpressured');
+    return false;
+  }
+  return _originalStdoutWrite(line + '\n', 'utf8');
 }
 
 /**
@@ -305,6 +342,11 @@ process.stdout.write = function (chunk, encoding, callback) {
   // of an object), so they pass through to _originalStdoutWrite without recursion.
   const trimmed = text.trim();
   if (trimmed.startsWith('{')) {
+    if (text.length > MAX_RAW_LINE_CHARS || process.stdout.writableLength > MAX_STDOUT_BUFFER_BYTES) {
+      notifyDroppedOutput('dropped oversized or backpressured JSON stdout line');
+      if (typeof callback === 'function') callback();
+      return false;
+    }
     return _originalStdoutWrite(chunk, encoding, callback);
   }
 
@@ -328,6 +370,7 @@ process.stdout.write = function (chunk, encoding, callback) {
 // inter-turn 'session_updated' events; without it those events would be
 // misrouted to whatever request happens to be active. See startPerpetualReader().
 process.stdout._originalStdoutWrite = _originalStdoutWrite;
+process.stdout._safeWriteLine = writeRawLine;
 // Expose the pre-interception stderr writer so out-of-band code (notably the
 // queue-bypassing setPermissionMode path, which runs while another turn's
 // processRequest is active) can log without being tagged with that turn's

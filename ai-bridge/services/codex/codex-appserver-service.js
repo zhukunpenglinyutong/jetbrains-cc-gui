@@ -92,6 +92,14 @@ export const COMPACT_ANNOUNCEMENT_BUDGET_MS = 60_000;
 export const ASYNC_QUESTION_STEER_TIMEOUT_MS = 5_000;
 
 const TERMINAL_TURN_STATUSES = new Set(['completed', 'failed', 'interrupted']);
+// Coalesce full snapshots for high-frequency streaming deltas so long reasoning
+// turns do not serialize an ever-growing message on every delta.
+const STREAM_SNAPSHOT_INTERVAL_MS = 500;
+const STREAM_TEXT_DELTA_METHODS = new Set([
+  'item/agentMessage/delta',
+  'item/reasoning/summaryTextDelta',
+  'item/reasoning/textDelta',
+]);
 
 export class CodexAppServerService extends EventEmitter {
   /**
@@ -165,6 +173,7 @@ export class CodexAppServerService extends EventEmitter {
     // in the reverse request. Keep the latest native item so the UI can show
     // the exact proposed changes without reading the workspace itself.
     this.itemSnapshots = new Map();
+    this.streamBuffers = new Map();
     // clientOperationId → operation
     this.operations = new Map();
     // Native reverse requests remain pending until a typed result is sent.
@@ -440,6 +449,7 @@ export class CodexAppServerService extends EventEmitter {
     this.bootstrapInFlight = false;
     this.pendingInteractions.clear();
     this.itemSnapshots.clear();
+    this.#clearAllStreamBuffers();
     this.planItems.clear();
     // Thread ids survive; they are resumed after the next successful start.
     for (const thread of this.threads.values()) {
@@ -1219,6 +1229,12 @@ export class CodexAppServerService extends EventEmitter {
     if (operation.settled) {
       return;
     }
+    for (const [key, buffer] of this.streamBuffers) {
+      if (buffer.threadId === operation.threadId
+          && (buffer.turnId === operation.nativeTurnId || buffer.turnId == null)) {
+        this.#flushStreamBufferEntry(key, operation.nativeTurnId);
+      }
+    }
     for (const item of this.itemSnapshots.values()) {
       if (['reasoning', 'contextCompaction', 'commandExecution', 'mcpToolCall', 'fileChange', 'imageView', 'imageGeneration', 'webSearch', 'dynamicToolCall', 'collabAgentToolCall'].includes(item.type)
           && operation.itemDisplayIdentities?.has(item.id) && item.threadId === operation.threadId
@@ -1237,6 +1253,10 @@ export class CodexAppServerService extends EventEmitter {
     for (const [key, item] of this.itemSnapshots) {
       if (item.threadId === operation.threadId && operation.itemDisplayIdentities?.has(item.id)
           && (item.turnId === operation.nativeTurnId || item.turnId == null)) this.itemSnapshots.delete(key);
+    }
+    for (const [key, buffer] of this.streamBuffers) {
+      if (buffer.threadId === operation.threadId
+          && (buffer.turnId === operation.nativeTurnId || buffer.turnId == null)) this.#clearStreamBuffer(key);
     }
     if (operation.cancelTimer) {
       clearTimeout(operation.cancelTimer);
@@ -1528,6 +1548,9 @@ export class CodexAppServerService extends EventEmitter {
     for (const [key, item] of this.itemSnapshots) {
       if (item.threadId === threadId && item.turnId === turnId) this.itemSnapshots.delete(key);
     }
+    for (const [key, buffer] of this.streamBuffers) {
+      if (buffer.threadId === threadId && buffer.turnId === turnId) this.#clearStreamBuffer(key);
+    }
     for (const [key, item] of this.planItems) {
       // The completed plan still backs the user's next-turn decision.
       if (item.threadId === threadId && item.turnId === turnId
@@ -1586,6 +1609,9 @@ export class CodexAppServerService extends EventEmitter {
     let safeItem = this.privacyIndex?.redact(params?.item, { threadId, turnId, itemId }) ?? params?.item;
     if (['contextCompaction', 'reasoning'].includes(itemType) && safeItem && !safeItem.status) {
       safeItem = { ...safeItem, status: method === 'item/completed' ? 'completed' : 'inProgress' };
+    }
+    if (itemId && (method === 'item/completed' || method === 'item/updated')) {
+      this.#flushStreamBuffer(threadId, turnId, itemId);
     }
     if (!turnId || !this.completedTurns.has(`${threadId}:${turnId}`)) {
       this.#rememberItemSnapshot(threadId, turnId, safeItem);
@@ -1755,33 +1781,118 @@ export class CodexAppServerService extends EventEmitter {
       }));
     }
     if (operation && typeof delta === 'string' && delta.length > 0
-        && ['item/agentMessage/delta', 'item/reasoning/summaryTextDelta', 'item/reasoning/textDelta'].includes(method)) {
+        && STREAM_TEXT_DELTA_METHODS.has(method)) {
       if (params?.itemId) {
         const key = this.#itemSnapshotKey(threadId, params.itemId);
-        const previous = this.itemSnapshots.get(key) ?? { id: params.itemId };
         const reasoning = method.includes('reasoning');
         const field = reasoning ? (method.includes('summary') ? 'summary' : 'content') : 'text';
-        const prefix = previous[field] ?? (!reasoning && Array.isArray(previous.content)
-          ? previous.content.filter(block => ['text', 'input_text', 'output_text'].includes(block?.type))
-            .map(block => block.text ?? '').join('') : '');
-        const text = `${Array.isArray(prefix) ? prefix.map(entry => typeof entry === 'string' ? entry : entry?.text ?? '').join('') : prefix}${delta}`;
-        const item = { ...previous, type: reasoning ? 'reasoning' : 'agentMessage',
-          [field]: reasoning ? [text] : text };
-        if (!reasoning) delete item.content;
-        this.#rememberItemSnapshot(threadId, turnId, item);
-        this.#emitItemMarkers(operation, item);
+        let buffer = this.streamBuffers.get(key);
+        if (buffer && (buffer.field !== field || buffer.reasoning !== reasoning)) {
+          this.#flushStreamBufferEntry(key, turnId);
+          buffer = null;
+        }
+        if (!buffer) {
+          const previous = this.itemSnapshots.get(key) ?? { id: params.itemId };
+          const initial = this.#streamTextFromItem(previous, reasoning, field);
+          buffer = {
+            itemId: params.itemId,
+            field,
+            reasoning,
+            chunks: initial ? [initial] : [],
+            lastEmitAt: 0,
+            threadId,
+            turnId: turnId ?? null,
+            operation,
+            flushTimer: null,
+          };
+          this.streamBuffers.set(key, buffer);
+        }
+        buffer.chunks.push(delta);
+        const now = Date.now();
+        if (now - buffer.lastEmitAt >= STREAM_SNAPSHOT_INTERVAL_MS) {
+          this.#emitStreamBuffer(key, now);
+        } else if (!buffer.flushTimer) {
+          const delay = Math.max(1, STREAM_SNAPSHOT_INTERVAL_MS - (now - buffer.lastEmitAt));
+          buffer.flushTimer = setTimeout(() => {
+            buffer.flushTimer = null;
+            if (this.streamBuffers.get(key) === buffer) this.#emitStreamBuffer(key, Date.now());
+          }, delay);
+          buffer.flushTimer.unref?.();
+        }
       } else {
         const marker = method.includes('reasoning') ? '[THINKING_DELTA]' : '[CONTENT_DELTA]';
         this.#emitOperationMarker(operation, `${marker} ${JSON.stringify(delta)}`);
       }
     }
-    this.emit('codex_event', this.#envelope({
-      kind: method,
-      threadId,
-      turnId,
-      clientOperationId: operation?.clientOperationId ?? null,
-      payload: this.privacyIndex?.redact(params ?? {}, { threadId, turnId }) ?? params ?? {},
-    }));
+    // Text/reasoning snapshots already carry the UI update. Forwarding a second
+    // per-delta event floods the JCEF event queue without adding any information.
+    if (!STREAM_TEXT_DELTA_METHODS.has(method) || !operation) {
+      this.emit('codex_event', this.#envelope({
+        kind: method,
+        threadId,
+        turnId,
+        clientOperationId: operation?.clientOperationId ?? null,
+        payload: this.privacyIndex?.redact(params ?? {}, { threadId, turnId }) ?? params ?? {},
+      }));
+    }
+  }
+
+  #streamTextFromItem(item, reasoning, field) {
+    const prefix = item[field] ?? (!reasoning && Array.isArray(item.content)
+      ? item.content.filter(block => ['text', 'input_text', 'output_text'].includes(block?.type))
+        .map(block => block.text ?? '').join('') : '');
+    if (Array.isArray(prefix)) {
+      return prefix.map(entry => typeof entry === 'string' ? entry : entry?.text ?? '').join('');
+    }
+    return typeof prefix === 'string' ? prefix : '';
+  }
+
+  #emitStreamBuffer(key, now = Date.now()) {
+    const buffer = this.streamBuffers.get(key);
+    if (!buffer) return;
+    if (buffer.flushTimer) {
+      clearTimeout(buffer.flushTimer);
+      buffer.flushTimer = null;
+    }
+    buffer.lastEmitAt = now;
+    const text = buffer.chunks.join('');
+    buffer.chunks = [text];
+    const previous = this.itemSnapshots.get(key) ?? { id: buffer.itemId };
+    const item = { ...previous, type: buffer.reasoning ? 'reasoning' : 'agentMessage',
+      [buffer.field]: buffer.reasoning ? [text] : text };
+    if (!buffer.reasoning) delete item.content;
+    this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item);
+    this.#emitItemMarkers(buffer.operation, item);
+  }
+
+  #clearStreamBuffer(key) {
+    const buffer = this.streamBuffers.get(key);
+    if (!buffer) return;
+    if (buffer.flushTimer) clearTimeout(buffer.flushTimer);
+    this.streamBuffers.delete(key);
+  }
+
+  #clearAllStreamBuffers() {
+    for (const buffer of this.streamBuffers.values()) {
+      if (buffer.flushTimer) clearTimeout(buffer.flushTimer);
+    }
+    this.streamBuffers.clear();
+  }
+
+  #flushStreamBufferEntry(key, fallbackTurnId = null) {
+    const buffer = this.streamBuffers.get(key);
+    if (!buffer) return;
+    this.#clearStreamBuffer(key);
+    const text = buffer.chunks.join('');
+    const previous = this.itemSnapshots.get(key) ?? { id: buffer.itemId };
+    const item = { ...previous, type: buffer.reasoning ? 'reasoning' : 'agentMessage',
+      [buffer.field]: buffer.reasoning ? [text] : text };
+    if (!buffer.reasoning) delete item.content;
+    this.#rememberItemSnapshot(buffer.threadId, buffer.turnId ?? fallbackTurnId, item);
+  }
+
+  #flushStreamBuffer(threadId, turnId, itemId) {
+    this.#flushStreamBufferEntry(this.#itemSnapshotKey(threadId, itemId), turnId);
   }
 
   #emitItemMarkers(operation, item, { authoritative = false } = {}) {
@@ -2511,6 +2622,7 @@ export class CodexAppServerService extends EventEmitter {
       }
       this.planItems.clear();
       this.itemSnapshots.clear();
+      this.#clearAllStreamBuffers();
     } finally {
       await this.resetRuntime({ reason: 'thread-released' });
       // resetRuntime always ends with the client detached, so the runtime is
@@ -2565,6 +2677,7 @@ export class CodexAppServerService extends EventEmitter {
       thread.state = 'unloaded';
     }
     this.itemSnapshots.clear();
+    this.#clearAllStreamBuffers();
     this.planItems.clear();
     this.busy = false;
     this.activeOperationId = null;
