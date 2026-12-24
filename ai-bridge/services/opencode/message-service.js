@@ -236,6 +236,11 @@ export function parseOpenCodeEvent(line) {
     return sessionId ? { kind: 'session', sessionId } : { kind: 'other' };
   }
 
+  if (lower === 'reasoning_delta' || lower.includes('reasoning') || lower.includes('think')) {
+    const text = extractTextDelta(event);
+    if (text) return { kind: 'thought', data: text, sessionId };
+  }
+
   if (
     lower === 'text'
     || lower === 'content_delta'
@@ -250,11 +255,6 @@ export function parseOpenCodeEvent(line) {
   ) {
     const text = extractTextDelta(event);
     if (text) return { kind: 'text', data: text, sessionId };
-  }
-
-  if (lower === 'reasoning_delta' || lower.includes('reasoning') || lower.includes('think')) {
-    const text = extractTextDelta(event);
-    if (text) return { kind: 'thought', data: text, sessionId };
   }
 
   if (lower === 'tool_use' || lower === 'tool_call' || lower.includes('tool')) {
@@ -369,7 +369,7 @@ export function createOpenCodeEventDispatcher(sink) {
           sink.toolUse({ id: event.id, name: event.name, input: event.input });
         }
         if (
-          (event.status === 'completed' || event.status === 'error')
+          (event.status === 'completed' || event.status === 'error' || event.status === 'failed')
           && !seenToolResults.has(event.id)
         ) {
           seenToolResults.add(event.id);
