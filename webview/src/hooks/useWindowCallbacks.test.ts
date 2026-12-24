@@ -1224,6 +1224,44 @@ describe('useWindowCallbacks integration', () => {
     expect(window.__minAcceptedUpdateSequence).toBe(7);
   });
 
+  it('replaces a middle window and appends rows while keeping the unchanged suffix', () => {
+    const initial = Array.from({ length: 8 }, (_, index): ClaudeMessage => ({
+      type: index % 2 === 0 ? 'user' : 'assistant',
+      content: `old-${index}`,
+    }));
+    const { opts, buffer } = createOptsWithMessages(initial);
+    renderHook(() => useWindowCallbacks(opts));
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'new-1' },
+      { type: 'user', content: 'appended-8' },
+      { type: 'assistant', content: 'appended-9' },
+    ]), 1, 1, 6, 11));
+
+    expect(buffer.current.map(message => message.content)).toEqual([
+      'old-0', 'new-1', 'old-2', 'old-3', 'old-4', 'old-5', 'old-6', 'old-7',
+      'appended-8', 'appended-9',
+    ]);
+    expect(window.__minAcceptedUpdateSequence).toBe(11);
+  });
+
+  it('drops a range update whose unchanged suffix is missing from the page', () => {
+    const initial = Array.from({ length: 4 }, (_, index): ClaudeMessage => ({
+      type: index % 2 === 0 ? 'user' : 'assistant',
+      content: `old-${index}`,
+    }));
+    const { opts, buffer } = createOptsWithMessages(initial);
+    renderHook(() => useWindowCallbacks(opts));
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'new-1' },
+    ]), 1, 1, 6, 12));
+
+    expect(buffer.current.map(message => message.content)).toEqual([
+      'old-0', 'old-1', 'old-2', 'old-3',
+    ]);
+  });
+
   it('keeps prepended history aligned when patching the backend tail', () => {
     const initial = Array.from({ length: 400 }, (_, index): ClaudeMessage => ({
       type: index % 2 === 0 ? 'user' : 'assistant',

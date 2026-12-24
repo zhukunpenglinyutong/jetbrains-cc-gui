@@ -188,6 +188,47 @@ export const sliceBackendPrefix = (
   return persisted.size ? prefix.filter(row => !isWebviewOnlySteerRow(row) || !persisted.has(row.steerId)) : prefix;
 };
 
+/**
+ * Collect the rows at Java backend indices [startBackendIndex, startBackendIndex + length).
+ *
+ * Range updates keep an unchanged suffix on the page instead of resending the
+ * whole tail. Webview-only steer bubbles consume no backend slot, so they are
+ * carried along with the row that precedes them; any bubbles trailing the
+ * window stay with it. Returns undefined when the page does not hold the whole
+ * window, so the caller drops the update instead of corrupting the transcript.
+ */
+export const sliceBackendWindow = (
+  list: ClaudeMessage[],
+  prependedCount: number,
+  startBackendIndex: number,
+  length: number,
+): ClaudeMessage[] | undefined => {
+  if (length <= 0) return [];
+  const rows: ClaudeMessage[] = [];
+  let index = 0;
+  let collected = 0;
+  let i = prependedCount;
+  for (; i < list.length && collected < length; i += 1) {
+    const row = list[i];
+    if (isWebviewOnlySteerRow(row)) {
+      if (collected > 0) rows.push(row);
+      continue;
+    }
+    if (index >= startBackendIndex) {
+      rows.push(row);
+      collected += 1;
+    }
+    index += 1;
+  }
+  if (collected < length) return undefined;
+  for (; i < list.length; i += 1) {
+    const row = list[i];
+    if (!isWebviewOnlySteerRow(row)) break;
+    rows.push(row);
+  }
+  return rows;
+};
+
 const assistantVisibleText = (message: ClaudeMessage): string => {
   if (typeof message.content === 'string' && message.content) return message.content;
   const raw = parseRawMessage(message.raw) as ClaudeRawMessage | null;

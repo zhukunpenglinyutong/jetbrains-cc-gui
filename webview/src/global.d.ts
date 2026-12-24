@@ -47,6 +47,17 @@ interface Window {
     baseIndex: string | number,
     sequence?: string | number,
   ) => void;
+  /**
+   * Replace a middle window of the conversation and append rows after the
+   * unchanged suffix, without resending the suffix itself.
+   */
+  updateMessageRange?: (
+    json: string,
+    baseIndex: string | number,
+    replacementCount: string | number,
+    suffixLength: string | number,
+    sequence?: string | number,
+  ) => void;
 
   /**
    * Patch a single message UUID without re-sending the full message list.

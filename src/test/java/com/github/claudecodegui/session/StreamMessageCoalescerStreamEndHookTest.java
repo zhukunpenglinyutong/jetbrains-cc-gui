@@ -50,9 +50,12 @@ public class StreamMessageCoalescerStreamEndHookTest {
             StreamMessageCoalescer.MessageTransport transport = StreamMessageCoalescer.selectMessageTransport(
                     StreamMessageCoalescer.copyMessagesForTransport(live), delivered);
 
-            assertTrue(transport.tailUpdate());
-            assertEquals("the earlier raw body belongs in the transported suffix", 1, transport.baseIndex());
-            assertEquals(4, transport.messages().size());
+            assertTrue(transport.rangeUpdate());
+            assertEquals("the earlier raw body belongs in the transported segment", 1, transport.baseIndex());
+            assertEquals(1, transport.replacementCount());
+            assertEquals(2, transport.suffixLength());
+            assertEquals(2, transport.messages().size());
+            assertEquals("next tool batch", transport.messages().get(1).content);
         }
     }
 
@@ -608,9 +611,9 @@ public class StreamMessageCoalescerStreamEndHookTest {
     }
 
     @Test
-    public void replacedMiddleMessageTailsFromTheDivergence() {
-        // An edited/compacted middle message widens the suffix but does not
-        // force a full re-push: everything from the divergence point ships.
+    public void replacedMiddleMessageKeepsItsUnchangedSuffixOnThePage() {
+        // An edited middle message ships only the changed window plus any
+        // appended rows; the unchanged suffix is not resent.
         List<ClaudeSession.Message> previous = messages(400);
         List<ClaudeSession.Message> rebuilt = new ArrayList<>(previous);
         rebuilt.set(10, new ClaudeSession.Message(ClaudeSession.Message.Type.SYSTEM, "summary"));
@@ -618,10 +621,75 @@ public class StreamMessageCoalescerStreamEndHookTest {
         StreamMessageCoalescer.MessageTransport transport =
                 StreamMessageCoalescer.selectMessageTransport(rebuilt, previous);
 
+        assertTrue(transport.rangeUpdate());
+        assertEquals(10, transport.baseIndex());
+        assertEquals(1, transport.replacementCount());
+        assertEquals(389, transport.suffixLength());
+        assertEquals(1, transport.messages().size());
+        assertEquals("summary", transport.messages().get(0).content);
+    }
+
+    @Test
+    public void growingTurnAssistantRowShipsOnlyItsReplacementAndAppendedRows() {
+        // A Claude turn merges every assistant event into one row near the front
+        // of the transcript while tool results append behind it. The divergence
+        // stays at that row, but the trailing tool results are unchanged and must
+        // stay out of the payload.
+        List<ClaudeSession.Message> previous = messages(168);
+        List<ClaudeSession.Message> live = new ArrayList<>(previous);
+        ClaudeSession.Message grown = new ClaudeSession.Message(
+                ClaudeSession.Message.Type.ASSISTANT, "grown during the turn");
+        grown.timestamp = previous.get(1).timestamp;
+        live.set(1, grown);
+        for (int i = 168; i < 170; i++) {
+            live.add(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "tool-result-" + i));
+        }
+
+        StreamMessageCoalescer.MessageTransport transport =
+                StreamMessageCoalescer.selectMessageTransport(live, previous);
+
+        assertTrue(transport.rangeUpdate());
+        assertEquals(1, transport.baseIndex());
+        assertEquals(1, transport.replacementCount());
+        assertEquals(166, transport.suffixLength());
+        assertEquals(3, transport.messages().size());
+        assertEquals("grown during the turn", transport.messages().get(0).content);
+        assertEquals("tool-result-168", transport.messages().get(1).content);
+        assertEquals("tool-result-169", transport.messages().get(2).content);
+    }
+
+    @Test
+    public void changedMiddleAndAppendedRowShareOneRangeUpdate() {
+        List<ClaudeSession.Message> previous = messages(50);
+        List<ClaudeSession.Message> live = new ArrayList<>(previous);
+        live.set(10, new ClaudeSession.Message(ClaudeSession.Message.Type.SYSTEM, "middle"));
+        live.add(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "extra-50"));
+
+        StreamMessageCoalescer.MessageTransport transport =
+                StreamMessageCoalescer.selectMessageTransport(live, previous);
+
+        assertTrue(transport.rangeUpdate());
+        assertEquals(10, transport.baseIndex());
+        assertEquals(1, transport.replacementCount());
+        assertEquals(39, transport.suffixLength());
+        assertEquals(2, transport.messages().size());
+        assertEquals("middle", transport.messages().get(0).content);
+        assertEquals("extra-50", transport.messages().get(1).content);
+    }
+
+    @Test
+    public void changedMiddleAndChangedTailStillUsesTail() {
+        List<ClaudeSession.Message> previous = messages(50);
+        List<ClaudeSession.Message> live = new ArrayList<>(previous);
+        live.set(10, new ClaudeSession.Message(ClaudeSession.Message.Type.SYSTEM, "middle"));
+        live.set(49, new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "rewritten tail"));
+
+        StreamMessageCoalescer.MessageTransport transport =
+                StreamMessageCoalescer.selectMessageTransport(live, previous);
+
         assertTrue(transport.tailUpdate());
         assertEquals(10, transport.baseIndex());
-        assertEquals(390, transport.messages().size());
-        assertEquals("summary", transport.messages().get(0).content);
+        assertEquals(40, transport.messages().size());
     }
 
     @Test
