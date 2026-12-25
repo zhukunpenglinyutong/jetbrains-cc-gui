@@ -11,6 +11,8 @@ import {
 import { perfTimer } from '../../../utils/debug.js';
 import { sendBridgeEvent } from '../../../utils/bridge.js';
 import { BRIDGE_READY_EVENT } from '../../../utils/bridgeStartup.js';
+import { invalidateRecoveryDraft } from '../../../contexts/draftStorage.js';
+import { useRecoveryDraftGuard } from './useAttachmentPersistence.js';
 import { scrollCaretIntoView } from '../utils/scrollCaretIntoView.js';
 
 declare global {
@@ -154,6 +156,7 @@ export function usePasteAndDrop({
     const scope = pasteScopeRef.current;
     return !!scope && (scope.pending > 0 || scope.publication > committedPublicationRef.current);
   }, []);
+  useRecoveryDraftGuard(hasPendingImagePastes);
 
   useLayoutEffect(() => {
     // This state update shares the attachment update's batch; a native submit cannot observe readiness first.
@@ -169,6 +172,7 @@ export function usePasteAndDrop({
     const arrivedAt = Date.now();
     // Capture ownership before FileReader starts, not after its callback or pixel decoding finishes.
     scope.pending++;
+    invalidateRecoveryDraft();
     setIsPreparingImages(true);
     // Start independent reads immediately, but commit their decisions in gesture order.
     // Attach the rejection handler now so a later read cannot reject unobserved while waiting its turn.

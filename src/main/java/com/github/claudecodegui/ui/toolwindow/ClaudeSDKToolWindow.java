@@ -15,6 +15,7 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.SystemInfo;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowFactory;
 import com.intellij.openapi.wm.ToolWindowManager;
@@ -40,6 +41,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Claude SDK chat tool window.
@@ -370,31 +373,12 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             gearActions.add(detachTabAction);
         }
         // Keep recovery in the IDE menu so it still works when the page cannot handle input.
-        gearActions.add(new DumbAwareAction(ClaudeCodeGuiBundle.message("action.reloadChatPage.text")) {
-            @Override
-            public @NotNull ActionUpdateThread getActionUpdateThread() {
-                return ActionUpdateThread.EDT;
-            }
-
-            @Override
-            public void update(@NotNull AnActionEvent event) {
-                ClaudeChatWindow window = selectedWindow();
-                event.getPresentation().setEnabled(window != null && window.canReloadChatPage());
-            }
-
-            @Override
-            public void actionPerformed(@NotNull AnActionEvent event) {
-                ClaudeChatWindow window = selectedWindow();
-                if (window != null) {
-                    window.reloadChatPage();
-                }
-            }
-
-            private ClaudeChatWindow selectedWindow() {
-                Content selected = contentManager.getSelectedContent();
-                return selected == null ? null : contentToWindowMap.get(selected);
-            }
-        });
+        gearActions.add(chatRecoveryAction(contentManager, ClaudeCodeGuiBundle.message("action.reloadChatPage.text"),
+                ClaudeChatWindow::canReloadChatPage, ClaudeChatWindow::reloadChatPage));
+        if (SystemInfo.isWindows) {
+            gearActions.add(chatRecoveryAction(contentManager, ClaudeCodeGuiBundle.message("action.recoverChatInCompatibilityMode.text"),
+                    ClaudeChatWindow::canRecoverChatInCompatibilityMode, ClaudeChatWindow::recoverChatInCompatibilityMode));
+        }
         if (saveAsTemplateAction != null) {
             gearActions.addSeparator();
             gearActions.add(saveAsTemplateAction);
@@ -483,6 +467,30 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         });
 
         updateTabCloseableState(contentManager);
+    }
+
+    private static DumbAwareAction chatRecoveryAction(ContentManager contentManager, String text,
+                                                       Predicate<ClaudeChatWindow> canRecover, Consumer<ClaudeChatWindow> recover) {
+        return new DumbAwareAction(text) {
+            @Override
+            public @NotNull ActionUpdateThread getActionUpdateThread() {
+                return ActionUpdateThread.EDT;
+            }
+
+            @Override
+            public void update(@NotNull AnActionEvent event) {
+                ClaudeChatWindow window = getChatWindowForContent(contentManager.getSelectedContent());
+                event.getPresentation().setEnabled(window != null && canRecover.test(window));
+            }
+
+            @Override
+            public void actionPerformed(@NotNull AnActionEvent event) {
+                ClaudeChatWindow window = getChatWindowForContent(contentManager.getSelectedContent());
+                if (window != null && canRecover.test(window)) {
+                    recover.accept(window);
+                }
+            }
+        };
     }
 
     private void updateTabCloseableState(ContentManager contentManager) {

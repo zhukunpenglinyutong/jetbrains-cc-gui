@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { useTextContent } from './useTextContent.js';
 import { makeQuoteToken } from '../utils/quoteRegistry.js';
 import { useChatInputTextPipeline } from './useChatInputTextPipeline.js';
+import { captureRecoveryAttachments } from './useAttachmentPersistence.js';
 
 describe('useTextContent', () => {
   afterEach(() => {
@@ -195,6 +196,7 @@ describe('useTextContent', () => {
       result.current.handleInput('insertCompositionText');
       result.current.flushPendingInput();
     });
+    expect(captureRecoveryAttachments()).toBeNull();
     expect(onInput).not.toHaveBeenCalled();
     expect(result.current.getTextContent()).toBe('中文');
     act(() => {
@@ -203,6 +205,7 @@ describe('useTextContent', () => {
       result.current.flushPendingInput();
     });
     expect(onInput).toHaveBeenCalledExactlyOnceWith('中文');
+    expect(captureRecoveryAttachments()).not.toBeNull();
     expect(htmlReads).not.toHaveBeenCalled();
   });
 

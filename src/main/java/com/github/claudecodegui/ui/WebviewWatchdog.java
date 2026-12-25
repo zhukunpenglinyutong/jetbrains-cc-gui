@@ -58,6 +58,51 @@ public class WebviewWatchdog {
     private final AtomicInteger startupRecoveryAttempts = new AtomicInteger();
     private final AtomicBoolean startupFailureReported = new AtomicBoolean();
     private volatile Runnable startupFailureHandler = () -> { };
+    private volatile Consumer<FrameRecovery> frameRecoveryHandler;
+    private final FrameProgress frames = new FrameProgress();
+
+    /** Local Windows tabs can replace a frozen native surface independently of the session. */
+    enum FrameRecovery { RELOAD, RECREATE, COMPATIBILITY }
+
+    /** Readiness and timer heartbeats alone do not establish that the replacement can draw. */
+    private static final class FrameProgress {
+        private static final FrameRecovery[] STAGES = FrameRecovery.values();
+        private int attempts;
+        private long previousRaf;
+        private int advances;
+
+        synchronized void resetSamples() {
+            previousRaf = 0;
+            advances = 0;
+        }
+
+        synchronized void observe(long raf) {
+            if (attempts == 0) {
+                return;
+            }
+            // The client initializes raf to Date.now() even if a page never paints.
+            // Require progress across two consecutive heartbeat intervals on this page.
+            advances = previousRaf > 0 && raf > previousRaf ? advances + 1 : 0;
+            previousRaf = raf;
+            if (advances >= 2) {
+                attempts = 0;
+                resetSamples();
+            }
+        }
+
+        synchronized FrameRecovery next() {
+            return attempts < STAGES.length ? STAGES[attempts] : null;
+        }
+
+        synchronized boolean commit(FrameRecovery action) {
+            if (next() != action) {
+                return false;
+            }
+            attempts++;
+            resetSamples();
+            return true;
+        }
+    }
 
     private final JPanel mainPanel;
     private final BooleanSupplier browserAvailableCheck;
@@ -189,6 +234,31 @@ public class WebviewWatchdog {
         this.startupFailureHandler = java.util.Objects.requireNonNull(handler);
     }
 
+    /** Enable bounded frame recovery only on hosts that own a local Windows browser. */
+    void setFrameRecoveryHandler(Consumer<FrameRecovery> handler) {
+        this.frameRecoveryHandler = handler;
+    }
+
+    /** Saving a draft is asynchronous. Recheck the live page before spending a recovery attempt. */
+    boolean commitFrameRecovery(FrameRecovery action) {
+        long now = currentTimeMillis.getAsLong();
+        long timeout = heartbeatTimeoutMs(true, streamActiveCheck.isStreamActive());
+        if (disposedCheck.isDisposed() || !readyCheck.isFrontendReady() || !mainPanel.isShowing()
+                || !observeWindowActivation(now) || !"visible".equals(lastVisibility)
+                || terminatedPage.get() != null || now - lastHeartbeatAtMs > timeout
+                || now - Math.max(lastRafAtMs, rafTrustedSinceMs) <= timeout
+                || !frames.commit(action)) {
+            return false;
+        }
+        LOG.warn("[WebviewWatchdog] Recovering stalled surface. reason=frame_timeout, timeoutMs="
+                + timeout + ", action=" + action + ", " + describeHealth());
+        // Preserve the existing startup escalation if this reload never reaches frontend_ready.
+        stallCount = action == FrameRecovery.RELOAD ? 1 : 0;
+        lastRecoveryAtMs = now;
+        resetTimestamps();
+        return true;
+    }
+
     /**
      * Start the watchdog scheduler.
      */
@@ -253,8 +323,17 @@ public class WebviewWatchdog {
                 if (json.has("visibility")) {
                     lastVisibility = json.get("visibility").getAsString();
                 }
-                observeWindowActivation(now);
+                boolean active = observeWindowActivation(now);
                 lastRafAtMs = effectiveRafAtMs(reportedRafAtMs, wasHidden, now);
+                if (frameRecoveryHandler != null) {
+                    if (active && mainPanel.isShowing() && "visible".equals(lastVisibility)
+                            && readyCheck.isFrontendReady() && json.has("raf") && json.has("ts")
+                            && now - reportedRafAtMs < HEARTBEAT_RESUME_GAP_MS) {
+                        frames.observe(json.get("raf").getAsLong());
+                    } else {
+                        frames.resetSamples();
+                    }
+                }
             }
         } catch (Exception ignored) {
             // Non-JSON heartbeat payload (backward compatibility)
@@ -323,6 +402,7 @@ public class WebviewWatchdog {
      * Reset heartbeat timestamps (e.g., after a recovery action).
      */
     public void resetTimestamps() {
+        frames.resetSamples();
         long now = currentTimeMillis.getAsLong();
         lastHeartbeatAtMs = now;
         lastRafAtMs = now;
@@ -410,6 +490,10 @@ public class WebviewWatchdog {
             return;
         }
 
+        if (frameRecoveryHandler != null && frontendReady && heartbeatAgeMs <= effectiveTimeoutMs
+                && frames.next() == null) {
+            return;
+        }
         scheduleRecoveryCheck();
     }
 
@@ -521,6 +605,15 @@ public class WebviewWatchdog {
             return;
         }
 
+        Consumer<FrameRecovery> frameHandler = frameRecoveryHandler;
+        if (frameHandler != null && exit == null && frontendReady && heartbeatAgeMs <= effectiveTimeoutMs
+                && browserAvailableCheck.getAsBoolean()) {
+            FrameRecovery frameAction = frames.next();
+            if (frameAction != null) {
+                frameHandler.accept(frameAction);
+            }
+            return;
+        }
         stallCount += 1;
         String reason = exit != null ? "renderer_terminated"
                 : heartbeatAgeMs > effectiveTimeoutMs ? "heartbeat_timeout" : "frame_timeout";

@@ -1,7 +1,9 @@
-import { StrictMode, useState } from 'react';
+import { createElement, StrictMode, useState, type ReactNode } from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { Attachment } from '../types.js';
-import { ATTACHMENTS_DRAFT_KEY, useAttachmentPersistence } from './useAttachmentPersistence.js';
+import {
+  ATTACHMENTS_DRAFT_KEY, captureRecoveryAttachments, RecoveredAttachments, useAttachmentPersistence,
+} from './useAttachmentPersistence.js';
 
 const screenshot: Attachment = {
   id: 'screenshot', fileName: 'shot.png', mediaType: 'image/png', data: 'aW1hZ2U=',
@@ -42,6 +44,25 @@ describe('useAttachmentPersistence', () => {
 
     const restored = renderHook(() => useDraft(), { wrapper: StrictMode });
     expect(restored.result.current.attachments).toEqual([screenshot]);
+  });
+
+  it('hands off a live image too large for session storage only to the first replacement editor', () => {
+    const image = { ...screenshot, data: 'a'.repeat(2 * 1024 * 1024 + 1) };
+    const first = renderHook(() => useDraft());
+    act(() => first.result.current.setAttachments([image]));
+    expect(sessionStorage.getItem(ATTACHMENTS_DRAFT_KEY)).toBeNull();
+    const pending = { current: captureRecoveryAttachments() ?? undefined };
+    first.unmount();
+
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(RecoveredAttachments.Provider, { value: pending }, children);
+    const next = renderHook(() => useDraft(), { wrapper });
+    expect(next.result.current.attachments).toEqual([image]);
+    act(() => next.result.current.setAttachments([]));
+    expect(captureRecoveryAttachments()).toEqual([]);
+    next.unmount();
+
+    expect(renderHook(() => useDraft(), { wrapper }).result.current.attachments).toEqual([]);
   });
 
   it.each(['remove', 'submit'] as const)('does not restore a draft after %s', (action) => {

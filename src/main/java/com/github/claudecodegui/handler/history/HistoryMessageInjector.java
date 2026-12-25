@@ -56,6 +56,8 @@ public class HistoryMessageInjector {
 
     private final HandlerContext context;
     private final AtomicLong sessionLoadGeneration = new AtomicLong();
+    // Guarded by sessionLoadGeneration. Pagination does not replace the current conversation.
+    private long codexTransitionGeneration;
     private final CodexHistoryPageIndex codexPageIndex = new CodexHistoryPageIndex();
     private final HistoryTurnDirectory directory;
     private volatile CodexNativeHistoryReader nativeHistoryReader;
@@ -78,6 +80,7 @@ public class HistoryMessageInjector {
     long invalidateCodexHistory() {
         long generation;
         synchronized (sessionLoadGeneration) {
+            finishCodexTransition();
             clearNativeCursor();
             generation = sessionLoadGeneration.incrementAndGet();
         }
@@ -92,7 +95,15 @@ public class HistoryMessageInjector {
     /** Fence in-flight loads without discarding the reader the current session still pages with. */
     void fencePendingCodexLoads() {
         synchronized (sessionLoadGeneration) {
+            finishCodexTransition();
             sessionLoadGeneration.incrementAndGet();
+        }
+    }
+
+    private void finishCodexTransition() {
+        if (codexTransitionGeneration != 0) {
+            context.finishSessionTransition(codexTransitionGeneration);
+            codexTransitionGeneration = 0;
         }
     }
 
@@ -243,14 +254,14 @@ public class HistoryMessageInjector {
         String transitionToken = requestedTransitionToken == null || requestedTransitionToken.isBlank()
                 ? "backend:" + UUID.randomUUID() : requestedTransitionToken;
         ClaudeSession activeSession = this.context.getSession();
-        context.callJavaScript("sessionTransitionStarted", context.escapeJs(sessionId), "", context.escapeJs(transitionToken));
-        CompletableFuture.runAsync(() -> {
+        submitCodexTransition(generation, sessionId, transitionToken, () -> {
             LOG.info("[HistoryHandler] ========== 开始加载 Codex 会话 ==========");
             LOG.info("[HistoryHandler] SessionId: " + sessionId);
 
             try {
                 if (!quiesceForCodexHistory(generation, activeSession, sessionId)
                         .get(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                    publishIfCurrent(generation, this::finishCodexTransition);
                     return;
                 }
                 CodexHistoryReader codexReader = new CodexHistoryReader();
@@ -281,12 +292,14 @@ public class HistoryMessageInjector {
                     beginCodexPage(transfer);
                     sendCodexPage(transfer, page);
 
+                    finishCodexTransition();
                     notifyHistoryLoadComplete(generation, transitionToken);
                 });
 
                 LOG.info("[HistoryHandler] ========== Codex 会话加载完成 ==========");
 
-            } catch (Exception e) {
+            } catch (Exception | LinkageError e) {
+                publishIfCurrent(generation, this::finishCodexTransition);
                 if (generation != sessionLoadGeneration.get()) {
                     LOG.info("[HistoryHandler] Ignoring stale Codex session load failure: " + sessionId);
                     return;
@@ -299,7 +312,23 @@ public class HistoryMessageInjector {
                             context.escapeJs(transitionToken));
                 }));
             }
-        }, CodexSDKBridge.codexControlExecutor());
+        });
+    }
+
+    private void submitCodexTransition(long generation, String sessionId, String transitionToken, Runnable load) {
+        synchronized (sessionLoadGeneration) {
+            if (generation != sessionLoadGeneration.get()) {
+                return;
+            }
+            codexTransitionGeneration = context.beginSessionTransition();
+            try {
+                context.callJavaScript("sessionTransitionStarted", context.escapeJs(sessionId), "", context.escapeJs(transitionToken));
+                CompletableFuture.runAsync(load, CodexSDKBridge.codexControlExecutor());
+            } catch (RuntimeException | LinkageError error) {
+                finishCodexTransition();
+                throw error;
+            }
+        }
     }
 
     /** A queued load must never stop the session installed by a newer selection. */

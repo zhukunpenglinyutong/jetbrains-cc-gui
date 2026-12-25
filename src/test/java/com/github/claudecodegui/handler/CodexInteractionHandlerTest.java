@@ -23,6 +23,45 @@ import static org.junit.Assert.assertTrue;
 /** Checks that controls share the frontend's rule of waiting behind live sends. */
 public class CodexInteractionHandlerTest {
     @Test
+    public void recoveryOnlyReplaysThePendingPlanIdentityToItsOwnThread() throws Exception {
+        CompletableFuture<JsonObject> terminal = new CompletableFuture<>();
+        AtomicInteger starts = new AtomicInteger();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public CompletableFuture<JsonObject> executeCodexPlan(String channelId, String cwd, String threadId,
+                    String planItemId, String planText, String mode) {
+                starts.incrementAndGet();
+                return terminal;
+            }
+        };
+        RecordingJs callbacks = new RecordingJs();
+        HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        session.setProvider("codex");
+        session.setSessionInfo("root", "/fixture");
+        context.setSession(session);
+        CodexInteractionHandler handler = new CodexInteractionHandler(context);
+        handler.handle("execute_codex_plan",
+                "{\"requestId\":\"req\",\"threadId\":\"root\",\"planItemId\":\"item\",\"planText\":\"Do it\"}");
+        handler.replayPendingPlan();
+        JsonObject replay = callbacks.results.remove();
+        assertEquals("codex_plan_in_progress", replay.get("requestType").getAsString());
+        assertEquals("req", replay.get("requestId").getAsString());
+        assertEquals("root", replay.get("threadId").getAsString());
+        assertFalse(replay.has("planText"));
+        session.setSessionInfo("other", "/fixture");
+        handler.replayPendingPlan();
+        assertTrue(callbacks.results.isEmpty());
+        terminal.complete(new JsonObject());
+        JsonObject completed = callbacks.results.poll(5, TimeUnit.SECONDS);
+        assertNotNull(completed);
+        assertEquals("execute_codex_plan", completed.get("requestType").getAsString());
+        handler.replayPendingPlan();
+        assertTrue(callbacks.results.isEmpty());
+        assertEquals(1, starts.get());
+    }
+
+    @Test
     public void settingsFailuresAlwaysReachThePageForBothSettingsEntryPoints() throws Exception {
         for (String type : new String[]{"codex_update_settings", "set_codex_approval_preset"}) {
             CodexSDKBridge bridge = new CodexSDKBridge() {

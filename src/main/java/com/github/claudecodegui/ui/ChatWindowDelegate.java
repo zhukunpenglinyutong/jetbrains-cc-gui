@@ -215,6 +215,7 @@ public class ChatWindowDelegate {
     private com.github.claudecodegui.handler.SettingsHandler settingsHandler;
     private volatile ClipboardHandler clipboardHandler;
     private QueueRecoveryHandler queueRecoveryHandler;
+    private CodexInteractionHandler codexInteractionHandler;
 
     public ChatWindowDelegate(DelegateHost host) {
         this(host, runnable -> ApplicationManager.getApplication().invokeLater(runnable));
@@ -708,7 +709,8 @@ public class ChatWindowDelegate {
         this.clipboardHandler = new ClipboardHandler(handlerContext);
         messageDispatcher.registerHandler(this.clipboardHandler);
         messageDispatcher.registerHandler(new NodeProcessHandler(handlerContext));
-        messageDispatcher.registerHandler(new CodexInteractionHandler(handlerContext));
+        this.codexInteractionHandler = new CodexInteractionHandler(handlerContext);
+        messageDispatcher.registerHandler(this.codexInteractionHandler);
         messageDispatcher.registerHandler(new CodexNativeDataHandler(handlerContext));
         messageDispatcher.registerHandler(new CodexWorkspaceDiffHandler(handlerContext));
 
@@ -1043,6 +1045,9 @@ public class ChatWindowDelegate {
         host.getPermissionHandler().replayPendingDialogsToWebview();
         this.replayCurrentSessionStateToFrontend(false);
         if (runtimeRecovery) {
+            if (codexInteractionHandler != null) {
+                codexInteractionHandler.replayPendingPlan();
+            }
             refreshFrontendDerivedState();
         }
         host.persistTabSessionState();

@@ -16,6 +16,22 @@ import static org.junit.Assert.assertTrue;
 public class HtmlLoaderTest {
 
     @Test
+    public void draftHandoffTokenRequiresAnOwningWindowAndPrecedesTheBundle() {
+        HtmlLoader loader = new HtmlLoader(HtmlLoaderTest.class);
+        String html = "<html><head><script src=\"main.js\"></script></head></html>";
+        var token = java.util.UUID.randomUUID();
+        String injected = loader.injectInitialPageState(html, "claude", "", List.of(), null, null,
+                null, "project:window", token);
+        String ticket = "window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = '" + token + "';";
+        assertTrue(injected.indexOf(ticket) > injected.indexOf("project:window"));
+        assertTrue(injected.indexOf(ticket) < injected.indexOf("main.js"));
+        assertFalse(loader.injectInitialPageState(html, "claude", "", List.of(), null, null,
+                null, null, token).contains(ticket));
+        assertFalse(loader.injectInitialPageState(html, "claude", "", List.of(), "project:other")
+                .contains("__CCGUI_RECOVERY_DRAFT_TOKEN__"));
+    }
+
+    @Test
     public void initialNativePreferencesPreserveFalseAndDefaultEffortBeforeBundle() {
         HtmlLoader loader = new HtmlLoader(HtmlLoaderTest.class);
         String html = "<html><head><script src=\"main.js\"></script></head><body></body></html>";

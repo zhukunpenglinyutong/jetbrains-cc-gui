@@ -758,6 +758,92 @@ test('client drafts survive offline edits, reload, and a replacement page withou
   await expect(input).toBeEmpty();
 });
 
+test('frame recovery cancels while a screenshot or IME composition is pending', async ({ page }) => {
+  await page.addInitScript(() => { window.__CCGUI_DRAFT_CACHE_KEY__ = 'busy-editor'; });
+  await page.reload();
+  const input = page.locator('.input-editable');
+  await input.fill('draft');
+  const prepare = () => page.evaluate(async () => {
+    const token = crypto.randomUUID();
+    await window.__ccguiPrepareRecoveryDraft!(token, true);
+    return (window as InputTestWindow).__bridgeMessages.filter(message => message.endsWith(':' + token))
+      .map(message => message.split(':')[0]);
+  });
+
+  const requestId = await requestScreenshot(page);
+  expect(await prepare()).toEqual(['recovery_draft_cancelled']);
+  await deliverScreenshot(page, requestId);
+  expect(await prepare()).toEqual(['recovery_draft_ready']);
+  await input.dispatchEvent('compositionstart');
+  expect(await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('recovery_draft_')).map(message => message.split(':')[0])))
+    .toEqual(['recovery_draft_cancelled', 'recovery_draft_ready', 'recovery_draft_cancelled']);
+  expect(await prepare()).toEqual(['recovery_draft_cancelled']);
+  await input.dispatchEvent('compositionend');
+
+  expect(await prepare()).toEqual(['recovery_draft_ready']);
+  await page.reload();
+  await expect(input).toHaveText('draft');
+  await expect(page.locator('.attachment-item')).toHaveCount(1);
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('frame recovery keeps the latest draft and screenshot with the running chat', async ({ page, context }) => {
+  const checkNoTaskActions = async (target: Page) => {
+    expect(await target.evaluate(() => (window as InputTestWindow).__bridgeMessages
+      .filter(message => /^(send_message(_with_attachments)?|interrupt_session|create_new_session):/.test(message)))).toEqual([]);
+  };
+  const prepare = async (text: string, reload: boolean) => {
+    const token = await page.locator('.input-editable').evaluate((editable, args) => {
+      const token = crypto.randomUUID();
+      window.requestAnimationFrame = () => 0;
+      editable.textContent = args.text;
+      editable.dispatchEvent(new InputEvent('input', { inputType: 'insertText', bubbles: true }));
+      // Capture before either input debounce can run, with no animation frames available.
+      void window.__ccguiPrepareRecoveryDraft!(token, args.reload);
+      return token;
+    }, { text, reload });
+    await expect.poll(() => page.evaluate(() => (window as InputTestWindow).__bridgeMessages))
+      .toContain('recovery_draft_ready:' + token);
+    await checkNoTaskActions(page);
+    return token;
+  };
+  const replay = (target: Page) => target.evaluate(() => {
+    window.setSessionId!('running-chat');
+    window.updateMessages!(JSON.stringify([{ type: 'user', content: 'previous turn' }]));
+    window.showLoading!('true');
+  });
+  await page.addInitScript(() => { window.__CCGUI_DRAFT_CACHE_KEY__ = 'tab-a'; });
+  await page.reload();
+  await expect(page.locator('.input-editable')).toBeVisible();
+  await replay(page);
+  await deliverScreenshot(page, await requestScreenshot(page));
+  await prepare('unsent before reload', true);
+  await page.reload();
+  await expect(page.locator('.input-editable')).toHaveText('unsent before reload');
+  await replay(page);
+  await expect(page.locator('.attachment-item')).toHaveCount(1);
+  const token = await prepare('最新输入 before rebuild', false);
+  await page.close();
+
+  for (const key of ['tab-b', 'tab-a']) {
+    const replacement = await context.newPage();
+    await replacement.addInitScript(({ key, token }) => {
+      window.__CCGUI_DRAFT_CACHE_KEY__ = key;
+      window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    }, { key, token });
+    await openChat(replacement);
+    if (key === 'tab-a') {
+      await replay(replacement);
+      await expect(replacement.locator('.message.user')).toContainText('previous turn');
+    }
+    await expect(replacement.locator('.input-editable')).toHaveText(key === 'tab-a' ? '最新输入 before rebuild' : '');
+    await expect(replacement.locator('.attachment-item')).toHaveCount(key === 'tab-a' ? 1 : 0);
+    await checkNoTaskActions(replacement);
+    await replacement.close();
+  }
+});
+
 test('denied client draft storage does not prevent typing or sending', async ({ page }) => {
   await page.addInitScript(() => {
     window.__CCGUI_DRAFT_CACHE_KEY__ = 'storage-denied';
@@ -1648,6 +1734,23 @@ test('Codex history restores the reported command beside its independent clock r
     await expect(page.locator('.messages-container')).toContainText('2026-10-04 06:32:46 UTC');
   }
   await page.screenshot({ path: `../.workflow/clock-command-${testInfo.project.name}.png` });
+});
+
+test('frame recovery restores the stop button for a pending Codex plan without resubmitting', async ({ page }) => {
+  await switchToCodex(page);
+  await page.evaluate(() => {
+    window.setSessionId?.('running-plan');
+    window.onCodexInteractionResponse?.(JSON.stringify({
+      requestType: 'codex_plan_in_progress', threadId: 'running-plan', requestId: 'plan-1',
+    }));
+  });
+  await expect(page.locator('.stop-button')).toBeVisible();
+  expect(await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('execute_codex_plan:')))).toEqual([]);
+  await page.evaluate(() => window.onCodexInteractionResponse?.(JSON.stringify({
+    requestType: 'execute_codex_plan', threadId: 'running-plan', requestId: 'plan-1', success: true,
+  })));
+  await expect(page.locator('.stop-button')).toHaveCount(0);
 });
 
 test('Codex plan execution replies follow their submitted request across chats', async ({ page }) => {

@@ -115,9 +115,9 @@ public class SessionLifecycleManager {
     public void createNewSession(String transitionToken, String targetProvider) {
         LOG.info("Creating new session...");
 
+        ClaudeSession defaultSession = createDefaultSession();
         Transition transition = beginTransition(transitionToken, "");
         ClaudeSession oldSession = transition.previous();
-        ClaudeSession defaultSession = createDefaultSession();
         String previousPermissionMode = (oldSession != null) ? oldSession.getPermissionMode() : defaultSession.getPermissionMode();
         String previousProvider = (oldSession != null) ? oldSession.getProvider() : defaultSession.getProvider();
         String previousModel = (oldSession != null) ? oldSession.getModel() : defaultSession.getModel();
@@ -313,7 +313,9 @@ public class SessionLifecycleManager {
             }
             newSession.setSessionInfo(sessionId, workingDir, transition.token());
 
-            newSession.loadFromServer().thenRun(() -> ApplicationManager.getApplication().invokeLater(() -> {
+            newSession.loadFromServer().whenComplete((result, error) ->
+                    host.getHandlerContext().finishSessionTransition(transition.generation()))
+                    .thenRun(() -> ApplicationManager.getApplication().invokeLater(() -> {
                 // loadFromServer only enqueues updateMessages through the coalescer; if we
                 // call historyLoadComplete immediately the frontend releases the transition
                 // guard before the snapshot arrives (or a reordered clearMessages can wipe a
@@ -339,17 +341,25 @@ public class SessionLifecycleManager {
         synchronized (transitionLock) {
             String token = requestedToken == null || requestedToken.isBlank()
                     ? "backend:" + java.util.UUID.randomUUID() : requestedToken;
-            Transition transition = new Transition(++transitionGeneration, token, host.getSession());
-            host.invalidatePendingHistoryLoads();
-            host.callJavaScript("sessionTransitionStarted", JsUtils.escapeJs(targetSessionId), "", JsUtils.escapeJs(token));
-            return transition;
+            transitionGeneration = host.getHandlerContext().beginSessionTransition();
+            Transition transition = new Transition(transitionGeneration, token, host.getSession());
+            try {
+                host.invalidatePendingHistoryLoads();
+                host.callJavaScript("sessionTransitionStarted", JsUtils.escapeJs(targetSessionId), "", JsUtils.escapeJs(token));
+                return transition;
+            } catch (RuntimeException | LinkageError error) {
+                host.getHandlerContext().finishSessionTransition(transition.generation());
+                throw error;
+            }
         }
     }
 
     /** A provider-specific history loader supersedes any pending session replacement. */
     public void invalidatePendingTransition() {
         synchronized (transitionLock) {
-            transitionGeneration++;
+            long previous = transitionGeneration;
+            transitionGeneration = 0;
+            host.getHandlerContext().finishSessionTransition(previous);
         }
     }
 
@@ -360,8 +370,12 @@ public class SessionLifecycleManager {
 
     private CompletableFuture<Void> interruptTransition(Transition transition) {
         synchronized (transitionLock) {
-            return isCurrentTransition(transition) && transition.previous() != null
-                    ? transition.previous().interrupt() : CompletableFuture.completedFuture(null);
+            try {
+                return isCurrentTransition(transition) && transition.previous() != null
+                        ? transition.previous().interrupt() : CompletableFuture.completedFuture(null);
+            } catch (RuntimeException | LinkageError error) {
+                return CompletableFuture.failedFuture(error);
+            }
         }
     }
 
@@ -376,6 +390,7 @@ public class SessionLifecycleManager {
     private void commitTransition(Transition transition, LongConsumer replacement) {
         synchronized (transitionLock) {
             if (!isCurrentTransition(transition) || host.getSession() != transition.previous()) {
+                host.getHandlerContext().finishSessionTransition(transition.generation());
                 return;
             }
             host.invalidateSessionCallbacks();
@@ -392,6 +407,9 @@ public class SessionLifecycleManager {
 
     /** Release a refused transition with a fresh old-session snapshot, without discarding its binding. */
     private void reportTransitionFailure(Transition transition, String error) {
+        // The coalescer can park a callback until the next page is ready. Release the
+        // native binding here so a parked snapshot cannot itself prevent recovery.
+        host.getHandlerContext().finishSessionTransition(transition.generation());
         ApplicationManager.getApplication().invokeLater(() -> {
             if (!isCurrentTransition(transition)) {
                 return;
@@ -682,6 +700,7 @@ public class SessionLifecycleManager {
             host.pushCurrentTabStateToFrontend();
         }
         acceptTransition(transition, clearBarrierSeq);
+        host.getHandlerContext().finishSessionTransition(transition.generation());
         LOG.info(successLogPrefix + workingDirectory + ", epoch=" + newSession.getRuntimeSessionEpoch());
         fetchSlashCommandsOnStartup(false);
 

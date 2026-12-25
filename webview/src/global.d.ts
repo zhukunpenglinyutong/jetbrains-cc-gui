@@ -11,6 +11,8 @@ interface Window {
   /** Legacy windowed-JCEF repaint requested after its IntelliJ content tab is activated. */
   onTabActivated?: (remote?: boolean | string) => void;
   __CCGUI_DRAFT_CACHE_KEY__?: string;
+  __CCGUI_RECOVERY_DRAFT_TOKEN__?: string;
+  __ccguiPrepareRecoveryDraft?: (token: string, reload?: boolean) => Promise<void>;
   /** Java's open chat windows; deletes persisted drafts of closed windows in the same scope. */
   pruneClosedDrafts?: (json: string) => void;
 

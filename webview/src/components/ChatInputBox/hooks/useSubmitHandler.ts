@@ -10,6 +10,7 @@ import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
 import { hasNativeSideQuestionCommand } from '../providers/slashCommandProvider';
 import { getSideQuestionBinding } from '../../../utils/sideQuestionStore';
 import { isLocalSideQuestionCommand } from '../../../utils/sideQuestion';
+import { FLUSH_RECOVERY_DRAFT, invalidateRecoveryDraft } from '../../../contexts/draftStorage';
 
 interface CompletionLike {
   close: () => void;
@@ -87,8 +88,7 @@ export function useSubmitHandler({
   addToast,
   t,
 }: UseSubmitHandlerOptions) {
-  // Input clearing is deferred, so a second press inside that window would read
-  // the same still-present text and send it twice; trip this until it fires.
+  // The send is deferred. Block a second press until the first handoff fires.
   const submittingRef = useRef(false);
   // A turn may start between the keypress and the delayed handoff.
   const latestSubmit = useRef(onSubmit);
@@ -230,9 +230,15 @@ export function useSubmitHandler({
     // pass first, or a session switch would swallow the typed input and draft.
     if (submittingRef.current) return;
     submittingRef.current = true;
+    invalidateRecoveryDraft();
     const transcript = getTranscriptIdentity();
     if (!reviews) clearSubmittedDraft();
+
+    // The delayed send can outlive this editor. Protect it even if the user switches views.
+    const guardRecovery = (event: Event) => event.preventDefault();
+    window.addEventListener(FLUSH_RECOVERY_DRAFT, guardRecovery);
     setTimeout(() => {
+      window.removeEventListener(FLUSH_RECOVERY_DRAFT, guardRecovery);
       submittingRef.current = false;
       // A matching clear retires this send along with the old queue; only its text
       // returns to the input. If cleanup is still pending, keep it with the old queue.

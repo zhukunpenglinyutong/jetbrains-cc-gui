@@ -497,6 +497,9 @@ final class WebviewEventQueue<T> {
         // at every level, including the recovery overflow ceiling.
         classes.put("onSteerReceipt", EnumSet.of(
                 EventClass.CRITICAL, EventClass.LIFECYCLE, EventClass.UNLOSSABLE));
+        // A replayed plan stays busy until its matching control reply, even without a stream.
+        classes.put("onCodexInteractionResponse", EnumSet.of(
+                EventClass.CRITICAL, EventClass.LIFECYCLE, EventClass.UNLOSSABLE));
         classes.put("onClaudeFollowUpActivity", EnumSet.of(EventClass.CRITICAL, EventClass.LIFECYCLE));
         // A page is meaningful only when every slice arrives. Keep its slices
         // together under backpressure, then drain them within the script limit.

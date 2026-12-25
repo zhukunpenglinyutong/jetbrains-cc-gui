@@ -148,6 +148,43 @@ public class SessionLifecycleQuiescenceTest {
     }
 
     @Test
+    public void recoveryWaitsForTheLatestSessionBindingEvenWhenAnEarlierStopFails() {
+        try (Host host = new Host()) {
+            SessionLifecycleManager manager = manager(host);
+            host.secondStop = new CompletableFuture<>();
+            long before = host.context.getSessionTransitionGeneration();
+            manager.createNewSession("first");
+            assertTrue(host.context.isSessionTransitionPending());
+            manager.createNewSession("second", "codex");
+            long replacement = host.context.getSessionTransitionGeneration();
+            assertTrue(replacement > before);
+            host.stopped.completeExceptionally(new IllegalStateException("Earlier stop failed"));
+            assertTrue(host.context.isSessionTransitionPending());
+            assertEquals(replacement, host.context.getSessionTransitionGeneration());
+            host.secondStop.complete(null);
+            assertFalse(host.context.isSessionTransitionPending());
+            assertEquals("codex", host.session.getProvider());
+            assertEquals("second", host.lastClearToken);
+        }
+    }
+
+    @Test
+    public void synchronousStopFailureDoesNotDisableRecovery() throws Exception {
+        try (Host host = new Host()) {
+            host.session = new ClaudeSession(null, null, null, null) {
+                @Override public CompletableFuture<Void> interrupt() {
+                    throw new IllegalStateException("Stop rejected before scheduling");
+                }
+            };
+            host.context.setSession(host.session);
+            manager(host).createNewSession("refused");
+            assertTrue(host.failure.await(5, TimeUnit.SECONDS));
+            assertFalse(host.context.isSessionTransitionPending());
+            assertFalse(host.events.contains("clearMessages"));
+        }
+    }
+
+    @Test
     public void providerChangeAppliesOnlyToTheAcceptedReplacementAndExternalSelectionFencesPendingWork() {
         try (Host host = new Host()) {
             SessionLifecycleManager manager = manager(host);
@@ -162,6 +199,7 @@ public class SessionLifecycleQuiescenceTest {
             ClaudeSession original = host.session;
             manager.createNewSession("superseded-by-codex-history");
             manager.invalidatePendingTransition();
+            assertFalse(host.context.isSessionTransitionPending());
             host.stopped.complete(null);
             assertSame(original, host.session);
             assertFalse(host.events.contains("clearMessages"));
@@ -179,6 +217,7 @@ public class SessionLifecycleQuiescenceTest {
                 host.stopped.completeExceptionally(new IllegalStateException("Native cleanup is still pending"));
 
                 assertTrue(host.failure.await(5, TimeUnit.SECONDS));
+                assertFalse(host.context.isSessionTransitionPending());
                 assertSame(previous, host.session);
                 assertEquals("previous-session", host.session.getSessionId());
                 assertFalse(host.invalidated);

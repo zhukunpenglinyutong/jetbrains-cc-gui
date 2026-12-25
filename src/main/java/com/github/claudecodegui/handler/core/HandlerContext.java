@@ -52,6 +52,31 @@ public class HandlerContext {
     private volatile String currentModel = DEFAULT_MODEL;
     private volatile String currentProvider = DEFAULT_PROVIDER;
     private volatile boolean disposed = false;
+    private volatile long sessionTransitionGeneration;
+    private volatile boolean sessionTransitionPending;
+
+    /** Both the session manager and in-place Codex thread switches own this tab's binding. */
+    public synchronized long beginSessionTransition() {
+        sessionTransitionPending = true;
+        return ++sessionTransitionGeneration;
+    }
+
+    /** A delayed stop or history read must never release a newer selection. */
+    public synchronized void finishSessionTransition(long generation) {
+        if (sessionTransitionGeneration == generation) {
+            sessionTransitionPending = false;
+        }
+    }
+
+    /** Recovery must keep the page that owns the pending selection and its callbacks. */
+    public boolean isSessionTransitionPending() {
+        return sessionTransitionPending;
+    }
+
+    /** Detect even a rejected selection that started and finished during a draft handoff. */
+    public long getSessionTransitionGeneration() {
+        return sessionTransitionGeneration;
+    }
 
     /**
      * JavaScript callback interface.
