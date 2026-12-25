@@ -266,7 +266,16 @@
   animation: none;
 }
 
-.provider-dropdown [role="menuitemradio"]:focus-visible {
+.provider-quota-retry {
+  width: 100%;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--dropdown-border);
+}
+
+.provider-dropdown [role="menuitemradio"]:focus-visible,
+.provider-quota-retry:focus-visible {
   outline: 1px solid var(--accent-color);
   outline-offset: -1px;
   background: var(--dropdown-hover);

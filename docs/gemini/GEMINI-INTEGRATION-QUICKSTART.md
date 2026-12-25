@@ -158,44 +158,48 @@ The plugin does not install or configure the Gemini CLI.
 
 ## Subscription Quota
 
-Open the chat toolbar's provider menu and hover over **Antigravity CLI** to open
-the quota panel. Hover waits briefly before starting the CLI query, so moving
-away before the delay expires cancels it. Keyboard focus on the provider row
-opens the panel immediately. The panel shows the remaining percentage and local
-reset time for each available Gemini, Gemini Argon, and shared Claude/GPT window.
-Use Right Arrow to focus the panel and Left Arrow to return to the provider row.
-The selected chat model does not filter this account-wide view. Missing windows,
-out-of-range fractions, and invalid or already-passed reset times (an unused
-window reports the Unix epoch) are not shown. 0% is distinct
-from a nonzero remainder below 1%.
+Open the chat toolbar’s provider menu and hover over **Antigravity CLI** to
+see the remaining quota and local reset times for Gemini, Gemini Argon, and
+shared Claude/GPT windows. Moving past the row quickly cancels the request.
+Keyboard focus opens the panel immediately. Press Right Arrow to enter the
+panel and Left Arrow to return to the provider row. The selected model does
+not filter this account-wide view. Missing windows and out-of-range fractions
+are omitted. The panel distinguishes an empty window from a nonzero balance
+below 1% and hides invalid or past reset times.
 
-The context bar in an Antigravity chat shows the same data reduced to the
-selected model's billing family: remaining becomes used (100 − remaining), and
-the 5h window binds the compact bar when the CLI reports it. The context bar
-queries when you select Antigravity and refreshes every 120 seconds while it is
-active. After the first reading, a failed refresh shows "unavailable" until a
-usable reading returns.
+The context bar shows the selected model’s billing family and prefers the
+five-hour window. It requests a reading when you enter an Antigravity chat and
+when a turn finishes. Hidden chats defer their reads. Neither the bar nor the
+menu polls on a timer. At a window’s reset time, the webview removes the
+expired reading locally without running the CLI.
 
-The AI Bridge runs `agy --print /usage --output-format json` in the same native
-or WSL runtime used for chat, reusing the chat CLI lookup (including explicit
-`GEMINI_BIN` / `GEMINI_PATH` / `GEMINI_CLI_PATH` overrides and the native Windows
-standalone directory `%LOCALAPPDATA%\agy\bin`). The version check and `/usage`
-use the same executable and child environment. As in CC Switch's CLI path,
-the probe removes `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` from that
-child environment so it queries the official CLI login rather than an API-key
-endpoint. It does not read Google tokens, directly call Google's quota endpoints,
-or change accounts. Builds below 1.1.11, prereleases and unverifiable versions
-are blocked because an old build can interpret `/usage` as a model prompt. If
-an otherwise qualified launcher actually reports a model turn instead of a
-structured `usage` result, automatic probes are paused for ten minutes.
+Quota queries require a stable Antigravity CLI version of **1.5.22 or later**.
+This requirement applies only to quota. The bridge checks the launcher version
+and runs [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)
+in the same native or WSL runtime as chat. Both commands use the same executable
+and environment, including the usual `GEMINI_BIN`, `GEMINI_PATH` and
+`GEMINI_CLI_PATH` overrides. Native Windows discovery also searches
+`%LOCALAPPDATA%\agy\bin`. The probe removes `GEMINI_API_KEY` and
+`GOOGLE_GEMINI_BASE_URL` from the child environment to query the CLI login.
+The plugin never falls back to `--print /usage`, which can start browser
+sign-in when silent authentication fails. It does not read Google tokens,
+contact quota endpoints directly, or delete the CLI’s logs.
 
-The provider menu queries on open; the context bar polls every 120 seconds
-during Antigravity chats. Both go through one shared reader: concurrent
-requests share one in-flight probe without blocking extra worker threads, a
-successful snapshot can be reused for 30 seconds with its original update
-time, and the ten-minute pause after a legacy model turn applies to every
-consumer. If a refresh fails, the previous snapshot is not presented as
-current.
+Within one IDE process, requests using the same Node runtime share an
+in-flight probe. Successful results retain their original timestamp for up to
+two minutes or until the first reset. On failure the bar stops showing the
+previous balance.
+
+- If authentication is required, automatic checks pause. Sign in to agy in a
+  terminal, then select **Retry** in the quota panel. Opening the panel alone
+  cannot clear this pause.
+- After a timeout or query failure, the next automatic check must wait 5, 15,
+  30, then at most 60 minutes. A successful query clears the delay. Expiration
+  alone never starts a process.
+- Missing or unsupported launchers and empty results are cached for ten
+  minutes. **Retry** bypasses a failure delay unless a launcher mistakenly
+  executed a model turn. In that case the ten-minute pause also applies to
+  manual retries.
 
 ## Compaction
 

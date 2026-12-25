@@ -2050,8 +2050,10 @@
       "cliMissing": "Install Antigravity CLI (agy) to view quota.",
       "cliOutdated": "Antigravity CLI {{version}} or later is required. Run agy update.",
       "noQuota": "No quota returned. Check which account is signed in to agy.",
-      "timeout": "Quota query timed out. Reopen this panel to try again.",
-      "queryFailed": "Could not fetch quota. Reopen this panel to try again.",
+      "authRequired": "Sign in to agy, then retry. Automatic quota checks are paused.",
+      "timeout": "Quota query timed out.",
+      "queryFailed": "Could not fetch quota. Check your connection.",
+      "retry": "Retry",
       "buckets": {
         "gemini-5h": "Gemini · 5 hours",
         "gemini-weekly": "Gemini · Weekly",

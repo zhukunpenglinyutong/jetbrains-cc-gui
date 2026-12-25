@@ -2054,8 +2054,10 @@
       "cliMissing": "请安装 Antigravity CLI（agy）后查看额度。",
       "cliOutdated": "需要 Antigravity CLI {{version}} 或更高版本，请运行 agy update。",
       "noQuota": "未返回额度，请检查 agy 当前登录的账号。",
-      "timeout": "查询额度超时，重新打开此面板可重试。",
-      "queryFailed": "无法获取额度，重新打开此面板可重试。",
+      "authRequired": "已暂停自动查询额度。请先登录 agy，再重试。",
+      "timeout": "查询额度超时。",
+      "queryFailed": "无法获取额度，请检查网络连接。",
+      "retry": "重试",
       "buckets": {
         "gemini-5h": "Gemini · 5 小时",
         "gemini-weekly": "Gemini · 每周",

@@ -32,16 +32,17 @@ import java.util.function.Supplier;
 /** Reads Antigravity subscription quota through the locally signed-in CLI. */
 public final class GeminiPlanUsageService {
 
-    static final long CACHE_TTL_MS = 30_000L;
-    static final long FAILURE_TTL_MS = 3_000L;
+    static final long CACHE_TTL_MS = 2 * 60_000L;
     static final long UNSUPPORTED_TTL_MS = 10 * 60_000L;
-    // Includes CLI discovery, version verification and cold WSL startup in addition to /usage.
+    private static final List<Integer> BACKOFF_MINUTES = List.of(5, 15, 30, 60);
+    // Includes CLI discovery, version verification and cold WSL startup in addition to agy usage.
     private static final int BRIDGE_TIMEOUT_SECONDS = 50;
     private static final int MAX_OUTPUT_BYTES = 256 * 1024;
     private static final String SCRIPT = "services/gemini/quota-probe.js";
     private static final List<String> BUCKET_ORDER = List.of(
             "gemini-5h", "gemini-weekly", "gemini-argon-wtu-weekly", "3p-5h", "3p-weekly");
-    private static final List<String> REASONS = List.of("cli_missing", "cli_outdated", "no_quota", "timeout", "query_failed");
+    private static final List<String> REASONS = List.of(
+            "cli_missing", "cli_outdated", "no_quota", "auth_required", "timeout", "query_failed");
     private static final Logger LOG = Logger.getInstance(GeminiPlanUsageService.class);
     private static final QuotaReader READER = new QuotaReader(
             () -> NodeDetector.getInstance().getCachedNodePath(), GeminiPlanUsageService::runBridgeProbe, System::currentTimeMillis,
@@ -50,9 +51,9 @@ public final class GeminiPlanUsageService {
     private GeminiPlanUsageService() {
     }
 
-    /** Requests an account-wide quota snapshot without blocking the caller. */
-    public static CompletableFuture<JsonObject> requestPlanUsage() {
-        return READER.fetch();
+    /** Only a user-initiated retry may bypass the failure cache. */
+    public static CompletableFuture<JsonObject> requestPlanUsage(boolean manualRetry) {
+        return READER.fetch(manualRetry);
     }
 
     static final class QuotaReader {
@@ -71,15 +72,23 @@ public final class GeminiPlanUsageService {
         }
 
         CompletableFuture<JsonObject> fetch() {
+            return this.fetch(false);
+        }
+
+        CompletableFuture<JsonObject> fetch(boolean manualRetry) {
             PendingQuota request;
             synchronized (this) {
                 String node = this.runtime.get();
-                // A native Windows result must not be reused after switching the bridge to WSL.
-                if (this.cached != null && Objects.equals(this.cached.node(), node) && this.clock.getAsLong() < this.cached.expiresAt()) {
-                    return CompletableFuture.completedFuture(this.cached.payload().deepCopy());
+                // Quota and retry state both belong to the active native or WSL runtime.
+                if (this.cached != null && !Objects.equals(this.cached.node(), node)) {
+                    this.cached = null;
                 }
                 if (this.inFlight != null && Objects.equals(this.inFlight.node(), node)) {
                     return this.inFlight.result().thenApply(JsonObject::deepCopy);
+                }
+                if (this.cached != null && this.clock.getAsLong() < this.cached.expiresAt()
+                        && !(manualRetry && this.cached.retryable())) {
+                    return CompletableFuture.completedFuture(this.cached.payload().deepCopy());
                 }
                 request = new PendingQuota(node, new CompletableFuture<>());
                 this.inFlight = request;
@@ -88,14 +97,14 @@ public final class GeminiPlanUsageService {
             try {
                 this.executor.execute(() -> this.finish(request));
             } catch (RuntimeException e) {
-                this.complete(request, unavailable("query_failed"), FAILURE_TTL_MS);
+                this.complete(request, unavailable("query_failed"), false);
             }
             return request.result().thenApply(JsonObject::deepCopy);
         }
 
         private void finish(PendingQuota request) {
             JsonObject payload;
-            long ttl = FAILURE_TTL_MS;
+            boolean legacyModelTurn = false;
             try {
                 JsonObject result = this.probe.read(request.node());
                 payload = parseBridgePayload(result, this.clock.getAsLong());
@@ -106,12 +115,7 @@ public final class GeminiPlanUsageService {
                 if (reason != null && !"cli_missing".equals(reason)) {
                     LOG.info("Antigravity quota unavailable: " + reason);
                 }
-                if ("ok".equals(stringField(payload, "status"))) {
-                    ttl = CACHE_TTL_MS;
-                } else if ("cli_outdated".equals(stringField(payload, "reasonCode")) && isTrue(result, "legacyModelTurn")) {
-                    // Avoid repeating a billable prompt when a launcher reported a misleading version.
-                    ttl = UNSUPPORTED_TTL_MS;
-                }
+                legacyModelTurn = "cli_outdated".equals(reason) && isTrue(result, "legacyModelTurn");
             } catch (TimeoutException e) {
                 payload = unavailable("timeout");
             } catch (InterruptedException e) {
@@ -122,22 +126,49 @@ public final class GeminiPlanUsageService {
                 LOG.debug("Antigravity quota probe failed: " + e.getClass().getSimpleName());
                 payload = unavailable("query_failed");
             }
-            this.complete(request, payload, ttl);
+            this.complete(request, payload, legacyModelTurn);
         }
 
-        private void complete(PendingQuota request, JsonObject payload, long ttl) {
+        private void complete(PendingQuota request, JsonObject payload, boolean legacyModelTurn) {
             synchronized (this) {
                 String currentNode = this.runtime.get();
                 if (this.inFlight != request || (request.node() != null && !Objects.equals(request.node(), currentNode))) {
                     payload = unavailable("query_failed");
                 } else {
-                    this.cached = new CachedQuota(currentNode, this.clock.getAsLong() + ttl, payload);
+                    this.cached = this.cacheResult(currentNode, payload, legacyModelTurn);
                 }
                 if (this.inFlight == request) {
                     this.inFlight = null;
                 }
             }
             request.result().complete(payload);
+        }
+
+        // Only completed probes advance backoff. Expiration allows the next request without scheduling one.
+        private CachedQuota cacheResult(String node, JsonObject payload, boolean legacyModelTurn) {
+            String reason = stringField(payload, "reasonCode");
+            long now = this.clock.getAsLong();
+            long expiresAt;
+            int failures = 0;
+            if (reason == null) {
+                expiresAt = now + CACHE_TTL_MS;
+                for (JsonElement window : payload.getAsJsonArray("windows")) {
+                    JsonElement reset = window.getAsJsonObject().get("resetsAt");
+                    if (reset != null) {
+                        expiresAt = Math.min(expiresAt, reset.getAsLong());
+                    }
+                }
+            } else if ("auth_required".equals(reason)) {
+                expiresAt = Long.MAX_VALUE;
+            } else if ("query_failed".equals(reason) || "timeout".equals(reason)) {
+                int previous = this.cached == null ? 0 : this.cached.transientFailures();
+                failures = Math.min(previous + 1, BACKOFF_MINUTES.size());
+                expiresAt = now + TimeUnit.MINUTES.toMillis(BACKOFF_MINUTES.get(failures - 1));
+            } else {
+                expiresAt = now + UNSUPPORTED_TTL_MS;
+            }
+            // Never repeat a potentially billable model turn during the legacy launcher cooldown.
+            return new CachedQuota(node, expiresAt, payload, failures, reason != null && !legacyModelTurn);
         }
     }
 
@@ -149,7 +180,7 @@ public final class GeminiPlanUsageService {
     private record PendingQuota(String node, CompletableFuture<JsonObject> result) {
     }
 
-    private record CachedQuota(String node, long expiresAt, JsonObject payload) {
+    private record CachedQuota(String node, long expiresAt, JsonObject payload, int transientFailures, boolean retryable) {
     }
 
     static JsonObject parseBridgePayload(JsonObject result, long fetchedAt) {

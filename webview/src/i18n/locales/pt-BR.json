@@ -1750,8 +1750,10 @@
       "cliMissing": "Instale o Antigravity CLI (agy) para consultar a cota.",
       "cliOutdated": "É necessário o Antigravity CLI {{version}} ou posterior. Execute agy update.",
       "noQuota": "Nenhuma cota foi retornada. Confira qual conta está conectada ao agy.",
-      "timeout": "A consulta da cota expirou. Reabra este painel para tentar novamente.",
-      "queryFailed": "Não foi possível consultar a cota. Reabra este painel para tentar novamente.",
+      "authRequired": "A consulta automática de cota está pausada. Entre no agy e tente novamente.",
+      "timeout": "A consulta da cota expirou.",
+      "queryFailed": "Não foi possível consultar a cota. Verifique sua conexão.",
+      "retry": "Tentar novamente",
       "buckets": {
         "gemini-5h": "Gemini · 5 horas",
         "gemini-weekly": "Gemini · Semanal",
