@@ -4,6 +4,7 @@ import { extractResultError, isNoConversationFoundError, normalizeSdkCompactSumm
 import { createPreToolUseHook, normalizePermissionMode } from './permission-mode.js';
 import { assertUltracodeSupported, applyNativeFlagSettings, supportsIndependentUltracode } from './ultracode.js';
 import { parseTaskNotificationXml, buildTaskNotificationEvent, extractTaskNotificationXml } from './task-notification-parser.js';
+import { deliverProcessEvent } from '../../utils/daemon-process-events.js';
 import {
   beginRuntimeTurn,
   cleanupStaleAnonymousRuntimes as cleanupAnonymousFromRegistry,
@@ -34,28 +35,65 @@ import { claudeCliSdkOptions } from '../../utils/claude-cli-path.js';
  * Emit a process-level daemon event that bypasses daemon.js's activeRequestId
  * interception.
  *
- * _originalStdoutWrite is required because daemon.js intercepts process.stdout
- * .write and wraps output with the active request's id; a plain console.log
- * here would tag the event with whatever request is currently active (possibly
- * a different session) and misdeliver it. Writing directly to the original
- * stdout keeps the event process-level, which Java's DaemonBridge.handleDaemon
- * Event then routes to registered listeners.
+ * A process-level writer is required because daemon.js intercepts
+ * process.stdout.write and wraps output with the active request's id; a plain
+ * console.log here would tag the event with whatever request is currently
+ * active (possibly a different session) and misdeliver it. The daemon's safe
+ * writer (or _originalStdoutWrite when running without daemon.js) keeps the
+ * event process-level, which Java's DaemonBridge.handleDaemonEvent routes to
+ * registered listeners.
  *
  * Hoisted to module scope (out of the perpetual reader closure) so executeTurn
  * can emit task events on the in-turn path too — see emitTaskEvent.
  */
-function emitDaemonEvent(event, sessionId, payload = {}) {
-  try {
-    const originalWrite = process.stdout._originalStdoutWrite;
-    if (!originalWrite) {
-      console.error(`[PERPETUAL_READER] _originalStdoutWrite not available (daemon.js not initialized?), cannot emit ${event} event`);
-      return;
-    }
-    const eventPayload = { type: 'daemon', event, sessionId, ...payload };
-    originalWrite.call(process.stdout, JSON.stringify(eventPayload) + '\n', 'utf8');
-  } catch (err) {
-    console.error(`[PERPETUAL_READER] Failed to emit ${event} event:`, err);
+function processEventDeliveryOptions(event, sessionId, payload) {
+  const epoch = payload?.runtimeSessionEpoch ?? '';
+  const options = { priority: 'control' };
+  if (event === 'session_updated' || event === 'claude_follow_up_activity') {
+    options.coalesceKey = `${event}:${sessionId ?? ''}:${epoch}`;
   }
+  if (event === 'steer_result') {
+    const steerKey = payload?.steerUuid ?? payload?.steerId;
+    if (steerKey != null) options.dedupeKey = `steer_result:${sessionId ?? ''}:${epoch}:${String(steerKey)}`;
+  }
+  if (event === 'session_resume_expired') {
+    options.dedupeKey = `session_resume_expired:${sessionId ?? ''}:${epoch}`;
+  }
+  return options;
+}
+
+function logProcessEventFailure(event, sessionId, result) {
+  if (result?.accepted !== false || result?.reason === 'closed') return;
+  const message = `[PERPETUAL_READER] Failed to deliver ${event} event for sessionId=${sessionId ?? '(none)'}: ${result?.reason || 'unknown'}\n`;
+  const write = process.stderr._originalStderrWrite;
+  if (typeof write === 'function') {
+    try {
+      write.call(process.stderr, message, 'utf8');
+      return;
+    } catch {
+      // Fall through to the diagnostic console below.
+    }
+  }
+  console.error(message.trimEnd());
+}
+
+function emitDaemonEvent(event, sessionId, payload = {}, deliveryOptions = {}) {
+  const eventPayload = { type: 'daemon', event, sessionId, ...payload };
+  const options = {
+    ...processEventDeliveryOptions(event, sessionId, eventPayload),
+    ...deliveryOptions,
+  };
+  const callerOnDropped = typeof deliveryOptions.onDropped === 'function' ? deliveryOptions.onDropped : null;
+  options.onDropped = (reason) => {
+    logProcessEventFailure(event, sessionId, { accepted: false, reason });
+    if (!callerOnDropped) return;
+    try {
+      callerOnDropped(reason);
+    } catch {
+      // Delivery bookkeeping must never break the queue.
+    }
+  };
+  return deliverProcessEvent(eventPayload, options);
 }
 
 /**
@@ -79,13 +117,14 @@ export function notifyExpiredResume(requestContext, error, runtime = null) {
     && runtime?.stderrLines?.some(line => isNoConversationFoundError(line));
   if (!isNoConversationFoundError(error) && !missingInStderr) return false;
 
-  if (runtime) runtime.resumeExpired = true;
-  if (error && typeof error === 'object') error.resumeExpiredNotified = true;
   console.log('[LIFECYCLE] resume target transcript is gone, notifying Java to clear stale sessionId='
     + expiredSessionId);
-  emitDaemonEvent('session_resume_expired', expiredSessionId, {
+  const result = emitDaemonEvent('session_resume_expired', expiredSessionId, {
     runtimeSessionEpoch: requestContext.runtimeSessionEpoch || null,
   });
+  if (result?.accepted === false) return false;
+  if (runtime) runtime.resumeExpired = true;
+  if (error && typeof error === 'object') error.resumeExpiredNotified = true;
   return true;
 }
 
@@ -108,21 +147,36 @@ export function emitTaskEvent(sessionId, taskMsg, runtimeSessionEpoch = null) {
 }
 
 /** Java routes receipts by session ID, which can arrive after a command's terminal frame. */
-export function emitSteerResult(runtime, receipt) {
+export function emitSteerResult(runtime, receipt, deliveryOptions = {}) {
   const payload = { ...receipt, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
   if (runtime.sessionId || !runtime.turnSink) {
-    emitDaemonEvent('steer_result', runtime.sessionId, payload);
-  } else {
-    (runtime.pendingSteerReceipts ||= []).push(payload);
+    return emitDaemonEvent('steer_result', runtime.sessionId, payload, deliveryOptions);
   }
+  const pending = (runtime.pendingSteerReceipts ||= []);
+  const steerKey = receipt.steerUuid ?? receipt.steerId;
+  if (steerKey != null && pending.some((entry) =>
+    (entry?.payload?.steerUuid ?? entry?.payload?.steerId) === steerKey)) {
+    return { accepted: true, queued: true, duplicate: true };
+  }
+  if (pending.length >= 64) {
+    logProcessEventFailure('steer_result', runtime.sessionId, { accepted: false, reason: 'receipt_queue_full' });
+    return { accepted: false, reason: 'receipt_queue_full' };
+  }
+  pending.push({ payload, deliveryOptions });
+  return { accepted: true, queued: true };
 }
 
 function flushSteerReceipts(runtime) {
   if (!runtime.pendingSteerReceipts) return;
-  for (const receipt of runtime.pendingSteerReceipts) {
-    emitDaemonEvent('steer_result', runtime.sessionId, receipt);
-  }
+  const pending = runtime.pendingSteerReceipts;
   runtime.pendingSteerReceipts = null;
+  const remaining = [];
+  for (const entry of pending) {
+    const payload = entry?.payload ?? entry;
+    const result = emitDaemonEvent('steer_result', runtime.sessionId, payload, entry?.deliveryOptions ?? {});
+    if (result?.accepted === false) remaining.push(entry);
+  }
+  if (remaining.length) runtime.pendingSteerReceipts = remaining;
 }
 
 /** Deliver follow-up events in transcript order, independently of the daemon request ID. */

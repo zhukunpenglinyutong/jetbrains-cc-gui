@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DaemonOutputWriter } from '../../utils/daemon-output-writer.js';
+import {
+  getProcessEventQueueStats,
+  resetProcessEventQueueForTests,
+  setProcessEventMaxAgeForTests,
+} from '../../utils/daemon-process-events.js';
 import { CodexAppServerService } from './codex-appserver-service.js';
 
 // The persistent service writes process-level NDJSON via
@@ -36,6 +43,7 @@ const {
   filterCodexProjectThreads,
   projectThreadFileChanges,
   codexReadThreadPersistent,
+  codexReadHistoryPagePersistent,
   codexListThreadsPersistent,
   codexListModelsPersistent,
   codexCountThreadMessagesPersistent,
@@ -1319,6 +1327,424 @@ test('supplemental favorite page failures preserve a successfully loaded native 
   }
 });
 
+test('large native history pages shrink by byte budget without skipping turns', { timeout: 20_000 }, async () => {
+  const data = {
+    channelId: 'large-history-page', cwd: testCwd, threadId: 'th-test-root-0001',
+    codexCommandPrefix: peerCommandPrefix('large-history'),
+  };
+  const seen = new Set();
+  const deliveredIds = [];
+  const pageOrders = [];
+  let cursor = null;
+  let pages = 0;
+  try {
+    while (pages < 10) {
+      const page = await codexReadHistoryPagePersistent({ ...data, params: { limit: 30, cursor } });
+      pages += 1;
+      assert.ok(Buffer.byteLength(JSON.stringify(page), 'utf8') <= 6 * 1024 * 1024);
+      const pageIds = [];
+      for (const message of page.messages) {
+        const itemId = message.raw?.codexItemId;
+        assert.match(itemId, /^large-message-\d+$/);
+        seen.add(itemId);
+        deliveredIds.push(itemId);
+        pageIds.push(itemId);
+        assert.equal(message.raw.message.content[0].text.length, 144 * 1024);
+      }
+      pageOrders.push(pageIds);
+      if (page.complete) break;
+      assert.equal(typeof page.cursor, 'string');
+      cursor = page.cursor;
+    }
+    assert.equal(seen.size, 30, 'every turn is delivered exactly once across pages');
+    assert.equal(deliveredIds.length, 30, 'no duplicate messages are delivered across pages');
+    for (const pageIds of pageOrders) {
+      const sorted = [...pageIds].sort((left, right) =>
+        Number(left.slice('large-message-'.length)) - Number(right.slice('large-message-'.length)));
+      assert.deepEqual(pageIds, sorted, 'each page keeps native chronological turn order');
+    }
+    assert.deepEqual(deliveredIds, [
+      ...Array.from({ length: 15 }, (_, index) => `large-message-${15 + index}`),
+      ...Array.from({ length: 15 }, (_, index) => `large-message-${index}`),
+    ], 'newest page then older page, each covering its turns once');
+    assert.ok(pages > 1, 'the oversized page was actually split');
+  } finally {
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('an unpageable oversized history turn returns RESPONSE_TOO_LARGE', { timeout: 20_000 }, async () => {
+  const data = {
+    channelId: 'huge-single-history', cwd: testCwd, threadId: 'th-test-root-0001',
+    codexCommandPrefix: peerCommandPrefix('huge-single-history'),
+  };
+  try {
+    await assert.rejects(
+      codexReadHistoryPagePersistent({ ...data, params: { limit: 30, cursor: null } }),
+      error => error?.code === 'RESPONSE_TOO_LARGE' && /size limit/.test(error.message),
+    );
+  } finally {
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('concurrent history reads are bounded per session', { timeout: 15_000 }, async () => {
+  const data = {
+    channelId: 'bounded-history-concurrency', cwd: testCwd, threadId: 'th-test-root-0001',
+    codexCommandPrefix: peerCommandPrefix('early-notification'),
+  };
+  try {
+    const requests = Array.from({ length: 100 }, () =>
+      codexReadHistoryPagePersistent({ ...data, params: { limit: 30, cursor: null } }));
+    const results = await Promise.allSettled(requests);
+    const fulfilled = results.filter(result => result.status === 'fulfilled');
+    const rejected = results.filter(result => result.status === 'rejected');
+    assert.equal(fulfilled.length, 36, 'four active plus thirty-two queued history reads are admitted');
+    assert.equal(rejected.length, 64);
+    assert.ok(rejected.every(result => result.reason?.code === 'OUTPUT_BACKPRESSURE'));
+  } finally {
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('an undeliverable interaction request fails the native prompt instead of hanging', { timeout: 5_000 }, async () => {
+  const original = process.stdout._safeWriteLine;
+  let rejected = 0;
+  process.stdout._safeWriteLine = (obj) => {
+    if (obj?.type === 'daemon' && obj.event === 'codex_event' && obj.kind === 'interactionRequested') {
+      rejected += 1;
+      return { accepted: false, reason: 'line_too_large' };
+    }
+    return { accepted: true, queued: false };
+  };
+  const data = {
+    channelId: 'undeliverable-interaction', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('reverse-approval'), message: 'approve',
+    clientMessageId: 'cm-undeliverable',
+  };
+  try {
+    const result = await codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    assert.equal(result.outcome, 'completed');
+    assert.equal(rejected, 1);
+  } finally {
+    resetProcessEventQueueForTests();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('a backpressured interaction request is retried and delivered after drain', { timeout: 10_000 }, async () => {
+  const chunks = [];
+  const stream = new EventEmitter();
+  stream.write = (text, _encoding, callback) => {
+    chunks.push(text);
+    callback?.();
+    return true;
+  };
+  let buffered = 0;
+  const writer = new DaemonOutputWriter(stream, {
+    write: stream.write,
+    getWritableLength: () => buffered,
+  });
+  const original = process.stdout._safeWriteLine;
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  const data = {
+    channelId: 'backpressured-interaction-request',
+    sessionEpoch: 'epoch-1',
+    cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('reverse-approval'),
+    message: 'approve after backpressure',
+    clientMessageId: 'cm-backpressured-request',
+    permissionMode: 'default',
+  };
+  const events = () => chunks.map(chunk => JSON.parse(chunk))
+    .filter(event => event.type === 'daemon' && event.event === 'codex_event');
+  let sending = null;
+  try {
+    buffered = 65 * 1024 * 1024;
+    sending = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (events().some(event => event.kind === 'interactionRequested')) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(events().filter(event => event.kind === 'interactionRequested').length, 0,
+      'the request waits while both output budgets are full');
+    buffered = 0;
+    process.stdout.emit('drain');
+    let requested;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      requested = events().find(event => event.channelId === data.channelId
+        && event.kind === 'interactionRequested');
+      if (requested) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(requested, 'drain delivers the queued interaction request');
+    const reply = await codexRespondInteractionPersistent({ ...data,
+      rpcId: requested.payload.rpcId, result: { decision: 'accept' } });
+    assert.equal(reply.replied, true);
+    assert.equal((await sending).outcome, 'completed');
+  } finally {
+    if (sending) await sending.catch(() => {});
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('interaction prompts use the control reserve when the normal budget is full', { timeout: 10_000 }, async () => {
+  const chunks = [];
+  const stream = new EventEmitter();
+  stream.write = (text, _encoding, callback) => {
+    chunks.push(text);
+    callback?.();
+    return true;
+  };
+  const buffered = 64 * 1024 * 1024;
+  const writer = new DaemonOutputWriter(stream, {
+    write: stream.write,
+    getWritableLength: () => buffered,
+  });
+  const original = process.stdout._safeWriteLine;
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  const data = {
+    channelId: 'interaction-control-reserve',
+    sessionEpoch: 'epoch-1',
+    cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('stalled-approval'),
+    message: 'approve at the budget boundary',
+    clientMessageId: 'cm-control-reserve',
+    permissionMode: 'default',
+  };
+  let sending = null;
+  const events = () => chunks.map(chunk => JSON.parse(chunk))
+    .filter(event => event.type === 'daemon' && event.event === 'codex_event');
+  const waitFor = async (predicate, label) => {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const found = events().find(predicate);
+      if (found) return found;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error(`timed out waiting for ${label}`);
+  };
+  try {
+    sending = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    const requested = await waitFor(event => event.channelId === data.channelId
+      && event.kind === 'interactionRequested', 'interactionRequested');
+    assert.ok(writer.getStats().rejectedItems > 0, 'normal-priority events are rejected at 64 MiB');
+    const reply = await codexRespondInteractionPersistent({ ...data,
+      rpcId: requested.payload.rpcId, result: { decision: 'accept' } });
+    assert.equal(reply.replied, true);
+    assert.equal((await sending).outcome, 'completed');
+    const resolved = events().filter(event => event.channelId === data.channelId
+      && event.kind === 'interactionResolved');
+    assert.equal(resolved.length, 1, 'the resolution fits the control reserve without draining');
+    assert.equal(resolved[0].payload.requestId, requested.payload.rpcId);
+  } finally {
+    if (sending) await sending.catch(() => {});
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('interactionResolved survives control-budget exhaustion and drain', { timeout: 10_000 }, async () => {
+  const chunks = [];
+  const stream = new EventEmitter();
+  stream.write = (text, _encoding, callback) => {
+    chunks.push(text);
+    callback?.();
+    return true;
+  };
+  let buffered = 0;
+  const writer = new DaemonOutputWriter(stream, {
+    write: stream.write,
+    getWritableLength: () => buffered,
+  });
+  const original = process.stdout._safeWriteLine;
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  const data = {
+    channelId: 'interaction-resolved-backpressure',
+    sessionEpoch: 'epoch-1',
+    cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('stalled-approval'),
+    message: 'approve with output backpressure',
+    clientMessageId: 'cm-interaction-resolved',
+    permissionMode: 'default',
+  };
+  const events = () => chunks.map(chunk => JSON.parse(chunk))
+    .filter(event => event.type === 'daemon' && event.event === 'codex_event');
+  const waitFor = async (predicate, label) => {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const found = events().find(predicate);
+      if (found) return found;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error(`timed out waiting for ${label}`);
+  };
+  let sending = null;
+  try {
+    sending = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    const requested = await waitFor(event => event.channelId === data.channelId
+      && event.kind === 'interactionRequested', 'interactionRequested');
+    buffered = 65 * 1024 * 1024;
+    const reply = await codexRespondInteractionPersistent({ ...data,
+      rpcId: requested.payload.rpcId, result: { decision: 'accept' } });
+    assert.equal(reply.replied, true);
+    const result = await sending;
+    assert.equal(result.outcome, 'completed');
+    const resolvedBeforeDrain = events().filter(event => event.channelId === data.channelId
+      && event.kind === 'interactionResolved');
+    assert.equal(resolvedBeforeDrain.length, 0, 'the resolved event waits while control capacity is full');
+
+    buffered = 0;
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+    const resolved = events().filter(event => event.channelId === data.channelId
+      && event.kind === 'interactionResolved');
+    assert.equal(resolved.length, 1, 'drain delivers interactionResolved exactly once');
+    assert.equal(resolved[0].payload.requestId, requested.payload.rpcId);
+    assert.equal(resolved[0].sessionEpoch, 'epoch-1');
+    assert.equal(resolved[0].runtimeGeneration, requested.runtimeGeneration);
+  } finally {
+    if (sending) await sending.catch(() => {});
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('a queued interaction request is invalidated when the runtime resets', { timeout: 10_000 }, async () => {
+  const chunks = [];
+  const stream = new EventEmitter();
+  stream.write = (text, _encoding, callback) => {
+    chunks.push(text);
+    callback?.();
+    return true;
+  };
+  let buffered = 65 * 1024 * 1024;
+  const writer = new DaemonOutputWriter(stream, {
+    write: stream.write,
+    getWritableLength: () => buffered,
+  });
+  const original = process.stdout._safeWriteLine;
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  const data = {
+    channelId: 'stale-request-reset',
+    sessionEpoch: 'epoch-1',
+    cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('reverse-approval'),
+    message: 'approve before reset',
+    clientMessageId: 'cm-stale-request',
+    permissionMode: 'default',
+  };
+  let sending = null;
+  try {
+    sending = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    sending.catch(() => {});
+    for (let attempt = 0; attempt < 200 && getProcessEventQueueStats().pending < 1; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(getProcessEventQueueStats().pending, 1, 'runtime1 approval is queued');
+    await codexResetRuntimePersistent({ ...data, reason: 'test-reset' });
+    await sending.catch(() => {});
+    buffered = 0;
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+    const stale = chunks.map(chunk => JSON.parse(chunk))
+      .filter(event => event.type === 'daemon' && event.event === 'codex_event'
+        && event.kind === 'interactionRequested' && event.channelId === data.channelId);
+    assert.equal(stale.length, 0, 'a stale approval must not be published after reset');
+  } finally {
+    if (sending) await sending.catch(() => {});
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('a stale queued interaction timeout cannot cancel a reused rpcId in the new runtime', { timeout: 10_000 }, async () => {
+  setProcessEventMaxAgeForTests(1_200);
+  const chunks = [];
+  const stream = new EventEmitter();
+  stream.write = (text, _encoding, callback) => {
+    chunks.push(text);
+    callback?.();
+    return true;
+  };
+  let buffered = 65 * 1024 * 1024;
+  const writer = new DaemonOutputWriter(stream, {
+    write: stream.write,
+    getWritableLength: () => buffered,
+  });
+  const original = process.stdout._safeWriteLine;
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  const data = {
+    channelId: 'stale-timeout-reuse',
+    sessionEpoch: 'epoch-1',
+    cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('reverse-approval'),
+    message: 'approve after reuse',
+    clientMessageId: 'cm-reuse-1',
+    permissionMode: 'default',
+  };
+  let send1 = null;
+  let send2 = null;
+  let send2Finished = false;
+  const events = () => chunks.map(chunk => JSON.parse(chunk))
+    .filter(event => event.type === 'daemon' && event.event === 'codex_event');
+  try {
+    send1 = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    send1.catch(() => {});
+    for (let attempt = 0; attempt < 200 && getProcessEventQueueStats().pending < 1; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(getProcessEventQueueStats().pending, 1, 'runtime1 approval is queued');
+    await codexResetRuntimePersistent({ ...data, reason: 'test-reset' });
+    await send1.catch(() => {});
+    send2 = codexSendPersistent({ ...data, clientMessageId: 'cm-reuse-2' },
+      { titleDependencies: { enabled: async () => false } });
+    send2.then(() => { send2Finished = true; }, () => { send2Finished = true; });
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const session = getCodexRuntimeSnapshot().sessions.find(candidate =>
+        candidate.sessionKey === `${data.channelId}::${data.sessionEpoch}`);
+      if (session?.runtimeGeneration >= 2 && session.state === 'ready') break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await new Promise(resolve => setTimeout(resolve, 25));
+    buffered = 0;
+    let requested = null;
+    for (let attempt = 0; attempt < 400 && !requested; attempt += 1) {
+      requested = events().find(event => event.channelId === data.channelId
+        && event.kind === 'interactionRequested') ?? null;
+      if (!requested) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(requested, 'the new runtime approval is delivered after the stale event expires');
+    assert.equal(requested.runtimeGeneration, 2);
+    assert.equal(send2Finished, false, 'the new runtime approval must remain pending');
+    const reply = await codexRespondInteractionPersistent({ ...data,
+      rpcId: requested.payload.rpcId, result: { decision: 'accept' } });
+    assert.equal(reply.replied, true);
+    assert.equal((await send2).outcome, 'completed');
+  } finally {
+    if (send1) await send1.catch(() => {});
+    if (send2) await send2.catch(() => {});
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
 test('model/list only supplements a confirmed custom endpoint and never a partial page or another login', async () => {
   const req = {
     channelId: 'catalog-switch', authMode: 'cli_login', cwd: testCwd, codexHome: testCwd,
@@ -1349,5 +1775,60 @@ test('model/list only supplements a confirmed custom endpoint and never a partia
     assert.equal(reads, 1);
   } finally {
     await codexResetRuntimePersistent({ ...req, dispose: true });
+  }
+});
+
+test('a reset retires a prompt accepted into the writer FIFO before the pipe drains', { timeout: 10000 }, async () => {
+  const { Writable } = await import('node:stream');
+  const received = [];
+  let releaseFirst;
+  const sink = new Writable({
+    highWaterMark: 1024,
+    write(chunk, _encoding, done) {
+      const message = JSON.parse(chunk.toString('utf8'));
+      if (message.probe) releaseFirst = done;
+      else {
+        received.push(message);
+        done();
+      }
+    },
+  });
+  const writer = new DaemonOutputWriter(sink);
+  const original = process.stdout._safeWriteLine;
+  let prompt;
+  process.stdout._safeWriteLine = (obj, options) => {
+    const result = writer.writeObject(obj, options);
+    if (obj.kind === 'interactionRequested') prompt = result;
+    return result;
+  };
+  const data = {
+    channelId: 'queued-prompt-reset', sessionEpoch: 'epoch-1', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('stalled-approval'),
+    message: 'approval before reset', clientMessageId: 'queued-prompt', permissionMode: 'default',
+  };
+  try {
+    assert.equal(writer.writeObject({ probe: 'x'.repeat(2048) }).buffered, true);
+    const sending = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    for (let attempt = 0; !prompt && attempt < 200; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(prompt?.accepted, true);
+    assert.equal(prompt?.queued, true);
+    await codexResetRuntimePersistent(data);
+    await sending;
+    releaseFirst();
+    releaseFirst = null;
+    assert.equal(await writer.waitForIdle(2000), true);
+    assert.ok(received.some(event => event.kind === 'runtimeReset'));
+    assert.deepEqual(received.filter(event => event.kind === 'interactionRequested')
+      .map(event => event.payload.rpcId), [], 'A retired prompt must not reach the pipe');
+  } finally {
+    releaseFirst?.();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+    writer.close();
+    sink.destroy();
+    resetProcessEventQueueForTests();
   }
 });

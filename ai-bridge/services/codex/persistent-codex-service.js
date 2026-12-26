@@ -18,15 +18,16 @@ import { buildSessionCodexConfig, resolveSessionCodexModel } from '../../config/
  *    control path, never occupy the send FIFO;
  *  - lifecycle (releaseThread / resetRuntime / shutdown): drain before close.
  *
- * codex_event envelopes are written through process.stdout._originalStdoutWrite
- * so they are process-level NDJSON and never get wrapped with whatever
- * activeRequestId happens to be current (D4: background notifications must not
- * impersonate the active request). Legacy markers go through console.log so
- * the daemon wraps them into the active request envelope on purpose.
+ * codex_event envelopes are written through the daemon's process-level writer
+ * (with _originalStdoutWrite as the non-daemon fallback) so they never get
+ * wrapped with whatever activeRequestId happens to be current (D4: background
+ * notifications must not impersonate the active request). Legacy markers go
+ * through console.log so the daemon wraps them into the active request envelope
+ * on purpose.
  */
 
 import { ClassifiedError, CodexAppServerClient } from './codex-appserver-client.js';
-import { CodexAppServerService } from './codex-appserver-service.js';
+import { CodexAppServerService, getCodexInteractionMeta } from './codex-appserver-service.js';
 import { resolveCodexCli } from './codex-cli-resolver.js';
 import {
   buildCodexNativeRuntime,
@@ -45,6 +46,7 @@ import { settleCodexSessionTitle, readCodexCustomTitles, applyCodexCustomTitles 
 import { generateCodexText } from './codex-text-service.js';
 import { prepareCodexRuntimeEnvironment } from './codex-native-runtime-env.js';
 import { mergeCachedOfficialModels, readCodexModelsCache } from './models-service.js';
+import { deliverProcessEvent } from '../../utils/daemon-process-events.js';
 
 export { projectThreadFileChanges };
 
@@ -89,11 +91,134 @@ function sessionKeyOf(stdinData) {
   return `${channelId}::${epoch}`;
 }
 
-function emitProcessLevel(obj) {
+function isInteractionEvent(obj) {
+  return obj?.type === 'daemon' && obj.event === 'codex_event'
+    && (obj.kind === 'interactionRequested' || obj.kind === 'interactionResolved');
+}
+
+function interactionDedupeKey(obj, meta = null) {
+  const rpcId = obj?.payload?.rpcId ?? obj?.payload?.requestId;
+  if (rpcId == null) return null;
+  const normalizedRpcId = typeof rpcId === 'object' ? JSON.stringify(rpcId) : String(rpcId);
+  const identity = meta?.interaction?.token != null
+    ? `t${meta.interaction.token}`
+    : Number.isFinite(meta?.watermark) ? `w${meta.watermark}` : '';
+  return [
+    'codex_interaction',
+    obj.channelId ?? '',
+    obj.sessionEpoch ?? '',
+    obj.runtimeGeneration ?? '',
+    obj.kind,
+    normalizedRpcId,
+    identity,
+  ].join('\u0000');
+}
+
+function logInteractionDeliveryFailure(event, reason) {
+  const rpcId = event?.payload?.rpcId ?? event?.payload?.requestId;
+  const label = event?.kind === 'interactionResolved' ? 'resolution' : 'request';
+  const message = `[CODEX-SERVER] Failed to deliver Codex interaction ${label}`
+    + ` rpcId=${rpcId ?? '(none)'} reason=${reason || 'unknown'}`
+    + ` channelId=${event?.channelId ?? '(none)'}\n`;
+  try {
+    const write = process.stderr._originalStderrWrite;
+    if (typeof write === 'function') {
+      write.call(process.stderr, message, 'utf8');
+      return;
+    }
+  } catch {
+    // Fall through to the diagnostic console below.
+  }
+  console.error(message.trimEnd());
+}
+
+function interactionChannelMatches(service, event) {
+  if (!service) return false;
+  if (event?.channelId != null && service.channelId !== event.channelId) return false;
+  if (event?.sessionEpoch != null && service.sessionEpoch !== event.sessionEpoch) return false;
+  return true;
+}
+
+function interactionRequestedIsCurrent(service, event, meta, rpcId) {
+  if (!service || rpcId == null || !meta?.interaction) return false;
+  if (!interactionChannelMatches(service, event)) return false;
+  if (service.runtimeGeneration !== meta.generation) return false;
+  if (typeof service.state === 'string'
+      && ['draining', 'stopped', 'failed'].includes(service.state)) return false;
+  return service.pendingInteractions?.get(rpcId) === meta.interaction && !!service.client?.alive;
+}
+
+function interactionResolvedIsCurrent(service, event, meta, rpcId) {
+  if (!service || !interactionChannelMatches(service, event)) return false;
+  const current = rpcId == null ? null : service.pendingInteractions?.get(rpcId) ?? null;
+  if (!current) return true;
+  const generation = meta?.generation ?? event?.runtimeGeneration;
+  if (generation != null && current.generation != null && current.generation !== generation) return true;
+  const watermark = Number.isFinite(meta?.watermark) ? meta.watermark : null;
+  if (watermark != null && Number.isFinite(current.token) && current.token > watermark) return false;
+  return true;
+}
+
+function buildInteractionContext(service, event) {
+  const meta = getCodexInteractionMeta(event);
+  const rpcId = event?.payload?.rpcId ?? event?.payload?.requestId;
+  const original = meta?.interaction
+    ?? (event?.kind === 'interactionRequested' && rpcId != null
+      ? service.pendingInteractions?.get(rpcId) ?? null
+      : null);
+  const generation = meta?.generation ?? event?.runtimeGeneration ?? service.runtimeGeneration;
+  const watermark = Number.isFinite(meta?.watermark) ? meta.watermark : service.interactionSequence;
+  return { rpcId, meta: { interaction: original, generation, watermark } };
+}
+
+function interactionDropOwned(service, event, meta, rpcId) {
+  if (!service || rpcId == null) return false;
+  if (!interactionChannelMatches(service, event)) return false;
+  if (event?.kind === 'interactionRequested') {
+    return interactionRequestedIsCurrent(service, event, meta, rpcId);
+  }
+  if (event?.kind !== 'interactionResolved') return false;
+  if (!interactionResolvedIsCurrent(service, event, meta, rpcId)) return false;
+  const current = service.pendingInteractions?.get(rpcId) ?? null;
+  if (!current) return false;
+  const generation = meta?.generation ?? event?.runtimeGeneration;
+  if (generation != null && current.generation != null && current.generation !== generation) return false;
+  const watermark = Number.isFinite(meta?.watermark) ? meta.watermark : null;
+  if (watermark != null && Number.isFinite(current.token) && current.token > watermark) return false;
+  return true;
+}
+
+function handleUndeliverableInteraction(service, event, reason, context) {
+  logInteractionDeliveryFailure(event, reason);
+  const rpcId = context?.rpcId ?? event?.payload?.rpcId ?? event?.payload?.requestId;
+  if (!interactionDropOwned(service, event, context?.meta, rpcId)) return;
+  try {
+    if (event.kind === 'interactionRequested') {
+      // The IDE never saw the prompt. Fail the native request so Codex cannot
+      // keep waiting for an answer that no user can provide.
+      service.respondInteractionError(rpcId, -32000, 'Failed to deliver Codex interaction request to the IDE');
+    } else if (event.kind === 'interactionResolved') {
+      // A lost resolution must not leave a request native and the IDE disagree
+      // about. Retire it with a typed error when the runtime still owns it.
+      service.respondInteractionError(rpcId, -32001, 'Failed to deliver Codex interaction resolution to the IDE');
+    }
+  } catch (error) {
+    console.error(`[CODEX-SERVER] Failed to retire undelivered interaction: ${error?.message || error}`);
+  }
+}
+
+function emitProcessLevel(obj, options = {}) {
+  const { interactionMeta = null, ...deliveryOptions } = options;
+  if (isInteractionEvent(obj)) {
+    return deliverProcessEvent(obj, {
+      priority: 'control',
+      dedupeKey: interactionDedupeKey(obj, interactionMeta),
+      ...deliveryOptions,
+    });
+  }
   const safeWrite = process.stdout._safeWriteLine;
   if (typeof safeWrite === 'function') {
-    safeWrite(obj);
-    return;
+    return safeWrite(obj);
   }
   const write = process.stdout._originalStdoutWrite;
   if (write) {
@@ -102,6 +227,7 @@ function emitProcessLevel(obj) {
     // Non-daemon mode (direct node execution): plain stdout.
     process.stdout.write(JSON.stringify(obj) + '\n', 'utf8');
   }
+  return { accepted: true, queued: false };
 }
 
 function markerLine(text) {
@@ -307,7 +433,21 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
   // controlled stdio peer. Production never sends this field.
   service.clientFactory = createClient;
 
-  service.on('codex_event', (event) => emitProcessLevel(event));
+  service.on('codex_event', (event) => {
+    if (!isInteractionEvent(event)) {
+      emitProcessLevel(event);
+      return;
+    }
+    const context = buildInteractionContext(service, event);
+    const isValid = event.kind === 'interactionRequested'
+      ? () => interactionRequestedIsCurrent(service, event, context.meta, context.rpcId)
+      : () => interactionResolvedIsCurrent(service, event, context.meta, context.rpcId);
+    emitProcessLevel(event, {
+      interactionMeta: context.meta,
+      isValid,
+      onDropped: (reason) => handleUndeliverableInteraction(service, event, reason, context),
+    });
+  });
   service.on('runtimeStateChanged', ({ state, runtimeGeneration, runtimePid }) => {
     emitProcessLevel({
       type: 'daemon',
@@ -834,11 +974,69 @@ export function filterCodexProjectThreads(threads, projectPath) {
   });
 }
 
+const MAX_HISTORY_PAGE_BYTES = 6 * 1024 * 1024;
+const MAX_CONCURRENT_HISTORY_READS = 4;
+const MAX_QUEUED_HISTORY_READS = 32;
+const historyReadGates = new WeakMap();
+
+function scheduleHistoryRead(service, task) {
+  let gate = historyReadGates.get(service);
+  if (!gate) {
+    gate = { active: 0, queue: [] };
+    historyReadGates.set(service, gate);
+  }
+  return new Promise((resolve, reject) => {
+    const release = () => {
+      gate.active -= 1;
+      const next = gate.queue.shift();
+      if (next) {
+        next();
+      } else if (gate.active === 0) {
+        historyReadGates.delete(service);
+      }
+    };
+    const run = () => {
+      gate.active += 1;
+      Promise.resolve().then(task).then(
+        (value) => { release(); resolve(value); },
+        (error) => { release(); reject(error); },
+      );
+    };
+    if (gate.active < MAX_CONCURRENT_HISTORY_READS) {
+      run();
+    } else if (gate.queue.length < MAX_QUEUED_HISTORY_READS) {
+      gate.queue.push(run);
+    } else {
+      const error = new Error('Too many concurrent Codex history requests; retry after the current pages finish.');
+      error.code = 'OUTPUT_BACKPRESSURE';
+      reject(error);
+    }
+  });
+}
+
 /** Projects native history through the same item adapter used by live messages. */
 export async function codexReadHistoryPagePersistent(stdinData) {
   const { service } = ensureSessionService(stdinData);
-  return await readNativeHistoryPage((method, params) => service.readOnly(method, params), {
-    threadId: stdinData.threadId, ...stdinData.params,
+  return await scheduleHistoryRead(service, async () => {
+    const input = { threadId: stdinData.threadId, ...stdinData.params };
+    const numericLimit = Number(input.limit);
+    const requestedLimit = input.limit != null && Number.isFinite(numericLimit)
+      ? Math.max(1, Math.trunc(numericLimit))
+      : 30;
+    let limit = requestedLimit;
+    while (true) {
+      const page = await readNativeHistoryPage((method, params) => service.readOnly(method, params), {
+        ...input,
+        limit,
+      });
+      if (Buffer.byteLength(JSON.stringify(page), 'utf8') <= MAX_HISTORY_PAGE_BYTES) return page;
+      if (page.readMode === 'full' || page.turnCount <= 1 || limit <= 1) {
+        const error = new Error('Codex history page exceeds the daemon output size limit');
+        error.code = 'RESPONSE_TOO_LARGE';
+        throw error;
+      }
+      limit = Math.max(1, Math.floor(limit / 2));
+    }
   });
 }
 

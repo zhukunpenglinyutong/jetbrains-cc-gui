@@ -49,6 +49,15 @@ const RESERVED_PROVIDER_IDS = new Set(['openai', 'ollama', 'lmstudio']);
 
 const PROVIDER_MISMATCH_MESSAGE = /Cannot change this thread's model provider from `([^`]+)` to `([^`]+)` on resume/;
 
+// Process-local metadata for interaction events emitted to the daemon layer.
+// A WeakMap keeps it off the NDJSON wire and off event snapshots.
+const interactionEventMeta = new WeakMap();
+
+/** Internal ownership metadata for an emitted interaction event. */
+export function getCodexInteractionMeta(event) {
+  return event && typeof event === 'object' ? interactionEventMeta.get(event) ?? null : null;
+}
+
 /**
  * Codex 0.166 attaches the resume provider mismatch as structured data. 0.169 moved the
  * check into config loading (app-server config_manager.rs) and reports it only as text.
@@ -180,6 +189,7 @@ export class CodexAppServerService extends EventEmitter {
     // Keeping the method beside the opaque RPC id allows response validation
     // without trusting a browser supplied method name.
     this.pendingInteractions = new Map();
+    this.interactionSequence = 0;
     this.seenAsyncQuestions = new Set();
     // Session FIFO: at most one active send/compact/review operation.
     this.queue = [];
@@ -831,6 +841,7 @@ export class CodexAppServerService extends EventEmitter {
       frozenSettings: null,
       cancelTimer: null,
       emitter: null,
+      completedItems: new Set(),
     };
     this.operations.set(clientOperationId, operation);
     return operation;
@@ -1229,34 +1240,22 @@ export class CodexAppServerService extends EventEmitter {
     if (operation.settled) {
       return;
     }
-    for (const [key, buffer] of this.streamBuffers) {
-      if (buffer.threadId === operation.threadId
-          && (buffer.turnId === operation.nativeTurnId || buffer.turnId == null)) {
-        this.#flushStreamBufferEntry(key, operation.nativeTurnId);
-      }
-    }
-    for (const item of this.itemSnapshots.values()) {
-      if (['reasoning', 'contextCompaction', 'commandExecution', 'mcpToolCall', 'fileChange', 'imageView', 'imageGeneration', 'webSearch', 'dynamicToolCall', 'collabAgentToolCall'].includes(item.type)
-          && operation.itemDisplayIdentities?.has(item.id) && item.threadId === operation.threadId
-          && (item.turnId === operation.nativeTurnId || item.turnId == null && operation.kind === 'compact')
-          && !['completed', 'failed', 'declined', 'interrupted'].includes(item.status)
-          && (outcome !== 'completed' || item.type === 'reasoning')) {
-        const terminal = { ...item, status: outcome === 'cancelled' ? 'interrupted' : outcome };
-        this.#rememberItemSnapshot(item.threadId, item.turnId, terminal);
-        this.#emitItemMarkers(operation, terminal, { authoritative: true });
-      }
-    }
+    this.#finalizeOperationMessages(operation, outcome);
     operation.settled = true;
     if (outcome !== 'completed') this.#closeAsyncQuestions(operation.threadId, operation.nativeTurnId);
     operation.outcome = outcome;
     operation.dispatchPhase = 'terminal';
     for (const [key, item] of this.itemSnapshots) {
-      if (item.threadId === operation.threadId && operation.itemDisplayIdentities?.has(item.id)
-          && (item.turnId === operation.nativeTurnId || item.turnId == null)) this.itemSnapshots.delete(key);
+      if (item.threadId !== operation.threadId) continue;
+      const sameTurn = operation.nativeTurnId != null
+        ? item.turnId === operation.nativeTurnId
+        : item.turnId == null && operation.itemDisplayIdentities?.has(item.id);
+      const ownedNullTurn = operation.nativeTurnId != null
+        && item.turnId == null && operation.itemDisplayIdentities?.has(item.id);
+      if (sameTurn || ownedNullTurn) this.itemSnapshots.delete(key);
     }
     for (const [key, buffer] of this.streamBuffers) {
-      if (buffer.threadId === operation.threadId
-          && (buffer.turnId === operation.nativeTurnId || buffer.turnId == null)) this.#clearStreamBuffer(key);
+      if (this.#streamBufferBelongsToOperation(buffer, operation)) this.#clearStreamBuffer(key);
     }
     if (operation.cancelTimer) {
       clearTimeout(operation.cancelTimer);
@@ -1280,6 +1279,7 @@ export class CodexAppServerService extends EventEmitter {
       this.activeOperationId = null;
       this.busy = false;
     }
+    operation.completedItems?.clear();
     if (this.state === 'ready' && !this.failureSettled) {
       this.#drainQueue();
       this.#maybeRebuildAtIdleBoundary();
@@ -1343,15 +1343,22 @@ export class CodexAppServerService extends EventEmitter {
   #handleNotification(method, params) {
     if (typeof method === 'string' && (method === 'serverRequest/resolved' || /\/resolved$/.test(method))) {
       const rpcId = params?.requestId ?? params?.rpcId;
+      const interaction = this.pendingInteractions.get(rpcId) ?? null;
       this.pendingInteractions.delete(rpcId);
       this.client?.serverRequests?.delete(rpcId);
-      this.emit('codex_event', this.#envelope({
+      const event = this.#envelope({
         kind: 'interactionResolved',
         threadId: params?.threadId ?? null,
         turnId: params?.turnId ?? null,
         itemId: params?.itemId ?? null,
         payload: { method, ...(params ?? {}) },
-      }));
+      });
+      interactionEventMeta.set(event, {
+        interaction: null,
+        generation: interaction?.generation ?? this.runtimeGeneration,
+        watermark: this.interactionSequence,
+      });
+      this.emit('codex_event', event);
       return;
     }
     switch (method) {
@@ -1513,14 +1520,16 @@ export class CodexAppServerService extends EventEmitter {
     if (!threadId || !turnId || !TERMINAL_TURN_STATUSES.has(status)) {
       return;
     }
-    const thread = this.threads.get(threadId);
-    if (thread) {
-      thread.state = 'idle';
-    }
     const operation = this.#bindOperationByTurn(threadId, turnId);
+    const thread = this.threads.get(threadId);
+    const hasOtherActive = [...this.operations.values()].some((candidate) =>
+      candidate !== operation && !candidate.settled && candidate.threadId === threadId);
+    if (thread && !hasOtherActive) thread.state = 'idle';
     this.completedTurns.add(`${threadId}:${turnId}`);
     if (this.completedTurns.size > 2048) this.completedTurns.delete(this.completedTurns.values().next().value);
+    const outcome = status === 'completed' ? 'completed' : status === 'interrupted' ? 'interrupted' : 'failed';
     if (operation) {
+      if (!operation.settled) this.#finalizeOperationMessages(operation, outcome);
       this.#emitOperationMarker(operation, '[STREAM_END]');
       if (params?.turn?.usage) {
         this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
@@ -1531,7 +1540,6 @@ export class CodexAppServerService extends EventEmitter {
       }
     }
     if (operation && !operation.settled) {
-      const outcome = status === 'completed' ? 'completed' : status === 'interrupted' ? 'interrupted' : 'failed';
       this.#settleOperation(operation, { outcome, error: status === 'failed' ? (params?.turn?.error?.message ?? 'turn failed') : null });
     } else if (!operation) {
       // Late terminal for an unknown operation (e.g. after rebuild): surface
@@ -1546,7 +1554,10 @@ export class CodexAppServerService extends EventEmitter {
     // The browser and native rollout own the transcript. Keeping completed
     // output here would make a persistent chat retain every past tool result.
     for (const [key, item] of this.itemSnapshots) {
-      if (item.threadId === threadId && item.turnId === turnId) this.itemSnapshots.delete(key);
+      if (item.threadId === threadId
+          && (item.turnId === turnId || item.turnId == null && operation?.itemDisplayIdentities?.has(item.id))) {
+        this.itemSnapshots.delete(key);
+      }
     }
     for (const [key, buffer] of this.streamBuffers) {
       if (buffer.threadId === threadId && buffer.turnId === turnId) this.#clearStreamBuffer(key);
@@ -1569,6 +1580,7 @@ export class CodexAppServerService extends EventEmitter {
       : [...this.operations.values()].find((candidate) =>
         !candidate.settled && candidate.threadId === threadId);
     if (operation) {
+      if (!operation.settled) this.#finalizeOperationMessages(operation, 'interrupted');
       this.#emitOperationMarker(operation, '[STREAM_END]');
     }
     this.emit('codex_event', this.#envelope({
@@ -1585,9 +1597,9 @@ export class CodexAppServerService extends EventEmitter {
     // is idempotent: a turn that also reports turn/completed simply settles on
     // whichever terminal arrives first.
     const thread = this.threads.get(threadId);
-    if (thread) {
-      thread.state = 'idle';
-    }
+    const hasOtherActive = [...this.operations.values()].some((candidate) =>
+      candidate !== operation && !candidate.settled && candidate.threadId === threadId);
+    if (thread && !hasOtherActive) thread.state = 'idle';
     if (turnId) {
       this.completedTurns.add(`${threadId}:${turnId}`);
       if (this.completedTurns.size > 2048) this.completedTurns.delete(this.completedTurns.values().next().value);
@@ -1603,35 +1615,42 @@ export class CodexAppServerService extends EventEmitter {
       return;
     }
     this.#recordThreadRelation(threadId);
-    const turnId = params?.turnId ?? null;
     const itemId = params?.item?.id ?? null;
     const itemType = params?.item?.type ?? params?.item?.itemType ?? null;
+    const context = this.#resolveItemContext(threadId, params?.turnId ?? null, itemId);
+    if (context.ambiguous) {
+      return;
+    }
+    const turnId = context.effectiveTurnId;
+    const operation = context.operation;
+    const completedTurn = !!turnId && this.completedTurns.has(`${threadId}:${turnId}`);
     let safeItem = this.privacyIndex?.redact(params?.item, { threadId, turnId, itemId }) ?? params?.item;
     if (['contextCompaction', 'reasoning'].includes(itemType) && safeItem && !safeItem.status) {
       safeItem = { ...safeItem, status: method === 'item/completed' ? 'completed' : 'inProgress' };
     }
-    if (itemId && (method === 'item/completed' || method === 'item/updated')) {
+    const snapshotKey = itemId ? this.#itemSnapshotKey(threadId, turnId, itemId) : null;
+    if (itemId && !completedTurn && (method === 'item/completed' || method === 'item/updated')) {
       this.#flushStreamBuffer(threadId, turnId, itemId);
     }
-    if (!turnId || !this.completedTurns.has(`${threadId}:${turnId}`)) {
+    if (!completedTurn) {
       this.#rememberItemSnapshot(threadId, turnId, safeItem);
     }
-    const operation = turnId
-      ? this.#bindOperationByTurn(threadId, turnId)
-      : [...this.operations.values()].find((candidate) =>
-        !candidate.settled && candidate.threadId === threadId);
+    if (method === 'item/completed' && operation && itemId) {
+      const completedTurnId = turnId ?? operation.nativeTurnId;
+      operation.completedItems?.add(this.#itemSnapshotKey(threadId, completedTurnId, itemId));
+    }
     if (operation && !operation.settled && !operation.cancelRequested
         && ['item/completed', 'item/updated'].includes(method)) {
       this.#publishAsyncQuestions(threadId, turnId, safeItem);
     }
-    if (operation && (method === 'item/completed' || method === 'item/updated'
+    if (!completedTurn && operation && (method === 'item/completed' || method === 'item/updated'
         || method === 'item/started' && ['reasoning', 'commandExecution', 'mcpToolCall', 'fileChange', 'contextCompaction',
           'dynamicToolCall', 'collabAgentToolCall', 'subAgentActivity', 'imageView', 'imageGeneration', 'webSearch'].includes(itemType))) {
-      this.#emitItemMarkers(operation, this.itemSnapshots.get(this.#itemSnapshotKey(threadId, itemId)) ?? safeItem, {
+      this.#emitItemMarkers(operation, (snapshotKey ? this.itemSnapshots.get(snapshotKey) : null) ?? safeItem, {
         authoritative: method === 'item/completed',
       });
     }
-    if (itemType === 'plan' && itemId && (!turnId || !this.completedTurns.has(`${threadId}:${turnId}`))) {
+    if (itemType === 'plan' && itemId && !completedTurn) {
       const plan = this.#upsertPlanItem(threadId, turnId, params.item, method === 'item/completed');
       this.emit('codex_event', this.#envelope({
         kind: 'planUpdated',
@@ -1719,8 +1738,11 @@ export class CodexAppServerService extends EventEmitter {
     // Its boundary is still visible; the enclosing turn keeps its own terminal.
     const summary = params?.summary ?? params?.text ?? params?.message ?? '';
     const canonical = [...(operation?.itemDisplayIdentities?.keys() ?? [])]
-      .map(itemId => this.itemSnapshots.get(this.#itemSnapshotKey(threadId, itemId)))
-      .find(item => item?.type === 'contextCompaction');
+      .map(itemId => this.#findItemSnapshot(threadId, itemId, {
+        turnId: operation?.nativeTurnId ?? turnId,
+        type: 'contextCompaction',
+      }))
+      .find(Boolean);
     if (operation && canonical?.status !== 'completed') {
       const item = { ...canonical, id: canonical?.id ?? params?.itemId ?? `codex-compaction-${operation.clientOperationId}:${turnId ?? ''}`,
         type: 'contextCompaction', status: 'completed',
@@ -1742,9 +1764,27 @@ export class CodexAppServerService extends EventEmitter {
 
   #handleItemDelta(method, params) {
     const threadId = params?.threadId ?? params?.thread_id ?? null;
-    const turnId = params?.turnId ?? params?.turn_id ?? null;
+    const rawTurnId = params?.turnId ?? params?.turn_id ?? null;
+    const itemId = params?.itemId ?? null;
+    const context = threadId && rawTurnId == null && itemId
+      ? this.#resolveItemContext(threadId, null, itemId)
+      : {
+        effectiveTurnId: rawTurnId,
+        operation: threadId && rawTurnId ? this.#bindOperationByTurn(threadId, rawTurnId) : null,
+        ambiguous: false,
+      };
+    if (context.ambiguous) return;
+    const turnId = context.effectiveTurnId;
     if (turnId && this.completedTurns.has(`${threadId}:${turnId}`)) return;
-    const operation = threadId && turnId ? this.#bindOperationByTurn(threadId, turnId) : null;
+    const operation = context.operation;
+    if (operation && itemId) {
+      const completedKey = this.#itemSnapshotKey(threadId, turnId ?? operation.nativeTurnId, itemId);
+      const unboundKey = this.#itemSnapshotKey(threadId, null, itemId);
+      if (operation.completedItems?.has(completedKey)
+          || (turnId != null && operation.completedItems?.has(unboundKey))) {
+        return;
+      }
+    }
     const delta = params?.delta ?? params?.text ?? params?.content ?? '';
     if (method === 'item/fileChange/patchUpdated' && params?.itemId) {
       this.#rememberItemSnapshot(threadId, turnId, {
@@ -1782,42 +1822,27 @@ export class CodexAppServerService extends EventEmitter {
     }
     if (operation && typeof delta === 'string' && delta.length > 0
         && STREAM_TEXT_DELTA_METHODS.has(method)) {
-      if (params?.itemId) {
-        const key = this.#itemSnapshotKey(threadId, params.itemId);
+      if (itemId) {
+        const key = this.#itemSnapshotKey(threadId, turnId, itemId);
         const reasoning = method.includes('reasoning');
         const field = reasoning ? (method.includes('summary') ? 'summary' : 'content') : 'text';
         let buffer = this.streamBuffers.get(key);
-        if (buffer && (buffer.field !== field || buffer.reasoning !== reasoning)) {
-          this.#flushStreamBufferEntry(key, turnId);
-          buffer = null;
+        if (buffer && (buffer.threadId !== threadId || (buffer.turnId ?? null) !== (turnId ?? null)
+            || buffer.itemId !== itemId || buffer.operation !== operation)) {
+          return;
         }
         if (!buffer) {
-          const previous = this.itemSnapshots.get(key) ?? { id: params.itemId };
-          const initial = this.#streamTextFromItem(previous, reasoning, field);
-          buffer = {
-            itemId: params.itemId,
-            field,
-            reasoning,
-            chunks: initial ? [initial] : [],
-            lastEmitAt: 0,
-            threadId,
-            turnId: turnId ?? null,
-            operation,
-            flushTimer: null,
-          };
+          buffer = this.#createStreamBuffer(key, threadId, turnId, itemId, reasoning, operation);
           this.streamBuffers.set(key, buffer);
         }
-        buffer.chunks.push(delta);
+        if (!Array.isArray(buffer.fields[field])) buffer.fields[field] = [];
+        buffer.fields[field].push(delta);
+        buffer.version += 1;
         const now = Date.now();
-        if (now - buffer.lastEmitAt >= STREAM_SNAPSHOT_INTERVAL_MS) {
+        if (buffer.lastEmitAt === 0 || now - buffer.lastEmitAt >= STREAM_SNAPSHOT_INTERVAL_MS) {
           this.#emitStreamBuffer(key, now);
-        } else if (!buffer.flushTimer) {
-          const delay = Math.max(1, STREAM_SNAPSHOT_INTERVAL_MS - (now - buffer.lastEmitAt));
-          buffer.flushTimer = setTimeout(() => {
-            buffer.flushTimer = null;
-            if (this.streamBuffers.get(key) === buffer) this.#emitStreamBuffer(key, Date.now());
-          }, delay);
-          buffer.flushTimer.unref?.();
+        } else {
+          this.#scheduleStreamFlush(key, buffer, now);
         }
       } else {
         const marker = method.includes('reasoning') ? '[THINKING_DELTA]' : '[CONTENT_DELTA]';
@@ -1837,32 +1862,100 @@ export class CodexAppServerService extends EventEmitter {
     }
   }
 
+  #createStreamBuffer(key, threadId, turnId, itemId, reasoning, operation) {
+    const previous = this.itemSnapshots.get(key) ?? { id: itemId };
+    const fields = {};
+    if (reasoning) {
+      for (const field of ['summary', 'content']) {
+        const initial = this.#streamTextFromItem(previous, true, field);
+        fields[field] = initial ? [initial] : [];
+      }
+    } else {
+      const initial = this.#streamTextFromItem(previous, false, 'text');
+      fields.text = initial ? [initial] : [];
+    }
+    return {
+      threadId,
+      turnId: turnId ?? null,
+      itemId,
+      operation,
+      reasoning,
+      fields,
+      version: 0,
+      sentVersion: 0,
+      lastEmitAt: 0,
+      flushTimer: null,
+    };
+  }
+
   #streamTextFromItem(item, reasoning, field) {
-    const prefix = item[field] ?? (!reasoning && Array.isArray(item.content)
-      ? item.content.filter(block => ['text', 'input_text', 'output_text'].includes(block?.type))
-        .map(block => block.text ?? '').join('') : '');
+    const prefix = item[field] ?? (!reasoning
+      ? (Array.isArray(item.content)
+        ? item.content.filter(block => ['text', 'input_text', 'output_text'].includes(block?.type))
+          .map(block => block.text ?? '').join('')
+        : typeof item.content === 'string' ? item.content : '')
+      : '');
     if (Array.isArray(prefix)) {
       return prefix.map(entry => typeof entry === 'string' ? entry : entry?.text ?? '').join('');
     }
     return typeof prefix === 'string' ? prefix : '';
   }
 
+  #scheduleStreamFlush(key, buffer, now) {
+    if (buffer.flushTimer) return;
+    const delay = Math.max(1, STREAM_SNAPSHOT_INTERVAL_MS - (now - buffer.lastEmitAt));
+    buffer.flushTimer = setTimeout(() => {
+      buffer.flushTimer = null;
+      if (this.streamBuffers.get(key) !== buffer || buffer.operation?.settled) return;
+      if (buffer.turnId && this.completedTurns.has(`${buffer.threadId}:${buffer.turnId}`)) {
+        this.#clearStreamBuffer(key);
+        return;
+      }
+      this.#emitStreamBuffer(key, Date.now());
+    }, delay);
+    buffer.flushTimer.unref?.();
+  }
+
   #emitStreamBuffer(key, now = Date.now()) {
     const buffer = this.streamBuffers.get(key);
-    if (!buffer) return;
+    if (!buffer || buffer.operation?.settled) return false;
     if (buffer.flushTimer) {
       clearTimeout(buffer.flushTimer);
       buffer.flushTimer = null;
     }
+    const item = this.#materializeStreamBuffer(buffer);
     buffer.lastEmitAt = now;
-    const text = buffer.chunks.join('');
-    buffer.chunks = [text];
-    const previous = this.itemSnapshots.get(key) ?? { id: buffer.itemId };
-    const item = { ...previous, type: buffer.reasoning ? 'reasoning' : 'agentMessage',
-      [buffer.field]: buffer.reasoning ? [text] : text };
-    if (!buffer.reasoning) delete item.content;
+    buffer.sentVersion = buffer.version;
     this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item);
     this.#emitItemMarkers(buffer.operation, item);
+    return true;
+  }
+
+  #materializeStreamBuffer(buffer, outcome = null) {
+    const key = this.#itemSnapshotKey(buffer.threadId, buffer.turnId, buffer.itemId);
+    const previous = this.itemSnapshots.get(key) ?? { id: buffer.itemId };
+    const item = { ...previous };
+    if (buffer.reasoning) {
+      item.type = 'reasoning';
+      for (const field of ['summary', 'content']) {
+        const chunks = buffer.fields[field];
+        if (!Array.isArray(chunks) || chunks.length === 0) continue;
+        const text = chunks.join('');
+        chunks.length = 0;
+        chunks.push(text);
+        item[field] = [text];
+      }
+      if (outcome) item.status = outcome === 'cancelled' ? 'interrupted' : outcome;
+    } else {
+      item.type = 'agentMessage';
+      const chunks = buffer.fields.text ?? [];
+      const text = chunks.join('');
+      chunks.length = 0;
+      chunks.push(text);
+      item.text = text;
+      delete item.content;
+    }
+    return item;
   }
 
   #clearStreamBuffer(key) {
@@ -1879,20 +1972,66 @@ export class CodexAppServerService extends EventEmitter {
     this.streamBuffers.clear();
   }
 
-  #flushStreamBufferEntry(key, fallbackTurnId = null) {
+  #flushStreamBuffer(threadId, turnId, itemId) {
+    const key = this.#itemSnapshotKey(threadId, turnId, itemId);
     const buffer = this.streamBuffers.get(key);
-    if (!buffer) return;
+    if (!buffer) return null;
+    if (buffer.threadId !== threadId || (buffer.turnId ?? null) !== (turnId ?? null)
+        || buffer.itemId !== itemId) return null;
     this.#clearStreamBuffer(key);
-    const text = buffer.chunks.join('');
-    const previous = this.itemSnapshots.get(key) ?? { id: buffer.itemId };
-    const item = { ...previous, type: buffer.reasoning ? 'reasoning' : 'agentMessage',
-      [buffer.field]: buffer.reasoning ? [text] : text };
-    if (!buffer.reasoning) delete item.content;
-    this.#rememberItemSnapshot(buffer.threadId, buffer.turnId ?? fallbackTurnId, item);
+    const item = this.#materializeStreamBuffer(buffer);
+    this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item);
+    return item;
   }
 
-  #flushStreamBuffer(threadId, turnId, itemId) {
-    this.#flushStreamBufferEntry(this.#itemSnapshotKey(threadId, itemId), turnId);
+  #takeStreamBuffer(key, { outcome = null } = {}) {
+    const buffer = this.streamBuffers.get(key);
+    if (!buffer) return null;
+    this.#clearStreamBuffer(key);
+    return this.#materializeStreamBuffer(buffer, outcome);
+  }
+
+  #streamBufferBelongsToOperation(buffer, operation) {
+    if (!buffer || !operation) return false;
+    if (buffer.operation) return buffer.operation === operation;
+    return buffer.threadId === operation.threadId
+      && operation.nativeTurnId != null
+      && buffer.turnId === operation.nativeTurnId;
+  }
+
+  #flushOperationStreamText(operation, outcome) {
+    if (!operation) return;
+    for (const [key, buffer] of [...this.streamBuffers.entries()]) {
+      if (!this.#streamBufferBelongsToOperation(buffer, operation)) continue;
+      if (buffer.version <= buffer.sentVersion) {
+        this.#clearStreamBuffer(key);
+        continue;
+      }
+      const item = this.#takeStreamBuffer(key, { outcome });
+      if (!item) continue;
+      this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item);
+      this.#emitItemMarkers(operation, item, { authoritative: true });
+      this.itemSnapshots.delete(this.#itemSnapshotKey(buffer.threadId, buffer.turnId, buffer.itemId));
+    }
+  }
+
+  #finalizeOperationMessages(operation, outcome) {
+    if (!operation || operation.settled) return;
+    this.#flushOperationStreamText(operation, outcome);
+    for (const item of [...this.itemSnapshots.values()]) {
+      if (!['reasoning', 'contextCompaction', 'commandExecution', 'mcpToolCall', 'fileChange', 'imageView',
+        'imageGeneration', 'webSearch', 'dynamicToolCall', 'collabAgentToolCall'].includes(item.type)) continue;
+      if (!operation.itemDisplayIdentities?.has(item.id) || item.threadId !== operation.threadId) continue;
+      const sameTurn = operation.nativeTurnId != null
+        ? item.turnId === operation.nativeTurnId
+          || item.turnId == null && operation.kind === 'compact'
+        : item.turnId == null;
+      if (!sameTurn || ['completed', 'failed', 'declined', 'interrupted'].includes(item.status)) continue;
+      if (outcome === 'completed' && item.type !== 'reasoning') continue;
+      const terminal = { ...item, status: outcome === 'cancelled' ? 'interrupted' : outcome };
+      this.#rememberItemSnapshot(item.threadId, item.turnId, terminal);
+      this.#emitItemMarkers(operation, terminal, { authoritative: true });
+    }
   }
 
   #emitItemMarkers(operation, item, { authoritative = false } = {}) {
@@ -2129,6 +2268,11 @@ export class CodexAppServerService extends EventEmitter {
   // Reverse requests (interactions) — typed pass-through
   // ==========================================================================
 
+  #nextInteractionToken() {
+    this.interactionSequence += 1;
+    return this.interactionSequence;
+  }
+
   async #handleServerRequest(method, params, ctx) {
     if (!['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
       'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request'].includes(method)) {
@@ -2164,48 +2308,128 @@ export class CodexAppServerService extends EventEmitter {
     }
     if (method === 'item/commandExecution/requestApproval' && requestParams?.itemId
         && typeof requestParams.reason === 'string' && requestParams.reason.trim()) {
-      const key = this.#itemSnapshotKey(threadId, requestParams.itemId);
-      const item = this.itemSnapshots.get(key);
+      const requestTurnId = requestParams.turnId ?? null;
+      const item = this.#findItemSnapshot(threadId, requestParams.itemId, { turnId: requestTurnId });
       // The approval reason belongs to this native item, never to the preceding
       // commentary or an unrelated command in the same turn.
-      if (!item || item.type === 'commandExecution' && item.turnId === requestParams.turnId) {
-        this.#rememberItemSnapshot(threadId, requestParams.turnId, { ...item,
+      if (!item || item.type === 'commandExecution' && (requestTurnId == null || item.turnId === requestTurnId)) {
+        this.#rememberItemSnapshot(threadId, requestTurnId, { ...item,
           id: requestParams.itemId, type: 'commandExecution', approvalReason: requestParams.reason });
         const operation = this.#bindOperationByTurn(threadId, requestParams.turnId);
-        if (operation && item?.command) this.#emitItemMarkers(operation, this.itemSnapshots.get(key));
+        if (operation && item?.command) {
+          this.#emitItemMarkers(operation, this.#findItemSnapshot(threadId, requestParams.itemId, { turnId: requestTurnId }));
+        }
       }
     }
     const thread = threadId ? this.threads.get(threadId) : null;
-    this.pendingInteractions.set(ctx.id, {
+    const interaction = {
       method,
       threadId,
       turnId: requestParams?.turnId ?? null,
-    });
-    this.emit('codex_event', this.#envelope({
+      generation: this.runtimeGeneration,
+      token: this.#nextInteractionToken(),
+    };
+    this.pendingInteractions.set(ctx.id, interaction);
+    const event = this.#envelope({
       kind: 'interactionRequested',
       threadId: threadId ?? null,
       turnId: requestParams?.turnId ?? null,
       itemId: requestParams?.itemId ?? null,
       rootThreadId: thread?.rootThreadId ?? this.rootThreadId,
       payload: { method, params: requestParams, rpcId: ctx.id },
-    }));
+    });
+    interactionEventMeta.set(event, {
+      interaction,
+      generation: interaction.generation,
+      watermark: interaction.token,
+    });
+    this.emit('codex_event', event);
     // The reply is owned by the interaction registry (group 6/9); returning
     // undefined hands reply ownership to whoever consumes the event.
     return undefined;
   }
 
-  #itemSnapshotKey(threadId, itemId) {
-    return `${threadId ?? ''}:${itemId ?? ''}`;
+  #itemSnapshotKey(threadId, turnId, itemId) {
+    return `${threadId ?? ''}:${turnId ?? ''}:${itemId ?? ''}`;
+  }
+
+  #resolveItemContext(threadId, turnId, itemId) {
+    if (turnId != null) {
+      return {
+        effectiveTurnId: turnId,
+        operation: this.#bindOperationByTurn(threadId, turnId),
+        ambiguous: false,
+      };
+    }
+    if (!itemId) {
+      const active = [...this.operations.values()].filter((candidate) =>
+        !candidate.settled && candidate.threadId === threadId);
+      if (active.length > 1) {
+        return { effectiveTurnId: null, operation: null, ambiguous: true };
+      }
+      return { effectiveTurnId: null, operation: active[0] ?? null, ambiguous: false };
+    }
+    const turns = new Map();
+    for (const buffer of this.streamBuffers.values()) {
+      if (buffer.threadId === threadId && buffer.itemId === itemId && buffer.turnId != null) {
+        turns.set(buffer.turnId, buffer.operation ?? null);
+      }
+    }
+    for (const item of this.itemSnapshots.values()) {
+      if (item.threadId === threadId && item.id === itemId && item.turnId != null
+          && !turns.has(item.turnId)) {
+        turns.set(item.turnId, null);
+      }
+    }
+    if (turns.size > 1) {
+      return { effectiveTurnId: null, operation: null, ambiguous: true };
+    }
+    if (turns.size === 1) {
+      const [effectiveTurnId, owner] = turns.entries().next().value;
+      const operation = owner && !owner.settled
+        ? owner
+        : this.#bindOperationByTurn(threadId, effectiveTurnId);
+      return { effectiveTurnId, operation, ambiguous: false };
+    }
+    const confirmed = [...this.operations.values()].filter((candidate) =>
+      !candidate.settled && candidate.threadId === threadId && candidate.nativeTurnId != null);
+    if (confirmed.length > 1) {
+      return { effectiveTurnId: null, operation: null, ambiguous: true };
+    }
+    if (confirmed.length === 1) {
+      return {
+        effectiveTurnId: confirmed[0].nativeTurnId,
+        operation: confirmed[0],
+        ambiguous: false,
+      };
+    }
+    const active = [...this.operations.values()].filter((candidate) =>
+      !candidate.settled && candidate.threadId === threadId);
+    if (active.length > 1) {
+      return { effectiveTurnId: null, operation: null, ambiguous: true };
+    }
+    return { effectiveTurnId: null, operation: active[0] ?? null, ambiguous: false };
+  }
+
+  #findItemSnapshot(threadId, itemId, { turnId = null, type = null } = {}) {
+    const exact = this.itemSnapshots.get(this.#itemSnapshotKey(threadId, turnId, itemId));
+    if (exact && (!type || exact.type === type)) return exact;
+    if (turnId != null) return null;
+    const matches = [...this.itemSnapshots.values()].filter((item) =>
+      item.threadId === threadId && item.id === itemId && (!type || item.type === type));
+    const unbound = matches.find((item) => item.turnId == null);
+    if (unbound) return unbound;
+    return matches.length === 1 ? matches[0] : null;
   }
 
   #rememberItemSnapshot(threadId, turnId, item) {
     if (!threadId || !item || typeof item !== 'object' || !item.id) {
       return;
     }
-    const key = this.#itemSnapshotKey(threadId, item.id);
+    const key = this.#itemSnapshotKey(threadId, turnId, item.id);
     item = this.privacyIndex?.redact(item, { threadId, turnId, itemId: item.id }) ?? item;
     const stored = this.itemSnapshots.get(key);
-    const previous = stored && (!stored.turnId || !turnId || stored.turnId === turnId) ? stored : {};
+    const previous = stored ?? {};
     const snapshot = {
       ...previous,
       ...item,
@@ -2227,7 +2451,8 @@ export class CodexAppServerService extends EventEmitter {
       // Native versions use either text or content. A stale empty representation
       // must not shadow the newly received body, including authoritative empties.
       if (typeof item.text === 'string' && !Object.hasOwn(item, 'content')) delete snapshot.content;
-      if (Array.isArray(item.content) && !Object.hasOwn(item, 'text')) delete snapshot.text;
+      if ((Array.isArray(item.content) || typeof item.content === 'string')
+          && !Object.hasOwn(item, 'text')) delete snapshot.text;
     }
     this.itemSnapshots.set(key, snapshot);
   }
@@ -2251,8 +2476,8 @@ export class CodexAppServerService extends EventEmitter {
     if (method !== 'item/fileChange/requestApproval' || !params?.threadId || !params?.itemId) {
       return params;
     }
-    const itemKey = this.#itemSnapshotKey(params.threadId, params.itemId);
-    let item = this.itemSnapshots.get(itemKey) ?? null;
+    const requestTurnId = params.turnId ?? null;
+    let item = this.#findItemSnapshot(params.threadId, params.itemId, { turnId: requestTurnId });
     let preview = this.#fileChangePreview(item);
     if (!preview) {
       try {
@@ -2271,7 +2496,7 @@ export class CodexAppServerService extends EventEmitter {
           if (cursor != null && seen.has(cursor)) break;
           seen.add(cursor);
         } while (!item && cursor != null && seen.size < 5 && Date.now() < deadline);
-        this.#rememberItemSnapshot(params.threadId, params.turnId, item);
+        this.#rememberItemSnapshot(params.threadId, requestTurnId, item);
         preview = this.#fileChangePreview(item);
       } catch {
         // A missing or unavailable preview must keep the approval deny-only.
@@ -2364,18 +2589,32 @@ export class CodexAppServerService extends EventEmitter {
     if (pending.length >= 32) this.#resolveAsyncQuestion(...pending[0]);
     const operation = [...this.operations.values()].find(candidate => !candidate.settled
       && candidate.threadId === threadId && candidate.nativeTurnId === turnId);
-    this.pendingInteractions.set(id, { method: ASYNC_QUESTION_METHOD, threadId, turnId, itemId: item.id,
-      questions, generation: this.runtimeGeneration, clientOperationId: operation?.clientOperationId ?? null });
-    this.emit('codex_event', this.#envelope({ kind: 'interactionRequested', threadId, turnId, itemId: item.id,
+    const interaction = { method: ASYNC_QUESTION_METHOD, threadId, turnId, itemId: item.id,
+      questions, generation: this.runtimeGeneration, clientOperationId: operation?.clientOperationId ?? null,
+      token: this.#nextInteractionToken() };
+    this.pendingInteractions.set(id, interaction);
+    const event = this.#envelope({ kind: 'interactionRequested', threadId, turnId, itemId: item.id,
       payload: { rpcId: id, method: ASYNC_QUESTION_METHOD,
-        params: { threadId, turnId, itemId: item.id, questions, isBlocking: false } } }));
+        params: { threadId, turnId, itemId: item.id, questions, isBlocking: false } } });
+    interactionEventMeta.set(event, {
+      interaction,
+      generation: interaction.generation,
+      watermark: interaction.token,
+    });
+    this.emit('codex_event', event);
   }
 
   #resolveAsyncQuestion(id, interaction) {
     if (this.pendingInteractions.get(id) !== interaction) return;
     this.pendingInteractions.delete(id);
-    this.emit('codex_event', this.#envelope({ kind: 'interactionResolved', threadId: interaction.threadId,
-      turnId: interaction.turnId, itemId: interaction.itemId, payload: { rpcId: id, method: interaction.method } }));
+    const event = this.#envelope({ kind: 'interactionResolved', threadId: interaction.threadId,
+      turnId: interaction.turnId, itemId: interaction.itemId, payload: { rpcId: id, method: interaction.method } });
+    interactionEventMeta.set(event, {
+      interaction: null,
+      generation: interaction.generation ?? this.runtimeGeneration,
+      watermark: this.interactionSequence,
+    });
+    this.emit('codex_event', event);
   }
 
   #cancelAsyncQuestion(id, interaction) {

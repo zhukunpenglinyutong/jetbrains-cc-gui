@@ -106,6 +106,7 @@ import {
 import { injectStartupEnvVars, isWebviewControlledEnvVar, isDangerousEnvVar } from './config/api-config.js';
 import { cleanupStaleTempImages } from './services/claude/attachment-service.js';
 import { regenerateSessionTitle } from './services/session-title-service.js';
+import { DaemonOutputWriter, normalizeStdoutWriteArgs } from './utils/daemon-output-writer.js';
 
 // =============================================================================
 // Startup Environment Setup (must run before any HTTPS connection)
@@ -267,11 +268,21 @@ _originalStderrWrite(
   'utf8',
 );
 
-// Bound daemon-to-IDE NDJSON writes so a stalled reader or a large snapshot
-// cannot grow the stdout buffer until Node terminates with an OOM.
-const MAX_RAW_LINE_CHARS = 8 * 1024 * 1024;
-const MAX_STDOUT_BUFFER_BYTES = 64 * 1024 * 1024;
-const CRITICAL_DAEMON_EVENTS = new Set(['ready', 'shutdown', 'error', 'startup_failed']);
+// =============================================================================
+// Bounded NDJSON Output
+//
+// Request lines, daemon events and completion receipts share one writer so
+// backpressure, UTF-8 byte accounting and shutdown cleanup cannot diverge.
+// =============================================================================
+
+const CRITICAL_DAEMON_EVENTS = new Set([
+  'ready', 'shutdown', 'error', 'startup_failed', 'idle_shutdown_request',
+]);
+const finalizedRequestIds = new Set();
+const finalizedRequestOrder = [];
+const inFlightRequestFinalizations = new Set();
+const requestOutputFailures = new Map();
+const rejectedCodexSnapshots = new Map();
 let lastOutputDropNoticeAt = 0;
 
 function notifyDroppedOutput(reason) {
@@ -285,83 +296,364 @@ function notifyDroppedOutput(reason) {
   }
 }
 
-function isCriticalDaemonLine(obj) {
-  return obj?.done === true
-    || obj?.type === 'daemon' && CRITICAL_DAEMON_EVENTS.has(obj.event);
+function isControlRecord(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj.type === 'heartbeat' || obj.type === 'status') return true;
+  if (obj.type !== 'daemon') return false;
+  if (CRITICAL_DAEMON_EVENTS.has(obj.event)) return true;
+  return obj.event === 'codex_event'
+    && (obj.kind === 'interactionRequested' || obj.kind === 'interactionResolved');
+}
+
+const CONTROL_REQUEST_MARKERS = new Set(['[STREAM_START]', '[STREAM_END]', '[MESSAGE_START]']);
+
+function isControlRequestLine(line) {
+  return CONTROL_REQUEST_MARKERS.has(line)
+    || typeof line === 'string'
+      && (line.startsWith('[MESSAGE_END]') || line.startsWith('[THREAD_ID]'));
+}
+
+function codexSnapshotIdentity(line) {
+  if (typeof line !== 'string' || !line.startsWith('[MESSAGE] ')
+      || !line.includes('"codexSnapshot":true')) return null;
+  let message;
+  try {
+    message = JSON.parse(line.slice('[MESSAGE] '.length));
+  } catch {
+    return null;
+  }
+  if (message?.codexSnapshot !== true || message.codexItemId == null) return null;
+  const threadId = String(message.codexThreadId ?? '');
+  const turnId = message.codexTurnId == null ? '' : String(message.codexTurnId);
+  const itemId = String(message.codexItemId);
+  return {
+    key: `${threadId}\u0000${turnId}\u0000${itemId}`,
+    unboundKey: `${threadId}\u0000\u0000${itemId}`,
+  };
+}
+
+const outputWriter = new DaemonOutputWriter(process.stdout, {
+  write: (chunk, encoding, callback) => _originalStdoutWrite(chunk, encoding, callback),
+  onError: (error) => notifyDroppedOutput(`stdout writer failed: ${error?.message || String(error)}`),
+  onReject: (result) => {
+    if (result.reason === 'line_too_large') {
+      notifyDroppedOutput(`dropped oversized NDJSON line (${result.bytes} bytes)`);
+    } else if (result.reason === 'queue_full' || result.reason === 'queue_timeout' || result.reason === 'waiter_limit') {
+      notifyDroppedOutput('NDJSON output queue is full');
+    }
+  },
+});
+
+function rememberFinalizedRequest(id) {
+  const key = String(id ?? '0');
+  if (finalizedRequestIds.has(key)) return;
+  finalizedRequestIds.add(key);
+  finalizedRequestOrder.push(key);
+  if (finalizedRequestOrder.length > 4096) {
+    const oldest = finalizedRequestOrder.shift();
+    if (oldest != null && oldest !== key) finalizedRequestIds.delete(oldest);
+  }
+}
+
+function isRequestFinalized(id) {
+  return id != null && finalizedRequestIds.has(String(id));
+}
+
+function markRequestOutputFailure(id, result) {
+  if (id == null) return;
+  const key = String(id);
+  if (requestOutputFailures.has(key)) return;
+  const tooLarge = result?.reason === 'line_too_large';
+  requestOutputFailures.set(key, {
+    code: tooLarge ? 'RESPONSE_TOO_LARGE' : 'OUTPUT_BACKPRESSURE',
+    error: tooLarge
+      ? 'A response line exceeded the daemon output size limit.'
+      : 'A response line could not be queued because daemon output is backpressured.',
+  });
+}
+
+function takeRequestOutputFailure(id) {
+  if (id == null) return null;
+  const key = String(id);
+  const failure = requestOutputFailures.get(key) ?? null;
+  requestOutputFailures.delete(key);
+  return failure;
+}
+
+function rememberRejectedSnapshot(id, snapshotKey, result) {
+  const key = String(id);
+  let snapshots = rejectedCodexSnapshots.get(key);
+  if (!snapshots) {
+    snapshots = new Map();
+    rejectedCodexSnapshots.set(key, snapshots);
+  }
+  snapshots.set(snapshotKey, result?.reason ?? 'queue_full');
+}
+
+function clearRejectedSnapshot(id, snapshotKey) {
+  const key = String(id);
+  const snapshots = rejectedCodexSnapshots.get(key);
+  if (!snapshots) return;
+  snapshots.delete(snapshotKey);
+  if (snapshots.size === 0) rejectedCodexSnapshots.delete(key);
+}
+
+function takeRejectedSnapshots(id) {
+  const key = String(id);
+  const snapshots = rejectedCodexSnapshots.get(key) ?? null;
+  rejectedCodexSnapshots.delete(key);
+  return snapshots;
+}
+
+function snapshotFailure(snapshots) {
+  for (const reason of snapshots.values()) {
+    if (reason === 'line_too_large') {
+      return {
+        code: 'RESPONSE_TOO_LARGE',
+        error: 'A Codex streaming snapshot exceeded the daemon output size limit.',
+      };
+    }
+  }
+  return {
+    code: 'OUTPUT_BACKPRESSURE',
+    error: 'A Codex streaming snapshot could not be delivered because daemon output is backpressured.',
+  };
+}
+
+async function deliverFinalRecord(requestId, key, serialized, options = {}) {
+  const writeOptions = {
+    priority: 'control',
+    ...(Number.isFinite(options.timeoutMs) ? { timeoutMs: options.timeoutMs } : {}),
+    ...(typeof options.onWritten === 'function' ? { onWritten: options.onWritten } : {}),
+  };
+  let result;
+  try {
+    result = await outputWriter.writeSerializedWhenReady(serialized, writeOptions);
+  } catch (error) {
+    result = { accepted: false, reason: 'stream_error', error: error?.message || String(error) };
+  }
+  if (!result.accepted) {
+    const code = result.reason === 'line_too_large' ? 'RESPONSE_TOO_LARGE'
+      : result.reason === 'queue_timeout' || result.reason === 'queue_full' || result.reason === 'waiter_limit'
+        ? 'OUTPUT_BACKPRESSURE'
+        : result.reason === 'closed' ? 'OUTPUT_CLOSED' : 'OUTPUT_ERROR';
+    const fallback = {
+      id: requestId,
+      done: true,
+      success: false,
+      code,
+      error: code === 'RESPONSE_TOO_LARGE'
+        ? 'Response exceeds the daemon output size limit.'
+        : code === 'OUTPUT_BACKPRESSURE'
+          ? 'Daemon output could not be delivered because the output queue is full.'
+          : 'Daemon output is no longer writable.',
+    };
+    const fallbackOptions = {
+      priority: 'control',
+      ...(typeof options.onWritten === 'function' && !result.callbackCalled ? { onWritten: options.onWritten } : {}),
+    };
+    try {
+      result = outputWriter.writeObject(fallback, fallbackOptions);
+      if (!result.accepted && result.reason === 'queue_full') {
+        result = await outputWriter.writeObjectWhenReady(fallback, {
+          ...fallbackOptions,
+          timeoutMs: 1_000,
+        });
+      }
+    } catch (error) {
+      result = { accepted: false, reason: 'stream_error', error: error?.message || String(error) };
+    }
+    if (!result.accepted && typeof options.onWritten === 'function' && !result.callbackCalled) {
+      try {
+        options.onWritten(new Error(result.error || result.reason || 'Daemon output was rejected'));
+      } catch {
+        // Best effort when output is already failing.
+      }
+    }
+  }
+  if (result.accepted) rememberFinalizedRequest(key);
+  return result;
+}
+
+function finishRequest(id, fields = {}, options = {}) {
+  const requestId = id ?? '0';
+  const key = String(requestId);
+  if (finalizedRequestIds.has(key) || inFlightRequestFinalizations.has(key)) {
+    return Promise.resolve({ accepted: false, duplicate: true });
+  }
+  inFlightRequestFinalizations.add(key);
+  let payload = { ...fields };
+  try {
+    if (payload.success !== false) {
+      const hardFailure = takeRequestOutputFailure(key);
+      const snapshotRejections = takeRejectedSnapshots(key);
+      const failure = hardFailure ?? (snapshotRejections?.size ? snapshotFailure(snapshotRejections) : null);
+      if (failure) {
+        payload = {
+          success: false,
+          code: failure.code,
+          error: failure.error,
+          ...(payload.aborted ? { aborted: true } : {}),
+        };
+      }
+    } else {
+      requestOutputFailures.delete(key);
+      rejectedCodexSnapshots.delete(key);
+    }
+  } catch {
+    payload = { success: false };
+  }
+  let serialized;
+  try {
+    serialized = JSON.stringify({ id: requestId, done: true, ...payload }) + '\n';
+  } catch {
+    payload = { success: false };
+    serialized = JSON.stringify({
+      id: requestId,
+      done: true,
+      success: false,
+      code: 'OUTPUT_ERROR',
+      error: 'Daemon response could not be serialized.',
+    }) + '\n';
+  }
+  const timeoutMs = options.timeoutMs ?? (payload.success === false ? 5_000 : 30_000);
+  return deliverFinalRecord(requestId, key, serialized, {
+    timeoutMs,
+    ...(typeof options.onWritten === 'function' ? { onWritten: options.onWritten } : {}),
+  }).finally(() => {
+    inFlightRequestFinalizations.delete(key);
+    requestOutputFailures.delete(key);
+    rejectedCodexSnapshots.delete(key);
+  });
 }
 
 /**
- * Write a raw NDJSON line to stdout (bypasses interception).
+ * Write a raw NDJSON line without request-ID wrapping.
+ * Completed request receipts are routed through the single finalization gate.
  */
-function writeRawLine(obj) {
-  let line;
-  try {
-    line = JSON.stringify(obj);
-  } catch {
-    return false;
+function writeRawLine(obj, options = {}) {
+  if (obj && typeof obj === 'object' && obj.done === true) {
+    const { id, done: _done, ...fields } = obj;
+    return finishRequest(id, fields, options);
   }
-  if (line.length > MAX_RAW_LINE_CHARS) {
-    notifyDroppedOutput(`dropped oversized NDJSON line (${line.length} chars)`);
-    return false;
-  }
-  if (process.stdout.writableLength > MAX_STDOUT_BUFFER_BYTES && !isCriticalDaemonLine(obj)) {
-    notifyDroppedOutput('dropped NDJSON line while stdout is backpressured');
-    return false;
-  }
-  return _originalStdoutWrite(line + '\n', 'utf8');
+  const priority = options.priority ?? (isControlRecord(obj) ? 'control' : 'normal');
+  return outputWriter.writeObject(obj, { ...options, priority });
 }
 
 /**
  * Send a daemon lifecycle event.
  */
 function sendDaemonEvent(event, data = {}) {
-  writeRawLine({ type: 'daemon', event, ...data });
+  return writeRawLine({ type: 'daemon', event, ...data });
+}
+
+function writeRequestLine(id, line, callback) {
+  const snapshot = codexSnapshotIdentity(line);
+  const result = outputWriter.writeObject({ id, line }, {
+    id,
+    priority: isControlRequestLine(line) ? 'control' : 'normal',
+    ...(typeof callback === 'function' ? { onWritten: callback } : {}),
+  });
+  if (!result.accepted) {
+    if (snapshot) rememberRejectedSnapshot(id, snapshot.key, result);
+    else markRequestOutputFailure(id, result);
+  } else if (snapshot) {
+    clearRejectedSnapshot(id, snapshot.key);
+    if (snapshot.key !== snapshot.unboundKey) clearRejectedSnapshot(id, snapshot.unboundKey);
+  }
+  return result;
 }
 
 /**
  * Override process.stdout.write to tag output with request ID.
  */
 process.stdout.write = function (chunk, encoding, callback) {
-  // Convert Buffer to string if needed
-  const text = typeof chunk === 'string' ? chunk : chunk.toString(encoding || 'utf8');
+  const normalized = normalizeStdoutWriteArgs(chunk, encoding, callback);
+  const text = normalized.text;
+  const writeCallback = normalized.callback;
 
   if (activeRequestId) {
-    // Tag output with request ID for demuxing on Java side
-    const lines = text.split('\n');
-    for (const line of lines) {
-      if (line.length > 0) {
-        writeRawLine({ id: activeRequestId, line });
-      }
+    // Tag output with request ID for demuxing on Java side.
+    const lines = text.split('\n').filter(line => line.length > 0);
+    if (lines.length === 0) {
+      if (typeof writeCallback === 'function') writeCallback();
+      return true;
     }
-    if (typeof callback === 'function') callback();
-    return true;
+    let buffered = false;
+    for (let index = 0; index < lines.length; index += 1) {
+      const isLast = index === lines.length - 1;
+      const result = writeRequestLine(activeRequestId, lines[index], isLast ? writeCallback : null);
+      if (!result.accepted) {
+        if (typeof writeCallback === 'function' && !result.callbackCalled) {
+          writeCallback(new Error(result.error || result.reason || 'stream_error'));
+        }
+        return false;
+      }
+      if (result.buffered === true || result.queued === true) buffered = true;
+    }
+    return !buffered;
   }
 
-  // No active request — check if this is already JSON (daemon event).
-  // SAFETY: writeRawLine() always produces lines starting with '{' (JSON.stringify
-  // of an object), so they pass through to _originalStdoutWrite without recursion.
   const trimmed = text.trim();
   if (trimmed.startsWith('{')) {
-    if (text.length > MAX_RAW_LINE_CHARS || process.stdout.writableLength > MAX_STDOUT_BUFFER_BYTES) {
-      notifyDroppedOutput('dropped oversized or backpressured JSON stdout line');
-      if (typeof callback === 'function') callback();
-      return false;
+    const lines = trimmed.split('\n').filter(line => line.trim().length > 0);
+    let buffered = false;
+    for (let index = 0; index < lines.length; index += 1) {
+      const isLast = index === lines.length - 1;
+      const onWritten = isLast && typeof writeCallback === 'function' ? writeCallback : undefined;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(lines[index]);
+      } catch {
+        // Keep writing the original line when it is not a JSON object.
+      }
+      const result = parsed && typeof parsed === 'object'
+        ? writeRawLine(parsed, onWritten && parsed.done !== true ? { onWritten } : {})
+        : outputWriter.writeSerialized(lines[index], { onWritten });
+      if (result && typeof result.then === 'function') {
+        if (typeof writeCallback === 'function') {
+          result.then((completion) => {
+            if (completion?.accepted === false) {
+              writeCallback(new Error(completion.error || completion.reason || 'write_rejected'));
+            } else {
+              writeCallback();
+            }
+          }, (error) => writeCallback(error));
+        }
+        return !buffered;
+      }
+      if (!result.accepted) {
+        if (typeof writeCallback === 'function' && !result.callbackCalled) {
+          writeCallback(new Error(result.error || result.reason || 'stream_error'));
+        }
+        return false;
+      }
+      if (result.buffered === true || result.queued === true) buffered = true;
     }
-    return _originalStdoutWrite(chunk, encoding, callback);
+    if (lines.length === 0 && typeof writeCallback === 'function') writeCallback();
+    return !buffered;
   }
 
-  // Non-JSON output without a request context (e.g., SDK debug logs during preload)
-  // Wrap as a daemon log event so Java's NDJSON parser can handle it
+  // Non-JSON output without a request context (e.g., SDK debug logs during preload).
+  // Wrap as a daemon log event so Java's NDJSON parser can handle it.
+  let buffered = false;
   if (trimmed.length > 0) {
     const lines = text.split('\n');
     for (const line of lines) {
       if (line.trim().length > 0) {
-        writeRawLine({ type: 'daemon', event: 'log', message: line });
+        const result = writeRawLine({ type: 'daemon', event: 'log', message: line });
+        if (result?.accepted === false) {
+          if (typeof writeCallback === 'function' && !result.callbackCalled) {
+            writeCallback(new Error(result.error || result.reason || 'stream_error'));
+          }
+          return false;
+        }
+        if (result?.buffered === true || result?.queued === true) buffered = true;
       }
     }
   }
-  if (typeof callback === 'function') callback();
-  return true;
+  if (typeof writeCallback === 'function') writeCallback();
+  return !buffered;
 };
 
 // Expose the pre-interception writer so out-of-band emitters can write
@@ -415,11 +707,9 @@ process.exit = function (code) {
 
     if (capturedId) {
       if (code === 0) {
-        writeRawLine({ id: capturedId, done: true, success: true });
+        void finishRequest(capturedId, { success: true });
       } else {
-        writeRawLine({
-          id: capturedId,
-          done: true,
+        void finishRequest(capturedId, {
           success: false,
           error: `process.exit(${code}) intercepted by daemon`,
         });
@@ -534,10 +824,10 @@ async function processRequest(request, signal) {
     await geminiShutdownPersistentRuntimes().catch(() => {});
     await codexShutdownPersistentRuntimes().catch(() => {});
     sendDaemonEvent('shutdown', { reason: 'requested' });
-    writeRawLine({ id: id || '0', done: true, success: true });
+    await finishRequest(id || '0', { success: true });
+    await outputWriter.waitForIdle(1_000);
     isDaemonMode = false;
-    // Allow a brief delay for the response to flush before exiting
-    setTimeout(() => _originalExit(0), 100);
+    _originalExit(0);
     return;
   }
 
@@ -661,14 +951,21 @@ async function processRequest(request, signal) {
 
     const success = !providerResult?.outcome || providerResult.outcome === 'completed';
     const aborted = ['cancelled', 'interrupted'].includes(providerResult?.outcome);
-    writeRawLine({ id, done: true, success, ...(providerResult ? { result: providerResult } : {}),
-      ...(aborted ? { aborted: true } : !success ? { error: providerResult.error || `${provider} operation ${providerResult.outcome}` } : {}) });
+    let finalFields = {
+      success,
+      ...(providerResult ? { result: providerResult } : {}),
+      ...(aborted ? { aborted: true } : !success ? { error: providerResult.error || `${provider} operation ${providerResult.outcome}` } : {}),
+    };
+    providerResult = undefined;
+    activeRequestId = null;
+    const finalization = finishRequest(id, finalFields);
+    finalFields = null;
+    await finalization;
   } catch (error) {
-    // Only send done if not already sent (e.g., by process.exit interceptor)
-    if (activeRequestId !== null) {
-      writeRawLine({
-        id,
-        done: true,
+    // finishRequest deduplicates already-sent receipts and process.exit paths.
+    activeRequestId = null;
+    if (!isRequestFinalized(id)) {
+      await finishRequest(id, {
         success: false,
         error: error.message || String(error),
         code: error.code,
@@ -699,13 +996,12 @@ async function runDaemonMain() {
       'utf8'
     );
     if (activeRequestId) {
-      writeRawLine({
-        id: activeRequestId,
-        done: true,
+      const failedId = activeRequestId;
+      activeRequestId = null;
+      void finishRequest(failedId, {
         success: false,
         error: `Uncaught exception: ${error.message}`,
       });
-      activeRequestId = null;
     }
   });
 
@@ -715,13 +1011,12 @@ async function runDaemonMain() {
       'utf8'
     );
     if (activeRequestId) {
-      writeRawLine({
-        id: activeRequestId,
-        done: true,
+      const failedId = activeRequestId;
+      activeRequestId = null;
+      void finishRequest(failedId, {
         success: false,
         error: `Unhandled rejection: ${String(reason)}`,
       });
-      activeRequestId = null;
     }
   });
 
@@ -868,7 +1163,7 @@ async function runDaemonMain() {
         deferredIdleLines.length = 0;
         sendDaemonEvent('shutdown', { reason: 'idle_timeout' });
         isDaemonMode = false;
-        setTimeout(() => _originalExit(0), 100).unref();
+        void outputWriter.waitForIdle(1_000).finally(() => _originalExit(0));
       }
       return;
     }
@@ -1253,10 +1548,8 @@ async function runDaemonMain() {
     if (readOnlyHandler) {
       const readId = request.id || '0';
       readOnlyHandler(request.params || {})
-        .then((result) => writeRawLine({ id: readId, done: true, success: true, result }))
-        .catch((error) => writeRawLine({
-          id: readId,
-          done: true,
+        .then((result) => finishRequest(readId, { success: true, result }))
+        .catch((error) => finishRequest(readId, {
           success: false,
           error: error?.message || String(error),
           code: error?.code,
@@ -1325,6 +1618,7 @@ async function runDaemonMain() {
     }
     clearTimeout(forceExitTimer);
     sendDaemonEvent('shutdown', { reason: 'stdin_closed' });
+    await outputWriter.waitForIdle(1_000);
     isDaemonMode = false;
     _originalExit(0);
   });
@@ -1394,5 +1688,5 @@ runDaemonMain().catch((error) => {
     // ignore — process is already broken
   }
   isDaemonMode = false;
-  setTimeout(() => _originalExit(1), 150);
+  void outputWriter.waitForIdle(500).finally(() => _originalExit(1));
 });
