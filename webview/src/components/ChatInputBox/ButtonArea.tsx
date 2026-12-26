@@ -11,7 +11,7 @@ import { useToolbarSelectorCompact } from './hooks/useToolbarSelectorCompact';
 import { resolveProviderModels } from './resolveProviderModels';
 import { resolveVanishedGeminiSelection } from './geminiCatalog';
 import { useModelConfigToggles } from '../../contexts/ModelConfigTogglesContext';
-import { getCodexModelRestore, isCodexModelSwitchPending, setCodexModelSwitchPending } from '../../utils/codexModelSwitch';
+import { getCodexModelRestore, isCodexModelSwitchPending, queueCodexModelRestore, setCodexModelSwitchPending } from '../../utils/codexModelSwitch';
 import { useSessionSupplier } from '../../contexts/SessionSupplierContext';
 
 /**
@@ -237,7 +237,7 @@ export const ButtonArea = ({
       || currentProvider === 'pi' || currentProvider === 'codex'
       || currentProvider === 'grok' || currentProvider === 'omp'
       || currentProvider === 'dsh' || currentProvider === 'gemini';
-    if (!isDynamicProvider || codexSupplier?.pending || (currentProvider === 'codex' && isCodexModelSwitchPending())) return;
+    if (!isDynamicProvider || (currentProvider === 'codex' && isCodexModelSwitchPending())) return;
     // Only correct once a *real* catalog arrived. Static fallback lists
     // (OPENCODE_MODELS = just "opencode-default", CODEX built-ins, …) must not
     // clobber the user's choice — especially when ChatScreen remounts after
@@ -268,7 +268,18 @@ export const ButtonArea = ({
         }
         return;
       }
-      handleModelSelect(cliDefaultModel ?? availableModels[0].id);
+      const next = cliDefaultModel ?? availableModels[0].id;
+      if (currentProvider === 'codex') {
+        const supplierId = availableModels.find(model => model.id === next)?.supplierId;
+        if (supplierId) {
+          // A vanished model is not a safe fallback while the new route is
+          // unavailable or rejected. Keep the same send barrier as a restored tab.
+          queueCodexModelRestore(next, supplierId, true, 'fallback');
+          return;
+        }
+        if (codexSupplier?.pending) return;
+      }
+      handleModelSelect(next);
     }
   }, [
     availableModels,

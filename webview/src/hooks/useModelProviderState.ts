@@ -606,7 +606,8 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
       dsh: selectedDshModel,
       gemini: selectedGeminiModel,
     }, longContextEnabled);
-    if (providerId === 'codex' && !fromHistory && restoreCodexBinding(newModel)) return;
+    // History applies its own model immediately after switching providers.
+    if (providerId === 'codex' && (fromHistory || restoreCodexBinding(newModel, 'provider-switch'))) return;
     setCodexModelSwitchPending(false);
     if (providerId === 'codex') expectCodexModel(newModel);
     sendBridgeEvent('set_model', newModel);

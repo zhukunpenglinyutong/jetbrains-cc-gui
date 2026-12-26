@@ -151,12 +151,15 @@ public class CodexInteractionHandlerTest {
             ClaudeSession session = new ClaudeSession(null, null, bridge, null);
             session.setProvider("codex");
             session.setSessionInfo("root", "/workspace");
+            session.getState().setSupplierId("codex", "selected");
+            session.getState().setModelVerbatim("shared-model");
             HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
             context.setSession(session);
 
             new CodexInteractionHandler(context).handle(type, "{\"requestId\":\"control\"}");
 
             assertTrue(bridge.started.await(5, TimeUnit.SECONDS));
+            assertEquals("selected/shared-model", bridge.route);
             assertTrue(session.isBusy());
             assertTrue(session.isLoading());
             bridge.finish();
@@ -306,6 +309,7 @@ public class CodexInteractionHandlerTest {
         private final CompletableFuture<JsonObject> terminal = new CompletableFuture<>();
         private final boolean deferred;
         private volatile MessageCallback callback;
+        private volatile String route;
 
         private RecordingBridge() {
             this(false);
@@ -319,7 +323,8 @@ public class CodexInteractionHandlerTest {
         @Override
         public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
                                                           MessageCallback callback,
-                    java.util.function.BooleanSupplier valid) {
+                    java.util.function.BooleanSupplier valid, String supplier, String model, String effort) {
+            this.route = supplier + "/" + model;
             this.operations.incrementAndGet();
             this.callback = callback;
             this.started.countDown();
@@ -333,8 +338,8 @@ public class CodexInteractionHandlerTest {
         @Override
         public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
                                                          MessageCallback callback,
-                    java.util.function.BooleanSupplier valid) {
-            return this.compactCodex(channelId, cwd, threadId, callback, valid);
+                    java.util.function.BooleanSupplier valid, String supplier, String model, String effort) {
+            return this.compactCodex(channelId, cwd, threadId, callback, valid, supplier, model, effort);
         }
 
         private void finish() {

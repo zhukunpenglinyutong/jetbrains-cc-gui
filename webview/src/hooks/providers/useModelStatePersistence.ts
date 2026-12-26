@@ -593,7 +593,8 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       setPermissionMode(initialPermissionMode);
 
       providerForSync.current = restoredProvider;
-      const restoreBinding = restoredProvider === 'codex' && !hasBackendModel
+      // Older IDE tabs provide a model without a supplier. Reconcile against the session snapshot.
+      const restoreBinding = restoredProvider === 'codex'
         && !window.__CCGUI_RECOVERY_RELOAD__ && restoreCodexBinding(restoredCodexModel);
       let syncRetryCount = 0;
       const MAX_SYNC_RETRIES = 30;

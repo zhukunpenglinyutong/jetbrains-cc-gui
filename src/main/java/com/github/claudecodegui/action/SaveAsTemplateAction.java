@@ -82,6 +82,10 @@ public class SaveAsTemplateAction extends ChatToolWindowAction {
 
         template.setClaudeUltracode(session.isClaudeUltracode());
         template.setGeminiSandbox(session.getGeminiSandbox());
+        if ("codex".equals(template.getProvider())) {
+            template.setCodexSupplierId(session.getState().getSupplierId("codex"));
+            template.setExplicitCodexSupplier(session.getState().hasExplicitCodexSupplier());
+        }
         return template;
     }
 

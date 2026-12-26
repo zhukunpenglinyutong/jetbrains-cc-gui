@@ -174,7 +174,7 @@ function createPrivacyIndex(home) {
  * Get (or create) the persistent service for this chat host. A launch-config
  * fingerprint change rebuilds the service at the service's idle boundary.
  */
-function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } = {}) {
+function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, forReview = false } = {}) {
   const sessionKey = sessionKeyOf(stdinData);
   const existing = sessionServices.get(sessionKey);
   // Controls and catalog reads carry only routing data. Preserve the launch
@@ -231,8 +231,24 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
   const routingFingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, developerInstructions: null,
     projectDocFallbackFilenames: null });
   const routeChanged = existing && existing.routingFingerprint !== routingFingerprint;
-  let fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget });
-  if (routeChanged && !existing.service.canChangeRoute()) {
+  const isolatedRoute = Boolean(supplier?.extraConfig || launchInputs.apiKey || launchInputs.baseUrl);
+  let reviewOverride = routeChanged ? null : existing?.launchOptions.reviewOverride;
+  if (forReview && isolatedRoute && !runtime.config?.review_model) {
+    // review/start has no model field. Freeze the selected model in this runtime.
+    const requestedModel = typeof stdinData?.model === 'string' ? stdinData.model.trim() : null;
+    reviewOverride = requestedModel || (!routeChanged && existing?.service.desiredSettings?.model)
+      || runtime.config?.model;
+    if (!reviewOverride) {
+      throw new ClassifiedError('CODEX_REVIEW_MODEL_REQUIRED', 'Choose a Codex model before reviewing this conversation.');
+    }
+  }
+  if (reviewOverride) {
+    launchOptions.nativeConfig = { ...runtime.config, review_model: reviewOverride };
+  }
+  launchOptions.reviewOverride = reviewOverride ?? null;
+  let fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget, reviewOverride });
+  if (existing && (routeChanged || existing.launchOptions.reviewOverride !== launchOptions.reviewOverride)
+      && !existing.service.canChangeRoute()) {
     throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
   }
   if (existing && fingerprint === existing.fingerprint && !routeChanged) {
@@ -241,7 +257,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
   if (existing && (stdinData?.codexCliPath || Array.isArray(stdinData?.codexCommandPrefix))) {
     cliPlan = resolveCliPlan(stdinData);
     cliTarget = resolveCliTarget(cliPlan, null);
-    fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget });
+    fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget, reviewOverride });
   }
   const commandPrefix = cliPlan.candidates[0].command;
   const launchData = Object.fromEntries([
@@ -250,7 +266,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
     'codexCommandPrefix', 'pluginVersion',
   ].filter((key) => Object.hasOwn(requestedLaunch, key)).map((key) => [key, requestedLaunch[key]]));
   let candidateIndex = 0;
-  const createClient = async ({ nativeConfig = runtime.config, modelProvider = runtime.modelProvider } = {}) => {
+  const createClient = async ({ nativeConfig = launchOptions.nativeConfig, modelProvider = launchOptions.modelProvider } = {}) => {
     const candidate = cliPlan.candidates[candidateIndex] ?? cliPlan.candidates[0];
     let sensitiveEnvNames = [];
     const env = await prepareCodexRuntimeEnvironment({ authMode, baseEnv, codexHome: launchInputs.codexHome,
@@ -718,7 +734,7 @@ export async function codexCompactPersistent(stdinData) {
 
 /** Long operation: native inline review via the session FIFO. */
 export async function codexReviewPersistent(stdinData) {
-  const { service } = ensureSessionService(stdinData);
+  const { service } = ensureSessionService(stdinData, { forReview: true });
   const threadId = stdinData?.threadId || service.rootThreadId;
   if (!threadId) {
     throw new ClassifiedError('NO_THREAD', 'Start a Codex conversation before reviewing it');

@@ -5,6 +5,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.settings.CodexSettingsManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
@@ -370,7 +371,8 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         // (up to ~40s); that must never run on the JCEF message-dispatch thread.
         var execution = java.util.concurrent.CompletableFuture
                 .supplyAsync(() -> bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText,
-                                permissionMode, model, supplier, valid),
+                                permissionMode, new CodexSettingsManager(GSON).resolveSessionModel(supplier, model),
+                                supplier, valid),
                         CodexSDKBridge.codexControlExecutor())
                 .thenCompose(operation -> operation);
         synchronized (this) {
@@ -440,11 +442,22 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         }
         MessageCallback callback;
         Object controlTurnOwner;
+        String supplier;
+        String model;
+        String effort;
         java.util.function.BooleanSupplier valid;
         if (session != null) {
             synchronized (session.getState().getMessageStateLock()) {
                 if (!java.util.Objects.equals(threadId, session.getSessionId())) {
                     this.notifyOperationResult(errorResult("The requested Codex thread is no longer selected"),
+                            type, threadId, requestId);
+                    return;
+                }
+                supplier = session.getState().getSupplierId("codex");
+                model = session.getModel();
+                effort = session.getReasoningEffort();
+                if (model == null || model.isBlank()) {
+                    this.notifyOperationResult(errorResult("Select a model before running this Codex command."),
                             type, threadId, requestId);
                     return;
                 }
@@ -462,14 +475,17 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         } else {
             callback = null;
             controlTurnOwner = null;
+            supplier = null;
+            model = null;
+            effort = null;
             valid = () -> true;
         }
         // Same JCEF-thread rule as handleExecutePlan: keep the daemon round-trip
         // prologue off the message-dispatch thread.
         java.util.concurrent.CompletableFuture
                 .supplyAsync(() -> "codex_compact".equals(type)
-                        ? bridge.compactCodex(channelId, cwd, threadId, callback, valid)
-                        : bridge.reviewCodex(channelId, cwd, threadId, callback, valid),
+                        ? bridge.compactCodex(channelId, cwd, threadId, callback, valid, supplier, model, effort)
+                        : bridge.reviewCodex(channelId, cwd, threadId, callback, valid, supplier, model, effort),
                         CodexSDKBridge.codexControlExecutor())
                 .thenCompose(operation -> operation)
                 .whenComplete((result, error) -> {

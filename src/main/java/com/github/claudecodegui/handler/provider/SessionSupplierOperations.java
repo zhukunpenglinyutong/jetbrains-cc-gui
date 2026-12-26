@@ -87,6 +87,14 @@ final class SessionSupplierOperations {
                     if (!SessionSupplierCatalog.available(context.getSettingsService(), engine, id)) {
                         throw new SelectionException("This supplier is unavailable. Select a configured supplier.");
                     }
+                    var codexBridge = context.getCodexSDKBridge();
+                    if ("codex".equals(engine) && !java.util.Objects.equals(id, state.getSupplierId(engine))
+                            && !SessionSupplierCatalog.isNativeMode(id)
+                            && !id.equals(SessionSupplierCatalog.defaultId(context.getSettingsService(), engine))
+                            && codexBridge != null && codexBridge.hasReservedRecordedProvider(state.getSessionId())) {
+                        reply.addProperty("errorCode", "CODEX_PROVIDER_SWITCH_UNSUPPORTED");
+                        throw new SelectionException("Keep the current supplier or start a new Codex conversation.");
+                    }
                     String modelId = request.has("modelId") ? validateModelSelection(request, engine, id, state) : null;
                     if ("codex".equals(engine) && modelId == null && SessionSupplierCatalog.isNativeMode(id)
                             && request.has("resolveNativeModel") && request.get("resolveNativeModel").getAsBoolean()) {

@@ -169,7 +169,7 @@ export function useSessionManagement({
       && isCodexModelSwitchPending();
     const restore = carry ? getCodexModelRestore() : undefined;
     prepareSessionTransition(nextSessionId, () => {
-      if (restore) queueCodexModelRestore(restore.modelId, restore.supplierId, false);
+      if (restore) queueCodexModelRestore(restore.modelId, restore.supplierId, false, restore.source);
       else if (carry) setCodexModelSwitchPending(true);
       // Clear expand/collapse cache on session switch to avoid unbounded growth
       clearAllPersistedExpanded();

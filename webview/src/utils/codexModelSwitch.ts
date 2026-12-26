@@ -26,11 +26,14 @@ export function setCodexModelSwitchPending(pending: boolean) {
   for (const listener of listeners) listener();
 }
 
-// A local-only model restore has no acknowledged session route yet.
-let restore: { transcript: string; modelId: string; supplierId: string } | undefined;
+// Restored models and automatic replacements need a confirmed session route.
+type RestoreSource = 'restore' | 'provider-switch' | 'fallback';
+let restore: { transcript: string; modelId: string; supplierId: string; source: RestoreSource } | undefined;
 
-export function queueCodexModelRestore(modelId: string, supplierId: string, refresh = true) {
-  restore = { transcript: getTranscriptIdentity(), modelId, supplierId };
+export function queueCodexModelRestore(
+  modelId: string, supplierId: string, refresh = true, source: RestoreSource = 'restore',
+) {
+  restore = { transcript: getTranscriptIdentity(), modelId, supplierId, source };
   setCodexModelSwitchPending(true);
   if (refresh) window.dispatchEvent(new Event('session-suppliers-refresh'));
 }
@@ -39,12 +42,12 @@ export function getCodexModelRestore() {
   return restore?.transcript === getTranscriptIdentity() ? restore : undefined;
 }
 
-export function restoreCodexBinding(modelId: string) {
+export function restoreCodexBinding(modelId: string, source: RestoreSource = 'restore') {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS) ?? '[]');
     const supplier = validateCodexCustomModels(saved).find(item => item.id === modelId)?.supplierId;
     if (supplier) {
-      queueCodexModelRestore(modelId, supplier);
+      queueCodexModelRestore(modelId, supplier, true, source);
       return true;
     }
   } catch {

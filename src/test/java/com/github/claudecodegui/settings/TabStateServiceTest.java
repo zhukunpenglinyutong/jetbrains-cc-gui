@@ -13,11 +13,13 @@ public class TabStateServiceTest {
         TabStateService.TabSessionState snapshot = new TabStateService.TabSessionState();
         snapshot.claudeSupplierId = "claude-a";
         snapshot.codexSupplierId = "codex-b";
+        snapshot.explicitCodexSupplier = false;
         service.saveTabSessionState(0, snapshot);
         snapshot.claudeSupplierId = "unrelated";
         TabStateService restored = new TabStateService();
         restored.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(service.getState()), TabStateService.State.class));
         assertEquals("claude-a", restored.getTabSessionState(0).claudeSupplierId);
+        assertEquals(Boolean.FALSE, restored.getTabSessionState(0).explicitCodexSupplier);
         assertEquals("codex-b", restored.getTabSessionState(0).codexSupplierId);
     }
 

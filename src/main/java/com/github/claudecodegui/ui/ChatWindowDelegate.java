@@ -1105,12 +1105,19 @@ public class ChatWindowDelegate {
      * authoritative for provider and model selection during watchdog recovery.
      */
     public void pushCurrentTabStateToFrontend() {
+        String snapshot = currentTabStateJson();
+        if (snapshot != null) {
+            host.callJavaScript("window.applyBackendTabState", JsUtils.escapeJs(snapshot));
+        }
+    }
+
+    public String currentTabStateJson() {
         ClaudeSession session = host.getSession();
         if (session == null || host.isDisposed()) {
-            return;
+            return null;
         }
 
-        String payload = buildBackendTabStateJson(
+        String snapshot = buildBackendTabStateJson(
                 session.getProvider(),
                 session.getModel(),
                 session.getPermissionMode(),
@@ -1119,7 +1126,12 @@ public class ChatWindowDelegate {
                 session.isClaudeUltracode(),
                 session.getGeminiSandbox()
         );
-        host.callJavaScript("window.applyBackendTabState", JsUtils.escapeJs(payload));
+        if ("codex".equals(session.getProvider())) {
+            JsonObject payload = com.google.gson.JsonParser.parseString(snapshot).getAsJsonObject();
+            payload.addProperty("supplierId", session.getState().getSupplierId("codex"));
+            snapshot = payload.toString();
+        }
+        return snapshot;
     }
 
     /**

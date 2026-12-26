@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionSupplierContext } from '../../contexts/SessionSupplierContext';
 import type { SessionSupplierState } from '../../hooks/useSessionSuppliers';
+import { getCodexModelRestore, isCodexModelSwitchPending, setCodexModelSwitchPending } from '../../utils/codexModelSwitch';
 import { STORAGE_KEYS } from '../../types/provider';
 import { ButtonArea } from './ButtonArea';
 import type { ModelInfo } from './types';
@@ -16,8 +17,9 @@ vi.mock('./selectors', () => ({
     </div>
   ),
 }));
+const catalog = vi.hoisted(() => ({ cliCatalogHasEntries: false }));
 vi.mock('../../hooks/providers/useCliModels', () => ({
-  useCliModels: () => ({ cliModels: [], cliCatalogHasEntries: false, refreshCliModels: vi.fn() }),
+  useCliModels: () => ({ cliModels: [], ...catalog, refreshCliModels: vi.fn() }),
   useOmpRoles: () => [],
 }));
 
@@ -66,4 +68,32 @@ describe('Codex model shortcuts with a supplier binding', () => {
       localStorage.removeItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS);
     }
   });
+});
+
+it('blocks a vanished model while its bound fallback is unavailable', () => {
+  catalog.cliCatalogHasEntries = true;
+  localStorage.setItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS, JSON.stringify([
+    { id: 'flash', label: 'Flash', supplierId: 'b' },
+  ]));
+  const session: SessionSupplierState = {
+    provider: 'codex', supplierId: 'a', suppliers: [{ id: 'b', name: 'B', available: false }],
+    pending: false, busy: false, error: false, missing: false, deferred: false,
+    refresh: vi.fn(), selectSupplier: vi.fn(), thinkingSettings: null,
+  };
+  const onModelSelect = vi.fn();
+  try {
+    render(
+      <SessionSupplierContext.Provider value={session}>
+        <ButtonArea currentProvider="codex" selectedModel="gone" onModelSelect={onModelSelect} />
+      </SessionSupplierContext.Provider>,
+    );
+    expect(isCodexModelSwitchPending()).toBe(true);
+    expect(getCodexModelRestore()).toMatchObject({ modelId: 'flash', supplierId: 'b' });
+    expect(onModelSelect).not.toHaveBeenCalled();
+    expect(session.selectSupplier).not.toHaveBeenCalled();
+  } finally {
+    setCodexModelSwitchPending(false);
+    catalog.cliCatalogHasEntries = false;
+    localStorage.removeItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS);
+  }
 });

@@ -40,7 +40,7 @@ public class SessionSupplierOperationsTest {
     @Test
     public void modelSupplierOptionsAreSafeAndIndependentOfTheCurrentEngine() {
         Fixture fixture = new Fixture();
-        fixture.settings.a.addProperty("authJson", "secret-fixture");
+        fixture.settings.a.addProperty("authJson", "{\"OPENAI_API_KEY\":\"secret-fixture\"}");
         fixture.settings.b.addProperty("configToml", "[mcp_servers.test]");
         fixture.operations.listCodexModelSuppliers("options");
         JsonObject reply = fixture.reply.get();
@@ -108,8 +108,12 @@ public class SessionSupplierOperationsTest {
         provider.addProperty("id", "b");
         provider.addProperty("configToml", "model_provider = \"missing\"");
         assertFalse(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
-        provider.addProperty("configToml", "model_provider = \"managed\"\n[model_providers.managed]\nenv_key = \"TEST_KEY\"");
+        provider.addProperty("configToml", "model_provider = \"managed\"\n[model_providers.managed]\nenv_key = \"MISSING_CCGUI_TEST_KEY\"");
+        assertFalse(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+        provider.addProperty("authJson", "{\"OPENAI_API_KEY\":\"fixture-key\"}");
         assertTrue(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+        provider.addProperty("configToml", "model_providers.openai = 42");
+        assertFalse(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
     }
 
     @Test
@@ -327,6 +331,11 @@ public class SessionSupplierOperationsTest {
         public boolean hasActiveCodexProviderTable(String id, String name) {
             return nativeTable && id.equals(active.get("id").getAsString()) && "relay".equals(name);
         }
+
+        @Override
+        public String getCodexRuntimeAccessMode() {
+            return nativeTable ? CODEX_RUNTIME_ACCESS_MANAGED : CODEX_RUNTIME_ACCESS_INACTIVE;
+        }
         private JsonObject nativeSettings = new JsonObject();
         private int nativeReads;
         private boolean failReads;
@@ -369,6 +378,7 @@ public class SessionSupplierOperationsTest {
         private static JsonObject provider(String id) {
             JsonObject provider = new JsonObject();
             provider.addProperty("id", id);
+            provider.addProperty("authJson", "{\"OPENAI_API_KEY\":\"fixture-" + id + "\"}");
             provider.addProperty("name", "Supplier " + id);
             JsonObject settings = new JsonObject();
             settings.addProperty("alwaysThinkingEnabled", true);

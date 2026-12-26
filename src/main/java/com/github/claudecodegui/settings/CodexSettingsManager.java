@@ -919,6 +919,12 @@ public class CodexSettingsManager {
         return result;
     }
 
+    /** Managed aliases are resolved by the bridge using the selected supplier's own configuration. */
+    public String resolveSessionModel(String supplierId, String selectedModel) {
+        return supplierId != null && !SessionSupplierCatalog.isNativeMode(supplierId)
+                ? selectedModel : resolveModelAlias(selectedModel);
+    }
+
     /** Resolve a UI model id using the optional [model_aliases] table. */
     public String resolveModelAlias(String selectedModel) {
         if (selectedModel == null || selectedModel.trim().isEmpty()) {

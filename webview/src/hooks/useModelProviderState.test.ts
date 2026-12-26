@@ -431,10 +431,19 @@ describe('bound Codex first send', () => {
     expect(isCodexModelSwitchPending()).toBe(true);
   });
 
-  it('keeps a backend-owned pair out of local restore', () => {
+  it('reconciles a model-only IDE tab before allowing the first send', () => {
     window.__INITIAL_TAB_PROVIDER__ = 'codex';
     window.__INITIAL_TAB_MODEL__ = 'flash';
     renderHook(() => useModelProviderState(options));
-    expect(isCodexModelSwitchPending()).toBe(false);
+    expect(getCodexModelRestore()).toMatchObject({ modelId: 'flash', supplierId: 'b' });
+    act(() => vi.advanceTimersByTime(250));
+    expect(sendBridgeEvent).not.toHaveBeenCalledWith('set_model', 'flash');
+    expect(isCodexModelSwitchPending()).toBe(true);
+  });
+
+  it('does not send the previous model during a switch into Codex history', () => {
+    const { result } = renderHook(() => useModelProviderState(options));
+    act(() => result.current.handleProviderSelect('codex', true));
+    expect(sendBridgeEvent).not.toHaveBeenCalledWith('set_model', expect.anything());
   });
 });

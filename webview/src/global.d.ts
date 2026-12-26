@@ -90,7 +90,7 @@ interface Window {
    * post-reset updateSequence) advances __minAcceptedUpdateSequence so stale
    * in-flight updateMessages from the previous session are rejected.
    */
-  clearMessages?: (barrierSequence?: string | number, transitionToken?: string) => void;
+  clearMessages?: (barrierSequence?: string | number, transitionToken?: string, tabState?: string) => void;
 
   /**
    * Add error message

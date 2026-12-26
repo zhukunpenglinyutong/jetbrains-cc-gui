@@ -126,6 +126,9 @@ function buildManagedCodexOverride(selection, baseEnv, config, selected) {
     // A dedicated child-only key prevents the global auth.json from selecting another supplier.
     const providerId = 'ccgui_session';
     const providerEntry = entry ? { ...entry } : { name: 'OpenAI', wire_api: 'responses' };
+    if (selected === 'openai' && !providerEntry.base_url && typeof config.openai_base_url === 'string' && config.openai_base_url.trim()) {
+      providerEntry.base_url = config.openai_base_url.trim();
+    }
     providerEntry.env_key = 'CODEX_API_KEY';
     providerEntry.requires_openai_auth = false;
     delete config.model_aliases;

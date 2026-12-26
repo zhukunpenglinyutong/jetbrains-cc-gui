@@ -6,7 +6,6 @@ import com.github.claudecodegui.markdown.MarkdownReviewPrompt;
 import com.github.claudecodegui.markdown.MarkdownReviewService;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.settings.CodexSettingsManager;
-import com.github.claudecodegui.settings.SessionSupplierCatalog;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
@@ -716,8 +715,7 @@ public class SessionSendService {
                 openedFilesJson, fileTagPaths, this.codexSDKBridge::normalizePathForNode));
         String sessionInstructions = this.contextService.buildCodexSessionInstructions(agentPrompt, openedFilesJson);
         String supplier = this.state.getRuntimeSupplierId("codex");
-        String configuredModel = codexSDKBridge.hasSessionSupplier() && !SessionSupplierCatalog.isNativeMode(supplier) ? this.state.getModel()
-                : new CodexSettingsManager(this.gson).resolveModelAlias(this.state.getModel());
+        String configuredModel = new CodexSettingsManager(this.gson).resolveSessionModel(supplier, this.state.getModel());
 
         if (!claimDispatch(expectedTurnOwner)) {
             return CompletableFuture.completedFuture(null);

@@ -16,8 +16,12 @@ const session = vi.hoisted(() => ({
 }));
 vi.mock('../utils/bridge', () => ({ sendBridgeEvent: bridge }));
 vi.mock('../contexts/SessionContext', () => ({ useSession: () => session }));
-vi.mock('../contexts/UIStateContext', () => ({ useUIState: () => ({ currentView: 'chat' }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }));
+const { addToast, translate } = vi.hoisted(() => ({
+  addToast: vi.fn(),
+  translate: (key: string, fallback?: string) => fallback ?? key,
+}));
+vi.mock('../contexts/UIStateContext', () => ({ useUIState: () => ({ currentView: 'chat', addToast }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 
 const suppliers = [
   { id: 'a', name: 'Supplier A', available: true },
@@ -567,4 +571,44 @@ it('lets native login replace an unavailable binding without forwarding its mode
   reply({ supplierId: login.id, activeSupplierId: login.id, modelId: 'native' });
   expect(isCodexModelSwitchPending()).toBe(false);
   expect(window.onModelConfirmed).toHaveBeenCalledWith('native', 'codex');
+});
+
+it('resolves a fresh native model on an explicit login instead of accepting a copied Claude model', async () => {
+  const login = { id: '__codex_cli_login__', name: 'Login', available: true };
+  window.onModelConfirmed = vi.fn();
+  queueCodexModelRestore('flash', 'b', false, 'provider-switch');
+  const { result } = renderHook(() => useSessionSuppliers('codex', false));
+  await waitFor(() => expect(bridge).toHaveBeenCalledOnce());
+  reply({ explicitSupplier: true, supplierId: login.id, suppliers: [...suppliers, login], modelId: 'claude-sonnet' });
+  expect(bridge.mock.lastCall![0]).toBe('set_session_supplier');
+  const request = JSON.parse(bridge.mock.lastCall![1]);
+  expect(request).toMatchObject({ supplierId: login.id, restoreModel: true, resolveNativeModel: true });
+  expect(request).not.toHaveProperty('modelId');
+  expect(window.onModelConfirmed).not.toHaveBeenCalled();
+  reply({ error: 'Choose a native model' });
+  expect(isCodexModelSwitchPending()).toBe(true);
+  act(() => result.current.refresh());
+  reply({ explicitSupplier: true, supplierId: login.id, suppliers: [...suppliers, login] });
+  reply({ supplierId: login.id, modelId: 'gpt-native', suppliers: [...suppliers, login] });
+  expect(isCodexModelSwitchPending()).toBe(false);
+  expect(window.onModelConfirmed).toHaveBeenCalledExactlyOnceWith('gpt-native', 'codex');
+});
+
+it('holds a rejected catalog fallback until an explicit retry, even across automatic refreshes', async () => {
+  window.onModelConfirmed = vi.fn();
+  queueCodexModelRestore('flash', 'b', false, 'fallback');
+  const { result } = renderHook(() => useSessionSuppliers('codex', false));
+  await waitFor(() => expect(bridge).toHaveBeenCalledOnce());
+  reply({ modelId: 'gone' });
+  expect(bridge.mock.lastCall![0]).toBe('set_session_supplier');
+  reply({ error: 'refused' });
+  fireEvent(window, new Event('focus'));
+  reply({ modelId: 'gone' });
+  expect(bridge.mock.calls.filter(([type]) => type === 'set_session_supplier')).toHaveLength(1);
+  expect(isCodexModelSwitchPending()).toBe(true);
+  expect(window.onModelConfirmed).not.toHaveBeenCalled();
+  act(() => { void result.current.selectSupplier('b', 'flash'); });
+  reply({ supplierId: 'b', modelId: 'flash' });
+  expect(isCodexModelSwitchPending()).toBe(false);
+  expect(window.onModelConfirmed).toHaveBeenCalledExactlyOnceWith('flash', 'codex');
 });
