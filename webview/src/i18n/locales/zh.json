@@ -2598,6 +2598,7 @@
     "copySuccess": "{{label}}已复制到剪切板",
     "copyFailed": "复制失败",
     "newSessionCreatedReady": "新会话已创建，可以开始提问",
+    "codexSupplierSwitchUnsupported": "此 Codex 会话无法使用所选供应商。请保留当前供应商，或新建会话。",
     "providerSwitchSuccess": "供应商切换成功！",
     "providerSwitchFailed": "切换供应商失败",
     "operationSuccess": "操作成功",

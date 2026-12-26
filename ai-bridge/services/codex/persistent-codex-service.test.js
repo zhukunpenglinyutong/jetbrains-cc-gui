@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodexAppServerService } from './codex-appserver-service.js';
+import { CodexAppServerClient } from './codex-appserver-client.js';
 
 // The persistent service writes process-level NDJSON via
 // process.stdout._originalStdoutWrite when present; install a capture writer
@@ -25,6 +26,8 @@ const testCwd = mkdtempSync(join(tmpdir(), 'codex-daemon-test-'));
 const {
   codexSendPersistent,
   codexExecutePlanPersistent,
+  codexReviewPersistent,
+  codexCompactPersistent,
   codexPreconnectPersistent,
   codexUpdateSettingsPersistent,
   codexRespondInteractionPersistent,
@@ -335,6 +338,31 @@ test('rejected plans cannot change the permission mode inherited by partial upda
   await assert.rejects(codexExecutePlanPersistent(request), /offline/);
   await codexUpdateSettingsPersistent({ ...base, settings: { approvalPreset: 'full-access' } });
   assert.equal(update.mock.calls.at(-1).arguments[0].approvalPolicy, 'on-request');
+});
+
+test('Stop during plan verification cancels before the native turn starts', async t => {
+  const data = { channelId: 'plan-stop', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('native-items') };
+  await codexSendPersistent({ ...data, permissionMode: 'plan', message: 'plan a change' },
+    { titleDependencies: { enabled: async () => false } });
+  const plan = codexEvents().find(event => event.kind === 'planUpdated' && event.payload.authoritative);
+  const original = CodexAppServerClient.prototype.request;
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const requests = t.mock.method(CodexAppServerClient.prototype, 'request', async function (method, ...args) {
+    if (method === 'thread/turns/list') {
+      entered.resolve();
+      await resume.promise;
+    }
+    return original.call(this, method, ...args);
+  });
+  const execution = codexExecutePlanPersistent({ ...data, threadId: plan.threadId, planItemId: plan.payload.item.id,
+    planText: plan.payload.item.text });
+  await entered.promise;
+  const stop = await codexAbortTurnPersistent(data);
+  resume.resolve();
+  assert.equal((await execution).outcome, 'cancelled');
+  assert.equal(stop.stopped, true);
+  assert.equal(requests.mock.calls.some(call => call.arguments[0] === 'turn/start'), false);
 });
 
 test('settings changed during plan verification cannot be overwritten by the pending execution', async (context) => {
@@ -1402,5 +1430,141 @@ test('model/list only supplements a confirmed custom endpoint and never a partia
     assert.equal(reads, 1);
   } finally {
     await codexResetRuntimePersistent({ ...req, dispose: true });
+  }
+});
+
+test('child environment and privacy scope follow the same frozen or explicit home', async t => {
+  const previous = process.env.CODEX_HOME;
+  const original = CodexAppServerService.prototype.ensureRuntime;
+  let runtime;
+  t.mock.method(CodexAppServerService.prototype, 'ensureRuntime', function (...args) {
+    runtime = this;
+    return original.apply(this, args);
+  });
+  const base = { ...process.env };
+  delete base.CODEX_HOME;
+  process.env.CODEX_HOME = join(testCwd, 'transient');
+  const data = { channelId: 'home-scope', cwd: testCwd, authMode: 'managed',
+    codexCommandPrefix: peerCommandPrefix('early-notification') };
+  try {
+    setCodexPristineBaseEnv(base);
+    await codexPreconnectPersistent(data);
+    assert.equal(runtime.client.env.CODEX_HOME, undefined);
+    assert.equal(runtime.privacyIndex.scope, 'default');
+    const home = join(testCwd, 'frozen');
+    setCodexPristineBaseEnv({ ...base, CODEX_HOME: home });
+    await codexPreconnectPersistent(data);
+    assert.equal(runtime.client.env.CODEX_HOME, home);
+    assert.equal(runtime.privacyIndex.scope, home);
+    const explicit = join(testCwd, 'explicit');
+    await codexPreconnectPersistent({ ...data, codexHome: explicit });
+    assert.equal(runtime.client.env.CODEX_HOME, explicit);
+    assert.equal(runtime.privacyIndex.scope, explicit);
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+    setCodexPristineBaseEnv({ ...process.env, CODEX_HOME: join(testCwd, 'native-home') });
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('review cannot rebuild the runtime while a completed parent still owns a child approval', async () => {
+  const data = { channelId: 'review-child', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('child-interaction'),
+    baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
+  await codexSendPersistent({ ...data, message: 'start child' }, { titleDependencies: { enabled: async () => false } });
+  const request = () => codexEvents().find(event => event.kind === 'interactionRequested');
+  for (let i = 0; !request() && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  const rpcId = request().payload.rpcId;
+  await assert.rejects(codexReviewPersistent(data), { code: 'CODEX_ROUTE_BUSY' });
+  assert.equal((await codexRespondInteractionPersistent({ ...data, rpcId, result: { decision: 'decline' } })).replied, true);
+  assert.equal(getCodexRuntimeSnapshot().sessions[0].runtimeGeneration, 1);
+});
+
+for (const shutdown of [false, true]) {
+  test(`${shutdown ? 'shutdown' : 'dispose'} cancels a queued compact during a route rebuild`, async t => {
+    const data = { channelId: 'retire-queue', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('early-notification'),
+      threadId: 'th-test-root-0001', model: 'test-model' };
+    const preconnect = t.mock.method(CodexAppServerService.prototype, 'preconnect');
+    await codexPreconnectPersistent(data);
+    const runtime = preconnect.mock.calls[0].this;
+    const requests = t.mock.method(CodexAppServerClient.prototype, 'request');
+    try {
+      const compact = codexCompactPersistent({ ...data, providerRevision: 'second' });
+      assert.equal(runtime.state, 'draining');
+      assert.equal(runtime.queue.length, 1);
+      if (shutdown) await codexShutdownPersistentRuntimes();
+      else await codexResetRuntimePersistent({ ...data, dispose: true });
+      assert.equal((await compact).outcome, 'cancelled');
+      assert.equal(runtime.runtimeGeneration, 1);
+      assert.equal(runtime.client, null);
+      assert.equal(requests.mock.calls.some(call => call.arguments[0] === 'thread/compact/start'), false);
+      assert.equal(getCodexRuntimeSnapshot().sessionCount, 0);
+    } finally {
+      await runtime.resetRuntime({ reason: 'test-cleanup' });
+    }
+  });
+}
+
+for (const stop of [false, true]) {
+  test(`same-route review ${stop ? 'honors Stop' : 'waits for the catalog'} during initialization`, async t => {
+    const data = { channelId: 'catalog-review', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('early-notification'),
+      threadId: 'th-test-root-0001', baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
+    const original = CodexAppServerClient.prototype.request;
+    let starts = 0;
+    t.mock.method(CodexAppServerClient.prototype, 'request', function (method, params, options) {
+      if (method !== 'review/start') return original.call(this, method, params, options);
+      starts++;
+      const turn = { id: 'review-catalog', status: 'completed' };
+      setImmediate(() => this.emit('notification', { method: 'turn/completed', params: { threadId: params.threadId, turn } }));
+      return Promise.resolve({ turn });
+    });
+    const catalog = codexListModelsPersistent(data);
+    await assert.rejects(codexReviewPersistent({ ...data, providerRevision: 'different' }), { code: 'CODEX_ROUTE_BUSY' });
+    const review = codexReviewPersistent(data);
+    if (stop) await codexAbortTurnPersistent(data);
+    const [models, outcome] = await Promise.all([catalog, review]);
+    assert.equal(models.data[0].model, 'test-model');
+    assert.equal(outcome.outcome, stop ? 'cancelled' : 'completed');
+    assert.equal(starts, stop ? 0 : 1);
+  });
+}
+
+test('rejects a supplier change before overwriting the initializing client', async t => {
+  const original = CodexAppServerService.prototype.ensureRuntime;
+  let runtime;
+  t.mock.method(CodexAppServerService.prototype, 'ensureRuntime', function (...args) {
+    runtime = this;
+    return original.apply(this, args);
+  });
+  const data = { channelId: 'startup-route', cwd: testCwd, authMode: 'managed',
+    providerRevision: 'first', codexCommandPrefix: peerCommandPrefix('early-notification') };
+  const started = codexPreconnectPersistent(data);
+  try {
+    await assert.rejects(codexSendPersistent({ ...data, providerRevision: 'second', message: 'blocked' }),
+      { code: 'CODEX_ROUTE_BUSY' });
+    await started;
+    assert.equal(runtime.launchOptions.providerRevision, 'first');
+    assert.equal(runtime.queue.length, 0);
+  } finally {
+    await started;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('a cold native compact uses the resumed model but a new route cannot reuse it', async () => {
+  const data = { channelId: 'cold-compact', cwd: testCwd, authMode: 'managed', threadId: 'th-test-root-0001',
+    providerRevision: 'original', codexCommandPrefix: peerCommandPrefix('early-notification') };
+  try {
+    assert.equal((await codexCompactPersistent(data)).outcome, 'completed');
+    const changed = { ...data, providerRevision: 'changed' };
+    await assert.rejects(codexSendPersistent({ ...changed, message: 'Do not use the old model' }),
+      { code: 'CODEX_SEND_MODEL_REQUIRED' });
+    assert.equal(getCodexRuntimeSnapshot().sessions[0].state, 'ready', 'unconfirmed send preserves the writer');
+    await assert.rejects(codexCompactPersistent(changed), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });
+    await assert.rejects(codexSendPersistent({ ...changed, message: 'Still missing a model' }),
+      { code: 'CODEX_SEND_MODEL_REQUIRED' });
+    await assert.rejects(codexCompactPersistent(changed), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });
+  } finally {
+    await codexResetRuntimePersistent({ ...data, dispose: true });
   }
 });

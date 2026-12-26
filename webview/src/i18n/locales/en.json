@@ -2596,6 +2596,7 @@
     "copySuccess": "{{label}} copied to clipboard",
     "copyFailed": "Copy failed",
     "newSessionCreatedReady": "New session created, you can start asking questions",
+    "codexSupplierSwitchUnsupported": "This Codex conversation cannot use the selected supplier. Keep its current supplier or start a new conversation.",
     "providerSwitchSuccess": "Provider switched successfully!",
     "providerSwitchFailed": "Failed to switch provider",
     "operationSuccess": "Operation successful",

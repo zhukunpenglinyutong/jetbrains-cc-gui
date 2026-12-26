@@ -83,7 +83,7 @@ test('native supplier processes send, cold-resume and switch suppliers without g
     const supplier = buildSessionCodexConfig(supplierId, { config, baseEnv });
     const runtime = buildCodexNativeRuntime({ ...(supplier ?? { authMode: 'cli_login' }), baseEnv });
     const service = new CodexAppServerService({ launchOptions: {
-      cwd, nativeConfig: runtime.config, modelProvider: runtime.modelProvider,
+      cwd, codexHome: home, nativeConfig: runtime.config, modelProvider: runtime.modelProvider,
     }, clientFactory: async ({ nativeConfig = runtime.config, modelProvider = runtime.modelProvider } = {}) => {
       const client = new CodexAppServerClient({ command, cwd, env: runtime.env, nativeConfig, modelProvider });
       try {

@@ -17,11 +17,31 @@ import java.util.Base64;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class CodexSDKBridgeHistoryTest {
+
+    @Test
+    public void identifiesReservedProvidersFromSavedSessionMetadata() throws IOException {
+        Path sessions = Files.createTempDirectory("codex-provider-metadata");
+        try {
+            writeSessionFile(sessions, "11111111-1111-4111-8111-111111111111", line(
+                    "2026-09-08T13:52:00Z", "session_meta",
+                    "{\"id\":\"11111111-1111-4111-8111-111111111111\",\"model_provider\":\"openai\"}"));
+            writeSessionFile(sessions, "22222222-2222-4222-8222-222222222222", line(
+                    "2026-09-08T13:52:00Z", "session_meta",
+                    "{\"id\":\"22222222-2222-4222-8222-222222222222\",\"model_provider\":\"ccgui_session\"}"));
+            CodexSDKBridge bridge = new CodexSDKBridge(sessions);
+            assertTrue(bridge.hasReservedRecordedProvider("11111111-1111-4111-8111-111111111111"));
+            assertFalse(bridge.hasReservedRecordedProvider("22222222-2222-4222-8222-222222222222"));
+            assertFalse(bridge.hasReservedRecordedProvider("missing"));
+        } finally {
+            deleteDirectory(sessions);
+        }
+    }
 
     @Test
     public void persistedAttachmentSurvivesBridgeRestartAndReplaysFromHistory() throws IOException {

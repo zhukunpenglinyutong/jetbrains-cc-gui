@@ -1266,11 +1266,22 @@ public class CodexSDKBridge extends BaseSDKBridge {
      * @return future completed at the native terminal
      */
     public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId, MessageCallback callback) {
+        return compactCodex(channelId, cwd, threadId, callback, null);
+    }
+
+    public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
+                                                         MessageCallback callback, ControlRoute route) {
+        return compactCodex(channelId, cwd, threadId, callback, route, () -> true);
+    }
+
+    public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
+                                                         MessageCallback callback, ControlRoute route,
+            java.util.function.BooleanSupplier valid) {
         if (threadId == null || threadId.trim().isEmpty()) {
             return CompletableFuture.completedFuture(
                     interactionError("Start a Codex conversation before using /compact"));
         }
-        return this.runCodexLongOperation("codex.compact", channelId, cwd, threadId, callback);
+        return this.runCodexLongOperation("codex.compact", channelId, cwd, threadId, callback, route, valid);
     }
 
     /**
@@ -1313,6 +1324,17 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String planText,
             String permissionMode
     ) {
+        return executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode, () -> true);
+    }
+
+    public CompletableFuture<JsonObject> executeCodexPlan(
+            String channelId,
+            String cwd,
+            String threadId,
+            String planItemId,
+            String planText,
+            String permissionMode,
+            java.util.function.BooleanSupplier valid) {
         if (!this.isCodexRuntimeAccessAllowed()) {
             return CompletableFuture.completedFuture(interactionError("Codex runtime access is inactive"));
         }
@@ -1340,6 +1362,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
         } catch (Exception error) {
             return CompletableFuture.completedFuture(interactionError(error.getMessage()));
         }
+        if (!valid.getAsBoolean()) {
+            return CompletableFuture.completedFuture(interactionError("The Codex plan was stopped or its session changed."));
+        }
         return this.dispatchCodexLongOperation(daemon, "codex.executePlan", params,
                 this.callbackSubscriptions.get(safeChannelId));
     }
@@ -1366,11 +1391,22 @@ public class CodexSDKBridge extends BaseSDKBridge {
      * @return future completed at the native terminal
      */
     public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId, MessageCallback callback) {
+        return reviewCodex(channelId, cwd, threadId, callback, null);
+    }
+
+    public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
+                                                         MessageCallback callback, ControlRoute route) {
+        return reviewCodex(channelId, cwd, threadId, callback, route, () -> true);
+    }
+
+    public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
+                                                         MessageCallback callback, ControlRoute route,
+            java.util.function.BooleanSupplier valid) {
         if (threadId == null || threadId.trim().isEmpty()) {
             return CompletableFuture.completedFuture(
                     interactionError("Start a Codex conversation before using /review"));
         }
-        return this.runCodexLongOperation("codex.review", channelId, cwd, threadId, callback);
+        return this.runCodexLongOperation("codex.review", channelId, cwd, threadId, callback, route, valid);
     }
 
     /**
@@ -1498,6 +1534,20 @@ public class CodexSDKBridge extends BaseSDKBridge {
     }
 
     /** Whether any chat window in this IDE currently holds a native writer for the thread. */
+    /** Reports whether a saved thread uses a native provider ID that cannot be redefined. */
+    public boolean hasReservedRecordedProvider(String threadId) {
+        if (threadId == null || threadId.isBlank()) {
+            return false;
+        }
+        try {
+            String provider = historyReader.recordedModelProvider(threadId);
+            return "openai".equals(provider) || "ollama".equals(provider) || "lmstudio".equals(provider);
+        } catch (java.io.IOException ignored) {
+            // The native resume remains authoritative when local metadata is unavailable.
+            return false;
+        }
+    }
+
     public boolean hasCodexThreadOwner(String threadId) {
         return threadId != null && CodexThreadOwnerRegistry.ownerOf(this.ownerScope, threadId) != null;
     }
@@ -1629,10 +1679,13 @@ public class CodexSDKBridge extends BaseSDKBridge {
     }
 
     private boolean isCodexRuntimeAccessAllowed() {
+        return isSupplierRuntimeAccessAllowed(sessionSupplierResolver.get());
+    }
+
+    private boolean isSupplierRuntimeAccessAllowed(String supplierId) {
         try {
             CodemossSettingsService settings = this.testSettingsOverride != null
                     ? this.testSettingsOverride : this.settingsService;
-            String supplierId = sessionSupplierResolver.get();
             if (supplierId != null) {
                 return com.github.claudecodegui.settings.SessionSupplierCatalog.available(settings, "codex", supplierId);
             }
@@ -1650,14 +1703,19 @@ public class CodexSDKBridge extends BaseSDKBridge {
                 || CodemossSettingsService.CODEX_RUNTIME_ACCESS_CLI_LOGIN.equals(accessMode);
     }
 
+    public record ControlRoute(String supplierId, String model, String reasoningEffort) {}
+
     private CompletableFuture<JsonObject> runCodexLongOperation(
             String method,
             String channelId,
             String cwd,
             String threadId,
-            MessageCallback callback
+            MessageCallback callback,
+            ControlRoute route,
+            java.util.function.BooleanSupplier valid
     ) {
-        if (!this.isCodexRuntimeAccessAllowed()) {
+        String supplierId = route == null ? sessionSupplierResolver.get() : route.supplierId();
+        if (!this.isSupplierRuntimeAccessAllowed(supplierId)) {
             return CompletableFuture.completedFuture(interactionError("Codex runtime access is inactive"));
         }
         if (threadId != null && !threadId.isBlank() && !CodexThreadOwnerRegistry.claim(
@@ -1679,10 +1737,23 @@ public class CodexSDKBridge extends BaseSDKBridge {
         params.addProperty("sessionEpoch", this.runtimeSessionEpochs.computeIfAbsent(
                 safeChannelId, ignored -> UUID.randomUUID().toString()));
         try {
-            this.captureRuntimeConfiguration(params);
+            this.captureRuntimeConfiguration(params, supplierId);
+            if (route != null && route.model() != null && !route.model().isBlank()) {
+                String model = route.model();
+                if (supplierId == null || com.github.claudecodegui.settings.SessionSupplierCatalog.isNativeMode(supplierId)) {
+                    model = new com.github.claudecodegui.settings.CodexSettingsManager(this.gson, Path.of(this.ownerScope))
+                            .resolveModelAlias(model);
+                }
+                params.addProperty("model", model);
+                params.addProperty("reasoningEffort", route.reasoningEffort());
+            }
         } catch (Exception error) {
             CodexThreadOwnerRegistry.release(this.ownerScope, threadId, this.bridgeOwnerId);
             return CompletableFuture.completedFuture(interactionError(error.getMessage()));
+        }
+        if (!valid.getAsBoolean()) {
+            CodexThreadOwnerRegistry.release(this.ownerScope, threadId, this.bridgeOwnerId);
+            return CompletableFuture.completedFuture(interactionError("The Codex operation was stopped or its session changed."));
         }
         if (callback != null) {
             // Restoring history does not start a send, so it has no send-created subscription.
@@ -1746,15 +1817,18 @@ public class CodexSDKBridge extends BaseSDKBridge {
     }
 
     private void captureRuntimeConfiguration(JsonObject params) {
+        captureRuntimeConfiguration(params, sessionSupplierResolver.get());
+    }
+
+    private void captureRuntimeConfiguration(JsonObject params, String supplierId) {
         // Bound conversations read the same native config.toml, so separate plugin aliases first.
         try {
             new com.github.claudecodegui.settings.CodexSettingsManager(this.gson, Path.of(this.ownerScope))
-                    .prepareNativeConfig(this::isCodexRuntimeAccessAllowed);
+                    .prepareNativeConfig(() -> isSupplierRuntimeAccessAllowed(supplierId));
         } catch (Exception error) {
             // Separating plugin aliases only removes a CLI warning; it must never block a turn.
             LOG.warn("[Codex] Skipped plugin alias separation: " + error.getMessage());
         }
-        String supplierId = sessionSupplierResolver.get();
         if (supplierId != null) {
             params.addProperty("supplierId", supplierId);
             // The daemon owns the native environment, including WSL path normalization.
@@ -1764,6 +1838,7 @@ public class CodexSDKBridge extends BaseSDKBridge {
         // from its sanitized environment (config.toml env_key, see
         // codex-native-runtime-config.js). Only the auth mode and a provider
         // revision hash travel here, so a provider change rebuilds the runtime.
+        params.add("supplierId", com.google.gson.JsonNull.INSTANCE);
         params.addProperty("authMode", this.isCodexCliLoginActive() ? "cli_login" : "managed");
         try {
             JsonObject provider = this.settingsService.getActiveCodexProvider();
