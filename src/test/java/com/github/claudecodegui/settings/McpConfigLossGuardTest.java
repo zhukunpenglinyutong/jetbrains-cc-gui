@@ -912,4 +912,132 @@ public class McpConfigLossGuardTest {
         assertTrue(manager.retryPendingSync());
         assertTrue(readSettings().getAsJsonObject("mcpServers").has("b"));
     }
+
+    @Test
+    public void rejectsStaleScriptSwitchAndInvalidName() throws Exception {
+        String config = """
+                {"mcpServers":{"a":{"command":"node","args":["first.js"]}},
+                 "projects":{"/p":{"disabledMcpServers":["a"]}}}
+                """;
+        Files.writeString(claudeJsonPath, config);
+        JsonObject toggle = editRow("/p");
+        toggle.addProperty("enabled", true);
+        String changed = config.replace("first.js", "second.js");
+        Files.writeString(claudeJsonPath, changed);
+        org.junit.Assert.assertThrows(IllegalStateException.class, () -> manager.upsertMcpServer(toggle, "/p"));
+        assertEquals(changed, Files.readString(claudeJsonPath));
+        JsonObject bad = editRow("/p");
+        bad.getAsJsonObject("server").add("name", new JsonObject());
+        org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> manager.upsertMcpServer(bad, "/p"));
+        assertEquals(changed, Files.readString(claudeJsonPath));
+        Files.writeString(claudeJsonPath, config.replace("\"command\":", "\"name\":{},\"command\":"));
+        assertEquals("a", editRow("/p").get("name").getAsString());
+    }
+
+    @Test
+    public void repeatedSaveCanRestoreTheInitialScriptOnDisk() throws Exception {
+        writeClaudeJson("{\"a\":{\"command\":\"node\",\"args\":[\"first.js\"]}}");
+        JsonObject first = editRow("/p");
+        JsonObject second = first.deepCopy();
+        second.getAsJsonObject("server").getAsJsonArray("args").set(0, new com.google.gson.JsonPrimitive("second.js"));
+        manager.upsertMcpServer(second, "/p");
+        assertTrue(Files.readString(claudeJsonPath).contains("second.js"));
+        first.add("originalSpec", second.get("server"));
+        manager.upsertMcpServer(first, "/p");
+        assertTrue(Files.readString(claudeJsonPath).contains("first.js"));
+        assertFalse(Files.readString(claudeJsonPath).contains("second.js"));
+    }
+
+    @Test
+    public void removingOrRenamingProjectOverrideDoesNotActivateGlobalProgram() throws Exception {
+        for (boolean delete : List.of(true, false)) {
+            Files.writeString(claudeJsonPath, """
+                    {"mcpServers":{"a":{"command":"global"}},
+                     "projects":{"/p":{"mcpServers":{"a":{"command":"local"}},"disabledMcpServers":["a"]}}}
+                    """);
+            JsonObject edit = editRow("/p");
+            if (delete) {
+                edit.addProperty("deleteOnly", true);
+            } else {
+                edit.addProperty("id", "b");
+            }
+            manager.upsertMcpServer(edit, "/p");
+            List<JsonObject> rows = manager.getMcpServersWithProjectPath("/p");
+            assertEquals(delete ? 1 : 2, rows.size());
+            assertTrue(rows.stream().noneMatch(row -> row.get("enabled").getAsBoolean()));
+            assertTrue(manager.getMcpServers().get(0).get("enabled").getAsBoolean());
+        }
+    }
+
+    @Test
+    public void removingGlobalDisableDuringDeleteOrRenameKeepsProjectOverridesOff() throws Exception {
+        for (boolean delete : List.of(true, false)) {
+            Files.writeString(claudeJsonPath, """
+                    {"mcpServers":{"a":{"command":"global"}},"disabledMcpServers":["a"],
+                     "projects":{"/other":{"mcpServers":{"a":{"command":"local"}}}}}
+                    """);
+            JsonObject edit = editRow("/p");
+            if (delete) {
+                edit.addProperty("deleteOnly", true);
+            } else {
+                edit.addProperty("id", "b");
+            }
+            manager.upsertMcpServer(edit, "/p");
+            List<JsonObject> rows = manager.getMcpServersWithProjectPath("/other");
+            assertEquals(delete ? 1 : 2, rows.size());
+            assertTrue(rows.stream().noneMatch(row -> row.get("enabled").getAsBoolean()));
+        }
+    }
+
+    @Test
+    public void anotherManagerRecoversDeletionAndProtectsNewDestinationDisables() throws Exception {
+        String config = """
+                {"mcpServers":{"a":{"command":"node","env":{"KEY":"private-value"}},"b":{"command":"keep"}},
+                 "disabledMcpServers":[]}
+                """;
+        Files.writeString(claudeJsonPath, config);
+        Files.writeString(settingsPath, "{broken");
+        JsonObject delete = editRow("/p");
+        delete.addProperty("deleteOnly", true);
+        manager.upsertMcpServer(delete, "/p");
+        McpServerManager other = new McpServerManager(new Gson(), v -> new JsonObject(), c -> { }, claudeSettingsManager);
+        assertTrue(other.syncPending());
+        Path journal = McpSyncState.journal(claudeJsonPath, settingsPath);
+        assertFalse(Files.readString(journal).contains("private-value"));
+        org.junit.Assert.assertThrows(IOException.class, () -> other.retryPendingSync("/p", "another-profile"));
+        String conflict = config.replace("[]", "[\"b\"]");
+        Files.writeString(settingsPath, conflict);
+        assertFalse(other.retryPendingSync());
+        assertEquals(conflict, Files.readString(settingsPath));
+        Files.writeString(settingsPath, config);
+        assertTrue(other.retryPendingSync());
+        assertFalse(Files.exists(journal));
+        assertFalse(manager.syncPending());
+        assertFalse(readSettings().getAsJsonObject("mcpServers").has("a"));
+        assertTrue(readSettings().getAsJsonObject("mcpServers").has("b"));
+    }
+
+    @Test
+    public void legacyDeletionCommitsOnceAndRetriesOnlyTheMatchingCopy() throws Exception {
+        JsonObject legacy = JsonParser.parseString("{mcpServers:[{id:'a',server:{command:'one'}}]}").getAsJsonObject();
+        AtomicInteger writes = new AtomicInteger();
+        manager = new McpServerManager(new Gson(), v -> legacy, c -> writes.incrementAndGet(), claudeSettingsManager);
+        JsonObject delete = editRow("/p");
+        delete.addProperty("deleteOnly", true);
+        delete.remove("originalEnabled");
+        writeSettingsWithServer("a");
+        String before = Files.readString(settingsPath);
+        manager.upsertMcpServer(delete, "/p");
+        assertTrue(legacy.getAsJsonArray("mcpServers").isEmpty());
+        assertTrue(manager.syncPending());
+        assertFalse(manager.retryPendingSync());
+        assertEquals(before, Files.readString(settingsPath));
+        Files.writeString(settingsPath, """
+                {"mcpServers":{"a":{"command":"one"},"other":{"command":"keep"}}}
+                """);
+        assertTrue(manager.retryPendingSync());
+        assertEquals(1, writes.get());
+        assertFalse(readSettings().getAsJsonObject("mcpServers").has("a"));
+        assertTrue(readSettings().getAsJsonObject("mcpServers").has("other"));
+    }
 }

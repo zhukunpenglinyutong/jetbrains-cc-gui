@@ -182,3 +182,10 @@ describe.each([false, true])('refreshing expanded tools (Codex=%s)', isCodexMode
     hook.unmount();
   });
 });
+
+it('falls back to the server id for a malformed stored display name', () => {
+  const hook = renderServerData();
+  act(() => window.updateMcpServers?.(JSON.stringify([{ ...server, name: { x: 1 } }])));
+  expect(hook.result.current.servers[0].name).toBe(server.id);
+  hook.unmount();
+});

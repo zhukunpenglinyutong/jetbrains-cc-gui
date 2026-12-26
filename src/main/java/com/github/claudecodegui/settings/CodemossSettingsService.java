@@ -1579,8 +1579,8 @@ public class CodemossSettingsService {
         return mcpServerManager.syncPending();
     }
 
-    public boolean retryMcpSync() throws IOException {
-        return withConfigTransaction(mcpServerManager::retryPendingSync);
+    public boolean retryMcpSync(String project, String sourceToken) throws IOException {
+        return withConfigTransaction(() -> mcpServerManager.retryPendingSync(project, sourceToken));
     }
 
     public boolean deleteMcpServer(String serverId) throws IOException {

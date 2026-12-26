@@ -24,8 +24,8 @@ const server: McpServer = {
 function payload(index: number) {
   return JSON.parse(send.mock.calls[index][1]);
 }
-function reply(index: number, ok: boolean) {
-  window.onMcpMutationResult?.(JSON.stringify({ requestId: payload(index).requestId, ok }));
+function reply(index: number, ok: boolean, entryRevision?: string) {
+  window.onMcpMutationResult?.(JSON.stringify({ requestId: payload(index).requestId, ok, entryRevision }));
 }
 
 it('keeps the original source on edits and deletes across profile changes', async () => {
@@ -105,4 +105,21 @@ it('ignores a delayed preview for input that was replaced', () => {
     requestId: preview.mock.calls[0][1].requestId, servers: [server],
   })));
   expect((screen.getByText('mcp.import.confirm') as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each([false, true])('uses the last confirmed values for a second edit (Codex %s)', async isCodexMode => {
+  const { result } = renderHook(() => useServerActions({
+    ...options, isCodexMode, messagePrefix: isCodexMode ? 'codex_' : '',
+  }));
+  const row = { ...server, sourceScope: isCodexMode ? undefined : 'global' as const,
+    server: { command: 'node', args: ['first.js'] } };
+  act(() => result.current.handleEdit(row));
+  const second = { ...row, server: { command: 'node', args: ['second.js'] } };
+  const save = result.current.handleSaveServer(second);
+  await act(async () => { reply(0, true, 'second-revision'); await save; });
+  const revert = result.current.handleSaveServer(row);
+  if (isCodexMode) expect(payload(1).originalConfig.entryRevision).toBe('second-revision');
+  expect(isCodexMode ? payload(1).originalConfig.server : payload(1).originalSpec).toEqual(second.server);
+  expect(payload(1).server).toEqual(row.server);
+  await act(async () => { reply(1, true); await revert; });
 });

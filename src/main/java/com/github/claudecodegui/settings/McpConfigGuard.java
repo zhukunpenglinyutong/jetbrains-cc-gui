@@ -1,6 +1,7 @@
 package com.github.claudecodegui.settings;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
@@ -28,6 +29,12 @@ final class McpConfigGuard {
     }
 
     static String revision(Object value) {
+        if (value instanceof JsonObject object) {
+            return revision(object.asMap());
+        }
+        if (value instanceof JsonArray array) {
+            return revision(array.asList());
+        }
         if (value instanceof Map<?, ?> map) {
             Map<String, String> fields = new TreeMap<>();
             map.forEach((key, item) -> fields.put(key.toString(), revision(item)));
@@ -49,6 +56,7 @@ final class McpConfigGuard {
         if (spec == null) {
             return;
         }
+        validateName(spec);
         for (String key : List.of("args", "env_vars")) {
             JsonElement value = spec.get(key);
             if (value != null && (!value.isJsonArray() || !value.getAsJsonArray().asList().stream().allMatch(McpConfigGuard::isString))) {
@@ -64,7 +72,13 @@ final class McpConfigGuard {
         }
     }
 
-    private static boolean isString(JsonElement value) {
-        return value.isJsonPrimitive() && value.getAsJsonPrimitive().isString();
+    static void validateName(JsonObject row) {
+        if (row.has("name") && !isString(row.get("name"))) {
+            throw new IllegalArgumentException("Expected a string for MCP name");
+        }
+    }
+
+    static boolean isString(JsonElement value) {
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString();
     }
 }

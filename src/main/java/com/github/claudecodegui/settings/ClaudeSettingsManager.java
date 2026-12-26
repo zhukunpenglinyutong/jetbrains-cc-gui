@@ -275,7 +275,7 @@ public class ClaudeSettingsManager {
      * @throws IOException on read/write failures
      */
     public void syncMcpToClaudeSettings(boolean allowEmptyOverwrite) throws IOException {
-        syncMcpToClaudeSettings(ClaudeConfigDir.claudeJson(), mcpSettingsPath(), allowEmptyOverwrite, null, Set.of());
+        syncMcpToClaudeSettings(ClaudeConfigDir.claudeJson(), mcpSettingsPath(), allowEmptyOverwrite, null);
     }
 
     Path mcpSettingsPath() {
@@ -283,36 +283,27 @@ public class ClaudeSettingsManager {
     }
 
     void syncMcpToClaudeSettings(Path source, Path destination, boolean intentionalEmpty,
-                                 JsonObject previousServers, Set<String> deletions) throws IOException {
+                                 McpSyncState pending) throws IOException {
         mutateClaudeSettings(destination, settings -> {
             JsonObject document = SafeJsonFileOps.readJsonObjectStrict(source, READ_ATTEMPTS, READ_RETRY_DELAY_MS);
-            if (document == null) {
-                if (previousServers != null) {
+            boolean removedLegacyCopy = false;
+            if (pending != null) {
+                if (settings.has("mcpServers") && !settings.get("mcpServers").isJsonObject()) {
+                    throw new IOException("Invalid MCP destination");
+                }
+                JsonObject target = settings.has("mcpServers") ? settings.getAsJsonObject("mcpServers") : new JsonObject();
+                removedLegacyCopy = pending.removeLegacyCopies(document, target);
+                if (!pending.nativePending()) {
+                    return removedLegacyCopy ? settings : null;
+                }
+                if (document == null) {
                     throw new IOException("MCP source is missing");
                 }
+                pending.checkDestination(document, settings, target);
+            } else if (document == null) {
                 return null;
             }
-            if (previousServers != null) {
-                if (document.has("mcpServers") && !document.get("mcpServers").isJsonObject()) {
-                    throw new IOException("Invalid MCP source");
-                }
-                JsonObject servers = document.getAsJsonObject("mcpServers");
-                if (settings.has("mcpServers")) {
-                    if (!settings.get("mcpServers").isJsonObject()) {
-                        throw new IOException("Invalid MCP destination");
-                    }
-                    JsonObject target = settings.getAsJsonObject("mcpServers");
-                    for (String id : target.keySet()) {
-                        JsonElement value = target.get(id);
-                        JsonElement next = servers == null ? null : servers.get(id);
-                        if ((next == null && !deletions.contains(id))
-                                || (!value.equals(next) && !value.equals(previousServers.get(id)))) {
-                            throw new IOException("MCP destination changed. Reload before syncing.");
-                        }
-                    }
-                }
-            }
-            return applyMcpServers(document, settings, intentionalEmpty) ? settings : null;
+            return applyMcpServers(document, settings, intentionalEmpty) || removedLegacyCopy ? settings : null;
         });
     }
 

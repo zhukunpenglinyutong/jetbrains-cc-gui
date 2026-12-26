@@ -279,6 +279,10 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
     }
 
     private void notifyMutation(String content, boolean ok) {
+        notifyMutation(content, ok, null);
+    }
+
+    private void notifyMutation(String content, boolean ok, String revision) {
         JsonObject request;
         try {
             request = new Gson().fromJson(content, JsonObject.class);
@@ -291,6 +295,9 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
         JsonObject result = new JsonObject();
         result.add("requestId", request.get("requestId"));
         result.addProperty("ok", ok);
+        if (revision != null) {
+            result.addProperty("entryRevision", revision);
+        }
         ApplicationManager.getApplication().invokeLater(() -> {
             if (!context.isDisposed()) {
                 callJavaScript("window.onMcpMutationResult", escapeJs(result.toString()));
@@ -347,13 +354,14 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             String oldServerId = server.has("oldId") && server.get("oldId").isJsonPrimitive()
                     ? server.get("oldId").getAsString()
                     : null;
+            String revision = null;
             if (oldServerId != null && !oldServerId.equals(server.get("id").getAsString())) {
                 codexMcpServerManager.renameMcpServer(oldServerId, server);
             } else {
-                codexMcpServerManager.upsertMcpServer(server);
+                revision = codexMcpServerManager.upsertMcpServer(server);
             }
 
-            notifyMutation(content, true);
+            notifyMutation(content, true, revision);
             String serverId = server.has("id") ? server.get("id").getAsString() : "unknown";
             LOG.info("[CodexMcpServerHandler] Updated Codex MCP server: " + serverId);
 

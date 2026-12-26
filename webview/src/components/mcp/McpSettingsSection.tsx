@@ -245,6 +245,7 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
       {/* Header */}
       <McpHeader
         t={t}
+        canAdd={!loading && !!sourceToken}
         logCount={refreshLogs.length}
         loading={loading}
         statusLoading={statusLoading}

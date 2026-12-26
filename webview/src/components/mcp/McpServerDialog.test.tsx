@@ -103,3 +103,12 @@ it('keeps newer text when a delayed save succeeds', async () => {
   expect(editor.value).toBe('new unsaved draft');
   expect(onClose).not.toHaveBeenCalled();
 });
+
+it.each([{ name: { x: 1 } }, { headers: { X: 'a' }, http_headers: { X: 'b' } }])(
+  'keeps invalid names or ambiguous Codex headers in the editor', extra => {
+    const { save, onSave, onClose } = edit(original, 'headers' in extra ? 'codex' : 'claude');
+    save({ url: 'https://example.invalid', ...extra });
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  },
+);

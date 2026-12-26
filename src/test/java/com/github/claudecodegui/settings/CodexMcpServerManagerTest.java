@@ -192,4 +192,66 @@ public class CodexMcpServerManagerTest {
             assertEquals(initial, Files.readString(settings.getConfigTomlPath()));
         }
     }
+
+    @Test
+    public void switchRejectsChangesToArgumentsAndUnmodelledOptions() throws Exception {
+        String initial = "[mcp_servers.a]\ncommand='node'\nargs=['first.js']\nenabled=false\nrequired=true\n";
+        CodexSettingsManager settings = settingsWithConfig(initial);
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        JsonObject toggle = manager.getMcpServers().get(0);
+        toggle.add("originalConfig", toggle.deepCopy());
+        toggle.addProperty("enabled", true);
+        for (String change : new String[]{initial.replace("first", "second"), initial.replace("true", "false")}) {
+            Files.writeString(settings.getConfigTomlPath(), change);
+            assertThrows(IOException.class, () -> manager.upsertMcpServer(toggle));
+            assertEquals(change, Files.readString(settings.getConfigTomlPath()));
+        }
+        Files.writeString(settings.getConfigTomlPath(), initial);
+        String revision = manager.upsertMcpServer(toggle);
+        assertEquals(revision, manager.getMcpServers().get(0).get("entryRevision").getAsString());
+        assertTrue(manager.getMcpServers().get(0).get("enabled").getAsBoolean());
+    }
+
+    @Test
+    public void repeatedSaveUsesConfirmedRevisionAndRejectsAnUnseenConcurrentScript() throws Exception {
+        CodexSettingsManager settings = settingsWithConfig(
+                "[mcp_servers.a]\ncommand='node'\nargs=['first.js']\nenabled=false\n");
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        JsonObject first = manager.getMcpServers().get(0);
+        JsonObject second = first.deepCopy();
+        second.add("originalConfig", first.deepCopy());
+        second.getAsJsonObject("server").getAsJsonArray("args").set(0, new com.google.gson.JsonPrimitive("second.js"));
+        String revision = manager.upsertMcpServer(second);
+        second.remove("originalConfig");
+        second.addProperty("entryRevision", revision);
+        JsonObject revert = first.deepCopy();
+        revert.add("originalConfig", second);
+        revert.addProperty("enabled", true);
+        manager.upsertMcpServer(revert);
+        assertEquals(first.get("server"), manager.getMcpServers().get(0).get("server"));
+
+        JsonObject stale = manager.getMcpServers().get(0);
+        stale.addProperty("enabled", false);
+        JsonObject baseline = manager.getMcpServers().get(0);
+        baseline.add("server", second.get("server"));
+        stale.add("originalConfig", baseline);
+        assertThrows(IOException.class, () -> manager.upsertMcpServer(stale));
+    }
+
+    @Test
+    public void mapsPortableHeadersAndRejectsConflictingHeaderKeys() throws Exception {
+        CodexSettingsManager settings = settingsWithConfig(
+                "[mcp_servers.a]\nurl='https://example.invalid'\n[mcp_servers.a.http_headers]\nX='old'\n");
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        JsonObject edit = manager.getMcpServers().get(0);
+        edit.add("originalConfig", edit.deepCopy());
+        JsonObject spec = edit.getAsJsonObject("server");
+        JsonObject headers = new JsonObject();
+        headers.addProperty("X", "new");
+        spec.add("headers", headers);
+        assertThrows(IllegalArgumentException.class, () -> manager.upsertMcpServer(edit));
+        spec.remove("http_headers");
+        manager.upsertMcpServer(edit);
+        assertEquals(headers, manager.getMcpServers().get(0).getAsJsonObject("server").get("http_headers"));
+    }
 }

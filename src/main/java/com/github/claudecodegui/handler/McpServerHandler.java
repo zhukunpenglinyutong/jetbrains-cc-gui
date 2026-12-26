@@ -301,7 +301,10 @@ public class McpServerHandler extends BaseMessageHandler {
             server.remove("deleteOnly");
             server.remove("createOnly");
             if ("retry".equals(operation)) {
-                if (!context.getSettingsService().retryMcpSync()) {
+                if (!server.has("sourceToken")) {
+                    throw new IOException("Reload MCP servers before retrying");
+                }
+                if (!context.getSettingsService().retryMcpSync(project, server.get("sourceToken").getAsString())) {
                     throw new IOException("MCP synchronization is still pending");
                 }
             } else if ("delete".equals(operation) || "toggle".equals(operation)) {

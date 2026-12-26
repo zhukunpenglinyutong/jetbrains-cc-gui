@@ -257,7 +257,9 @@ export function useServerData({
   useEffect(() => {
     const handleServerListUpdate = (jsonStr: string, token?: string) => {
       try {
-        const serverList: McpServer[] = JSON.parse(jsonStr);
+        const rows: McpServer[] = JSON.parse(jsonStr);
+        const serverList = rows.map(row => row.name !== undefined && typeof row.name !== 'string'
+          ? { ...row, name: row.id } : row);
         setSourceToken(token ?? serverList[0]?.sourceToken);
         setServers(serverList);
         clearToolsForTerminalStatuses(serverList, terminalStatusNamesRef.current);

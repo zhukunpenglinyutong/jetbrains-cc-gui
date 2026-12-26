@@ -41,8 +41,9 @@ export function useServerActions({
   const [syncPending, setSyncPending] = useState(false);
   const generation = useRef(0);
   const createSource = useRef<string | undefined>(undefined);
+  const savedEdit = useRef<McpServer | null>(null);
   const inFlight = useRef(new Map<string, Promise<boolean>>());
-  const pending = useRef(new Map<string, (ok: boolean, syncFailed?: boolean, timedOut?: boolean) => void>());
+  const pending = useRef(new Map<string, (ok: boolean, syncFailed?: boolean, timedOut?: boolean, revision?: string) => void>());
   useEffect(() => {
     setSyncPending(false);
     const requests = pending.current;
@@ -53,7 +54,7 @@ export function useServerActions({
           setSyncPending(result.syncPending);
           return;
         }
-        requests.get(result.requestId)?.(result.ok === true, result.syncPending);
+        requests.get(result.requestId)?.(result.ok === true, result.syncPending, false, result.entryRevision);
       } catch { /* A malformed response is resolved by the timeout. */ }
     };
     window.onMcpMutationResult = receive;
@@ -64,7 +65,8 @@ export function useServerActions({
     };
   }, [isCodexMode]);
 
-  const mutate = useCallback((operation: 'add' | 'update' | 'delete' | 'retry' | 'toggle', server: Pick<McpServer, 'id'> & Partial<McpServer>) => {
+  const mutate = useCallback((operation: 'add' | 'update' | 'delete' | 'retry' | 'toggle',
+    server: Pick<McpServer, 'id'> & Partial<McpServer>, onSaved?: (revision?: string) => void) => {
     if (operation === 'add') server = { ...server, sourceToken: createSource.current };
     const command = `${operation}_${messagePrefix}mcp_server`;
     const key = JSON.stringify([generation.current, command, server]);
@@ -76,9 +78,10 @@ export function useServerActions({
         loadServers();
         pending.current.get(requestId)?.(false, undefined, true);
       }, 15000);
-      const finish = (ok: boolean, syncFailed?: boolean, timedOut?: boolean) => {
+      const finish = (ok: boolean, syncFailed?: boolean, timedOut?: boolean, revision?: string) => {
         window.clearTimeout(timer);
         pending.current.delete(requestId);
+        if (ok) onSaved?.(revision);
         const label = operation === 'toggle' ? (server.enabled ? 'mcp.enabled' : 'mcp.disabled')
           : operation === 'delete' ? 'mcp.deleted' : operation === 'add' ? 'mcp.added' : 'mcp.saved';
         if (syncFailed !== undefined) setSyncPending(syncFailed);
@@ -97,6 +100,7 @@ export function useServerActions({
   // Edit server
   const handleEdit = useCallback((server: McpServer) => {
     generation.current++;
+    savedEdit.current = null;
     setEditingServer(server);
     setShowServerDialog(true);
   }, []);
@@ -162,23 +166,24 @@ export function useServerActions({
   // Save server
   const handleSaveServer = useCallback(async (server: McpServer) => {
     if (editingServer) {
-      const shadowed = server.editShadowedGlobal && editingServer.shadowedGlobal;
-      const edit = editingServer.sourceScope ? {
-        oldId: editingServer.id,
-        sourceScope: shadowed ? 'global' as const : editingServer.sourceScope,
-        originalSpec: shadowed || editingServer.server,
-        editShadowedGlobal: !!shadowed,
-        originalEnabled: editingServer.enabled ?? true,
-      } : {};
-      const legacyEdit = !isCodexMode && !editingServer.sourceScope
-        ? { oldId: editingServer.id, originalSpec: editingServer.server, originalEnabled: editingServer.enabled ?? true }
-        : {};
+      const batch = generation.current;
+      const original = savedEdit.current ?? editingServer;
+      const shadowed = server.editShadowedGlobal && original.shadowedGlobal;
       return mutate('update', {
         ...server,
-        ...edit,
-        ...legacyEdit,
+        oldId: original.id,
         sourceToken: editingServer.sourceToken,
-        ...(isCodexMode ? { oldId: editingServer.id, originalConfig: editingServer } : {}),
+        ...(isCodexMode ? { originalConfig: original } : {
+          sourceScope: shadowed ? 'global' as const : original.sourceScope,
+          originalSpec: shadowed || original.server,
+          editShadowedGlobal: !!shadowed,
+          originalEnabled: shadowed ? !original.globalDisabled : original.enabled ?? true,
+        }),
+      }, entryRevision => {
+        // Keep the React prop stable so a late acknowledgement cannot reset the live text.
+        if (generation.current === batch && original.id === server.id && !original.shadowedGlobal) {
+          savedEdit.current = { ...server, sourceScope: original.sourceScope, sourceToken: original.sourceToken, entryRevision };
+        }
       });
     }
     return mutate('add', server);
@@ -216,7 +221,7 @@ export function useServerActions({
 
   // Copy server config (redact sensitive values in env/headers)
   const handleCopyConfig = useCallback(async (server: McpServer) => {
-    const { env, headers, ...safeFields } = server.server;
+    const { env, headers, http_headers, ...safeFields } = server.server;
     const serverConfig: Record<string, unknown> = { ...safeFields };
     if (env) {
       serverConfig.env = Object.fromEntries(
@@ -227,6 +232,9 @@ export function useServerActions({
       serverConfig.headers = Object.fromEntries(
         Object.keys(headers).map(k => [k, '***'])
       );
+    }
+    if (http_headers) {
+      serverConfig.http_headers = Object.fromEntries(Object.keys(http_headers).map(k => [k, '***']));
     }
     const config = {
       mcpServers: {
@@ -245,7 +253,7 @@ export function useServerActions({
   return {
     syncPending: syncPending && !isCodexMode,
     toggleClaude: (server: McpServer) => mutate('toggle', server),
-    retrySync: () => mutate('retry', { id: '' }),
+    retrySync: () => mutate('retry', { id: '', sourceToken }),
     showServerDialog,
     setShowServerDialog,
     showPresetDialog,
