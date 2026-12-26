@@ -1555,7 +1555,6 @@ public class CodexSDKBridge extends BaseSDKBridge {
                 && this.bridgeOwnerId.equals(CodexThreadOwnerRegistry.ownerOf(this.ownerScope, threadId));
     }
 
-    /** Whether any chat window in this IDE currently holds a native writer for the thread. */
     /** Reports whether a saved thread uses a native provider ID that cannot be redefined. */
     public boolean hasReservedRecordedProvider(String threadId) {
         if (threadId == null || threadId.isBlank()) {
@@ -1570,6 +1569,7 @@ public class CodexSDKBridge extends BaseSDKBridge {
         }
     }
 
+    /** Whether any chat window in this IDE currently holds a native writer for the thread. */
     public boolean hasCodexThreadOwner(String threadId) {
         return threadId != null && CodexThreadOwnerRegistry.ownerOf(this.ownerScope, threadId) != null;
     }
