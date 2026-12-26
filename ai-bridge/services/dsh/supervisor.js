@@ -26,7 +26,7 @@ import {
   readDshPresetFile,
   resolveDshPresetDir,
 } from './preset-overlay.js';
-import { DshTransportError, originFromHostPort } from './host.js';
+import { DshTransportError, isConnectionRefused, originFromHostPort } from './host.js';
 import { negotiateWire } from './negotiate.js';
 import { resolveDshHome } from './wire.js';
 
@@ -365,7 +365,7 @@ async function waitForDescribe(settings, logFile, timeoutMs) {
     }
   }
   if (lastError) {
-    throw new DshTransportError(describeProbeError(lastError), { cause: lastError });
+    throw lastError;
   }
   throw new DshTransportError(`dsh host did not become ready at ${origin}`);
 }
@@ -391,8 +391,10 @@ export async function ensureHost(settings) {
   let reloaded = false;
   try {
     existing = await connectExisting(settings);
-  } catch {
-    // Host not up yet — fall through.
+  } catch (error) {
+    // A host that failed negotiation can still own the port. Starting a
+    // second process would overwrite its state and hide the real failure.
+    if (!isConnectionRefused(error)) throw error;
   }
 
   if (existing) {
@@ -444,8 +446,8 @@ export async function ensureHost(settings) {
         SPAWN_READY_TIMEOUT_MS
       );
       return { ...handle, ownership: 'spawned' };
-    } catch {
-      // recorded spawn never became healthy — respawn below
+    } catch (error) {
+      if (!isConnectionRefused(error)) throw error;
     }
   }
 
@@ -480,7 +482,8 @@ export async function ensureHost(settings) {
     let logTail = '';
     try {
       const content = readFileSync(logFile, 'utf8');
-      logTail = content.slice(-1024).trim();
+      // Redact launch URLs before truncating so even a partial token stays private.
+      logTail = content.replace(/([?&]token=|dsh-auth-[\w-]+=)[^\s&;]+/gi, '$1[redacted]').slice(-1024).trim();
     } catch {
       // no log
     }
@@ -532,8 +535,10 @@ export async function collectDshStatus(settings) {
       base.remembered && base.remembered.origin === base.origin && isPidAlive(base.remembered.pid)
         ? 'spawned'
         : 'adopted';
-  } catch {
-    // host down — leave hostRunning false
+  } catch (error) {
+    if (!isConnectionRefused(error)) {
+      result.error = describeProbeError(error);
+    }
   }
   return result;
 }

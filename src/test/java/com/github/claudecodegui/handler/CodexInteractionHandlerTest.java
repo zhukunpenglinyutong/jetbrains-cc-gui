@@ -23,6 +23,45 @@ import static org.junit.Assert.assertTrue;
 /** Checks that controls share the frontend's rule of waiting behind live sends. */
 public class CodexInteractionHandlerTest {
     @Test
+    public void recoveryOnlyReplaysThePendingPlanIdentityToItsOwnThread() throws Exception {
+        CompletableFuture<JsonObject> terminal = new CompletableFuture<>();
+        AtomicInteger starts = new AtomicInteger();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public CompletableFuture<JsonObject> executeCodexPlan(String channelId, String cwd, String threadId,
+                    String planItemId, String planText, String mode, String model) {
+                starts.incrementAndGet();
+                return terminal;
+            }
+        };
+        RecordingJs callbacks = new RecordingJs();
+        HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        session.setProvider("codex");
+        session.setSessionInfo("root", "/fixture");
+        context.setSession(session);
+        CodexInteractionHandler handler = new CodexInteractionHandler(context);
+        handler.handle("execute_codex_plan",
+                "{\"requestId\":\"req\",\"threadId\":\"root\",\"planItemId\":\"item\",\"planText\":\"Do it\"}");
+        handler.replayPendingPlan();
+        JsonObject replay = callbacks.results.remove();
+        assertEquals("codex_plan_in_progress", replay.get("requestType").getAsString());
+        assertEquals("req", replay.get("requestId").getAsString());
+        assertEquals("root", replay.get("threadId").getAsString());
+        assertFalse(replay.has("planText"));
+        session.setSessionInfo("other", "/fixture");
+        handler.replayPendingPlan();
+        assertTrue(callbacks.results.isEmpty());
+        terminal.complete(new JsonObject());
+        JsonObject completed = callbacks.results.poll(5, TimeUnit.SECONDS);
+        assertNotNull(completed);
+        assertEquals("execute_codex_plan", completed.get("requestType").getAsString());
+        handler.replayPendingPlan();
+        assertTrue(callbacks.results.isEmpty());
+        assertEquals(1, starts.get());
+    }
+
+    @Test
     public void settingsFailuresAlwaysReachThePageForBothSettingsEntryPoints() throws Exception {
         for (String type : new String[]{"codex_update_settings", "set_codex_approval_preset"}) {
             CodexSDKBridge bridge = new CodexSDKBridge() {
@@ -222,6 +261,40 @@ public class CodexInteractionHandlerTest {
                 "{\"requestId\":\"plan-2\",\"threadId\":\"root\",\"planItemId\":\"plan-item\",\"planText\":\"Create a.txt\",\"permissionMode\":\"plan\"}");
         assertEquals("plan", planModes.poll(5, TimeUnit.SECONDS));
         assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void planMustMatchBothSelectedAndRunningSupplier() throws Exception {
+        var starts = new LinkedBlockingQueue<String>();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public CompletableFuture<JsonObject> executeCodexPlan(String channel, String cwd, String thread,
+                    String item, String text, String mode, String model, String supplier) {
+                starts.add(supplier + "/" + model);
+                return CompletableFuture.completedFuture(new JsonObject());
+            }
+        };
+        RecordingJs callbacks = new RecordingJs();
+        HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        session.setProvider("codex");
+        session.setSessionInfo("root", "/fixture");
+        session.setModelVerbatim("flash");
+        session.getState().setSupplierId("codex", "a");
+        context.setSession(session);
+        var handler = new CodexInteractionHandler(context);
+        String request = "{\"requestId\":\"plan\",\"threadId\":\"root\",\"supplierId\":\"a\","
+                + "\"planItemId\":\"item\",\"planText\":\"fixture\"}";
+        handler.handle("execute_codex_plan", request);
+        assertEquals("a/flash", starts.poll(5, TimeUnit.SECONDS));
+        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+        session.getState().beginTurn();
+        session.getState().setSupplierId("codex", "b");
+        for (String candidate : new String[]{request, request.replace("\"a\"", "\"b\"")}) {
+            handler.handle("execute_codex_plan", candidate);
+            assertTrue(callbacks.results.remove().has("error"));
+        }
+        assertTrue(starts.isEmpty());
     }
 
     private static final class RecordingBridge extends CodexSDKBridge {

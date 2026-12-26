@@ -11,6 +11,8 @@ interface Window {
   /** Legacy windowed-JCEF repaint requested after its IntelliJ content tab is activated. */
   onTabActivated?: (remote?: boolean | string) => void;
   __CCGUI_DRAFT_CACHE_KEY__?: string;
+  __CCGUI_RECOVERY_DRAFT_TOKEN__?: string;
+  __ccguiPrepareRecoveryDraft?: (token: string, reload?: boolean) => Promise<void>;
   /** Java's open chat windows; deletes persisted drafts of closed windows in the same scope. */
   pruneClosedDrafts?: (json: string) => void;
 
@@ -109,12 +111,15 @@ interface Window {
 
   onSubagentHistoryChunk?: (transferId: string, chunk: string, isFinal: string | boolean) => void;
   beginCodexHistoryPage?: (json: string) => void;
-  appendCodexHistoryPageBatch?: (pageId: string, json: string) => void;
+  appendCodexHistoryPageBatch?: (pageId: string, json: string, batchIndex?: string) => void;
   appendCodexHistoryPageChunk?: (
     pageId: string,
     chunk: string,
     transferId: string,
     isFinal: string | boolean,
+    batchIndex?: string,
+    chunkIndex?: string,
+    chunkCount?: string,
   ) => void;
   completeCodexHistoryPage?: (json: string) => void;
   codexHistoryPageError?: (json: string) => void;
@@ -267,7 +272,7 @@ interface Window {
   /**
    * Mode received callback - backend pushes the permission mode (called during window initialization)
    */
-  onModeReceived?: (mode: string) => void;
+  onModeReceived?: (mode: string, provider?: string) => void;
 
   /**
    * Model changed callback

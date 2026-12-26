@@ -1,4 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { invalidateRecoveryDraft } from '../contexts/draftStorage';
+import { useRecoveryDraftGuard } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
 import type { Attachment, FileTagSpan, QueueMessageMetadata } from '../components/ChatInputBox/types';
 import { makeQuoteToken, quoteTokenRegex, registerQuote, restoreQuotes, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { checkPendingRows, setQueuePending } from './queueRecoveryPending';
@@ -225,6 +227,10 @@ export function useMessageQueue({
   // never sends a message an edit already took, even when either lands
   // between a render and its effects.
   const queueRef = useRef<QueuedMessage[]>(queue);
+  // A queued message belongs to this page until the host confirms its attachments and manifest.
+  const queueSaved = useRef(true);
+  useRecoveryDraftGuard(useCallback(() =>
+    restoringRef.current || dispatchingRef.current || !queueSaved.current, []));
 
   useEffect(() => {
     // A rejected switch can return to an owner whose restore committed without a reply.
@@ -237,10 +243,13 @@ export function useMessageQueue({
   const save = useCallback((items: QueuedMessage[]) => {
     const current = latest.current.backend;
     if (!current.enabled || !current.ready || restoringRef.current || dispatchingRef.current) return;
-    void current.request('write', items).catch(() => {});
+    void current.request('write', items).then(() => {
+      if (latest.current.backend.token === current.token && items === queueRef.current) queueSaved.current = true;
+    }).catch(() => {});
   }, []);
 
   const commitQueue = useCallback((next: QueuedMessage[], persist = true) => {
+    invalidateRecoveryDraft();
     if (latest.current.backend.enabled) {
       // Update eligibility synchronously. A delayed backup must never authorize a sent row again.
       const previous = new Set(queueRef.current);
@@ -251,6 +260,7 @@ export function useMessageQueue({
       }
     }
     queueRef.current = next;
+    queueSaved.current = next.length === 0;
     if (restoredIdsRef.current.size > 0) {
       const retained = new Set(next.map(item => item.id));
       for (const id of restoredIdsRef.current) {
@@ -368,6 +378,7 @@ export function useMessageQueue({
       unresolvedRestoreRef.current = { owner: current.owner, requestedIds };
     }
     restoringRef.current = true;
+    invalidateRecoveryDraft();
     setBusy(true);
     try {
       const reply = await current.request(action, before, owners, itemId, selection);
@@ -538,6 +549,7 @@ export function useMessageQueue({
     if (!backend.enabled) { execute(); return; }
     const binding = latest.current.backend;
     dispatchingRef.current = true;
+    invalidateRecoveryDraft();
     void (async () => {
       if (binding.ready) await binding.request('markDispatch', undefined, undefined, nextMessage.id).catch(() => {});
       if (latest.current.backend.token !== binding.token) return;

@@ -4,7 +4,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { MessagesProvider } from './contexts/MessagesContext';
 import { SessionProvider } from './contexts/SessionContext';
 import { chatMounted, UIStateProvider } from './contexts/UIStateContext';
-import { pruneClosedDrafts } from './contexts/draftStorage';
+import { completeDraftRestore, pruneClosedDrafts } from './contexts/draftStorage';
 import { DialogProvider } from './contexts/DialogContext';
 import { TaskEventProvider } from './contexts/SubagentContext';
 import './codicon.css';
@@ -632,7 +632,9 @@ if (typeof window !== 'undefined' && !window.updatePermissionDialogTimeout) {
 // Pre-register onModeReceived to avoid losing early backend push before React callbacks are ready.
 if (typeof window !== 'undefined' && !window.onModeReceived) {
   debugLog('[Main] Pre-registering onModeReceived placeholder');
-  window.onModeReceived = (mode: string) => {
+  window.onModeReceived = (mode: string, provider?: string) => {
+    // A buffered mode is later applied only to the initial tab provider.
+    if (provider && provider !== window.__INITIAL_TAB_PROVIDER__) return;
     debugLog('[Main] Storing pending mode:', mode);
     window.__pendingModeReceived = mode;
   };
@@ -786,7 +788,7 @@ waitForBridge(() => {
     if (frontendReadySent) return;
     frontendReadySent = true;
     debugLog('[Main] Sending frontend_ready signal');
-    sendBridgeEvent('frontend_ready');
+    if (sendBridgeEvent('frontend_ready')) completeDraftRestore();
   };
   void chatMounted.then(sendFrontendReady);
   window.setTimeout(sendFrontendReady, FRONTEND_READY_FALLBACK_MS);

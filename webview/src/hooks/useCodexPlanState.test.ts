@@ -207,3 +207,39 @@ it('retires a reviewed plan synchronously when the supplier changes', () => {
   expect(result.current.plan).toBeNull();
   expect(sendBridgeEvent).not.toHaveBeenCalled();
 });
+
+it('rejects a late plan from the running supplier after selecting another supplier', () => {
+  const { result } = renderHook(() => useCodexPlanState({ provider: 'codex', threadId: 'root' }));
+  const snapshot = (supplierId: string, activeSupplierId: string) =>
+    window.dispatchEvent(new CustomEvent('session-supplier-snapshot', {
+      detail: { provider: 'codex', supplierId, activeSupplierId },
+    }));
+  const emit = (kind: string, turnId: string) => window.dispatchEvent(new CustomEvent('codex-runtime-event', {
+    detail: { kind, threadId: 'root', turnId, payload: {
+      item: { id: turnId, text: 'reviewed', authoritative: true },
+    } },
+  }));
+  act(() => {
+    snapshot('a', 'a');
+    emit('turnStarted', 'first');
+    snapshot('b', 'a');
+    emit('planUpdated', 'first');
+    snapshot('b', 'b');
+    emit('planUpdated', 'first');
+    snapshot('a', 'a');
+    emit('planUpdated', 'first');
+    snapshot('b', 'b');
+  });
+  expect(result.current.plan).toBeNull();
+  expect(result.current.executePlan()).toBe(false);
+  act(() => {
+    emit('turnStarted', 'second');
+    emit('planUpdated', 'second');
+    emit('planUpdated', 'first');
+  });
+  act(() => { expect(result.current.executePlan()).toBe(true); });
+  expect(sendBridgeEvent).toHaveBeenCalledOnce();
+  expect(JSON.parse(vi.mocked(sendBridgeEvent).mock.lastCall![1]!)).toMatchObject({
+    supplierId: 'b', planItemId: 'second',
+  });
+});

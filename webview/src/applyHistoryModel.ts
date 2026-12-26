@@ -1,13 +1,12 @@
+import { expectCodexModel } from './utils/codexModelSwitch';
 import { sendBridgeEvent } from './utils/bridge';
-import { readCustomClaudeModelIds } from './utils/customClaudeModels';
+import { normalizeSessionClaudeModelId } from './utils/customClaudeModels';
 import { ompModeForModelId } from './hooks/providers/cliProviders';
 import type { ModelInfo, PermissionMode } from './components/ChatInputBox/types';
 import type { ChatScreenProps } from './components/ChatScreen';
 import {
   apply1MContextSuffix,
   isValidPermissionMode,
-  normalizeClaudeModelId,
-  strip1MContextSuffix,
 } from './components/ChatInputBox/types';
 
 /** Signature expected by useSessionManagement (UseSessionManagementOptions). */
@@ -17,7 +16,7 @@ export type ApplyHistoryModel = (provider: string, model: string, agent?: string
 export interface ApplyHistoryModelDeps {
   currentProvider: string;
   longContextEnabled: boolean;
-  handleProviderSelect: (providerId: string) => void;
+  handleProviderSelect: (providerId: string, fromHistory?: boolean) => void;
   handleAgentSelect: ChatScreenProps['onAgentSelect'];
   setSelectedClaudeModel: (model: string) => void;
   setSelectedCodexModel: (model: string) => void;
@@ -71,12 +70,14 @@ export const createApplyHistoryModel = ({
   return (provider, model, agent) => {
     // Switch provider first when history row differs, then apply model.
     if (provider && provider !== currentProvider) {
-      handleProviderSelect(provider);
+      if (provider === 'codex') handleProviderSelect(provider, true);
+      else handleProviderSelect(provider);
     }
     if (model) {
       // handleModelSelect reads currentProvider; after provider switch state
       // may not have flushed yet — send bridge + setter for the target provider.
       if (provider === 'codex') {
+        expectCodexModel(model);
         setSelectedCodexModel(model);
         sendBridgeEvent('set_model', model);
       } else if (provider === 'grok') {
@@ -121,7 +122,7 @@ export const createApplyHistoryModel = ({
         // claude (or unrecognized): apply the claude model directly —
         // handleModelSelect reads currentProvider from a stale closure
         // right after a provider switch.
-        const normalized = normalizeClaudeModelId(strip1MContextSuffix(model), readCustomClaudeModelIds());
+        const normalized = normalizeSessionClaudeModelId(model, null);
         setSelectedClaudeModel(normalized);
         sendBridgeEvent('set_model', apply1MContextSuffix(normalized, longContextEnabled));
       }

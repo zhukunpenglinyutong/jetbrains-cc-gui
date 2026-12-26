@@ -33,6 +33,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
@@ -639,6 +640,19 @@ public class HistoryMessageInjectorTest {
     }
 
     @Test
+    public void failedCodexSelectionAnnouncementReleasesRecovery() {
+        HandlerContext context = new HandlerContext(null, null, null, null, new HandlerContext.JsCallback() {
+            @Override public String escapeJs(String text) { return text; }
+            @Override public void callJavaScript(String name, String... args) {
+                throw new IllegalStateException("Page unavailable");
+            }
+        });
+        HistoryMessageInjector injector = new HistoryMessageInjector(context);
+        assertThrows(IllegalStateException.class, () -> injector.loadCodexSession("target"));
+        assertFalse(context.isSessionTransitionPending());
+    }
+
+    @Test
     public void queuedCodexSelectionCannotInterruptANewerGenerationOrBinding() {
         HandlerContext context = new HandlerContext(null, null, null, null, null);
         java.util.concurrent.atomic.AtomicInteger stops = new java.util.concurrent.atomic.AtomicInteger();
@@ -761,6 +775,8 @@ public class HistoryMessageInjectorTest {
             List<JsonObject> pageMetadata = new java.util.concurrent.CopyOnWriteArrayList<>();
             AtomicReference<List<String>> identity = new AtomicReference<>();
             CountDownLatch finished = new CountDownLatch(1);
+            CountDownLatch reading = new CountDownLatch(1);
+            CountDownLatch allowRead = new CountDownLatch(1);
             HandlerContext context = new HandlerContext(null, null, null, null, new HandlerContext.JsCallback() {
                 @Override public void callJavaScript(String name, String... args) {
                     events.add(name);
@@ -787,11 +803,23 @@ public class HistoryMessageInjectorTest {
                     }));
             HistoryMessageInjector injector = new HistoryMessageInjector(context) {
                 @Override CodexHistoryPage readInitialCodexHistory(CodexHistoryReader ignored, String id, long generation) throws Exception {
+                    reading.countDown();
+                    if (!allowRead.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Read timed out");
                     return index.read(reader, id, null, HISTORY_USER_TURN_LIMIT, () -> true);
                 }
             };
+            long before = context.getSessionTransitionGeneration();
             injector.loadCodexSession(filenameAlias, null, "alias-request");
+            try {
+                assertTrue(reading.await(5, TimeUnit.SECONDS));
+                assertTrue(context.isSessionTransitionPending());
+                assertTrue(context.getSessionTransitionGeneration() > before);
+                assertNull(session.getSessionId());
+            } finally {
+                allowRead.countDown();
+            }
             assertTrue("History load must settle", finished.await(10, TimeUnit.SECONDS));
+            assertFalse(context.isSessionTransitionPending());
             assertFalse(events.toString(), events.contains("sessionTransitionFailed"));
             assertEquals(List.of(canonicalId, "alias-request"), identity.get());
             assertEquals(canonicalId, session.getSessionId());
@@ -946,8 +974,57 @@ public class HistoryMessageInjectorTest {
         assertEquals(List.of("from-file"), contents(fixture.session));
         assertFalse(fixture.events.contains("clearMessages"));
         assertTrue(fixture.events.contains("completeCodexHistoryPage"));
+        assertEquals(17, fixture.started.get("sequenceAtRequest").getAsLong());
         assertEquals("replace", fixture.completed.get("mode").getAsString());
         assertTrue(fixture.completed.get("cursorReset").getAsBoolean());
+    }
+
+    @Test
+    public void cursorResetCannotReplaceATurnThatFinishedWhilePreparingThePage() throws Exception {
+        var fixture = new EarlierPageFixture();
+        SessionState state = fixture.session.getState();
+        var reset = page("from-file");
+        reset.cursorReset = true;
+        // Preparing the wire batches and converting the session rows both traverse the page.
+        // Finish a send on the second pass, before both representations are ready.
+        reset.messages = new java.util.ArrayList<>(reset.messages) {
+            private int passes;
+
+            @Override
+            public java.util.Iterator<JsonObject> iterator() {
+                if (++passes == 2) {
+                    assertFalse(Thread.holdsLock(state.getMessageStateLock()));
+                    state.beginTurn();
+                    state.replaceMessages(turns("current", "sent"));
+                    var execution = state.getExecutionState();
+                    execution.finish(execution.currentTurn(), SessionExecutionState.Outcome.SUCCEEDED);
+                    state.setBusy(false);
+                    state.setLoading(false);
+                }
+                return super.iterator();
+            }
+        };
+
+        fixture.load(reset, () -> { });
+
+        assertEquals(List.of("current", "sent"), contents(fixture.session));
+        assertEquals(List.of("codexHistoryPageError"), fixture.events);
+    }
+
+    @Test
+    public void announcedHistoryLengthMatchesUnescapedBatchesIncludingDelimiters() throws Exception {
+        var fixture = new EarlierPageFixture();
+        var reset = page("one", "two & <three>", "x".repeat(HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT), "\uD83E\uDDE9");
+        reset.cursorReset = true;
+        fixture.load(reset, () -> { });
+
+        var gson = new com.google.gson.Gson();
+        long length = gson.toJson(reset.messages.subList(0, 2)).length()
+                + gson.toJson(reset.messages.subList(2, 3)).length()
+                + gson.toJson(reset.messages.subList(3, 4)).length();
+        assertEquals(length, fixture.started.get("serializedChars").getAsLong());
+        assertEquals(3, fixture.completed.get("batchCount").getAsInt());
+        assertEquals(4, fixture.completed.get("loadedMessageCount").getAsInt());
     }
 
     @Test
@@ -1090,6 +1167,7 @@ public class HistoryMessageInjectorTest {
     private static final class EarlierPageFixture implements HandlerContext.JsCallback {
         private final ClaudeSession session = new ClaudeSession(null, null, null, null);
         private final List<String> events = new java.util.ArrayList<>();
+        private JsonObject started;
         private JsonObject completed;
 
         private EarlierPageFixture() {
@@ -1132,11 +1210,15 @@ public class HistoryMessageInjectorTest {
                     return page;
                 }
             };
-            injector.loadEarlierCodexHistoryPage("{\"sessionId\":\"thread\",\"beforeTurn\":30}").get(5, TimeUnit.SECONDS);
+            injector.loadEarlierCodexHistoryPage("{\"sessionId\":\"thread\",\"beforeTurn\":30,\"sequenceAtRequest\":17}")
+                    .get(5, TimeUnit.SECONDS);
         }
 
         @Override public void callJavaScript(String name, String... args) {
             events.add(name);
+            if ("beginCodexHistoryPage".equals(name)) {
+                started = com.google.gson.JsonParser.parseString(args[0]).getAsJsonObject();
+            }
             if ("completeCodexHistoryPage".equals(name)) {
                 completed = com.google.gson.JsonParser.parseString(args[0]).getAsJsonObject();
             }
@@ -1797,8 +1879,8 @@ public class HistoryMessageInjectorTest {
 
     @Test
     public void emptyHistoryProducesNoBatchesOrChunks() {
-        assertTrue(HistoryPayloadSplitter.partitionHistoryMessages(null).isEmpty());
-        assertTrue(HistoryPayloadSplitter.partitionHistoryMessages(List.of()).isEmpty());
+        assertTrue(HistoryPayloadSplitter.partitionHistoryMessages(null).rows().isEmpty());
+        assertTrue(HistoryPayloadSplitter.partitionHistoryMessages(List.of()).rows().isEmpty());
         assertTrue(HistoryPayloadSplitter.splitHistoryPayload(null).isEmpty());
         assertTrue(HistoryPayloadSplitter.splitHistoryPayload("").isEmpty());
     }
@@ -1829,7 +1911,7 @@ public class HistoryMessageInjectorTest {
         large.addProperty("text", "a".repeat(limit) + "\"\\\n😃");
         List<JsonObject> input = List.of(small, exact, large, small);
         assertEquals(List.of(List.of(small, exact), List.of(large), List.of(small)),
-                HistoryPayloadSplitter.partitionHistoryMessages(input));
+                HistoryPayloadSplitter.partitionHistoryMessages(input).rows());
         String json = new com.google.gson.Gson().toJson(input);
         String joined = String.join("", HistoryPayloadSplitter.splitHistoryPayload(json));
         assertEquals(json, joined);
@@ -1846,7 +1928,7 @@ public class HistoryMessageInjectorTest {
                     "text"));
         }
 
-        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(messages);
+        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(messages).rows();
 
         assertTrue(batches.size() > 2);
         assertEquals(120, batches.stream().mapToInt(List::size).sum());
@@ -1865,7 +1947,7 @@ public class HistoryMessageInjectorTest {
                 "x".repeat(HistoryPayloadSplitter.HISTORY_BATCH_TARGET_CHAR_LIMIT + 1),
                 "text");
 
-        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(List.of(oversized));
+        List<List<JsonObject>> batches = HistoryPayloadSplitter.partitionHistoryMessages(List.of(oversized)).rows();
 
         assertEquals(1, batches.size());
         assertEquals(1, batches.get(0).size());

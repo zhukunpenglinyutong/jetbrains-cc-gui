@@ -1,5 +1,5 @@
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { getTranscriptIdentity, subscribeTranscript } from '../../../utils/sessionTransitionState';
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { getDraftIdentity, getTranscriptIdentity, subscribeTranscript } from '../../../utils/sessionTransitionState';
 import { LINE_SUFFIX, registerFileAlias } from '../utils/fileReferences';
 import type { TFunction } from 'i18next';
 import type {
@@ -124,10 +124,9 @@ export function useChatInputController({
     [externalAttachments],
   );
 
-  // Reset draft attachments + clear JCEF ghosting when the session changes, so
-  // attachments don't drift into a new conversation and leave stale thumbnails.
-  // SessionContext is read null-safely so this component still mounts in tests
-  // without a SessionProvider.
+  // Attachments and pending pastes follow the editable draft. Reviews belong
+  // to the original session even when the user takes the draft to another CLI.
+  const draftIdentity = useSyncExternalStore(subscribeTranscript, getDraftIdentity);
   const sessionCtx = useContext(SessionContext);
   const artifactReviews = useArtifactReviews();
   const reviewSessionRef = useRef(sessionCtx?.currentSessionId ?? null);
@@ -145,7 +144,7 @@ export function useChatInputController({
     clearAttachmentsDraft?.();
   }, [setInternalAttachments, clearAttachmentsDraft]);
   useResetAttachmentsOnSessionChange({
-    currentSessionId: sessionCtx?.currentSessionId ?? null,
+    currentSessionId: draftIdentity,
     isControlled: externalAttachments !== undefined,
     clearInternalAttachments,
   });
@@ -195,8 +194,8 @@ export function useChatInputController({
     onOpenPromptSettings,
   });
 
-  // An accepted history load can replace a chat before it ever gets an ID.
-  // First ID assignment in the same transcript must keep the draft aliases.
+  // Existing file chips carry their own paths. Drop old lookup aliases even
+  // when the draft survives a CLI switch between two anonymous chats.
   useLayoutEffect(() => {
     let identity = getTranscriptIdentity();
     return subscribeTranscript(() => {
@@ -230,7 +229,7 @@ export function useChatInputController({
     renderFileTags: renderTagsNowIfSafe,
     setHasContent,
     setInternalAttachments,
-    currentSessionId: sessionCtx?.currentSessionId ?? null,
+    currentSessionId: draftIdentity,
     onInput: notifyInput,
     closeAllCompletions,
     handleInput,

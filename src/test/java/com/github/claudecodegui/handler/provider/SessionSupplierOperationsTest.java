@@ -113,6 +113,60 @@ public class SessionSupplierOperationsTest {
     }
 
     @Test
+    public void activeNativeTableIsAvailableOnlyForItsAuthorizedSupplier() {
+        Fixture fixture = new Fixture();
+        fixture.settings.a.addProperty("configToml", "model_provider='relay'");
+        fixture.settings.b.addProperty("configToml", "model_provider='relay'");
+        fixture.settings.nativeTable = true;
+        fixture.operations.listCodexModelSuppliers("read");
+        var entries = fixture.reply.get().getAsJsonArray("suppliers");
+        assertTrue(entries.get(0).getAsJsonObject().get("available").getAsBoolean());
+        assertFalse(entries.get(1).getAsJsonObject().get("available").getAsBoolean());
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        JsonObject request = fixture.request("a");
+        request.addProperty("provider", "codex");
+        request.addProperty("modelId", "flash");
+        fixture.operations.handle(request.toString(), true);
+        assertFalse(fixture.reply.get().has("error"));
+        assertEquals("flash", state.getModel());
+        fixture.settings.nativeTable = false;
+        request.addProperty("modelId", "other");
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+        assertEquals("flash", state.getModel());
+    }
+
+    @Test
+    public void blankProviderAndStaleRestoreLeaveTheExplicitPairIntact() {
+        Fixture fixture = new Fixture();
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        state.setSupplierId("codex", "a");
+        state.setModelVerbatim("previous");
+        JsonObject request = fixture.request("b");
+        request.addProperty("provider", "codex");
+        request.addProperty("modelId", "flash");
+        for (String invalid : List.of("model_provider=''", "model_provider='   '", "model_provider=42")) {
+            fixture.settings.b.addProperty("configToml", invalid);
+            fixture.operations.handle(request.toString(), true);
+            assertTrue(fixture.reply.get().has("error"));
+            assertEquals("previous", state.getModel());
+            assertEquals("a", state.getSupplierId("codex"));
+        }
+        fixture.settings.b.addProperty("configToml", "");
+        request.addProperty("restoreModel", true);
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+        assertEquals("previous", state.getModel());
+        state.setSupplierId("codex", "a", false);
+        fixture.operations.handle(request.toString(), true);
+        assertFalse(fixture.reply.get().has("error"));
+        assertEquals("flash", state.getModel());
+        assertEquals("b", state.getSupplierId("codex"));
+    }
+
+    @Test
     public void thinkingUpdatesOnlyTheBoundSupplierAndKeepsItsCredentials() {
         Fixture fixture = new Fixture();
         JsonObject request = fixture.request("b");
@@ -267,6 +321,12 @@ public class SessionSupplierOperationsTest {
         private final JsonObject b = provider("b");
         private final List<JsonObject> providers = new ArrayList<>(List.of(a, b));
         private JsonObject active = a;
+        private boolean nativeTable;
+
+        @Override
+        public boolean hasActiveCodexProviderTable(String id, String name) {
+            return nativeTable && id.equals(active.get("id").getAsString()) && "relay".equals(name);
+        }
         private JsonObject nativeSettings = new JsonObject();
         private int nativeReads;
         private boolean failReads;

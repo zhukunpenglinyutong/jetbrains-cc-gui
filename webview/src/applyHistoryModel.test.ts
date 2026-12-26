@@ -102,17 +102,24 @@ describe('createApplyHistoryModel — claude normalization preserved', () => {
     const deps = makeDeps();
     makeApply(deps)('claude', 'claude-opus-4-8[1m]');
 
-    expectOnlySetter(deps, 'setSelectedClaudeModel', 'claude-opus-5');
+    expectOnlySetter(deps, 'setSelectedClaudeModel', 'claude-opus-5-5');
     // The bridge event re-applies the suffix per longContextEnabled (false
     // here): the slot stores the base id, the wire carries the effective id.
     expect(sendBridge).toHaveBeenCalledTimes(1);
-    expect(sendBridge).toHaveBeenCalledWith('set_model', 'claude-opus-5');
+    expect(sendBridge).toHaveBeenCalledWith('set_model', 'claude-opus-5-5');
   });
 
   it('re-applies [1m] on the wire when longContextEnabled', () => {
     const deps = makeDeps({ longContextEnabled: true });
-    makeApply(deps)('claude', 'claude-sonnet-5[1m]');
+    makeApply(deps)('claude', 'claude-sonnet-4-6[1m]');
 
+    expectOnlySetter(deps, 'setSelectedClaudeModel', 'claude-sonnet-5-5');
+    expect(sendBridge).toHaveBeenCalledWith('set_model', 'claude-sonnet-5-5[1m]');
+  });
+
+  it('keeps a live model until the incoming conversation confirms its picker', () => {
+    const deps = makeDeps({ longContextEnabled: true });
+    makeApply(deps)('claude', 'claude-sonnet-5[1m]');
     expectOnlySetter(deps, 'setSelectedClaudeModel', 'claude-sonnet-5');
     expect(sendBridge).toHaveBeenCalledWith('set_model', 'claude-sonnet-5[1m]');
   });

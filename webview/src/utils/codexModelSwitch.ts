@@ -1,6 +1,13 @@
+import { STORAGE_KEYS, validateCodexCustomModels } from '../types/provider';
 import { getTranscriptIdentity } from './sessionTransitionState';
 
 let switchingTranscript: string | null = null;
+let choiceRevision = 0;
+
+export function getCodexModelSelectionRevision() {
+  return choiceRevision;
+}
+
 const listeners = new Set<() => void>();
 
 export function subscribeCodexModelSwitch(listener: () => void) {
@@ -13,6 +20,8 @@ export function isCodexModelSwitchPending() {
 }
 
 export function setCodexModelSwitchPending(pending: boolean) {
+  if (pending) choiceRevision++;
+  else restore = undefined;
   switchingTranscript = pending ? getTranscriptIdentity() : null;
   for (const listener of listeners) listener();
 }
@@ -20,14 +29,37 @@ export function setCodexModelSwitchPending(pending: boolean) {
 // A local-only model restore has no acknowledged session route yet.
 let restore: { transcript: string; modelId: string; supplierId: string } | undefined;
 
-export function queueCodexModelRestore(modelId: string, supplierId: string) {
+export function queueCodexModelRestore(modelId: string, supplierId: string, refresh = true) {
   restore = { transcript: getTranscriptIdentity(), modelId, supplierId };
   setCodexModelSwitchPending(true);
-  window.dispatchEvent(new Event('session-suppliers-refresh'));
+  if (refresh) window.dispatchEvent(new Event('session-suppliers-refresh'));
 }
 
-export function takeCodexModelRestore() {
-  const pending = restore;
-  restore = undefined;
-  return pending?.transcript === getTranscriptIdentity() ? pending : undefined;
+export function getCodexModelRestore() {
+  return restore?.transcript === getTranscriptIdentity() ? restore : undefined;
+}
+
+export function restoreCodexBinding(modelId: string) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS) ?? '[]');
+    const supplier = validateCodexCustomModels(saved).find(item => item.id === modelId)?.supplierId;
+    if (supplier) {
+      queueCodexModelRestore(modelId, supplier);
+      return true;
+    }
+  } catch {
+    // Invalid catalog data cannot supply a route.
+  }
+  return false;
+}
+
+// An older set_model callback can still be in transit when the bound selection commits.
+let expected: { transcript: string; modelId: string } | undefined;
+export function expectCodexModel(modelId: string) {
+  choiceRevision++;
+  expected = { transcript: getTranscriptIdentity(), modelId };
+}
+export function acceptsCodexConfirmation(modelId: string) {
+  return !isCodexModelSwitchPending()
+    && (expected?.transcript !== getTranscriptIdentity() || expected.modelId === modelId);
 }

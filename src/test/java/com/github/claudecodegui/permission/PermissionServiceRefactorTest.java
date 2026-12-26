@@ -2,15 +2,18 @@ package com.github.claudecodegui.permission;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import com.intellij.openapi.project.Project;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -318,11 +321,131 @@ public class PermissionServiceRefactorTest {
         }
     }
 
+    /** Verifies that the IPC request ID does not replace the transcript call ID. */
+    @Test
+    public void watcherForwardsPermissionToolUseIdToDialogShower() throws Exception {
+        Path permissionDir = Files.createTempDirectory("permission-tool-use-id");
+        String sessionId = "session-a";
+        Project project = fakeProject();
+        PermissionService service = PermissionService.createForTest(project, sessionId, permissionDir);
+        CompletableFuture<String> shownToolUseId = new CompletableFuture<>();
+        try {
+            service.registerDialogShower(project, (toolName, inputs, toolUseId) -> {
+                shownToolUseId.complete(toolUseId);
+                return CompletableFuture.completedFuture(PermissionService.PermissionResponse.ALLOW.getValue());
+            });
+            JsonObject request = new JsonObject();
+            request.addProperty("requestId", "req-1");
+            request.addProperty("toolName", "Bash");
+            request.addProperty("toolUseId", "call-1");
+            request.add("inputs", new JsonObject());
+            Files.writeString(permissionDir.resolve("request-" + sessionId + "-req-1.json"), request.toString());
+
+            service.start();
+            assertEquals("call-1", shownToolUseId.get(5, TimeUnit.SECONDS));
+        } finally {
+            service.stop();
+            deleteDirectory(permissionDir);
+        }
+    }
+
+    @Test
+    public void onlyConsumedApprovalsCanRememberToolAccess() throws Exception {
+        Path directory = Files.createTempDirectory("permission-ack");
+        Project project = fakeProject();
+        PermissionService service = PermissionService.createForTest(project, "session", directory);
+        var dialogs = new java.util.concurrent.LinkedBlockingQueue<CompletableFuture<Integer>>();
+        service.registerDialogShower(project, (name, inputs, call) -> {
+            CompletableFuture<Integer> answer = new CompletableFuture<>();
+            dialogs.add(answer);
+            return answer;
+        });
+        service.start();
+        try {
+            for (String id : List.of("cancel", "race", "accept", "reuse")) {
+                Path file = directory.resolve("request-session-" + id + ".json");
+                Path pending = directory.resolve(file.getFileName() + ".pending");
+                Path response = directory.resolve("response-session-" + id + ".json");
+                JsonObject request = new JsonObject();
+                request.addProperty("requestId", id);
+                request.addProperty("toolName", "Bash");
+                request.addProperty("acknowledgeDecision", true);
+                request.add("inputs", new JsonObject());
+                Files.writeString(file, request.toString());
+                if (!"reuse".equals(id)) {
+                    CompletableFuture<Integer> dialog = dialogs.poll(5, TimeUnit.SECONDS);
+                    assertNotNull("a cancelled approval must not authorize the next command", dialog);
+                    if ("cancel".equals(id)) {
+                        Files.delete(pending);
+                        dialog.complete(PermissionService.PermissionResponse.ALLOW_ALWAYS.getValue());
+                        assertFalse(Files.exists(response));
+                        continue;
+                    }
+                    dialog.complete(PermissionService.PermissionResponse.ALLOW_ALWAYS.getValue());
+                }
+                for (int i = 0; i < 100 && !Files.exists(response); i++) {
+                    Thread.sleep(50);
+                }
+                assertTrue(readJson(response).get("allow").getAsBoolean());
+                Files.delete(response);
+                if ("race".equals(id)) {
+                    Files.delete(pending);
+                } else {
+                    Files.move(pending, directory.resolve(file.getFileName() + ".accepted"));
+                }
+            }
+            assertTrue(dialogs.isEmpty());
+        } finally {
+            service.stop();
+            deleteDirectory(directory);
+        }
+    }
+
+    @Test
+    public void withdrawingClaimedQuestionCancelsItsOpenDialog() throws Exception {
+        Path directory = Files.createTempDirectory("question-cancel");
+        Project project = fakeProject();
+        PermissionService service = PermissionService.createForTest(project, "session", directory);
+        CompletableFuture<JsonObject> dialog = new CompletableFuture<>();
+        CountDownLatch shown = new CountDownLatch(1);
+        service.registerAskUserQuestionDialogShower(project, (requestId, questions) -> {
+            shown.countDown();
+            return dialog;
+        });
+        service.start();
+        try {
+            Path request = directory.resolve("ask-user-question-session-id.json");
+            Files.writeString(request, """
+                    {"requestId":"id","toolName":"AskUserQuestion","questions":[],"acknowledgeDecision":true}
+                    """);
+            assertTrue(shown.await(5, TimeUnit.SECONDS));
+            Files.delete(directory.resolve(request.getFileName() + ".pending"));
+            assertTrue(dialog.handle((value, error) -> dialog.isCancelled()).get(5, TimeUnit.SECONDS));
+            assertFalse(Files.exists(directory.resolve("ask-user-question-response-session-id.json")));
+        } finally {
+            service.stop();
+            deleteDirectory(directory);
+        }
+    }
+
     private JsonObject readJson(Path path) throws IOException {
         assertTrue(Files.exists(path));
         JsonObject object = new Gson().fromJson(Files.readString(path), JsonObject.class);
         assertNotNull(object);
         return object;
+    }
+
+    private static Project fakeProject() {
+        return (Project) Proxy.newProxyInstance(
+                Project.class.getClassLoader(),
+                new Class<?>[]{Project.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getName", "toString" -> "permission-test";
+                    case "isDisposed" -> false;
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> null;
+                });
     }
 
     private void deleteDirectory(Path dir) throws IOException {

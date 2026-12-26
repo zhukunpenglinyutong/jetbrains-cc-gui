@@ -46,19 +46,22 @@ describe('customClaudeModels', () => {
     });
 
     it('migrates a retired built-in id to its live replacement', () => {
-      expect(normalizeClaudeModelForBridge('claude-sonnet-4-6')).toBe('claude-sonnet-5');
-      expect(normalizeClaudeModelForBridge('claude-opus-4-8')).toBe('claude-opus-5');
+      expect(normalizeClaudeModelForBridge('claude-sonnet-4-6')).toBe('claude-sonnet-5-5');
+      expect(normalizeClaudeModelForBridge('claude-opus-4-8')).toBe('claude-opus-5-5');
     });
 
     it('passes live and unknown ids through unchanged', () => {
+      // The target session's picker may still publish these exact ids.
+      expect(normalizeClaudeModelForBridge('claude-opus-5[1m]')).toBe('claude-opus-5[1m]');
       expect(normalizeClaudeModelForBridge('claude-sonnet-5')).toBe('claude-sonnet-5');
+      expect(normalizeClaudeModelForBridge('claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
       expect(normalizeClaudeModelForBridge('MiniMax-M2.5')).toBe('MiniMax-M2.5');
     });
 
     it('preserves the [1m] suffix when the normalized model supports it', () => {
       localStorage.setItem('claude-custom-models', JSON.stringify([{ id: 'my-haiku-custom' }]));
-      // sonnet-5 supports 1M context, so the suffix survives migration
-      expect(normalizeClaudeModelForBridge('claude-sonnet-4-6[1m]')).toBe('claude-sonnet-5[1m]');
+      // Sonnet 5.5 supports 1M context, so the suffix survives migration
+      expect(normalizeClaudeModelForBridge('claude-sonnet-4-6[1m]')).toBe('claude-sonnet-5-5[1m]');
       // haiku models do not support 1M context, so the suffix is dropped
       expect(normalizeClaudeModelForBridge('my-haiku-custom[1m]')).toBe('my-haiku-custom');
     });

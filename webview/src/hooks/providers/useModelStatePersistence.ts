@@ -1,7 +1,9 @@
-import { queueCodexModelRestore } from '../../utils/codexModelSwitch';
-import { STORAGE_KEYS, validateCodexCustomModels } from '../../types/provider';
-import { useEffect } from 'react';
+import { getTranscriptIdentity } from '../../utils/sessionTransitionState';
+import { getCodexModelSelectionRevision, restoreCodexBinding, getCodexModelRestore } from '../../utils/codexModelSwitch';
+import { useEffect, useRef } from 'react';
 import { sendBridgeEvent } from '../../utils/bridge';
+import { normalizeSessionClaudeModelId, readCustomClaudeModelIds } from '../../utils/customClaudeModels';
+import { getSessionClaudeModelCatalog } from '../../utils/sessionClaudeModelCatalog';
 import {
   CLAUDE_MODELS,
   CODEX_MODELS,
@@ -16,11 +18,11 @@ import {
   PI_DEFAULT_MODEL_ID,
   DSH_DEFAULT_MODEL_ID,
   DSH_PRESET_NONE,
+  has1MContextSuffix,
   isValidDshPreset,
   isValidPermissionMode,
   normalizeClaudeModelId,
   apply1MContextSuffix,
-  strip1MContextSuffix,
 } from '../../components/ChatInputBox/types';
 import type { CodexFastMode, PermissionMode, ReasoningEffort } from '../../components/ChatInputBox/types';
 import { isCliOnlyProvider, normalizeCliPermissionMode, OMP_ROLE_MODEL_IDS } from './cliProviders';
@@ -35,15 +37,6 @@ import {
 const STORAGE_KEY = 'model-selection-state';
 const REASONING_VALUES = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 const CODEX_FAST_MODE_VALUES = ['normal', 'fast'] as const;
-
-const getCustomModels = (key: string): { id: string }[] => {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-};
 
 const isReasoningEffort = (value: unknown): value is ReasoningEffort =>
   typeof value === 'string' && (REASONING_VALUES as readonly string[]).includes(value);
@@ -224,6 +217,17 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     codexSandboxSource = 'default',
   } = options;
 
+  // The supplier reply or a user pick can replace the boot model before the
+  // deferred bridge sync runs. Keep the pending write aligned with the UI.
+  const providerForSync = useRef(currentProvider);
+  useEffect(() => {
+    providerForSync.current = currentProvider;
+  }, [currentProvider]);
+  const claudeForSync = useRef({ id: selectedClaudeModel, longContextEnabled });
+  useEffect(() => {
+    claudeForSync.current = { id: selectedClaudeModel, longContextEnabled };
+  }, [selectedClaudeModel, longContextEnabled]);
+
   // Hydrate from localStorage and sync to backend (mount only).
   // Setters are stable; deps left empty to ensure single execution.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -280,16 +284,15 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       let restoredDshPreset = DSH_PRESET_NONE;
       let restoredCodexSettings = migrateCodexSettingsSnapshot({});
 
-      // Model validation helpers — close over the restored* lets so both
-      // branches (saved localStorage / fresh backend-only) share the same logic
-      // and each getCustomModels localStorage read happens at most once.
+      // Both saved preferences and per-tab HTML use the same validation.
       const applyClaudeModel = (modelId: string) => {
-        const customs = getCustomModels('claude-custom-models');
-        // A saved custom id is restored verbatim even if it is in the retired
-        // table; only built-in retired ids are migrated to their replacement.
-        const customIds = new Set(customs.map(m => m.id));
-        const normalized = normalizeClaudeModelId(strip1MContextSuffix(modelId), customIds);
-        if (normalized.startsWith('ccs-claude-') || CLAUDE_MODELS.find(m => m.id === normalized) || customs.find(m => m.id === normalized)) {
+        const customIds = readCustomClaudeModelIds();
+        const catalog = getSessionClaudeModelCatalog();
+        const normalized = normalizeSessionClaudeModelId(modelId, catalog, customIds);
+        // Validate old built-in preferences without discarding a possible supplier id.
+        const builtIn = normalizeClaudeModelId(normalized);
+        if (normalized.startsWith('ccs-claude-') || CLAUDE_MODELS.some(m => m.id === builtIn)
+          || customIds.has(normalized) || catalog?.models.some(m => m.id === normalized)) {
           restoredClaudeModel = normalized;
           setSelectedClaudeModel(normalized);
         }
@@ -523,6 +526,12 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
         setCodexSandboxSource?.(restoredCodexSettings.sandboxSource);
       }
 
+      if (restoredProvider === 'claude' && has1MContextSuffix(initialTabModel)) {
+        restoredLongContextEnabled = true;
+        setLongContextEnabled(true);
+      }
+      claudeForSync.current = { id: restoredClaudeModel, longContextEnabled: restoredLongContextEnabled };
+
       // An explicit tab effort overrides shared preferences. A new Java tab has
       // null effort and inherits the last-used preference (or the hook default).
       if (isReasoningEffort(window.__INITIAL_TAB_REASONING_EFFORT__)) {
@@ -583,14 +592,19 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       setGeminiPermissionMode(restoredGeminiPermissionMode);
       setPermissionMode(initialPermissionMode);
 
+      providerForSync.current = restoredProvider;
+      const restoreBinding = restoredProvider === 'codex' && !hasBackendModel
+        && !window.__CCGUI_RECOVERY_RELOAD__ && restoreCodexBinding(restoredCodexModel);
       let syncRetryCount = 0;
       const MAX_SYNC_RETRIES = 30;
+      const bootTranscript = getTranscriptIdentity();
+      const bootModelRevision = getCodexModelSelectionRevision();
 
       const syncToBackend = () => {
         // The retry loop used to outlive the component: a pending timer fired
         // after teardown/unmount and touched `window` on a disposed page
         // (vitest reports it as an unhandled "window is not defined" error).
-        if (syncCancelled) {
+        if (syncCancelled || providerForSync.current !== restoredProvider) {
           return;
         }
         if (window.sendToJava) {
@@ -600,6 +614,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           if (window.__CCGUI_RECOVERY_RELOAD__ === true) {
             return;
           }
+          if (getTranscriptIdentity() !== bootTranscript) return;
           sendBridgeEvent('set_provider', restoredProvider);
           const modelToSync = restoredProvider === 'codex'
             ? restoredCodexModel
@@ -621,18 +636,9 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
                         ? restoredDshModel
                         : restoredProvider === 'gemini'
                           ? restoredGeminiModel
-                          : apply1MContextSuffix(restoredClaudeModel, restoredLongContextEnabled);
-          let restoredSupplier: string | undefined;
-          if (restoredProvider === 'codex' && !hasBackendModel) {
-            try {
-              const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS) ?? '[]');
-              restoredSupplier = validateCodexCustomModels(saved).find(item => item.id === modelToSync)?.supplierId;
-            } catch {
-              // Invalid local catalog data cannot supply a route.
-            }
-          }
-          if (restoredSupplier) queueCodexModelRestore(modelToSync, restoredSupplier);
-          else sendBridgeEvent('set_model', modelToSync);
+                          : apply1MContextSuffix(claudeForSync.current.id, claudeForSync.current.longContextEnabled);
+          if (!restoreBinding && getCodexModelSelectionRevision() === bootModelRevision) sendBridgeEvent('set_model', modelToSync);
+          else if (getCodexModelRestore()) window.dispatchEvent(new Event('session-suppliers-refresh'));
           // Import a saved Gemini choice when the active tab needs it.
           if (restoredProvider === 'gemini'
             && window.__INITIAL_TAB_GEMINI_SANDBOX__ === undefined

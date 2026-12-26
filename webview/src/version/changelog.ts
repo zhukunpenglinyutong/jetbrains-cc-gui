@@ -13,6 +13,54 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_DATA: ChangelogEntry[] = [
   {
+    version: '0.7.2',
+    date: '2026-12-22',
+    content: {
+      en: `✨ Features
+- **Choose Claude Opus 5.6 or Sonnet 5.6** in the model picker. Sonnet 5.5 is now the default. Saved selections of the built-in Opus 5 and Sonnet 5 models move to their respective 5.5 versions. Custom model IDs stay unchanged (by @zhukunpenglinyutong)
+
+🔧 Improvements
+- **Keep your draft when switching CLIs**. The new conversation opens with your unsent text, file references and screenshots ready to edit. Selecting the current CLI again keeps the conversation open (by @zhukunpenglinyutong)
+- **Switch how token counts appear** in Settings → Usage Statistics. Click “Total tokens” to cycle through compact numbers, Chinese units and full counts. Charts and daily totals follow your choice, and the dashboard remembers it next time (by @zhukunpenglinyutong)
+
+🐛 Fixes
+- **Keep permission modes separate after restoring a tab** (#2204). When you switch from a restored Claude chat to Codex or Gemini, the first message uses that CLI’s own permissions even if Claude was in Full Auto mode (by @GGMGG, @zhukunpenglinyutong)
+- **Retry settings that fail to load at startup** (#2204), including the send shortcut and streaming preference. When you switch Claude or Codex chats, late responses from the previous session can no longer overwrite the current provider or model list (by @GGMGG, @zhukunpenglinyutong)
+- **Keep new Codex messages visible while loading older ones** (#2205). The chat puts out-of-order batches back in sequence, ignores duplicates and lets you retry an incomplete page without losing newer replies (by @GGMGG, @zhukunpenglinyutong)
+- **Show the result of a Skills refresh only after it finishes** (#2208). If a refresh fails, Claude and Codex keep the last complete list for the current workspace. Codex now uses the same list in Settings and chat suggestions, so switching workspaces clears old skill paths (by @GGMGG, @zhukunpenglinyutong)`,
+      zh: `✨ 新功能
+- **Claude 模型列表新增 Opus 5.6 和 Sonnet 5.6**。默认模型改为 Sonnet 5.5。此前选用的内置 Opus 5 和 Sonnet 5 会分别迁移到 Opus 5.5 和 Sonnet 5.5，自定义模型 ID 保持不变（by @zhukunpenglinyutong）
+
+🔧 优化
+- **切换 CLI 时保留草稿**。新对话会保留尚未发送的文字、文件引用和截图，可以继续编辑。再次选择当前 CLI 时，原对话保持不变（by @zhukunpenglinyutong）
+- **恢复 Token 数字格式切换**。在“设置 → 使用统计”中点击“Token 总数”，可在 K/M/B 等缩写、万/亿等中文单位和完整数字之间切换。图表和每日明细同步更新，下次打开时保留所选格式（by @zhukunpenglinyutong）
+
+🐛 修复
+- **恢复标签页后，各 CLI 保留各自的权限模式**（#2204）。即使恢复的 Claude 对话开启了“全自动”，切换到 Codex 或 Gemini 后，第一条消息也会使用对应 CLI 的权限设置（by @GGMGG、@zhukunpenglinyutong）
+- **启动时读取设置失败会自动重试**（#2204），避免发送快捷键、流式输出等设置未生效。切换 Claude 或 Codex 会话后，旧会话延迟返回的结果不会再覆盖当前供应商或模型列表（by @GGMGG、@zhukunpenglinyutong）
+- **向上翻阅 Codex 历史记录时保留最新消息**（#2205）。分批加载的消息会按原顺序显示，重复收到的内容只显示一次。历史页加载不完整时可以重试，期间收到的新回复也会保留（by @GGMGG、@zhukunpenglinyutong）
+- **Skills 列表刷新完成后再提示结果**（#2208）。刷新失败时，Claude 和 Codex 会保留当前工作区上次加载的完整列表。Codex 设置页与聊天输入框的补全建议共用同一份列表，切换工作区后不会再引用旧路径（by @GGMGG、@zhukunpenglinyutong）`,
+    },
+  },
+  {
+    version: '0.7.1',
+    date: '2026-12-20',
+    content: {
+      en: `- Recover pending messages and attachments when reopening a conversation. Messages whose delivery is uncertain require an explicit retry.
+- Ask Claude a side question with /btw and follow up in a separate panel. Side questions respect the selected model’s reasoning settings and stay out of the main conversation.
+- Keep Claude questions and replies in order across automatic context compaction, including when you stop a reply or receive a delayed history update.
+- Preserve selected file paths when editing queued messages or inserting instructions into a running Claude turn.
+- Keep streamed text, thinking and tool calls in order in Codex and Gemini. Mixed right-to-left and left-to-right chat text now follows each paragraph’s direction.
+- Remove empty queue backups and isolate damaged cache files so other projects can still save their queues.`,
+      zh: `- 重新打开会话时，可以恢复待发送的消息和附件。发送状态不明确的消息需要手动确认重试。
+- 使用 /btw 向 Claude 旁问，在独立面板中继续追问。旁问遵循所选模型的推理设置，不会写入主对话。
+- Claude 自动压缩上下文后，即使中途停止生成或延迟收到历史记录，也能保留问题和分段回答的顺序，避免内容消失或重复。
+- 编辑排队消息或向正在执行的 Claude 任务插入指令时，保留所选文件的实际路径。
+- 修复 Codex 和 Gemini 流式回复中文字、思考和工具调用的顺序问题。混排不同书写方向的文字时，聊天区会按段落确定方向。
+- 自动清理空队列备份，隔离损坏的缓存文件，避免影响其他项目保存队列。`,
+    },
+  },
+  {
     version: '0.7',
     date: '2026-12-16',
     content: {

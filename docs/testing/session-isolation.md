@@ -39,8 +39,14 @@ npm run prebuild
   from a current event. Unnumbered stops and watchdog cleanup remain supported.
 - A missing-file check compares row identity, text, thinking and structural IDs.
   Changing only the arguments of an existing tool call can leave all four unchanged.
-- Codex compares the number of received rows with the declared count and checks for
-  unfinished chunks. A missing batch and a duplicate of equal size can cancel out.
+- Codex prepares batches before checking whether the same idle turn still owns a
+  cursor reset. The WebView also compares the update sequence at the original
+  pagination request with the latest snapshot before accepting the replacement.
+  A prepend can still merge with a new turn.
+- Numbered Codex pages require contiguous batch and fragment indices. Identical
+  retries count once. The WebView checks the declared UTF-16 length before commit.
+  Older senders bound each call but do not declare a page size or indices. Only
+  those unnumbered pages can mistake a duplicate for a missing batch of equal size.
   If the IDE already committed a replacement and its transfer fails, retry the page
   to bring the displayed transcript back in sync. For native pagination the IDE
   keeps the last page for that window so a retry can resend it once more without

@@ -22,6 +22,11 @@ const DROPDOWN_STYLE: React.CSSProperties = {
 const TOAST_STYLE: React.CSSProperties = { zIndex: 20000 };
 const QUOTA_HOVER_DELAY_MS = 180;
 
+function focusQuotaPanel(dropdown: HTMLDivElement | null) {
+  const panel = dropdown?.querySelector<HTMLElement>('.provider-quota-panel');
+  (panel?.querySelector('button') ?? panel)?.focus();
+}
+
 interface ProviderSelectProps {
   value: string;
   onChange?: (providerId: string) => void;
@@ -126,6 +131,14 @@ export const ProviderSelect = ({ value, onChange, compact = false, onOpenCliSett
       return;
     }
     if (event.key === 'Tab') {
+      // A retry action can appear after the panel has already received focus.
+      const target = event.target as HTMLElement;
+      const retry = !event.shiftKey && target.matches('.provider-quota-panel') && target.querySelector('button');
+      if (retry) {
+        event.preventDefault();
+        retry.focus();
+        return;
+      }
       // Exit from the trigger's place in the toolbar instead of the removed row.
       closeMenu();
       buttonRef.current?.focus();
@@ -144,7 +157,7 @@ export const ProviderSelect = ({ value, onChange, compact = false, onOpenCliSett
     if (event.key === 'ArrowRight' && hasProviderQuota(providerId)) {
       cancelQuotaSwitch();
       if (activeQuota === providerId) {
-        dropdownRef.current?.querySelector<HTMLElement>('.provider-quota-panel')?.focus();
+        focusQuotaPanel(dropdownRef.current);
       } else {
         quotaFocusRef.current = providerId;
         setActiveQuota(providerId);
@@ -232,7 +245,7 @@ export const ProviderSelect = ({ value, onChange, compact = false, onOpenCliSett
   useLayoutEffect(() => {
     if (activeQuota && quotaFocusRef.current === activeQuota) {
       quotaFocusRef.current = null;
-      dropdownRef.current?.querySelector<HTMLElement>('.provider-quota-panel')?.focus();
+      focusQuotaPanel(dropdownRef.current);
     }
   }, [activeQuota]);
 

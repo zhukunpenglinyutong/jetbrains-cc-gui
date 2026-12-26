@@ -13,6 +13,8 @@ import java.util.function.BiConsumer;
 class PermissionRequestWatcher {
 
     interface RequestHandler {
+        default void pollExchanges() { }
+
         void handlePermissionRequest(Path requestFile);
 
         void handleAskUserQuestionRequest(Path requestFile);
@@ -104,6 +106,7 @@ class PermissionRequestWatcher {
                     ));
                 }
 
+                handler.pollExchanges();
                 dispatchFiles(requestFiles, "REQUEST_FOUND", handler::handlePermissionRequest);
                 dispatchFiles(askUserQuestionFiles, "ASK_USER_QUESTION_FOUND", handler::handleAskUserQuestionRequest);
                 dispatchFiles(planApprovalFiles, "PLAN_APPROVAL_FOUND", handler::handlePlanApprovalRequest);

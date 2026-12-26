@@ -47,12 +47,12 @@ final class SessionSupplierOperations {
         context.callJavaScript("window.onCodexModelSuppliers", context.escapeJs(gson.toJson(reply)));
     }
 
-    private static JsonObject supplierEntry(JsonObject provider, String engine, String id, String defaultId) {
+    private JsonObject supplierEntry(JsonObject provider, String engine, String id, String defaultId) {
         JsonObject entry = new JsonObject();
         entry.addProperty("id", id);
         String name = SessionSupplierCatalog.text(provider, "name");
         entry.addProperty("name", name.isBlank() ? id : name);
-        entry.addProperty("available", SessionSupplierCatalog.supportsConfiguration(engine, provider)
+        entry.addProperty("available", SessionSupplierCatalog.supportsConfiguration(context.getSettingsService(), engine, provider)
                 && (!SessionSupplierCatalog.isNativeMode(id) || id.equals(defaultId)));
         return entry;
     }
@@ -104,7 +104,11 @@ final class SessionSupplierOperations {
                         usageChanged = !Objects.equals(state.getSupplierId(engine), id)
                                 || !Objects.equals(state.getModel(), modelId);
                     }
-                    state.setSupplierId(engine, id);
+                    boolean restoring = request.has("restoreModel") && request.get("restoreModel").getAsBoolean();
+                    if (restoring && state.hasExplicitCodexSupplier() && !id.equals(state.getSupplierId(engine))) {
+                        throw new SelectionException("Session supplier changed; refresh the supplier selection.");
+                    }
+                    state.setSupplierId(engine, id, modelId == null || (restoring && state.hasExplicitCodexSupplier()));
                     if (modelId != null) {
                         state.setModelVerbatim(modelId);
                         context.setCurrentModel(modelId);
@@ -117,6 +121,7 @@ final class SessionSupplierOperations {
                 }
                 if (!selecting && "codex".equals(engine) && request.has("syncModel") && request.get("syncModel").getAsBoolean()) {
                     reply.addProperty("modelId", state.getModel());
+                    reply.addProperty("explicitSupplier", state.hasExplicitCodexSupplier());
                 }
                 reply.addProperty("supplierId", state.getSupplierId(engine));
                 reply.addProperty("activeSupplierId", state.getRuntimeSupplierId(engine));
@@ -189,7 +194,8 @@ final class SessionSupplierOperations {
 
     private static String validateModelSelection(JsonObject request, String engine, String supplierId, SessionState state) {
         String modelId = string(request, "modelId").trim();
-        if (!"codex".equals(engine) || SessionSupplierCatalog.isNativeMode(supplierId)
+        if (!"codex".equals(engine) || (SessionSupplierCatalog.isNativeMode(supplierId)
+                && !(state.hasExplicitCodexSupplier() && supplierId.equals(state.getSupplierId(engine))))
                 || modelId.isEmpty() || modelId.length() > 256 || modelId.chars().anyMatch(Character::isISOControl)
                 || request.has("thinkingEnabled")) {
             throw new SelectionException("Invalid bound model selection.");

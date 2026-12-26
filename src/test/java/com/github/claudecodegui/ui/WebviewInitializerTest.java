@@ -25,6 +25,56 @@ import static org.junit.Assert.assertNull;
  */
 public class WebviewInitializerTest {
 
+    @Test
+    public void recoveryDraftAcknowledgmentBelongsToOnePageAndOneRequest() {
+        var first = new WebviewInitializer.RecoveryDraftHandoff();
+        var replacement = new WebviewInitializer.RecoveryDraftHandoff();
+        String acknowledgment = "recovery_draft_ready:" + first.token;
+        String message = "__CCG_PAGE_GENERATION__:7:" + acknowledgment;
+        assertNull(WebviewInitializer.unwrapBridgeMessage(message, 8));
+        replacement.handleMessage(acknowledgment);
+        Assert.assertFalse(replacement.ready.isDone());
+        first.handleMessage(WebviewInitializer.unwrapBridgeMessage(message, 7));
+        assertEquals(first.token, first.ready.join());
+        Assert.assertTrue(first.canProceed(false, () -> false));
+        first.handleMessage("recovery_draft_cancelled:" + replacement.token);
+        Assert.assertFalse(first.cancelled);
+        first.handleMessage("recovery_draft_cancelled:" + first.token);
+        Assert.assertTrue(first.cancelled);
+        Assert.assertFalse(first.canProceed(true, () -> true));
+        Assert.assertTrue(first.script(7, true).contains("window.__CCG_PAGE_GENERATION__ === 7"));
+        Assert.assertTrue(first.script(7, true).contains("__ccguiPrepareRecoveryDraft?.('" + first.token + "',true)"));
+        Assert.assertTrue(replacement.script(8, false).contains("'" + replacement.token + "',false)"));
+    }
+
+    @Test
+    public void lateAcknowledgmentCannotRunASecondRecoveryAfterTimeout() {
+        var handoff = new WebviewInitializer.RecoveryDraftHandoff();
+        AtomicInteger callbacks = new AtomicInteger();
+        handoff.ready.thenAccept(token -> callbacks.incrementAndGet());
+        handoff.ready.complete(null);
+        handoff.handleMessage("recovery_draft_ready:" + handoff.token);
+        assertNull(handoff.ready.join());
+        assertEquals(1, callbacks.get());
+        Assert.assertFalse(handoff.canProceed(false, () -> { throw new AssertionError("Unexpected auto prompt"); }));
+        Assert.assertFalse(handoff.canProceed(true, () -> false));
+        Assert.assertTrue(handoff.canProceed(true, () -> true));
+        Assert.assertFalse(handoff.canProceed(true, () -> {
+            handoff.handleMessage("recovery_draft_cancelled:" + handoff.token);
+            return true;
+        }));
+    }
+
+    @Test
+    public void failedHandoffSchedulingReleasesThePendingRequest() {
+        var handoff = new WebviewInitializer.RecoveryDraftHandoff();
+        AtomicBoolean released = new AtomicBoolean();
+        handoff.awaitDraft(action -> { throw new IllegalStateException("Tool window unavailable"); },
+                token -> Assert.fail("Cannot replace the browser off the EDT"), error -> released.set(true));
+        handoff.handleMessage("recovery_draft_ready:" + handoff.token);
+        Assert.assertTrue(released.get());
+    }
+
     /** Verifies that the bootstrap includes every frontend configuration callback. */
     @Test
     public void bootstrapIncludesEveryFrontendConfiguration() {

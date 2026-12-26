@@ -1,5 +1,6 @@
 package com.github.claudecodegui.settings;
 
+import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.util.FontConfigService;
 import com.github.claudecodegui.util.SafeJsonFileOps;
 import com.github.claudecodegui.cli.CliStatusDetector;
@@ -517,9 +518,9 @@ public class CodemossSettingsService {
     private static final String COMMIT_AI_KEY = "commitAi";
     private static final String PROMPT_ENHANCER_KEY = "promptEnhancer";
     // claude-sonnet-4-6/4-7 are retired - defaults must stay on live models (#1678, #1693).
-    private static final String DEFAULT_PROMPT_ENHANCER_CLAUDE_MODEL = "claude-sonnet-5";
+    private static final String DEFAULT_PROMPT_ENHANCER_CLAUDE_MODEL = SessionState.DEFAULT_CLAUDE_MODEL_ID;
     private static final String DEFAULT_PROMPT_ENHANCER_CODEX_MODEL = "gpt-5.5";
-    private static final String DEFAULT_COMMIT_AI_CLAUDE_MODEL = "claude-sonnet-5";
+    private static final String DEFAULT_COMMIT_AI_CLAUDE_MODEL = SessionState.DEFAULT_CLAUDE_MODEL_ID;
     private static final String DEFAULT_COMMIT_AI_CODEX_MODEL = "gpt-5.5";
     private static final String USER_LANGUAGE_CONFIG_KEY = "language";
 
@@ -2660,6 +2661,21 @@ public class CodemossSettingsService {
 
     public void switchToCodexCliLogin() throws IOException {
         runConfigTransaction(() -> codexProviderManager.switchToCodexCliLogin());
+    }
+
+    /** An active managed fragment may rely on a provider table in the native configuration. */
+    public boolean hasActiveCodexProviderTable(String id, String name) throws IOException {
+        if (!CODEX_RUNTIME_ACCESS_MANAGED.equals(getCodexRuntimeAccessMode())
+                || !id.equals(SessionSupplierCatalog.defaultId(this, "codex"))) {
+            return false;
+        }
+        var path = codexSettingsManager.getConfigTomlPath();
+        if (!java.nio.file.Files.isRegularFile(path)) {
+            return false;
+        }
+        var nativeConfig = org.tomlj.Toml.parse(path);
+        return !nativeConfig.hasErrors() && name.equals(nativeConfig.getString("model_provider"))
+                && nativeConfig.getTable(java.util.List.of("model_providers", name)) != null;
     }
 
     public JsonObject getCurrentCodexConfig() throws IOException {

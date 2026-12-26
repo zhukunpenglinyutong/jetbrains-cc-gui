@@ -1,3 +1,5 @@
+import { STORAGE_KEYS } from '../types/provider';
+import { getCodexModelRestore, isCodexModelSwitchPending, setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -297,6 +299,54 @@ describe('Codex native auto availability', () => {
     expect(result.current.codexSandboxSource).toBe('user');
   });
 
+  it('does not derive a runtime settings update from cached Full Auto before Codex recovery', () => {
+    window.__CCGUI_RECOVERY_RELOAD__ = true;
+    window.__CCGUI_RECOVERY_STATE_APPLIED__ = false;
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'codex', codexPermissionMode: 'bypassPermissions',
+      codexApprovalPreset: 'request', codexSandboxSelection: 'workspace-write', codexSandboxSource: 'default',
+    }));
+    try {
+      const { result } = renderHook(() => useModelProviderState(options));
+      expect(sendBridgeEvent).not.toHaveBeenCalledWith('codex_update_settings', expect.any(String));
+      expect(result.current.codexSandboxSelection).toBe('workspace-write');
+    } finally {
+      delete window.__CCGUI_RECOVERY_RELOAD__;
+      delete window.__CCGUI_RECOVERY_STATE_APPLIED__;
+    }
+  });
+
+  it('keeps a recovered Codex scope when entering Plan and allows later explicit sandbox changes', () => {
+    window.__CCGUI_RECOVERY_RELOAD__ = true;
+    window.__CCGUI_RECOVERY_STATE_APPLIED__ = false;
+    localStorage.setItem('model-selection-state', JSON.stringify({
+      provider: 'codex', codexPermissionMode: 'bypassPermissions',
+      codexApprovalPreset: 'full-access', codexSandboxSelection: 'danger-full-access', codexSandboxSource: 'user',
+    }));
+    try {
+      const { result } = renderHook(() => useModelProviderState(options));
+      act(() => {
+        result.current.setCodexPermissionMode('acceptEdits');
+        result.current.setTabRecoveryApplied(true);
+      });
+      expect(result.current.codexSandboxSelection).toBe('workspace-write');
+      act(() => result.current.handleModeSelect('plan'));
+      expect(result.current.codexSandboxSelection).toBe('workspace-write');
+      expect(result.current.codexApprovalPreset).toBe('request');
+      act(() => result.current.handleCodexSandboxSelectionChange('read-only'));
+      expect(result.current.codexSandboxSelection).toBe('read-only');
+      act(() => result.current.handleModeSelect('auto'));
+      expect(result.current.codexSandboxSelection).toBe('read-only');
+      vi.clearAllMocks();
+      act(() => result.current.handleCodexSandboxSelectionChange('danger-full-access'));
+      expect(result.current.codexSandboxSelection).toBe('read-only');
+      expect(sendBridgeEvent).not.toHaveBeenCalledWith('codex_update_settings', expect.any(String));
+    } finally {
+      delete window.__CCGUI_RECOVERY_RELOAD__;
+      delete window.__CCGUI_RECOVERY_STATE_APPLIED__;
+    }
+  });
+
   it('carries permissionMode through Suggest -> Plan -> Suggest updates and confirms readOnly in Suggest Mode', () => {
     const { result } = renderHook(() => useModelProviderState(options));
     act(() => result.current.handleProviderSelect('codex'));
@@ -345,5 +395,46 @@ describe('Codex native auto availability', () => {
       sandboxSource: 'user',
       permissionMode: 'default',
     });
+  });
+});
+
+describe('bound Codex first send', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    window.sendToJava = vi.fn();
+    localStorage.setItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS, JSON.stringify([
+      { id: 'flash', label: 'Flash', supplierId: 'b' },
+    ]));
+  });
+
+  afterEach(() => {
+    cleanup();
+    setCodexModelSwitchPending(false);
+    localStorage.clear();
+    delete window.sendToJava;
+    delete window.__INITIAL_TAB_MODEL__;
+    delete window.__INITIAL_TAB_PROVIDER__;
+    vi.useRealTimers();
+  });
+
+  it.each(['claude', 'codex'])('locks the route before the first 200 ms starting on %s', provider => {
+    localStorage.setItem('model-selection-state', JSON.stringify({ provider, codexModel: 'flash' }));
+    const { result } = renderHook(() => useModelProviderState(options));
+    if (provider === 'claude') act(() => result.current.handleProviderSelect('codex'));
+    expect(result.current.selectedModel).toBe('flash');
+    expect(isCodexModelSwitchPending()).toBe(true);
+    expect(getCodexModelRestore()).toMatchObject({ modelId: 'flash', supplierId: 'b' });
+    act(() => vi.advanceTimersByTime(250));
+    expect(sendBridgeEvent).not.toHaveBeenCalledWith('set_model', 'flash');
+    expect(sendBridgeEvent).not.toHaveBeenCalledWith('set_provider', 'claude');
+    expect(isCodexModelSwitchPending()).toBe(true);
+  });
+
+  it('keeps a backend-owned pair out of local restore', () => {
+    window.__INITIAL_TAB_PROVIDER__ = 'codex';
+    window.__INITIAL_TAB_MODEL__ = 'flash';
+    renderHook(() => useModelProviderState(options));
+    expect(isCodexModelSwitchPending()).toBe(false);
   });
 });

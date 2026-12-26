@@ -654,6 +654,26 @@ public class WebviewEventQueueTest {
         queue.dispose();
     }
 
+    @Test
+    public void recoveredPlanAndItsTerminalSurviveTheRecoveryOverflowCeilingInOrder() {
+        List<Runnable> scheduled = new ArrayList<>();
+        List<String> scripts = new ArrayList<>();
+        WebviewEventQueue<Object> queue = newQueue(
+                new AtomicReference<>(new Object()), new AtomicBoolean(), scheduled, scripts);
+        for (int i = 0; i < 600; i++) {
+            queue.enqueue("onStreamEnd");
+        }
+        assertTrue(queue.enqueue("onCodexInteractionResponse", "{\"requestType\":\"codex_plan_in_progress\"}"));
+        assertTrue(queue.enqueue("onCodexInteractionResponse", "{\"requestType\":\"execute_codex_plan\"}"));
+        while (!scheduled.isEmpty()) {
+            scheduled.remove(0).run();
+        }
+        String delivered = String.join("\n", scripts);
+        assertTrue(delivered.contains("codex_plan_in_progress"));
+        assertTrue(delivered.indexOf("execute_codex_plan") > delivered.indexOf("codex_plan_in_progress"));
+        queue.dispose();
+    }
+
     /** Long history transfers must keep every slice while respecting script batch limits. */
     @Test
     public void deliversEveryHistorySlicePastTheRecoveryOverflowCeiling() {

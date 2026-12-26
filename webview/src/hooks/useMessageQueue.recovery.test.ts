@@ -4,6 +4,7 @@ import type { QueuedMessage } from './useMessageQueue';
 import { queueRecoveryRequest } from './queueRecoveryBridge';
 import type { QueueBackup, QueueRecoveryReply } from './queueRecoveryBridge';
 import { makeQuoteToken } from '../components/ChatInputBox/utils/quoteRegistry';
+import { captureRecoveryAttachments } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
 import type { Attachment } from '../components/ChatInputBox/types';
 
 vi.mock('./queueRecoveryBridge', () => ({ queueRecoveryRequest: vi.fn() }));
@@ -57,6 +58,25 @@ beforeEach(() => {
   });
 });
 
+it('vetoes frame recovery until the live queue and its attachment are saved', async () => {
+  const original = request.getMockImplementation()!;
+  let release: (() => void) | undefined;
+  request.mockImplementation(async value => {
+    if (value.action === 'putAttachment') await new Promise<void>(resolve => { release = resolve; });
+    return original(value);
+  });
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({ isLoading: true, onExecute: execute, recoveryScope: scope }));
+  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+  act(() => result.current.enqueue('keep', [file]));
+  await waitFor(() => expect(release).toBeDefined());
+  expect(captureRecoveryAttachments()).toBeNull();
+  await act(async () => release?.());
+  await waitFor(() => expect(captureRecoveryAttachments()).not.toBeNull());
+  expect(stored[0]).toMatchObject({ content: 'keep', attachments: [file] });
+  expect(execute).not.toHaveBeenCalled();
+});
+
 it('protects the saved head even if a later attachment prevents every subsequent snapshot', async () => {
   const original = request.getMockImplementation()!;
   request.mockImplementation(async value => {
@@ -71,6 +91,7 @@ it('protects the saved head even if a later attachment prevents every subsequent
   await waitFor(() => expect(stored).toHaveLength(1));
   act(() => page.result.current.enqueue('too big', [file]));
   await waitFor(() => expect(page.result.current.recovery.status).toBe('error'));
+  expect(captureRecoveryAttachments()).toBeNull();
   page.rerender({ loading: false });
   await waitFor(() => expect(execute).toHaveBeenCalledOnce());
   await waitFor(() => expect(page.result.current.recovery.status).toBe('error'));

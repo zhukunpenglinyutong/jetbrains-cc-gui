@@ -10,7 +10,7 @@ import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
 import { deepEqual } from '../../utils/deepEqual';
 import { isCompactBoundaryMessage } from '../../utils/messageUtils';
-import { parseRawMessage } from '../../utils/rawMessage';
+import { parseRawMessage, sameUserIdentity, userIdentityPair } from '../../utils/rawMessage';
 import {
   findLatestConversationTurnStart, findStreamingAssistantIndex, getStreamingTurnRole,
   isCompactionRow, isSteeredUserMessage, isToolResultOnlyUserMessage,
@@ -97,20 +97,6 @@ export const preserveMessageIdentity = (
 
   return nextWithStableTimestamp;
 };
-
-/** A missing identity allows text fallback. A conflicting one rules it out. */
-const sameUserIdentity = (
-  a: Record<string, unknown> | null,
-  b: Record<string, unknown> | null,
-): boolean | undefined => {
-  for (const key of ['clientMessageId', 'uuid']) {
-    const left = a?.[key];
-    const right = b?.[key];
-    if (typeof left === 'string' && left && typeof right === 'string' && right) return left === right;
-  }
-  return undefined;
-};
-
 
 /**
  * Read a steer field (`steerId` / `steerPending`) from either the message or
@@ -352,15 +338,23 @@ const appendLastOptimisticMessage = (
 
   const pendingRaw = parseRawMessage(pending.raw);
   const text = getUserMessageComparableContent(pending);
+  const pendingPair = userIdentityPair(pendingRaw);
+  let partialMatch = -1;
   let matchedIndex = -1;
   for (let i = nextList.length - 1; i >= 0; i--) {
     const candidate = nextList[i];
     // A steer row (local bubble or persisted copy) is never the backend copy of a normal send.
     if (candidate.type !== 'user' || isToolResultOnlyUserMessage(candidate)
         || getSteerIdOfMessage(candidate)) continue;
-    const identity = sameUserIdentity(pendingRaw, parseRawMessage(candidate.raw));
+    const candidateRaw = parseRawMessage(candidate.raw);
+    const identity = sameUserIdentity(pendingRaw, candidateRaw);
     if (identity) {
+      if (pendingPair && !userIdentityPair(candidateRaw)) {
+        if (partialMatch < 0) partialMatch = i;
+        continue;
+      }
       matchedIndex = i;
+      partialMatch = -1;
       break;
     }
     if (identity === false || matchedIndex >= 0 || getUserMessageComparableContent(candidate) !== text) continue;
@@ -375,6 +369,7 @@ const appendLastOptimisticMessage = (
     matchedIndex = i;
     if (!pendingRaw?.clientMessageId && !pendingRaw?.uuid) break;
   }
+  if (partialMatch >= 0) matchedIndex = partialMatch;
   if (matchedIndex < 0) return [...nextList, pending];
 
   const confirmed = nextList[matchedIndex];
@@ -390,7 +385,7 @@ const appendLastOptimisticMessage = (
     }
   }
 
-  const merged = withAttachments(confirmed, fileAttachments(pendingRaw));
+  const merged = withAttachments(confirmed, fileAttachments(pendingRaw), pendingRaw);
   if (merged === confirmed) return nextList;
   const result = [...nextList];
   result[matchedIndex] = merged;
@@ -400,7 +395,9 @@ const appendLastOptimisticMessage = (
 const fileAttachments = (raw: Record<string, unknown> | null) => getRawBlocks(raw).filter(block =>
   block && typeof block === 'object' && 'type' in block && block.type === 'attachment');
 
-const withAttachments = (confirmed: ClaudeMessage, attachments: unknown[]): ClaudeMessage => {
+const withAttachments = (
+  confirmed: ClaudeMessage, attachments: unknown[], source: Record<string, unknown> | null,
+): ClaudeMessage => {
   if (!attachments.length) return confirmed;
   const raw = parseRawMessage(confirmed.raw);
   const content = getRawBlocks(raw);
@@ -412,6 +409,13 @@ const withAttachments = (confirmed: ClaudeMessage, attachments: unknown[]): Clau
   if (missing.length === 0) return confirmed;
   const shape = raw && Array.isArray(raw.content) ? raw : { message: {}, ...raw };
   const merged = setRawBlocks(shape, [...missing, ...content]);
+  // Keep both confirmed IDs across partial snapshots so the next replay
+  // cannot move this file to a different send that shares just one ID.
+  if (source && sameUserIdentity(source, raw)) {
+    for (const field of ['clientMessageId', 'uuid'] as const) {
+      if (!merged[field] && typeof source[field] === 'string') merged[field] = source[field];
+    }
+  }
   return { ...confirmed, raw: merged };
 };
 
@@ -430,6 +434,8 @@ function indexUserMessages(messages: ClaudeMessage[]): Map<string, number> {
   for (const [i, row] of messages.entries()) {
     if (row.type !== 'user') continue;
     const raw = parseRawMessage(row.raw);
+    const pair = userIdentityPair(raw);
+    if (pair) positions.set(pair, i);
     if (raw?.clientMessageId) positions.set(`client:${raw.clientMessageId}`, i);
     if (raw?.uuid) positions.set(`uuid:${raw.uuid}`, i);
   }
@@ -445,18 +451,27 @@ const preserveConfirmedAttachments = (previous: ClaudeMessage[], next: ClaudeMes
     const raw = parseRawMessage(row.raw);
     const files = fileAttachments(raw);
     if (!files.length) continue;
+    const pair = userIdentityPair(raw);
     let target = index;
-    if (!next[index] || !sameConfirmedPrompt(row, next[index])) {
+    if (pair && pair !== userIdentityPair(parseRawMessage(next[index]?.raw))) {
+      positions ??= indexUserMessages(next);
+      target = positions.get(pair) ?? index;
+    }
+    if (!next[target] || !sameConfirmedPrompt(row, next[target])) {
       if (!raw?.clientMessageId && !raw?.uuid) continue;
       positions ??= indexUserMessages(next);
-      target = positions.get(`client:${raw.clientMessageId}`) ?? positions.get(`uuid:${raw.uuid}`) ?? -1;
+      target = (raw.uuid ? positions.get(`uuid:${raw.uuid}`) : undefined)
+        ?? (raw.clientMessageId ? positions.get(`client:${raw.clientMessageId}`) : undefined)
+        ?? -1;
       if (target < 0 || !sameUserIdentity(raw, parseRawMessage(next[target].raw))) continue;
     }
     const confirmed = next[target];
+    // A full match on a later source row supersedes a tentative weak match.
+    if (result[target] !== confirmed && (!pair || pair !== userIdentityPair(parseRawMessage(confirmed.raw)))) continue;
     if (getSteerIdOfMessage(confirmed) || isToolResultOnlyUserMessage(confirmed)
         || fileAttachments(parseRawMessage(confirmed.raw)).length) continue;
     if (result === next) result = [...next];
-    result[target] = withAttachments(confirmed, files);
+    result[target] = withAttachments(confirmed, files, raw);
   }
   return result;
 };

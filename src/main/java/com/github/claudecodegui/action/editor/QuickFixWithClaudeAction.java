@@ -90,6 +90,7 @@ public class QuickFixWithClaudeAction extends AnAction implements DumbAware {
     }
 
     private void showQuickFixInput(@NotNull Project project, @NotNull Editor editor) {
+        EditorSelectionSnapshot selection = EditorSelectionSnapshot.capture(editor);
         // Use local variables for thread safety (each popup invocation has its own state)
         final AtomicInteger historyIndex = new AtomicInteger(-1);
         final AtomicReference<String> currentInput = new AtomicReference<>("");
@@ -173,6 +174,14 @@ public class QuickFixWithClaudeAction extends AnAction implements DumbAware {
                     INPUT_HISTORY.removeLast();
                 }
                 popup.closeOk(null);
+                if (project.isDisposed() || editor.isDisposed()) {
+                    return;
+                }
+                // Never turn a selection request into a whole-file edit while the prompt is open.
+                if (selection != null && !selection.isCurrent()) {
+                    ClaudeNotifier.showError(project, ClaudeCodeGuiBundle.message("quickfix.targetUnavailable"));
+                    return;
+                }
                 executeQuickFix(project, editor, prompt);
             }
         };

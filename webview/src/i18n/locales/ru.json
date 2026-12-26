@@ -1563,6 +1563,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "У Codex есть несколько вопросов к вам",
+    "dshTitle": "У DeepSeek Harness есть несколько вопросов к вам",
+    "grokTitle": "У Grok есть несколько вопросов к вам",
+    "planDetail": "Содержание плана",
+    "loading": "Загрузка вопросов...",
+    "invalidFormat": "Неподдерживаемый формат вопроса. Отмените и попробуйте снова.",
     "ompTitle": "У OMP есть несколько вопросов к вам",
     "title": "У Claude есть вопросы к вам",
     "progress": "Вопрос {{current}} / {{total}}",
@@ -1638,8 +1644,10 @@
       "cliMissing": "Чтобы посмотреть квоту, установите Antigravity CLI (agy).",
       "cliOutdated": "Требуется Antigravity CLI {{version}} или новее. Выполните agy update.",
       "noQuota": "Данные о квоте не получены. Проверьте, в какой аккаунт выполнен вход в agy.",
-      "timeout": "Истекло время ожидания квоты. Откройте панель снова, чтобы повторить запрос.",
-      "queryFailed": "Не удалось получить квоту. Откройте панель снова, чтобы повторить запрос.",
+      "authRequired": "Автоматическая проверка квоты приостановлена. Войдите в agy и повторите попытку.",
+      "timeout": "Истекло время ожидания квоты.",
+      "queryFailed": "Не удалось получить квоту. Проверьте подключение к сети.",
+      "retry": "Повторить",
       "buckets": {
         "gemini-5h": "Gemini · 5 часов",
         "gemini-weekly": "Gemini · Неделя",
@@ -1734,6 +1742,7 @@
     "source": "Источник",
     "sources": "Источники",
     "tokens": "Всего токенов",
+    "switchTokenFormat": "Изменить формат отображения числа токенов",
     "estimate": "Оценка затрат",
     "chats": "Чаты",
     "chatCount": "Чатов {{n}}",
@@ -2229,6 +2238,7 @@
     "enableSuccess": "Навык успешно включён: {{name}}",
     "disableSuccess": "Навык успешно отключён: {{name}}",
     "operationFailed": "Ошибка операции: {{error}}",
+    "missingCatalog": "Codex не вернул список навыков. Повторите попытку.",
     "operationError": "Ошибка операции с навыком",
     "refreshed": "Список навыков обновлён",
     "help": {
@@ -2348,21 +2358,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Модель по умолчанию"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Модель по умолчанию"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Последнее обновление Sonnet"
+        "description": "Sonnet 5.5 · Модель по умолчанию"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Последнее обновление Sonnet"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Последнее обновление Opus"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Последнее обновление Opus"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Предыдущее поколение Opus"
+        "description": "Opus 5.5 · Предыдущее поколение Opus"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

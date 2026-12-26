@@ -2,7 +2,7 @@ name: Tests
 
 # CI test coverage for every component of the plugin:
 #   - ai-bridge unit tests (node:test)
-#   - webview unit tests (vitest + tsc typecheck)
+#   - webview unit tests (vitest + tsc typecheck) and Chromium regression tests
 #   - Java unit tests (Linux)
 #   - WSL integration tests (Windows + WSL)
 # All jobs run in parallel and are intentionally independent of build.yml, so a
@@ -73,7 +73,8 @@ jobs:
   # No build step is needed — the vitest suite operates against source, not dist.
   webview:
     name: webview unit tests
-    runs-on: ubuntu-latest
+    # Playwright 1.60.0 has no Chromium headless shell for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -98,6 +99,16 @@ jobs:
       - name: Run webview tests
         working-directory: webview
         run: npm run test
+
+      - name: Run Chromium regression tests
+        working-directory: webview
+        run: |
+          # The supplier tests invoke the same model catalog entry point as the IDE.
+          npm --prefix ../ai-bridge ci
+          ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+          ./node_modules/.bin/playwright test --project=chromium-desktop --workers=2 \
+            e2e/permission-recovery.spec.ts e2e/cc-switch-models.spec.ts \
+            e2e/codex-skill-refresh.spec.ts e2e/ultra-mode.spec.ts
 
   # Full Java unit-test suite on Linux. The NodeDetectorWslTest integration
   # tests are Windows+WSL-gated (they Assume Windows+WSL) and are SKIPPED here;

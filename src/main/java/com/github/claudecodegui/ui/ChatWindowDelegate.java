@@ -215,6 +215,7 @@ public class ChatWindowDelegate {
     private com.github.claudecodegui.handler.SettingsHandler settingsHandler;
     private volatile ClipboardHandler clipboardHandler;
     private QueueRecoveryHandler queueRecoveryHandler;
+    private CodexInteractionHandler codexInteractionHandler;
 
     public ChatWindowDelegate(DelegateHost host) {
         this(host, runnable -> ApplicationManager.getApplication().invokeLater(runnable));
@@ -611,14 +612,49 @@ public class ChatWindowDelegate {
 
         PermissionService permissionService = PermissionService.getInstance(project, sessionId);
         permissionService.start();
-        permissionService.registerDialogShower(project, (toolName, inputs) ->
-            host.getPermissionHandler().showFrontendPermissionDialog(toolName, inputs));
+        permissionService.registerDialogShower(project, (toolName, inputs, toolUseId) ->
+            host.getPermissionHandler().showFrontendPermissionDialog(toolName, inputs, toolUseId));
         permissionService.registerAskUserQuestionDialogShower(project, (requestId, questionsData) ->
             host.getPermissionHandler().showAskUserQuestionDialog(requestId, questionsData));
-        permissionService.registerPlanApprovalDialogShower(project, (requestId, planData) ->
-            host.getPermissionHandler().showPlanApprovalDialog(requestId, planData));
+        permissionService.registerPlanApprovalDialogShower(project, new PermissionService.PlanApprovalDialogShower() {
+            @Override
+            public java.util.concurrent.CompletableFuture<JsonObject> showPlanApprovalDialog(String requestId, JsonObject planData) {
+                return host.getPermissionHandler().showPlanApprovalDialog(requestId, planData);
+            }
+
+            @Override
+            public Consumer<String> captureModeChange() {
+                return captureApprovedPlanMode();
+            }
+        });
         LOG.info("Started permission service with frontend dialog, AskUserQuestion dialog, and PlanApproval dialog for project: " + project.getName());
         return sessionId;
+    }
+
+    // Node has already changed the live runtime. Only mirror an acknowledged
+    // mode into the tab that opened the dialog, without sending another set_mode.
+    private Consumer<String> captureApprovedPlanMode() {
+        ClaudeSession session = host.getSession();
+        if (session == null || !"claude".equals(session.getProvider())) {
+            return mode -> { };
+        }
+        Object owner = session.getState().getTurnOwner();
+        String originalMode = session.getPermissionMode();
+        return mode -> ApplicationManager.getApplication().invokeLater(() -> {
+            if (host.isDisposed() || host.getSession() != session || !session.getState().isCurrentTurn(owner)
+                    || !"claude".equals(session.getProvider()) || !java.util.Objects.equals(originalMode, session.getPermissionMode())) {
+                return;
+            }
+            switch (session.getState().getExecutionSnapshot().phase()) {
+                case STOPPING, CANCELLED, FAILED -> { return; }
+                default -> { }
+            }
+            session.setPermissionMode(mode);
+            savePermissionModeToSettings(mode);
+            host.persistTabSessionState();
+            com.github.claudecodegui.notifications.ClaudeNotifier.setMode(host.getProject(), mode);
+            host.callJavaScript("window.onModeReceived", mode, "claude");
+        });
     }
 
     public void initializeHandlers() {
@@ -708,7 +744,8 @@ public class ChatWindowDelegate {
         this.clipboardHandler = new ClipboardHandler(handlerContext);
         messageDispatcher.registerHandler(this.clipboardHandler);
         messageDispatcher.registerHandler(new NodeProcessHandler(handlerContext));
-        messageDispatcher.registerHandler(new CodexInteractionHandler(handlerContext));
+        this.codexInteractionHandler = new CodexInteractionHandler(handlerContext);
+        messageDispatcher.registerHandler(this.codexInteractionHandler);
         messageDispatcher.registerHandler(new CodexNativeDataHandler(handlerContext));
         messageDispatcher.registerHandler(new CodexWorkspaceDiffHandler(handlerContext));
 
@@ -832,7 +869,7 @@ public class ChatWindowDelegate {
             String mode = session != null ? session.getPermissionMode() : "default";
             com.github.claudecodegui.notifications.ClaudeNotifier.setMode(project, mode);
 
-            String model = session != null ? session.getModel() : "claude-sonnet-5";
+            String model = session != null ? session.getModel() : SessionState.DEFAULT_CLAUDE_MODEL_ID;
             com.github.claudecodegui.notifications.ClaudeNotifier.setModel(project, model);
 
             try {
@@ -1043,6 +1080,9 @@ public class ChatWindowDelegate {
         host.getPermissionHandler().replayPendingDialogsToWebview();
         this.replayCurrentSessionStateToFrontend(false);
         if (runtimeRecovery) {
+            if (codexInteractionHandler != null) {
+                codexInteractionHandler.replayPendingPlan();
+            }
             refreshFrontendDerivedState();
         }
         host.persistTabSessionState();

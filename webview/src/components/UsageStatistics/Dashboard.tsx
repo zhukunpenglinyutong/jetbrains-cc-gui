@@ -1,8 +1,7 @@
 import { lazy, Suspense, memo, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { ChevronDown, ChevronUp, Info, Maximize2, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, ChevronUp, Info, Maximize2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  amount,
   money,
   chats,
   pct,
@@ -15,6 +14,7 @@ import {
 } from './data';
 import { Group, Logo } from './common';
 import { periods } from './timeRange';
+import { useTokenFormat } from './useTokenFormat';
 import { Trend, Heatmap } from './Charts';
 import { Breakdown, Details } from './Details';
 
@@ -30,7 +30,8 @@ interface Props {
 
 type Popup = 'sources' | 'estimate' | 'share' | 'trend' | Totals;
 export const Dashboard = memo(function Dashboard({ report, filter, setFilter, share, openShare }: Props) {
-  const { t } = useTranslation(undefined, { keyPrefix: 'usage' });
+  const { t, i18n } = useTranslation(undefined, { keyPrefix: 'usage' });
+  const { mode, format, cycle } = useTokenFormat();
   const [cost, setCost] = useState(0);
   const [metric, setMetric] = useState(0);
   const [all, setAll] = useState(false);
@@ -54,10 +55,10 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
     } else dialog.current?.close();
   }, [popup]);
   const switcher = <Group tiny value={cost} change={setCost} labels={['Token', t('usd')]} />;
-  const chart = <Trend rows={report.trend} date={from} cost={cost} detail={show} />;
+  const chart = <Trend rows={report.trend} date={from} cost={cost} detail={show} format={format} />;
   const sourceTip = (name: Source) => {
     const entry = whole.stacks[name]!;
-    return usageSummary(name + ' · ' + pct(entry.n, whole.n), entry);
+    return usageSummary(name + ' · ' + pct(entry.n, whole.n), entry, format);
   };
   const sourceList = (mode: 'filter' | 'rank' | 'cost') =>
     providers.map(({ name, size }) => {
@@ -82,23 +83,25 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
           </span>
           <span className="sourceValue">
             <strong>{ratio}</strong>
-            <span>{amount(entry.n)}</span>
+            <span>{format(entry.n)}</span>
           </span>
           {mode !== 'rank' && <b>{money(entry)}</b>}
         </button>
       );
     });
   const focus = popup && typeof popup === 'object' ? popup : null;
-  const tokens = amount(info.n);
+  const tokens = format(info.n);
+  const exact = info.n.toLocaleString(i18n.language);
+  const tokenTip = tokens + ' Token' + (tokens === exact ? '' : ' · ' + exact) + '\n' + t('switchTokenFormat');
   const tokenKpi = (value: string) => [value, value + ' Token'];
   const kpis = [
-    tokenKpi(amount(week.n)),
-    tokenKpi(amount(month.n)),
-    tokenKpi(amount(month.n / 30)),
+    tokenKpi(format(week.n)),
+    tokenKpi(format(month.n)),
+    tokenKpi(format(month.n / 30)),
     [chats(month), t('chatCount', { n: chats(month) })],
   ];
   return (
-    <div className="grid">
+    <div className="grid" data-token-format={mode}>
       <div className="stack primaryStack">
         <section className="panel">
           <div className="row between topline">
@@ -138,9 +141,16 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
           <div className="numbers">
             <div>
               <div className="dim">{t('tokens')}</div>
-              <div className="amount" data-tip={tokens + ' Token'}>
+              <button
+                type="button"
+                className="amount"
+                data-tip={tokenTip}
+                aria-label={t('tokens') + ' ' + tokens + ' · ' + t('switchTokenFormat')}
+                onClick={cycle}
+              >
                 {tokens}
-              </div>
+                <ArrowLeftRight aria-hidden="true" />
+              </button>
             </div>
             <div className="price">
               <button className="dim" data-tip={t('costHint')} onClick={() => show('estimate')}>
@@ -189,7 +199,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
           </div>
           {chart}
         </section>
-        <Details report={report} detail={show} share={() => show('share')} />
+        <Details report={report} detail={show} share={() => show('share')} format={format} />
       </div>
       <div className="stack sideStack">
         <section className="panel">
@@ -220,7 +230,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
                 <button
                   key={m.source + m.label}
                   className="listItem"
-                  data-tip={usageSummary(m.source + ' · ' + (m.label || t('unknown')), m)}
+                  data-tip={usageSummary(m.source + ' · ' + (m.label || t('unknown')), m, format)}
                   onClick={() => show(m)}
                 >
                   <span className="rank">{i + 1}</span>
@@ -241,7 +251,7 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
             </>
           )}
         </section>
-        <Heatmap days={report.heat} active={report.active} today={filter.today} detail={show} />
+        <Heatmap days={report.heat} active={report.active} today={filter.today} detail={show} format={format} />
         <section className="panel wideOnly">
           <div className="row between listHead">
             <h3>{t('sources')}</h3>
@@ -285,13 +295,13 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
           <>
             <button
               className="listItem"
-              data-tip={usageSummary(t('all'), whole)}
+              data-tip={usageSummary(t('all'), whole, format)}
               aria-pressed={!source}
               onClick={() => selected('')}
             >
               <Logo name="" />
               <span className="title">{t('all')}</span>
-              <b>{amount(whole.n)}</b>
+              <b>{format(whole.n)}</b>
               <b>{money(whole)}</b>
             </button>
             {sourceList('filter')}
@@ -316,9 +326,9 @@ export const Dashboard = memo(function Dashboard({ report, filter, setFilter, sh
         {focus && (
           <>
             <div className="row between sheetTitle">
-              {focus.n.toLocaleString()} Token <b>{money(focus)}</b>
+              {focus.n.toLocaleString(i18n.language)} Token <b>{money(focus)}</b>
             </div>
-            <Breakdown entry={focus} />
+            <Breakdown entry={focus} format={format} />
           </>
         )}
       </dialog>

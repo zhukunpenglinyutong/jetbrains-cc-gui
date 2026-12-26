@@ -50,6 +50,7 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
   const [status, setStatus] = useState<DshStatusPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryCommand = useRef<'get_dsh_status' | 'start_dsh_host'>('get_dsh_status');
 
   const clearPendingTimeout = useCallback(() => {
     if (timeoutRef.current) {
@@ -61,6 +62,9 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
   const request = useCallback(
     (command: 'get_dsh_status' | 'start_dsh_host' | 'stop_dsh_host') => {
       clearPendingTimeout();
+      // Only an explicit start can be retried as a start. A failed stop or
+      // status check must never cause a host to be launched.
+      retryCommand.current = command === 'start_dsh_host' ? command : 'get_dsh_status';
       setBusy(true);
       sendToJava(command);
       timeoutRef.current = setTimeout(() => {
@@ -77,7 +81,11 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
       clearPendingTimeout();
       const parsed = parsePayload(dataOrStr);
       if (parsed) {
-        setStatus(parsed);
+        // Lifecycle replies omit the CLI probe. Keep only installation facts,
+        // allowing each reply to replace the connection, ownership and error.
+        setStatus((prev) => parsed.installed === undefined && prev
+          ? { installed: prev.installed, version: prev.version, bin: prev.bin, ...parsed }
+          : parsed);
       }
       setBusy(false);
       previous?.(dataOrStr as string);
@@ -91,6 +99,7 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
 
   const toggleAutoStart = useCallback(
     (next: boolean) => {
+      retryCommand.current = 'get_dsh_status';
       sendToJava(`save_dsh_settings:${JSON.stringify({ autoStart: next })}`);
       setStatus((prev) =>
         prev ? { ...prev, settings: { ...prev.settings, autoStart: next } } : prev,
@@ -99,25 +108,23 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
     [],
   );
 
-  const installed = status?.installed === true;
-  const running = status?.hostRunning === true;
   const origin = status?.origin || '';
   const ownership = status?.ownership;
 
   let stateKey: DshStateKey;
-  if (busy && !status) {
+  if (!status) {
     stateKey = 'checking';
-  } else if (status && installed === false) {
-    stateKey = 'notInstalled';
-  } else if (running) {
+  } else if (status.hostRunning) {
     stateKey = 'connected';
-  } else if (status) {
-    stateKey = 'notRunning';
+  } else if (status.installed === false) {
+    stateKey = 'notInstalled';
+  } else if (status.error) {
+    stateKey = 'connectionFailed';
   } else {
-    stateKey = 'checking';
+    stateKey = 'notRunning';
   }
 
-  const canStart = (stateKey === 'notRunning' || stateKey === 'notInstalled') && installed !== false;
+  const retry = stateKey === 'connectionFailed';
   const canOpenWebUi = stateKey === 'connected' && Boolean(origin);
   const canStop = stateKey === 'connected' && ownership === 'spawned';
   const hint = t('settings.cli.dsh.hint');
@@ -145,15 +152,15 @@ const DshConnectionCard = ({ nested = false }: DshConnectionCardProps) => {
         <div className={styles.cliActions}>
           <DshStatusBadge busy={busy} stateKey={stateKey} ownership={ownership} />
 
-          {canStart ? (
+          {stateKey === 'notRunning' || retry ? (
             <button
               type="button"
               className={styles.primaryBtn}
               disabled={busy}
-              onClick={() => request('start_dsh_host')}
+              onClick={() => request(retry ? retryCommand.current : 'start_dsh_host')}
             >
-              <span className="codicon codicon-play" aria-hidden="true" />
-              {t('settings.cli.dsh.startHost')}
+              <span className={`codicon ${retry ? 'codicon-refresh' : 'codicon-play'}`} aria-hidden="true" />
+              {retry ? t('common.retry') : t('settings.cli.dsh.startHost')}
             </button>
           ) : null}
 

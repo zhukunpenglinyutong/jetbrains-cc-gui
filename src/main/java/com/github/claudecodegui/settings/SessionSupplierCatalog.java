@@ -61,7 +61,7 @@ public final class SessionSupplierCatalog {
     public static boolean available(CodemossSettingsService settings, String provider, String id) {
         try {
             JsonObject entry = find(settings, provider, id);
-            if (entry == null || !supportsConfiguration(provider, entry)) {
+            if (entry == null || !supportsConfiguration(settings, provider, entry)) {
                 return false;
             }
             if (isNativeMode(id)) {
@@ -75,6 +75,10 @@ public final class SessionSupplierCatalog {
 
     /** Keep picker availability aligned with the Bridge's conversation override limits. */
     public static boolean supportsConfiguration(String provider, JsonObject entry) {
+        return supportsConfiguration(null, provider, entry);
+    }
+
+    public static boolean supportsConfiguration(CodemossSettingsService settings, String provider, JsonObject entry) {
         if (!"codex".equals(provider) || isNativeMode(text(entry, "id"))) {
             return true;
         }
@@ -84,12 +88,16 @@ public final class SessionSupplierCatalog {
                 return false;
             }
             String name = parsed.getString("model_provider");
-            if (name == null || name.isBlank() || "openai".equals(name)) {
+            if (name == null || "openai".equals(name)) {
                 return true;
             }
+            if (name.isBlank()) {
+                return false;
+            }
             var providers = parsed.getTable("model_providers");
-            return providers != null && providers.getTable(java.util.List.of(name)) != null;
-        } catch (RuntimeException | StackOverflowError error) {
+            return (providers != null && providers.getTable(List.of(name)) != null)
+                    || (settings != null && settings.hasActiveCodexProviderTable(text(entry, "id"), name));
+        } catch (java.io.IOException | RuntimeException | StackOverflowError error) {
             // Parser diagnostics can contain supplier credentials; expose availability only.
             return false;
         }

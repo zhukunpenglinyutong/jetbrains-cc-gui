@@ -5,13 +5,13 @@ import { DEFAULT_CLAUDE_MODEL_ID, strip1MContextSuffix } from './types';
 import { ConfigSelect, ModeSelect, ModelConfigSelect, ProviderSelect } from './selectors';
 import { STORAGE_KEYS, validateCodexCustomModels } from '../../types/provider';
 import { readClaudeModelMapping } from '../../utils/claudeModelMapping';
-import { readCustomClaudeModels } from '../../utils/customClaudeModels';
+import { normalizeSessionClaudeModelId, readCustomClaudeModels } from '../../utils/customClaudeModels';
 import { useCliModels, useOmpRoles } from '../../hooks/providers/useCliModels';
 import { useToolbarSelectorCompact } from './hooks/useToolbarSelectorCompact';
 import { resolveProviderModels } from './resolveProviderModels';
 import { resolveVanishedGeminiSelection } from './geminiCatalog';
 import { useModelConfigToggles } from '../../contexts/ModelConfigTogglesContext';
-import { isCodexModelSwitchPending } from '../../utils/codexModelSwitch';
+import { getCodexModelRestore, isCodexModelSwitchPending, setCodexModelSwitchPending } from '../../utils/codexModelSwitch';
 import { useSessionSupplier } from '../../contexts/SessionSupplierContext';
 
 /**
@@ -170,7 +170,8 @@ export const ButtonArea = ({
     const supplierId = currentProvider === 'codex'
       ? availableModels.find(model => model.id === modelId)?.supplierId
       : undefined;
-    if (currentProvider === 'codex' && isCodexModelSwitchPending()) {
+    const replacing = currentProvider === 'codex' && getCodexModelRestore() && !codexSupplier?.pending;
+    if (currentProvider === 'codex' && isCodexModelSwitchPending() && !replacing) {
       codexSupplier?.refresh();
       addToast?.(t('settings.pluginModels.supplierSyncing'), 'warning');
       return;
@@ -180,6 +181,7 @@ export const ButtonArea = ({
       return;
     }
     if (!supplierId) {
+      if (replacing) setCodexModelSwitchPending(false);
       onModelSelect?.(modelId);
       return;
     }
@@ -201,6 +203,13 @@ export const ButtonArea = ({
   }, [currentProvider, availableModels, codexSupplier, onModelSelect, addToast, t, isLoading]);
 
   useEffect(() => {
+    if (currentProvider === 'claude' && cliModelsLoaded && !cliModelsLoading && !cliModelsError) {
+      const migrated = normalizeSessionClaudeModelId(selectedModel);
+      if (migrated !== strip1MContextSuffix(selectedModel) && availableModels.some(model => model.id === migrated)) {
+        onModelSelect?.(migrated);
+        return;
+      }
+    }
     if (currentProvider === 'claude' && cliModelsLoaded && !cliModelsLoading && !cliModelsError
       && selectedModel.startsWith('ccs-claude-')
       && !availableModels.some(model => model.id === selectedModel)) {

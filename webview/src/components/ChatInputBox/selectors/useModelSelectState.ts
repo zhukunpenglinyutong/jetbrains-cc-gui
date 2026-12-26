@@ -37,21 +37,15 @@ export function useModelSelectState({ value, models, currentProvider, longContex
 
   // Strip [1m] suffix for finding the model in the list
   const strippedValue = strip1MContextSuffix(value);
-  // User-defined models are never alias-migrated: a custom claude-opus-4-8
-  // must match its own row, not the built-in Opus 5 row (double check mark).
-  const customModelIds = useMemo(
-    () => new Set(models.filter(m => m.isCustom).map(m => m.id)),
-    [models],
-  );
-  const normalizedValue = currentProvider === 'claude'
-    ? normalizeClaudeModelId(strippedValue, customModelIds)
+  // An exact row always wins, even alongside its built-in successor.
+  const normalizedValue = currentProvider === 'claude' && !models.some(m => m.id === strippedValue)
+    ? normalizeClaudeModelId(strippedValue)
     : strippedValue;
   // Prefer the user's selection even when the catalog is still loading / only a
   // static fallback is available. Falling back to models[0] made OpenCode (and
   // other dynamic providers) visually snap back to the first entry after leaving
   // history and remounting ChatScreen.
   const currentModel = models.find(m => m.id === normalizedValue)
-    || models.find(m => m.id === strippedValue)
     || (strippedValue
       ? { id: strippedValue, label: strippedValue } as ModelInfo
       : models[0]);
@@ -61,12 +55,7 @@ export function useModelSelectState({ value, models, currentProvider, longContex
     setPinnedIds(readPinnedModelIds(currentProvider));
   }, [currentProvider]);
 
-  const isSelectedModel = (modelId: string): boolean => {
-    if (currentProvider !== 'claude') {
-      return modelId === strippedValue;
-    }
-    return normalizeClaudeModelId(modelId, customModelIds) === normalizedValue;
-  };
+  const isSelectedModel = (modelId: string): boolean => modelId === normalizedValue;
 
   const getModelLabel = (model: ModelInfo, show1MContext = false): string => {
     return resolveModelDisplayLabel(model, {

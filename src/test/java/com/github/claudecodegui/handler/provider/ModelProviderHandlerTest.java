@@ -181,6 +181,10 @@ public class ModelProviderHandlerTest {
 
     @Test
     public void shouldReturnCorrectContextLimitsForClaudeModels() {
+        for (String id : new String[]{"claude-opus-5-6", "claude-sonnet-5-6"}) {
+            assertEquals(Integer.valueOf(200_000), ModelProviderHandler.MODEL_CONTEXT_LIMITS.get(id));
+            assertEquals(Integer.valueOf(1_000_000), ModelProviderHandler.MODEL_CONTEXT_LIMITS.get(id + "[1m]"));
+        }
         // Base IDs without [1m] suffix - 200k context by default
         assertTrue(ModelProviderHandler.MODEL_CONTEXT_LIMITS.containsKey("claude-opus-5-5"));
         assertTrue(ModelProviderHandler.MODEL_CONTEXT_LIMITS.containsKey("claude-opus-5-5[1m]"));

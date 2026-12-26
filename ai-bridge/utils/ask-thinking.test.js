@@ -60,6 +60,11 @@ test('buildAskThinkingFields uses between_tools for Sonnet 5.5', () => {
 test('buildAskThinkingFields omits thinking and lowers effort for always-on models', () => {
   const ids = [
     'claude-opus-5-5',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'claude-sonnet-5-6[1m]',
+    'us.anthropic.claude-sonnet-5-6-20261222',
+    'claude-sonnet-5.6',
     'claude-fable-5',
     'claude-fable-5-1',
     'claude-fable-5-2',

@@ -223,13 +223,7 @@ public class CodexMessageHandler implements MessageCallback {
             state.setBusy(false);
             state.setLoading(false);
 
-            Message errorMessage = new Message(Message.Type.ERROR, error);
-            if (this.clientMessageId != null) {
-                // A failed startup may reach the page without its user-message prefix.
-                errorMessage.raw = new JsonObject();
-                errorMessage.raw.addProperty("clientMessageId", this.clientMessageId);
-            }
-            state.addMessage(errorMessage);
+            state.addMessage(Message.error(error, this.clientMessageId));
 
             // Signal stream-end BEFORE pushing the error snapshot (mirrors the PR #1421
             // fix in ClaudeMessageHandler.onError). The webview's onStreamEnd cancels any

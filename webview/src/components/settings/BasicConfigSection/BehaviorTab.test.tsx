@@ -175,6 +175,37 @@ describe('BehaviorTab batch edit collapse toggle', () => {
   });
 });
 
+describe('BehaviorTab expand tool groups toggle', () => {
+  it('defaults to off and enables expanding every group', () => {
+    const onToolActivityExpandedByDefaultChange = vi.fn();
+    renderBehaviorTab({ onToolActivityExpandedByDefaultChange });
+
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'settings.basic.toolActivityExpanded.disabled',
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+
+    fireEvent.click(checkbox);
+    expect(onToolActivityExpandedByDefaultChange).toHaveBeenCalledWith(true);
+  });
+
+  it('reflects the saved preference and allows restoring follow-latest behavior', () => {
+    const onToolActivityExpandedByDefaultChange = vi.fn();
+    renderBehaviorTab({
+      toolActivityExpandedByDefault: true,
+      onToolActivityExpandedByDefaultChange,
+    });
+
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'settings.basic.toolActivityExpanded.enabled',
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+
+    fireEvent.click(checkbox);
+    expect(onToolActivityExpandedByDefaultChange).toHaveBeenCalledWith(false);
+  });
+});
+
 describe('BehaviorTab ask user question sound notification toggle', () => {
   it('fires the sound callback independently from the visual notification callback', () => {
     const onAskUserQuestionNotificationEnabledChange = vi.fn();

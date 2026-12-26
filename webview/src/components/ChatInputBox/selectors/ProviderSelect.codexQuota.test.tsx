@@ -562,14 +562,16 @@ describe('ProviderSelect Antigravity quota submenu', () => {
     expect(screen.getByRole('menuitemradio', { name: 'Codex' }).hasAttribute('aria-describedby')).toBe(false);
     expect(panel.textContent).toContain('Loading quota...');
 
+    const fiveHourReset = Date.now() + 18_000_000;
+    const weeklyReset = Date.now() + 604_800_000;
     reply({
-      status: 'ok', fetchedAt: 1_790_000_000_000,
+      status: 'ok', fetchedAt: Date.now(),
       windows: [
         { id: 'gemini-5h', remainingPercent: 100 },
         { id: 'gemini-weekly', remainingPercent: 0.9 },
         { id: 'gemini-argon-wtu-weekly', remainingPercent: 80 },
-        { id: '3p-5h', remainingPercent: 0, resetsAt: 1_790_000_100_000 },
-        { id: '3p-weekly', remainingPercent: 10, resetsAt: 1_791_000_000_000 },
+        { id: '3p-5h', remainingPercent: 0, resetsAt: fiveHourReset },
+        { id: '3p-weekly', remainingPercent: 10, resetsAt: weeklyReset },
       ],
     });
     const panelContent = within(panel);
@@ -581,8 +583,8 @@ describe('ProviderSelect Antigravity quota submenu', () => {
     expect(panelContent.getByText('Gemini Argon · Weekly')).toBeTruthy();
     expect(panelContent.getByText('80% remaining')).toBeTruthy();
     expect(panelContent.getByText('Claude and GPT · 5 hours')).toBeTruthy();
-    expect(panelContent.getByText(`0% remaining · Resets ${new Date(1_790_000_100_000).toLocaleString()}`)).toBeTruthy();
-    expect(panelContent.getByText(`10% remaining · Resets ${new Date(1_791_000_000_000).toLocaleString()}`)).toBeTruthy();
+    expect(panelContent.getByText(`0% remaining · Resets ${new Date(fiveHourReset).toLocaleString()}`)).toBeTruthy();
+    expect(panelContent.getByText(`10% remaining · Resets ${new Date(weeklyReset).toLocaleString()}`)).toBeTruthy();
 
     fireEvent.mouseEnter(screen.getByRole('menuitemradio', { name: 'Codex' }));
     expect(await screen.findByText('Codex quota')).toBeTruthy();
@@ -679,9 +681,30 @@ describe('ProviderSelect Antigravity quota submenu', () => {
   it('shows an actionable unavailable message instead of empty quota rows', () => {
     render(<ProviderSelect value="gemini" />);
     fireEvent.click(screen.getByRole('button'));
-    reply({ status: 'unavailable', reasonCode: 'cli_outdated', minimumVersion: '1.1.11' });
+    reply({ status: 'unavailable', reasonCode: 'cli_outdated', minimumVersion: '1.5.22' });
     const panel = within(screen.getByRole('region', { name: /quota$/ }));
-    expect(panel.getByText('Antigravity CLI 1.1.11 or later is required. Run agy update.')).toBeTruthy();
+    expect(panel.getByText('Antigravity CLI 1.5.22 or later is required. Run agy update.')).toBeTruthy();
     expect(panel.queryByText(/remaining|Weekly|Updated/)).toBeNull();
+  });
+
+  it('requires an explicit retry after sign-in failure and keeps the menu open during recovery', () => {
+    const onChange = vi.fn();
+    render(<ProviderSelect value="gemini" onChange={onChange} />);
+    fireEvent.click(screen.getByRole('button'));
+    const row = screen.getByRole('menuitemradio', { checked: true });
+    reply({ status: 'unavailable', reasonCode: 'auth_required' });
+    const panel = within(screen.getByRole('region', { name: /quota$/ }));
+    expect(panel.getByText(/Sign in to agy/)).toBeTruthy();
+    expect(send).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(row, { key: 'ArrowRight' });
+    const retry = panel.getByRole('button', { name: 'Retry' });
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    expect(send).toHaveBeenLastCalledWith(expect.stringMatching(/^retry_gemini_plan_usage:\d+$/));
+    expect(panel.getByText('Loading quota...')).toBeTruthy();
+    reply({ status: 'ok', fetchedAt: Date.now(), windows: [{ id: 'gemini-5h', remainingPercent: 42 }] });
+    expect(panel.getByText('42% remaining')).toBeTruthy();
+    expect(panel.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

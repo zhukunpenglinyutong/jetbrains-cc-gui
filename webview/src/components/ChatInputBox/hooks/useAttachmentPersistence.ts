@@ -1,9 +1,32 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import type { Attachment } from '../types.js';
 import { debugLog, debugError } from '../../../utils/debug.js';
+import { FLUSH_RECOVERY_DRAFT, invalidateRecoveryDraft } from '../../../contexts/draftStorage';
 
 /** Webview-local key; same-origin chat tabs must never restore each other's images. */
 export const ATTACHMENTS_DRAFT_KEY = 'chat-input-attachments-draft';
+
+/** Hand the images to the first mounted editor, including images too large for sessionStorage. */
+export const RecoveredAttachments = createContext<RefObject<unknown[] | undefined> | null>(null);
+
+/** Flush pending text and collect live images. A busy editor vetoes replacement with null. */
+export function captureRecoveryAttachments(): Attachment[] | null {
+  const detail: { attachments?: Attachment[] } = {};
+  const flush = new CustomEvent(FLUSH_RECOVERY_DRAFT, { detail, cancelable: true });
+  if (!window.dispatchEvent(flush)) return null;
+  return detail.attachments ?? loadAttachmentsDraft();
+}
+
+/** Never replace the editor with a partial set of attachments. */
+export function useRecoveryDraftGuard(isBusy: () => boolean): void {
+  useLayoutEffect(() => {
+    const guard = (event: Event) => {
+      if (isBusy()) event.preventDefault();
+    };
+    window.addEventListener(FLUSH_RECOVERY_DRAFT, guard);
+    return () => window.removeEventListener(FLUSH_RECOVERY_DRAFT, guard);
+  }, [isBusy]);
+}
 
 /** Maximum size for serialized attachments draft (2MB) */
 const MAX_DRAFT_SIZE = 2097152; // 2 * 1024 * 1024
@@ -42,6 +65,7 @@ function isValidAttachment(obj: unknown): obj is Attachment {
  * Clear stale data without allowing storage failures to interrupt input or submission.
  */
 function discardAttachmentsDraft(): void {
+  invalidateRecoveryDraft();
   try {
     window.sessionStorage.removeItem(ATTACHMENTS_DRAFT_KEY);
     debugLog('[AttachmentPersistence] Draft cleared');
@@ -56,6 +80,7 @@ function discardAttachmentsDraft(): void {
  * Drop the previous draft if its replacement cannot be persisted, so removed images stay removed.
  */
 function saveAttachmentsDraft(attachments: Attachment[]): void {
+  invalidateRecoveryDraft();
   if (attachments.length === 0) {
     discardAttachmentsDraft();
     return;
@@ -191,6 +216,16 @@ export function useAttachmentPersistence({
   const isFirstMountRef = useRef(true);
   const prevAttachmentsRef = useRef<Attachment[]>([]);
   const restoredDraftRef = useRef<Attachment[] | null>(null);
+  const recovered = useContext(RecoveredAttachments);
+
+  useLayoutEffect(() => {
+    if (isControlled) return;
+    const capture = (event: Event) => {
+      (event as CustomEvent).detail.attachments = attachments;
+    };
+    window.addEventListener(FLUSH_RECOVERY_DRAFT, capture);
+    return () => window.removeEventListener(FLUSH_RECOVERY_DRAFT, capture);
+  }, [attachments, isControlled]);
 
   // Restore draft on mount (uncontrolled mode only)
   useEffect(() => {
@@ -199,12 +234,15 @@ export function useAttachmentPersistence({
 
     isFirstMountRef.current = false;
 
-    const draft = loadAttachmentsDraft();
+    const handoff = recovered?.current;
+    if (recovered) recovered.current = undefined;
+    const draft = handoff ? handoff.filter(isValidAttachment) : loadAttachmentsDraft();
+    if (handoff) saveAttachmentsDraft(draft);
     if (draft.length > 0) {
       restoredDraftRef.current = draft;
       onRestore(draft);
     }
-  }, [isControlled, onRestore]);
+  }, [isControlled, onRestore, recovered]);
 
   // Auto-save on attachments change (uncontrolled mode only)
   useEffect(() => {

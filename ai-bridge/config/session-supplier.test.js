@@ -227,3 +227,12 @@ test('inline cloud settings preserve shell AWS values while explicit supplier va
   assert.equal(baseEnv.AWS_REGION, 'shell-region');
   assert.equal(globalSettings.env.AWS_REGION, 'global-region');
 });
+
+test('an explicitly empty provider never gets the active native fallback', () => {
+  for (const configToml of ['model_provider=""', 'model_provider="   "', 'model_provider=42']) {
+    assert.throws(() => buildSessionCodexConfig('active', {
+      config: { codex: { current: 'active', providers: { active: { configToml } } } },
+      codexState: () => ({ currentId: 'active', access: 'managed' }),
+    }), { code: 'SESSION_SUPPLIER_UNAVAILABLE' });
+  }
+});

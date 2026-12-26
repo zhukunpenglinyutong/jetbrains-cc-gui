@@ -13,7 +13,7 @@ function displayPercent(remaining: number): number | string {
 /** Shows all quota windows returned for the official Antigravity CLI login. */
 export function GeminiQuotaSubmenu({ id, anchorRef }: ProviderQuotaPanelAnchor) {
   const { t } = useTranslation();
-  const quota = useGeminiPlanUsage();
+  const { quota, retry } = useGeminiPlanUsage();
   let description: string;
   if (quota === null) {
     description = t('config.providerQuota.loading', { defaultValue: 'Loading quota...' });
@@ -30,8 +30,14 @@ export function GeminiQuotaSubmenu({ id, anchorRef }: ProviderQuotaPanelAnchor) 
       case 'cli_outdated':
         description = t('config.antigravityQuota.cliOutdated', { version: quota.minimumVersion });
         break;
+      case 'auth_required':
+        description = t('config.antigravityQuota.authRequired');
+        break;
       case 'no_quota':
         description = t('config.antigravityQuota.noQuota');
+        break;
+      case 'reset':
+        description = t('config.providerQuota.unavailable');
         break;
       case 'timeout':
         description = t('config.antigravityQuota.timeout');
@@ -43,6 +49,20 @@ export function GeminiQuotaSubmenu({ id, anchorRef }: ProviderQuotaPanelAnchor) 
 
   return (
     <ProviderQuotaPanel id={id} anchorRef={anchorRef} title={t('config.antigravityQuota.title')} description={description}>
+      {quota?.status === 'unavailable' && (
+        <button
+          type="button"
+          className="selector-option provider-quota-retry"
+          onClick={(event) => {
+            // Keep keyboard focus in the panel when the button gives way to the loading state.
+            event.currentTarget.closest<HTMLElement>('.provider-quota-panel')?.focus();
+            retry();
+          }}
+        >
+          <span className="codicon codicon-refresh" aria-hidden="true" />
+          {t('config.antigravityQuota.retry')}
+        </button>
+      )}
       {quota?.status === 'ok' ? quota.windows.map((window) => (
         <ProviderQuotaRow
           key={window.id}

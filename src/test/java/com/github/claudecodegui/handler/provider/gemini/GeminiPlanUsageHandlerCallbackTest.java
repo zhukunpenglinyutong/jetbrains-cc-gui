@@ -19,8 +19,9 @@ public class GeminiPlanUsageHandlerCallbackTest {
 
     private final List<String> scripts = new ArrayList<>();
     private final CompletableFuture<JsonObject> probe = new CompletableFuture<>();
-    private int requests;
+    private final List<Boolean> retries = new ArrayList<>();
     private int page;
+    private boolean active = true;
     private HandlerContext context;
     private GeminiPlanUsageHandler handler;
 
@@ -44,22 +45,44 @@ public class GeminiPlanUsageHandlerCallbackTest {
                 return script -> origin == GeminiPlanUsageHandlerCallbackTest.this.page
                         && GeminiPlanUsageHandlerCallbackTest.this.scripts.add(script);
             }
-        });
-        this.handler = new GeminiPlanUsageHandler(this.context, () -> {
-            this.requests++;
+        }, () -> this.active, () -> null);
+        this.handler = new GeminiPlanUsageHandler(this.context, retry -> {
+            this.retries.add(retry);
             return this.probe;
         });
+    }
+
+    /** JCEF can report a visible document even when another IDE tab is selected. */
+    @Test
+    public void defersAutomaticQueriesFromBackgroundTabsWithoutStartingTheProbe() {
+        this.active = false;
+        assertTrue(this.handler.handle("get_gemini_plan_usage", "44"));
+        assertTrue(this.retries.isEmpty());
+        assertEquals(1, this.scripts.size());
+        assertTrue(this.scripts.get(0).contains("inactive"));
+        this.active = true;
+        assertTrue(this.handler.handle("get_gemini_plan_usage", "45"));
+        assertEquals(List.of(false), this.retries);
     }
 
     /** Ensures the completed probe replies using the original request ID. */
     @Test
     public void echoesRequestIdAndQuotaThroughTheContractedCallback() {
-        assertArrayEquals(new String[]{"get_gemini_plan_usage"}, this.handler.getSupportedTypes());
+        assertArrayEquals(new String[]{"get_gemini_plan_usage", "retry_gemini_plan_usage"}, this.handler.getSupportedTypes());
         assertTrue(this.handler.handle("get_gemini_plan_usage", "42"));
-        assertEquals(1, this.requests);
+        assertEquals(List.of(false), this.retries);
         assertTrue(this.scripts.isEmpty());
         this.probe.complete(noQuota());
         assertEquals(List.of("window.updateGeminiPlanUsage?.(\"42\", \"{\\\"status\\\":\\\"unavailable\\\",\\\"reasonCode\\\":\\\"no_quota\\\"}\");"), this.scripts);
+    }
+
+    /** Only the explicit retry action is allowed to bypass the failure cache. */
+    @Test
+    public void retriesFromExplicitCommandsUsingTheSameRequestIdContract() {
+        assertTrue(this.handler.handle("retry_gemini_plan_usage", "43"));
+        assertEquals(List.of(true), this.retries);
+        this.probe.complete(noQuota());
+        assertTrue(this.scripts.get(0).startsWith("window.updateGeminiPlanUsage?.(\"43\", "));
     }
 
     /** Rejects old model-slug requests without launching the CLI. */
@@ -67,7 +90,10 @@ public class GeminiPlanUsageHandlerCallbackTest {
     public void doesNotStartQuotaQueryOnUnknownOrInvalidRequests() {
         assertFalse(this.handler.handle("get_claude_plan_usage", null));
         assertTrue(this.handler.handle("get_gemini_plan_usage", "gemini-3.7-flash-high"));
-        assertEquals(0, this.requests);
+        assertTrue(this.handler.handle("retry_gemini_plan_usage", null));
+        assertTrue(this.handler.handle("retry_gemini_plan_usage", "1:invalid"));
+        assertTrue(this.handler.handle("retry_gemini_plan_usage", "12345678901234567"));
+        assertTrue(this.retries.isEmpty());
     }
 
     /** Page replacement cannot receive a reply for an earlier page. */
@@ -86,7 +112,8 @@ public class GeminiPlanUsageHandlerCallbackTest {
         this.context.setDisposed(true);
         assertTrue(this.handler.handle("get_gemini_plan_usage", "43"));
         this.probe.complete(noQuota());
-        assertEquals(1, this.requests);
+        assertTrue(this.handler.handle("retry_gemini_plan_usage", "44"));
+        assertEquals(List.of(false), this.retries);
         assertTrue(this.scripts.isEmpty());
     }
 

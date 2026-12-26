@@ -999,6 +999,13 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String permissionMode,
             String model
     ) {
+        return executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode, model, null);
+    }
+
+    public CompletableFuture<JsonObject> executeCodexPlan(
+            String channelId, String cwd, String threadId, String planItemId, String planText,
+            String permissionMode, String model, String expectedSupplier
+    ) {
         if (!this.isCodexRuntimeAccessAllowed()) {
             return CompletableFuture.completedFuture(interactionError("Codex runtime access is inactive"));
         }
@@ -1028,6 +1035,10 @@ public class CodexSDKBridge extends BaseSDKBridge {
             this.captureRuntimeConfiguration(params);
         } catch (Exception error) {
             return CompletableFuture.completedFuture(interactionError(error.getMessage()));
+        }
+        if (expectedSupplier != null && (!params.has("supplierId")
+                || !expectedSupplier.equals(params.get("supplierId").getAsString()))) {
+            return CompletableFuture.completedFuture(interactionError("The Codex plan supplier has changed."));
         }
         return this.dispatchCodexLongOperation(daemon, "codex.executePlan", params,
                 this.callbackSubscriptions.get(safeChannelId));

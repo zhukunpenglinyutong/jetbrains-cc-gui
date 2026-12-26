@@ -1547,6 +1547,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex के पास आपके लिए कुछ प्रश्न हैं",
+    "dshTitle": "DeepSeek Harness के पास आपके लिए कुछ प्रश्न हैं",
+    "grokTitle": "Grok के पास आपके लिए कुछ प्रश्न हैं",
+    "planDetail": "योजना विवरण",
+    "loading": "प्रश्न लोड हो रहे हैं...",
+    "invalidFormat": "असमर्थित प्रश्न प्रारूप। कृपया रद्द करें और पुनः प्रयास करें।",
     "ompTitle": "OMP के पास आपके लिए कुछ प्रश्न हैं",
     "title": "Claude के पास आपके लिए कुछ प्रश्न हैं",
     "progress": "प्रश्न {{current}} / {{total}}",
@@ -1622,8 +1628,10 @@
       "cliMissing": "कोटा देखने के लिए Antigravity CLI (agy) इंस्टॉल करें।",
       "cliOutdated": "Antigravity CLI {{version}} या नया संस्करण ज़रूरी है। agy update चलाएँ।",
       "noQuota": "कोटा नहीं मिला। देखें कि agy में कौन-सा खाता साइन इन है।",
-      "timeout": "कोटा जाँच का समय समाप्त हुआ। फिर से कोशिश करने के लिए यह पैनल दोबारा खोलें।",
-      "queryFailed": "कोटा नहीं मिल सका। फिर से कोशिश करने के लिए यह पैनल दोबारा खोलें।",
+      "authRequired": "कोटे की अपने आप होने वाली जाँच रुकी हुई है। agy में साइन इन करके फिर से कोशिश करें।",
+      "timeout": "कोटा जाँच का समय समाप्त हुआ।",
+      "queryFailed": "कोटा नहीं मिल सका। अपना नेटवर्क कनेक्शन जाँचें।",
+      "retry": "फिर से कोशिश करें",
       "buckets": {
         "gemini-5h": "Gemini · 5 घंटे",
         "gemini-weekly": "Gemini · साप्ताहिक",
@@ -1718,6 +1726,7 @@
     "source": "स्रोत",
     "sources": "स्रोत",
     "tokens": "कुल टोकन",
+    "switchTokenFormat": "टोकन की संख्या का प्रारूप बदलें",
     "estimate": "अनुमानित खर्च",
     "chats": "चैट",
     "chatCount": "{{n}} चैट",
@@ -2203,6 +2212,7 @@
     "enableSuccess": "Skill सफलतापूर्वक सक्षम: {{name}}",
     "disableSuccess": "Skill सफलतापूर्वक अक्षम: {{name}}",
     "operationFailed": "ऑपरेशन विफल: {{error}}",
+    "missingCatalog": "Codex ने स्किल सूची नहीं लौटाई। कृपया फिर से प्रयास करें।",
     "operationError": "Skill ऑपरेशन विफल",
     "refreshed": "Skills सूची ताज़ा की गई",
     "help": {
@@ -2322,21 +2332,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · डिफ़ॉल्ट अनुशंसित मॉडल"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · डिफ़ॉल्ट अनुशंसित मॉडल"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · नवीनतम Sonnet अपग्रेड"
+        "description": "Sonnet 5.5 · डिफ़ॉल्ट अनुशंसित मॉडल"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · नवीनतम Sonnet अपग्रेड"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · नवीनतम Opus अपग्रेड"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · नवीनतम Opus अपग्रेड"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · पिछली Opus पीढ़ी"
+        "description": "Opus 5.5 · पिछली Opus पीढ़ी"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

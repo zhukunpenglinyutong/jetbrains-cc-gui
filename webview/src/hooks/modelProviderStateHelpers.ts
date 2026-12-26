@@ -2,12 +2,10 @@ import { sendBridgeEvent } from '../utils/bridge';
 import {
   apply1MContextSuffix,
   isValidPermissionMode,
-  normalizeClaudeModelId,
   strip1MContextSuffix,
 } from '../components/ChatInputBox/types';
 import type { ModelInfo, PermissionMode } from '../components/ChatInputBox/types';
 import type { ProviderConfig } from '../types/provider';
-import { readCustomClaudeModelIds } from '../utils/customClaudeModels';
 import { normalizeCliPermissionMode, ompModeForModelId } from './providers/cliProviders';
 
 /**
@@ -394,11 +392,10 @@ export function applyModelSelect(
   actions: ModelSelectActions,
 ): void {
   if (providerId === 'claude') {
-    const strippedModelId = strip1MContextSuffix(modelId);
-    // Explicit user pick: a custom model id is forwarded verbatim, never migrated.
-    const normalizedModelId = normalizeClaudeModelId(strippedModelId, readCustomClaudeModelIds());
-    actions.setSelectedClaudeModel(normalizedModelId);
-    sendBridgeEvent('set_model', apply1MContextSuffix(normalizedModelId, longContextEnabled));
+    // Explicit picker choices, including supplier options, are never saved-preference aliases.
+    const id = strip1MContextSuffix(modelId);
+    actions.setSelectedClaudeModel(id);
+    sendBridgeEvent('set_model', apply1MContextSuffix(id, longContextEnabled));
     return;
   }
   if (providerId === 'omp') {

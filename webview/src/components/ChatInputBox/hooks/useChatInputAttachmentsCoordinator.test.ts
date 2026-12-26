@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import type { Attachment } from '../types.js';
 import { useChatInputAttachmentsCoordinator } from './useChatInputAttachmentsCoordinator.js';
+import { captureRecoveryAttachments } from './useAttachmentPersistence.js';
 
 function createFile(name: string, type: string) {
   const blob = new Blob(['x'], { type });
@@ -77,6 +78,33 @@ describe('useChatInputAttachmentsCoordinator', () => {
       expect(result.current.attachments).toHaveLength(0);
     } finally {
       globalThis.FileReader = originalFileReader;
+    }
+  });
+
+  it('blocks recovery until every selected file has been committed or aborted', () => {
+    const readers: FileReader[] = [];
+    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader) {
+      readers.push(this);
+    });
+    try {
+      const { result } = renderHook(() => useChatInputAttachmentsCoordinator({ externalAttachments: undefined }));
+      const files = [createFile('one.png', 'image/png'), createFile('two.png', 'image/png')];
+      act(() => result.current.handleAddAttachment(files as unknown as FileList));
+      expect(captureRecoveryAttachments()).toBeNull();
+      act(() => {
+        Object.defineProperty(readers[1], 'result', { value: 'data:image/png;base64,c2hvdA==' });
+        readers[1].dispatchEvent(new ProgressEvent('load'));
+        readers[1].dispatchEvent(new ProgressEvent('loadend'));
+      });
+      expect(captureRecoveryAttachments()).toBeNull();
+      act(() => {
+        readers[0].dispatchEvent(new ProgressEvent('abort'));
+        readers[0].dispatchEvent(new ProgressEvent('loadend'));
+        expect(captureRecoveryAttachments()).toBeNull();
+      });
+      expect(captureRecoveryAttachments()).toEqual([expect.objectContaining({ fileName: 'two.png' })]);
+    } finally {
+      read.mockRestore();
     }
   });
 });

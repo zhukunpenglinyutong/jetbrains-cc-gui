@@ -21,6 +21,9 @@ public class CodexInteractionHandler extends BaseMessageHandler {
 
     private static final Logger LOG = Logger.getInstance(CodexInteractionHandler.class);
     private static final Gson GSON = new Gson();
+    // Plan execution does not claim session.loading. Retain only its identity for a replacement page.
+    private record PendingPlan(String epoch, String threadId, String requestId) { }
+    private PendingPlan pendingPlan;
     private static final String[] SUPPORTED_TYPES = {
             "codex_interaction_response",
             "codex_interaction_error",
@@ -311,6 +314,16 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         return result;
     }
 
+    /** Reattach the stop control without executing the plan again, even before the first delta. */
+    public synchronized void replayPendingPlan() {
+        ClaudeSession session = context.getSession();
+        if (pendingPlan != null && session != null && "codex".equals(session.getProvider())
+                && pendingPlan.epoch().equals(session.getRuntimeSessionEpoch())
+                && pendingPlan.threadId().equals(session.getSessionId())) {
+            notifyOperationResult(null, "codex_plan_in_progress", pendingPlan.threadId(), pendingPlan.requestId());
+        }
+    }
+
     private void handleExecutePlan(String content) {
         JsonObject payload = parseObject(content);
         ClaudeSession session = this.context.getSession();
@@ -335,25 +348,43 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         }
         String permissionMode = nonEmpty(stringValue(payload, "permissionMode"),
                 session == null ? null : session.getPermissionMode());
-        String model = session == null ? null : session.getModel();
+        String supplier = stringValue(payload, "supplierId");
+        if (session == null || !"codex".equals(session.getProvider())
+                || !java.util.Objects.equals(threadId, session.getSessionId())
+                || !java.util.Objects.equals(supplier, session.getState().getSupplierId("codex"))
+                || !java.util.Objects.equals(supplier, session.getState().getRuntimeSupplierId("codex"))) {
+            this.notifyOperationResult(errorResult("The plan no longer belongs to the active Codex session."),
+                    "execute_codex_plan", threadId, requestId);
+            return;
+        }
+        PendingPlan plan = threadId != null && requestId != null
+                ? new PendingPlan(session.getRuntimeSessionEpoch(), threadId, requestId) : null;
+        String model = session.getModel();
         // The synchronous prologue of executeCodexPlan may cold-start the daemon
         // (up to ~40s); that must never run on the JCEF message-dispatch thread.
-        java.util.concurrent.CompletableFuture
-                .supplyAsync(() -> model != null && !model.isBlank()
-                        ? bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode, model)
-                        : permissionMode == null
-                                ? bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText)
-                                : bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode),
+        var execution = java.util.concurrent.CompletableFuture
+                .supplyAsync(() -> supplier != null
+                        ? bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode, model, supplier)
+                        : bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode, model),
                         CodexSDKBridge.codexControlExecutor())
-                .thenCompose(operation -> operation)
-                .whenComplete((result, failure) -> {
-                    JsonObject output = result == null ? new JsonObject() : result.deepCopy();
-                    if (failure != null) {
-                        output.addProperty("error", failure.getMessage() == null
-                                ? "Codex plan execution failed" : failure.getMessage());
-                    }
-                    this.notifyOperationResult(output, "execute_codex_plan", threadId, requestId);
-                });
+                .thenCompose(operation -> operation);
+        synchronized (this) {
+            pendingPlan = plan;
+        }
+        execution.whenComplete((result, failure) -> {
+            synchronized (this) {
+                // A terminal that wins this lock must not be followed by a stale busy replay.
+                if (pendingPlan == plan) {
+                    pendingPlan = null;
+                }
+            }
+            JsonObject output = result == null ? new JsonObject() : result.deepCopy();
+            if (failure != null) {
+                output.addProperty("error", failure.getMessage() == null
+                        ? "Codex plan execution failed" : failure.getMessage());
+            }
+            this.notifyOperationResult(output, "execute_codex_plan", threadId, requestId);
+        });
     }
 
     private void handleLongOperation(String type, String content) {
