@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import type { TFunction } from 'i18next';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDialogManagement } from '../../useDialogManagement';
 import { registerPermissionCallbacks } from './permissionCallbacks';
 import { sendBridgeEvent } from '../../../utils/bridge';
@@ -138,6 +138,12 @@ it.each([
 });
 
 describe('Codex CLI version notice', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
   const translated = ((key: string, options: { version?: string; minimumVersion?: string }) =>
     `${key}|${options.version}|${options.minimumVersion}`) as unknown as TFunction;
 
@@ -147,10 +153,11 @@ describe('Codex CLI version notice', () => {
     const currentProviderRef = { current: 'codex' };
     act(() => registerPermissionCallbacks({ ...result.current, addToast,
       currentProviderRef, currentSessionIdRef: { current: 'root' } }, () => translated));
-    const emit = (version: string, { channelId = 'C', sessionEpoch = 'epoch', rootThreadId = null as string | null } = {}) =>
+    const emit = (version: string, { channelId = 'C', sessionEpoch = 'epoch', rootThreadId = null as string | null,
+      minimumVersion = '0.160.0' } = {}) =>
       act(() => window.onCodexRuntimeEvent?.(JSON.stringify({ kind: 'nativeWarning', channelId, sessionEpoch,
-        rootThreadId, payload: { method: 'cliVersionOutdated', version, minimumVersion: '0.160.0',
-          message: `Codex CLI ${version} is older than 0.160.0.` } })));
+        rootThreadId, payload: { method: 'cliVersionOutdated', version, minimumVersion,
+          message: `Codex CLI ${version} is older than ${minimumVersion}.` } })));
     return { addToast, emit, currentProviderRef };
   };
 
@@ -188,12 +195,29 @@ describe('Codex CLI version notice', () => {
     expect(addToast).toHaveBeenCalledTimes(1);
   });
 
-  it('notices a different CLI and stays scoped to its chat window', () => {
+  it('does not repeat in other chat tabs', () => {
+    const first = setup();
+    first.emit('0.159.0');
+    const second = setup();
+    second.emit('0.159.0', { channelId: 'other-channel' });
+    expect(first.addToast).toHaveBeenCalledTimes(1);
+    expect(second.addToast).not.toHaveBeenCalled();
+  });
+
+  it('notices a different CLI or a raised minimum version', () => {
     const { addToast, emit } = setup();
     emit('0.159.0');
     emit('0.158.0');
-    emit('0.159.0', { channelId: 'other-channel' });
+    emit('0.159.0', { minimumVersion: '0.170.0' });
     expect(addToast).toHaveBeenCalledTimes(3);
+  });
+
+  it('still shows once per chat window when storage is unavailable', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    const { addToast, emit } = setup();
+    emit('0.159.0');
+    emit('0.159.0');
+    expect(addToast).toHaveBeenCalledTimes(1);
   });
 });
 
