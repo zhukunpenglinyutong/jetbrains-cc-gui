@@ -22,6 +22,8 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   const cwd = join(root, 'workspace');
   const env = { ...process.env };
   const calls = [];
+  const mismatches = [];
+  let expected = 'a';
   const usage = 12;
   let shutdown;
   const server = createServer(async (request, response) => {
@@ -33,6 +35,12 @@ test('real CLI keeps manual compaction and review on the confirmed session route
     }
     const model = JSON.parse(Buffer.concat(chunks).toString('utf8')).model;
     const path = request.url.split('?')[0];
+    const key = expected === 'default' ? 'fixture-global-key' : 'synthetic-' + expected;
+    const route = expected === 'c' ? 'b' : expected;
+    if (!path.startsWith('/' + route + '/') || request.headers['x-fixture-route'] !== route
+        || request.headers.authorization !== 'Bearer ' + key) {
+      mismatches.push(calls.length);
+    }
     calls.push({ path, model });
     if ((path.startsWith('/a/') && model !== gpt) || (path.startsWith('/b/') && model !== flash && model !== reviewModel)) {
       response.writeHead(400, { 'content-type': 'application/json' });
@@ -68,7 +76,7 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   const baseEnv = { ...process.env, LOCAL_ROUTE_FIXTURE: 'fixture-global-key' };
   for (const key of Object.keys(baseEnv)) if (/API_KEY|TOKEN|SECRET|AUTHORIZATION|NODE_OPTIONS/i.test(key)) delete baseEnv[key];
   const {
-    codexCompactPersistent, codexReviewPersistent, codexSendPersistent,
+    codexListModelsPersistent, codexCompactPersistent, codexReviewPersistent, codexSendPersistent,
     codexShutdownPersistentRuntimes, setCodexPristineBaseEnv,
   } = await import('./persistent-codex-service.js');
   const { CodexAppServerClient } = await import('./codex-appserver-client.js');
@@ -80,6 +88,7 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   const config = (name, model) => 'model="' + model + '"\nmodel_provider="fixture"\n'
     + '[model_providers.fixture]\nname="Local Fixture"\nbase_url="' + endpoint + '/' + name + '/v1"\n'
     + 'wire_api="responses"\nenv_key="LOCAL_ROUTE_FIXTURE"\nrequires_openai_auth=false\n'
+    + 'http_headers={ "X-Fixture-Route"="' + name + '"}\n'
     + 'request_max_retries=0\nstream_max_retries=0\n';
   const nativePath = join(home, 'config.toml');
   const nativeConfig = 'review_model="' + gpt + '"\n' + config('default', gpt);
@@ -93,12 +102,19 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   } } }));
   const request = CodexAppServerClient.prototype.request;
   const rootThreads = new Map();
+  let pauseResume;
   t.mock.method(CodexAppServerClient.prototype, 'request', async function (method, params, ...options) {
     if (method === 'thread/start' || method === 'thread/resume') {
       const effective = await request.call(this, 'config/read', { includeLayers: true, cwd });
       const userLayer = effective.layers?.find(layer => layer.name?.type === 'user');
       assert.equal(await realpath(userLayer?.name?.file), await realpath(nativePath), 'Uses only the fixture home');
       assert.ok(Object.values(effective.config.model_providers).some(provider => provider.base_url.startsWith(endpoint + '/')));
+    }
+    if (method === 'thread/resume' && pauseResume) {
+      const pause = pauseResume;
+      pauseResume = null;
+      pause.entered.resolve();
+      await pause.release.promise;
     }
     const result = await request.call(this, method, params, ...options);
     if (method === 'thread/start') rootThreads.set(params.model, result.thread.id);
@@ -112,12 +128,33 @@ test('real CLI keeps manual compaction and review on the confirmed session route
     const result = await promise;
     assert.equal(result.outcome, 'completed', result.error);
   };
+  // Freeze A after creating its client, before the child completes initialization.
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const initialize = CodexAppServerClient.prototype.ensureInitialized;
+  const startup = t.mock.method(CodexAppServerClient.prototype, 'ensureInitialized', async function (...args) {
+    entered.resolve();
+    await gate.promise;
+    return initialize.apply(this, args);
+  });
+  const catalog = codexListModelsPersistent(route);
+  try {
+    await Promise.race([entered.promise, catalog]);
+    await assert.rejects(send({ ...route, supplierId: 'b' }, flash), { code: 'CODEX_ROUTE_BUSY' });
+    assert.equal(calls.length, 0);
+  } finally {
+    gate.resolve();
+    startup.mock.restore();
+    await catalog;
+  }
   await completed(send(route, gpt));
+  expected = 'b';
   const small = { ...route, threadId: rootThreads.get(gpt), supplierId: 'b' };
-  await completed(codexCompactPersistent({ ...small, model: flash }));
+  await completed(codexCompactPersistent({ ...small, model: flash, reasoningEffort: 'medium' }));
   await completed(codexCompactPersistent(small));
   await completed(codexReviewPersistent({ ...small, model: flash }));
   assert.deepEqual(calls.at(-1), { path: '/b/v1/responses', model: reviewModel });
+  expected = 'default';
   const native = { ...small, supplierId: null, authMode: 'managed' };
   await completed(codexCompactPersistent({ ...native, model: gpt }));
   assert.deepEqual(calls.map(call => call.path), [
@@ -126,12 +163,34 @@ test('real CLI keeps manual compaction and review on the confirmed session route
 
   // On a resumed and already loaded thread, neither review nor compaction
   // may inherit the native global review model from another supplier.
+  expected = 'c';
   const implicitReview = { ...native, supplierId: 'c', model: flash };
   await completed(codexCompactPersistent(implicitReview));
   await completed(codexReviewPersistent(implicitReview));
   await completed(codexReviewPersistent(implicitReview));
   assert.deepEqual(calls.slice(-3), Array(3).fill({ path: '/b/v1/responses', model: flash }));
+  expected = 'default';
   await completed(codexReviewPersistent({ ...native, model: gpt }));
   assert.deepEqual(calls.at(-1), { path: '/default/v1/responses', model: gpt });
+  const login = { ...native, authMode: 'cli_login', model: gpt };
+  await completed(codexCompactPersistent(login));
+  await completed(codexReviewPersistent(login));
+  await completed(send(login, gpt));
+  assert.deepEqual(calls.at(-1), { path: '/default/v1/responses', model: gpt });
+  const pause = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  pauseResume = pause;
+  expected = 'c';
+  const refresh = codexListModelsPersistent(implicitReview);
+  await pause.entered.promise;
+  const before = calls.length;
+  const review = codexReviewPersistent(implicitReview);
+  pause.release.resolve();
+  await refresh;
+  await completed(review);
+  assert.deepEqual(calls.slice(before), [{ path: '/b/v1/responses', model: flash }]);
+
+  await assert.rejects(codexCompactPersistent(native), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });
+  assert.equal(calls.length, before + 1);
+  assert.deepEqual(mismatches, [], 'Every request must use the selected supplier as a unit');
   assert.equal(await readFile(nativePath, 'utf8'), nativeConfig);
 });

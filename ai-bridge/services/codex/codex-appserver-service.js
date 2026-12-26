@@ -710,7 +710,8 @@ export class CodexAppServerService extends EventEmitter {
   async #recoverResumeProvider(error, client, params, entry, launchOptions, clientFactory) {
     const mismatch = resumeProviderMismatch(error);
     if (error?.code !== 'RPC_ERROR' || error?.rpcCode !== -32600 || error?.method !== 'thread/resume'
-        || mismatch?.type !== 'modelProviderMismatch' || mismatch.currentModelProvider !== params.modelProvider) {
+        || mismatch?.type !== 'modelProviderMismatch'
+        || mismatch.currentModelProvider !== (params.modelProvider ?? this.activeConfig?.model_provider ?? 'openai')) {
       return null;
     }
     return this.#replaceProviderRuntime(mismatch.modelProvider, client, params, entry, launchOptions, clientFactory);
@@ -718,21 +719,6 @@ export class CodexAppServerService extends EventEmitter {
 
   /** Reads the provider id the thread was recorded with, without loading it. */
   async #aliasRecordedProvider(client, params, entry, launchOptions, clientFactory) {
-    let routeParams = params;
-    if (!params.config?.model_providers?.[params.modelProvider]) {
-      if (launchOptions.authMode !== 'managed') return null;
-      const id = this.activeConfig?.model_provider;
-      const provider = this.activeConfig?.model_providers?.[id];
-      // A native managed provider with an environment key can be re-aliased
-      // without reusing credentials or settings from the previous supplier.
-      if (!provider || !provider.env_key || provider.requires_openai_auth) return null;
-      // config/read includes null for optional fields. TOML provider tables
-      // only support concrete entries.
-      const nativeProvider = Object.fromEntries(Object.entries(provider).filter(([, value]) => value != null));
-      routeParams = { ...params, modelProvider: id, config: { ...params.config,
-        model_providers: { ...params.config?.model_providers, [id]: nativeProvider },
-      } };
-    }
     let recorded;
     try {
       const response = await client.request('thread/read',
@@ -741,7 +727,7 @@ export class CodexAppServerService extends EventEmitter {
     } catch {
       return null; // The resume rejection path still recovers when this read is unavailable.
     }
-    return this.#replaceProviderRuntime(recorded, client, routeParams, entry, launchOptions, clientFactory);
+    return this.#replaceProviderRuntime(recorded, client, params, entry, launchOptions, clientFactory);
   }
 
   /**
@@ -749,7 +735,17 @@ export class CodexAppServerService extends EventEmitter {
    * captured supplier, so the CLI never sees a provider change and history is not rewritten.
    */
   async #replaceProviderRuntime(modelProvider, client, params, entry, launchOptions, clientFactory) {
-    const provider = params.config?.model_providers?.[params.modelProvider];
+    let provider = params.config?.model_providers?.[params.modelProvider];
+    if (!provider) {
+      // Only restore plugin aliases from the current native profile. Never copy
+      // the recorded provider's auth, or redefine a reserved built-in provider.
+      if (modelProvider !== 'ccgui_session' && modelProvider !== 'codemoss_session') return null;
+      const id = this.activeConfig?.model_provider ?? 'openai';
+      const native = this.activeConfig?.model_providers?.[id] ?? (id === 'openai'
+        ? { name: 'OpenAI', wire_api: 'responses', requires_openai_auth: true } : null);
+      if (!native || (!native.env_key && !native.requires_openai_auth)) return null;
+      provider = Object.fromEntries(Object.entries(native).filter(([, value]) => value != null));
+    }
     if (typeof modelProvider !== 'string' || !modelProvider.trim() || modelProvider === params.modelProvider
         || RESERVED_PROVIDER_IDS.has(modelProvider)
         || !provider || typeof provider !== 'object' || Array.isArray(provider)
@@ -760,7 +756,7 @@ export class CodexAppServerService extends EventEmitter {
       return null;
     }
     const nativeConfig = { ...params.config, model_provider: modelProvider,
-      model_providers: { ...params.config.model_providers, [modelProvider]: structuredClone(provider) } };
+      model_providers: { ...params.config?.model_providers, [modelProvider]: structuredClone(provider) } };
     const replacement = await clientFactory({ nativeConfig, modelProvider });
     if (this.client !== client || !client.alive
         || ![...entry.consumers].some(consumer => !consumer || (!consumer.cancelRequested && !consumer.settled))) {
@@ -881,7 +877,7 @@ export class CodexAppServerService extends EventEmitter {
    * promise (optionally awaited by the daemon) settles with the operation
    * outcome exactly once at the native terminal.
    */
-  enqueueOperation({ kind, threadId, clientMessageId = null, settings = undefined, markerPayload = null }) {
+  enqueueOperation({ kind, threadId, clientMessageId = null, settings = undefined, markerPayload = null, confirmOnResume = false }) {
     if (this.idleReleaseInProgress) {
       throw new ClassifiedError('THREAD_RELEASING', 'Codex thread is being released for deletion');
     }
@@ -904,13 +900,14 @@ export class CodexAppServerService extends EventEmitter {
     const operation = this.#createOperation({ kind, threadId, clientMessageId, markerPayload: structuredClone(markerPayload) });
     // Freeze the latest desired settings revision at enqueue time (D8).
     operation.settingsRevision = this.settingsRevision;
+    operation.confirmOnResume = confirmOnResume;
     operation.frozenSettings = settings !== undefined
       ? structuredClone({ ...(this.desiredSettings || {}), ...settings })
       : this.#freezeDesiredSettings();
     const modeSettings = operation.frozenSettings?.collaborationMode?.settings;
-    if (settings?.model && modeSettings) {
-      modeSettings.model = settings.model;
-      if (settings.effort) modeSettings.reasoning_effort = settings.effort;
+    if (modeSettings) {
+      if (settings?.model) modeSettings.model = settings.model;
+      if (settings?.effort) modeSettings.reasoning_effort = settings.effort;
     }
     if (settings !== undefined && kind === 'send') {
       this.desiredSettings = structuredClone(operation.frozenSettings);
@@ -1006,6 +1003,12 @@ export class CodexAppServerService extends EventEmitter {
         return;
       }
 
+      if (operation.confirmOnResume) {
+        const model = this.effectiveSettings?.model;
+        if (threadId !== this.rootThreadId || typeof model !== 'string' || !model.trim()) {
+          throw new ClassifiedError('CODEX_COMPACT_MODEL_REQUIRED', 'Select a model before compacting this conversation.');
+        }
+      }
       const mode = operation.frozenSettings?.collaborationMode;
       if (operation.frozenSettings && !operation.frozenSettings.cwdExplicit && this.effectiveSettings?.cwd) {
         operation.frozenSettings.cwd = this.effectiveSettings.cwd;
@@ -1281,8 +1284,8 @@ export class CodexAppServerService extends EventEmitter {
     operation.dispatchPhase = 'terminal';
     if (outcome === 'completed' && operation.frozenSettings?.model && operation.kind === 'compact'
         && this.settingsRevision === operation.settingsRevision) {
-      const { model, collaborationMode } = operation.frozenSettings;
-      this.desiredSettings = { ...this.desiredSettings, model };
+      const { model, effort, collaborationMode } = operation.frozenSettings;
+      this.desiredSettings = { ...this.desiredSettings, model, ...(effort ? { effort } : {}) };
       if (collaborationMode) this.desiredSettings.collaborationMode = structuredClone(collaborationMode);
     }
     for (const [key, item] of this.itemSnapshots) {
@@ -1322,6 +1325,14 @@ export class CodexAppServerService extends EventEmitter {
   // Launch-config rebuild at idle boundaries (2.4 / 4.6)
   // ==========================================================================
 
+  // The child captures its environment before the initialization handshake.
+  // Never replace its factory or publish another route until it can be retired.
+  canChangeRoute() {
+    return !this.busy && !this.queue.length && !this.startupInFlight
+      && !this.bootstrapInFlight && !this.threadResumes.size
+      && !['starting', 'initializing', 'draining'].includes(this.state);
+  }
+
   /**
    * Record new launch inputs. A fingerprint change rebuilds the child at the
    * next idle boundary (queue empty, no active turn, no bootstrap), then
@@ -1329,6 +1340,9 @@ export class CodexAppServerService extends EventEmitter {
    * here — they travel through turn settings.
    */
   notifyLaunchConfigChange(launchOptions, fingerprint, { routeChanged = false } = {}) {
+    if (routeChanged && !this.canChangeRoute()) {
+      throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
+    }
     if (!routeChanged && this.runtimeFingerprint && this.runtimeFingerprint === fingerprint) {
       return { rebuild: 'none' };
     }

@@ -164,6 +164,13 @@ function resolveCliPlan(stdinData) {
     rejected: resolution.rejected ?? [], source: resolution.source };
 }
 
+function createPrivacyIndex(home) {
+  return new CodexPrivacyIndex({
+    rootDir: join(getCodemossDir(), 'codex-privacy'),
+    scope: String(home || 'default'),
+  });
+}
+
 /**
  * Get (or create) the persistent service for this chat host. A launch-config
  * fingerprint change rebuilds the service at the service's idle boundary.
@@ -198,7 +205,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
     baseUrl: stdinData?.baseUrl || null,
     providerLabel: stdinData?.providerLabel || null,
     headers: stdinData?.httpHeaders || null,
-    codexHome: stdinData?.codexHome || pristineBaseEnv?.CODEX_HOME || process.env.CODEX_HOME || null,
+    codexHome: stdinData?.codexHome || (pristineBaseEnv ?? process.env).CODEX_HOME || null,
     developerInstructions: stdinData?.developerInstructions ?? null,
     providerRevision: stdinData?.providerRevision ?? null,
     cliSource: stdinData?.codexCliPath || (Array.isArray(stdinData?.codexCommandPrefix)
@@ -248,7 +255,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
   const reviewOverride = launchOptions.reviewOverride = launchOptions.nativeConfig !== runtime.config ? reviewModel : null;
   let fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget, reviewOverride });
   if (existing && (routeChanged || existing.launchOptions.reviewOverride !== reviewOverride)
-      && (existing.service.busy || existing.service.queue.length || existing.service.bootstrapInFlight)) {
+      && !existing.service.canChangeRoute()) {
     throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
   }
   if (existing && fingerprint === existing.fingerprint && !routeChanged) {
@@ -306,7 +313,11 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
     // Propagate launch-config changes; the service rebuilds when idle.
     existing.fingerprint = fingerprint;
     existing.routingFingerprint = routingFingerprint;
+    if (routeChanged) existing.requireSelectedModel = true;
     existing.cliTarget = cliTarget;
+    if (existing.launchOptions.codexHome !== launchInputs.codexHome) {
+      existing.service.privacyIndex = createPrivacyIndex(launchInputs.codexHome);
+    }
     existing.launchOptions = launchOptions;
     existing.launchData = launchData;
     existing.cliPlan = cliPlan;
@@ -330,10 +341,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
     // One attempt per resolved CLI: a broken install must not fail the turn
     // while a working CLI for the same config is already known.
     startupAttempts: cliPlan.candidates.length,
-    privacyIndex: new CodexPrivacyIndex({
-      rootDir: join(getCodemossDir(), 'codex-privacy'),
-      scope: String(stdinData?.codexHome || process.env.CODEX_HOME || 'default'),
-    }),
+    privacyIndex: createPrivacyIndex(launchInputs.codexHome),
   });
 
   // codexCommandPrefix is a test-only injection mirroring the Java-side
@@ -731,10 +739,21 @@ export async function codexCompactPersistent(stdinData) {
   if (!threadId) {
     throw new ClassifiedError('NO_THREAD', 'Start a Codex conversation before compacting it');
   }
+  const settings = controlTurnSettings(stdinData, service, resolveModel);
+  const model = settings?.model || service.desiredSettings?.model;
+  const entry = sessionServices.get(sessionKeyOf(stdinData));
+  // A cold native restore only learns the model from thread/resume. Never
+  // borrow the historical model after changing routes or binding a supplier.
+  const confirmOnResume = typeof model !== 'string' || !model.trim();
+  if (confirmOnResume && (entry.requireSelectedModel || entry.launchData.supplierId
+      || entry.launchOptions.apiKey || entry.launchOptions.baseUrl)) {
+    throw new ClassifiedError('CODEX_COMPACT_MODEL_REQUIRED', 'Select a model before compacting this conversation.');
+  }
   const operation = service.enqueueOperation({
     kind: 'compact',
     threadId,
-    settings: controlTurnSettings(stdinData, service, resolveModel),
+    settings,
+    confirmOnResume,
   });
   captureOperationMarkers(operation);
   markerLine('[MESSAGE_START]');
@@ -743,6 +762,24 @@ export async function codexCompactPersistent(stdinData) {
 
 /** Long operation: native inline review via the session FIFO. */
 export async function codexReviewPersistent(stdinData) {
+  const key = sessionKeyOf(stdinData);
+  const entry = sessionServices.get(key);
+  const target = stdinData?.threadId || entry?.service.rootThreadId;
+  const resume = entry?.service.threadResumes.get(target);
+  if (resume && !entry.service.busy && !entry.service.queue.length) {
+    if (Object.hasOwn(stdinData, 'supplierId') && (stdinData.supplierId ?? null) !== (entry.launchData.supplierId ?? null)) {
+      throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
+    }
+    const { fingerprint, service, launchData } = entry;
+    const revision = service.settingsRevision;
+    const stop = entry.lastStop;
+    await resume.promise;
+    if (sessionServices.get(key) !== entry || entry.fingerprint !== fingerprint || entry.launchData !== launchData
+        || service.settingsRevision !== revision || service.client !== resume.client || service.rootThreadId !== target
+        || entry.lastStop !== stop || service.busy || service.queue.length) {
+      throw new ClassifiedError('CODEX_ROUTE_BUSY', 'The Codex conversation changed while resuming.');
+    }
+  }
   const { service, resolveModel } = ensureSessionService(stdinData, { forReview: true });
   const threadId = stdinData?.threadId || service.rootThreadId;
   if (!threadId) {
@@ -1083,7 +1120,9 @@ export async function codexAbortTurnPersistent(stdinData) {
   }
   // The user asked this turn to stop, so its auxiliary naming work stops too;
   // a lingering title child would otherwise keep an app-server process alive.
-  sessionServices.get(sessionKeyOf(stdinData))?.titleAbort?.abort();
+  const entry = sessionServices.get(sessionKeyOf(stdinData));
+  entry.lastStop = Symbol();
+  entry.titleAbort?.abort();
   const activeId = service.activeOperationId;
   if (!activeId) {
     const queued = service.queue[0];

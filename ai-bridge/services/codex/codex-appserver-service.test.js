@@ -3866,3 +3866,25 @@ for (const reply of ['timeout', 'wrong turn', 'refusal']) {
     } finally { await service.resetRuntime(); }
   });
 }
+
+for (const authMode of ['managed', 'cli_login']) {
+  test('restores a bound thread with native OpenAI authentication under ' + authMode, async () => {
+    const { service, clients, resumes } = legacyProviderFixture({
+      recordedProvider: 'ccgui_session', acceptedProvider: 'ccgui_session',
+    });
+    service.launchOptions = { authMode };
+    try {
+      await service.ensureRuntime();
+      service.activeConfig = { model_provider: 'native', model_providers: {
+        native: { name: 'Native', requires_openai_auth: true, wire_api: 'responses', env_key: null },
+      } };
+      await service.preconnect({ threadId: THREAD_ID });
+      assert.equal(resumes.length, 1);
+      assert.equal(clients.length, 2);
+      assert.deepEqual(clients[1].options.nativeConfig.model_providers.ccgui_session,
+        { name: 'Native', requires_openai_auth: true, wire_api: 'responses' });
+    } finally {
+      await service.resetRuntime();
+    }
+  });
+}
