@@ -130,7 +130,8 @@ export async function prepareRecoveryDraft(
   token: string, reload: boolean, capture: () => { text: string; attachments: Attachment[] } | null,
 ): Promise<void> {
   const key = draftCacheKey();
-  if (!key || !token) return;
+  // A second watchdog replacement cannot safely capture a still-pending handoff.
+  if (!key || !token || deferredRestore) return;
   invalidateRecoveryDraft();
   preparingToken = token;
   const owner = getDraftIdentity();
@@ -188,14 +189,36 @@ export function recoveryDraftToken(): string | null {
 }
 
 let retireSnapshot: (() => void) | undefined;
+let deferredRestore: { ready: boolean } | undefined;
+
+/** A slow Cache Storage read can outlive frontend_ready and the editor's first render. */
+export function deferDraftRestore(): () => void {
+  const pending = { ready: false };
+  deferredRestore = pending;
+  return () => {
+    if (pending !== deferredRestore) return;
+    deferredRestore = undefined;
+    if (pending.ready) completeDraftRestore();
+  };
+}
 
 /** Until frontend_ready, a failed startup may still need the same images in a new browser. */
 export function completeDraftRestore(): void {
+  if (deferredRestore) {
+    deferredRestore.ready = true;
+    return;
+  }
   const key = draftCacheKey();
-  if (key && recoveryDraftToken()) {
+  const token = recoveryDraftToken();
+  if (key && token) {
+    try {
+      window.sendToJava?.('recovery_draft_consumed:' + token);
+    } catch {
+      // Even if the bridge has closed, retire the local marker and cache entry.
+    }
     delete window.__CCGUI_RECOVERY_DRAFT_TOKEN__;
     try {
-      // Even a timed-out restore must not resurrect an old image on the next reload.
+      // Do not resurrect a consumed snapshot from the original HTML on reload.
       window.sessionStorage.setItem(RELOAD_TOKEN_PREFIX + key, '');
     } catch {
       // A consumed cache entry cannot be used again.
@@ -206,7 +229,7 @@ export function completeDraftRestore(): void {
 }
 
 export async function readInitialDraft(
-  token = recoveryDraftToken(), canRestore = () => true,
+  token = recoveryDraftToken(), canRestore = () => true, isLate = () => false,
 ): Promise<InitialDraft> {
   const key = draftCacheKey();
   if (!key) return { text: '' };
@@ -222,9 +245,10 @@ export async function readInitialDraft(
       const now = Date.now();
       const snapshot = toSnapshot(raw, now);
       if (!snapshot || !Array.isArray(raw.attachments)) return { text: await readDraft() };
-      // A timeout may already have mounted the editor. Do not mutate either store after that.
+      // The mounted editor owns any merge with edits made during a slow read.
       if (!canRestore() || draftCacheKey() !== key) return { text: '' };
       retireSnapshot = () => { void cache.delete(request).catch(() => {}); };
+      if (isLate()) return { text: snapshot.text, attachments: raw.attachments };
       const current = readSessionSnapshot(key, now);
       if (current && current.savedAt >= snapshot.savedAt && current.text !== snapshot.text) return { text: current.text };
       storeSessionSnapshot(key, snapshot);

@@ -62,6 +62,42 @@ it('reports a Claude switch only after the matching host acknowledgement', async
   expect(options.addToast).toHaveBeenCalledExactlyOnceWith('mcp.enabled a', 'success');
 });
 
+it.each([false, true])('refreshes a 100-server batch once, Codex=%s', async isCodexMode => {
+  const reloadNative = vi.fn();
+  const { result } = renderHook(() => useServerActions({
+    ...options, isCodexMode, messagePrefix: isCodexMode ? 'codex_' : '', reloadNative,
+  }));
+  act(() => result.current.handleImportFromCopilot());
+  const servers = Array.from({ length: 100 }, (_, index) => ({ ...server, id: String(index) }));
+  const saved = result.current.handleImportServers(servers);
+  for (let index = 0; index < servers.length; index++) {
+    expect(payload(index)).toMatchObject({ id: String(index), deferRefresh: true });
+    expect(options.loadServers).not.toHaveBeenCalled();
+    await act(async () => reply(index, true));
+  }
+  expect(await saved).toBe(100);
+  expect(options.loadServers).toHaveBeenCalledTimes(1);
+  expect(reloadNative).toHaveBeenCalledTimes(isCodexMode ? 1 : 0);
+  expect(options.addToast).toHaveBeenCalledExactlyOnceWith('mcp.added 100', 'success');
+});
+
+it('refreshes an interrupted import only while the same provider is mounted', async () => {
+  const { result, rerender } = renderHook((codex: boolean) => useServerActions({ ...options, isCodexMode: codex }),
+    { initialProps: false });
+  act(() => result.current.handleImportFromCopilot());
+  const saved = result.current.handleImportServers([server, { ...server, id: 'next' }]);
+  act(() => result.current.setShowImportDialog(false));
+  await act(async () => reply(0, true));
+  expect(await saved).toBe(1);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(options.loadServers).toHaveBeenCalledTimes(1);
+
+  const cancelled = result.current.handleImportServers([server]);
+  rerender(true);
+  expect(await cancelled).toBe(0);
+  expect(options.loadServers).toHaveBeenCalledTimes(1);
+});
+
 it('keeps failed and unsent Copilot rows and retries only those rows', async () => {
   const onClose = vi.fn();
   function Panel() {
@@ -82,15 +118,18 @@ it('keeps failed and unsent Copilot rows and retries only those rows', async () 
     servers: ids.map(id => ({ id, server: servers[id] })),
   })));
   fireEvent.click(screen.getByText('mcp.import.confirm'));
-  expect(payload(0)).toMatchObject({ id: 'X', sourceToken: 'profile-a' });
+  expect(payload(0)).toMatchObject({ id: 'X', sourceToken: 'profile-a', deferRefresh: true });
   await act(async () => reply(0, true));
   expect(payload(1).id).toBe('Y');
+  expect(options.loadServers).not.toHaveBeenCalled();
   await act(async () => reply(1, false));
+  expect(options.loadServers).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(Object.keys(JSON.parse(input.value).servers)).toEqual(['Y', 'Z']));
   expect(onClose).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('mcp.import.confirm'));
   await act(async () => reply(2, true));
   await act(async () => reply(3, true));
+  expect(options.loadServers).toHaveBeenCalledTimes(2);
   expect([0, 1, 2, 3].map(index => payload(index).id)).toEqual(['X', 'Y', 'Y', 'Z']);
   expect(onClose).toHaveBeenCalledOnce();
 });

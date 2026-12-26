@@ -1,7 +1,19 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
-import { formatTime } from '../utils/helpers';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 
-const ChatTimeZone = createContext<string | undefined>(undefined);
+function timeFormats(timeZone?: string) {
+  return {
+    label: new Intl.DateTimeFormat(undefined, {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }),
+    tooltip: new Intl.DateTimeFormat(undefined, {
+      timeZone, year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: 'numeric', second: 'numeric',
+    }),
+  };
+}
+
+const ChatTimeFormats = createContext<ReturnType<typeof timeFormats> | null>(null);
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** Keep memoized chat rows and open rewind dialogs on the same local time zone. */
@@ -26,7 +38,8 @@ export function ChatTimeProvider({ messageCount, children }: { messageCount: num
     };
   }, []);
 
-  return <ChatTimeZone.Provider value={zone}>{children}</ChatTimeZone.Provider>;
+  const formats = useMemo(() => timeFormats(zone), [zone]);
+  return <ChatTimeFormats.Provider value={formats}>{children}</ChatTimeFormats.Provider>;
 }
 
 export function ChatTimestamp({ timestamp, className, children }: {
@@ -34,14 +47,14 @@ export function ChatTimestamp({ timestamp, className, children }: {
   className?: string;
   children?: ReactNode;
 }) {
-  const timeZone = useContext(ChatTimeZone);
+  const formats = useContext(ChatTimeFormats);
   if (timestamp == null) return null;
   const date = new Date(timestamp);
-  const label = formatTime(date, timeZone);
-  if (!label) return null;
+  if (!Number.isFinite(date.getTime())) return null;
+  const { label, tooltip } = formats ?? timeFormats();
   return (
-    <time className={className} dateTime={date.toISOString()} title={date.toLocaleString(undefined, { timeZone })}>
-      {label}{children}
+    <time className={className} dateTime={date.toISOString()} title={tooltip.format(date)}>
+      {label.format(date)}{children}
     </time>
   );
 }

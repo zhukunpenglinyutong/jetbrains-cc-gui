@@ -6,10 +6,10 @@ import type { ProviderManageTab } from '../components/settings/ProviderTabSectio
 import type { ContextInfo, ViewMode } from '../hooks';
 import { DEFAULT_STATUS } from './MessagesContext';
 import { forceWebviewRepaint } from '../utils/forceWebviewRepaint';
-import { subscribeSessionTransition } from '../utils/sessionTransitionState';
-import { captureRecoveryAttachments, RecoveredAttachments } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
+import { getDraftIdentity, getSessionTransitionPending, subscribeSessionTransition, subscribeTranscript } from '../utils/sessionTransitionState';
+import { captureRecoveryAttachments, isValidAttachment, RecoveredAttachments } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
 import {
-  draftCacheKey, mirrorDraft, prepareRecoveryDraft, pruneDrafts, readInitialDraft, readSessionDraft,
+  deferDraftRestore, draftCacheKey, mirrorDraft, prepareRecoveryDraft, pruneDrafts, readInitialDraft, readSessionDraft,
   invalidateRecoveryDraft, recoveryDraftToken, writeDraft, type InitialDraft,
 } from './draftStorage';
 
@@ -54,6 +54,7 @@ export interface UIStateContextValue {
 
   // Chat input draft (kept here for cross-view persistence)
   draftInput: string;
+  pendingRecovery?: { restore: () => void; discard: () => void };
   setDraftInput: React.Dispatch<React.SetStateAction<string>>;
 
   // In-conversation search panel (Cmd/Ctrl+F)
@@ -81,7 +82,13 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
   const [draftInput, updateDraftInput] = useState<string>('');
   const [draftReady, setDraftReady] = useState(() => !draftCacheKey());
   const draftRef = useRef(draftInput);
-  const recoveredAttachments = useRef<unknown[] | undefined>(undefined);
+  const [recoveredAttachments, setRecoveredAttachments] = useState<{ current: unknown[] | undefined }>({ current: undefined });
+  const [pendingRecovery, setPendingRecovery] = useState<UIStateContextValue['pendingRecovery']>();
+  const finishRecovery = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => {
+    finishRecovery.current?.();
+    finishRecovery.current = undefined;
+  }, [recoveredAttachments]);
   // Until the user (or a programmatic edit) changes the draft, storage holds the authoritative copy.
   const draftDirtyRef = useRef(false);
   const setDraftInput = useCallback<React.Dispatch<React.SetStateAction<string>>>((value) => {
@@ -96,30 +103,85 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
 
   useEffect(() => {
-    if (!draftCacheKey()) return;
-    let settled = false;
-    let timer: number | undefined;
-    const finish = ({ text, attachments }: InitialDraft) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
+    const key = draftCacheKey();
+    if (!key) return;
+    const owner = getDraftIdentity();
+    const token = recoveryDraftToken();
+    let active = true;
+    let timedOut = false;
+    let initialImageIds: string[] = [];
+    let release: (() => void) | undefined;
+    const current = () => active && key === draftCacheKey() && owner === getDraftIdentity() && !getSessionTransitionPending();
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      if (token) {
+        release = deferDraftRestore();
+        initialImageIds = captureRecoveryAttachments()?.map(image => image.id) ?? [];
+      }
       if (!draftDirtyRef.current) {
-        recoveredAttachments.current = attachments;
-        draftRef.current = text;
-        updateDraftInput(text);
+        draftRef.current = readSessionDraft();
+        updateDraftInput(draftRef.current);
       }
       setDraftReady(true);
-    };
-    const token = recoveryDraftToken();
-    timer = window.setTimeout(() => finish({ text: readSessionDraft() }),
-      token ? RECOVERY_DRAFT_RESTORE_TIMEOUT_MS : DRAFT_RESTORE_TIMEOUT_MS);
-    void readInitialDraft(token, () => !settled && !draftDirtyRef.current).then(finish);
-    void pruneDrafts();
-    return () => {
-      settled = true;
+    }, token ? RECOVERY_DRAFT_RESTORE_TIMEOUT_MS : DRAFT_RESTORE_TIMEOUT_MS);
+
+    const stop = () => {
+      active = false;
+      unsubscribe();
+      unsubscribeTransition();
       window.clearTimeout(timer);
     };
-  }, []);
+    const discard = () => {
+      stop();
+      setPendingRecovery(undefined);
+      setDraftReady(true);
+      release?.();
+    };
+    const checkOwner = () => { if (!current()) discard(); };
+    const unsubscribe = subscribeTranscript(checkOwner);
+    const unsubscribeTransition = subscribeSessionTransition(checkOwner);
+    const restore = ({ text, attachments }: InitialDraft) => {
+      if (!active) return;
+      if (!current()) return discard();
+      if (!timedOut) {
+        stop();
+        if (!draftDirtyRef.current) {
+          setRecoveredAttachments({ current: attachments });
+          draftRef.current = text;
+          updateDraftInput(text);
+        }
+        setDraftReady(true);
+        return;
+      }
+      if (!token) return stop();
+      const saved = attachments?.filter(isValidAttachment) ?? [];
+      const apply = (manual: boolean) => {
+        if (!current()) return;
+        const images = captureRecoveryAttachments();
+        const changed = images?.length !== initialImageIds.length
+          || images.some((image, index) => image.id !== initialImageIds[index] || !saved.some(item => item.id === image.id));
+        if (!images || (!manual && (draftDirtyRef.current || changed))) {
+          setPendingRecovery({ restore: () => apply(true), discard });
+          return;
+        }
+        const existing = draftRef.current;
+        const next = manual && existing && text && existing !== text ? existing + '\n\n' + text : text || existing;
+        if (next !== existing) setDraftInput(next);
+        const extra = saved.filter(item => !images.some(image => image.id === item.id));
+        stop();
+        finishRecovery.current = release;
+        setRecoveredAttachments({ current: [...images, ...extra] });
+        setPendingRecovery(undefined);
+      };
+      apply(false);
+    };
+    void readInitialDraft(token, current, () => timedOut).then(restore);
+    void pruneDrafts();
+    return () => {
+      stop();
+      release?.();
+    };
+  }, [setDraftInput]);
   useEffect(() => {
     // Child effects of the same commit, including the Java callbacks, have already run.
     if (draftReady) resolveChatMounted();
@@ -177,7 +239,7 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
       addModelDialogOpen, setAddModelDialogOpen,
       openChangelogDialog,
       contextInfo, setContextInfo,
-      draftInput, setDraftInput,
+      draftInput, setDraftInput, pendingRecovery,
       searchOpen, setSearchOpen,
     }),
     [
@@ -186,7 +248,7 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
       toasts, addToast, dismissToast, clearToasts,
       addModelDialogOpen,
       openChangelogDialog,
-      contextInfo, draftInput,
+      contextInfo, draftInput, pendingRecovery,
       searchOpen,
     ],
   );

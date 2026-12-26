@@ -245,7 +245,9 @@ public class CodexMcpServerManager {
         });
         Map<String, Object> baseline = request.has("originalConfig")
                 ? buildServerConfigMap(request.getAsJsonObject("originalConfig")) : null;
-        if (baseline != null && !sameValue(baseline.get("enabled"), edited.get("enabled"))) {
+        if (baseline != null && (!sameValue(baseline.get("enabled"), edited.get("enabled"))
+                || !sameValue(baseline.get("command"), edited.get("command"))
+                || !sameValue(baseline.get("url"), edited.get("url")))) {
             requireUnchanged(request.getAsJsonObject("originalConfig"), baseline, original);
         }
         if (baseline != null && (!sameValue(baseline.get("command"), merged.get("command"))

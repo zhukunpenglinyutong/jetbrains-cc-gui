@@ -127,6 +127,8 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "Add recovered draft to current input",
+    "discardRecoveredDraft": "Discard recovered draft",
     "codexImageRequired": "Codex cannot send {{file}}. Attach a nonempty image or remove the file.",
     "queueRecovery": {
       "label": "Queue recovery",

@@ -87,6 +87,8 @@
     "optional": "선택사항"
   },
   "chat": {
+    "mergeRecoveredDraft": "복구된 초안을 현재 입력에 추가",
+    "discardRecoveredDraft": "복구된 초안 삭제",
     "codexImageRequired": "Codex가 {{file}} 파일을 보낼 수 없습니다. 비어 있지 않은 이미지를 첨부하거나 파일을 삭제하세요.",
     "queueRecovery": {
       "label": "대기열 복구",

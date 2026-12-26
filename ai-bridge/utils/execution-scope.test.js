@@ -142,6 +142,40 @@ test('real permission/question/plan file exchange carries correlation without ch
         async mode => mode), approval);
       assert.equal(confirmed.approved, true);
       consumeAck();
+      const { applyPermissionModeToRuntime } = await import('./services/claude/runtime-lifecycle.js');
+      const controller = new AbortController();
+      const transitions = [];
+      const runtime = {
+        currentPermissionMode: 'plan',
+        permissionModeState: { value: 'plan', executionScope: scope },
+        query: { async setPermissionMode(mode) {
+          transitions.push(mode);
+          if (mode === 'acceptEdits') controller.abort();
+        } },
+      };
+      const live = createPreToolUseHook(runtime.permissionModeState, directory,
+        (mode, approval) => applyPermissionModeToRuntime(runtime, mode, approval));
+      const interrupted = await exchange('plan-approval-', () =>
+        live({tool_name: 'ExitPlanMode'}, 'in-flight', {signal: controller.signal}), approval, 'in-flight');
+      assert.equal(interrupted.hookSpecificOutput.permissionDecision, 'deny');
+      assert.deepEqual(transitions, ['acceptEdits', 'plan']);
+      assert.equal(runtime.currentPermissionMode, 'plan');
+      assert.equal(runtime.permissionModeState.value, 'plan');
+      assert.deepEqual(readdirSync(directory), []);
+      runtime.query.setPermissionMode = async mode => {
+        transitions.push(mode);
+        if (mode === 'acceptEdits') {
+          const pending = readdirSync(directory).find(name => name.endsWith('.pending'));
+          unlinkSync(join(directory, pending));
+        }
+      };
+      const retired = await exchange('plan-approval-', () =>
+        live({ tool_name: 'ExitPlanMode' }, 'retired'), approval, 'retired');
+      assert.equal(retired.hookSpecificOutput.permissionDecision, 'deny');
+      assert.deepEqual(transitions, ['acceptEdits', 'plan', 'acceptEdits', 'plan']);
+      assert.equal(runtime.currentPermissionMode, 'plan');
+      assert.equal(runtime.permissionModeState.value, 'plan');
+      assert.deepEqual(readdirSync(directory), []);
       // Cancellation wins even when the reply is on disk before the next poll.
       const cancelled = [
         ['request-', options => canUseTool('Bash', bash, options), { allow: true }],

@@ -720,14 +720,15 @@ public class HistoryMessageInjector {
         }
 
         CodexTurnPageCollector turnCollector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept,
-                message -> { }, sessionId);
         CodexHistoryPage page = new CodexHistoryPage();
-        page.rawRecordCount = reader.forEachSessionMessage(sessionId, rawMessage -> {
-            extractSessionMeta(rawMessage, page);
-            accumulator.accept(rawMessage);
-        });
-        accumulator.finish();
+        try (var accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept,
+                message -> { }, sessionId)) {
+            page.rawRecordCount = reader.forEachSessionMessage(sessionId, rawMessage -> {
+                extractSessionMeta(rawMessage, page);
+                accumulator.accept(rawMessage);
+            });
+            accumulator.finish();
+        }
         turnCollector.finish(page);
 
         LOG.info("[HistoryHandler] Scanned Codex history records=" + page.rawRecordCount
@@ -742,16 +743,17 @@ public class HistoryMessageInjector {
                                                    Integer beforeTurn,
                                                    int pageSize) {
         CodexTurnPageCollector turnCollector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept,
-                message -> { });
         CodexHistoryPage page = new CodexHistoryPage();
-        page.rawRecordCount = messages.size();
-        for (JsonElement element : messages) {
-            JsonObject rawMessage = element.getAsJsonObject();
-            extractSessionMeta(rawMessage, page);
-            accumulator.accept(rawMessage);
+        try (var accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept,
+                message -> { })) {
+            page.rawRecordCount = messages.size();
+            for (JsonElement element : messages) {
+                JsonObject rawMessage = element.getAsJsonObject();
+                extractSessionMeta(rawMessage, page);
+                accumulator.accept(rawMessage);
+            }
+            accumulator.finish();
         }
-        accumulator.finish();
         turnCollector.finish(page);
         return page;
     }
@@ -760,17 +762,18 @@ public class HistoryMessageInjector {
                                                         Integer beforeTurn, int pageSize,
                                                         BooleanSupplier active) throws IOException {
         CodexTurnPageCollector collector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(collector::accept,
-                message -> { }, sessionId);
         CodexHistoryPage page = new CodexHistoryPage();
-        Path file = reader.resolveSessionFile(sessionId);
-        long size = Files.size(file);
-        page.rawRecordCount = reader.forEachSessionMessage(sessionId, file, 0, size, active, raw -> {
-            extractSessionMeta(raw, page);
-            accumulator.accept(raw);
-        });
-        page.sourceBytesRead = size;
-        accumulator.finish();
+        try (var accumulator = new CodexFrontendMessageAccumulator(collector::accept,
+                message -> { }, sessionId)) {
+            Path file = reader.resolveSessionFile(sessionId);
+            long size = Files.size(file);
+            page.rawRecordCount = reader.forEachSessionMessage(sessionId, file, 0, size, active, raw -> {
+                extractSessionMeta(raw, page);
+                accumulator.accept(raw);
+            });
+            page.sourceBytesRead = size;
+            accumulator.finish();
+        }
         collector.finish(page);
         return page;
     }
@@ -940,14 +943,15 @@ public class HistoryMessageInjector {
      */
     static List<JsonObject> convertCodexMessagesToFrontendBatch(JsonArray messages, Path steerLedgerRoot) {
         List<JsonObject> frontendMessages = new ArrayList<>();
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(
-                frontendMessages::add, message -> { }, steerLedgerRoot);
-        for (JsonElement element : messages) {
-            if (element.isJsonObject()) {
-                accumulator.accept(element.getAsJsonObject());
+        try (var accumulator = new CodexFrontendMessageAccumulator(
+                frontendMessages::add, message -> { }, steerLedgerRoot)) {
+            for (JsonElement element : messages) {
+                if (element.isJsonObject()) {
+                    accumulator.accept(element.getAsJsonObject());
+                }
             }
+            accumulator.finish();
         }
-        accumulator.finish();
         return frontendMessages;
     }
 
@@ -1017,7 +1021,7 @@ public class HistoryMessageInjector {
         return message.getAsJsonObject("payload");
     }
 
-    static final class CodexFrontendMessageAccumulator {
+    static final class CodexFrontendMessageAccumulator implements AutoCloseable {
         private static final long MAX_REPLAY_BYTES = 8L * 1024 * 1024;
         // How many visible user rows stay available for a steer item to be bound to.
         private static final int VISIBLE_USER_ROW_WINDOW = 64;
@@ -1044,6 +1048,10 @@ public class HistoryMessageInjector {
         private final CodexRecordedImageGeneration.Lifecycle generatedImages = new CodexRecordedImageGeneration.Lifecycle();
         // Lazily read steer attempt ids for this thread; null until a user row with a client id arrives.
         private Set<String> steerIds;
+        private long steerIdBytes;
+        // Only the paged index survives an append. Remember the classifications it actually consulted.
+        private Map<String, Boolean> indexedSteers;
+        private long indexedSteerBytes;
         // The .codemoss root the steer ledger is read from; null means the real home.
         private Path steerLedgerRoot;
         // The thread the caller loads; a page read by byte range may not carry session_meta,
@@ -1055,6 +1063,34 @@ public class HistoryMessageInjector {
         private final Deque<VisibleUser> visibleUsers = new ArrayDeque<>();
         private long visibleUserBytes;
         private long pendingUserBytes;
+        private CodexPendingRow overflow;
+
+        @Override
+        public void close() {
+            clearOverflow();
+        }
+
+        private void clearOverflow() {
+            if (overflow != null) {
+                overflow.close();
+                overflow = null;
+            }
+        }
+
+        private void restorePending() {
+            if (overflow != null) {
+                pending = overflow.read();
+                clearOverflow();
+            }
+        }
+
+        private JsonObject takePending() {
+            restorePending();
+            JsonObject message = pending;
+            pending = null;
+            pendingUserBytes = 0;
+            return message;
+        }
 
         private CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer) {
             this(consumer, message -> { });
@@ -1088,6 +1124,7 @@ public class HistoryMessageInjector {
                 String thread = getStringProperty(rawMessage.getAsJsonObject("payload"), "id");
                 if (!java.util.Objects.equals(thread, this.rootThreadId)) {
                     this.steerIds = null;
+                    this.steerIdBytes = 0;
                     this.visibleUsers.clear();
                     this.visibleUserBytes = 0;
                 }
@@ -1108,7 +1145,7 @@ public class HistoryMessageInjector {
                 if (this.execContinuation.accept(rawMessage, this.recordNumber, this.nativeTurnId)) {
                     if (!this.execContinuation.awaiting()) {
                         this.flushKnownExec(this.execContinuation.mergedOutput());
-                    } else if (this.retainedBytes() > MAX_REPLAY_BYTES) {
+                    } else if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
                         this.flushKnownExec(null, true);
                     }
                     return;
@@ -1117,7 +1154,7 @@ public class HistoryMessageInjector {
                     if (this.knownExec.nativeRecords().contains(rawMessage)) {
                         this.execContinuation.remember(rawMessage);
                     }
-                    if (this.retainedBytes() > MAX_REPLAY_BYTES) {
+                    if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
                         this.flushKnownExec(null, true);
                     }
                     return;
@@ -1131,7 +1168,7 @@ public class HistoryMessageInjector {
                 if (this.execContinuation.awaiting() && ("reasoning".equals(payloadType) || "message".equals(payloadType))
                         && getCodexUserRecordKind(rawMessage) == null) {
                     this.execContinuation.defer(rawMessage, this.recordNumber, this.nativeTurnId);
-                    if (this.retainedBytes() > MAX_REPLAY_BYTES) {
+                    if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
                         this.flushKnownExec(null, true);
                     }
                     return;
@@ -1149,7 +1186,7 @@ public class HistoryMessageInjector {
                         boolean usage = "event_msg".equals(recordType) && "token_count".equals(getStringProperty(lifecycle, "type"));
                         boolean taskStarted = "event_msg".equals(recordType) && "task_started".equals(getStringProperty(lifecycle, "type"));
                         this.execContinuation.defer(rawMessage, this.recordNumber, this.nativeTurnId, !usage && !taskStarted);
-                        if (this.retainedBytes() > MAX_REPLAY_BYTES) {
+                        if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
                             this.flushKnownExec(null, true);
                         }
                     }
@@ -1158,7 +1195,7 @@ public class HistoryMessageInjector {
             }
             if ("custom_tool_call".equals(payloadType) || "function_call".equals(payloadType)) {
                 CodexKnownExecReplay candidate = CodexKnownExecReplay.begin(rawMessage, this.rootThreadId, this.nativeTurnId);
-                if (candidate != null && this.retainedBytes() + candidate.retainedBytes() <= MAX_REPLAY_BYTES) {
+                if (candidate != null && replayBytesAfterTrimming() + candidate.retainedBytes() <= MAX_REPLAY_BYTES) {
                     this.emitPending();
                     this.recordedPatchCallId = null;
                     this.recordedPatchItemIds.clear();
@@ -1183,8 +1220,7 @@ public class HistoryMessageInjector {
                 return;
             }
             // Passthrough records now live in the continuation; keep any pre-existing pending preview after its wrapper.
-            JsonObject stashed = this.pending;
-            this.pending = null;
+            JsonObject stashed = takePending();
             boolean projected = false;
             try {
                 List<JsonObject> messages = preservesWrapper || continuation.preservesWrapper() || continuation.awaiting()
@@ -1278,9 +1314,31 @@ public class HistoryMessageInjector {
             }
         }
 
-        void refreshSteerIds(String sessionId) {
-            this.threadIdHint = sessionId;
-            this.steerIds = null;
+        void beginIndex(String sessionId) {
+            threadIdHint = sessionId;
+            indexedSteers = new HashMap<>();
+        }
+
+        boolean reconcileLedger(String threadId) {
+            if (!java.util.Objects.equals(threadId, rootThreadId != null ? rootThreadId : threadIdHint)) {
+                return false;
+            }
+            Set<String> updated = CodexSteerLedger.readSteerIds(threadId);
+            for (var entry : indexedSteers.entrySet()) {
+                if (updated.contains(entry.getKey()) != entry.getValue()) {
+                    return false;
+                }
+            }
+            cacheSteerIds(updated);
+            return true;
+        }
+
+        private void cacheSteerIds(Set<String> ids) {
+            steerIds = ids;
+            steerIdBytes = 0;
+            for (String id : ids) {
+                steerIdBytes += 96L + 2L * id.length();
+            }
         }
 
         private static String clientId(JsonObject item) {
@@ -1307,7 +1365,11 @@ public class HistoryMessageInjector {
                 return;
             }
             Set<String> recorded = recordedSteerIds();
-            if (recorded != null && recorded.contains(clientId)) {
+            boolean steered = recorded != null && recorded.contains(clientId);
+            if (indexedSteers != null && indexedSteers.putIfAbsent(clientId, steered) == null) {
+                indexedSteerBytes += 96L + 2L * clientId.length();
+            }
+            if (steered) {
                 raw.addProperty("steered", true);
                 raw.addProperty("steerId", clientId);
                 raw.addProperty("clientMessageId", clientId);
@@ -1315,8 +1377,9 @@ public class HistoryMessageInjector {
         }
 
         private void rememberUserClientId(JsonObject record) {
-            if (pending == null || !"event_msg".equals(getStringProperty(record, "type"))
-                    || !isUserMessage(pending) || !record.has("payload") || !record.get("payload").isJsonObject()) {
+            if ((overflow == null && (pending == null || !isUserMessage(pending)))
+                    || !"event_msg".equals(getStringProperty(record, "type"))
+                    || !record.has("payload") || !record.get("payload").isJsonObject()) {
                 return;
             }
             JsonObject event = record.getAsJsonObject("payload");
@@ -1329,8 +1392,12 @@ public class HistoryMessageInjector {
                 return;
             }
             String id = clientId(item);
-            JsonObject raw = pending.getAsJsonObject("raw");
-            if (id == null || raw == null || raw.has("steered")) {
+            if (id == null) {
+                return;
+            }
+            JsonObject candidate = overflow == null ? pending : overflow.read();
+            JsonObject raw = candidate.getAsJsonObject("raw");
+            if (raw == null || raw.has("steered")) {
                 return;
             }
             String thread = getStringProperty(event, "thread_id");
@@ -1344,7 +1411,7 @@ public class HistoryMessageInjector {
             }
             String text = persistedUserItemText(item);
             if (!id.equals(getStringProperty(raw, "clientMessageId"))) {
-                String visibleText = getStringProperty(pending, "content");
+                String visibleText = getStringProperty(candidate, "content");
                 if (text == null) {
                     if (!hasImageInput(item) || !hasImageInput(raw) || (visibleText != null && !visibleText.isEmpty())) {
                         return;
@@ -1364,6 +1431,7 @@ public class HistoryMessageInjector {
                 }
             }
             stampSteer(raw, id);
+            pending = candidate;
             chargePendingUser();
         }
 
@@ -1419,8 +1487,7 @@ public class HistoryMessageInjector {
                 return null;
             }
             if (this.steerIds == null) {
-                this.steerIds = this.steerLedgerRoot == null ? CodexSteerLedger.readSteerIds(threadId)
-                        : CodexSteerLedger.readSteerIds(threadId, this.steerLedgerRoot);
+                cacheSteerIds(CodexSteerLedger.readSteerIds(threadId, steerLedgerRoot));
             }
             return this.steerIds;
         }
@@ -1640,6 +1707,7 @@ public class HistoryMessageInjector {
                     stampSteer(raw, client);
                 }
             }
+            restorePending();
             if (pending != null && isDuplicateAdjacentCodexUserMessage(pending, incoming)) {
                 JsonObject richer = preferRicherUserMessage(pending, incoming);
                 JsonObject other = richer == pending ? incoming : pending;
@@ -1702,6 +1770,9 @@ public class HistoryMessageInjector {
             }
             emitPending();
             pending = incoming;
+            if (isUserMessage(incoming)) {
+                chargePendingUser();
+            }
             rememberLatestAssistant(incoming);
         }
 
@@ -1766,10 +1837,10 @@ public class HistoryMessageInjector {
         }
 
         JsonObject pendingMessage() {
-            if (pending == null) {
+            if (pending == null && overflow == null) {
                 return null;
             }
-            JsonObject message = pending.deepCopy();
+            JsonObject message = overflow == null ? pending.deepCopy() : overflow.read();
             message.remove(CODEX_RECORD_KIND);
             return message;
         }
@@ -1799,7 +1870,9 @@ public class HistoryMessageInjector {
                 preview.execContinuation = this.execContinuation;
                 preview.pending = this.pendingMessage();
                 preview.pendingUserBytes = this.pendingUserBytes;
-                preview.finish();
+                try (preview) {
+                    preview.finish();
+                }
                 return messages;
             }
             JsonObject message = this.pendingMessage();
@@ -1807,17 +1880,23 @@ public class HistoryMessageInjector {
         }
 
         private static long encodedSize(JsonObject row) {
-            return row.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            return CodexReplaySize.json(row);
         }
 
         private void chargePendingUser() {
             pendingUserBytes = encodedSize(pending);
-            if (trimVisibleUsers() > MAX_REPLAY_BYTES) {
-                emitPending();
+            if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
+                if (overflow == null) {
+                    overflow = new CodexPendingRow();
+                }
+                overflow.store(pending);
+                pending = null;
+            } else {
+                clearOverflow();
             }
         }
 
-        private long trimVisibleUsers() {
+        private long replayBytesAfterTrimming() {
             long base = retainedOutsideWindow();
             long available = MAX_REPLAY_BYTES - base;
             while (!visibleUsers.isEmpty() && (visibleUsers.size() > VISIBLE_USER_ROW_WINDOW
@@ -1841,8 +1920,9 @@ public class HistoryMessageInjector {
             return size;
         }
 
+        // Index bookkeeping must not change how a tool call is replayed compared with an uncached scan.
         long retainedBytes() {
-            return trimVisibleUsers();
+            return replayBytesAfterTrimming() + steerIdBytes + indexedSteerBytes;
         }
 
         private long retainedReplayBytes() {
@@ -1856,9 +1936,10 @@ public class HistoryMessageInjector {
                 bytes += this.execContinuation.retainedBytes();
             }
             for (var process : this.processCalls.entrySet()) {
-                bytes += 3L * (process.getKey().length() + process.getValue().toolId().length()
-                        + process.getValue().metadata().toString().length()
-                        + (process.getValue().command() == null ? 0 : process.getValue().command().length()));
+                var value = process.getValue();
+                bytes += CodexReplaySize.json(value.metadata())
+                        + 3L * (process.getKey().length() + value.toolId().length()
+                        + (value.command() == null ? 0 : value.command().length()));
             }
             for (String callId : this.shellCalls.keySet()) {
                 bytes += 3L * callId.length();
@@ -1892,8 +1973,7 @@ public class HistoryMessageInjector {
                 this.execContinuation = null;
                 // A record stashed while the wrapper was open follows the wrapper's own
                 // cards, matching its position in the transcript and the paged index.
-                JsonObject stashed = this.pending;
-                this.pending = null;
+                JsonObject stashed = takePending();
                 pendingKnown.forEach(this::acceptConverted);
                 this.acceptConverted(stashed);
             }
@@ -1901,6 +1981,7 @@ public class HistoryMessageInjector {
         }
 
         private void emitPending() {
+            restorePending();
             if (pending == null) {
                 return;
             }
@@ -1915,9 +1996,7 @@ public class HistoryMessageInjector {
                 if (text != null && pendingUserBytes <= MAX_REPLAY_BYTES) {
                     String turn = getStringProperty(raw, "codexTurnId");
                     String steerId = getStringProperty(raw, "steerId");
-                    long bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-                            + (turn == null ? 0 : turn.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
-                            + (steerId == null ? 0 : steerId.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+                    long bytes = CodexReplaySize.utf8(text) + CodexReplaySize.utf8(turn) + CodexReplaySize.utf8(steerId);
                     visibleUsers.addLast(new VisibleUser(text, turn, steerId, bytes));
                     visibleUserBytes += bytes;
                 }
@@ -1926,7 +2005,7 @@ public class HistoryMessageInjector {
             pending = null;
             pendingUserBytes = 0;
             if (rememberUser && !visibleUsers.isEmpty()) {
-                trimVisibleUsers();
+                replayBytesAfterTrimming();
             }
         }
     }
@@ -1980,7 +2059,8 @@ public class HistoryMessageInjector {
                 return false;
             }
         }
-        return normalizeDuplicateUserContent(previousContent).equals(normalizeDuplicateUserContent(incomingContent));
+        return java.util.Objects.equals(previousContent, incomingContent)
+                || normalizeDuplicateUserContent(previousContent).equals(normalizeDuplicateUserContent(incomingContent));
     }
 
     private static JsonObject preferRicherUserMessage(JsonObject previous, JsonObject incoming) {
@@ -1990,6 +2070,9 @@ public class HistoryMessageInjector {
     private static String normalizeDuplicateUserContent(String content) {
         if (content == null) {
             return "";
+        }
+        if (!content.contains("<image") && !content.contains("</image>")) {
+            return content.trim();
         }
         return content
             .replaceAll("(?m)^<image[^\\r\\n]*>\\R?", "")

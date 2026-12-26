@@ -13,7 +13,7 @@ import type { QueueBackup } from './queueRecoveryBridge';
  * Delivery state of a queued row.
  * - `queued` waits for the idle dispatcher (absent means `queued`).
  * - `steering` is already injected into the live turn and waits for a receipt.
- * - `steered` was confirmed as inserted into the live turn.
+ * - `steered` is a legacy status. A confirmed fold now removes the queue row.
  * - `steered-unconfirmed` was sent, but the CLI never confirmed the insertion.
  * - `steered-failed` was authoritatively not delivered; it never auto-sends.
  *
@@ -118,15 +118,6 @@ export interface UseMessageQueueReturn {
   /** Mark a row as injected into the live turn and waiting for a receipt */
   markSteering: (id: string, attemptId?: string) => void;
   /**
-   * Settle a row as confirmed inserted into the live turn; it never auto-sends.
-   *
-   * The row stays visible so the user can see that this queued message was
-   * inserted. Both Claude and Codex now mark the inserted row in the
-   * transcript itself, so a confirmed fold drops the queue row instead;
-   * see `removeSteeredRow`.
-   */
-  markSteered: (id: string) => void;
-  /**
    * Settle a row as sent but not confirmed (TTL or turn-end backstop).
    *
    * The CLI may still hold the message, so the row must not claim it was
@@ -143,13 +134,7 @@ export interface UseMessageQueueReturn {
    * silently looking like an untouched message.
    */
   markSteeredRejected: (id: string, reason?: string) => void;
-  /**
-   * Drop a settled row from the queue entirely.
-   *
-   * Providers that confirm an insertion in the transcript itself (Claude) do
-   * not need the queue row any more: the message lives in the conversation and
-   * carries its own badge there.
-   */
+  /** A confirmed insertion is represented only by its transcript row. */
   removeSteeredRow: (id: string) => void;
   /**
    * Turn a `steered-failed` row back into `queued` in place (same id, quotes
@@ -546,17 +531,6 @@ export function useMessageQueue({
   }, [peekQueuedMessage, setStatus]);
 
   /**
-   * Confirmed inserted: a fold receipt settled it.
-   *
-   * The row stays in the queue and shows "Inserted into this turn". Dropping it
-   * silently left the user with no terminal marker for that message: the
-   * queue shrank and nothing said what happened to it. The steer layer keeps
-   * its own backup for a late authoritative `undelivered`, which can re-insert
-   * the row if delivery turns out to have failed after all.
-   */
-  const markSteered = useCallback((id: string) => setStatus(id, 'steered'), [setStatus]);
-
-  /**
    * Sent but not confirmed: the TTL or the turn-end backstop settled it.
    *
    * The CLI may still be holding the message, so this is deliberately NOT the
@@ -596,12 +570,7 @@ export function useMessageQueue({
     if (changed) commitQueue(next);
   }, [commitQueue]);
 
-  /**
-   * Drop a settled row from the queue entirely.
-   *
-   * This is the settled-row counterpart of `markSteered`: the message is
-   * already in the conversation, so the queue has nothing left to show.
-   */
+  /** A confirmed insertion is represented only by its transcript row. */
   const removeSteeredRow = useCallback((id: string) => {
     commitQueue(queueRef.current.filter(item => item.id !== id));
   }, [commitQueue]);
@@ -748,7 +717,6 @@ export function useMessageQueue({
     clearQueue,
     reorder,
     markSteering,
-    markSteered,
     markSteeredUnconfirmed,
     markSteeredFailed,
     markSteeredRejected,

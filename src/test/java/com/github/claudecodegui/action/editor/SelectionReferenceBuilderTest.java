@@ -73,11 +73,11 @@ public class SelectionReferenceBuilderTest {
     }
 
     @Test
-    public void blankSelectionSkipsDocumentLookup() {
+    public void emptySelectionSkipsDocumentLookup() {
         SelectionModel selectionModel = (SelectionModel) Proxy.newProxyInstance(
                 SelectionModel.class.getClassLoader(),
                 new Class[]{SelectionModel.class},
-                new SelectionModelHandler("   ", SELECTION_START_OFFSET, SELECTION_END_OFFSET)
+                new SelectionModelHandler("", SELECTION_START_OFFSET, SELECTION_END_OFFSET)
         );
         Editor editor = (Editor) Proxy.newProxyInstance(
                 Editor.class.getClassLoader(),
@@ -97,6 +97,11 @@ public class SelectionReferenceBuilderTest {
 
         Assert.assertFalse(result.isSuccess());
         Assert.assertEquals("send.selectCodeFirst", result.getMessageKey());
+    }
+
+    @Test
+    public void whitespaceOnlyRangeIsRejectedWithoutCopying() {
+        Assert.assertFalse(builder.build(createEditor("　 ", 1, 1), createFile("Foo.java")).isSuccess());
     }
 
     @Test
@@ -145,7 +150,7 @@ public class SelectionReferenceBuilderTest {
         Document document = (Document) Proxy.newProxyInstance(
                 Document.class.getClassLoader(),
                 new Class[]{Document.class},
-                new DocumentHandler(startLineNumber - 1, endLineNumber - 1, SELECTION_START_OFFSET, SELECTION_END_OFFSET)
+                new DocumentHandler(selectedText, startLineNumber - 1, endLineNumber - 1, SELECTION_START_OFFSET, SELECTION_END_OFFSET)
         );
         return (Editor) Proxy.newProxyInstance(
                 Editor.class.getClassLoader(),
@@ -222,7 +227,10 @@ public class SelectionReferenceBuilderTest {
         public Object invoke(Object proxy, Method method, Object[] args) {
             String name = method.getName();
             if ("getSelectedText".equals(name)) {
-                return selectedText;
+                throw new AssertionError("References must not copy the selected text");
+            }
+            if ("hasSelection".equals(name)) {
+                return selectedText != null && !selectedText.isEmpty();
             }
             if ("getSelectionStart".equals(name)) {
                 return startOffset;
@@ -249,7 +257,10 @@ public class SelectionReferenceBuilderTest {
         private final int startOffset;
         private final int endOffset;
 
-        private DocumentHandler(int startLineNumber, int endLineNumber, int startOffset, int endOffset) {
+        private final String text;
+
+        private DocumentHandler(String text, int startLineNumber, int endLineNumber, int startOffset, int endOffset) {
+            this.text = text;
             this.startLineNumber = startLineNumber;
             this.endLineNumber = endLineNumber;
             this.startOffset = startOffset;
@@ -259,6 +270,9 @@ public class SelectionReferenceBuilderTest {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) {
             String name = method.getName();
+            if ("getCharsSequence".equals(name)) {
+                return " ".repeat(startOffset) + text + " ".repeat(endOffset);
+            }
             if ("getLineNumber".equals(name)) {
                 int offset = (Integer) args[0];
                 if (offset == startOffset) {

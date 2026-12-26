@@ -58,13 +58,16 @@ final class CodexHistoryPageIndex implements AutoCloseable {
         Path source = reader.resolveSessionFile(sessionId);
         Snapshot snapshot = Snapshot.read(source);
         Entry entry = this.entries.get(source);
-        // The ID ledger can grow after the rollout. Old spooled rows then need reclassification,
-        // even when only an unrelated question has been appended to the source.
+        // Rebuild only if a changed ledger could reclassify a row already in the spool.
         String threadId = entry != null && entry.metadata.threadId != null ? entry.metadata.threadId : sessionId;
         Snapshot ledger = Snapshot.readLedger(threadId);
         if (entry != null && !Objects.equals(entry.ledger, ledger)) {
-            remove(source);
-            entry = null;
+            if (entry.accumulator.reconcileLedger(threadId) && entry.accumulator.retainedBytes() <= maxBytes) {
+                entry.ledger = ledger;
+            } else {
+                remove(source);
+                entry = null;
+            }
         }
         // Windows replacement can preserve all exposed metadata, so a cache hit still needs content validation.
         // A null snapshot means a half-initialized entry; skip validation and let the indexing branch fill it.
@@ -79,6 +82,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
                 remove(entries.keySet().iterator().next());
             }
             entry = new Entry();
+            entry.accumulator.beginIndex(sessionId);
             entry.ledger = ledger;
             entries.put(source, entry);
         }
@@ -91,7 +95,6 @@ final class CodexHistoryPageIndex implements AutoCloseable {
             if (entry.snapshot == null || !entry.snapshot.equals(snapshot)) {
                 indexingStarted = true;
                 Entry target = entry;
-                target.accumulator.refreshSteerIds(sessionId);
                 Entry.SourceCapture capture = entry.new SourceCapture(snapshot, active);
                 parsed = reader.forEachSessionMessage(sessionId, source, start, snapshot.size, active, raw -> {
                     HistoryMessageInjector.extractSessionMeta(raw, target.metadata);
@@ -416,7 +419,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
 
         @Override
         public void close() throws IOException {
-            try {
+            try (accumulator) {
                 spool.close();
             } finally {
                 Files.deleteIfExists(spoolPath);

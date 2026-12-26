@@ -1,3 +1,37 @@
+##### **2026年12月25日（v0.7.3）**
+
+English:
+
+✨ Features
+- **Send a queued message into a running Codex turn** (#2216). The conversation shows confirmed insertions. If delivery is uncertain, you can decide whether to retry from the queue.
+- **Use the floating toolbar on selected code** (#2224) to send a reference to chat or the terminal.
+- **Show local dates on messages and compaction summaries** (#2201), including restored conversations. You can also choose to expand tool groups by default (#2220).
+
+🔧 Improvements
+- **Resize the chat panel more smoothly** with fewer redundant redraws. Long Codex conversations can reuse the history index when a new insertion arrives.
+- **Recover a frozen Windows chat tab** while keeping the active session. If your draft arrives after you start typing, you can add it to your input or discard it.
+
+🐛 Fixes
+- **Protect MCP server edits across windows** (#2207). Changing a server address or command now requires a fresh configuration if another window edited that server.
+- **Keep Claude approvals tied to their original turn** (#2219) and restore plan mode if approval is interrupted while permissions are changing.
+- **Keep large Codex prompts intact** when loading older conversations. OpenCode now displays reasoning and failed tools correctly (#2228), and Gemini usage checks avoid repeated sign-in prompts.
+
+中文：
+
+✨ 新功能
+- **在 Codex 回复过程中插入排队消息**（#2216）。已确认插入的消息会在对话中标记。投递结果不确定时，可以在队列中决定是否重试。
+- **选中代码后使用浮动工具栏**（#2224），将代码引用发送到聊天窗口或终端。
+- **消息与压缩摘要显示本地日期**（#2201），恢复历史会话后也能查看。工具分组支持默认展开（#2220）。
+
+🔧 优化
+- **调整聊天面板大小时减少重复重绘**。Codex 长会话收到新的插队消息时，可以复用历史索引。
+- **恢复 Windows 上卡住的聊天标签页**，保留当前会话。如果恢复的草稿在开始输入后才到达，可以选择追加到当前输入或丢弃。
+
+🐛 修复
+- **保护多个窗口中的 MCP 配置修改**（#2207）。修改地址或命令时，如果其他窗口已经编辑过该服务，需要先刷新配置。
+- **Claude 审批与原任务保持关联**（#2219）。切换权限期间取消审批时，恢复计划模式。
+- **加载旧版 Codex 历史时避免重复显示大段输入**。修正 OpenCode 的推理内容和工具失败状态（#2228），减少查看 Gemini 用量时重复弹出的登录提示。
+
 ##### **2026年12月22日（v0.7.2）**
 
 English:
