@@ -1296,18 +1296,36 @@ export class CodexAppServerService extends EventEmitter {
   // Launch-config rebuild at idle boundaries (2.4 / 4.6)
   // ==========================================================================
 
+  // The child captures its environment before the initialization handshake.
+  // Never replace its factory or publish another route until it can be retired.
+  canChangeRoute() {
+    return !this.busy && !this.queue.length && !this.startupInFlight
+      && !this.bootstrapInFlight && !this.threadResumes.size
+      && !['starting', 'initializing', 'draining'].includes(this.state);
+  }
+
   /**
    * Record new launch inputs. A fingerprint change rebuilds the child at the
    * next idle boundary (queue empty, no active turn, no bootstrap), then
    * cold-resumes the root thread. Ordinary model/effort changes never reach
    * here — they travel through turn settings.
    */
-  notifyLaunchConfigChange(launchOptions, fingerprint) {
-    if (this.runtimeFingerprint && this.runtimeFingerprint === fingerprint) {
+  notifyLaunchConfigChange(launchOptions, fingerprint, { routeChanged = false } = {}) {
+    if (routeChanged && !this.canChangeRoute()) {
+      throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
+    }
+    if (!routeChanged && this.runtimeFingerprint && this.runtimeFingerprint === fingerprint) {
       return { rebuild: 'none' };
     }
     this.runtimeFingerprint = fingerprint;
     this.launchOptions = launchOptions ?? this.launchOptions;
+    if (routeChanged && this.desiredSettings) {
+      delete this.desiredSettings.model;
+      if (this.desiredSettings.collaborationMode?.settings) {
+        delete this.desiredSettings.collaborationMode.settings.model;
+      }
+      this.settingsRevision += 1;
+    }
     this.pendingRebuild = true;
     const idle = !this.busy && this.queue.length === 0 && !this.bootstrapInFlight
       && this.state === 'ready';
