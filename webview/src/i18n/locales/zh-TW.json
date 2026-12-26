@@ -1560,6 +1560,12 @@
     "codexDeliveryUnconfirmed": "Codex 尚未確認收到你的選擇（{{error}}）。它可能仍會生效，請不要重複作答；如果對話沒有繼續，請點擊停止後重新傳送。"
   },
   "askUserQuestion": {
+    "codexTitle": "Codex 有一些問題想問你",
+    "dshTitle": "DeepSeek Harness 有一些問題想問你",
+    "grokTitle": "Grok 有一些問題想問你",
+    "planDetail": "計畫內容",
+    "loading": "正在載入問題...",
+    "invalidFormat": "問題資料格式不支援，請取消後重試。",
     "ompTitle": "OMP 有一些問題想問你",
     "title": "Claude 有一些問題想問你",
     "progress": "問題 {{current}} / {{total}}",

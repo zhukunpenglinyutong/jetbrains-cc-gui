@@ -1974,6 +1974,12 @@
     "codexDeliveryUnconfirmed": "Codex has not confirmed your choice yet ({{error}}). It may still take effect, so do not answer again; if the conversation does not continue, click Stop and send your message again."
   },
   "askUserQuestion": {
+    "codexTitle": "Codex has some questions for you",
+    "dshTitle": "DeepSeek Harness has some questions for you",
+    "grokTitle": "Grok has some questions for you",
+    "planDetail": "Plan details",
+    "loading": "Loading questions...",
+    "invalidFormat": "Unsupported question format. Please cancel and try again.",
     "ompTitle": "OMP has some questions for you",
     "title": "Claude has some questions for you",
     "progress": "Question {{current}} / {{total}}",

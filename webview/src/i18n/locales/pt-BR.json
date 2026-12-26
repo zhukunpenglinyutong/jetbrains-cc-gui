@@ -1674,6 +1674,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "O Codex tem algumas perguntas para você",
+    "dshTitle": "O DeepSeek Harness tem algumas perguntas para você",
+    "grokTitle": "O Grok tem algumas perguntas para você",
+    "planDetail": "Detalhes do plano",
+    "loading": "Carregando perguntas...",
+    "invalidFormat": "Formato de pergunta não suportado. Cancele e tente novamente.",
     "ompTitle": "O OMP tem algumas perguntas para você",
     "title": "Claude tem algumas perguntas para você",
     "progress": "Pergunta {{current}} / {{total}}",

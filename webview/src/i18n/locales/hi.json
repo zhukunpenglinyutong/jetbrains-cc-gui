@@ -1536,6 +1536,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex के पास आपके लिए कुछ प्रश्न हैं",
+    "dshTitle": "DeepSeek Harness के पास आपके लिए कुछ प्रश्न हैं",
+    "grokTitle": "Grok के पास आपके लिए कुछ प्रश्न हैं",
+    "planDetail": "योजना विवरण",
+    "loading": "प्रश्न लोड हो रहे हैं...",
+    "invalidFormat": "असमर्थित प्रश्न प्रारूप। कृपया रद्द करें और पुनः प्रयास करें।",
     "ompTitle": "OMP के पास आपके लिए कुछ प्रश्न हैं",
     "title": "Claude के पास आपके लिए कुछ प्रश्न हैं",
     "progress": "प्रश्न {{current}} / {{total}}",
