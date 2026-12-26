@@ -2054,6 +2054,23 @@ test('after a disconnect the next send resumes the thread without resending task
   }
 });
 
+test('reset during a route rebuild does not restart a released runtime', async () => {
+  const { service } = makeService({ scenario: 'early-notification' });
+  try {
+    await service.ensureRuntime();
+    const generation = service.runtimeGeneration;
+    const change = service.notifyLaunchConfigChange({}, 'replacement', { routeChanged: true });
+    assert.equal(change.rebuild, 'immediate');
+    await service.resetRuntime();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(service.runtimeGeneration, generation);
+    assert.equal(service.state, 'stopped');
+    assert.equal(service.client, null);
+  } finally {
+    await service.resetRuntime();
+  }
+});
+
 test('launch-config change rebuilds at the idle boundary and cold-resumes', async () => {
   const { service, events } = makeService({ scenario: 'early-notification' });
   try {
