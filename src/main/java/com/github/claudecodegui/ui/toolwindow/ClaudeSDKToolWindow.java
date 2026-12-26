@@ -5,6 +5,7 @@ import com.github.claudecodegui.settings.TabStateService;
 import com.github.claudecodegui.startup.BridgePreloader;
 import com.github.claudecodegui.ui.ErrorPanelBuilder;
 import com.github.claudecodegui.ui.detached.DetachedWindowManager;
+import com.github.claudecodegui.ui.editor.SelectionFloatingToolbarController;
 import com.github.claudecodegui.util.JcefClassAvailability;
 import com.github.claudecodegui.util.JcefMissingGuidance;
 import com.github.claudecodegui.util.PlatformUtils;
@@ -14,6 +15,7 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.DumbAwareAction;
+import com.intellij.openapi.project.DumbAwareToggleAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.SystemInfo;
 import com.intellij.openapi.wm.ToolWindow;
@@ -366,6 +368,22 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
 
         com.intellij.openapi.actionSystem.DefaultActionGroup gearActions =
                 new com.intellij.openapi.actionSystem.DefaultActionGroup();
+        gearActions.add(new DumbAwareToggleAction(ClaudeCodeGuiBundle.message("floatingToolbar.show.text")) {
+            @Override
+            public @NotNull ActionUpdateThread getActionUpdateThread() {
+                return ActionUpdateThread.EDT;
+            }
+
+            @Override
+            public boolean isSelected(@NotNull AnActionEvent event) {
+                return project.getService(SelectionFloatingToolbarController.class).isEnabled();
+            }
+
+            @Override
+            public void setSelected(@NotNull AnActionEvent event, boolean state) {
+                project.getService(SelectionFloatingToolbarController.class).setEnabled(state);
+            }
+        });
         if (renameTabAction != null) {
             gearActions.add(renameTabAction);
         }

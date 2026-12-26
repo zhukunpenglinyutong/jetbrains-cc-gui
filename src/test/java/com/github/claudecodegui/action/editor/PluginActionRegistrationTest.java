@@ -85,6 +85,25 @@ public class PluginActionRegistrationTest {
         Assert.assertEquals("/icons/cc-gui-icon.svg", saveAsTemplateAction.icon);
     }
 
+    @Test
+    public void selectionFloatingToolbarStartupActivityIsRegistered() throws Exception {
+        Document document = DocumentBuilderFactory.newInstance()
+                .newDocumentBuilder()
+                .parse(new File("src/main/resources/META-INF/plugin.xml"));
+
+        NodeList activities = document.getElementsByTagName("postStartupActivity");
+        boolean registered = false;
+        for (int i = 0; i < activities.getLength(); i++) {
+            Element activity = (Element) activities.item(i);
+            if ("com.github.claudecodegui.startup.SelectionFloatingToolbarInitializer"
+                    .equals(activity.getAttribute("implementation"))) {
+                registered = true;
+                break;
+            }
+        }
+        Assert.assertTrue("SelectionFloatingToolbarInitializer must be registered as postStartupActivity", registered);
+    }
+
     private static Set<String> getActionGroupIds(String actionId) throws Exception {
         return getActionRegistration(actionId).getGroupIds();
     }
