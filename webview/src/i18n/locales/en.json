@@ -748,6 +748,12 @@
         "autoSummary": "Follows the current chat CLI · currently {{provider}}",
         "autoUnavailable": "No CLI is available right now. Switch to Manual to pick one."
       },
+      "toolActivityExpanded": {
+        "label": "Expand tool groups by default",
+        "enabled": "On",
+        "disabled": "Off",
+        "hint": "Applies to every CLI. When enabled, command, search, file-read, screenshot and batch file-edit groups start expanded in every message, including restored history, instead of only the latest group staying open. The collapse options below still take precedence for their group type. Manual expand or collapse choices also take precedence. Inline diffs stay controlled by 'Expand diffs by default'."
+      },
       "bashGroupCollapsed": {
         "label": "Collapse tool summaries by default",
         "hint": "Applies to every CLI. When off, the latest group stays open until the next one starts. Manual choices take precedence.",
