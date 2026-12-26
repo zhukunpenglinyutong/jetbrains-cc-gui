@@ -82,6 +82,13 @@ test('buildOmpArgs omits --resume for an empty or unsafe session id', () => {
   }
 });
 
+test('OMP rejects line breaks in session stats without losing the reply', async () => {
+  const { events } = await runTurn([
+    { respond: null }, { emit: { type: 'agent_start' } }, { emit: textDelta('hi') }, { emit: DONE },
+  ], { script: { get_session_stats: [{ respond: { sessionId: 'bad\r\n' } }] } });
+  assert.deepEqual(events, [['content', 'hi']]);
+});
+
 test('a turn streams the session id, thinking, text and per-step usage', async () => {
   const { result, events, received } = await runTurn([
     { respond: null },

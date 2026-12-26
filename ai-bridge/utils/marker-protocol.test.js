@@ -5,6 +5,7 @@ import {
   emitSessionId,
   emitToolUseMessage,
   isNonEmptySessionId,
+  rejectInvalidResume,
   safePromptArg,
 } from './marker-protocol.js';
 
@@ -73,6 +74,23 @@ test('isNonEmptySessionId rejects CR and LF characters before trimming', () => {
 
   for (const valid of ['sess_ok', ' sess_ok ', '299cd332-7948-4a22-b015-e3dffd1bb939', 'dsh:abc']) {
     assert.equal(isNonEmptySessionId(valid), true, `expected accept for ${JSON.stringify(valid)}`);
+  }
+});
+
+test('fresh and valid sends proceed, but malformed resumes fail without echoing the ID', (t) => {
+  const lines = [];
+  t.mock.method(console, 'log', line => lines.push(line));
+  for (const id of [null, undefined, '', ' \t ', ' sess_ok ']) {
+    assert.equal(rejectInvalidResume(id), null);
+  }
+  assert.deepEqual(lines, []);
+  for (const id of ['\r', '\n', 'private\n', '\rprivate', 'private/path', 42]) {
+    lines.length = 0;
+    assert.equal(rejectInvalidResume(id).outcome, 'error');
+    assert.deepEqual(lines.map(line => line.split(' ')[0]), [
+      '[MESSAGE_START]', '[STREAM_START]', '[SEND_ERROR]', '[STREAM_END]', '[MESSAGE_END]',
+    ]);
+    assert.ok(!lines.join('').includes('private'));
   }
 });
 

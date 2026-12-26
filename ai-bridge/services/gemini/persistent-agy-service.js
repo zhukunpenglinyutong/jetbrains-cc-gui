@@ -24,6 +24,7 @@ import {
   readStoredToolResultsSince,
   readTurnCompactionCheckpoint,
   readTurnStoredSnapshot,
+  rejectInvalidGeminiResume,
   resolveIdleReapMinutes,
   sendMessage as sendPrintMessage,
   thinkingEnabled,
@@ -528,6 +529,9 @@ export async function sendMessagePersistent(
     return { outcome: 'error', error: text };
   }
 
+  const rejection = rejectInvalidGeminiResume(params.sessionId);
+  if (rejection) return rejection;
+
   let runtime = null;
   let streamStarted = false;
   let turnHandler = null;
@@ -830,7 +834,8 @@ export async function sendMessagePersistent(
  */
 export async function setPermissionModePersistent(params = {}) {
   const targetMode = normalizePermissionMode(params?.permissionMode);
-  const sessionId = typeof params?.sessionId === 'string' ? params.sessionId.trim() : '';
+  const sessionId = normalizeConversationId(params?.sessionId);
+  if (params?.sessionId && !sessionId) return 'not-applied';
   const epoch = String(params?.runtimeSessionEpoch || params?.epoch || '').trim();
 
   if (!sessionId && !epoch) return 'not-applied';
