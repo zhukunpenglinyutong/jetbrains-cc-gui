@@ -663,7 +663,8 @@ export function useMessageSender({
     item: QueuedMessage,
     opts: SteerMessageOptions,
   ): MessageDispatchResult => {
-    if (isTabRecoveryPending(tabRecoveryApplied)) return 'blocked';
+    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()
+      || (currentProvider === 'codex' && isCodexModelSwitchPending())) return 'blocked';
     // The input pruned these once the message left it; restore before the
     // tokens are expanded or the quote text becomes an empty string (R2-4).
     restoreQuotes(item.quotes);

@@ -552,3 +552,19 @@ it('preserves the backend empty session id for an anonymous first send', async (
   expect(result.current.supplierId).toBe('b');
   expect(isCodexModelSwitchPending()).toBe(false);
 });
+
+it('lets native login replace an unavailable binding without forwarding its model', async () => {
+  window.onModelConfirmed = vi.fn();
+  queueCodexModelRestore('flash', 'deleted');
+  const { result } = renderHook(() => useSessionSuppliers('codex', false));
+  await waitFor(() => expect(bridge).toHaveBeenCalledOnce());
+  const login = { id: '__codex_cli_login__', name: 'Login', available: true };
+  reply({ suppliers: [...suppliers, login], modelId: 'old' });
+  act(() => { void result.current.selectSupplier(login.id); });
+  expect(bridge.mock.lastCall![0]).toBe('set_session_supplier');
+  expect(JSON.parse(bridge.mock.lastCall![1])).not.toHaveProperty('modelId');
+  expect(JSON.parse(bridge.mock.lastCall![1]).resolveNativeModel).toBe(true);
+  reply({ supplierId: login.id, activeSupplierId: login.id, modelId: 'native' });
+  expect(isCodexModelSwitchPending()).toBe(false);
+  expect(window.onModelConfirmed).toHaveBeenCalledWith('native', 'codex');
+});

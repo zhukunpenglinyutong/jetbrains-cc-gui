@@ -1,3 +1,4 @@
+import { SPECIAL_PROVIDER_IDS } from '../types/provider';
 import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { bindSideQuestionSession } from '../utils/sideQuestionStore';
@@ -76,7 +77,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const responseTimer = useRef<number | undefined>(undefined);
   const snapshotRef = useRef<SupplierSnapshot | null>(null);
   const pendingRef = useRef(false);
-  const boundSelection = useRef<{ supplierId: string; modelId: string } | null>(null);
+  const boundSelection = useRef<{ supplierId: string; modelId?: string } | null>(null);
   const refreshAfterPending = useRef(false);
   const previousBusy = useRef(busy);
   const retryTimer = useRef<number | undefined>(undefined);
@@ -114,7 +115,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     const syncModel = provider === 'codex' && isCodexModelSwitchPending();
     const restore = getCodexModelRestore();
     if (syncModel && supplierId !== undefined && !restore) return Promise.resolve(false);
-    if (provider === 'codex' && supplierId && modelId) {
+    if (provider === 'codex' && supplierId && (modelId || restore)) {
       boundSelection.current = { supplierId, modelId };
       if (!syncModel) setCodexModelSwitchPending(true);
     }
@@ -131,6 +132,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     const sent = sendBridgeEvent(supplierId === undefined ? 'get_session_suppliers' : 'set_session_supplier', JSON.stringify({
       provider, requestId, supplierId, thinkingEnabled, modelId, restoreModel: restoreModel || undefined,
       syncModel: (syncModel && !supplierId) || undefined,
+      resolveNativeModel: (provider === 'codex' && supplierId === SPECIAL_PROVIDER_IDS.CODEX_CLI_LOGIN && !!restore) || undefined,
       sessionId: supplierId === undefined ? currentSessionId : snapshotRef.current?.sessionId ?? null,
       bindingToken: selectionBinding.current,
     }));
@@ -208,24 +210,26 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       if (restoring && !boundSelection.current) {
         // A restored tab may explicitly override the model's default supplier.
         const target = reply.explicitSupplier ? reply.supplierId : restoring.supplierId;
+        const restoredModel = reply.explicitSupplier && target === SPECIAL_PROVIDER_IDS.CODEX_CLI_LOGIN
+          ? reply.modelId : restoring.modelId;
         const available = reply.bindingToken && target && !reply.busy
           && reply.suppliers?.some(entry => entry.id === target && entry.available);
-        if (!available || reply.supplierId !== target || reply.modelId !== restoring.modelId) {
+        if (!available || reply.supplierId !== target || reply.modelId !== restoredModel) {
           snapshotRef.current = reply;
           setSnapshot(reply);
           finishRequest(true);
           refreshAfterPending.current = false;
-          if (!target || !available) {
+          if (!target || !available || !restoredModel) {
             setError(true);
             return;
           }
-          void request(target, undefined, restoring.modelId, true);
+          void request(target, undefined, restoredModel, true);
           return;
         }
       }
       const selection = boundSelection.current;
       if (provider === 'codex' && isCodexModelSwitchPending()) {
-        const mismatchedSelection = selection && (reply.modelId !== selection.modelId
+        const mismatchedSelection = selection && ((selection.modelId !== undefined && reply.modelId !== selection.modelId)
           || reply.supplierId !== selection.supplierId || reply.bindingToken !== selectionBinding.current);
         if (!reply.modelId || !reply.bindingToken
           || !window.onModelConfirmed || mismatchedSelection) {
@@ -341,6 +345,10 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const selectSupplier = useCallback((supplierId: string, modelId?: string) => {
     const restore = provider === 'codex' ? getCodexModelRestore() : undefined;
     if (restore && !pendingRef.current && snapshotRef.current?.suppliers?.some(s => s.id === supplierId && s.available)) {
+      // Native login must resolve its own model. Do not send the unavailable supplier's alias.
+      if (supplierId === SPECIAL_PROVIDER_IDS.CODEX_CLI_LOGIN) {
+        return request(supplierId);
+      }
       // A deliberate replacement owns subsequent retries, including a lost acknowledgement.
       modelId ??= restore.modelId;
       queueCodexModelRestore(modelId, supplierId, false);

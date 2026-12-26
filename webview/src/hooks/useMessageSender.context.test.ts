@@ -74,6 +74,8 @@ describe('useMessageSender - /context command', () => {
       expect(result.current.executeMessage('direct')).toBe('blocked');
       expect(result.current.handleSubmit('hello')).toBe('blocked');
       expect(result.current.handleSubmit('/review')).toBe('blocked');
+      expect(result.current.steerMessage({ id: 'row', content: 'queued', queuedAt: 1 },
+        { steerId: 'pending-route' })).toBe('blocked');
       expect(window.sendToJava).not.toHaveBeenCalled();
     } finally {
       act(() => setCodexModelSwitchPending(false));

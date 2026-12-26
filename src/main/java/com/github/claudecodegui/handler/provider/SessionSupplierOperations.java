@@ -88,6 +88,15 @@ final class SessionSupplierOperations {
                         throw new SelectionException("This supplier is unavailable. Select a configured supplier.");
                     }
                     String modelId = request.has("modelId") ? validateModelSelection(request, engine, id, state) : null;
+                    if ("codex".equals(engine) && modelId == null && SessionSupplierCatalog.isNativeMode(id)
+                            && request.has("resolveNativeModel") && request.get("resolveNativeModel").getAsBoolean()) {
+                        Object configured = new com.github.claudecodegui.settings.CodexSettingsManager(gson)
+                                .readConfigToml().get("model");
+                        if (!(configured instanceof String name) || name.isBlank()) {
+                            throw new SelectionException("Choose a native model before switching to CLI login.");
+                        }
+                        modelId = name.trim();
+                    }
                     if (request.has("thinkingEnabled")) {
                         if (!"claude".equals(engine) || !request.get("thinkingEnabled").isJsonPrimitive()
                                 || !request.getAsJsonPrimitive("thinkingEnabled").isBoolean()) {
@@ -108,7 +117,7 @@ final class SessionSupplierOperations {
                     if (restoring && state.hasExplicitCodexSupplier() && !id.equals(state.getSupplierId(engine))) {
                         throw new SelectionException("Session supplier changed; refresh the supplier selection.");
                     }
-                    state.setSupplierId(engine, id, modelId == null || (restoring && state.hasExplicitCodexSupplier()));
+                    state.setSupplierId(engine, id, !request.has("modelId") || (restoring && state.hasExplicitCodexSupplier()));
                     if (modelId != null) {
                         state.setModelVerbatim(modelId);
                         context.setCurrentModel(modelId);
