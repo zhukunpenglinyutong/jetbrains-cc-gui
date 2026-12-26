@@ -103,6 +103,7 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
   // Use server data hook
   const {
     servers,
+    sourceToken,
     serverStatus,
     loading,
     statusLoading,
@@ -119,25 +120,6 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     cacheKeys,
     t,
     onLog: addLog,
-  });
-
-  // Use server management hook
-  const {
-    serverRefreshStates,
-    handleRefresh,
-    handleRefreshSingleServer,
-    handleToggleServer,
-  } = useServerManagement({
-    isCodexMode,
-    messagePrefix,
-    cacheKeys,
-    setServerTools,
-    loadServers,
-    loadServerStatus,
-    loadServerTools,
-    onLog: addLog,
-    onToast: addToast,
-    t,
   });
 
   // Use tools list update hook
@@ -184,16 +166,40 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     handleAddFromMarket,
     handleImportFromCopilot,
     handleImportServers,
+    syncPending,
+    retrySync,
+    toggleClaude,
     handleSaveServer,
     handleSelectPreset,
     handleCopyUrl,
     handleCopyConfig,
   } = useServerActions({
+    sourceToken,
     messagePrefix,
     isCodexMode,
     addToast,
     loadServers,
     closeDropdown,
+    t,
+  });
+
+  // Use server management hook
+  const {
+    serverRefreshStates,
+    handleRefresh,
+    handleRefreshSingleServer,
+    handleToggleServer,
+  } = useServerManagement({
+    isCodexMode,
+    messagePrefix,
+    cacheKeys,
+    toggleClaude,
+    setServerTools,
+    loadServers,
+    loadServerStatus,
+    loadServerTools,
+    onLog: addLog,
+    onToast: addToast,
     t,
   });
 
@@ -233,9 +239,13 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
 
   return (
     <div className="mcp-settings-section">
+      {syncPending && <div role="alert">
+        {t('mcp.syncPending')} <button type="button" onClick={() => void retrySync()}>{t('mcp.retrySync')}</button>
+      </div>}
       {/* Header */}
       <McpHeader
         t={t}
+        canAdd={!loading && !!sourceToken}
         logCount={refreshLogs.length}
         loading={loading}
         statusLoading={statusLoading}

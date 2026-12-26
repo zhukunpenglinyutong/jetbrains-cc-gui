@@ -261,3 +261,52 @@ test('parseOpenCodeEvent and dispatcher emit usage on step_finish events', () =>
   });
 });
 
+test('parseOpenCodeEvent classifies legacy reasoning/thinking delta events as thoughts', () => {
+  const cases = [
+    { type: 'reasoning_delta', delta: 'checking files' },
+    { type: 'thinking_delta', delta: 'step 1' },
+    { type: 'reasoning_text', text: 'step 2' },
+    { type: 'thinking_message', text: 'step 3' },
+  ];
+  for (const payload of cases) {
+    const event = parseOpenCodeEvent(JSON.stringify(payload));
+    assert.equal(event.kind, 'thought', `expected thought for ${payload.type}`);
+    assert.equal(event.data, payload.delta ?? payload.text);
+  }
+
+  // Positive control: standard text deltas remain visible text.
+  const textEvent = parseOpenCodeEvent(JSON.stringify({ type: 'text_delta', delta: 'hello' }));
+  assert.equal(textEvent.kind, 'text');
+  assert.equal(textEvent.data, 'hello');
+});
+
+test('dispatcher emits error toolResult for 1.x tool parts with status failed', () => {
+  const sink = recordingSink();
+  const dispatch = createOpenCodeEventDispatcher(sink);
+  dispatch(parseOpenCodeEvent(JSON.stringify({
+    type: 'tool_use',
+    sessionID: 'ses_x',
+    part: {
+      type: 'tool',
+      callID: 'call_failed_1',
+      tool: 'bash',
+      state: {
+        status: 'failed',
+        input: { command: 'false' },
+        error: 'exit status 1',
+      },
+    },
+  })));
+
+  const toolUses = sink.calls.filter(([type]) => type === 'toolUse');
+  const toolResults = sink.calls.filter(([type]) => type === 'toolResult');
+  assert.equal(toolUses.length, 1);
+  assert.equal(toolUses[0][1].id, 'call_failed_1');
+  assert.equal(toolResults.length, 1, 'failed 1.x tool part must emit toolResult');
+  assert.deepEqual(toolResults[0][1], {
+    toolUseId: 'call_failed_1',
+    content: 'exit status 1',
+    isError: true,
+  });
+});
+

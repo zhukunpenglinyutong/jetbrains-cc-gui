@@ -296,3 +296,19 @@ test('${VAR} in MCP servers is expanded from the settings.json inside CLAUDE_CON
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });
+
+test('project overrides respect both disable lists in the SDK and status views', async () => {
+  const cwd = path.join(tempHome, 'project').replaceAll('\\', '/');
+  writeConfig({
+    mcpServers: { a: { command: 'global' }, b: { command: 'other' } },
+    disabledMcpServers: ['a'],
+    projects: { [cwd]: {
+      mcpServers: { a: { command: 'local' }, c: { command: 'keep' } },
+      disabledMcpServers: ['b']
+    } }
+  });
+  assert.deepEqual(await loadMcpServersConfigAsRecord(cwd), { c: { command: 'keep' } });
+  const status = await loadAllMcpServersInfo(cwd);
+  assert.deepEqual(status.disabled.sort(), ['a', 'b']);
+  assert.deepEqual(status.enabled.map(item => item.name), ['c']);
+});

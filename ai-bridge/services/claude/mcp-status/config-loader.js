@@ -221,28 +221,14 @@ async function parseMcpConfig(cwd = null, projectTrusted = false) {
     }
   }
 
-  let mcpServers = {};
-  let disabledServers = new Set();
-
-  if (projectConfig) {
-    log('info', '[MCP Config] Using project-specific MCP configuration');
-
-    if (Object.keys(projectConfig.mcpServers || {}).length > 0) {
-      mcpServers = projectConfig.mcpServers;
-      disabledServers = new Set(projectConfig.disabledMcpServers || []);
-    } else {
-      log('info', '[MCP Config] Project has no MCP servers, using global config');
-      mcpServers = config.mcpServers || {};
-
-      const globalDisabled = config.disabledMcpServers || [];
-      const projectDisabled = projectConfig.disabledMcpServers || [];
-      disabledServers = new Set([...globalDisabled, ...projectDisabled]);
-    }
-  } else {
-    log('info', '[MCP Config] Using global MCP configuration');
-    mcpServers = config.mcpServers || {};
-    disabledServers = new Set(config.disabledMcpServers || []);
-  }
+  // A project override changes the definition. Both disable lists still apply to its id.
+  const disabledServers = new Set([
+    ...(config.disabledMcpServers || []),
+    ...(projectConfig?.disabledMcpServers || []),
+  ]);
+  let mcpServers = Object.keys(projectConfig?.mcpServers || {}).length > 0
+    ? projectConfig.mcpServers
+    : config.mcpServers || {};
 
   // Expand ${VAR} placeholders in server env values (e.g. from
   // .claude/settings.local.json) so spawned servers receive real values,
@@ -340,7 +326,7 @@ export async function loadAllMcpServersInfo(cwd = null, projectTrusted = false) 
         for (const [serverName, serverConfig] of Object.entries(globalParsed.mcpServers)) {
           if (processedNames.has(serverName)) continue; // Already covered by project config, skip
           processedNames.add(serverName);
-          classifyServer(serverName, serverConfig, globalParsed.disabledServers, result);
+          classifyServer(serverName, serverConfig, disabledServers, result);
         }
       }
     }

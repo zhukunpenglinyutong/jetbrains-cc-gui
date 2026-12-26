@@ -27,7 +27,7 @@ export interface McpDialogsProps {
   onCloseMarketplaceDialog: () => void;
   showImportDialog: boolean;
   onCloseImportDialog: () => void;
-  onImportServers: (servers: McpServer[]) => void;
+  onImportServers: (servers: McpServer[]) => Promise<number>;
   showHelpDialog: boolean;
   onCloseHelpDialog: () => void;
   showConfirmDialog: boolean;

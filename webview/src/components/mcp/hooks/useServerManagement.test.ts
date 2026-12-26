@@ -33,6 +33,20 @@ afterEach(() => {
 });
 
 describe('useServerManagement tool cache invalidation', () => {
+  it('explains a global disable without sending an ineffective project toggle', () => {
+    const onToast = vi.fn();
+    const toggleClaude = vi.fn();
+    const hook = renderHook(() => useServerManagement({
+      isCodexMode: false, messagePrefix: '', cacheKeys, onToast, toggleClaude,
+      setServerTools: vi.fn(), loadServers: vi.fn(), loadServerStatus: vi.fn(),
+      loadServerTools: vi.fn(), onLog: vi.fn(), t: key => key,
+    }));
+    act(() => hook.result.current.handleToggleServer({ ...server, globalDisabled: true }, true));
+    expect(onToast).toHaveBeenCalledWith('mcp.globalEnableRequired', 'error');
+    expect(toggleClaude).not.toHaveBeenCalled();
+    expect(sendToJavaMock).not.toHaveBeenCalled();
+  });
+
   it('clears persisted tools whenever a server is toggled', () => {
     const setServerTools = vi.fn() as unknown as React.Dispatch<React.SetStateAction<ServerToolsState>>;
     const hook = renderHook(() => useServerManagement({

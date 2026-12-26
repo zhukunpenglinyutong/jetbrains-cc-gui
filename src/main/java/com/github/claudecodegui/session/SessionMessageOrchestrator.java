@@ -412,6 +412,9 @@ public class SessionMessageOrchestrator {
                     checkHistoryLoadCancellation(cancellation);
                     ClaudeSession.Message message = messageParser.parseServerMessage(msg);
                     if (message != null) {
+                        if ("codex".equals(requestedProvider)) {
+                            MessageParser.restoreFrontendTimestamp(message, msg);
+                        }
                         loadedMessages.add(message);
                     }
                 }

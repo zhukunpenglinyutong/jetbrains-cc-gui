@@ -2,12 +2,14 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { McpServer, McpServerSpec } from '../../types/mcp';
 
+const codexOptions = ['startup_timeout_sec', 'tool_timeout_sec', 'enabled_tools', 'disabled_tools'] as const;
+
 interface McpServerDialogProps {
   server?: McpServer | null;
   existingIds?: string[];
   currentProvider?: 'claude' | 'codex' | string;
   onClose: () => void;
-  onSave: (server: McpServer) => void;
+  onSave: (server: McpServer) => void | Promise<boolean>;
 }
 
 /**
@@ -17,7 +19,16 @@ interface McpServerDialogProps {
 export function McpServerDialog({ server, existingIds = [], currentProvider = 'claude', onClose, onSave }: McpServerDialogProps) {
   const { t } = useTranslation();
   const isCodexMode = currentProvider === 'codex';
-  const [saving, setSaving] = useState(false);
+  const [saveMode, setSaveMode] = useState<'edit' | 'locked' | null>(null);
+  const saving = saveMode !== null;
+  const generation = useRef(0);
+  const draftRevision = useRef(0);
+  const drafts = useRef(new Map<boolean, string>());
+  const close = () => {
+    generation.current++;
+    onClose();
+  };
+  const [editGlobal, setEditGlobal] = useState(false);
   const [jsonContent, setJsonContent] = useState('');
   const [parseError, setParseError] = useState('');
   const editorRef = useRef<HTMLTextAreaElement>(null);
@@ -86,6 +97,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
 
   // Handle input
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    draftRevision.current++;
     setJsonContent(e.target.value);
     setParseError('');
   };
@@ -93,6 +105,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
   // Handle Tab key
   const handleTab = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Tab') {
+      if (e.currentTarget.readOnly) return;
       e.preventDefault();
       const textarea = editorRef.current;
       if (!textarea) return;
@@ -101,6 +114,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
       const end = textarea.selectionEnd;
       const value = textarea.value;
 
+      draftRevision.current++;
       setJsonContent(value.substring(0, start) + '  ' + value.substring(end));
 
       setTimeout(() => {
@@ -120,62 +134,67 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
 
       const parsed = JSON.parse(cleanedContent);
       const servers: McpServer[] = [];
-
-      // mcpServers format
-      if (parsed.mcpServers && typeof parsed.mcpServers === 'object') {
-        for (const [id, config] of Object.entries(parsed.mcpServers)) {
-          // Check if ID already exists (except in edit mode)
-          if (!server && existingIds.includes(id)) {
-            setParseError(t('mcp.serverDialog.errors.idExists', { id }));
-            return null;
-          }
-
-          const serverConfig = config as any;
-          // Preserve all original fields, only set default type
-          const serverSpec = {
-            ...serverConfig,
-            type: serverConfig.type || (serverConfig.command ? 'stdio' : serverConfig.url ? 'http' : 'stdio'),
-          };
-          // Remove fields that don't belong to server spec
-          delete serverSpec.name;
-
-          const newServer: McpServer = {
-            id,
-            name: serverConfig.name || id,
-            server: serverSpec as McpServerSpec,
-            apps: {
-              claude: !isCodexMode,
-              codex: isCodexMode,
-              gemini: false,
-            },
-            enabled: true,
-          };
-          servers.push(newServer);
-        }
+      const entries: [string, McpServerSpec][] = parsed.mcpServers
+        ? Object.entries(parsed.mcpServers)
+        : [[server?.id ?? `server-${Date.now()}`, parsed]];
+      if (server && entries.length !== 1) {
+        setParseError(t('mcp.serverDialog.errors.unrecognizedFormat'));
+        return null;
       }
-      // Direct server config format
-      else if (parsed.command || parsed.url) {
-        const id = `server-${Date.now()}`;
-        // Preserve all original fields
-        const serverSpec = {
-          ...parsed,
-          type: parsed.type || (parsed.command ? 'stdio' : 'http'),
-        };
-        // Remove fields that don't belong to server spec
-        delete serverSpec.name;
 
-        const newServer: McpServer = {
+      for (const [id, config] of entries) {
+        if (id !== server?.id && existingIds.includes(id)) {
+          setParseError(t('mcp.serverDialog.errors.idExists', { id }));
+          return null;
+        }
+        if (!id.trim() || !config || typeof config !== 'object' || Array.isArray(config)
+          || (config.name !== undefined && typeof config.name !== 'string')
+          || (isCodexMode && config.headers !== undefined && config.http_headers !== undefined)
+          || (config.enabled !== undefined && typeof config.enabled !== 'boolean')) {
+          setParseError(t('mcp.serverDialog.errors.unrecognizedFormat'));
+          return null;
+        }
+        const hasCommand = typeof config.command === 'string' && Boolean(config.command.trim());
+        const hasUrl = typeof config.url === 'string' && Boolean(config.url.trim());
+        const invalidTools = isCodexMode && [config.enabled_tools, config.disabled_tools].some(value =>
+          value !== undefined && (!Array.isArray(value) || value.some(tool => typeof tool !== 'string' || !tool.trim())));
+        const invalidTimeout = isCodexMode && [config.startup_timeout_sec, config.tool_timeout_sec].some(value =>
+          value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0));
+        const invalidList = [config.args, config.env_vars].some(value => value !== undefined
+          && (!Array.isArray(value) || value.some(item => typeof item !== 'string')));
+        const invalidMap = [config.env, config.headers, config.http_headers, config.env_http_headers].some(value =>
+          value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value)
+            || Object.values(value).some(item => typeof item !== 'string')));
+        if (hasCommand === hasUrl || invalidTools || invalidTimeout || invalidMap || invalidList) {
+          setParseError(t('mcp.serverDialog.errors.unrecognizedFormat') + ' (' + id + ')');
+          return null;
+        }
+        const { name, enabled, ...spec } = config;
+        if (!isCodexMode && server?.globalDisabled && enabled === true && !editGlobal) {
+          setParseError(t('mcp.globalEnableRequired'));
+          return null;
+        }
+        if (!isCodexMode && name !== undefined) spec.name = name;
+        if (!server || isCodexMode) spec.type ??= spec.command ? 'stdio' : 'http';
+        const entry: McpServer = {
           id,
-          name: parsed.name || id,
-          server: serverSpec as McpServerSpec,
-          apps: {
-            claude: !isCodexMode,
-            codex: isCodexMode,
-            gemini: false,
-          },
-          enabled: true,
+          name: name || (server?.name !== server?.id && server?.name) || id,
+          server: spec,
+          apps: server?.apps ?? { claude: !isCodexMode, codex: isCodexMode, gemini: false },
+          enabled: enabled ?? (editGlobal ? !server?.globalDisabled : server?.enabled ?? true),
         };
-        servers.push(newServer);
+        if (isCodexMode) {
+          if (spec.headers !== undefined) {
+            spec.http_headers = spec.headers;
+            delete spec.headers;
+          }
+          for (const key of codexOptions) {
+            const value = spec[key];
+            if (value !== undefined) entry[key] = value;
+            delete spec[key];
+          }
+        }
+        servers.push(entry);
       }
 
       if (servers.length === 0) {
@@ -195,37 +214,53 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
     const servers = parseConfig();
     if (!servers) return;
 
-    setSaving(true);
+    const revision = draftRevision.current;
+    const batch = ++generation.current;
+    // Only an in-place edit can reuse the same dialog after a successful write.
+    setSaveMode(server && !server.shadowedGlobal && server.id === servers[0].id ? 'edit' : 'locked');
     try {
       // Save servers one by one
-      for (const srv of servers) {
-        onSave(srv);
+      for (const [index, srv] of servers.entries()) {
+        if (editGlobal) srv.editShadowedGlobal = true;
+        const saved = await onSave(srv);
+        if (generation.current !== batch || revision !== draftRevision.current) return;
+        if (saved === false) {
+          if (index > 0) {
+            const remaining = JSON.parse(jsonContent.split('\n')
+              .filter(line => !line.trim().startsWith('//')).join('\n')).mcpServers;
+            for (const saved of servers.slice(0, index)) delete remaining[saved.id];
+            setJsonContent(JSON.stringify({ mcpServers: remaining }, null, 2));
+          }
+          return;
+        }
       }
-      onClose();
+      close();
     } finally {
-      setSaving(false);
+      if (generation.current === batch) setSaveMode(null);
     }
   };
 
-  // Initialize edit mode
+  // Retire a batch when its dialog is replaced, including a same-name edit.
   useEffect(() => {
+    drafts.current.clear();
+    setEditGlobal(false);
+    setSaveMode(null);
     if (server) {
-      // Edit mode: convert to JSON format
-      const config: any = {
-        mcpServers: {
-          [server.id]: {
-            ...server.server,
-          },
-        },
-      };
-      setJsonContent(JSON.stringify(config, null, 2));
+      const config: McpServerSpec = { ...server.server, enabled: server.enabled ?? true };
+      if (isCodexMode) {
+        for (const key of codexOptions) {
+          if (server[key] !== undefined) config[key] = server[key];
+        }
+      }
+      setJsonContent(JSON.stringify({ mcpServers: { [server.id]: config } }, null, 2));
     }
-  }, [server]);
+    return () => { generation.current++; };
+  }, [server, isCodexMode]);
 
   // Close on overlay click
   const handleOverlayClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget) {
-      onClose();
+      close();
     }
   };
 
@@ -233,12 +268,29 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
     <div className="dialog-overlay" onClick={handleOverlayClick}>
       <div className="dialog mcp-server-dialog">
         <div className="dialog-header">
+          {server?.sourceScope && <label>
+            {t('mcp.source')} {server.shadowedGlobal ? <select disabled={saving} value={editGlobal ? 'global' : 'project'}
+              onChange={event => {
+                const global = event.target.value === 'global';
+                drafts.current.set(editGlobal, jsonContent);
+                setEditGlobal(global);
+                const config = global
+                  ? { ...server.shadowedGlobal, enabled: !server.globalDisabled }
+                  : { ...server.server, enabled: server.enabled ?? true };
+                setJsonContent(drafts.current.get(global) ?? JSON.stringify({ mcpServers: { [server.id]: config } }, null, 2));
+              }}>
+              <option value="project">{t('mcp.projectSource')}</option>
+              <option value="global">{t('mcp.globalSource')}</option>
+            </select> : t(server.sourceScope === 'project' ? 'mcp.projectSource' : 'mcp.globalSource')}
+            {server.globalDisabled && <span> {t('mcp.globalDisabled')}</span>}
+            {server.projectDisabled && <span> {t('mcp.projectDisabled')}</span>}
+          </label>}
           <h3>{server ? t('mcp.serverDialog.editTitle') : t('mcp.serverDialog.addTitle')}</h3>
           <div className="header-actions">
             <button className="mode-btn active">
               {t('mcp.serverDialog.rawConfig')}
             </button>
-            <button className="close-btn" onClick={onClose}>
+            <button className="close-btn" onClick={close}>
               <span className="codicon codicon-close"></span>
             </button>
           </div>
@@ -257,6 +309,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
             </div>
             <textarea
               ref={editorRef}
+              readOnly={saveMode === 'locked'}
               value={jsonContent}
               className="json-textarea"
               placeholder={placeholder}
@@ -280,7 +333,7 @@ export function McpServerDialog({ server, existingIds = [], currentProvider = 'c
             {t('mcp.serverDialog.securityWarning')}
           </div>
           <div className="footer-actions">
-            <button className="btn btn-secondary" onClick={onClose}>{t('common.cancel')}</button>
+            <button className="btn btn-secondary" onClick={close}>{t('common.cancel')}</button>
             <button
               className="btn btn-primary"
               onClick={handleConfirm}
