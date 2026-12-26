@@ -11,6 +11,22 @@ import static org.junit.Assert.assertNull;
 
 public class MessageParserTest {
 
+    @Test
+    public void restoreFrontendTimestampIgnoresInvalidDatesAndAcceptsEpochZero() {
+        ClaudeSession.Message message = new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "prompt");
+        JsonObject envelope = new JsonObject();
+        envelope.addProperty("timestamp", "0");
+        MessageParser.restoreFrontendTimestamp(message, envelope);
+        assertEquals(0L, message.timestamp);
+
+        envelope.addProperty("timestamp", 9_000_000_000_000_000L);
+        MessageParser.restoreFrontendTimestamp(message, envelope);
+        assertEquals(0L, message.timestamp);
+        envelope.addProperty("timestamp", "+999999999-12-31T23:59:59Z");
+        MessageParser.restoreFrontendTimestamp(message, envelope);
+        assertEquals(0L, message.timestamp);
+    }
+
     /**
      * A history reload must forward the compact boundary so the webview can
      * pair it with the summary row instead of losing the compaction stats.

@@ -1301,6 +1301,52 @@ describe('attachCompactBoundaryMetadata', () => {
     expect((result[0].raw as Record<string, unknown>).compactMetadata).toMatchObject({ trigger: 'auto', preTokens: 1 });
   });
 
+  it('preserves legacy details and fills missing dates on consecutive summary cards', () => {
+    const first = '2025-12-02T02:01:00Z';
+    const second = 1764727260000;
+    const boundary = (timestamp: string | number): ClaudeMessage => ({
+      type: 'system', raw: { subtype: 'compact_boundary', timestamp },
+    });
+    const legacy = { messagesSummarized: 17, direction: 'from', userContext: 'Keep API notes' };
+    const messages = attachCompactBoundaryMetadata([
+      boundary(first),
+      { type: 'user', raw: { isCompactSummary: true, summarizeMetadata: legacy } },
+      boundary(second),
+      { type: 'user', raw: { isCompactSummary: true, compactMetadata: { preTokens: 13700 } } },
+    ]);
+    const cards = messages.map(row => getContentBlocks({ ...row, type: 'notification' }, () => [], text => text)[0]);
+    expect(cards).toMatchObject([
+      { title: 'chat.compactSummary.summarizedConversation', metadata: { ...legacy, timestamp: first } },
+      { metadata: { preTokens: 13700, timestamp: second } },
+    ]);
+    expect(legacy).not.toHaveProperty('timestamp');
+  });
+
+  it('retains a valid embedded time and source when the boundary also has a timestamp', () => {
+    const summary: ClaudeMessage = { type: 'user', raw: {
+      isCompactSummary: true, compactMetadata: { timestamp: 1707177660123, timestampSource: 'item' },
+    } };
+    const boundary: ClaudeMessage = { type: 'system', raw: {
+      subtype: 'compact_boundary', timestamp: '2025-12-02T02:01:00Z',
+    } };
+    expect(attachCompactBoundaryMetadata([boundary, summary])[0]).toBe(summary);
+  });
+
+  it('reuses a dated pair on a full projection and invalidates it on re-pairing', () => {
+    const cache = new WeakMap();
+    const summary = summaryMessage();
+    const stats = { preTokens: 8000 };
+    const boundary = (timestamp: number): ClaudeMessage => ({
+      type: 'system', raw: { subtype: 'compact_boundary', compactMetadata: stats, timestamp },
+    });
+    const original = boundary(1707177660123);
+    const [paired] = attachCompactBoundaryMetadata([original, summary], cache);
+    expect(attachCompactBoundaryMetadata([original, summary, makeMsg('user', 'next')], cache)[0]).toBe(paired);
+    const [changed] = attachCompactBoundaryMetadata([boundary(1764524100456), summary], cache);
+    expect(changed.raw).toMatchObject({ compactMetadata: { ...stats, timestamp: 1764524100456 } });
+    expect(stats).not.toHaveProperty('timestamp');
+  });
+
   it('pairs across intermediate messages between boundary and summary', () => {
     const between = makeMsg('assistant', 'unrelated');
     const result = attachCompactBoundaryMetadata([boundaryMessage(), between, summaryMessage()]);

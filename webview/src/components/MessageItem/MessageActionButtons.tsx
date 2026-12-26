@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage } from '../../types';
-import { formatTime } from '../../utils/helpers';
+import { ChatTimestamp } from '../ChatTimestamp';
 
 /** Shared copy icon SVG used by both user and assistant message copy buttons */
 const CopyIcon = () => (
@@ -118,11 +118,9 @@ export const UserMessageHeader = memo(function UserMessageHeader({
   t,
 }: UserMessageHeaderProps) {
   if (messageType !== 'user') return null;
-  const date = new Date(timestamp ?? NaN);
-  const displayTime = formatTime(date);
   return (
     <div className="message-header-row">
-      {displayTime && <time className="message-timestamp-header" dateTime={date.toISOString()} title={date.toLocaleString()}>{displayTime}</time>}
+      <ChatTimestamp className="message-timestamp-header" timestamp={timestamp} />
       {isSteered && !isSteerUnconfirmed && (
         <span className="message-steer-badge message-steer-badge-delivered">
           {t('chat.steer.badgeSteered', { defaultValue: 'Inserted into this turn' })}

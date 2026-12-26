@@ -121,12 +121,17 @@
     margin-bottom: 2px;
 }
 
-// Keep actions reachable without reserving an empty row for undated messages.
-.message-header-row:not(:has(time, .message-steer-badge)) {
-    position: absolute;
-    top: 0;
-    right: 20px;
-    gap: 4px;
+// Fit undated actions in the existing vertical padding without covering the bubble.
+.message.user:not(:has(> .message-header-row > :is(time, .message-steer-badge))) {
+    padding-top: 24px;
+    padding-bottom: 8px;
+
+    .message-header-row {
+        position: absolute;
+        top: 0;
+        right: 20px;
+        gap: 4px;
+    }
 }
 
 .message-timestamp-header {
@@ -261,6 +266,7 @@
 /* Inline copy button for user messages (in header row) */
 .message-copy-btn-inline {
     position: relative;
+    top: auto;
     width: 20px;
     height: 20px;
     opacity: 0;

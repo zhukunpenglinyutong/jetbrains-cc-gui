@@ -9,6 +9,7 @@ import {
 import type { MessageListRevealHandle } from './components/ConversationSearch/types';
 import { ToastContainer } from './components/Toast';
 import { CliUpdateProvider } from './components/CliUpdate/CliUpdateProvider';
+import { ChatTimeProvider } from './components/ChatTimestamp';
 import { AppHeader } from './components/AppHeader';
 import { AppSettingsOverlay } from './components/AppSettingsOverlay';
 import { AppChatArea } from './components/AppChatArea';
@@ -114,6 +115,7 @@ const App = () => {
 
   // ── Render ──
   return (
+    <ChatTimeProvider messageCount={mergedMessages.length}>
     <SubagentStateContext.Provider value={allSubagents}>
       <ModelConfigTogglesContext.Provider value={modelConfigTogglesCtxValue}>
       <RequestJournalProvider>
@@ -269,6 +271,7 @@ const App = () => {
       </RequestJournalProvider>
       </ModelConfigTogglesContext.Provider>
     </SubagentStateContext.Provider>
+    </ChatTimeProvider>
   );
 };
 

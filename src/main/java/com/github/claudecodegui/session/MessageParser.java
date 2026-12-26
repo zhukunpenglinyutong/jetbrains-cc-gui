@@ -9,6 +9,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import com.intellij.openapi.diagnostic.Logger;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+
 /**
  * Message parser.
  * Parses server-returned messages and converts them to Message objects.
@@ -99,6 +102,32 @@ public class MessageParser {
             return msg.getAsJsonObject("raw");
         }
         return msg;
+    }
+
+    /** Restore the outer Codex history timestamp on both startup and explicit history loads. */
+    public static void restoreFrontendTimestamp(ClaudeSession.Message message, JsonObject envelope) {
+        if (!(envelope.get("timestamp") instanceof JsonPrimitive timestamp)) {
+            return;
+        }
+        try {
+            long millis;
+            if (timestamp.isNumber()) {
+                millis = timestamp.getAsBigDecimal().longValueExact();
+            } else {
+                String value = timestamp.getAsString();
+                try {
+                    millis = Long.parseLong(value);
+                } catch (NumberFormatException ignored) {
+                    millis = Instant.parse(value).toEpochMilli();
+                }
+            }
+            // JavaScript Date accepts at most 100 million days on either side of the epoch.
+            if (millis >= -8_640_000_000_000_000L && millis <= 8_640_000_000_000_000L) {
+                message.timestamp = millis;
+            }
+        } catch (NumberFormatException | DateTimeParseException | ArithmeticException ignored) {
+            // Malformed history must not interrupt restoration of the remaining rows.
+        }
     }
 
     /** Whether this raw row carries the stats for a following summary. */

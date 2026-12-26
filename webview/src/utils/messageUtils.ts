@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { shouldRevealThinking } from './thinkingVisibility';
 import type { ClaudeContentBlock, ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage, CompactNotificationItem } from '../types';
 import { isCompactSummaryMetadata } from '../types';
+import { hasCompactionTime } from './chatTimestamp';
 import {
   containsAnyTag,
   createTaskNotificationBlock,
@@ -267,55 +268,62 @@ export function isCompactBoundaryMessage(message: ClaudeMessage): boolean {
   return type && rawObj.subtype === 'compact_boundary';
 }
 
-/**
- * Pair each compact-boundary system line with the compact-summary user line that
- * follows it: attach its `compactMetadata` to the summary message's raw (so the
- * CompactSummaryBlock can render the stats subtitle) and drop the boundary line
- * itself (it is a metadata carrier, not user-visible content).
- * Returns the input array unchanged when no boundary lines are present.
- */
+function pairSummary(message: ClaudeMessage, raw: ClaudeRawMessage, boundary: ClaudeRawMessage): ClaudeMessage {
+  const embedded = isCompactSummaryMetadata(raw.compactMetadata) ? raw.compactMetadata : undefined;
+  const legacy = isCompactSummaryMetadata(raw.summarizeMetadata) ? raw.summarizeMetadata : undefined;
+  const stats = isCompactSummaryMetadata(boundary.compactMetadata) ? boundary.compactMetadata : undefined;
+  const existing = embedded ?? legacy;
+  const boundaryTime = hasCompactionTime(boundary.timestamp) ? boundary.timestamp : stats?.timestamp;
+  const fillTime = !hasCompactionTime(existing?.timestamp) && hasCompactionTime(boundaryTime);
+  if (!fillTime && (embedded || !stats)) return message;
+
+  // A timestamp-only boundary must not displace the summary's count, direction or user context.
+  const metadata = { ...legacy, ...stats, ...embedded };
+  if (hasCompactionTime(existing?.timestamp)) {
+    metadata.timestamp = existing.timestamp;
+    metadata.timestampSource = existing.timestampSource;
+  } else if (fillTime) {
+    metadata.timestamp = boundaryTime;
+    metadata.timestampSource = boundaryTime === boundary.timestamp ? 'item' : stats?.timestampSource;
+  }
+  return { ...message, raw: { ...raw, compactMetadata: metadata } };
+}
+
+export interface CompactPair {
+  boundary: ClaudeRawMessage;
+  paired: ClaudeMessage;
+}
+
+/** Drop boundary rows after pairing each with the following summary, even across intervening rows. */
 export function attachCompactBoundaryMetadata(
   messages: ClaudeMessage[],
-  cache?: WeakMap<ClaudeMessage, ClaudeMessage>,
+  cache?: WeakMap<ClaudeMessage, CompactPair>,
 ): ClaudeMessage[] {
   if (!messages.some(isCompactBoundaryMessage)) return messages;
 
   const result: ClaudeMessage[] = [];
-  let pendingMetadata: unknown = null;
-
+  let boundary: ClaudeRawMessage | undefined;
   for (const message of messages) {
     if (isCompactBoundaryMessage(message)) {
-      const rawObj = message.raw as Record<string, unknown>;
-      const meta = rawObj.compactMetadata;
-      // A newer boundary without stats must supersede an older unpaired one.
-      pendingMetadata = isCompactSummaryMetadata(meta) ? meta : null;
-      const timestamp = rawObj.timestamp;
-      if ((typeof timestamp === 'string' || typeof timestamp === 'number')
-        && Number.isFinite(new Date(timestamp).getTime())) {
-        pendingMetadata = { ...(isCompactSummaryMetadata(meta) ? meta : {}), timestamp };
-      }
-      continue; // boundary line carries no user-visible content
-    }
-
-    if (pendingMetadata && message.raw && typeof message.raw === 'object' && message.raw.isCompactSummary) {
-      // Prepending history can pair a different boundary with the same summary.
-      const cached = cache?.get(message);
-      if (message.raw.compactMetadata) {
-        result.push(message);
-      } else if (typeof cached?.raw === 'object' && cached.raw?.compactMetadata === pendingMetadata) {
-        result.push(cached);
-      } else {
-        const paired = { ...message, raw: { ...message.raw, compactMetadata: pendingMetadata } };
-        cache?.set(message, paired);
-        result.push(paired);
-      }
-      pendingMetadata = null;
+      // A newer boundary supersedes any unpaired one, even if it has no stats.
+      boundary = message.raw as ClaudeRawMessage;
       continue;
     }
-
-    result.push(message);
+    if (boundary && typeof message.raw === 'object' && message.raw?.isCompactSummary) {
+      // Both immutable source rows must match. A history prepend can change the pairing.
+      const cached = cache?.get(message);
+      if (cached?.boundary === boundary) {
+        result.push(cached.paired);
+      } else {
+        const paired = pairSummary(message, message.raw, boundary);
+        cache?.set(message, { boundary, paired });
+        result.push(paired);
+      }
+      boundary = undefined;
+    } else {
+      result.push(message);
+    }
   }
-
   return result;
 }
 
