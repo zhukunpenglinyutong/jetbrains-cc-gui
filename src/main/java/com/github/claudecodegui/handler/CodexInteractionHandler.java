@@ -5,6 +5,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.settings.CodexSettingsManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
@@ -348,14 +349,30 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         }
         String permissionMode = nonEmpty(stringValue(payload, "permissionMode"),
                 session == null ? null : session.getPermissionMode());
-        PendingPlan plan = session != null && threadId != null && requestId != null
+        String supplier = stringValue(payload, "supplierId");
+        if (session == null || !"codex".equals(session.getProvider())
+                || !java.util.Objects.equals(threadId, session.getSessionId())
+                || !java.util.Objects.equals(supplier, session.getState().getSupplierId("codex"))
+                || !java.util.Objects.equals(supplier, session.getState().getRuntimeSupplierId("codex"))) {
+            this.notifyOperationResult(errorResult("The plan no longer belongs to the active Codex session."),
+                    "execute_codex_plan", threadId, requestId);
+            return;
+        }
+        PendingPlan plan = threadId != null && requestId != null
                 ? new PendingPlan(session.getRuntimeSessionEpoch(), threadId, requestId) : null;
+        String model = session.getModel();
+        var valid = controlGuard(session, channelId, threadId);
+        if (!valid.getAsBoolean()) {
+            this.notifyOperationResult(errorResult("The plan no longer belongs to the active Codex session."),
+                    "execute_codex_plan", threadId, requestId);
+            return;
+        }
         // The synchronous prologue of executeCodexPlan may cold-start the daemon
         // (up to ~40s); that must never run on the JCEF message-dispatch thread.
         var execution = java.util.concurrent.CompletableFuture
-                .supplyAsync(() -> permissionMode == null
-                                ? bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText)
-                                : bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode),
+                .supplyAsync(() -> bridge.executeCodexPlan(channelId, cwd, threadId, planItemId, planText,
+                                permissionMode, new CodexSettingsManager(GSON).resolveSessionModel(supplier, model),
+                                supplier, valid),
                         CodexSDKBridge.codexControlExecutor())
                 .thenCompose(operation -> operation);
         synchronized (this) {
@@ -377,6 +394,35 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         });
     }
 
+    /** Snapshot on the UI thread. The daemon can take seconds to become ready. */
+    private java.util.function.BooleanSupplier controlGuard(ClaudeSession session, String channelId, String threadId) {
+        if (session == null) {
+            return () -> true;
+        }
+        var state = session.getState();
+        synchronized (state.getMessageStateLock()) {
+            Object owner = state.getTurnOwner();
+            long stops = session.getCodexStopRevision();
+            String epoch = session.getRuntimeSessionEpoch();
+            String supplier = state.getSupplierId("codex");
+            String model = session.getModel();
+            String effort = session.getReasoningEffort();
+            return () -> {
+                synchronized (state.getMessageStateLock()) {
+                    return context.getSession() == session && "codex".equals(session.getProvider())
+                            && session.getCodexStopRevision() == stops && state.isCurrentTurn(owner)
+                            && java.util.Objects.equals(channelId, session.getChannelId())
+                            && java.util.Objects.equals(threadId, session.getSessionId())
+                            && java.util.Objects.equals(epoch, session.getRuntimeSessionEpoch())
+                            && java.util.Objects.equals(supplier, state.getSupplierId("codex"))
+                            && java.util.Objects.equals(supplier, state.getRuntimeSupplierId("codex"))
+                            && java.util.Objects.equals(model, session.getModel())
+                            && java.util.Objects.equals(effort, session.getReasoningEffort());
+                }
+            };
+        }
+    }
+
     private void handleLongOperation(String type, String content) {
         JsonObject payload = parseObject(content);
         ClaudeSession session = this.context.getSession();
@@ -396,10 +442,22 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         }
         MessageCallback callback;
         Object controlTurnOwner;
+        String supplier;
+        String model;
+        String effort;
+        java.util.function.BooleanSupplier valid;
         if (session != null) {
             synchronized (session.getState().getMessageStateLock()) {
                 if (!java.util.Objects.equals(threadId, session.getSessionId())) {
                     this.notifyOperationResult(errorResult("The requested Codex thread is no longer selected"),
+                            type, threadId, requestId);
+                    return;
+                }
+                supplier = session.getState().getSupplierId("codex");
+                model = session.getModel();
+                effort = session.getReasoningEffort();
+                if (model == null || model.isBlank()) {
+                    this.notifyOperationResult(errorResult("Select a model before running this Codex command."),
                             type, threadId, requestId);
                     return;
                 }
@@ -412,17 +470,22 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                 // background task is still preparing its daemon request.
                 callback = session.createCodexControlCallback();
                 controlTurnOwner = session.getState().getTurnOwner();
+                valid = controlGuard(session, channelId, threadId);
             }
         } else {
             callback = null;
             controlTurnOwner = null;
+            supplier = null;
+            model = null;
+            effort = null;
+            valid = () -> true;
         }
         // Same JCEF-thread rule as handleExecutePlan: keep the daemon round-trip
         // prologue off the message-dispatch thread.
         java.util.concurrent.CompletableFuture
                 .supplyAsync(() -> "codex_compact".equals(type)
-                        ? bridge.compactCodex(channelId, cwd, threadId, callback)
-                        : bridge.reviewCodex(channelId, cwd, threadId, callback),
+                        ? bridge.compactCodex(channelId, cwd, threadId, callback, valid, supplier, model, effort)
+                        : bridge.reviewCodex(channelId, cwd, threadId, callback, valid, supplier, model, effort),
                         CodexSDKBridge.codexControlExecutor())
                 .thenCompose(operation -> operation)
                 .whenComplete((result, error) -> {

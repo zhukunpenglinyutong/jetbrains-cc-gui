@@ -837,6 +837,17 @@
       "cli": "CLI"
     },
     "pluginModels": {
+      "supplierLabel": "Proveedor vinculado",
+      "supplierNone": "Sin proveedor",
+      "supplierHint": "Al seleccionar este modelo, la conversación cambia al proveedor vinculado.",
+      "supplierSummary": "Proveedor: {{name}}",
+      "supplierUnsupported": "No se admiten configuraciones TOML no válidas ni secciones mcp_servers o skills.",
+      "supplierLoadFailed": "No se pudieron cargar los proveedores. Vuelve a abrir el diálogo.",
+      "supplierSyncing": "Comprobando el modelo y el proveedor. Vuelve a enviar tras la confirmación.",
+      "supplierUnavailable": "Proveedor no disponible",
+      "supplierPending": "Cargando proveedores",
+      "supplierBusy": "Espera a que termine el turno actual",
+      "supplierSwitchFailed": "No se pudo cambiar al proveedor vinculado",
       "title": "Modelos personalizados",
       "description": "Los modelos personalizados agregados aquí serán visibles en todos los proveedores, mostrados en la parte superior de la lista de selección de modelos",
       "dialogTitle": "Gestionar modelos personalizados",

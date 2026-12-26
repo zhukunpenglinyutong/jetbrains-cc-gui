@@ -1,3 +1,4 @@
+import { expectCodexModel, restoreCodexBinding, setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { sendBridgeEvent } from '../utils/bridge';
@@ -533,6 +534,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
       sendBridgeEvent('set_model', modelId);
       return;
     }
+    if (currentProvider === 'codex') expectCodexModel(modelId);
     applyModelSelect(currentProvider, modelId, longContextEnabled, ompRoles, {
       setSelectedClaudeModel,
       setSelectedCodexModel,
@@ -565,7 +567,7 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
     setSelectedGeminiModel,
   ]);
 
-  const handleProviderSelect = useCallback((providerId: string) => {
+  const handleProviderSelect = useCallback((providerId: string, fromHistory = false) => {
     if (isTabRecoveryPending()) return;
     pendingCodexSettingsRequest.current = null;
     setCurrentProvider(providerId);
@@ -604,6 +606,10 @@ export function useModelProviderState({ addToast, t }: UseModelProviderStateOpti
       dsh: selectedDshModel,
       gemini: selectedGeminiModel,
     }, longContextEnabled);
+    // History applies its own model immediately after switching providers.
+    if (providerId === 'codex' && (fromHistory || restoreCodexBinding(newModel, 'provider-switch'))) return;
+    setCodexModelSwitchPending(false);
+    if (providerId === 'codex') expectCodexModel(newModel);
     sendBridgeEvent('set_model', newModel);
     if (providerId === 'gemini') {
       sendBridgeEvent('set_gemini_sandbox', String(geminiSandbox));

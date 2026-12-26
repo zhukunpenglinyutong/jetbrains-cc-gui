@@ -552,8 +552,8 @@ public class ClaudeChatWindow {
             }
 
             @Override
-            public void pushCurrentTabStateToFrontend() {
-                chatWindowDelegate.pushCurrentTabStateToFrontend();
+            public String currentTabStateJson() {
+                return chatWindowDelegate.currentTabStateJson();
             }
 
             @Override
@@ -1812,7 +1812,10 @@ public class ClaudeChatWindow {
 
     static void copySessionPreferences(SessionState source, SessionState target) {
         target.setProvider(source.getProvider());
-        target.setModel(source.getModel());
+        target.setModelVerbatim(source.getModel());
+        if ("codex".equals(source.getProvider()) && source.getSupplierId("codex") != null) {
+            target.setSupplierId("codex", source.getSupplierId("codex"), source.hasExplicitCodexSupplier());
+        }
         target.setPermissionMode(source.getPermissionMode());
         target.setReasoningEffort(source.getReasoningEffort());
         target.setClaudeUltracode(source.isClaudeUltracode());
@@ -1831,8 +1834,9 @@ public class ClaudeChatWindow {
         if (savedState.claudeSupplierId != null) {
             session.getState().setSupplierId("claude", savedState.claudeSupplierId);
         }
+        boolean explicitCodexSupplier = !Boolean.FALSE.equals(savedState.explicitCodexSupplier);
         if (savedState.codexSupplierId != null) {
-            session.getState().setSupplierId("codex", savedState.codexSupplierId);
+            session.getState().setSupplierId("codex", savedState.codexSupplierId, explicitCodexSupplier);
         }
         if (savedState.provider != null && !savedState.provider.trim().isEmpty()) {
             session.setProvider(savedState.provider);
@@ -1888,8 +1892,9 @@ public class ClaudeChatWindow {
                     + savedState.projectPath + ", currentProject="
                     + (project != null ? project.getBasePath() : null));
         }
-        String restoredSupplier = "codex".equals(session.getProvider()) ? savedState.codexSupplierId : savedState.claudeSupplierId;
-        session.setSessionInfo(restoredSessionId, restoredCwd, null, restoredSupplier);
+        boolean codex = "codex".equals(session.getProvider());
+        String restoredSupplier = codex ? savedState.codexSupplierId : savedState.claudeSupplierId;
+        session.setSessionInfo(restoredSessionId, restoredCwd, null, restoredSupplier, !codex || explicitCodexSupplier);
         restoredHistoryLoader.bind(session, restoredSessionId);
         chatWindowDelegate.restoreUnread(sameProject && savedState.unread);
         persistTabSessionState();
@@ -3302,7 +3307,11 @@ public class ClaudeChatWindow {
         snapshot.permissionMode = session.getPermissionMode();
         snapshot.reasoningEffort = session.getReasoningEffort();
         snapshot.claudeSupplierId = session.getState().getSupplierId("claude");
-        snapshot.codexSupplierId = session.getState().getSupplierId("codex");
+        snapshot.codexSupplierId = "codex".equals(session.getProvider()) || session.getState().hasExplicitCodexSupplier()
+                ? session.getState().getSupplierId("codex") : null;
+        if (snapshot.codexSupplierId != null) {
+            snapshot.explicitCodexSupplier = session.getState().hasExplicitCodexSupplier();
+        }
         snapshot.ompApprovalMode = session.getState().getOmpApprovalMode();
         snapshot.unread = chatWindowDelegate.hasUnread();
         snapshot.claudeUltracode = session.isClaudeUltracode();

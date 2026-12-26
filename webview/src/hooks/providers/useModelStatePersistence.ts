@@ -1,3 +1,5 @@
+import { getTranscriptIdentity } from '../../utils/sessionTransitionState';
+import { getCodexModelSelectionRevision, restoreCodexBinding, getCodexModelRestore } from '../../utils/codexModelSwitch';
 import { useEffect, useRef } from 'react';
 import { sendBridgeEvent } from '../../utils/bridge';
 import { normalizeSessionClaudeModelId, readCustomClaudeModelIds } from '../../utils/customClaudeModels';
@@ -217,6 +219,10 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
 
   // The supplier reply or a user pick can replace the boot model before the
   // deferred bridge sync runs. Keep the pending write aligned with the UI.
+  const providerForSync = useRef(currentProvider);
+  useEffect(() => {
+    providerForSync.current = currentProvider;
+  }, [currentProvider]);
   const claudeForSync = useRef({ id: selectedClaudeModel, longContextEnabled });
   useEffect(() => {
     claudeForSync.current = { id: selectedClaudeModel, longContextEnabled };
@@ -586,14 +592,20 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
       setGeminiPermissionMode(restoredGeminiPermissionMode);
       setPermissionMode(initialPermissionMode);
 
+      providerForSync.current = restoredProvider;
+      // Older IDE tabs provide a model without a supplier. Reconcile against the session snapshot.
+      const restoreBinding = restoredProvider === 'codex'
+        && !window.__CCGUI_RECOVERY_RELOAD__ && restoreCodexBinding(restoredCodexModel);
       let syncRetryCount = 0;
       const MAX_SYNC_RETRIES = 30;
+      const bootTranscript = getTranscriptIdentity();
+      const bootModelRevision = getCodexModelSelectionRevision();
 
       const syncToBackend = () => {
         // The retry loop used to outlive the component: a pending timer fired
         // after teardown/unmount and touched `window` on a disposed page
         // (vitest reports it as an unhandled "window is not defined" error).
-        if (syncCancelled) {
+        if (syncCancelled || providerForSync.current !== restoredProvider) {
           return;
         }
         if (window.sendToJava) {
@@ -603,6 +615,7 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
           if (window.__CCGUI_RECOVERY_RELOAD__ === true) {
             return;
           }
+          if (getTranscriptIdentity() !== bootTranscript) return;
           sendBridgeEvent('set_provider', restoredProvider);
           const modelToSync = restoredProvider === 'codex'
             ? restoredCodexModel
@@ -625,7 +638,8 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
                         : restoredProvider === 'gemini'
                           ? restoredGeminiModel
                           : apply1MContextSuffix(claudeForSync.current.id, claudeForSync.current.longContextEnabled);
-          sendBridgeEvent('set_model', modelToSync);
+          if (!restoreBinding && getCodexModelSelectionRevision() === bootModelRevision) sendBridgeEvent('set_model', modelToSync);
+          else if (getCodexModelRestore()) window.dispatchEvent(new Event('session-suppliers-refresh'));
           // Import a saved Gemini choice when the active tab needs it.
           if (restoredProvider === 'gemini'
             && window.__INITIAL_TAB_GEMINI_SANDBOX__ === undefined

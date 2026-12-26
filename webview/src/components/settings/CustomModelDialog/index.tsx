@@ -5,6 +5,7 @@ import type { CodexCustomModel, ModelPricing } from '../../../types/provider';
 import { ConfiguredModelsSection } from './ConfiguredModelsSection';
 import { CustomModelsSection } from './CustomModelsSection';
 import { ModelForm } from './ModelForm';
+import { useCodexModelSuppliers } from './useCodexModelSuppliers';
 import { useModelForm } from './useModelForm';
 import styles from './style.module.less';
 
@@ -40,6 +41,7 @@ export function CustomModelDialog({
   initialAddMode = false,
 }: CustomModelDialogProps) {
   const { t } = useTranslation();
+  const { suppliers: codexProviders, failed } = useCodexModelSuppliers(isOpen && contextWindowEnabled);
   const form = useModelForm({
     isOpen,
     models,
@@ -89,6 +91,7 @@ export function CustomModelDialog({
             models={models}
             isAdding={form.isAdding}
             contextWindowEnabled={contextWindowEnabled}
+            codexProviders={codexProviders}
             onEdit={form.handleEditModel}
             onRemove={handleRemoveModel}
           />
@@ -103,6 +106,9 @@ export function CustomModelDialog({
               newModelLabel={form.newModelLabel}
               newModelDesc={form.newModelDesc}
               newContextWindowK={form.newContextWindowK}
+              supplierLoadFailed={failed}
+              supplierId={form.supplierId}
+              codexProviders={codexProviders}
               newPricingInputs={form.newPricingInputs}
               modelIdError={form.modelIdError}
               contextWindowError={form.contextWindowError}
@@ -112,6 +118,7 @@ export function CustomModelDialog({
               onModelLabelChange={form.setNewModelLabel}
               onModelDescChange={form.setNewModelDesc}
               onContextWindowKChange={form.handleContextWindowKChange}
+              onSupplierIdChange={form.setSupplierId}
               onPricingInputChange={form.handlePricingInputChange}
               onTogglePricingCollapsed={form.handleTogglePricingCollapsed}
               onCancel={form.handleCancelEdit}

@@ -883,7 +883,7 @@ export function registerMessageCallbacks(
     });
   };
 
-  window.clearMessages = (barrierSequenceArg, transitionToken) => {
+  window.clearMessages = (barrierSequenceArg, transitionToken, tabState) => {
     if (!isCurrentSessionTransitionCallback(transitionToken)) return;
     if (getSessionTransitionPending() && !isSessionTransitionPreparing()) return;
     const barrierSequence = parseSequence(barrierSequenceArg);
@@ -934,6 +934,7 @@ export function registerMessageCallbacks(
     closeContextUsageDialog();
     closeSideQuestion();
     setMessages([]);
+    if (tabState) window.applyBackendTabState?.(tabState);
     flushSessionTransitionCompletion();
   };
 

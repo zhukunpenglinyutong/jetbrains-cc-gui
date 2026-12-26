@@ -262,6 +262,8 @@ public class CodexSDKBridgeWslCwdTest {
         public List<JsonObject> getCodexProviders() {
             JsonObject supplier = new JsonObject();
             supplier.addProperty("id", "fixture-supplier");
+            supplier.addProperty("configToml", "model_provider = \"openai\"");
+            supplier.addProperty("authJson", "{\"OPENAI_API_KEY\":\"synthetic-fixture\"}");
             return List.of(supplier);
         }
 

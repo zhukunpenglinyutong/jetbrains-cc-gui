@@ -194,7 +194,15 @@ public class ModelProviderHandler {
 
             final String confirmedModel = model;
             final String confirmedProvider = context.getCurrentProvider();
+            var confirmedSession = context.getSession();
+            String confirmedEpoch = confirmedSession == null ? null : confirmedSession.getState().getRuntimeSessionEpoch();
             Runnable confirmModel = () -> {
+                if ("codex".equals(confirmedProvider) && (confirmedSession != context.getSession()
+                        || confirmedSession != null && (!java.util.Objects.equals(confirmedEpoch,
+                                confirmedSession.getState().getRuntimeSessionEpoch())
+                        || !java.util.Objects.equals(confirmedModel, confirmedSession.getModel())))) {
+                    return;
+                }
                 context.callJavaScript("window.onModelConfirmed", context.escapeJs(confirmedModel), context.escapeJs(confirmedProvider));
                 if (modelChanged) {
                     usagePushService.pushUsageUpdateAfterModelChange(newMaxTokens);

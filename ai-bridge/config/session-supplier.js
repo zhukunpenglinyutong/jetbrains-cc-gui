@@ -91,8 +91,17 @@ export function buildSessionCodexConfig(supplierId, { baseEnv = process.env, ...
   const selection = resolveSessionSupplier('codex', supplierId, dependencies);
   if (!selection) return null;
   if (selection.mode !== 'managed') return { authMode: 'cli_login', providerRevision: selection.revision };
+  let config;
   try {
-    return buildManagedCodexOverride(selection, baseEnv);
+    config = parse(selection.provider.configToml || '', { integersAsBigInt: 'asNeeded' });
+  } catch {
+    throw unavailable();
+  }
+  const selected = config.model_provider ?? 'openai';
+  if (typeof selected !== 'string' || !selected.trim()
+      || Object.hasOwn(config, 'mcp_servers') || Object.hasOwn(config, 'skills')) throw unavailable();
+  try {
+    return buildManagedCodexOverride(selection, baseEnv, config, selected);
   } catch (error) {
     // The active supplier is already merged into the native config.toml, which may supply what its
     // fragment omits (provider table, bearer token, headers, key): run it natively as before bindings.
@@ -104,13 +113,9 @@ export function buildSessionCodexConfig(supplierId, { baseEnv = process.env, ...
   }
 }
 
-function buildManagedCodexOverride(selection, baseEnv) {
+function buildManagedCodexOverride(selection, baseEnv, config, selected) {
   try {
-    const config = parse(selection.provider.configToml || '', { integersAsBigInt: 'asNeeded' });
-    if (Object.hasOwn(config, 'mcp_servers') || Object.hasOwn(config, 'skills')) throw unavailable();
     const auth = JSON.parse(selection.provider.authJson || '{}');
-    const selected = config.model_provider ?? 'openai';
-    if (typeof selected !== 'string' || !selected.trim()) throw unavailable();
     const entry = config.model_providers?.[selected];
     if ((entry !== undefined && !object(entry)) || (entry === undefined && selected !== 'openai')) throw unavailable();
     let apiKey = typeof auth.OPENAI_API_KEY === 'string' ? auth.OPENAI_API_KEY.trim() : '';
@@ -121,6 +126,9 @@ function buildManagedCodexOverride(selection, baseEnv) {
     // A dedicated child-only key prevents the global auth.json from selecting another supplier.
     const providerId = 'ccgui_session';
     const providerEntry = entry ? { ...entry } : { name: 'OpenAI', wire_api: 'responses' };
+    if (selected === 'openai' && !providerEntry.base_url && typeof config.openai_base_url === 'string' && config.openai_base_url.trim()) {
+      providerEntry.base_url = config.openai_base_url.trim();
+    }
     providerEntry.env_key = 'CODEX_API_KEY';
     providerEntry.requires_openai_auth = false;
     delete config.model_aliases;

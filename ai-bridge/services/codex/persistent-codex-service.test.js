@@ -1404,3 +1404,60 @@ test('model/list only supplements a confirmed custom endpoint and never a partia
     await codexResetRuntimePersistent({ ...req, dispose: true });
   }
 });
+
+test('child environment and privacy scope follow the same frozen or explicit home', async t => {
+  const previous = process.env.CODEX_HOME;
+  const original = CodexAppServerService.prototype.ensureRuntime;
+  let runtime;
+  t.mock.method(CodexAppServerService.prototype, 'ensureRuntime', function (...args) {
+    runtime = this;
+    return original.apply(this, args);
+  });
+  const base = { ...process.env };
+  delete base.CODEX_HOME;
+  process.env.CODEX_HOME = join(testCwd, 'transient');
+  const data = { channelId: 'home-scope', cwd: testCwd, authMode: 'managed',
+    codexCommandPrefix: peerCommandPrefix('early-notification') };
+  try {
+    setCodexPristineBaseEnv(base);
+    await codexPreconnectPersistent(data);
+    assert.equal(runtime.client.env.CODEX_HOME, undefined);
+    assert.equal(runtime.privacyIndex.scope, 'default');
+    const home = join(testCwd, 'frozen');
+    setCodexPristineBaseEnv({ ...base, CODEX_HOME: home });
+    await codexPreconnectPersistent(data);
+    assert.equal(runtime.client.env.CODEX_HOME, home);
+    assert.equal(runtime.privacyIndex.scope, home);
+    const explicit = join(testCwd, 'explicit');
+    await codexPreconnectPersistent({ ...data, codexHome: explicit });
+    assert.equal(runtime.client.env.CODEX_HOME, explicit);
+    assert.equal(runtime.privacyIndex.scope, explicit);
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+    setCodexPristineBaseEnv({ ...process.env, CODEX_HOME: join(testCwd, 'native-home') });
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('rejects a supplier change before overwriting the initializing client', async t => {
+  const original = CodexAppServerService.prototype.ensureRuntime;
+  let runtime;
+  t.mock.method(CodexAppServerService.prototype, 'ensureRuntime', function (...args) {
+    runtime = this;
+    return original.apply(this, args);
+  });
+  const data = { channelId: 'startup-route', cwd: testCwd, authMode: 'managed',
+    providerRevision: 'first', codexCommandPrefix: peerCommandPrefix('early-notification') };
+  const started = codexPreconnectPersistent(data);
+  try {
+    await assert.rejects(codexSendPersistent({ ...data, providerRevision: 'second', message: 'blocked' }),
+      { code: 'CODEX_ROUTE_BUSY' });
+    await started;
+    assert.equal(runtime.launchOptions.providerRevision, 'first');
+    assert.equal(runtime.queue.length, 0);
+  } finally {
+    await started;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});

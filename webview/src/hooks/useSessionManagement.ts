@@ -1,3 +1,4 @@
+import { getCodexModelRestore, isCodexModelSwitchPending, queueCodexModelRestore, setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, HistoryData, SubagentHistoryResponse, TaskEventMap } from '../types';
@@ -163,7 +164,13 @@ export function useSessionManagement({
     window.__deferredTransitionUpdateMessages = null;
     // Keep the old conversation and queued drafts until Java confirms that
     // retiring its runtime succeeded. Failure must not leave an empty old chat.
+    // A new transcript inherits the pending choice, but never a history load or an engine change.
+    const carry = currentProvider === 'codex' && !nextSessionId && !target?.preserveDraft
+      && isCodexModelSwitchPending();
+    const restore = carry ? getCodexModelRestore() : undefined;
     prepareSessionTransition(nextSessionId, () => {
+      if (restore) queueCodexModelRestore(restore.modelId, restore.supplierId, false, restore.source);
+      else if (carry) setCodexModelSwitchPending(true);
       // Clear expand/collapse cache on session switch to avoid unbounded growth
       clearAllPersistedExpanded();
       // Use the single cleanup entry point exposed by useWindowCallbacks.
@@ -236,7 +243,7 @@ export function useSessionManagement({
       }
     }, 15_000); // 15 seconds — generous enough for slow history loads
     return true;
-  }, [addToast, t, clearToasts, currentSessionIdRef, setStatus, setLoadingState, setIsThinking, setStreamingActive, setMessages, setCurrentSessionId, setCustomSessionTitle, setUsagePercentage, setUsageUsedTokens, setUsageMaxTokens, setTaskEvents, setSubagentHistories, clearQueuedMessages]);
+  }, [addToast, t, clearToasts, currentSessionIdRef, setStatus, setLoadingState, setIsThinking, setStreamingActive, setMessages, setCurrentSessionId, setCustomSessionTitle, setUsagePercentage, setUsageUsedTokens, setUsageMaxTokens, setTaskEvents, setSubagentHistories, clearQueuedMessages, currentProvider]);
 
   useEffect(() => () => {
     if (transitionTimeoutRef.current !== null) clearTimeout(transitionTimeoutRef.current);

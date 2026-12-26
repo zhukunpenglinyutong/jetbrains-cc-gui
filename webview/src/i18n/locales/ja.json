@@ -835,6 +835,17 @@
       "cli": "CLI"
     },
     "pluginModels": {
+      "supplierLabel": "連携プロバイダー",
+      "supplierNone": "指定なし",
+      "supplierHint": "このモデルを選択すると、会話が連携先に切り替わります。",
+      "supplierSummary": "プロバイダー: {{name}}",
+      "supplierUnsupported": "無効な TOML、mcp_servers または skills を含む設定は選択できません。",
+      "supplierLoadFailed": "読み込みに失敗しました。ダイアログを開き直してください。",
+      "supplierSyncing": "モデルとプロバイダーを確認中です。確認後に再送信してください。",
+      "supplierUnavailable": "プロバイダーを利用できません",
+      "supplierPending": "プロバイダーを読み込み中",
+      "supplierBusy": "現在のターンが終了するまでお待ちください",
+      "supplierSwitchFailed": "連携先に切り替えられませんでした",
       "title": "カスタムモデル",
       "description": "ここで追加されたカスタムモデルは、すべてのプロバイダーで表示され、モデル選択リストの先頭に表示されます",
       "dialogTitle": "カスタムモデル管理",

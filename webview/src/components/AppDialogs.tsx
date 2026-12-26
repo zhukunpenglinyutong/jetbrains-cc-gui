@@ -235,6 +235,7 @@ export const AppDialogs = ({
         onCancel={onRewindCancel}
       />
       <AddModelDialogWrapper
+        key={currentProvider}
         isOpen={addModelDialogOpen}
         onClose={() => setAddModelDialogOpen(false)}
         currentProvider={currentProvider}

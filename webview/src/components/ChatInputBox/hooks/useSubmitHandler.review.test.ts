@@ -1,4 +1,5 @@
 import { renderHook } from '@testing-library/react';
+import { setCodexModelSwitchPending } from '../../../utils/codexModelSwitch';
 import { makeQuoteToken, pruneQuoteRegistry, registerQuote } from '../utils/quoteRegistry';
 import { useSubmitHandler } from './useSubmitHandler';
 import type { UseSubmitHandlerOptions } from './useSubmitHandler';
@@ -16,6 +17,29 @@ function options(): UseSubmitHandlerOptions {
 
 describe('review submission snapshot', () => {
   afterEach(() => { vi.useRealTimers(); pruneQuoteRegistry(new Set()); });
+
+  it('preserves Claude chip positions while a Codex supplier switch is pending', () => {
+    vi.useFakeTimers();
+    const config = options();
+    const spans = [
+      { offset: 0, displayPath: 'a.ts', absolutePath: '/one/a.ts' },
+      { offset: 6, displayPath: 'a.ts', absolutePath: '/two/a.ts' },
+    ];
+    config.getTextContent = (resolveFiles, positions) => {
+      positions?.push(...spans);
+      return resolveFiles ? '@/one/a.ts @/two/a.ts' : '@a.ts @a.ts';
+    };
+    const { result } = renderHook(() => useSubmitHandler(config));
+    setCodexModelSwitchPending(true);
+    try {
+      result.current();
+      vi.advanceTimersByTime(20);
+      expect(config.onSubmit).toHaveBeenCalledWith('@/one/a.ts @/two/a.ts', undefined,
+        expect.objectContaining({ draftContent: '@a.ts @a.ts', draftFileSpans: spans }));
+    } finally {
+      setCodexModelSwitchPending(false);
+    }
+  });
 
   it('submits review-only messages, freezes quotes before input clearing, and acknowledges after handoff', () => {
     vi.useFakeTimers();

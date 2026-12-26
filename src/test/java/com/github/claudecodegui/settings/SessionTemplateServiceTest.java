@@ -9,6 +9,27 @@ import org.junit.Test;
 import java.util.List;
 
 public class SessionTemplateServiceTest {
+    @Test
+    public void codexSupplierAndSelectionKindSurviveSaveCopyAndXmlRestore() {
+        for (boolean explicit : List.of(false, true)) {
+            SessionTemplate template = new SessionTemplate("codex", "codex", "flash",
+                    "default", "high", "/workspace", false);
+            template.setCodexSupplierId("supplier-b");
+            template.setExplicitCodexSupplier(explicit);
+            SessionTemplateService original = new SessionTemplateService();
+            original.saveTemplate(template);
+            template.setCodexSupplierId("changed");
+
+            SessionTemplateService restored = new SessionTemplateService();
+            restored.loadState(XmlSerializer.deserialize(XmlSerializer.serialize(original.getState()),
+                    SessionTemplateService.State.class));
+            SessionTemplate loaded = restored.getTemplate("codex");
+            Assert.assertEquals("supplier-b", loaded.getCodexSupplierId());
+            Assert.assertEquals(explicit, loaded.isExplicitCodexSupplier());
+            Assert.assertEquals("flash", loaded.getModel());
+        }
+    }
+
 
     @Test
     public void geminiSandboxSurvivesXmlAndDefensiveCopiesIndependentlyOfMode() {

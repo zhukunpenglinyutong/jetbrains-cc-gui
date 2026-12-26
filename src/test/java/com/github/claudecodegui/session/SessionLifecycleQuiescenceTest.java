@@ -6,6 +6,8 @@ import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
 import com.github.claudecodegui.provider.common.SessionHistoryNotFoundException;
+import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.settings.SessionSupplierCatalog;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
@@ -86,14 +88,42 @@ public class SessionLifecycleQuiescenceTest {
                         legacy ? "sandbox" : "plan", null, "/fixture", false);
                 template.setGeminiSandbox(enabled);
                 manager(host).createNewSessionFromTemplate(template);
-                assertFalse(host.events.contains("window.applyBackendTabState"));
+                assertFalse(host.events.contains("clearMessages"));
                 host.stopped.complete(null);
                 assertEquals(legacy ? "default" : "plan", host.session.getPermissionMode());
                 assertEquals(expected, host.session.getGeminiSandbox().booleanValue());
                 assertEquals("gemini", host.context.getCurrentProvider());
                 assertEquals("auto", host.context.getCurrentModel());
-                assertTrue(host.events.contains("window.applyBackendTabState"));
-                assertTrue(host.events.indexOf("window.applyBackendTabState") < host.events.indexOf("clearMessages"));
+                assertTrue(host.clearTabState.contains("gemini"));
+                assertTrue(host.events.indexOf("clearMessages") < host.events.indexOf("historyLoadComplete"));
+            }
+        }
+    }
+
+    @Test
+    public void codexTemplateInstallsItsSupplierBeforeAcceptingTheNewTranscript() {
+        for (String supplier : new String[]{"supplier-b", "deleted", null}) {
+            for (boolean explicit : List.of(false, true)) {
+                try (Host host = new Host()) {
+                    host.session.getState().setSupplierId("codex", "supplier-a", false);
+                    SessionTemplate template = new SessionTemplate("template", "codex", "flash",
+                            "plan", "high", "/fixture", false);
+                    template.setCodexSupplierId(supplier);
+                    template.setExplicitCodexSupplier(explicit);
+                    boolean available = "supplier-b".equals(supplier);
+                    String expected = available ? supplier : SessionSupplierCatalog.CODEX_CONFIRMATION_REQUIRED;
+                    host.onClear = installed -> {
+                        assertEquals("flash", installed.getModel());
+                        assertEquals(expected, installed.getState().getSupplierId("codex"));
+                        assertEquals(available && explicit, installed.getState().hasExplicitCodexSupplier());
+                    };
+
+                    manager(host).createNewSessionFromTemplate(template);
+                    host.stopped.complete(null);
+
+                    assertTrue(host.clearTabState.contains(expected));
+                    assertTrue(host.events.indexOf("clearMessages") < host.events.indexOf("historyLoadComplete"));
+                }
             }
         }
     }
@@ -269,12 +299,22 @@ public class SessionLifecycleQuiescenceTest {
         private int stopCalls;
         private final List<String> events = new CopyOnWriteArrayList<>();
         private final CountDownLatch failure = new CountDownLatch(1);
-        private final HandlerContext context = new HandlerContext(null, null, null, null, null);
+        private final HandlerContext context = new HandlerContext(null, null, null, new CodemossSettingsService() {
+            @Override
+            public List<JsonObject> getCodexProviders() {
+                JsonObject supplier = new JsonObject();
+                supplier.addProperty("id", "supplier-b");
+                supplier.addProperty("configToml", "model_provider = \"openai\"");
+                supplier.addProperty("authJson", "{\"OPENAI_API_KEY\":\"synthetic\"}");
+                return List.of(supplier);
+            }
+        }, null);
         private final StreamMessageCoalescer coalescer;
         private ClaudeSession session;
         private boolean invalidated;
         private String lastSnapshot = "";
         private String lastClearToken;
+        private String clearTabState = "";
         private volatile String transitionFailureArgs = "";
         private Consumer<ClaudeSession> onClear = ignored -> { };
 
@@ -310,15 +350,20 @@ public class SessionLifecycleQuiescenceTest {
         @Override public StreamMessageCoalescer getStreamCoalescer() { return coalescer; }
         @Override public void clearPendingPermissionRequests() { }
         @Override public void clearPermissionDecisionMemory() { }
-        @Override public void pushCurrentTabStateToFrontend() {
+        @Override public String currentTabStateJson() {
             assertSame(session, context.getSession());
-            events.add("window.applyBackendTabState");
+            JsonObject state = new JsonObject();
+            state.addProperty("provider", session.getProvider());
+            state.addProperty("supplierId", session.getState().getSupplierId("codex"));
+            state.addProperty("geminiSandbox", session.getGeminiSandbox());
+            return state.toString();
         }
         @Override public void callJavaScript(String name, String... args) {
             events.add(name);
             if (name.equals("updateMessages")) { lastSnapshot = args[0]; }
             if (name.equals("clearMessages")) {
                 if (args.length > 1) { lastClearToken = args[1]; }
+                if (args.length > 2) { clearTabState = args[2]; }
                 onClear.accept(session);
             }
             if (name.equals("sessionTransitionFailed")) {

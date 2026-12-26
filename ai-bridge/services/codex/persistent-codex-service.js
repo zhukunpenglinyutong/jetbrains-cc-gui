@@ -163,16 +163,32 @@ function resolveCliPlan(stdinData) {
     rejected: resolution.rejected ?? [], source: resolution.source };
 }
 
+function createPrivacyIndex(home) {
+  return new CodexPrivacyIndex({
+    rootDir: join(getCodemossDir(), 'codex-privacy'),
+    scope: String(home || 'default'),
+  });
+}
+
 /**
  * Get (or create) the persistent service for this chat host. A launch-config
  * fingerprint change rebuilds the service at the service's idle boundary.
  */
-function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } = {}) {
+function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, forReview = false } = {}) {
   const sessionKey = sessionKeyOf(stdinData);
   const existing = sessionServices.get(sessionKey);
   // Controls and catalog reads carry only routing data. Preserve the launch
   // configuration captured by send until an explicit field replaces it.
-  stdinData = { ...(existing?.launchData ?? {}), ...stdinData };
+  const previousLaunch = { ...existing?.launchData };
+  // A host request with an explicit route must not inherit the previous adapter's
+  // address, credentials, or supplier. Read-only calls can omit the route.
+  if (Object.hasOwn(stdinData, 'supplierId') || Object.hasOwn(stdinData, 'authMode')) {
+    for (const key of ['supplierId', 'authMode', 'apiKey', 'baseUrl', 'providerLabel', 'httpHeaders', 'providerRevision']) {
+      delete previousLaunch[key];
+    }
+  }
+  stdinData = { ...previousLaunch, ...stdinData };
+  const requestedLaunch = stdinData;
   const supplier = buildSessionCodexConfig(stdinData.supplierId, { baseEnv: pristineBaseEnv ?? process.env });
   if (supplier) {
     stdinData = { ...stdinData, apiKey: null, baseUrl: null, providerLabel: null, httpHeaders: null, ...supplier };
@@ -185,7 +201,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
     baseUrl: stdinData?.baseUrl || null,
     providerLabel: stdinData?.providerLabel || null,
     headers: stdinData?.httpHeaders || null,
-    codexHome: stdinData?.codexHome || null,
+    codexHome: stdinData?.codexHome || (pristineBaseEnv ?? process.env).CODEX_HOME || null,
     developerInstructions: stdinData?.developerInstructions ?? null,
     providerRevision: stdinData?.providerRevision ?? null,
     cliSource: stdinData?.codexCliPath || (Array.isArray(stdinData?.codexCommandPrefix)
@@ -212,23 +228,45 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
   // the host keeps the plan captured when it was created.
   let cliPlan = existing?.cliPlan ?? resolveCliPlan(stdinData);
   let cliTarget = resolveCliTarget(cliPlan, existing);
-  let fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget });
-  if (existing && fingerprint === existing.fingerprint) {
+  const routingFingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, developerInstructions: null,
+    projectDocFallbackFilenames: null });
+  const routeChanged = existing && existing.routingFingerprint !== routingFingerprint;
+  const isolatedRoute = Boolean(supplier?.extraConfig || launchInputs.apiKey || launchInputs.baseUrl);
+  let reviewOverride = routeChanged ? null : existing?.launchOptions.reviewOverride;
+  if (forReview && isolatedRoute && !runtime.config?.review_model) {
+    // review/start has no model field. Freeze the selected model in this runtime.
+    const requestedModel = typeof stdinData?.model === 'string' ? stdinData.model.trim() : null;
+    reviewOverride = requestedModel || (!routeChanged && existing?.service.desiredSettings?.model)
+      || runtime.config?.model;
+    if (!reviewOverride) {
+      throw new ClassifiedError('CODEX_REVIEW_MODEL_REQUIRED', 'Choose a Codex model before reviewing this conversation.');
+    }
+  }
+  if (reviewOverride) {
+    launchOptions.nativeConfig = { ...runtime.config, review_model: reviewOverride };
+  }
+  launchOptions.reviewOverride = reviewOverride ?? null;
+  let fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget, reviewOverride });
+  if (existing && (routeChanged || existing.launchOptions.reviewOverride !== launchOptions.reviewOverride)
+      && !existing.service.canChangeRoute()) {
+    throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
+  }
+  if (existing && fingerprint === existing.fingerprint && !routeChanged) {
     return { sessionKey, service: existing.service };
   }
   if (existing && (stdinData?.codexCliPath || Array.isArray(stdinData?.codexCommandPrefix))) {
     cliPlan = resolveCliPlan(stdinData);
     cliTarget = resolveCliTarget(cliPlan, null);
-    fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget });
+    fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget, reviewOverride });
   }
   const commandPrefix = cliPlan.candidates[0].command;
   const launchData = Object.fromEntries([
     'supplierId', 'authMode', 'apiKey', 'baseUrl', 'providerLabel', 'httpHeaders', 'codexHome',
     'developerInstructions', 'providerRevision', 'projectDocFallbackFilenames', 'codexCliPath',
     'codexCommandPrefix', 'pluginVersion',
-  ].filter((key) => Object.hasOwn(stdinData, key)).map((key) => [key, stdinData[key]]));
+  ].filter((key) => Object.hasOwn(requestedLaunch, key)).map((key) => [key, requestedLaunch[key]]));
   let candidateIndex = 0;
-  const createClient = async ({ nativeConfig = runtime.config, modelProvider = runtime.modelProvider } = {}) => {
+  const createClient = async ({ nativeConfig = launchOptions.nativeConfig, modelProvider = launchOptions.modelProvider } = {}) => {
     const candidate = cliPlan.candidates[candidateIndex] ?? cliPlan.candidates[0];
     let sensitiveEnvNames = [];
     const env = await prepareCodexRuntimeEnvironment({ authMode, baseEnv, codexHome: launchInputs.codexHome,
@@ -267,7 +305,11 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
   if (existing) {
     // Propagate launch-config changes; the service rebuilds when idle.
     existing.fingerprint = fingerprint;
+    existing.routingFingerprint = routingFingerprint;
     existing.cliTarget = cliTarget;
+    if (existing.launchOptions.codexHome !== launchInputs.codexHome) {
+      existing.service.privacyIndex = createPrivacyIndex(launchInputs.codexHome);
+    }
     existing.launchOptions = launchOptions;
     existing.launchData = launchData;
     existing.cliPlan = cliPlan;
@@ -279,7 +321,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
     nativeHistoryCounters.delete(existing.service);
     existing.service.clientFactory = createClient;
     existing.service.startupAttempts = cliPlan.candidates.length;
-    existing.service.notifyLaunchConfigChange(launchOptions, fingerprint);
+    existing.service.notifyLaunchConfigChange(launchOptions, fingerprint, { routeChanged });
     return { sessionKey, service: existing.service };
   }
 
@@ -291,10 +333,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
     // One attempt per resolved CLI: a broken install must not fail the turn
     // while a working CLI for the same config is already known.
     startupAttempts: cliPlan.candidates.length,
-    privacyIndex: new CodexPrivacyIndex({
-      rootDir: join(getCodemossDir(), 'codex-privacy'),
-      scope: String(stdinData?.codexHome || process.env.CODEX_HOME || 'default'),
-    }),
+    privacyIndex: createPrivacyIndex(launchInputs.codexHome),
   });
 
   // codexCommandPrefix is a test-only injection mirroring the Java-side
@@ -323,7 +362,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
 
   sessionServices.set(sessionKey, { service, launchOptions, launchData, commandPrefix, cliPlan, cliTarget,
     currentCliCommand: createClient.currentCommand, nativeRuntime: runtime,
-    fingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {} });
+    fingerprint, routingFingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {} });
   return { sessionKey, service };
 }
 
@@ -695,7 +734,7 @@ export async function codexCompactPersistent(stdinData) {
 
 /** Long operation: native inline review via the session FIFO. */
 export async function codexReviewPersistent(stdinData) {
-  const { service } = ensureSessionService(stdinData);
+  const { service } = ensureSessionService(stdinData, { forReview: true });
   const threadId = stdinData?.threadId || service.rootThreadId;
   if (!threadId) {
     throw new ClassifiedError('NO_THREAD', 'Start a Codex conversation before reviewing it');

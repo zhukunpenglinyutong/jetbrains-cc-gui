@@ -1,4 +1,5 @@
 import { bindSideQuestionSession } from '../../../utils/sideQuestionStore';
+import { setCodexModelSwitchPending } from '../../../utils/codexModelSwitch';
 import { renderHook } from '@testing-library/react';
 import type { Attachment } from '../types.js';
 import { useSubmitHandler } from './useSubmitHandler.js';
@@ -32,6 +33,30 @@ it.each(['/compact', '/review', '/diff', '/approvals'])('dispatches Codex contro
 function createAttachment(id: string): Attachment {
   return { id, fileName: `${id}.txt`, mediaType: 'text/plain', data: 'ZGF0YQ==' };
 }
+
+it('keeps text and attachments in the draft until a supplier switch is confirmed', () => {
+  const clearInput = vi.fn();
+  const clearAttachmentsDraft = vi.fn();
+  const onSubmit = vi.fn();
+  const completion = { close: vi.fn() };
+  const { result } = renderHook(() => useSubmitHandler({
+    currentProvider: 'codex', getTextContent: () => 'keep my draft', invalidateCache: vi.fn(),
+    attachments: [{ id: 'notes', fileName: 'notes.txt', mediaType: 'text/plain', data: 'bm90ZXM=' }],
+    sdkStatusLoading: false, sdkInstalled: true, externalAttachments: undefined,
+    clearInput, clearAttachmentsDraft, setInternalAttachments: vi.fn(), recordInputHistory: vi.fn(),
+    fileCompletion: completion, agentCompletion: completion, dollarCommandCompletion: completion,
+    promptCompletion: completion, commandCompletion: completion, onSubmit, t: key => key,
+  }));
+  setCodexModelSwitchPending(true);
+  try {
+    result.current();
+    expect(clearInput).not.toHaveBeenCalled();
+    expect(clearAttachmentsDraft).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+  } finally {
+    setCodexModelSwitchPending(false);
+  }
+});
 
 describe('useSubmitHandler', () => {
   it('captures the chosen skill before the deferred submit runs, even without file chips', () => {

@@ -13,6 +13,7 @@ import { TaskEventProvider } from './contexts/SubagentContext';
 import { DialogProvider } from './contexts/DialogContext';
 import { updateCodexReasoningCapabilities } from './utils/codexReasoningCapabilities';
 import { setSessionClaudeModelMappingPending } from './utils/claudeModelMapping';
+import { getCodexModelRestore, isCodexModelSwitchPending, setCodexModelSwitchPending } from './utils/codexModelSwitch';
 import {
   finishSessionTransition, getDraftIdentity, getSessionTransitionPending, getSessionTransitionToken, getTranscriptIdentity,
 } from './utils/sessionTransitionState';
@@ -111,6 +112,32 @@ describe('session lifecycle through the registered bridge callbacks', () => {
       delete window.__CCGUI_PAGE_CONTEXT_READY__;
       delete window.__CCGUI_RECOVERY_RELOAD__;
       delete window.__CCGUI_RECOVERY_STATE_APPLIED__;
+    }
+  });
+
+  it('holds a template attachment on the replacement transcript until its supplier is confirmed', () => {
+    const { result } = renderSessionController('codex');
+    const token = 'backend:template-fixture';
+    act(() => window.sessionTransitionStarted?.('', 'template', token));
+    act(() => result.current.controller.handleSubmit('queued attachment', [attachment]));
+    const previous = getTranscriptIdentity();
+    const supplierId = '__codex_supplier_confirmation_required__';
+    try {
+      act(() => {
+        window.historyLoadComplete?.(0, token);
+        window.clearMessages?.(undefined, token, JSON.stringify({ provider: 'codex', model: 'flash', supplierId }));
+      });
+      expect(getTranscriptIdentity()).not.toBe(previous);
+      expect(getSessionTransitionPending()).toBe(false);
+      expect(getCodexModelRestore()).toMatchObject({ transcript: getTranscriptIdentity(), modelId: 'flash', supplierId });
+      expect(isCodexModelSwitchPending()).toBe(true);
+      expect(result.current.controller.messageQueue).toHaveLength(1);
+      expect(sentTurns()).toHaveLength(0);
+      act(() => setCodexModelSwitchPending(false));
+      expect(sentTurns()).toHaveLength(1);
+      expect(lastRequest('send_message_with_attachments')).toMatchObject({ attachments: [expect.objectContaining({ fileName: 'notes.png' })] });
+    } finally {
+      act(() => setCodexModelSwitchPending(false));
     }
   });
 

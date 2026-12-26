@@ -2,6 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore, type RefObject } from 'reac
 import type { QueueMessageMetadata } from '../components/ChatInputBox/types';
 import type { MessageDispatchResult, QueuedMessage } from './useMessageQueue';
 import { hasNativeSideQuestionCommand } from '../components/ChatInputBox/providers/slashCommandProvider';
+import { isCodexModelSwitchPending, subscribeCodexModelSwitch } from '../utils/codexModelSwitch';
 import { getSessionTransitionPending, isTabRecoveryPending } from '../utils/sessionTransitionState';
 import { unsupportedCodexAttachment } from '../components/ChatInputBox/utils/codexAttachments';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
@@ -165,14 +166,15 @@ export function useMessageSender({
   const codexApprovalPreset = codexRequiresManualFileReview(permissionMode) ? 'request' : savedCodexPreset;
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
+  const modelSwitchPending = useSyncExternalStore(subscribeCodexModelSwitch, isCodexModelSwitchPending);
   const claudeMappingPending = useSyncExternalStore(subscribeClaudeModelMappingPending, getClaudeModelMappingPending);
   const claudeCapabilitiesPending = currentProvider === 'claude' && claudeMappingPending;
   const reasoningCapabilitiesUnconfirmed = (currentProvider === 'codex' && reasoningEffort === 'ultra'
     && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra'))
-    || claudeCapabilitiesPending;
+    || claudeCapabilitiesPending || (currentProvider === 'codex' && modelSwitchPending);
   // Pending capabilities pause the queue. A refresh must not retry an
   // unrelated refusal (e.g. a missing SDK or a refused bridge handoff).
-  const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
+  const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel, modelSwitchPending,
     reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
   /**
    * Check if the input is a new session command
@@ -493,7 +495,7 @@ export function useMessageSender({
     permissionModeOverride?: PermissionMode,
     metadata?: QueueMessageMetadata,
   ): MessageDispatchResult => {
-    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()) return 'blocked';
+    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending() || (currentProvider === 'codex' && isCodexModelSwitchPending())) return 'blocked';
     // Expand inline quote chips (tokens) into their full Markdown blockquotes.
     const text = messageText(content, currentProvider === 'claude' ? fileReferences : undefined);
     if (isOversizedReview(text)) {
@@ -661,7 +663,8 @@ export function useMessageSender({
     item: QueuedMessage,
     opts: SteerMessageOptions,
   ): MessageDispatchResult => {
-    if (isTabRecoveryPending(tabRecoveryApplied)) return 'blocked';
+    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()
+      || (currentProvider === 'codex' && isCodexModelSwitchPending())) return 'blocked';
     // The input pruned these once the message left it; restore before the
     // tokens are expanded or the quote text becomes an empty string (R2-4).
     restoreQuotes(item.quotes);
@@ -723,6 +726,11 @@ export function useMessageSender({
     // Native commands such as /review bypass executeMessage, so guard their
     // dispatch too while Java is deciding whether a session swap can commit.
     if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()) return 'blocked';
+    if (currentProvider === 'codex' && isCodexModelSwitchPending()) {
+      window.dispatchEvent(new Event('session-suppliers-refresh'));
+      addToast(t('settings.pluginModels.supplierSyncing'), 'info');
+      return 'blocked';
+    }
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 
@@ -765,7 +773,7 @@ export function useMessageSender({
 
     // Execute message
     return executeMessage(content, attachments, fileReferences, undefined, metadata);
-  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect, tabRecoveryApplied]);
+  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect, tabRecoveryApplied, addToast, t]);
 
   /**
    * Interrupt the current session

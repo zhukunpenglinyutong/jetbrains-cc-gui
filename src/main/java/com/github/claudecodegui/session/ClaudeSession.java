@@ -52,6 +52,12 @@ public class ClaudeSession {
      * Ending the wait may only clear the waiting state while
      * no send has claimed it in the meantime; guarded by messageStateLock.
      */
+    private volatile long codexStopRevision;
+
+    public long getCodexStopRevision() {
+        return codexStopRevision;
+    }
+
     private Object codexControlWaitingTurnOwner;
     private String codexControlWaitingSessionEpoch;
 
@@ -586,16 +592,21 @@ public class ClaudeSession {
 
     /** Restore an explicit tab binding before publishing the restored session identity. */
     public void setSessionInfo(String sessionId, String cwd, String transitionToken, String restoredSupplierId) {
+        setSessionInfo(sessionId, cwd, transitionToken, restoredSupplierId, true);
+    }
+
+    public void setSessionInfo(String sessionId, String cwd, String transitionToken, String restoredSupplierId,
+                               boolean explicitSupplier) {
         synchronized (this.state.getMessageStateLock()) {
             if (restoredSupplierId != null && SessionSupplierCatalog.supports(state.getProvider())) {
-                state.setSupplierId(state.getProvider(), restoredSupplierId);
+                state.setSupplierId(state.getProvider(), restoredSupplierId, explicitSupplier);
             } else if (project != null && sessionId != null && SessionSupplierCatalog.supports(state.getProvider())) {
                 SessionSupplierStateService bindings = SessionSupplierStateService.getInstance();
                 String savedSupplier = bindings == null ? null : bindings.getSupplier(state.getProvider(), sessionId);
                 if (savedSupplier != null) {
                     state.setSupplierId(state.getProvider(), savedSupplier);
                 } else if (!Objects.equals(sessionId, state.getSessionId())) {
-                    state.setSupplierId(state.getProvider(), SessionSupplierCatalog.defaultId(new CodemossSettingsService(), state.getProvider()));
+                    state.setSupplierId(state.getProvider(), SessionSupplierCatalog.defaultId(new CodemossSettingsService(), state.getProvider()), false);
                 }
             }
             if ("codex".equals(this.state.getProvider())
@@ -1170,7 +1181,7 @@ public class ClaudeSession {
                 // Reading configuration must not overwrite an explicit selection made in the meantime.
                 current = state.getSupplierId(engine);
                 if (current == null || SessionSupplierCatalog.UNAVAILABLE.equals(current)) {
-                    state.setSupplierId(engine, defaultId);
+                    state.setSupplierId(engine, defaultId, false);
                 }
             }
         }
@@ -1190,6 +1201,7 @@ public class ClaudeSession {
         SessionExecutionState.Turn executionTurn;
         synchronized (state.getMessageStateLock()) {
             manuallyInterrupted = true;
+            codexStopRevision++;
             provider = state.getProvider();
             channelId = state.getChannelId();
             turnOwner = state.getTurnOwner();

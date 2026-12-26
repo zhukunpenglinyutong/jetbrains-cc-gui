@@ -2675,6 +2675,21 @@ public class CodemossSettingsService {
         runConfigTransaction(() -> codexProviderManager.switchToCodexCliLogin());
     }
 
+    /** An active managed fragment may rely on a provider table in the native configuration. */
+    public boolean hasActiveCodexProviderTable(String id, String name) throws IOException {
+        if (!CODEX_RUNTIME_ACCESS_MANAGED.equals(getCodexRuntimeAccessMode())
+                || !id.equals(SessionSupplierCatalog.defaultId(this, "codex"))) {
+            return false;
+        }
+        var path = codexSettingsManager.getConfigTomlPath();
+        if (!java.nio.file.Files.isRegularFile(path)) {
+            return false;
+        }
+        var nativeConfig = org.tomlj.Toml.parse(path);
+        return !nativeConfig.hasErrors() && name.equals(nativeConfig.getString("model_provider"))
+                && nativeConfig.getTable(java.util.List.of("model_providers", name)) != null;
+    }
+
     public JsonObject getCurrentCodexConfig() throws IOException {
         if (!isCodexLocalConfigAuthorized() && !isManagedCodexProviderReady()) {
             return new JsonObject();

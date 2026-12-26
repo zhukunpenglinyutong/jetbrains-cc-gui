@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCodexModelRestore, isCodexModelSwitchPending, setCodexModelSwitchPending } from './utils/codexModelSwitch';
+import { STORAGE_KEYS } from './types/provider';
 import { createApplyHistoryModel, type ApplyHistoryModelDeps } from './applyHistoryModel';
 import { sendBridgeEvent } from './utils/bridge';
 import type { ModelInfo } from './components/ChatInputBox/types';
@@ -239,4 +241,21 @@ describe('createApplyHistoryModel — provider switch and agent restore', () => 
     }
     expect(sendBridge).not.toHaveBeenCalled();
   });
+});
+
+it.each(['codex', 'claude'])('reconciles the bound history model from %s without a bare model write', provider => {
+  localStorage.setItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS, JSON.stringify([
+    { id: 'flash', label: 'Flash', supplierId: 'b' },
+  ]));
+  try {
+    const deps = makeDeps({ currentProvider: provider });
+    makeApply(deps)('codex', 'flash');
+    expectOnlySetter(deps, 'setSelectedCodexModel', 'flash');
+    expect(sendBridge).not.toHaveBeenCalled();
+    expect(getCodexModelRestore()).toMatchObject({ modelId: 'flash', supplierId: 'b' });
+    expect(isCodexModelSwitchPending()).toBe(true);
+  } finally {
+    setCodexModelSwitchPending(false);
+    localStorage.removeItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS);
+  }
 });

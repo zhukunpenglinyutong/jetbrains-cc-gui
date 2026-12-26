@@ -6,6 +6,7 @@ import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetada
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
+import { isCodexModelSwitchPending } from '../../../utils/codexModelSwitch';
 import { getSessionTransitionPending, getTranscriptIdentity, isTabRecoveryPending } from '../../../utils/sessionTransitionState';
 import { REVIEW_OPEN } from '../../../utils/markdownReviewMessage';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
@@ -103,6 +104,11 @@ export function useSubmitHandler({
     invalidateCache();
     const spans: FileTagSpan[] = [];
     const rawInput = getTextContent(false, spans);
+    if (currentProvider === 'codex' && isCodexModelSwitchPending() && parseCodexCommand(rawInput.trim())?.kind !== 'new') {
+      window.dispatchEvent(new Event('session-suppliers-refresh'));
+      addToast?.(t('settings.pluginModels.supplierSyncing'), 'info');
+      return;
+    }
     // A slash command must stay at the head of the message to reach the CLI; drafts wait for the next message.
     // Zero-width marks are invisible to the slash menu; names may be non-ASCII (/审查); a path has a second '/'.
     const isSlashCommand = /^\/[^\s/]+(?:\s|$)/.test(rawInput.replace(/[\u200B-\u200D\uFEFF]/g, '').trimStart());

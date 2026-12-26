@@ -29,7 +29,8 @@ public class CodexInteractionHandlerTest {
         CodexSDKBridge bridge = new CodexSDKBridge() {
             @Override
             public CompletableFuture<JsonObject> executeCodexPlan(String channelId, String cwd, String threadId,
-                    String planItemId, String planText, String mode) {
+                    String planItemId, String planText, String mode, String model, String supplier,
+                    java.util.function.BooleanSupplier valid) {
                 starts.incrementAndGet();
                 return terminal;
             }
@@ -150,12 +151,15 @@ public class CodexInteractionHandlerTest {
             ClaudeSession session = new ClaudeSession(null, null, bridge, null);
             session.setProvider("codex");
             session.setSessionInfo("root", "/workspace");
+            session.getState().setSupplierId("codex", "selected");
+            session.getState().setModelVerbatim("shared-model");
             HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
             context.setSession(session);
 
             new CodexInteractionHandler(context).handle(type, "{\"requestId\":\"control\"}");
 
             assertTrue(bridge.started.await(5, TimeUnit.SECONDS));
+            assertEquals("selected/shared-model", bridge.route);
             assertTrue(session.isBusy());
             assertTrue(session.isLoading());
             bridge.finish();
@@ -193,6 +197,7 @@ public class CodexInteractionHandlerTest {
     public void forwardsActivePermissionModeOnSettingsUpdatesAndPlanExecution() throws Exception {
         LinkedBlockingQueue<JsonObject> settingsCalls = new LinkedBlockingQueue<>();
         LinkedBlockingQueue<String> planModes = new LinkedBlockingQueue<>();
+        LinkedBlockingQueue<String> planModels = new LinkedBlockingQueue<>();
         CodexSDKBridge bridge = new CodexSDKBridge() {
             @Override
             public JsonObject updateCodexSettings(String channel, String cwd, JsonObject settings) {
@@ -210,8 +215,11 @@ public class CodexInteractionHandlerTest {
                     String threadId,
                     String planItemId,
                     String planText,
-                    String permissionMode
-            ) {
+                    String permissionMode,
+                    String model,
+                    String supplier,
+                    java.util.function.BooleanSupplier valid) {
+                planModels.add(model);
                 planModes.add(permissionMode == null ? "" : permissionMode);
                 JsonObject result = new JsonObject();
                 result.addProperty("success", true);
@@ -251,6 +259,7 @@ public class CodexInteractionHandlerTest {
         handler.handle("execute_codex_plan",
                 "{\"requestId\":\"plan-1\",\"threadId\":\"root\",\"planItemId\":\"plan-item\",\"planText\":\"Create a.txt\"}");
         assertEquals("default", planModes.poll(5, TimeUnit.SECONDS));
+        assertEquals(session.getModel(), planModels.poll(5, TimeUnit.SECONDS));
         assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
 
         handler.handle("execute_codex_plan",
@@ -259,12 +268,48 @@ public class CodexInteractionHandlerTest {
         assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
     }
 
+    @Test
+    public void planMustMatchBothSelectedAndRunningSupplier() throws Exception {
+        var starts = new LinkedBlockingQueue<String>();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public CompletableFuture<JsonObject> executeCodexPlan(String channel, String cwd, String thread,
+                    String item, String text, String mode, String model, String supplier,
+                    java.util.function.BooleanSupplier valid) {
+                starts.add(supplier + "/" + model);
+                return CompletableFuture.completedFuture(new JsonObject());
+            }
+        };
+        RecordingJs callbacks = new RecordingJs();
+        HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        session.setProvider("codex");
+        session.setSessionInfo("root", "/fixture");
+        session.setModelVerbatim("flash");
+        session.getState().setSupplierId("codex", "a");
+        context.setSession(session);
+        var handler = new CodexInteractionHandler(context);
+        String request = "{\"requestId\":\"plan\",\"threadId\":\"root\",\"supplierId\":\"a\","
+                + "\"planItemId\":\"item\",\"planText\":\"fixture\"}";
+        handler.handle("execute_codex_plan", request);
+        assertEquals("a/flash", starts.poll(5, TimeUnit.SECONDS));
+        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+        session.getState().beginTurn();
+        session.getState().setSupplierId("codex", "b");
+        for (String candidate : new String[]{request, request.replace("\"a\"", "\"b\"")}) {
+            handler.handle("execute_codex_plan", candidate);
+            assertTrue(callbacks.results.remove().has("error"));
+        }
+        assertTrue(starts.isEmpty());
+    }
+
     private static final class RecordingBridge extends CodexSDKBridge {
         private final AtomicInteger operations = new AtomicInteger();
         private final CountDownLatch started = new CountDownLatch(1);
         private final CompletableFuture<JsonObject> terminal = new CompletableFuture<>();
         private final boolean deferred;
         private volatile MessageCallback callback;
+        private volatile String route;
 
         private RecordingBridge() {
             this(false);
@@ -277,7 +322,9 @@ public class CodexInteractionHandlerTest {
         /** Completes a fixture operation without starting a daemon. */
         @Override
         public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
-                                                          MessageCallback callback) {
+                                                          MessageCallback callback,
+                    java.util.function.BooleanSupplier valid, String supplier, String model, String effort) {
+            this.route = supplier + "/" + model;
             this.operations.incrementAndGet();
             this.callback = callback;
             this.started.countDown();
@@ -290,8 +337,9 @@ public class CodexInteractionHandlerTest {
         /** Uses the same terminal for either long control. */
         @Override
         public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
-                                                         MessageCallback callback) {
-            return this.compactCodex(channelId, cwd, threadId, callback);
+                                                         MessageCallback callback,
+                    java.util.function.BooleanSupplier valid, String supplier, String model, String effort) {
+            return this.compactCodex(channelId, cwd, threadId, callback, valid, supplier, model, effort);
         }
 
         private void finish() {

@@ -38,6 +38,139 @@ public class SessionSupplierOperationsTest {
     }
 
     @Test
+    public void modelSupplierOptionsAreSafeAndIndependentOfTheCurrentEngine() {
+        Fixture fixture = new Fixture();
+        fixture.settings.a.addProperty("authJson", "{\"OPENAI_API_KEY\":\"secret-fixture\"}");
+        fixture.settings.b.addProperty("configToml", "[mcp_servers.test]");
+        fixture.operations.listCodexModelSuppliers("options");
+        JsonObject reply = fixture.reply.get();
+        assertEquals("options", reply.get("requestId").getAsString());
+        var entries = reply.getAsJsonArray("suppliers");
+        assertEquals(2, entries.size());
+        assertEquals(3, entries.get(0).getAsJsonObject().size());
+        assertTrue(entries.get(0).getAsJsonObject().get("available").getAsBoolean());
+        assertFalse(entries.get(1).getAsJsonObject().get("available").getAsBoolean());
+        assertFalse(reply.toString().contains("secret-fixture"));
+        assertFalse(reply.toString().contains("mcp_servers"));
+    }
+
+    @Test
+    public void boundCodexModelAndSupplierAreSelectedTogether() {
+        Fixture fixture = new Fixture();
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        state.setSupplierId("codex", "a");
+        state.setModelVerbatim("gpt-existing");
+        JsonObject request = fixture.request("b");
+        request.addProperty("provider", "codex");
+        request.addProperty("modelId", "deepseek-v4.1-flash");
+        fixture.operations.handle(request.toString(), true);
+
+        assertEquals("b", state.getSupplierId("codex"));
+        assertEquals("deepseek-v4.1-flash", state.getModel());
+        assertEquals("deepseek-v4.1-flash", fixture.reply.get().get("modelId").getAsString());
+        assertEquals("a", fixture.settings.getActiveCodexProvider().get("id").getAsString());
+        request.remove("modelId");
+        request.addProperty("syncModel", true);
+        fixture.operations.handle(request.toString(), false);
+        assertEquals("b", fixture.reply.get().get("supplierId").getAsString());
+        assertEquals("deepseek-v4.1-flash", fixture.reply.get().get("modelId").getAsString());
+    }
+
+    @Test
+    public void boundModelDoesNotChangeTheSessionAfterRejectedSelection() {
+        Fixture fixture = new Fixture();
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        state.setSupplierId("codex", "a");
+        state.setModelVerbatim("gpt-existing");
+        JsonObject request = fixture.request("b");
+        request.addProperty("provider", "codex");
+        request.addProperty("modelId", " ");
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+
+        request.addProperty("modelId", "deepseek-v4.1-flash");
+        state.beginTurn();
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+
+        state.setRestoredSessionId("other-session");
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+        assertEquals("a", state.getSupplierId("codex"));
+        assertEquals("gpt-existing", state.getModel());
+    }
+
+    @Test
+    public void missingModelProviderDoesNotChangeTheSessionRoute() {
+        JsonObject provider = new JsonObject();
+        provider.addProperty("id", "b");
+        provider.addProperty("configToml", "model_provider = \"missing\"");
+        assertFalse(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+        provider.addProperty("configToml", "model_provider = \"managed\"\n[model_providers.managed]\nenv_key = \"MISSING_CCGUI_TEST_KEY\"");
+        assertFalse(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+        provider.addProperty("authJson", "{\"OPENAI_API_KEY\":\"fixture-key\"}");
+        assertTrue(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+        provider.addProperty("configToml", "model_providers.openai = 42");
+        assertFalse(com.github.claudecodegui.settings.SessionSupplierCatalog.supportsConfiguration("codex", provider));
+    }
+
+    @Test
+    public void activeNativeTableIsAvailableOnlyForItsAuthorizedSupplier() {
+        Fixture fixture = new Fixture();
+        fixture.settings.a.addProperty("configToml", "model_provider='relay'");
+        fixture.settings.b.addProperty("configToml", "model_provider='relay'");
+        fixture.settings.nativeTable = true;
+        fixture.operations.listCodexModelSuppliers("read");
+        var entries = fixture.reply.get().getAsJsonArray("suppliers");
+        assertTrue(entries.get(0).getAsJsonObject().get("available").getAsBoolean());
+        assertFalse(entries.get(1).getAsJsonObject().get("available").getAsBoolean());
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        JsonObject request = fixture.request("a");
+        request.addProperty("provider", "codex");
+        request.addProperty("modelId", "flash");
+        fixture.operations.handle(request.toString(), true);
+        assertFalse(fixture.reply.get().has("error"));
+        assertEquals("flash", state.getModel());
+        fixture.settings.nativeTable = false;
+        request.addProperty("modelId", "other");
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+        assertEquals("flash", state.getModel());
+    }
+
+    @Test
+    public void blankProviderAndStaleRestoreLeaveTheExplicitPairIntact() {
+        Fixture fixture = new Fixture();
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        state.setSupplierId("codex", "a");
+        state.setModelVerbatim("previous");
+        JsonObject request = fixture.request("b");
+        request.addProperty("provider", "codex");
+        request.addProperty("modelId", "flash");
+        for (String invalid : List.of("model_provider=''", "model_provider='   '", "model_provider=42")) {
+            fixture.settings.b.addProperty("configToml", invalid);
+            fixture.operations.handle(request.toString(), true);
+            assertTrue(fixture.reply.get().has("error"));
+            assertEquals("previous", state.getModel());
+            assertEquals("a", state.getSupplierId("codex"));
+        }
+        fixture.settings.b.addProperty("configToml", "");
+        request.addProperty("restoreModel", true);
+        fixture.operations.handle(request.toString(), true);
+        assertTrue(fixture.reply.get().has("error"));
+        assertEquals("previous", state.getModel());
+        state.setSupplierId("codex", "a", false);
+        fixture.operations.handle(request.toString(), true);
+        assertFalse(fixture.reply.get().has("error"));
+        assertEquals("flash", state.getModel());
+        assertEquals("b", state.getSupplierId("codex"));
+    }
+
+    @Test
     public void thinkingUpdatesOnlyTheBoundSupplierAndKeepsItsCredentials() {
         Fixture fixture = new Fixture();
         JsonObject request = fixture.request("b");
@@ -162,7 +295,7 @@ public class SessionSupplierOperationsTest {
             HandlerContext context = new HandlerContext(null, null, null, settings, new HandlerContext.JsCallback() {
                 @Override
                 public void callJavaScript(String functionName, String... args) {
-                    assertEquals("window.onSessionSuppliers", functionName);
+                    assertTrue("window.onSessionSuppliers".equals(functionName) || "window.onCodexModelSuppliers".equals(functionName));
                     reply.set(JsonParser.parseString(args[0]).getAsJsonObject());
                 }
 
@@ -192,6 +325,17 @@ public class SessionSupplierOperationsTest {
         private final JsonObject b = provider("b");
         private final List<JsonObject> providers = new ArrayList<>(List.of(a, b));
         private JsonObject active = a;
+        private boolean nativeTable;
+
+        @Override
+        public boolean hasActiveCodexProviderTable(String id, String name) {
+            return nativeTable && id.equals(active.get("id").getAsString()) && "relay".equals(name);
+        }
+
+        @Override
+        public String getCodexRuntimeAccessMode() {
+            return nativeTable ? CODEX_RUNTIME_ACCESS_MANAGED : CODEX_RUNTIME_ACCESS_INACTIVE;
+        }
         private JsonObject nativeSettings = new JsonObject();
         private int nativeReads;
         private boolean failReads;
@@ -234,6 +378,7 @@ public class SessionSupplierOperationsTest {
         private static JsonObject provider(String id) {
             JsonObject provider = new JsonObject();
             provider.addProperty("id", id);
+            provider.addProperty("authJson", "{\"OPENAI_API_KEY\":\"fixture-" + id + "\"}");
             provider.addProperty("name", "Supplier " + id);
             JsonObject settings = new JsonObject();
             settings.addProperty("alwaysThinkingEnabled", true);
