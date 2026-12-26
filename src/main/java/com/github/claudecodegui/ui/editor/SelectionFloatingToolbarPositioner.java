@@ -11,8 +11,8 @@ import java.awt.Rectangle;
  * Computes the screen-safe editor coordinate for the selection floating toolbar.
  * Prefers placing the toolbar directly below the selection anchor, stacks below
  * an overlapping floating toolbar (such as the native IDE code toolbar) when
- * room allows, falls back to adjacent/above positions, and always clamps within
- * the visible editor viewport.
+ * room allows, falls back to adjacent/above positions, and returns null when
+ * no safe position exists in the visible viewport.
  */
 final class SelectionFloatingToolbarPositioner {
 
@@ -23,7 +23,7 @@ final class SelectionFloatingToolbarPositioner {
      * Calculates the top-left coordinate (in editor content component coordinates)
      * for the floating toolbar popup without an obstacle.
      */
-    static @NotNull Point calculatePosition(
+    static @Nullable Point calculatePosition(
             int selectionTopY,
             int selectionBottomY,
             int anchorX,
@@ -58,9 +58,9 @@ final class SelectionFloatingToolbarPositioner {
      * @param viewportMargin   minimum inset from the visible editor edges
      * @param obstacle         bounds of an existing floating toolbar in editor coordinates, or null
      * @param obstacleGap      minimum gap to maintain between this toolbar and {@code obstacle}
-     * @return top-left point for showing the popup in editor content coordinates
+     * @return top-left point for showing the popup, or null if it should stay hidden
      */
-    static @NotNull Point calculatePosition(
+    static @Nullable Point calculatePosition(
             int selectionTopY,
             int selectionBottomY,
             int anchorX,
@@ -71,79 +71,42 @@ final class SelectionFloatingToolbarPositioner {
             @Nullable Rectangle obstacle,
             int obstacleGap
     ) {
-        int minX = visibleArea.x + viewportMargin;
-        int maxX = Math.max(minX, visibleArea.x + visibleArea.width - toolbarSize.width - viewportMargin);
-        int minY = visibleArea.y + viewportMargin;
-        int maxY = Math.max(minY, visibleArea.y + visibleArea.height - toolbarSize.height - viewportMargin);
-
-        int belowY = selectionBottomY + verticalGap;
-        int aboveY = selectionTopY - verticalGap - toolbarSize.height;
-        int baseX = clamp(anchorX, minX, maxX);
-
-        boolean fitsBelow = belowY >= minY && belowY <= maxY;
-        boolean fitsAbove = aboveY >= minY && aboveY <= maxY;
-
-        Point fallback = fitsBelow
-                ? new Point(baseX, belowY)
-                : (fitsAbove ? new Point(baseX, aboveY) : new Point(maxX, maxY));
-
-        if (obstacle == null || obstacle.width <= 0 || obstacle.height <= 0) {
-            return fallback;
+        Rectangle available = new Rectangle(visibleArea);
+        available.grow(-viewportMargin, -viewportMargin);
+        if (selectionBottomY <= visibleArea.y || selectionTopY >= visibleArea.y + visibleArea.height
+                || toolbarSize.width > available.width || toolbarSize.height > available.height) {
+            return null;
         }
 
-        Rectangle paddedObstacle = new Rectangle(
-                obstacle.x - obstacleGap,
-                obstacle.y - obstacleGap,
-                obstacle.width + obstacleGap * 2,
-                obstacle.height + obstacleGap * 2
-        );
+        int below = selectionBottomY + verticalGap;
+        int above = selectionTopY - verticalGap - toolbarSize.height;
+        int x = Math.max(available.x, Math.min(anchorX, available.x + available.width - toolbarSize.width));
+        Rectangle blocked = new Rectangle();
+        if (obstacle != null && !obstacle.isEmpty()) {
+            blocked.setBounds(obstacle);
+            blocked.grow(obstacleGap, obstacleGap);
+        }
 
-        // Prefer stacking directly below the overlapping toolbar, then right/above/left fallbacks.
-        Point[] candidates = new Point[]{
-                new Point(baseX, belowY),
-                new Point(baseX, obstacle.y + obstacle.height + obstacleGap),
-                new Point(obstacle.x + obstacle.width + obstacleGap, belowY),
-                new Point(baseX, aboveY),
-                new Point(obstacle.x + obstacle.width + obstacleGap, aboveY),
-                new Point(obstacle.x - toolbarSize.width - obstacleGap, belowY),
-                new Point(obstacle.x - toolbarSize.width - obstacleGap, aboveY),
-                new Point(baseX, obstacle.y - toolbarSize.height - obstacleGap),
-                new Point(maxX, maxY),
-                new Point(maxX, minY)
-        };
-
+        // Keep the entire selected row band clear, including when the IDE toolbar is above it.
+        Point[] candidates = blocked.isEmpty()
+                ? new Point[]{new Point(x, below), new Point(x, above)}
+                : new Point[]{
+                    new Point(x, below),
+                    new Point(x, blocked.y + blocked.height),
+                    new Point(blocked.x + blocked.width, below),
+                    new Point(x, above),
+                    new Point(x, blocked.y - toolbarSize.height),
+                    new Point(blocked.x + blocked.width, above),
+                    new Point(blocked.x - toolbarSize.width, below),
+                    new Point(blocked.x - toolbarSize.width, above)
+                };
         for (Point candidate : candidates) {
-            if (isValidCandidate(candidate, minX, maxX, minY, maxY, toolbarSize, paddedObstacle)) {
+            Rectangle bounds = new Rectangle(candidate, toolbarSize);
+            if ((candidate.y >= below || candidate.y <= above)
+                    && available.contains(bounds) && !blocked.intersects(bounds)) {
                 return candidate;
             }
         }
-
-        return fallback;
-    }
-
-    private static boolean isValidCandidate(
-            @NotNull Point candidate,
-            int minX,
-            int maxX,
-            int minY,
-            int maxY,
-            @NotNull Dimension toolbarSize,
-            @NotNull Rectangle paddedObstacle
-    ) {
-        if (candidate.x < minX || candidate.x > maxX || candidate.y < minY || candidate.y > maxY) {
-            return false;
-        }
-        Rectangle rect = new Rectangle(candidate.x, candidate.y, toolbarSize.width, toolbarSize.height);
-        return !rect.intersects(paddedObstacle);
-    }
-
-    private static int clamp(int value, int min, int max) {
-        if (value < min) {
-            return min;
-        }
-        if (value > max) {
-            return max;
-        }
-        return value;
+        return null;
     }
 }

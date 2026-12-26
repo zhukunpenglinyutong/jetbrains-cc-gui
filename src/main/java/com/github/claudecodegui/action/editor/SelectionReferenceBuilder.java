@@ -50,7 +50,7 @@ public class SelectionReferenceBuilder {
     }
 
     private static boolean isBlank(@Nullable String value) {
-        return value == null || value.trim().isEmpty();
+        return value == null || value.isBlank();
     }
 
     public static final class Result {

@@ -62,7 +62,7 @@ public class SelectionFloatingToolbarPositionerTest {
     }
 
     @Test
-    public void anchorsToViewportBottomRightWhenSelectionExceedsViewport() {
+    public void hidesWhenSelectionSpansEntireViewport() {
         Rectangle visibleArea = new Rectangle(100, 500, 900, 600);
         Dimension toolbarSize = new Dimension(280, 34);
 
@@ -70,15 +70,33 @@ public class SelectionFloatingToolbarPositionerTest {
                 100, 2000, 300, visibleArea, toolbarSize, 6, 8
         );
 
-        Assert.assertEquals(new Point(712, 1058), point);
+        Assert.assertNull(point);
     }
 
     @Test
-    public void detectsBlankAndNonBlankSelectionText() {
-        Assert.assertFalse(SelectionFloatingToolbarController.isNonBlankSelection(null));
-        Assert.assertFalse(SelectionFloatingToolbarController.isNonBlankSelection(""));
-        Assert.assertFalse(SelectionFloatingToolbarController.isNonBlankSelection("   \n\t "));
-        Assert.assertTrue(SelectionFloatingToolbarController.isNonBlankSelection("int x = 1;"));
+    public void skipsOffscreenSelectionsAndPanesTooSmallForTheToolbar() {
+        Dimension toolbar = new Dimension(340, 34);
+        Assert.assertNull(SelectionFloatingToolbarPositioner.calculatePosition(
+                100, 124, 110, new Rectangle(0, 500, 1000, 600), toolbar, 6, 8));
+        Assert.assertNull(SelectionFloatingToolbarPositioner.calculatePosition(
+                700, 724, 110, new Rectangle(0, 0, 1000, 600), toolbar, 6, 8));
+        Assert.assertNull(SelectionFloatingToolbarPositioner.calculatePosition(
+                100, 124, 110, new Rectangle(0, 0, 240, 600), toolbar, 6, 8));
+    }
+
+    @Test
+    public void stacksAboveBothToolbarsWhenNativeToolbarIsAboveBottomSelection() {
+        Point point = SelectionFloatingToolbarPositioner.calculatePosition(
+                540, 580, 110, new Rectangle(0, 0, 1000, 600), new Dimension(340, 34),
+                6, 8, new Rectangle(110, 504, 130, 30), 6);
+        Assert.assertEquals(new Point(110, 464), point);
+    }
+
+    @Test
+    public void skipsRatherThanOverlappingNativeToolbarWhenNoRoomRemains() {
+        Assert.assertNull(SelectionFloatingToolbarPositioner.calculatePosition(
+                8, 28, 55, new Rectangle(0, 0, 460, 100), new Dimension(340, 34),
+                6, 8, new Rectangle(20, 32, 120, 30), 6));
     }
 
     @Test

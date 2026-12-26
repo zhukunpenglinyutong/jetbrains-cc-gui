@@ -8,15 +8,12 @@ import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowManager;
-import com.intellij.util.concurrency.AppExecutorUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -69,35 +66,22 @@ public class SendSelectionToTerminalAction extends AnAction implements DumbAware
             return;
         }
 
-        String selectedText = editor.getSelectionModel().getSelectedText();
-        if (selectedText == null || selectedText.isEmpty()) {
+        if (!editor.getSelectionModel().hasSelection()) {
             // No selection — just open the panel
             activateToolWindow(project);
             return;
         }
 
         try {
-            // Use ReadAction.nonBlocking() to safely retrieve file information on a background thread
-            ReadAction
-                .nonBlocking(() -> {
-                    return buildSelectionReference(e);
-                })
-                .finishOnUiThread(com.intellij.openapi.application.ModalityState.defaultModalityState(), selectionInfo -> {
-                    if (!selectionInfo.isSuccess()) {
-                        SelectionReferenceFailureHandler.showBuildFailure(
-                                selectionInfo,
-                                message -> showInfo(project, message),
-                                message -> showError(project, message)
-                        );
-                        return;
-                    }
-
-                    // Send to the plugin chat window (executed on the UI thread)
-                    sendToChatWindow(project, selectionInfo.getReference());
-                    LOG.info("已添加到待发送: " + selectionInfo.getReference());
-                })
-                .submit(AppExecutorUtil.getAppExecutorService());
-
+            // Resolve the reference on the same EDT turn as the click, before the selection can move.
+            SelectionReferenceBuilder.Result selectionInfo = selectionReferenceBuilder.build(editor, e.getData(CommonDataKeys.VIRTUAL_FILE));
+            if (!selectionInfo.isSuccess()) {
+                SelectionReferenceFailureHandler.showBuildFailure(
+                        selectionInfo, message -> showInfo(project, message), message -> showError(project, message)
+                );
+                return;
+            }
+            sendToChatWindow(project, selectionInfo.getReference());
         } catch (Exception ex) {
             showError(project, ClaudeCodeGuiBundle.message("send.failed", ex.getMessage()));
             LOG.error("Error: " + ex.getMessage(), ex);
@@ -125,15 +109,6 @@ public class SendSelectionToTerminalAction extends AnAction implements DumbAware
     }
 
     /**
-     * Retrieves selected code information and formats it into the specified format.
-     */
-    private @NotNull SelectionReferenceBuilder.Result buildSelectionReference(@NotNull AnActionEvent e) {
-        Editor editor = e.getData(CommonDataKeys.EDITOR);
-        VirtualFile virtualFile = e.getData(CommonDataKeys.VIRTUAL_FILE);
-        return selectionReferenceBuilder.build(editor, virtualFile);
-    }
-
-    /**
      * Sends the selection information to the plugin chat window.
      */
     private void sendToChatWindow(@NotNull Project project, @NotNull String text) {
@@ -142,33 +117,19 @@ public class SendSelectionToTerminalAction extends AnAction implements DumbAware
             ToolWindowManager toolWindowManager = ToolWindowManager.getInstance(project);
             ToolWindow toolWindow = toolWindowManager.getToolWindow("CCG");
 
-            if (toolWindow != null) {
-                // If the window is not visible, activate it first and wait for it to open before sending content
-                if (!toolWindow.isVisible()) {
-                    // Activate the window
-                    toolWindow.activate(() -> {
-                        // After window activation, add a short delay to ensure the UI is fully loaded, then send content
-                        ApplicationManager.getApplication().invokeLater(() -> {
-                            try {
-                                Thread.sleep(300); // Wait 300ms to ensure the UI is fully loaded
-                                ClaudeSDKToolWindow.addSelectionFromExternal(project, text);
-                                LOG.info("窗口已激活并发送内容到项目: " + project.getName());
-                            } catch (InterruptedException e) {
-                                Thread.currentThread().interrupt();
-                            }
-                        });
-                    }, true);
-                } else {
-                    // Window is already open, send content directly
-                    ClaudeSDKToolWindow.addSelectionFromExternal(project, text);
-                    // Ensure the window gains focus
-                    toolWindow.activate(null, true);
-                    LOG.info("聊天窗口已激活并发送内容到项目: " + project.getName());
-                }
-            } else {
+            if (toolWindow == null) {
                 showError(project, ClaudeCodeGuiBundle.message("send.toolWindowNotFound"));
+            } else if (toolWindow.isVisible()) {
+                ClaudeSDKToolWindow.addSelectionFromExternal(project, text);
+                toolWindow.activate(null, true);
+            } else {
+                // CodeSnippetManager handles initialization retries and the chat buffers until frontend ready.
+                toolWindow.activate(() -> {
+                    if (!project.isDisposed()) {
+                        ClaudeSDKToolWindow.addSelectionFromExternal(project, text);
+                    }
+                }, true);
             }
-
         } catch (Exception ex) {
             showError(project, ClaudeCodeGuiBundle.message("send.sendToChatFailed", ex.getMessage()));
             LOG.error("Error occurred", ex);
