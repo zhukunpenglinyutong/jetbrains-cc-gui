@@ -1655,7 +1655,9 @@ public class ClaudeSession {
         capabilities.addProperty("steer", steer);
         for (String field : List.of("threadId", "turnId", "runtimeSessionEpoch")) {
             String value = primitiveField(caps, field);
-            if (value != null && !value.isBlank()) capabilities.addProperty(field, value);
+            if (value != null && !value.isBlank()) {
+                capabilities.addProperty(field, value);
+            }
         }
         callbackFacade.notifySteerCapabilities(capabilities);
     }

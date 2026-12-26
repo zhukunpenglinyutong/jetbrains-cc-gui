@@ -804,7 +804,9 @@ public class SessionHandler extends BaseMessageHandler {
         receipt.addProperty("reason", reason);
         if (payload != null) {
             for (String field : List.of("threadId", "turnId", "runtimeSessionEpoch")) {
-                if (payload.has(field)) receipt.addProperty(field, stringOrEmpty(payload, field));
+                if (payload.has(field)) {
+                    receipt.addProperty(field, stringOrEmpty(payload, field));
+                }
             }
         }
 

@@ -58,7 +58,9 @@ final class CodexSteerLedger {
         Path root = baseDir != null ? baseDir : baseDirOverride;
         if (root == null) {
             String home = NodeDetector.resolveHomeForFileOps();
-            if (home == null || home.isBlank()) return null;
+            if (home == null || home.isBlank()) {
+                return null;
+            }
             root = Paths.get(home, ".codemoss");
         }
         Path ledger = root.resolve("steer-ledger").resolve("codex-" + threadId + ".jsonl").normalize();

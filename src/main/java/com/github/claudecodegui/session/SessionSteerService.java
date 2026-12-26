@@ -213,7 +213,9 @@ public class SessionSteerService {
                     publish(attempt.scoped(rejected(sessionId, steerId, "runtime_closed"))));
         }
         return dispatch.handle((result, error) -> {
-            if (codex && pending.get(steerId) != attempt) return null;
+            if (codex && pending.get(steerId) != attempt) {
+                return null;
+            }
             if (error != null && !codex) {
                 LOG.warn("[SessionSteerService] steer dispatch failed: " + error.getMessage());
                 pending.remove(steerId, attempt);
@@ -224,7 +226,9 @@ public class SessionSteerService {
             if (SteerReceiptMapper.REJECTED.equals(outcome.getStatus())) {
                 // A reject means the daemon never took it: drop the record so a
                 // re-steer under the same id (R2-1) is dispatched normally.
-                if (!pending.remove(steerId, attempt)) return null;
+                if (!pending.remove(steerId, attempt)) {
+                    return null;
+                }
             }
             if (outcome.isUnconfirmed()) {
                 // The daemon call timed out or reported an RPC error whose write
@@ -235,7 +239,9 @@ public class SessionSteerService {
                 LOG.info("[SessionSteerService] steer " + steerId + " is unconfirmed");
             }
             JsonObject receipt = fromOutcome(sessionId, steerId, result, outcome);
-            if (codex && outcome.isUnconfirmed()) receipt.addProperty("deliveryUnconfirmed", true);
+            if (codex && outcome.isUnconfirmed()) {
+                receipt.addProperty("deliveryUnconfirmed", true);
+            }
             publish(attempt.scoped(receipt));
             return null;
         });

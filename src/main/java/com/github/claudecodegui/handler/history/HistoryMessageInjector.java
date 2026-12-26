@@ -1286,18 +1286,26 @@ public class HistoryMessageInjector {
         private static String clientId(JsonObject item) {
             for (String field : List.of("client_id", "clientId", "client_message_id", "clientMessageId")) {
                 String id = getStringProperty(item, field);
-                if (id != null && !id.isBlank()) return id;
+                if (id != null && !id.isBlank()) {
+                    return id;
+                }
             }
             return null;
         }
 
         private void stampSteer(JsonObject raw, String clientId) {
-            if (clientId == null || clientId.isBlank()) return;
+            if (clientId == null || clientId.isBlank()) {
+                return;
+            }
             String thread = getStringProperty(raw, "codexThreadId");
             String expected = rootThreadId != null ? rootThreadId : threadIdHint;
-            if (thread != null && !thread.equals(expected)) return;
+            if (thread != null && !thread.equals(expected)) {
+                return;
+            }
             String previous = getStringProperty(raw, "clientMessageId");
-            if (previous != null && !previous.equals(clientId)) return;
+            if (previous != null && !previous.equals(clientId)) {
+                return;
+            }
             Set<String> recorded = recordedSteerIds();
             if (recorded != null && recorded.contains(clientId)) {
                 raw.addProperty("steered", true);
@@ -1308,33 +1316,51 @@ public class HistoryMessageInjector {
 
         private void rememberUserClientId(JsonObject record) {
             if (pending == null || !"event_msg".equals(getStringProperty(record, "type"))
-                    || !isUserMessage(pending) || !record.has("payload") || !record.get("payload").isJsonObject()) return;
+                    || !isUserMessage(pending) || !record.has("payload") || !record.get("payload").isJsonObject()) {
+                return;
+            }
             JsonObject event = record.getAsJsonObject("payload");
             if (!"item_completed".equals(getStringProperty(event, "type"))
-                    || !event.has("item") || !event.get("item").isJsonObject()) return;
+                    || !event.has("item") || !event.get("item").isJsonObject()) {
+                return;
+            }
             JsonObject item = event.getAsJsonObject("item");
-            if (!"UserMessage".equals(getStringProperty(item, "type"))) return;
+            if (!"UserMessage".equals(getStringProperty(item, "type"))) {
+                return;
+            }
             String id = clientId(item);
             JsonObject raw = pending.getAsJsonObject("raw");
-            if (id == null || raw == null || raw.has("steered")) return;
+            if (id == null || raw == null || raw.has("steered")) {
+                return;
+            }
             String thread = getStringProperty(event, "thread_id");
             String turn = getStringProperty(event, "turn_id");
             String expectedTurn = getStringProperty(raw, "codexTurnId");
-            if (thread != null && !thread.equals(rootThreadId != null ? rootThreadId : threadIdHint)) return;
-            if (turn != null && !turn.equals(expectedTurn)) return;
+            if (thread != null && !thread.equals(rootThreadId != null ? rootThreadId : threadIdHint)) {
+                return;
+            }
+            if (turn != null && !turn.equals(expectedTurn)) {
+                return;
+            }
             String text = persistedUserItemText(item);
             if (!id.equals(getStringProperty(raw, "clientMessageId"))) {
                 String visibleText = getStringProperty(pending, "content");
                 if (text == null) {
-                    if (!hasImageInput(item) || !hasImageInput(raw) || (visibleText != null && !visibleText.isEmpty())) return;
+                    if (!hasImageInput(item) || !hasImageInput(raw) || (visibleText != null && !visibleText.isEmpty())) {
+                        return;
+                    }
                     text = "";
                 } else if (!text.equals(visibleText)) {
                     return;
                 }
                 for (VisibleUser prior : visibleUsers) {
-                    if (expectedTurn != null && !expectedTurn.equals(prior.turnId())) continue;
+                    if (expectedTurn != null && !expectedTurn.equals(prior.turnId())) {
+                        continue;
+                    }
                     // A row already paired with a different completed steer cannot own this ID.
-                    if (text.equals(prior.text()) && (prior.steerId() == null || id.equals(prior.steerId()))) return;
+                    if (text.equals(prior.text()) && (prior.steerId() == null || id.equals(prior.steerId()))) {
+                        return;
+                    }
                 }
             }
             stampSteer(raw, id);
@@ -1342,12 +1368,18 @@ public class HistoryMessageInjector {
         }
 
         private static boolean hasImageInput(JsonObject item) {
-            if (item == null || !item.has("content") || !item.get("content").isJsonArray()) return false;
+            if (item == null || !item.has("content") || !item.get("content").isJsonArray()) {
+                return false;
+            }
             for (JsonElement block : item.getAsJsonArray("content")) {
-                if (!block.isJsonObject()) continue;
+                if (!block.isJsonObject()) {
+                    continue;
+                }
                 String type = getStringProperty(block.getAsJsonObject(), "type");
                 if ("image".equals(type) || "localImage".equals(type) || "local_image".equals(type)
-                        || "input_image".equals(type)) return true;
+                        || "input_image".equals(type)) {
+                    return true;
+                }
             }
             return false;
         }
@@ -1614,7 +1646,9 @@ public class HistoryMessageInjector {
                 JsonObject source = other.getAsJsonObject("raw");
                 JsonObject target = richer.getAsJsonObject("raw");
                 for (String field : List.of("clientMessageId", "steered", "steerId")) {
-                    if (source.has(field)) target.add(field, source.get(field));
+                    if (source.has(field)) {
+                        target.add(field, source.get(field));
+                    }
                 }
                 pending = richer;
                 pending.addProperty(CODEX_RECORD_KIND, DUAL_USER_RECORD);
@@ -1624,7 +1658,9 @@ public class HistoryMessageInjector {
 
             emitPending();
             pending = incoming;
-            if (isUserMessage(incoming)) chargePendingUser();
+            if (isUserMessage(incoming)) {
+                chargePendingUser();
+            }
             rememberLatestAssistant(incoming);
         }
 
@@ -1776,7 +1812,9 @@ public class HistoryMessageInjector {
 
         private void chargePendingUser() {
             pendingUserBytes = encodedSize(pending);
-            if (trimVisibleUsers() > MAX_REPLAY_BYTES) emitPending();
+            if (trimVisibleUsers() > MAX_REPLAY_BYTES) {
+                emitPending();
+            }
         }
 
         private long trimVisibleUsers() {
@@ -1795,7 +1833,9 @@ public class HistoryMessageInjector {
                 size += pendingUserBytes > 0 ? pendingUserBytes : encodedSize(pending);
             }
             if (latestAssistant != null) {
-                if (latestAssistantBytes == 0) latestAssistantBytes = encodedSize(latestAssistant);
+                if (latestAssistantBytes == 0) {
+                    latestAssistantBytes = encodedSize(latestAssistant);
+                }
                 size += latestAssistantBytes;
             }
             return size;
@@ -1869,7 +1909,9 @@ public class HistoryMessageInjector {
             if (rememberUser) {
                 String text = getStringProperty(pending, "content");
                 JsonObject raw = pending.getAsJsonObject("raw");
-                if (text == null && raw != null && hasImageInput(raw)) text = "";
+                if (text == null && raw != null && hasImageInput(raw)) {
+                    text = "";
+                }
                 if (text != null && pendingUserBytes <= MAX_REPLAY_BYTES) {
                     String turn = getStringProperty(raw, "codexTurnId");
                     String steerId = getStringProperty(raw, "steerId");
@@ -1883,7 +1925,9 @@ public class HistoryMessageInjector {
             consumer.accept(pending);
             pending = null;
             pendingUserBytes = 0;
-            if (rememberUser && !visibleUsers.isEmpty()) trimVisibleUsers();
+            if (rememberUser && !visibleUsers.isEmpty()) {
+                trimVisibleUsers();
+            }
         }
     }
 
@@ -1913,7 +1957,9 @@ public class HistoryMessageInjector {
         for (String key : List.of("clientMessageId", "codexThreadId", "codexTurnId")) {
             String a = getStringProperty(previous.getAsJsonObject("raw"), key);
             String b = getStringProperty(incoming.getAsJsonObject("raw"), key);
-            if (a != null && b != null && !a.equals(b)) return false;
+            if (a != null && b != null && !a.equals(b)) {
+                return false;
+            }
         }
         String previousRecordKind = getStringProperty(previous, CODEX_RECORD_KIND);
         String incomingRecordKind = getStringProperty(incoming, CODEX_RECORD_KIND);
@@ -1930,7 +1976,9 @@ public class HistoryMessageInjector {
         // A response_item may omit empty text while its paired user_message contains "".
         if (previousContent == null || incomingContent == null) {
             if (!CodexFrontendMessageAccumulator.hasImageInput(previous.getAsJsonObject("raw"))
-                    || !CodexFrontendMessageAccumulator.hasImageInput(incoming.getAsJsonObject("raw"))) return false;
+                    || !CodexFrontendMessageAccumulator.hasImageInput(incoming.getAsJsonObject("raw"))) {
+                return false;
+            }
         }
         return normalizeDuplicateUserContent(previousContent).equals(normalizeDuplicateUserContent(incomingContent));
     }
@@ -2004,7 +2052,9 @@ public class HistoryMessageInjector {
                 || "true".equals(getStringProperty(flags, "steerDeferred")) || "false".equals(getStringProperty(flags, "steered"));
         if (!deferred && ("true".equals(getStringProperty(flags, "steered"))
                 || "true".equals(getStringProperty(message, "steered")) || getStringProperty(flags, "steerId") != null
-                || getStringProperty(message, "steerId") != null)) return false;
+                || getStringProperty(message, "steerId") != null)) {
+            return false;
+        }
         if (flags == null) {
             return !"[tool_result]".equals(getStringProperty(message, "content"));
         }

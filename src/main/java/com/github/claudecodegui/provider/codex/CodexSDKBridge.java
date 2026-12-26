@@ -188,14 +188,20 @@ public class CodexSDKBridge extends BaseSDKBridge {
                     || !channelId.equals(steerChannelIdResolver.get())
                     || !new RuntimeGenerationScope(daemonCoordinator.getGenerationCount(),
                             daemonCoordinator.getCurrentDaemonProcessGeneration(), runtimeGeneration)
-                            .equals(runtimeGenerations.get(channelId))) return;
+                            .equals(runtimeGenerations.get(channelId))) {
+                return;
+            }
             String sessionId = primitiveString(data, "sessionId");
             if (sessionId.isBlank() || !sessionId.equals(steerSessionIdResolver.get())
                     || !sessionId.equals(primitiveString(data, "threadId"))
                     || primitiveString(data, "turnId").isBlank() || !data.has("payload")
-                    || !data.get("payload").isJsonObject()) return;
+                    || !data.get("payload").isJsonObject()) {
+                return;
+            }
             JsonObject receipt = data.getAsJsonObject("payload").deepCopy();
-            if (primitiveString(receipt, "steerId").isBlank()) return;
+            if (primitiveString(receipt, "steerId").isBlank()) {
+                return;
+            }
             receipt.addProperty("runtimeSessionEpoch", eventEpoch);
             receipt.addProperty("sessionId", sessionId);
             receipt.addProperty("threadId", sessionId);
@@ -1040,13 +1046,19 @@ public class CodexSDKBridge extends BaseSDKBridge {
         CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
         AtomicBoolean settled = new AtomicBoolean();
         Consumer<JsonObject> settle = result -> {
-            if (!settled.compareAndSet(false, true)) return;
+            if (!settled.compareAndSet(false, true)) {
+                return;
+            }
             maybeCleanupImagesOnDefiniteReject(result, writtenImages);
-            if (resultFuture.complete(result)) return;
+            if (resultFuture.complete(result)) {
+                return;
+            }
             // Only a definite late refusal changes an unconfirmed attempt.
             SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(result);
             if (!SteerReceiptMapper.REJECTED.equals(outcome.getStatus())
-                    || !matchesSteerTarget(channelId, sessionEpoch, sessionId, threadId, turnId)) return;
+                    || !matchesSteerTarget(channelId, sessionEpoch, sessionId, threadId, turnId)) {
+                return;
+            }
             JsonObject receipt = new JsonObject();
             receipt.addProperty("steerId", steerId);
             receipt.addProperty("sessionId", sessionId);

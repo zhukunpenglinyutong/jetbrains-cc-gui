@@ -645,7 +645,9 @@ class HistoryDeleteService {
     }
 
     private static void deleteSteerLedger(String sessionId, Path home) {
-        if (!isValidSessionId(sessionId)) return;
+        if (!isValidSessionId(sessionId)) {
+            return;
+        }
         try {
             Path ledger = home.resolve(".codemoss").resolve("steer-ledger").resolve(sessionId + ".jsonl");
             Files.deleteIfExists(ledger);
