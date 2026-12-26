@@ -21,6 +21,7 @@ import {
   LEGACY_DIALECT,
   MODERN_DIALECT,
   muxPathFor,
+  probeMethodFor,
   requiresBrowserSession,
   respondPathFor,
   rpcPayloadFor,
@@ -41,10 +42,15 @@ export class DshRpcError extends Error {
 }
 
 export class DshTransportError extends Error {
-  constructor(message) {
-    super(message);
+  constructor(message, options) {
+    super(message, options);
     this.name = 'DshTransportError';
   }
+}
+
+/** A timeout or a rejected RPC does not mean the port is available. */
+export function isConnectionRefused(error) {
+  return error instanceof DshTransportError && error.cause?.code === 'ECONNREFUSED';
 }
 
 /** Transport failure carrying the HTTP status, so callers can react to 401. */
@@ -134,6 +140,8 @@ async function postJson(url, body, timeoutMs, cookie, fallbackOn404 = false) {
   try {
     response = await fetch(url, {
       method: 'POST',
+      // A failure at a redirect target says nothing about the original port.
+      redirect: 'manual',
       headers: cookie
         ? { 'content-type': 'application/json', cookie }
         : { 'content-type': 'application/json' },
@@ -161,7 +169,8 @@ async function postJson(url, body, timeoutMs, cookie, fallbackOn404 = false) {
       // An incomplete probe is an answer and must not trigger an authenticated retry.
       throw new DshTransportError(`dsh ${method} timed out reading the response body`);
     }
-    throw new DshTransportError(`dsh transport: ${error.message}`);
+    // Node fetch wraps the socket error in a TypeError.
+    throw new DshTransportError(`dsh transport: ${error.message}`, { cause: error.cause ?? error });
   } finally {
     clearTimeout(timer);
   }
@@ -206,14 +215,14 @@ export class DshHostClient {
   }
 
   async describe() {
+    const result = await this.call(probeMethodFor(this.#dialect), {}, DESCRIBE_TIMEOUT_MS);
     if (this.#dialect === MODERN_DIALECT) {
       // Modern hosts have no `host.describe`; the catalog's `default` selection
       // is the equivalent fact and it also carries the reasoning effort.
-      const catalog = await this.call('llm.models', {}, DESCRIBE_TIMEOUT_MS);
-      const fallback = catalog && typeof catalog === 'object' ? catalog.default : null;
+      const fallback = result?.default;
       return fallback && typeof fallback === 'object' ? fallback : {};
     }
-    return this.call('host.describe', {}, DESCRIBE_TIMEOUT_MS);
+    return result;
   }
 
   async call(method, payload = {}, timeoutMs = RPC_TIMEOUT_MS) {
@@ -227,15 +236,20 @@ export class DshHostClient {
       try {
         return await this.#callWireMethod(wireMethod, payload, timeoutMs, hasOlderSpelling);
       } catch (error) {
-        // Only a 404 means "try the older spelling"; every other failure is the answer.
-        if (!hasOlderSpelling || !(error instanceof DshHttpError) || error.status !== 404) {
-          if (error instanceof DshTimeoutError && index > 0) {
-            // The host answered the current spelling, so this timeout is not a
-            // silent host: callers must not replace it with an earlier probe timeout.
-            error.answeredEarlier = true;
-          }
-          throw error;
+        if (hasOlderSpelling && error instanceof DshHttpError && error.status === 404) {
+          continue;
         }
+        // Probe failures appear in Settings. Show the attempted routes without
+        // echoing an untrusted server's response body or reflected credentials.
+        if (error instanceof DshHttpError && method === probeMethodFor(this.#dialect)) {
+          const paths = wireMethods.slice(0, index + 1).map((name) => `/api/${name}`).join(', ');
+          throw new DshHttpError(error.status, `dsh HTTP ${error.status} (tried ${paths})`);
+        }
+        if (error instanceof DshTimeoutError && index > 0) {
+          // A reply to the first spelling rules out a silent host.
+          error.answeredEarlier = true;
+        }
+        throw error;
       }
     }
   }

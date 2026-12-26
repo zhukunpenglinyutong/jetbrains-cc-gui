@@ -6,7 +6,7 @@
  * metadata-only page from an authoritative empty transcript.
  */
 
-import { isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
+import { codexUserClientId, isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
 import { readCodexSteerIds } from './codex-steer-ledger.js';
 
 const ID_FIELDS = Object.freeze(['id', 'turnId', 'turn_id', 'itemId', 'item_id']);
@@ -138,8 +138,7 @@ export async function readNativeHistoryPage(read, { threadId, cursor = null, lim
         ? { ...item, status: turn.status } : legacyImageStarted ? { ...item, status: 'in_progress' } : item;
       // A persisted steer row carries the attempt id in its client id; only
       // a recorded attempt is badged, so every other row stays untouched.
-      const clientId = typeof displayItem.clientId === 'string' && displayItem.clientId
-        ? displayItem.clientId : null;
+      const clientId = codexUserClientId(displayItem);
       const steerIds = clientId ? await loadSteerIds() : null;
       for (const raw of projectCodexItemMessages(displayItem, { threadId, turnId, authoritative: true, steerIds })) {
         raw.historySource = 'native';

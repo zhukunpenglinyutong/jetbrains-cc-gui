@@ -1011,6 +1011,10 @@ public class CodexSDKBridge extends BaseSDKBridge {
         params.addProperty("sessionId", sessionId);
         params.addProperty("threadId", threadId);
         params.addProperty("turnId", turnId);
+        // Codex expands selected skills only at turn/start. Leave the original row queued.
+        if (skills != null && !skills.isEmpty()) {
+            return CompletableFuture.completedFuture(steerReject(steerId, "skill_requires_turn"));
+        }
         List<Path> writtenImages = new java.util.ArrayList<>();
         JsonArray steerAttachments;
         try {
@@ -1026,9 +1030,6 @@ public class CodexSDKBridge extends BaseSDKBridge {
         }
         if (steerAttachments.size() > 0) {
             params.add("attachments", steerAttachments);
-        }
-        if (skills != null && skills.size() > 0) {
-            params.add("skills", skills);
         }
         if (!matchesSteerTarget(channelId, sessionEpoch, sessionId, threadId, turnId)
                 || !isCodexRuntimeAccessAllowed() || daemon != daemonCoordinator.getCurrentDaemonBridge()) {
@@ -2111,6 +2112,13 @@ public class CodexSDKBridge extends BaseSDKBridge {
             return result;
         }
 
+        for (ClaudeSession.Attachment file : attachments) {
+            if (file == null || file.mediaType == null || !file.mediaType.startsWith("image/")
+                    || file.data == null || file.data.isBlank()) {
+                throw new IllegalArgumentException("Codex requires a nonempty image attachment");
+            }
+        }
+
         try {
             Path storageDir = this.testImageStorageOverride != null
                     ? this.testImageStorageOverride : this.imageStorageDir;
@@ -2124,16 +2132,8 @@ public class CodexSDKBridge extends BaseSDKBridge {
         // leave partial images behind for history to replay.
         List<Path> written = writtenImages != null ? writtenImages : new java.util.ArrayList<>();
         for (ClaudeSession.Attachment attachment : attachments) {
-            if (attachment == null) { continue; }
-
             String type = attachment.mediaType;
             String data = attachment.data;
-
-            // Only process image types
-            if (type == null || !type.startsWith("image/") || data == null) {
-                LOG.debug("[Codex] Skipping non-image attachment: " + type);
-                continue;
-            }
 
             try {
                 // Determine file extension from MIME type

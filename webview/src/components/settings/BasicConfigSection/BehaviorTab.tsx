@@ -26,6 +26,8 @@ export interface BehaviorTabProps {
   onBashGroupCollapsedByDefaultChange?: (collapsed: boolean) => void;
   editGroupCollapsedByDefault?: boolean;
   onEditGroupCollapsedByDefaultChange?: (collapsed: boolean) => void;
+  toolActivityExpandedByDefault?: boolean;
+  onToolActivityExpandedByDefaultChange?: (expanded: boolean) => void;
   commitGenerationEnabled?: boolean;
   onCommitGenerationEnabledChange?: (enabled: boolean) => void;
   sessionGitRepositoryMatchingEnabled?: boolean;
@@ -84,6 +86,8 @@ const BehaviorTab = ({
   onBashGroupCollapsedByDefaultChange = () => {},
   editGroupCollapsedByDefault = false,
   onEditGroupCollapsedByDefaultChange = () => {},
+  toolActivityExpandedByDefault = false,
+  onToolActivityExpandedByDefaultChange = () => {},
   commitGenerationEnabled = true,
   onCommitGenerationEnabledChange = () => {},
   sessionGitRepositoryMatchingEnabled = false,
@@ -182,6 +186,16 @@ const BehaviorTab = ({
         enabledLabel={t('settings.basic.diffExpanded.enabled')}
         disabledLabel={t('settings.basic.diffExpanded.disabled')}
         hint={t('settings.basic.diffExpanded.hint')}
+      />
+
+      <ToggleSettingSection
+        icon="codicon-list-unordered"
+        label={t('settings.basic.toolActivityExpanded.label')}
+        checked={toolActivityExpandedByDefault}
+        onChange={onToolActivityExpandedByDefaultChange}
+        enabledLabel={t('settings.basic.toolActivityExpanded.enabled')}
+        disabledLabel={t('settings.basic.toolActivityExpanded.disabled')}
+        hint={t('settings.basic.toolActivityExpanded.hint')}
       />
 
       <ToggleSettingSection

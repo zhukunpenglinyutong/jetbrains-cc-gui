@@ -2,7 +2,8 @@ import { useCallback, useMemo, useSyncExternalStore, type RefObject } from 'reac
 import type { QueueMessageMetadata } from '../components/ChatInputBox/types';
 import type { MessageDispatchResult, QueuedMessage } from './useMessageQueue';
 import { hasNativeSideQuestionCommand } from '../components/ChatInputBox/providers/slashCommandProvider';
-import { getSessionTransitionPending } from '../utils/sessionTransitionState';
+import { getSessionTransitionPending, isTabRecoveryPending } from '../utils/sessionTransitionState';
+import { unsupportedCodexAttachment } from '../components/ChatInputBox/utils/codexAttachments';
 import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import type { TFunction } from 'i18next';
 import { sendBridgeEvent } from '../utils/bridge';
@@ -13,7 +14,6 @@ import {
 import { clearPendingStreamStart, markPendingStreamStart } from '../utils/streamLifecycle';
 import type { ClaudeContentBlock, ClaudeMessage } from '../types';
 import {
-  OMP_APPROVAL_DEFAULT,
   apply1MContextSuffix,
 } from '../components/ChatInputBox/types';
 import { getAvailableReasoningLevels, reasoningEffortPayload, resolveCurrentReasoningLevel } from '../components/ChatInputBox/reasoningUtils';
@@ -81,6 +81,7 @@ export interface UseMessageSenderOptions {
   t: TFunction;
   addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   currentProvider: string;
+  tabRecoveryApplied?: boolean;
   selectedModel: string;
   permissionMode: PermissionMode;
   reasoningEffort: ReasoningEffort;
@@ -124,6 +125,7 @@ export function useMessageSender({
   t,
   addToast,
   currentProvider,
+  tabRecoveryApplied,
   selectedModel,
   permissionMode,
   reasoningEffort,
@@ -442,10 +444,6 @@ export function useMessageSender({
         : resolveCurrentReasoningLevel(reasoningEffort,
           getAvailableReasoningLevels(currentProvider, selectedModel, undefined, codexEfforts))?.id;
     const effortPayload = reasoningEffortPayload(currentProvider, selectedModel, effectiveEffort);
-    // A reloaded page can still display the initial HTML value before Java
-    // replays its settings. Omit the switch so that send uses the current tab value.
-    const awaitingTabRecovery = window.__CCGUI_RECOVERY_RELOAD__ === true
-      && window.__CCGUI_RECOVERY_STATE_APPLIED__ !== true;
 
     try {
       const payload = JSON.stringify({
@@ -459,14 +457,14 @@ export function useMessageSender({
         clientMessageId,
         ...effortPayload,
         ...(currentProvider === 'claude' ? { claudeUltracode } : {}),
-        ...(currentProvider === 'gemini' && !awaitingTabRecovery ? { geminiSandbox } : {}),
+        ...(currentProvider === 'gemini' ? { geminiSandbox } : {}),
         ...(currentProvider === 'dsh' ? { dshPreset: dshPreset || '' } : {}),
-        ...(currentProvider === 'omp' ? { ompApprovalMode: ompApprovalMode || OMP_APPROVAL_DEFAULT } : {}),
+        ...(currentProvider === 'omp' && ompApprovalMode ? { ompApprovalMode } : {}),
         codexFastMode,
         ...(currentProvider === 'codex' ? {
           codexSettings: {
             collaborationMode: effectivePermissionMode === 'plan' ? 'plan' : codexCollaborationMode,
-            approvalPreset: savedCodexPreset,
+            approvalPreset: effectivePermissionMode === 'auto' ? 'auto' : savedCodexPreset,
             sandboxSelection: codexSandboxSelection,
             skills: skills ?? selectedCodexSkillInputs(text),
           },
@@ -495,7 +493,7 @@ export function useMessageSender({
     permissionModeOverride?: PermissionMode,
     metadata?: QueueMessageMetadata,
   ): MessageDispatchResult => {
-    if (getSessionTransitionPending()) return 'blocked';
+    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()) return 'blocked';
     // Expand inline quote chips (tokens) into their full Markdown blockquotes.
     const text = messageText(content, currentProvider === 'claude' ? fileReferences : undefined);
     if (isOversizedReview(text)) {
@@ -527,7 +525,7 @@ export function useMessageSender({
     const turnMode = permissionModeOverride ?? permissionMode;
     if (currentProvider === 'codex'
       && !codexRequiresManualFileReview(turnMode)
-      && savedCodexPreset === 'auto'
+      && (turnMode === 'auto' || savedCodexPreset === 'auto')
       && codexSandboxSelection === 'danger-full-access') {
       addToast(t('chat.codexSandboxConflict', {
         defaultValue: 'Codex automatic review cannot use danger-full-access. Choose workspace-write or request approval.',
@@ -551,17 +549,24 @@ export function useMessageSender({
       return 'blocked';
     }
 
+    const unsupported = currentProvider === 'codex' && unsupportedCodexAttachment(attachments);
+    if (unsupported) {
+      addToast(t('chat.codexImageRequired', { file: unsupported.fileName }), 'warning');
+      return 'blocked';
+    }
+
     // Build user message content blocks
     const userContentBlocks = buildUserContentBlocks(text, attachments);
     if (userContentBlocks.length === 0) return 'handled';
 
     // Create and add user message (optimistic update)
+    const clientMessageId = createContextUsageRequestId();
     const userMessage: ClaudeMessage = {
       type: 'user',
       content: text || '',
       timestamp: new Date().toISOString(),
       isOptimistic: true,
-      raw: { clientMessageId: createContextUsageRequestId(), message: { content: userContentBlocks } },
+      raw: { clientMessageId, message: { content: userContentBlocks } },
     };
     window.__resetActiveInterTurnId?.();
     setMessages((prev) => [...prev, userMessage]);
@@ -572,8 +577,7 @@ export function useMessageSender({
     // Arm the pending-stream-start marker: until this turn's [STREAM_START]
     // (or an error snapshot) arrives, late backend cleanup echoes from a just
     // interrupted turn must not reset the loading state (see streamLifecycle.ts).
-    markPendingStreamStart(currentProvider === 'codex'
-      ? (userMessage.raw as { clientMessageId: string }).clientMessageId : undefined);
+    markPendingStreamStart(currentProvider === 'codex' || currentProvider === 'claude' ? clientMessageId : undefined);
 
     // Scroll to bottom
     userPausedRef.current = false;
@@ -605,7 +609,7 @@ export function useMessageSender({
       agentInfo,
       fileTags.length ? fileTags : null,
       turnMode,
-      (userMessage.raw as { clientMessageId: string }).clientMessageId,
+      clientMessageId,
       metadata?.skills,
     );
     if (!sent) {
@@ -623,6 +627,7 @@ export function useMessageSender({
   }, [
     sdkStatusLoading,
     currentSdkInstalled,
+    tabRecoveryApplied,
     currentProvider,
     selectedModel,
     reasoningEffort,
@@ -656,6 +661,7 @@ export function useMessageSender({
     item: QueuedMessage,
     opts: SteerMessageOptions,
   ): MessageDispatchResult => {
+    if (isTabRecoveryPending(tabRecoveryApplied)) return 'blocked';
     // The input pruned these once the message left it; restore before the
     // tokens are expanded or the quote text becomes an empty string (R2-4).
     restoreQuotes(item.quotes);
@@ -670,8 +676,18 @@ export function useMessageSender({
 
     if (!text && !hasAttachments) return 'handled';
 
-    // Use the file and skill selections captured before the composer was cleared.
-    const skills = currentProvider === 'codex' ? item.skills ?? [] : [];
+    if (currentProvider === 'codex') {
+      const unsupported = unsupportedCodexAttachment(attachments);
+      if (unsupported) {
+        addToast(t('chat.codexImageRequired', { file: unsupported.fileName }), 'warning');
+        return 'blocked';
+      }
+      // turn/steer acknowledges skill identities without loading the instructions.
+      if (item.skills?.length) {
+        addToast(t('chat.steer.rejected.skill_requires_turn'), 'info');
+        return 'blocked';
+      }
+    }
     const fileTags = item.fileTags ?? Object.entries(item.fileReferences ?? {})
       .map(([displayPath, absolutePath]) => ({ displayPath, absolutePath }));
     const payload = JSON.stringify({
@@ -690,7 +706,6 @@ export function useMessageSender({
       runtimeSessionEpoch: opts.runtimeSessionEpoch ?? '',
       ...(opts.threadId ? { threadId: opts.threadId } : {}),
       ...(opts.turnId ? { turnId: opts.turnId } : {}),
-      ...(skills.length ? { skills } : {}),
     });
     if (!sendBridgeEvent('steer_message', payload)) {
       // Without the bridge no receipt can ever arrive, so fail here instead of
@@ -699,7 +714,7 @@ export function useMessageSender({
       return 'blocked';
     }
     return 'started';
-  }, [addToast, t, currentProvider]);
+  }, [addToast, t, currentProvider, tabRecoveryApplied]);
 
   /**
    * Handle message submission (from ChatInputBox)
@@ -707,7 +722,7 @@ export function useMessageSender({
   const handleSubmit = useCallback((content: string, attachments?: Attachment[], fileReferences?: Record<string, string>, metadata?: QueueMessageMetadata): MessageDispatchResult => {
     // Native commands such as /review bypass executeMessage, so guard their
     // dispatch too while Java is deciding whether a session swap can commit.
-    if (getSessionTransitionPending()) return 'blocked';
+    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()) return 'blocked';
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 
@@ -750,7 +765,7 @@ export function useMessageSender({
 
     // Execute message
     return executeMessage(content, attachments, fileReferences, undefined, metadata);
-  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect]);
+  }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect, tabRecoveryApplied]);
 
   /**
    * Interrupt the current session

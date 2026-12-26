@@ -2,6 +2,8 @@ import { useState, useCallback, memo } from 'react';
 import type { TFunction } from 'i18next';
 import MarkdownBlock from '../../MarkdownBlock';
 import type { CompactSummaryMetadata } from '../../../types';
+import { hasCompactionTime } from '../../../utils/chatTimestamp';
+import { ChatTimestamp } from '../../ChatTimestamp';
 
 /** Format a token count for compact display (e.g., 524835 → "524.8K"). */
 function formatCompactTokens(count: number): string {
@@ -53,8 +55,7 @@ export const CompactSummaryBlock = memo(function CompactSummaryBlock({ block, t 
   const titleText = t(block.title);
   const toggleLabel = expanded ? t('chat.compactSummary.collapse') : t('chat.compactSummary.expand');
   const hasSummary = Boolean(block.content.trim());
-  const date = meta?.timestamp != null ? new Date(meta.timestamp) : null;
-  const validDate = date && Number.isFinite(date.getTime()) && date.getTime() > 0 ? date : null;
+  const timed = hasCompactionTime(meta?.timestamp);
 
   return (
     <div className={`compact-summary-block${meta?.native ? ' native-compaction-boundary' : ''}`}>
@@ -70,12 +71,11 @@ export const CompactSummaryBlock = memo(function CompactSummaryBlock({ block, t 
         <span className="compact-summary-title-text">{titleText}</span>
         {hasSummary && <span className="compact-summary-toggle" aria-hidden="true">{expanded ? '▼' : '▶'}</span>}
       </button>
-      {meta?.native && <div className="compact-boundary-time">
-        {validDate ? <time dateTime={validDate.toISOString()} title={validDate.toLocaleString()}>
-          {validDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}
+      {meta && (meta.native || timed) && <div className="compact-boundary-time">
+        {timed ? <ChatTimestamp timestamp={meta.timestamp}>
           {meta.timestampSource === 'turn' ? ` · ${t('chat.compactSummary.turnTime')}` : ''}
           {meta.timestampSource === 'received' ? ` · ${t('chat.compactSummary.receivedTime')}` : ''}
-        </time> : t('chat.compactSummary.timeUnknown')}
+        </ChatTimestamp> : t('chat.compactSummary.timeUnknown')}
       </div>}
       {hasMeta && (
         <div className="compact-summary-metadata">

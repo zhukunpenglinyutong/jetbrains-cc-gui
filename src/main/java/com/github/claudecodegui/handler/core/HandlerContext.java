@@ -1,5 +1,6 @@
 package com.github.claudecodegui.handler.core;
 
+import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
@@ -20,7 +21,7 @@ import java.util.function.Supplier;
  */
 public class HandlerContext {
 
-    public static final String DEFAULT_MODEL = "claude-sonnet-5";
+    public static final String DEFAULT_MODEL = SessionState.DEFAULT_CLAUDE_MODEL_ID;
     public static final String DEFAULT_PROVIDER = "claude";
 
     private final Project project;
@@ -51,6 +52,31 @@ public class HandlerContext {
     private volatile String currentModel = DEFAULT_MODEL;
     private volatile String currentProvider = DEFAULT_PROVIDER;
     private volatile boolean disposed = false;
+    private volatile long sessionTransitionGeneration;
+    private volatile boolean sessionTransitionPending;
+
+    /** Both the session manager and in-place Codex thread switches own this tab's binding. */
+    public synchronized long beginSessionTransition() {
+        sessionTransitionPending = true;
+        return ++sessionTransitionGeneration;
+    }
+
+    /** A delayed stop or history read must never release a newer selection. */
+    public synchronized void finishSessionTransition(long generation) {
+        if (sessionTransitionGeneration == generation) {
+            sessionTransitionPending = false;
+        }
+    }
+
+    /** Recovery must keep the page that owns the pending selection and its callbacks. */
+    public boolean isSessionTransitionPending() {
+        return sessionTransitionPending;
+    }
+
+    /** Detect even a rejected selection that started and finished during a draft handoff. */
+    public long getSessionTransitionGeneration() {
+        return sessionTransitionGeneration;
+    }
 
     /**
      * JavaScript callback interface.

@@ -79,6 +79,9 @@ export function splitModelTuple(model) {
  * @throws when the Workspace, or a brand-new session in it, cannot be bound.
  */
 export async function bindWorkspaceSession(client, workCwd, incomingSessionId) {
+  const sessionId = dshSession.sessionIdFromThread(incomingSessionId);
+  if (incomingSessionId && !sessionId) throw new Error('Invalid dsh sessionId');
+
   // Workspace binding — never let the session fall into the host cwd. The host
   // groups by explicit Workspace ownership only, so a cwd-only creation would be
   // filed under "Ungrouped" for good. Creating is idempotent per directory.
@@ -91,7 +94,6 @@ export async function bindWorkspaceSession(client, workCwd, incomingSessionId) {
   }
 
   // Session identity: DSH returns the real id immediately; never mint a local UUID.
-  const sessionId = dshSession.sessionIdFromThread(incomingSessionId);
   if (!sessionId) {
     try {
       return await dshSession.createSession(client, workspaceId);

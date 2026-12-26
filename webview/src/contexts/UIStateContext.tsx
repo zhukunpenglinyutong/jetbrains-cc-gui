@@ -6,13 +6,17 @@ import type { ProviderManageTab } from '../components/settings/ProviderTabSectio
 import type { ContextInfo, ViewMode } from '../hooks';
 import { DEFAULT_STATUS } from './MessagesContext';
 import { forceWebviewRepaint } from '../utils/forceWebviewRepaint';
+import { subscribeSessionTransition } from '../utils/sessionTransitionState';
+import { captureRecoveryAttachments, RecoveredAttachments } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
 import {
-  draftCacheKey, mirrorDraft, pruneDrafts, readDraft, readSessionDraft, writeDraft,
+  draftCacheKey, mirrorDraft, prepareRecoveryDraft, pruneDrafts, readInitialDraft, readSessionDraft,
+  invalidateRecoveryDraft, recoveryDraftToken, writeDraft, type InitialDraft,
 } from './draftStorage';
 
 const DRAFT_SAVE_DEBOUNCE_MS = 200;
 /** A stalled browser storage backend must not keep the whole chat blank. */
 const DRAFT_RESTORE_TIMEOUT_MS = 1000;
+const RECOVERY_DRAFT_RESTORE_TIMEOUT_MS = 3000;
 
 let resolveChatMounted: () => void = () => {};
 /**
@@ -77,6 +81,7 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
   const [draftInput, updateDraftInput] = useState<string>('');
   const [draftReady, setDraftReady] = useState(() => !draftCacheKey());
   const draftRef = useRef(draftInput);
+  const recoveredAttachments = useRef<unknown[] | undefined>(undefined);
   // Until the user (or a programmatic edit) changes the draft, storage holds the authoritative copy.
   const draftDirtyRef = useRef(false);
   const setDraftInput = useCallback<React.Dispatch<React.SetStateAction<string>>>((value) => {
@@ -94,18 +99,21 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
     if (!draftCacheKey()) return;
     let settled = false;
     let timer: number | undefined;
-    const finish = (text: string) => {
+    const finish = ({ text, attachments }: InitialDraft) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
       if (!draftDirtyRef.current) {
+        recoveredAttachments.current = attachments;
         draftRef.current = text;
         updateDraftInput(text);
       }
       setDraftReady(true);
     };
-    timer = window.setTimeout(() => finish(readSessionDraft()), DRAFT_RESTORE_TIMEOUT_MS);
-    void readDraft().then(finish);
+    const token = recoveryDraftToken();
+    timer = window.setTimeout(() => finish({ text: readSessionDraft() }),
+      token ? RECOVERY_DRAFT_RESTORE_TIMEOUT_MS : DRAFT_RESTORE_TIMEOUT_MS);
+    void readInitialDraft(token, () => !settled && !draftDirtyRef.current).then(finish);
     void pruneDrafts();
     return () => {
       settled = true;
@@ -123,11 +131,21 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
   }, [draftInput, draftReady]);
   useEffect(() => {
     if (!draftReady) return;
+    window.__ccguiPrepareRecoveryDraft = (token, reload = false) => prepareRecoveryDraft(token, reload, () => {
+      // The editor flush updates draftRef immediately, even with animation frames suspended.
+      const attachments = captureRecoveryAttachments();
+      return attachments ? { text: draftRef.current, attachments } : null;
+    });
+    const unsubscribe = subscribeSessionTransition(invalidateRecoveryDraft);
     const persist = () => {
       if (draftDirtyRef.current) void writeDraft(draftRef.current);
     };
     window.addEventListener('pagehide', persist);
-    return () => window.removeEventListener('pagehide', persist);
+    return () => {
+      unsubscribe();
+      delete window.__ccguiPrepareRecoveryDraft;
+      window.removeEventListener('pagehide', persist);
+    };
   }, [draftReady]);
 
   const addToast = useCallback((message: string, type: ToastMessage['type'] = 'info', action?: ToastAction) => {
@@ -176,7 +194,11 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
   // Only expose the stable opener. Toggling the overlay must not rerender the chat tree.
   return (
     <UIStateContext.Provider value={value}>
-      {draftReady ? children : null}
+      {draftReady && (
+        <RecoveredAttachments.Provider value={recoveredAttachments}>
+          {children}
+        </RecoveredAttachments.Provider>
+      )}
       <ChangelogDialog isOpen={showChangelogDialog} onClose={closeChangelogDialog} />
     </UIStateContext.Provider>
   );

@@ -32,6 +32,14 @@ test('sessionIdFromThread only strips a leading prefix', () => {
   assert.equal(sessionIdFromThread('dsh:dsh:abc'), 'dsh:abc');
 });
 
+test('DSH rejects line breaks in raw thread and host IDs', async () => {
+  for (const id of ['\rs1', 'dsh:s1\n', 'dsh-pending-s1\r\n']) {
+    assert.equal(sessionIdFromThread(id), '');
+    const client = stubClient('modern', { 'session.create': { sessionId: id } });
+    await assert.rejects(createSession(client, 'w1'), /sessionId/);
+  }
+});
+
 test('threadIdForSession round-trips through sessionIdFromThread', () => {
   assert.equal(threadIdForSession('s1'), 'dsh:s1');
   assert.equal(sessionIdFromThread(threadIdForSession('s1')), 's1');

@@ -5,7 +5,7 @@ import { DEFAULT_CLAUDE_MODEL_ID, strip1MContextSuffix } from './types';
 import { ConfigSelect, ModeSelect, ModelConfigSelect, ProviderSelect } from './selectors';
 import { STORAGE_KEYS, validateCodexCustomModels } from '../../types/provider';
 import { readClaudeModelMapping } from '../../utils/claudeModelMapping';
-import { readCustomClaudeModels } from '../../utils/customClaudeModels';
+import { normalizeSessionClaudeModelId, readCustomClaudeModels } from '../../utils/customClaudeModels';
 import { useCliModels, useOmpRoles } from '../../hooks/providers/useCliModels';
 import { useToolbarSelectorCompact } from './hooks/useToolbarSelectorCompact';
 import { resolveProviderModels } from './resolveProviderModels';
@@ -141,6 +141,13 @@ export const ButtonArea = ({
 
   // When a dynamic model catalog arrives, ensure selection is a real entry.
   useEffect(() => {
+    if (currentProvider === 'claude' && cliModelsLoaded && !cliModelsLoading && !cliModelsError) {
+      const migrated = normalizeSessionClaudeModelId(selectedModel);
+      if (migrated !== strip1MContextSuffix(selectedModel) && availableModels.some(model => model.id === migrated)) {
+        onModelSelect?.(migrated);
+        return;
+      }
+    }
     if (currentProvider === 'claude' && cliModelsLoaded && !cliModelsLoading && !cliModelsError
       && selectedModel.startsWith('ccs-claude-')
       && !availableModels.some(model => model.id === selectedModel)) {

@@ -643,6 +643,7 @@ export async function loadSessionCommand({ sessionId }) {
   const id = sessionIdFromThread(sessionId);
   const startedAt = Date.now();
   try {
+    if (!id) throw new Error('Invalid dsh sessionId');
     const { client } = await connectExisting(settings);
     const { events, lastPage } = await loadHistoryPages(client, id);
     const folded = await attachImageData(
@@ -683,6 +684,7 @@ export async function deleteSessionCommand({ sessionId }) {
   const settings = runtimeSettingsFromEnv();
   const id = sessionIdFromThread(sessionId);
   try {
+    if (!id) throw new Error('Invalid dsh sessionId');
     const { client } = await connectExisting(settings);
     await archiveSession(client, id);
     console.log(JSON.stringify({ success: true, provider: 'dsh', sessionId: id, archived: true }));

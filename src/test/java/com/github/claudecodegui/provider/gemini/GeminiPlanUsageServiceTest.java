@@ -115,14 +115,15 @@ public class GeminiPlanUsageServiceTest {
     public void suppressesRepeatedLegacyTurnsAfterAMisleadingVersion() {
         AtomicLong clock = new AtomicLong(3000);
         AtomicInteger calls = new AtomicInteger();
-        var reader = new GeminiPlanUsageService.QuotaReader(() -> "node", node ->calls.incrementAndGet() == 1
-                ? parse("{\"status\":\"unavailable\",\"reasonCode\":\"cli_outdated\",\"minimumVersion\":\"1.1.11\",\"legacyModelTurn\":true}")
+        var reader = new GeminiPlanUsageService.QuotaReader(() -> "node", node -> calls.incrementAndGet() == 1
+                ? parse("{\"status\":\"unavailable\",\"reasonCode\":\"cli_outdated\",\"minimumVersion\":\"1.5.22\",\"legacyModelTurn\":true}")
                 : parse(OUTPUT), clock::get, Runnable::run);
         JsonObject legacy = reader.fetch().join();
         assertEquals("cli_outdated", legacy.get("reasonCode").getAsString());
         assertFalse(legacy.has("legacyModelTurn"));
         clock.addAndGet(GeminiPlanUsageService.UNSUPPORTED_TTL_MS - 1);
         assertEquals(legacy, reader.fetch().join());
+        assertEquals(legacy, reader.fetch(true).join());
         assertEquals(1, calls.get());
         clock.incrementAndGet();
         assertEquals("ok", reader.fetch().join().get("status").getAsString());
@@ -132,6 +133,7 @@ public class GeminiPlanUsageServiceTest {
     /** Cached results retain their original timestamp and never mask a failed refresh. */
     @Test
     public void cachesTheActualFetchTimeAndDoesNotCarryStaleQuotaAcrossFailure() {
+        assertEquals(120_000L, GeminiPlanUsageService.CACHE_TTL_MS);
         AtomicLong clock = new AtomicLong(3000);
         AtomicInteger calls = new AtomicInteger();
         var reader = new GeminiPlanUsageService.QuotaReader(() -> "node", node ->{
@@ -154,6 +156,97 @@ public class GeminiPlanUsageServiceTest {
         assertEquals(2, calls.get());
         assertEquals(failed, reader.fetch().join());
         assertEquals(2, calls.get());
+    }
+
+    /** A cache hit after a quota reset would display a previous window's balance. */
+    @Test
+    public void expiresTheSnapshotAtTheFirstResetWithoutSchedulingAnotherRead() {
+        long reset = Instant.parse("2026-10-21T04:16:37Z").toEpochMilli();
+        AtomicLong clock = new AtomicLong(reset - 10_000L);
+        AtomicInteger calls = new AtomicInteger();
+        var reader = new GeminiPlanUsageService.QuotaReader(() -> "node", node -> {
+            calls.incrementAndGet();
+            return parse(OUTPUT);
+        }, clock::get, Runnable::run);
+        reader.fetch().join();
+        clock.set(reset - 1);
+        reader.fetch().join();
+        assertEquals(1, calls.get());
+        clock.set(reset);
+        reader.fetch().join();
+        assertEquals(2, calls.get());
+    }
+
+    /** Only an actual failed probe advances backoff, and a success resets it. */
+    @Test
+    public void backsOffTransientFailuresAtTheSharedReaderAndResetsAfterSuccess() {
+        AtomicLong clock = new AtomicLong();
+        AtomicInteger calls = new AtomicInteger();
+        var reader = new GeminiPlanUsageService.QuotaReader(() -> "node", node -> switch (calls.incrementAndGet()) {
+            case 1 -> throw new TimeoutException();
+            case 2 -> throw new IllegalStateException();
+            case 3 -> parse("{\"status\":\"unavailable\",\"reasonCode\":\"timeout\"}");
+            case 6, 8 -> parse(OUTPUT);
+            default -> parse("{\"status\":\"unavailable\",\"reasonCode\":\"query_failed\"}");
+        }, clock::get, Runnable::run);
+        int attempts = 0;
+        for (long minutes : List.of(5, 15, 30, 60, 60, 2, 5)) {
+            JsonObject snapshot = reader.fetch().join();
+            attempts++;
+            assertEquals(attempts == 6 ? "ok" : "unavailable", snapshot.get("status").getAsString());
+            clock.addAndGet(minutes * 60_000L - 1);
+            assertEquals(snapshot, reader.fetch().join());
+            assertEquals(attempts, calls.get());
+            clock.incrementAndGet();
+        }
+        assertEquals("ok", reader.fetch().join().get("status").getAsString());
+        assertEquals(8, calls.get());
+    }
+
+    /** A failed login must not trigger another automatic CLI probe, even after a long idle period. */
+    @Test
+    public void pausesAfterAuthenticationFailureOnlyForTheAffectedRuntime() {
+        AtomicReference<String> runtime = new AtomicReference<>("native");
+        AtomicLong clock = new AtomicLong();
+        AtomicInteger calls = new AtomicInteger();
+        var reader = new GeminiPlanUsageService.QuotaReader(runtime::get, node -> calls.incrementAndGet() == 1
+                ? parse("{\"status\":\"unavailable\",\"reasonCode\":\"auth_required\",\"error\":\"private\"}")
+                : parse(OUTPUT), clock::get, Runnable::run);
+        JsonObject failure = reader.fetch().join();
+        assertEquals(parse("{\"status\":\"unavailable\",\"reasonCode\":\"auth_required\"}"), failure);
+        clock.addAndGet(30L * 24 * 60 * 60_000);
+        assertEquals(failure, reader.fetch().join());
+        assertEquals(1, calls.get());
+        runtime.set("wsl");
+        assertEquals("ok", reader.fetch().join().get("status").getAsString());
+        assertEquals(2, calls.get());
+    }
+
+    /** A manual retry can bypass a failure, and other consumers join it instead of receiving the old error. */
+    @Test
+    public void sharesManualRetriesAndReusesTheRecoveredSnapshot() {
+        for (String reason : List.of("auth_required", "query_failed", "timeout", "cli_missing", "cli_outdated", "no_quota")) {
+            List<Runnable> tasks = new ArrayList<>();
+            AtomicInteger calls = new AtomicInteger();
+            var reader = new GeminiPlanUsageService.QuotaReader(() -> "node", node -> calls.incrementAndGet() == 1
+                    ? parse("{\"status\":\"unavailable\",\"reasonCode\":\"" + reason + "\",\"minimumVersion\":\"1.5.22\"}")
+                    : parse(OUTPUT), () -> 3000, tasks::add);
+            var first = reader.fetch();
+            tasks.get(0).run();
+            assertEquals(reason, first.join().get("reasonCode").getAsString());
+            assertEquals(first.join(), reader.fetch().getNow(null));
+
+            var retry = reader.fetch(true);
+            var simultaneousRetry = reader.fetch(true);
+            var automatic = reader.fetch();
+            assertEquals(2, tasks.size());
+            tasks.get(1).run();
+            assertEquals("ok", retry.join().get("status").getAsString());
+            assertEquals(retry.join(), simultaneousRetry.join());
+            assertEquals(retry.join(), automatic.join());
+            assertEquals(retry.join(), reader.fetch(true).getNow(null));
+            assertEquals(2, tasks.size());
+        }
     }
 
     /** Additional requests share the in-flight probe without occupying other worker threads. */

@@ -50,6 +50,21 @@ final class CodexSteerLedger {
         return readSteerIds(threadId, baseDirOverride);
     }
 
+    /** Shared path lookup for replay and page-cache dependency checks. */
+    static Path ledgerPath(String threadId, Path baseDir) {
+        if (threadId == null || threadId.isBlank() || !THREAD_ID_PATTERN.matcher(threadId).matches()) {
+            return null;
+        }
+        Path root = baseDir != null ? baseDir : baseDirOverride;
+        if (root == null) {
+            String home = NodeDetector.resolveHomeForFileOps();
+            if (home == null || home.isBlank()) return null;
+            root = Paths.get(home, ".codemoss");
+        }
+        Path ledger = root.resolve("steer-ledger").resolve("codex-" + threadId + ".jsonl").normalize();
+        return ledger.startsWith(root.normalize()) ? ledger : null;
+    }
+
     /**
      * Every steer attempt id recorded for one Codex thread, read from a given root.
      *
@@ -59,23 +74,9 @@ final class CodexSteerLedger {
      */
     static Set<String> readSteerIds(String threadId, Path baseDir) {
         Set<String> ids = new HashSet<>();
-        if (threadId == null || threadId.isBlank() || !THREAD_ID_PATTERN.matcher(threadId).matches()) {
-            return ids;
-        }
         try {
-            Path root = baseDir;
-            if (root == null) {
-                String home = NodeDetector.resolveHomeForFileOps();
-                if (home == null || home.isBlank()) {
-                    return ids;
-                }
-                root = Paths.get(home, ".codemoss");
-            }
-            Path ledger = root.resolve("steer-ledger").resolve("codex-" + threadId + ".jsonl").normalize();
-            if (!ledger.startsWith(root.normalize())) {
-                return ids;
-            }
-            if (!Files.isRegularFile(ledger)) {
+            Path ledger = ledgerPath(threadId, baseDir);
+            if (ledger == null || !Files.isRegularFile(ledger)) {
                 return ids;
             }
             for (String line : Files.readAllLines(ledger, StandardCharsets.UTF_8)) {

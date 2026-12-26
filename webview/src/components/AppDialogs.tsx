@@ -66,8 +66,6 @@ export interface AppDialogsProps {
   currentProvider: string;
   /** Permission dialog timeout in seconds (from backend config). */
   permissionDialogTimeoutSeconds?: number;
-  /** Apply the execution mode chosen while approving a Claude plan. */
-  onPlanApprovalModeChange?: (mode: string) => void;
 }
 
 /**
@@ -90,7 +88,6 @@ export const AppDialogs = ({
   onRewindCancel,
   currentProvider,
   permissionDialogTimeoutSeconds = DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS,
-  onPlanApprovalModeChange,
 }: AppDialogsProps) => {
   const { t } = useTranslation();
   const {
@@ -217,7 +214,6 @@ export const AppDialogs = ({
         onApprove={(requestId, targetMode) => {
           if (handlePlanApprovalApprove(requestId, targetMode) === false) return false;
           record(t('planApproval.approve') + ' · ' + t('modes.' + targetMode + '.label'), currentPlanApprovalRequest?.plan);
-          onPlanApprovalModeChange?.(targetMode);
         }}
         onReject={(id, message) => {
           if (handlePlanApprovalReject(id, message) === false) return false;

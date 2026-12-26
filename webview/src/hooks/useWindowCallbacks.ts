@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import type { ToastAction } from '../components/Toast';
 import type { MutableRefObject, RefObject } from 'react';
 import type { ReplaySnapshotState } from './useStreamingMessages';
+import type { CodexCollaborationMode } from './modelProviderStateHelpers';
 import type { ClaudeMessage, ClaudeRawMessage, HistoryData, SubagentHistoryResponse, TaskEventMap } from '../types';
 import type {
   CodexFastMode,
@@ -16,6 +17,7 @@ import type { AskUserQuestionRequest } from '../components/AskUserQuestionDialog
 import type { PlanApprovalRequest } from '../components/PlanApprovalDialog';
 import type { RewindRequest } from '../components/RewindDialog';
 import type { RestoredSessionTitle } from '../contexts/SessionContext';
+import { cancelSettingsRequests } from './windowCallbacks/settingsBootstrap';
 import { registerWindowCallbacks } from './windowCallbacks/registerCallbacks';
 import type {
   SteerCallbacksApi,
@@ -60,6 +62,8 @@ export interface UseWindowCallbacksOptions {
   setUsageMaxTokens: React.Dispatch<React.SetStateAction<number | undefined>>;
   setPermissionMode: React.Dispatch<React.SetStateAction<PermissionMode>>;
   setCurrentProvider: React.Dispatch<React.SetStateAction<string>>;
+  setTabRecoveryApplied?: (applied: boolean) => void;
+  setCodexCollaborationMode?: (mode: CodexCollaborationMode) => void;
   setClaudePermissionMode: React.Dispatch<React.SetStateAction<PermissionMode>>;
   setCodexPermissionMode: React.Dispatch<React.SetStateAction<PermissionMode>>;
   setSelectedClaudeModel: React.Dispatch<React.SetStateAction<string>>;
@@ -67,6 +71,11 @@ export interface UseWindowCallbacksOptions {
   /** Receives Gemini model confirmations and authoritative tab recovery state. */
   setSelectedGeminiModel?: React.Dispatch<React.SetStateAction<string>>;
   setGeminiPermissionMode?: React.Dispatch<React.SetStateAction<PermissionMode>>;
+  /** Java replay must update the CLI's own slots without echoing a user selection. */
+  cliStateSetters?: Partial<Record<string, {
+    setSelectedModel: (model: string) => void;
+    setPermissionMode: (mode: PermissionMode) => void;
+  }>>;
   setLongContextEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   setReasoningEffort: React.Dispatch<React.SetStateAction<ReasoningEffort>>;
   setClaudeUltracode?: React.Dispatch<React.SetStateAction<boolean>>;
@@ -201,7 +210,11 @@ export function useWindowCallbacks(options: UseWindowCallbacksOptions): void {
   useEffect(() => {
     // Callbacks are registered once on mount; re-registration would cause duplicate handlers.
     // Options object reference is intentionally excluded from deps.
-    return registerWindowCallbacks(options, tRef, setHistoryRenderCommitEpoch);
+    const disposeCallbacks = registerWindowCallbacks(options, tRef, setHistoryRenderCommitEpoch);
+    return () => {
+      cancelSettingsRequests();
+      disposeCallbacks();
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // This signal means only that React committed the restored message tree. Native OSR

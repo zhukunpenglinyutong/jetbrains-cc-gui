@@ -93,7 +93,7 @@ export interface ClaudeMessage {
   type: ClaudeRole;
   content?: string;
   raw?: ClaudeRawMessage | string;
-  timestamp?: string;
+  timestamp?: string | number;
   isStreaming?: boolean;
   isOptimistic?: boolean;
   /**
@@ -133,6 +133,7 @@ export interface ClaudeMessage {
 }
 
 export interface CodexHistoryPageInfo {
+  batchCount?: number;
   transitionToken?: string;
   pageId: string;
   sessionId: string;

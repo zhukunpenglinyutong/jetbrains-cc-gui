@@ -64,7 +64,7 @@ public class SkillHandler extends BaseMessageHandler {
     public boolean handle(String type, String content) {
         switch (type) {
             case "get_all_skills":
-                handleGetAllSkills();
+                handleGetAllSkills(content);
                 return true;
             case "import_skill":
                 handleImportSkill(content);
@@ -86,9 +86,16 @@ public class SkillHandler extends BaseMessageHandler {
     /**
      * Get all skills (dispatches to Claude or Codex service based on provider).
      */
-    private void handleGetAllSkills() {
+    private void handleGetAllSkills(String content) {
+        JsonObject response = new JsonObject();
         boolean isCodex = "codex".equalsIgnoreCase(context.getCurrentProvider());
         try {
+            if (content != null && !content.isBlank()) {
+                JsonObject request = GSON.fromJson(content, JsonObject.class);
+                if (request != null && request.has("requestId")) {
+                    response.add("requestId", request.get("requestId"));
+                }
+            }
             String workspaceRoot = workspaceRoot(isCodex);
 
             JsonObject skills;
@@ -98,14 +105,20 @@ public class SkillHandler extends BaseMessageHandler {
                 skills = SkillService.getAllSkills(workspaceRoot);
             }
 
-            String skillsJson = GSON.toJson(skills);
+            JsonObject data = skills.deepCopy();
+            data.addProperty("ok", true);
+            if (response.has("requestId")) {
+                data.add("requestId", response.get("requestId"));
+            }
+            String skillsJson = GSON.toJson(data);
 
             ApplicationManager.getApplication().invokeLater(() -> {
                 callJavaScript("window.updateSkills", escapeJs(skillsJson));
             });
         } catch (Exception e) {
             LOG.error("[SkillHandler] Failed to get all skills: " + e.getMessage(), e);
-            String fallbackJson = isCodex ? "{\"user\":{},\"repo\":{}}" : "{\"global\":{},\"local\":{}}";
+            response.addProperty("ok", false);
+            String fallbackJson = response.toString();
             ApplicationManager.getApplication().invokeLater(() -> {
                 callJavaScript("window.updateSkills", escapeJs(fallbackJson));
             });
@@ -217,6 +230,7 @@ public class SkillHandler extends BaseMessageHandler {
                             result.addProperty("error", "Invalid skill path");
                         } else {
                             result = CodexSkillService.deleteSkill(skillName, scope, skillPath, workspaceRoot);
+                            result.addProperty("skillPath", skillPath);
                         }
                     } else {
                         result = SkillService.deleteSkill(skillName, scope, enabled, workspaceRoot);
@@ -276,6 +290,7 @@ public class SkillHandler extends BaseMessageHandler {
                             result.addProperty("error", "Invalid skill path");
                         } else {
                             result = CodexSkillService.toggleSkill(skillPath, currentEnabled, workspaceRoot);
+                            result.addProperty("skillPath", skillPath);
                         }
                         // The frontend's skillToggleResult handler clears its in-progress
                         // set by matching on result.name. CodexSkillService.toggleSkill only

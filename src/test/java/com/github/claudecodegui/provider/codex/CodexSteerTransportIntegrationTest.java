@@ -73,8 +73,7 @@ public class CodexSteerTransportIntegrationTest {
     }
 
     /**
-     * A turn that fails after the steer was acknowledged still counts as
-     * delivered: the acknowledgement proves the runtime took the message.
+     * A matching completed native user item proves insertion even if the turn later fails.
      */
     @Test
     public void steerIntoAFailingTurnIsReportedFolded() throws Exception {
@@ -115,7 +114,7 @@ public class CodexSteerTransportIntegrationTest {
     }
 
     @Test
-    public void selectedFilesAndSkillReachTheNativeInput() throws Exception {
+    public void selectedFilesReachTheNativeInput() throws Exception {
         try (Fixture fixture = this.fixture("steer-turn")) {
             CompletableFuture<SDKResult> send = fixture.send();
             fixture.awaitEvent("turnStarted");
@@ -124,15 +123,12 @@ public class CodexSteerTransportIntegrationTest {
             ClaudeSession session = new ClaudeSession(null, null, fixture.bridge, null);
             session.getState().setProvider("codex");
             session.getState().setSessionId(id);
-            session.steer("steer-files", "$check @code.ts, then @code.ts.", null,
+            session.steer("steer-files", "Check @code.ts, then @code.ts.", null,
                     List.of("/one/code.ts", "/two with spaces/code.ts"), id, string(caps, "runtimeSessionEpoch"),
-                    id, string(caps, "turnId"), JsonParser.parseString("""
-                            [{"name":"check","path":"/one/SKILL.md"}]
-                            """).getAsJsonArray()).get(20, TimeUnit.SECONDS);
+                    id, string(caps, "turnId"), null).get(20, TimeUnit.SECONDS);
             assertTrue(send.get(20, TimeUnit.SECONDS).success);
-            assertTrue(fixture.callback.messages.stream().anyMatch(message -> message.contains("Steered: $check")
-                    && message.contains("/one/code.ts") && message.contains("/two with spaces/code.ts")
-                    && message.contains("/one/SKILL.md")));
+            assertTrue(fixture.callback.messages.stream().anyMatch(message -> message.contains("Steered: Check")
+                    && message.contains("/one/code.ts") && message.contains("/two with spaces/code.ts")));
         }
     }
 

@@ -9,6 +9,7 @@ import {
 import type { MessageListRevealHandle } from './components/ConversationSearch/types';
 import { ToastContainer } from './components/Toast';
 import { CliUpdateProvider } from './components/CliUpdate/CliUpdateProvider';
+import { ChatTimeProvider } from './components/ChatTimestamp';
 import { AppHeader } from './components/AppHeader';
 import { AppSettingsOverlay } from './components/AppSettingsOverlay';
 import { AppChatArea } from './components/AppChatArea';
@@ -20,6 +21,7 @@ import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from './utils/permissionDia
 import { createApplyHistoryModel } from './applyHistoryModel';
 import { useAppGlobalEffects } from './useAppGlobalEffects';
 import { useAppChatController } from './useAppChatController';
+import { CodexSkillsProvider } from './contexts/CodexSkillsContext';
 import { SubagentStateContext } from './contexts/SubagentContext';
 import { ModelConfigTogglesContext } from './contexts/ModelConfigTogglesContext';
 import { installChatZoomGestures } from './utils/chatZoomGesture';
@@ -114,9 +116,10 @@ const App = () => {
 
   // ── Render ──
   return (
+    <ChatTimeProvider messageCount={mergedMessages.length}>
     <SubagentStateContext.Provider value={allSubagents}>
       <ModelConfigTogglesContext.Provider value={modelConfigTogglesCtxValue}>
-      <RequestJournalProvider>
+      <RequestJournalProvider provider={model.currentProvider}>
       <ToastContainer messages={toasts} onDismiss={dismissToast} />
       <AppHeader
         sessionTitle={sessionTitle}
@@ -127,6 +130,7 @@ const App = () => {
         canRegenerateTitle={model.currentProvider === 'claude'}
       />
 
+      <CodexSkillsProvider provider={model.currentProvider} sessionId={sessionIdCtxValue.currentSessionId}>
       <CliUpdateProvider provider={model.currentProvider} sessionId={sessionIdCtxValue.currentSessionId}
         busy={cliUpdateBusy} chat={currentView === 'chat'}>
       {currentView === 'settings' ? (
@@ -243,6 +247,7 @@ const App = () => {
         />
       )}
       </CliUpdateProvider>
+      </CodexSkillsProvider>
 
       <AppDialogMounts
         showNewSessionConfirm={showNewSessionConfirm}
@@ -258,7 +263,6 @@ const App = () => {
         onRewindCancel={handleRewindCancel}
         currentProvider={model.currentProvider}
         permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
-        onModeSelect={model.handleModeSelect}
       />
       {currentView !== 'settings' ? (
         <SideQuestionPanel
@@ -269,6 +273,7 @@ const App = () => {
       </RequestJournalProvider>
       </ModelConfigTogglesContext.Provider>
     </SubagentStateContext.Provider>
+    </ChatTimeProvider>
   );
 };
 

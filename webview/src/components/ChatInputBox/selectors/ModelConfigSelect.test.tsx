@@ -32,7 +32,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 const claudeModels = [
-  { id: 'claude-sonnet-5', label: 'Sonnet 5', description: 'Default' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', description: 'Default' },
   { id: 'claude-haiku-4-5', label: 'Haiku 4.5', description: 'Fast' },
 ];
 
@@ -70,7 +70,7 @@ describe('ModelConfigSelect', () => {
     expect(screen.queryByText('Ultra')).toBeNull();
   });
 
-  it.each(['claude-sonnet-5', 'custom-native-model'])('defers Ultracode availability to the CLI for %s without xhigh', modelId => {
+  it.each(['claude-sonnet-5-5', 'custom-native-model'])('defers Ultracode availability to the CLI for %s without xhigh', modelId => {
     const onClaudeUltracodeChange = vi.fn();
     const onReasoningChange = vi.fn();
     render(<ModelConfigSelect selectedModel={modelId} onModelSelect={vi.fn()}
@@ -135,7 +135,7 @@ describe('ModelConfigSelect', () => {
       expect(row.textContent).toContain(model.label);
       expect(row.textContent).toContain(model.description);
     }
-    expect(screen.queryByTestId('model-option-claude-sonnet-5')).toBeNull();
+    expect(screen.queryByTestId('model-option-claude-sonnet-5-5')).toBeNull();
     fireEvent.click(screen.getByTestId('model-option-ccs-claude-provider-a--grok-4.7'));
     expect(onModelSelect).toHaveBeenCalledWith('ccs-claude-provider-a--grok-4.7');
     unmount();
@@ -144,7 +144,7 @@ describe('ModelConfigSelect', () => {
   it('collapses model and effort into one summary trigger', () => {
     render(
       <ModelConfigSelect
-        selectedModel="claude-sonnet-5"
+        selectedModel="claude-sonnet-5-5"
         onModelSelect={vi.fn()}
         models={claudeModels}
         currentProvider="claude"
@@ -156,7 +156,7 @@ describe('ModelConfigSelect', () => {
     );
 
     const trigger = screen.getByTestId('model-config-trigger');
-    expect(trigger.textContent).toContain('models.claude.sonnet5.label');
+    expect(trigger.textContent).toContain('models.claude.sonnet55.label');
     expect(trigger.textContent).toContain('1M');
     expect(trigger.textContent).toContain('High');
     expect(screen.queryByTestId('model-config-dropdown')).toBeNull();
@@ -165,7 +165,7 @@ describe('ModelConfigSelect', () => {
   it('shows the model list flat with the function rows below it', () => {
     render(
       <ModelConfigSelect
-        selectedModel="claude-sonnet-5"
+        selectedModel="claude-sonnet-5-5"
         onModelSelect={vi.fn()}
         models={claudeModels}
         currentProvider="claude"
@@ -180,7 +180,7 @@ describe('ModelConfigSelect', () => {
 
     // Model list is inline, not behind a fly-out row.
     expect(screen.getByTestId('model-selector-dropdown')).toBeTruthy();
-    expect(screen.getByTestId('model-option-claude-sonnet-5')).toBeTruthy();
+    expect(screen.getByTestId('model-option-claude-sonnet-5-5')).toBeTruthy();
     // All function rows sit below the model list, next to the trigger.
     const modelList = screen.getByTestId('model-selector-dropdown');
     for (const rowTestId of ['model-config-option-context', 'model-config-option-effort']) {
@@ -201,7 +201,7 @@ describe('ModelConfigSelect', () => {
     const onModelSelect = vi.fn();
     render(
       <ModelConfigSelect
-        selectedModel="claude-sonnet-5"
+        selectedModel="claude-sonnet-5-5"
         onModelSelect={onModelSelect}
         models={claudeModels}
         currentProvider="claude"
@@ -221,7 +221,7 @@ describe('ModelConfigSelect', () => {
     const onModelSelect = vi.fn();
     render(
       <ModelConfigSelect
-        selectedModel="claude-sonnet-5"
+        selectedModel="claude-sonnet-5-5"
         onModelSelect={onModelSelect}
         models={claudeModels}
         currentProvider="claude"
@@ -231,7 +231,7 @@ describe('ModelConfigSelect', () => {
     );
 
     fireEvent.click(screen.getByTestId('model-config-trigger'));
-    fireEvent.click(screen.getByTestId('model-option-claude-sonnet-5'));
+    fireEvent.click(screen.getByTestId('model-option-claude-sonnet-5-5'));
 
     expect(screen.getByTestId('model-config-dropdown')).toBeTruthy();
   });
@@ -240,7 +240,7 @@ describe('ModelConfigSelect', () => {
     const onReasoningChange = vi.fn();
     render(
       <ModelConfigSelect
-        selectedModel="claude-sonnet-5"
+        selectedModel="claude-sonnet-5-5"
         onModelSelect={vi.fn()}
         models={claudeModels}
         currentProvider="claude"
@@ -318,7 +318,7 @@ describe('ModelConfigSelect', () => {
     const onLongContextChange = vi.fn();
     render(
       <ModelConfigSelect
-        selectedModel="claude-sonnet-5"
+        selectedModel="claude-sonnet-5-5"
         onModelSelect={vi.fn()}
         models={claudeModels}
         currentProvider="claude"

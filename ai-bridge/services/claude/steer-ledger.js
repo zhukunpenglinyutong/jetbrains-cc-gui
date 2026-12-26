@@ -56,6 +56,8 @@ function ledgerFilePath(sessionId) {
 }
 
 async function readRecords(sessionId) {
+  // A fold may notify readers while its append is still queued.
+  await appendChains.get(sessionId);
   let text;
   try {
     text = await readFile(ledgerFilePath(sessionId), 'utf8');

@@ -1,5 +1,5 @@
 import { updateClaudeModelCapabilities } from '../utils/claudeModelCapabilities';
-import { rememberNativeCodexSkill, selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
+import { publishNativeCodexSkills, rememberNativeCodexSkill, selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
 import { isLocalContextCommand, useMessageSender } from './useMessageSender';
@@ -115,7 +115,7 @@ describe('useMessageSender - /context command', () => {
       updateCodexReasoningCapabilities([]);
       // Deliberately use the old render's callback before any effect can run.
       result.current.handleSubmit('keep this submission', withAttachments
-        ? [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }] : undefined);
+        ? [{ id: 'a', fileName: 'a.png', mediaType: 'image/png', data: 'aGk=' }] : undefined);
     });
     expect(getBridgePayload(withAttachments ? 'send_message_with_attachments' : 'send_message').reasoningEffort).toBe('high');
   });
@@ -209,7 +209,7 @@ describe('useMessageSender - /context command', () => {
   });
 
   it('retains queued attachments while Ultra is unconfirmed, then sends after native confirmation', () => {
-    const attachments = [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }];
+    const attachments = [{ id: 'a', fileName: 'a.png', mediaType: 'image/png', data: 'aGk=' }];
     const { result } = renderHook(() => {
       const sender = useMessageSender(createOptions({ currentProvider: 'codex', selectedModel: 'native-model', reasoningEffort: 'ultra' }));
       return useMessageQueue({ isLoading: sender.reasoningCapabilitiesUnconfirmed, onExecute: sender.handleSubmit });
@@ -221,13 +221,13 @@ describe('useMessageSender - /context command', () => {
     expect(result.current.queue).toHaveLength(0);
     expect(getBridgePayload('send_message_with_attachments')).toMatchObject({
       text: 'queued submission', reasoningEffort: 'ultra',
-      attachments: [{ fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }],
+      attachments: [{ fileName: 'a.png', mediaType: 'image/png', data: 'aGk=' }],
     });
   });
 
   it('retains queued work when capabilities invalidate after render but before the drain effect', () => {
     updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]);
-    const attachments = [{ id: 'race-file', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' }];
+    const attachments = [{ id: 'race-file', fileName: 'notes.png', mediaType: 'image/png', data: 'aGk=' }];
     const options = createOptions({ currentProvider: 'codex', selectedModel: 'native-model', reasoningEffort: 'ultra' });
     const { result } = renderHook(() => {
       const [invalidate, setInvalidate] = useState(false);
@@ -453,7 +453,7 @@ describe('useMessageSender - /context command', () => {
 
     act(() => {
       result.current.handleSubmit('hello', withAttachment ? [{
-        id: 'att-1', fileName: 'note.txt', mediaType: 'text/plain', data: 'aGVsbG8=',
+        id: 'att-1', fileName: 'note.png', mediaType: 'image/png', data: 'aGVsbG8=',
       }] : undefined);
     });
 
@@ -728,21 +728,37 @@ describe('useMessageSender - /context command', () => {
     expect(payload.geminiSandbox).toBe(true);
   });
 
-  it('uses the Java tab sandbox while the reloaded Webview still has provisional settings', () => {
-    vi.stubGlobal('__CCGUI_RECOVERY_RELOAD__', true);
-    vi.stubGlobal('__CCGUI_RECOVERY_STATE_APPLIED__', false);
-    try {
-      const { result } = renderHook(() => useMessageSender(createOptions({
-        currentProvider: 'gemini',
-        geminiSandbox: false,
-      })));
-      act(() => result.current.handleSubmit('hello'));
-
-      expect(getBridgePayload('send_message')).not.toHaveProperty('geminiSandbox');
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
+  it.each(['claude', 'codex', 'gemini', 'opencode', 'omp'])(
+    'blocks direct and queued %s sends until tab recovery commits', currentProvider => {
+      vi.stubGlobal('__CCGUI_RECOVERY_RELOAD__', true);
+      vi.stubGlobal('__CCGUI_RECOVERY_STATE_APPLIED__', false);
+      try {
+        const { result, rerender } = renderHook(({ applied }) => useMessageSender(createOptions({
+          currentProvider,
+          tabRecoveryApplied: applied,
+          permissionMode: 'bypassPermissions',
+          selectedModel: 'current-model',
+          codexApprovalPreset: 'full-access',
+          codexSandboxSelection: 'read-only',
+          geminiSandbox: false,
+        })), { initialProps: { applied: false } });
+        const attachments = [{ id: 'a', fileName: 'a.png', mediaType: 'image/png', data: 'aGk=' }];
+        for (const files of [undefined, attachments]) {
+          act(() => expect(result.current.handleSubmit('hello', files)).toBe('blocked'));
+          act(() => expect(result.current.executeMessage('hello', files)).toBe('blocked'));
+        }
+        expect(window.sendToJava).not.toHaveBeenCalled();
+        window.__CCGUI_RECOVERY_STATE_APPLIED__ = true;
+        rerender({ applied: true });
+        act(() => expect(result.current.handleSubmit('hello', attachments)).toBe('started'));
+        const payload = getBridgePayload('send_message_with_attachments');
+        if (currentProvider === 'gemini') expect(payload.geminiSandbox).toBe(false);
+        if (currentProvider === 'codex') expect(payload.codexSettings.sandboxSelection).toBe('read-only');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it('includes explicit non-default Claude reasoning effort in plain message payload', () => {
     const opts = createOptions({
@@ -777,6 +793,16 @@ describe('useMessageSender - /context command', () => {
 
     const payload = getBridgePayload('send_message_with_attachments');
     expect(payload.reasoningEffort).toBe('low');
+  });
+
+  it.each([undefined, 'default'] as const)('distinguishes pending OMP approval from explicit default (%s)', mode => {
+    const { result } = renderHook(() => useMessageSender(createOptions({
+      currentProvider: 'omp', selectedModel: 'auto', ompApprovalMode: mode,
+    })));
+    act(() => result.current.handleSubmit('hello'));
+    const payload = getBridgePayload('send_message');
+    if (mode === undefined) expect(payload).not.toHaveProperty('ompApprovalMode');
+    else expect(payload.ompApprovalMode).toBe('default');
   });
 
   it.each([false, true])('sends ompApprovalMode for omp and never for claude (attachments: %s)', (withAttachments) => {
@@ -885,6 +911,7 @@ describe('useMessageSender - steerMessage', () => {
     }, { initialProps: 'claude' });
     rerender('codex');
     const fileTags = ['/one/code.ts', '/two with spaces/code.ts'].map(absolutePath => ({ displayPath: 'code.ts', absolutePath }));
+    publishNativeCodexSkills(['/one/SKILL.md', '/two/SKILL.md'].map(path => ({ name: 'check', path })));
     const select = (path: string) => rememberNativeCodexSkill({ id: path, label: '$check', nativeSkillPath: path,
       description: '', contentType: 'skill', category: 'skill' });
     select('/one/SKILL.md');
@@ -893,8 +920,30 @@ describe('useMessageSender - steerMessage', () => {
     }); });
     select('/two/SKILL.md');
     const restored = JSON.parse(JSON.stringify(result.current.queue.queue[0]));
-    act(() => { result.current.sender.steerMessage(restored, { steerId: 'chosen' }); });
-    expect(getBridgePayload('steer_message')).toMatchObject({ fileTags, skills: [{ name: 'check', path: '/one/SKILL.md' }] });
+    act(() => {
+      expect(result.current.sender.steerMessage(restored, { steerId: 'chosen' })).toBe('blocked');
+    });
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^steer_message:/));
+    act(() => {
+      result.current.sender.handleSubmit(restored.content, undefined, {}, restored);
+    });
+    expect(getBridgePayload('send_message')).toMatchObject({
+      fileTags, codexSettings: { skills: [{ name: 'check', path: '/one/SKILL.md' }] },
+    });
+  });
+
+  it.each([
+    { fileName: 'rules.txt', mediaType: 'text/plain', data: 'aGk=' },
+    { fileName: 'empty.png', mediaType: 'image/png', data: '' },
+  ])('blocks both ordinary and in-turn Codex dispatch of $fileName', file => {
+    const { result } = renderHook(() => useMessageSender(createOptions({ currentProvider: 'codex' })));
+    const attachments = [{ id: '1', ...file }];
+    act(() => {
+      expect(result.current.handleSubmit('Use it', attachments)).toBe('blocked');
+      expect(result.current.steerMessage({ id: 'row', content: 'Use it', attachments, queuedAt: 1 },
+        { steerId: 'steer' })).toBe('blocked');
+    });
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^(steer_message|send_message)/));
   });
 
   it('sends the quoted text of a queued message even after the input dropped its quotes', () => {

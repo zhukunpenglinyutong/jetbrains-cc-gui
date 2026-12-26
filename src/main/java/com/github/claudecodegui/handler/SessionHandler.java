@@ -596,7 +596,7 @@ public class SessionHandler extends BaseMessageHandler {
             attachments = parseSteerAttachments(payload);
         } catch (Exception e) {
             LOG.warn("[SessionHandler] Failed to read steer attachments: " + e.getMessage());
-            notifySteerRejected(steerId, sessionId, "invalid_steer_id", payload);
+            notifySteerRejected(steerId, sessionId, "attachment_failed", payload);
             return;
         }
         if (attachments.size() > MAX_STEER_ATTACHMENTS) {
@@ -619,8 +619,8 @@ public class SessionHandler extends BaseMessageHandler {
         // finished turn is refused instead of folding into a newer one.
         String clickThreadId = stringOrEmpty(payload, "threadId");
         String clickTurnId = stringOrEmpty(payload, "turnId");
-        // Selected Codex skill identities ride along so the daemon keeps them
-        // as native skill items (review round 2, item 7).
+        // Preserve selections from older clients so Codex can reject the whole
+        // steer when a skill requires a fresh turn.
         JsonArray skills = parseSteerSkills(payload);
 
         SteerRequest request = new SteerRequest(
@@ -703,13 +703,16 @@ public class SessionHandler extends BaseMessageHandler {
      */
     private static List<ClaudeSession.Attachment> parseSteerAttachments(JsonObject payload) {
         List<ClaudeSession.Attachment> attachments = new ArrayList<>();
-        if (!payload.has("attachments") || !payload.get("attachments").isJsonArray()) {
+        if (!payload.has("attachments") || payload.get("attachments").isJsonNull()) {
             return attachments;
+        }
+        if (!payload.get("attachments").isJsonArray()) {
+            throw new IllegalArgumentException("Expected an attachment list");
         }
         JsonArray array = payload.getAsJsonArray("attachments");
         for (JsonElement element : array) {
             if (!element.isJsonObject()) {
-                continue;
+                throw new IllegalArgumentException("Invalid attachment entry");
             }
             JsonObject attachment = element.getAsJsonObject();
             String fileName = stringOrDefault(attachment, "fileName",

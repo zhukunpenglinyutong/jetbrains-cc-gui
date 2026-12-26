@@ -3408,6 +3408,12 @@ test('a live steered row is badged before the history replay', async () => {
       steerUuid: 'steer-live-1',
     });
 
+    const partial = { id: 'partial-steer', type: 'userMessage', clientId: 'steer-live-1',
+      content: [{ type: 'text', text: 'Use B' }] };
+    peer.notify({ method: 'item/updated', params: { threadId: operation.threadId,
+      turnId: operation.nativeTurnId, item: partial } });
+    peer.notify({ method: 'item/completed', params: { threadId: operation.threadId, item: partial } });
+
     // Codex reports the steered row as a completed user item.
     peer.notify({ method: 'item/completed', params: { threadId: operation.threadId,
       turnId: operation.nativeTurnId,
@@ -3415,6 +3421,7 @@ test('a live steered row is badged before the history replay', async () => {
         content: [{ type: 'text', text: 'Use B' }] } } });
     await waitFor(() => markers.some((m) => String(m).includes('user-steered')), 1000, 'steered row');
 
+    assert.equal(markers.some(m => String(m).includes('partial-steer')), false);
     const steered = markers.find((m) => String(m).includes('user-steered'));
     assert.match(String(steered), /"steered":true/, 'the live steered row must carry the badge');
     assert.match(String(steered), /"steerId":"steer-live-1"/,
@@ -3442,7 +3449,9 @@ test('a native user row in the underscore naming settles the steer while its tur
   // under its user_message spelling, so the steer settlement must too: a
   // native row named that way is the same insertion proof. Without this the
   // folded receipt waits for the turn to end again (the same class of bug).
-  const fixture = makeService({ scenario: 'never-respond' });
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_, marker) => markers.push(marker) } });
   try {
     const { service, events, getPeer } = fixture;
     const operation = service.enqueueOperation({ kind: 'send',
@@ -3459,9 +3468,11 @@ test('a native user row in the underscore naming settles the steer while its tur
 
     getPeer().notify({ method: 'item/completed', params: { threadId: operation.threadId,
       turnId: operation.nativeTurnId,
-      item: { id: 'user-underscore', itemType: 'user_message', clientId: 'steer-underscore',
+      item: { id: 'user-underscore', itemType: 'user_message', client_id: 'steer-underscore',
         content: [{ type: 'text', text: 'Use B' }] } } });
     await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
+    const row = markers.find(m => String(m).includes('user-underscore'));
+    assert.match(String(row), /"steerId":"steer-underscore"/);
     assert.equal(eventsOf(events, 'steerResult')[0].payload.status, 'folded',
       'an underscore-named row read by the running turn must fold immediately');
 
@@ -3799,7 +3810,7 @@ test('a non-send turn refuses to advertise or accept a steer', async () => {
   } finally { await fixture.service.resetRuntime(); }
 });
 
-test('queue steering carries selected skills into the native input', async () => {
+test('queue steering refuses skills and incomplete image sets before writing to the native turn', async () => {
   const fixture = makeService({ scenario: 'never-respond' });
   try {
     const { service, getPeer } = fixture;
@@ -3807,15 +3818,16 @@ test('queue steering carries selected skills into the native input', async () =>
       markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
     await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
     const steers = interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
-    const text = ['$check @code.ts, then @code.ts.', '## Referenced File', '/one/code.ts',
-      '## Referenced File', '/two with spaces/code.ts'].join('\n\n');
-    await service.steerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId,
-      text, steerUuid: 'steer-skill',
+    const result = await service.steerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId,
+      text: '$check these files', steerUuid: 'steer-skill',
       skills: [{ name: 'check', path: '/one/SKILL.md' }] });
-    assert.deepEqual(steers[0].input, [
-      { type: 'text', text },
-      { type: 'skill', name: 'check', path: '/one/SKILL.md' },
-    ]);
+    assert.equal(result, null);
+    assert.equal(await service.steerActiveTurn({
+      threadId: operation.threadId, turnId: operation.nativeTurnId,
+      text: 'compare both', steerUuid: 'steer-files',
+      attachments: [{ path: '/one.png' }, { path: '' }],
+    }), null);
+    assert.equal(steers.length, 0);
     await service.stopOperation(operation.clientOperationId);
     await operation.promise;
   } finally { await fixture.service.resetRuntime(); }

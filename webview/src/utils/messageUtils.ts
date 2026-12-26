@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { shouldRevealThinking } from './thinkingVisibility';
 import type { ClaudeContentBlock, ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage, CompactNotificationItem } from '../types';
 import { isCompactSummaryMetadata } from '../types';
+import { hasCompactionTime } from './chatTimestamp';
 import {
   containsAnyTag,
   createTaskNotificationBlock,
@@ -21,6 +22,7 @@ import {
 import { MESSAGE_MERGE_CACHE_LIMIT } from './messageMergeCache';
 import { clearStaleStreamEndedMarker, hasRecentlyEndedTurnId } from './streamMarkers';
 import { stripDesktopAttachmentEnvelope } from './desktopAttachmentEnvelope';
+import { parseRawMessage, sameUserIdentity, userIdentityPair } from './rawMessage';
 
 // ---------------------------------------------------------------------------
 // Re-exports — keep messageUtils.ts as the public barrel so existing imports
@@ -49,19 +51,19 @@ export type { LocalizeMessageFn } from './contentBlockNormalize';
 
 /**
  * Generate a stable key for a message, used for React list keys and anchor navigation.
- * Prefer raw.uuid > __turnId > type-timestamp > fallback to type-index.
+ * Prefer the user submission ID, then the UUID, turn ID, timestamp, or index.
  */
 export function getMessageKey(message: ClaudeMessage, index: number): string {
-  const rawObj = typeof message.raw === 'object' ? message.raw as Record<string, unknown> : null;
-  if (typeof rawObj?.uuid === 'string' && rawObj.uuid) return rawObj.uuid;
-  if (message.__turnId !== undefined) return `turn-${message.__turnId}`;
-  return message.timestamp ? `${message.type}-${message.timestamp}` : `${message.type}-${index}`;
+  return messageBaseKey(message, index, getMessageKeyAliases(message));
 }
+
+const aliasPriority = ['pair', 'clientMessageId', 'uuid', 'turn', 'id', 'timestamp'] as const;
+type MessageAliases = ReturnType<typeof getMessageKeyAliases>;
 
 interface MessageKeyRecord {
   message: ClaudeMessage;
   key: string;
-  aliases: string[];
+  aliases: MessageAliases;
 }
 
 export interface MessageKeySnapshot {
@@ -70,17 +72,39 @@ export interface MessageKeySnapshot {
   records: MessageKeyRecord[];
 }
 
-function getMessageKeyAliases(message: ClaudeMessage): string[] {
-  const aliases: string[] = [];
-  const rawObj = typeof message.raw === 'object' && message.raw !== null
-    ? message.raw as Record<string, unknown>
-    : null;
-  if (typeof rawObj?.uuid === 'string' && rawObj.uuid) aliases.push(`uuid:${rawObj.uuid}`);
-  if (typeof message.__turnId === 'number') aliases.push(`turn:${message.__turnId}`);
-  if (typeof message.id === 'string' && message.id) aliases.push(`id:${message.id}`);
-  if (message.timestamp !== undefined && message.timestamp !== null && message.timestamp !== '') {
-    aliases.push(`timestamp:${message.type}:${message.timestamp}`);
-  }
+function getMessageKeyAliases(message: ClaudeMessage) {
+  const raw = parseRawMessage(message.raw);
+  return {
+    pair: message.type === 'user' ? userIdentityPair(raw) : undefined,
+    // Confirmation can replace the browser timestamp before Claude assigns a UUID.
+    clientMessageId: message.type === 'user' && typeof raw?.clientMessageId === 'string' && raw.clientMessageId
+      ? raw.clientMessageId : undefined,
+    uuid: typeof raw?.uuid === 'string' && raw.uuid ? raw.uuid : undefined,
+    turn: typeof message.__turnId === 'number' ? message.__turnId : undefined,
+    id: typeof message.id === 'string' && message.id ? message.id : undefined,
+    timestamp: message.timestamp !== '' && message.timestamp != null ? message.timestamp : undefined,
+  };
+}
+
+function messageBaseKey(message: ClaudeMessage, index: number, { clientMessageId, uuid, turn }: MessageAliases): string {
+  if (clientMessageId) return `client:${clientMessageId}`;
+  if (uuid) return uuid;
+  if (turn !== undefined) return `turn-${turn}`;
+  return `${message.type}-${message.timestamp || index}`;
+}
+
+// Two submissions can share a timestamp. Never override conflicting submission identities.
+function canReuseMessageKey(previous: MessageKeyRecord, message: ClaudeMessage, aliases: MessageAliases): boolean {
+  return previous.message.type === message.type
+    && (message.type !== 'user' || sameUserIdentity(previous.aliases, aliases) !== false);
+}
+
+// A partial replay must not erase a previously confirmed identity.
+function retainUserAliases(previous: MessageKeyRecord, aliases: MessageAliases): MessageAliases {
+  if (previous.message.type !== 'user' || aliases.pair) return aliases;
+  aliases.clientMessageId ??= previous.aliases.clientMessageId;
+  aliases.uuid ??= previous.aliases.uuid;
+  aliases.pair = userIdentityPair(aliases);
   return aliases;
 }
 
@@ -98,9 +122,10 @@ function reconcileTailEdit(
   if (last < 0 || messages[last] === previous.records[last].message) return previous;
   const old = previous.records[last];
   const aliases = getMessageKeyAliases(messages[last]);
-  if (!aliases.some(alias => old.aliases.includes(alias))) return;
+  if (!canReuseMessageKey(old, messages[last], aliases)) return;
+  if (!aliasPriority.some(field => aliases[field] !== undefined && aliases[field] === old.aliases[field])) return;
   const records = previous.records.slice();
-  records[last] = { message: messages[last], key: old.key, aliases };
+  records[last] = { message: messages[last], key: old.key, aliases: retainUserAliases(old, aliases) };
   return { ...previous, records };
 }
 
@@ -131,6 +156,10 @@ export function reconcileMessageKeys(
   if (reusablePrevious) {
     const previousByMessage = new Map<ClaudeMessage, MessageKeyRecord[]>();
     for (const record of reusablePrevious.records) {
+      // UUID-only replays can still own the original client key.
+      if (record.message.type === 'user' && (record.aliases.clientMessageId || record.aliases.uuid)) {
+        usedKeys.add(record.key);
+      }
       const candidates = previousByMessage.get(record.message) ?? [];
       candidates.push(record);
       previousByMessage.set(record.message, candidates);
@@ -138,30 +167,34 @@ export function reconcileMessageKeys(
     for (const record of records) {
       const matched = previousByMessage.get(record.message)
         ?.find((candidate) => !usedPreviousRecords.has(candidate));
-      if (!matched) continue;
+      // A reused partial object can coexist with its fully identified
+      // confirmation after a prepend. Reserve the pair before matching it.
+      if (!matched || (matched.aliases.pair && !record.aliases.pair)) continue;
       record.key = matched.key;
+      record.aliases = matched.aliases;
       usedPreviousRecords.add(matched);
       usedKeys.add(matched.key);
     }
 
-    const previousByAlias = new Map<string, MessageKeyRecord[]>();
-    for (const record of reusablePrevious.records) {
-      if (usedPreviousRecords.has(record)) continue;
-      for (const alias of record.aliases) {
+    for (const field of aliasPriority) {
+      if (usedPreviousRecords.size === reusablePrevious.records.length) break;
+      const previousByAlias = new Map<string | number, MessageKeyRecord[]>();
+      for (const record of reusablePrevious.records) {
+        const alias = record.aliases[field];
+        if (alias === undefined || usedPreviousRecords.has(record)) continue;
         const candidates = previousByAlias.get(alias) ?? [];
         candidates.push(record);
         previousByAlias.set(alias, candidates);
       }
-    }
-    for (const aliasPrefix of ['uuid:', 'turn:', 'id:', 'timestamp:']) {
+      if (!previousByAlias.size) continue;
       for (const record of records) {
-        if (record.key) continue;
-        const aliases = record.aliases.filter((alias) => alias.startsWith(aliasPrefix));
-        const matched = aliases
-          .flatMap((alias) => previousByAlias.get(alias) ?? [])
-          .find((candidate) => !usedPreviousRecords.has(candidate));
+        const alias = record.aliases[field];
+        if (record.key || alias === undefined) continue;
+        const matched = previousByAlias.get(alias)?.find(candidate => !usedPreviousRecords.has(candidate)
+          && canReuseMessageKey(candidate, record.message, record.aliases));
         if (!matched) continue;
         record.key = matched.key;
+        retainUserAliases(matched, record.aliases);
         usedPreviousRecords.add(matched);
         usedKeys.add(matched.key);
       }
@@ -170,7 +203,7 @@ export function reconcileMessageKeys(
 
   records.forEach((record, index) => {
     if (record.key) return;
-    const base = `${scope}:${getMessageKey(record.message, index)}`;
+    const base = `${scope}:${messageBaseKey(record.message, index, record.aliases)}`;
     let key = base;
     let occurrence = 1;
     while (usedKeys.has(key)) {
@@ -267,50 +300,62 @@ export function isCompactBoundaryMessage(message: ClaudeMessage): boolean {
   return type && rawObj.subtype === 'compact_boundary';
 }
 
-/**
- * Pair each compact-boundary system line with the compact-summary user line that
- * follows it: attach its `compactMetadata` to the summary message's raw (so the
- * CompactSummaryBlock can render the stats subtitle) and drop the boundary line
- * itself (it is a metadata carrier, not user-visible content).
- * Returns the input array unchanged when no boundary lines are present.
- */
+function pairSummary(message: ClaudeMessage, raw: ClaudeRawMessage, boundary: ClaudeRawMessage): ClaudeMessage {
+  const embedded = isCompactSummaryMetadata(raw.compactMetadata) ? raw.compactMetadata : undefined;
+  const legacy = isCompactSummaryMetadata(raw.summarizeMetadata) ? raw.summarizeMetadata : undefined;
+  const stats = isCompactSummaryMetadata(boundary.compactMetadata) ? boundary.compactMetadata : undefined;
+  const existing = embedded ?? legacy;
+  const boundaryTime = hasCompactionTime(boundary.timestamp) ? boundary.timestamp : stats?.timestamp;
+  const fillTime = !hasCompactionTime(existing?.timestamp) && hasCompactionTime(boundaryTime);
+  if (!fillTime && (embedded || !stats)) return message;
+
+  // A timestamp-only boundary must not displace the summary's count, direction or user context.
+  const metadata = { ...legacy, ...stats, ...embedded };
+  if (hasCompactionTime(existing?.timestamp)) {
+    metadata.timestamp = existing.timestamp;
+    metadata.timestampSource = existing.timestampSource;
+  } else if (fillTime) {
+    metadata.timestamp = boundaryTime;
+    metadata.timestampSource = boundaryTime === boundary.timestamp ? 'item' : stats?.timestampSource;
+  }
+  return { ...message, raw: { ...raw, compactMetadata: metadata } };
+}
+
+export interface CompactPair {
+  boundary: ClaudeRawMessage;
+  paired: ClaudeMessage;
+}
+
+/** Drop boundary rows after pairing each with the following summary, even across intervening rows. */
 export function attachCompactBoundaryMetadata(
   messages: ClaudeMessage[],
-  cache?: WeakMap<ClaudeMessage, ClaudeMessage>,
+  cache?: WeakMap<ClaudeMessage, CompactPair>,
 ): ClaudeMessage[] {
   if (!messages.some(isCompactBoundaryMessage)) return messages;
 
   const result: ClaudeMessage[] = [];
-  let pendingMetadata: unknown = null;
-
+  let boundary: ClaudeRawMessage | undefined;
   for (const message of messages) {
     if (isCompactBoundaryMessage(message)) {
-      const rawObj = message.raw as Record<string, unknown>;
-      const meta = rawObj.compactMetadata;
-      // A newer boundary without stats must supersede an older unpaired one.
-      pendingMetadata = isCompactSummaryMetadata(meta) ? meta : null;
-      continue; // boundary line carries no user-visible content
-    }
-
-    if (pendingMetadata && message.raw && typeof message.raw === 'object' && message.raw.isCompactSummary) {
-      // Prepending history can pair a different boundary with the same summary.
-      const cached = cache?.get(message);
-      if (message.raw.compactMetadata) {
-        result.push(message);
-      } else if (typeof cached?.raw === 'object' && cached.raw?.compactMetadata === pendingMetadata) {
-        result.push(cached);
-      } else {
-        const paired = { ...message, raw: { ...message.raw, compactMetadata: pendingMetadata } };
-        cache?.set(message, paired);
-        result.push(paired);
-      }
-      pendingMetadata = null;
+      // A newer boundary supersedes any unpaired one, even if it has no stats.
+      boundary = message.raw as ClaudeRawMessage;
       continue;
     }
-
-    result.push(message);
+    if (boundary && typeof message.raw === 'object' && message.raw?.isCompactSummary) {
+      // Both immutable source rows must match. A history prepend can change the pairing.
+      const cached = cache?.get(message);
+      if (cached?.boundary === boundary) {
+        result.push(cached.paired);
+      } else {
+        const paired = pairSummary(message, message.raw, boundary);
+        cache?.set(message, { boundary, paired });
+        result.push(paired);
+      }
+      boundary = undefined;
+    } else {
+      result.push(message);
+    }
   }
-
   return result;
 }
 

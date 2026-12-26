@@ -53,8 +53,8 @@ describe('AskUserQuestionDialog DSH questions', () => {
       [{ question: 'Q', header: 'H', multiSelect: false, options: [{ label: 'A', description: '' }] }],
       'dsh',
     );
-    expect(screen.getByText('DeepSeek Harness 有一些问题想问你')).toBeTruthy();
-    expect(screen.queryByText('Claude 有一些问题想问你')).toBeNull();
+    expect(screen.getByText('DeepSeek Harness has some questions for you')).toBeTruthy();
+    expect(screen.queryByText('Claude has some questions for you')).toBeNull();
   });
 
   it('renders the detail a question carries', () => {

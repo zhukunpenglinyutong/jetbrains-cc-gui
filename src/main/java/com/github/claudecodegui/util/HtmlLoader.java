@@ -247,6 +247,22 @@ public class HtmlLoader {
             Boolean geminiSandbox,
             String draftCacheKey
     ) {
+        return injectInitialPageState(html, provider, model, presetIds, reasoningEffort, claudeUltracode,
+                geminiSandbox, draftCacheKey, null);
+    }
+
+    /** Only the replacement page may claim the previous browser's one-time draft snapshot. */
+    public String injectInitialPageState(
+            String html,
+            String provider,
+            String model,
+            List<String> presetIds,
+            String reasoningEffort,
+            Boolean claudeUltracode,
+            Boolean geminiSandbox,
+            String draftCacheKey,
+            java.util.UUID recoveryDraftToken
+    ) {
         try {
             String safeProvider = escapeForSingleQuotedJs(provider == null ? "" : provider);
             String safeModel = escapeForSingleQuotedJs(model == null ? "" : model);
@@ -291,6 +307,10 @@ public class HtmlLoader {
             if (draftCacheKey != null && !draftCacheKey.isBlank()) {
                 scriptInjection += "\n    <script>window.__CCGUI_DRAFT_CACHE_KEY__ = '"
                         + escapeForSingleQuotedJs(draftCacheKey) + "';</script>";
+                if (recoveryDraftToken != null) {
+                    scriptInjection += "\n    <script>window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = '"
+                            + recoveryDraftToken + "';</script>";
+                }
             }
             int headIndex = html.indexOf("<head>");
             if (headIndex != -1) {

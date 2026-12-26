@@ -225,6 +225,25 @@ export function registerWindowCallbacks(
     window.onCodexWorkspaceDiff(pending);
   }
 
+  // A save can complete after the Settings page has already unmounted.
+  let previousDirectory: string | undefined;
+  window.updateWorkingDirectory = (json: string) => {
+    try {
+      const data = JSON.parse(json);
+      const directory = data.customWorkingDir || '';
+      window.dispatchEvent(new CustomEvent('working-directory-updated', { detail: directory }));
+      if (data.saved || (previousDirectory !== undefined && previousDirectory !== directory)) {
+        // The IDE resolves relative paths and dot segments before adopting the directory.
+        const savedCwd = data.saved ? data.effectiveWorkingDir || directory || data.projectPath : undefined;
+        window.dispatchEvent(new CustomEvent('codex-working-directory-changed', { detail: savedCwd }));
+      }
+      previousDirectory = directory;
+    } catch {
+      // Release the save button without discarding the current directory or catalog.
+      window.dispatchEvent(new Event('working-directory-updated'));
+    }
+  };
+
   window.onCodexNativeData = (json: string) => {
     try {
       const payload = JSON.parse(json);

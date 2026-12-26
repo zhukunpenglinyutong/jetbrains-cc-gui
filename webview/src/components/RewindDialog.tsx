@@ -1,11 +1,12 @@
 import { useEffect, useEffectEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChatTimestamp } from './ChatTimestamp';
 
 export interface RewindRequest {
   sessionId: string;
   userMessageId: string;
   messageContent: string;
-  messageTimestamp?: string;
+  messageTimestamp?: number;
   messagesAfterCount: number;
 }
 
@@ -71,9 +72,7 @@ const RewindDialog = ({
               <div className="rewind-target">
                 <div className="rewind-target-label">{t('rewind.rewindTo', 'Rewind to')}:</div>
                 <div className="rewind-target-message">
-                  {request.messageTimestamp && (
-                    <span className="rewind-timestamp">[{request.messageTimestamp}]</span>
-                  )}
+                  <ChatTimestamp className="rewind-timestamp" timestamp={request.messageTimestamp} />
                   <span className="rewind-content">"{displayContent}"</span>
                 </div>
               </div>

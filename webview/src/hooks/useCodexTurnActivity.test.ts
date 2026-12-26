@@ -3,6 +3,30 @@ import { describe, expect, it } from 'vitest';
 import { useCodexTurnActivity } from './useCodexTurnActivity';
 
 describe('useCodexTurnActivity', () => {
+  it('keeps a recovered plan busy through the initial binding until its own terminal', () => {
+    const { result, rerender } = renderHook(({ threadId }) => useCodexTurnActivity('codex', threadId), {
+      initialProps: { threadId: null as string | null },
+    });
+    const emit = (requestType: string, requestId: string) => {
+      const detail = JSON.stringify({ requestType, threadId: 'root', requestId });
+      window.dispatchEvent(new CustomEvent('codex-interaction-response', { detail }));
+    };
+    act(() => {
+      emit('codex_plan_in_progress', 'current');
+      rerender({ threadId: 'root' });
+    });
+    expect(result.current).toBe(true);
+    act(() => emit('execute_codex_plan', 'older'));
+    expect(result.current).toBe(true);
+    act(() => emit('execute_codex_plan', 'current'));
+    expect(result.current).toBe(false);
+    act(() => emit('codex_plan_in_progress', 'next'));
+    rerender({ threadId: 'other' });
+    expect(result.current).toBe(false);
+    rerender({ threadId: 'root' });
+    expect(result.current).toBe(false);
+  });
+
   it('keeps the parent busy through a nonblocking question and a child terminal', () => {
     const { result } = renderHook(() => useCodexTurnActivity('codex', 'root'));
     const emit = (detail: Record<string, unknown>) => act(() => {

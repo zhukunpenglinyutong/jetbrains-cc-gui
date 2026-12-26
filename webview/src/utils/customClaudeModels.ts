@@ -1,7 +1,8 @@
 import { STORAGE_KEYS } from '../types/provider';
 import type { CodexCustomModel } from '../types/provider';
 import type { ModelInfo } from '../components/ChatInputBox/types';
-import { apply1MContextSuffix, normalizeClaudeModelId } from '../components/ChatInputBox/types';
+import { apply1MContextSuffix, isRetiredClaudeModelId, normalizeClaudeModelId, strip1MContextSuffix } from '../components/ChatInputBox/types';
+import { getSessionClaudeModelCatalog } from './sessionClaudeModelCatalog';
 
 /**
  * Read the user-defined Claude models from localStorage.
@@ -45,6 +46,23 @@ export function readCustomClaudeModelIds(): Set<string> {
 }
 
 /**
+ * A live id removed from the built-in list can still be an explicit supplier
+ * option. ButtonArea reconciles it once the new session confirms its catalog.
+ * History callers pass null to avoid consulting the outgoing conversation.
+ */
+export function normalizeSessionClaudeModelId(
+  modelId: string,
+  catalog = getSessionClaudeModelCatalog(),
+  customIds = readCustomClaudeModelIds(),
+): string {
+  const id = strip1MContextSuffix(modelId);
+  if (id && (catalog?.models.some(model => model.id === id) || (!catalog && !isRetiredClaudeModelId(id)))) {
+    return id;
+  }
+  return normalizeClaudeModelId(id, customIds);
+}
+
+/**
  * Model id to send to Java in the load_session payload for a Claude history
  * session.
  *
@@ -55,7 +73,7 @@ export function readCustomClaudeModelIds(): Set<string> {
  * context suffix is preserved when the model supports it.
  */
 export function normalizeClaudeModelForBridge(modelId: string): string {
-  const normalized = normalizeClaudeModelId(modelId, readCustomClaudeModelIds());
+  const normalized = normalizeSessionClaudeModelId(modelId, null);
   const hadLongContext = /\[1m\]$/i.test(modelId);
   return apply1MContextSuffix(normalized, hadLongContext);
 }

@@ -18,7 +18,9 @@ public class PermissionModeHandlerTest {
     private final ClaudeSession session = new ClaudeSession(null, null, null, null);
     private final HandlerContext context = new HandlerContext(null, null, null, null, new HandlerContext.JsCallback() {
         @Override
-        public void callJavaScript(String name, String... args) { }
+        public void callJavaScript(String name, String... args) {
+            scripts.add(name + ":" + String.join(",", args));
+        }
 
         @Override
         public String escapeJs(String value) { return value; }
@@ -34,6 +36,22 @@ public class PermissionModeHandlerTest {
         context.setCurrentProvider("gemini");
         session.setProvider("gemini");
         session.setPermissionMode("plan");
+    }
+
+    @Test
+    public void deferredModeReadUsesLatestModeAndCannotFollowASessionOrProviderSwitch() {
+        Runnable latest = handler.captureModeReply();
+        session.setPermissionMode("default");
+        latest.run();
+        assertEquals(List.of("window.onModeReceived:default,gemini"), scripts);
+
+        Runnable beforeSwitch = handler.captureModeReply();
+        session.setProvider("claude");
+        beforeSwitch.run();
+        Runnable beforeReplacement = handler.captureModeReply();
+        context.setSession(null);
+        beforeReplacement.run();
+        assertEquals(1, scripts.size());
     }
 
     @Test

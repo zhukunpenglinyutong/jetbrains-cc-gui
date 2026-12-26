@@ -12,7 +12,7 @@
 // Thinking tokens count against max_tokens, so leave room for the text when thinking stays on.
 const THINKING_ON_MIN_MAX_TOKENS = 4096;
 
-const CLAUDE_VERSION_PATTERN = /claude-(fable|mythos|opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?!\d)/;
+const CLAUDE_VERSION_PATTERN = /claude-(fable|mythos|opus|sonnet|haiku)-(\d+)(?:[-.](\d{1,2}))?(?!\d)/;
 
 /**
  * Extract family and version from a Claude model id.
@@ -39,9 +39,9 @@ function isAtLeast(version, major, minor) {
 
 /**
  * Pick the request fields that control thinking for a short ask request.
- * - Fable / Mythos 5.x and Opus >= 5.5 cannot turn thinking off: omit `thinking`
+ * - Fable / Mythos 5.x, Opus >= 5.5 and Sonnet >= 5.6 cannot turn thinking off: omit `thinking`
  *   (adaptive) and keep it short with a low effort.
- * - Sonnet >= 5.5 turns it off with `between_tools`; `disabled` is a 400 there.
+ * - Sonnet 5.5 turns it off with `between_tools`; `disabled` is a 400 there.
  * - Everything else, including unknown relay models, gets `disabled`. Relays that
  *   reject it are handled by createWithThinkingFallback.
  * @param {string} modelId
@@ -53,14 +53,15 @@ export function buildAskThinkingFields(modelId, maxTokens) {
   if (version) {
     const alwaysOn =
       ((version.family === 'fable' || version.family === 'mythos') && version.major >= 5) ||
-      (version.family === 'opus' && isAtLeast(version, 5, 5));
+      (version.family === 'opus' && isAtLeast(version, 5, 5)) ||
+      (version.family === 'sonnet' && isAtLeast(version, 5, 6));
     if (alwaysOn) {
       return {
         max_tokens: Math.max(maxTokens, THINKING_ON_MIN_MAX_TOKENS),
         output_config: { effort: 'low' },
       };
     }
-    if (version.family === 'sonnet' && isAtLeast(version, 5, 5)) {
+    if (version.family === 'sonnet' && version.major === 5 && version.minor === 5) {
       return { max_tokens: maxTokens, thinking: { type: 'between_tools' } };
     }
   }

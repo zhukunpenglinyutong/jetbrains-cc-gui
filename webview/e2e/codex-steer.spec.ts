@@ -21,6 +21,7 @@ type SteerWindow = Window & typeof globalThis & {
   __steerRequests: SteerRequest[];
   __probe: string;
   __sentMessages: string[];
+  __sentSkills?: { name: string; path: string }[];
   sendToJava?: (message: string) => void;
 };
 
@@ -87,11 +88,27 @@ test.beforeEach(async ({ page }) => {
           revision: request.revision ?? 0, blobHash: 'test-attachment' };
         queueMicrotask(() => window.dispatchEvent(new CustomEvent('queue-recovery-response', { detail })));
       }
+      if (message.startsWith('get_working_directory:')) {
+        setTimeout(() => window.updateWorkingDirectory?.(JSON.stringify({ projectPath: '/repo' })), 0);
+      }
+      if (message.startsWith('refresh_slash_commands:')) setTimeout(() => window.updateSlashCommands?.('[]'), 0);
+      if (message.startsWith('codex_native_list_skills:')) {
+        const { requestId, cwd = '/repo' } = JSON.parse(message.slice('codex_native_list_skills:'.length));
+        const skills = [
+          { name: 'review', description: 'Project copy', path: '/repo/review/SKILL.md' },
+          { name: 'review', description: 'Personal copy', path: '/user/review/SKILL.md' },
+        ];
+        setTimeout(() => window.onCodexNativeData?.(JSON.stringify({
+          requestType: 'codex_native_list_skills', requestId, cwd, cwdExplicit: false, data: [{ cwd, skills }],
+        })), 0);
+      }
       if (message.startsWith('steer_message:')) {
         bridge.__steerRequests.push(JSON.parse(message.slice('steer_message:'.length)));
       }
       if (message.startsWith('send_message:')) {
-        bridge.__sentMessages.push(JSON.parse(message.slice('send_message:'.length)).text);
+        const sent = JSON.parse(message.slice('send_message:'.length));
+        bridge.__sentMessages.push(sent.text);
+        bridge.__sentSkills = sent.codexSettings?.skills;
       }
       if (message.startsWith('send_message_with_attachments:')) {
         bridge.__sentMessages.push(JSON.parse(message.slice('send_message_with_attachments:'.length)).text);
@@ -113,26 +130,75 @@ test.beforeEach(async ({ page }) => {
   await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
 });
 
-test('a queued Codex correction keeps both selected file paths with punctuation and spaces', async ({ page }) => {
-  await startCodexTurn(page);
-  const input = editable(page);
-  const paths = ['/one/code.ts', '/two with spaces/code.ts'];
-  await input.press('End');
-  await page.evaluate(path => window.insertFileReferencesAtCursor!([path]), paths[0]);
-  await expect(input.locator('.file-tag')).toHaveAttribute('data-file-path', paths[0]);
-  await input.fill('Check @code.ts ');
-  await expect(input.locator('.file-tag').first()).toHaveAttribute('data-absolute-path', paths[0]);
-  await input.press('End');
-  await input.press('Backspace');
-  await page.keyboard.insertText(', then ');
-  await page.evaluate(path => window.insertFileReferencesAtCursor!([path]), paths[1]);
-  await expect(input.locator('.file-tag')).toHaveCount(2);
-  await input.press('Enter');
-  const request = await steerRow(page, 'Check');
-  expect(request).toMatchObject({
-    text: expect.stringContaining('Check @code.ts,'),
-    fileTags: paths.map(absolutePath => ({ absolutePath })),
+for (const edit of [false, true]) {
+  test('a queued Codex correction keeps both selected file paths ' + (edit ? 'after editing' : 'on direct insertion'), async ({ page }) => {
+    await startCodexTurn(page);
+    const input = editable(page);
+    const paths = ['/one/code.ts', '/two with spaces/code.ts'];
+    await input.press('End');
+    await page.evaluate(path => window.insertFileReferencesAtCursor!([path]), paths[0]);
+    await expect(input.locator('.file-tag')).toHaveAttribute('data-file-path', paths[0]);
+    await input.fill('Check @code.ts ');
+    await expect(input.locator('.file-tag').first()).toHaveAttribute('data-absolute-path', paths[0]);
+    await input.press('End');
+    await input.press('Backspace');
+    await page.keyboard.insertText(', then ');
+    await page.evaluate(path => window.insertFileReferencesAtCursor!([path]), paths[1]);
+    await expect(input.locator('.file-tag')).toHaveCount(2);
+    await input.press('Enter');
+    if (edit) {
+      await page.locator('.message-queue-edit').click();
+      await expect(input.locator('.file-tag')).toHaveCount(2);
+      await input.press('Enter');
+    }
+    const request = await steerRow(page, 'Check');
+    expect(request).toMatchObject({
+      text: expect.stringContaining('Check @code.ts,'),
+      fileTags: paths.map(absolutePath => ({ absolutePath })),
+    });
   });
+}
+
+test('Codex keeps the draft intact when a non-image file is attached', async ({ page }) => {
+  await startCodexTurn(page);
+  await page.locator('.hidden-file-input').setInputFiles({
+    name: 'rules.txt', mimeType: 'text/plain', buffer: Buffer.from('READ_THE_RULES'),
+  });
+  await expect(page.locator('.attachment-item')).toHaveCount(1);
+  await editable(page).fill('Use the attached rules');
+  await editable(page).press('Enter');
+  await expect(page.getByText(/Codex.*rules\.txt/)).toBeVisible();
+  await expect(editable(page)).toHaveText('Use the attached rules');
+  await expect(page.locator('.attachment-item')).toHaveCount(1);
+  await expect(page.locator('.message-queue-item')).toHaveCount(0);
+});
+
+test('an edited Codex skill waits for a normal turn with the original selection', async ({ page }) => {
+  await startCodexTurn(page);
+  await page.evaluate(() => window.updateSlashCommands?.('[]'));
+  const input = editable(page);
+  await input.fill('');
+  await input.pressSequentially('$rev');
+  await page.getByText('Personal copy', { exact: true }).click();
+  await input.press('Enter');
+  await expect(page.locator('.message-queue-state')).toHaveText('Skill queued for the next turn');
+  await expect(page.locator('.message-queue-steer')).toHaveCount(0);
+  await input.fill('');
+  await input.pressSequentially('$rev');
+  await page.getByText('Project copy', { exact: true }).click();
+  await input.fill('');
+  await page.locator('.message-queue-edit').click();
+  await expect(input).toContainText('$review');
+  await input.press('Enter');
+  await expect(page.locator('.message-queue-state')).toHaveText('Skill queued for the next turn');
+  await page.evaluate(() => {
+    window.onStreamEnd!();
+    window.showLoading!('false');
+  });
+  await expect.poll(() => page.evaluate(() => (window as SteerWindow).__sentSkills))
+    .toEqual([{ name: 'review', path: '/user/review/SKILL.md' }]);
+  expect(await page.evaluate(() => (window as SteerWindow).__sentMessages)).toHaveLength(1);
+  expect(await page.evaluate(() => (window as SteerWindow).__steerRequests)).toHaveLength(0);
 });
 
 test('a steer the Codex runtime folds leaves the queue and marks the row as inserted', async ({ page }) => {

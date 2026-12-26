@@ -32,7 +32,7 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout as pause } from 'node:timers/promises';
 import { dressContextForTurn } from './codex-ide-context.js';
-import { isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
+import { codexUserClientId, isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
 import { recordCodexSteer } from './codex-steer-ledger.js';
 import { ASYNC_QUESTION_METHOD, normalizeAsyncQuestions, asyncQuestionAnswer, asyncQuestionDismissal }
   from './codex-async-questions.js';
@@ -1608,7 +1608,7 @@ export class CodexAppServerService extends EventEmitter {
     const turnId = params?.turnId ?? null;
     const itemId = params?.item?.id ?? null;
     const itemType = params?.item?.type ?? params?.item?.itemType ?? null;
-    const steerClientId = params?.item?.clientId ?? params?.item?.client_id;
+    const steerClientId = codexUserClientId(params?.item);
     if (turnId && steerClientId && method === 'item/completed' && isUserMessageItemType(itemType)) {
       const key = `${threadId}:${turnId}`;
       const steers = this.activeSteers.get(key) ?? this.pendingSteerReceipts.get(key);
@@ -1817,22 +1817,16 @@ export class CodexAppServerService extends EventEmitter {
     }));
   }
 
-  /**
-   * The steer attempt ids injected into a thread's running turn.
-   *
-   * A steered row is persisted with the attempt id the plugin sent as
-   * `clientUserMessageId`, and Codex returns it in the row's client id. The
-   * live path must recognise it too, or the row arrives next to the optimistic
-   * bubble until the next history replay stamps it.
-   */
-  #steerIdsFor(operation) {
-    if (!operation?.threadId || !operation?.nativeTurnId) return null;
-    const steers = this.activeSteers.get(`${operation.threadId}:${operation.nativeTurnId}`);
-    if (!steers?.length) return null;
-    return new Set(steers.filter(steer => steer.steerUuid).map((steer) => steer.steerUuid));
-  }
-
   #emitItemMarkers(operation, item, { authoritative = false } = {}) {
+    let steerIds = null;
+    if (isUserMessageItemType(item?.type ?? item?.itemType)) {
+      const id = codexUserClientId(item);
+      const attempts = this.activeSteers.get(`${operation.threadId}:${operation.nativeTurnId}`);
+      const attempt = id && attempts?.find(steer => steer.steerUuid === id);
+      // The local bubble owns provisional updates. Only scoped completion can replace it.
+      if (attempt && !attempt.recorded) return;
+      if (attempt) steerIds = new Set([id]);
+    }
     const protectedItem = this.privacyIndex?.redact(item, {
       threadId: operation.threadId, turnId: operation.nativeTurnId,
       itemId: item?.id ?? null, callId: item?.callId ?? item?.call_id ?? null,
@@ -1840,7 +1834,7 @@ export class CodexAppServerService extends EventEmitter {
     for (const message of projectCodexItemMessages(protectedItem, {
       threadId: operation.threadId, turnId: operation.nativeTurnId,
       authoritative, kind: operation.kind,
-      steerIds: this.#steerIdsFor(operation),
+      steerIds,
     })) {
       const identities = operation.itemDisplayIdentities ??= new Map();
       const key = message.codexItemId;
@@ -2371,16 +2365,14 @@ export class CodexAppServerService extends EventEmitter {
     const input = [];
     const content = typeof text === 'string' ? text.trim() : '';
     if (content) input.push({ type: 'text', text: content });
-    for (const attachment of attachments ?? []) {
-      if (attachment?.path) input.push({ type: 'localImage', path: attachment.path });
-    }
-    for (const skill of skills ?? []) {
-      if (typeof skill?.name === 'string' && typeof skill?.path === 'string') {
-        input.push({ type: 'skill', name: skill.name, path: skill.path });
-      }
+    // Skills only load their instructions on turn/start. Never silently send a subset.
+    if (!Array.isArray(skills) || skills.length || !Array.isArray(attachments)) return null;
+    for (const attachment of attachments) {
+      if (typeof attachment?.path !== 'string' || !attachment.path.trim()) return null;
+      input.push({ type: 'localImage', path: attachment.path });
     }
     if (!input.length) return null;
-    // The attempt id travels as `clientUserMessageId`, so Codex persists the
+    // Codex echoes clientUserMessageId on the native user item.
     const key = `${threadId}:${turnId}`;
     const steers = this.activeSteers.get(key) ?? [];
     const accepted = { steerUuid, threadId, turnId };

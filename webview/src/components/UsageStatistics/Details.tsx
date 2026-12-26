@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  amount,
   money,
   pct,
   colors,
@@ -10,16 +9,17 @@ import {
   chats,
   usageSummary,
   type Report,
+  type TokenFormatter,
   type Totals,
 } from './data';
 import { Group } from './common';
 
-export function Breakdown({ entry, days }: { entry: Totals; days?: number }) {
+export function Breakdown({ entry, days, format }: { entry: Totals; days?: number; format: TokenFormatter }) {
   const { t } = useTranslation(undefined, { keyPrefix: 'usage' });
   const partTip = (key: (typeof parts)[number]) =>
     t(key) +
     ' · ' +
-    (key === 'reasoning' && !entry.known ? t('unknown') : amount(entry[key]) + ' Token');
+    (key === 'reasoning' && !entry.known ? t('unknown') : format(entry[key]) + ' Token');
   return (
     <div className="analysis">
       <div className="split">
@@ -32,7 +32,7 @@ export function Breakdown({ entry, days }: { entry: Totals; days?: number }) {
           <i className="swatch" style={{ background: colors[i] }} />
           <span className="title">{t(key)}</span>
           <span className="dim">{key === 'reasoning' && !entry.known ? '—' : pct(entry[key], entry.n)}</span>
-          <b>{key === 'reasoning' && !entry.known ? '—' : amount(entry[key])}</b>
+          <b>{key === 'reasoning' && !entry.known ? '—' : format(entry[key])}</b>
         </div>
       ))}
       <div className="listItem between">
@@ -47,7 +47,7 @@ export function Breakdown({ entry, days }: { entry: Totals; days?: number }) {
           </div>
           <div className="listItem between">
             {t('avg')}
-            <b>{amount(entry.n / days)}</b>
+            <b>{format(entry.n / days)}</b>
           </div>
           <div className="listItem between">
             {t('avgCost')}
@@ -64,10 +64,12 @@ export function Details({
   report,
   detail,
   share,
+  format,
 }: {
   report: Report;
   detail: (v: Totals) => void;
   share: () => void;
+  format: TokenFormatter;
 }) {
   const { t } = useTranslation(undefined, { keyPrefix: 'usage' });
   const [tab, setTab] = useState(0);
@@ -100,7 +102,7 @@ export function Details({
         </button>
       </div>
       {tab === 2 ? (
-        <Breakdown entry={report.info} days={report.daily.length} />
+        <Breakdown entry={report.info} days={report.daily.length} format={format} />
       ) : (
         <>
           <table>
@@ -126,16 +128,16 @@ export function Details({
               {rows.slice(0, limit).map((row) => (
                 <tr
                   key={row.label}
-                  data-tip={usageSummary(row.label || t('unknown'), row)}
+                  data-tip={usageSummary(row.label || t('unknown'), row, format)}
                   onClick={() => detail(row)}
                 >
                   <td>
                     <button aria-label={row.label || t('unknown')}>{name(row)}</button>
                   </td>
-                  <td>{amount(row.n)}</td>
+                  <td>{format(row.n)}</td>
                   {parts.map((key) => (
                     <td key={key} className="extraCol">
-                      {key === 'reasoning' && !row.known ? '—' : amount(row[key])}
+                      {key === 'reasoning' && !row.known ? '—' : format(row[key])}
                     </td>
                   ))}
                   <td>{money(row)}</td>

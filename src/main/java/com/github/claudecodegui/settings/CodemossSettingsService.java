@@ -1,5 +1,6 @@
 package com.github.claudecodegui.settings;
 
+import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.util.FontConfigService;
 import com.github.claudecodegui.util.SafeJsonFileOps;
 import com.github.claudecodegui.cli.CliStatusDetector;
@@ -517,9 +518,9 @@ public class CodemossSettingsService {
     private static final String COMMIT_AI_KEY = "commitAi";
     private static final String PROMPT_ENHANCER_KEY = "promptEnhancer";
     // claude-sonnet-4-6/4-7 are retired - defaults must stay on live models (#1678, #1693).
-    private static final String DEFAULT_PROMPT_ENHANCER_CLAUDE_MODEL = "claude-sonnet-5";
+    private static final String DEFAULT_PROMPT_ENHANCER_CLAUDE_MODEL = SessionState.DEFAULT_CLAUDE_MODEL_ID;
     private static final String DEFAULT_PROMPT_ENHANCER_CODEX_MODEL = "gpt-5.5";
-    private static final String DEFAULT_COMMIT_AI_CLAUDE_MODEL = "claude-sonnet-5";
+    private static final String DEFAULT_COMMIT_AI_CLAUDE_MODEL = SessionState.DEFAULT_CLAUDE_MODEL_ID;
     private static final String DEFAULT_COMMIT_AI_CODEX_MODEL = "gpt-5.5";
     private static final String USER_LANGUAGE_CONFIG_KEY = "language";
 
@@ -1569,6 +1570,18 @@ public class CodemossSettingsService {
 
     public void upsertMcpServer(JsonObject server, String projectPath) throws IOException {
         runConfigTransaction(() -> mcpServerManager.upsertMcpServer(server, projectPath));
+    }
+
+    public String mcpSourceToken(String projectPath) {
+        return mcpServerManager.sourceToken(projectPath);
+    }
+
+    public boolean isMcpSyncPending() {
+        return mcpServerManager.syncPending();
+    }
+
+    public boolean retryMcpSync(String project, String sourceToken) throws IOException {
+        return withConfigTransaction(() -> mcpServerManager.retryPendingSync(project, sourceToken));
     }
 
     public boolean deleteMcpServer(String serverId) throws IOException {

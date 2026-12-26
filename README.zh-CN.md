@@ -21,6 +21,9 @@
 
 一个功能强大的 IntelliJ IDEA 插件，为开发者提供 **Claude Code**、**OpenAI Codex** 以及更多 AI 编程 CLI的可视化操作界面，让 AI 辅助编程变得更加高效和直观。
 
+> [!NOTE]
+> CC GUI 项目和社区完全认同 [MITNC（MIT + NO CLAUDE）](https://github.com/the-shop/mitnc) 协议。为了让仍在使用 Claude Code 的开发者能继续顺利参与项目开发，我们暂不采用 MITNC，沿用 [MIT 许可证](./LICENSE)。
+
 <img width="850" alt="Image" src="/docs/img/banner.png" />
 
 ---

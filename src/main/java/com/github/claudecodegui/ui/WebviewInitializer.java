@@ -23,6 +23,8 @@ import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.util.SystemInfo;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.ui.jcef.JBCefBrowser;
@@ -48,8 +50,12 @@ import java.awt.dnd.DropTargetAdapter;
 import java.awt.dnd.DropTargetDropEvent;
 import java.io.File;
 import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntPredicate;
@@ -132,6 +138,10 @@ public class WebviewInitializer {
     private final BrowserCleanup<JBCefBrowser> browserCleanup = new BrowserCleanup<>(JBCefBrowser::dispose);
     private int pageGeneration;
     private PageLoadKind nextBrowserPageLoadKind = PageLoadKind.INITIAL_LOAD;
+    // Scoped to this chat tab, including later browser replacements. Never change the IDE registry.
+    private boolean windowsOsr;
+    private volatile UUID recoveryDraftToken;
+    private final AtomicReference<RecoveryDraftHandoff> pendingHandoff = new AtomicReference<>();
 
     public WebviewInitializer(WebviewHost host) {
         this.host = host;
@@ -435,13 +445,14 @@ public class WebviewInitializer {
             if (showMissingJawtStartupFailure(null)) {
                 return;
             }
-            browser = JBCefBrowserFactory.create(host.getOsrHandlerFactory());
+            browser = JBCefBrowserFactory.createChatBrowser(host.getOsrHandlerFactory(), windowsOsr);
             // Native creation may pump EDT events. Recheck ownership before publishing it.
             if (!isCurrentInitialization(initializationId) || host.getBrowser() != null || browserCleanup.hasPendingCleanup()) {
                 disposeFailedBrowser(browser);
                 return;
             }
             JBCefBrowser createdBrowser = browser;
+            windowsOsr = windowsOsr && browser.isOffScreenRendering();
             host.setBrowser(createdBrowser);
             host.getHandlerContext().setBrowser(createdBrowser);
 
@@ -496,11 +507,21 @@ public class WebviewInitializer {
                 // for heavy teardown - avoids any lock-order inversion between the two. A teardown
                 // that races this gap is caught by the gate: runInDispatch refuses once
                 // beginTeardown has flipped disposed.
-                if (dispatch) {
+                if (dispatch && message.startsWith("recovery_draft_")) {
+                    RecoveryDraftHandoff pending = pendingHandoff.get();
+                    if (pending != null) {
+                        pending.handleMessage(message);
+                    }
+                } else if (dispatch) {
                     host.handleJavaScriptMessage(pageGeneration, message);
                     if (message.startsWith("frontend_ready:") && this.host.isFrontendReady()) {
                         logStartupProgress("frontend_ready", currentBridges);
-                        runOnEventDispatchThread(() -> clearStartupFailureNotice(currentBridges, pageGeneration));
+                        runOnEventDispatchThread(() -> {
+                            if (isCurrentBrowser(currentBridges) && currentBridges.isCurrentPage(createdBrowser, pageGeneration)) {
+                                recoveryDraftToken = null;
+                                clearStartupFailureNotice(currentBridges, pageGeneration);
+                            }
+                        });
                     }
                 }
                 return new JBCefJSQuery.Response(dispatch ? "ok" : "stale");
@@ -731,6 +752,7 @@ public class WebviewInitializer {
             mainPanel.revalidate();
             mainPanel.repaint();
             host.getWebviewWatchdog().resetTimestamps();
+            host.getWebviewWatchdog().setFrameRecoveryHandler(isLocalWindowsChat() ? this::recoverFrozenFrame : null);
             host.getWebviewWatchdog().start();
             LOG.info("Webview browser attached, initializerId=" + System.identityHashCode(this)
                     + ", browserId=" + System.identityHashCode(createdBrowser)
@@ -1291,7 +1313,150 @@ public class WebviewInitializer {
 
     /** Evaluated on the EDT before the watchdog spends a recovery attempt. */
     public boolean canRecoverWebview() {
-        return !isOwnerDisposed() && !initialization.isInProgress() && !browserCleanup.hasPendingCleanup();
+        return !isOwnerDisposed() && pendingHandoff.get() == null
+                && (!SystemInfo.isWindows || !host.getHandlerContext().isSessionTransitionPending())
+                && !initialization.isInProgress() && !browserCleanup.hasPendingCleanup();
+    }
+
+    public boolean isLocalWindowsChat() {
+        JBCefBrowser browser = host.getBrowser();
+        return SystemInfo.isWindows && browser != null
+                && !JBCefBrowserFactory.isRemoteDevelopmentBrowser(browser.getCefBrowser());
+    }
+
+    /** An explicit native-menu retry remains available even after automatic recovery stops. */
+    public void recoverInCompatibilityMode() {
+        recoverChatSurface(WebviewWatchdog.FrameRecovery.COMPATIBILITY, true);
+    }
+
+    private void recoverFrozenFrame(WebviewWatchdog.FrameRecovery action) {
+        recoverChatSurface(action, false);
+    }
+
+    private void recoverChatSurface(WebviewWatchdog.FrameRecovery action, boolean manual) {
+        BrowserBridges owner = bridges;
+        HandlerContext context = host.getHandlerContext();
+        long transition = context.getSessionTransitionGeneration();
+        if (owner == null || !canRecoverWebview() || !isCurrentBrowser(owner) || !isLocalWindowsChat()
+                || !host.isWebviewActive()) {
+            return;
+        }
+        if (!manual && action == WebviewWatchdog.FrameRecovery.COMPATIBILITY && owner.browser.isOffScreenRendering()) {
+            if (host.getWebviewWatchdog().commitFrameRecovery(action)) {
+                LOG.warn("[WebviewWatchdog] Automatic frame recovery exhausted on an OSR surface");
+            }
+            return;
+        }
+        int generation = owner.getPageGeneration();
+        ClaudeSession session = context.getSession();
+        String epoch = session != null ? session.getRuntimeSessionEpoch() : null;
+        if (!host.isFrontendReady()) {
+            if (manual) {
+                applyFrameRecovery(action, true, recoveryDraftToken);
+            }
+            return;
+        }
+
+        // Ask the still-responsive JS thread to flush the editor without waiting for rAF.
+        // Never dispose a JSQuery inside its own callback, nor wait for the renderer on the EDT.
+        RecoveryDraftHandoff handoff = new RecoveryDraftHandoff();
+        if (!pendingHandoff.compareAndSet(null, handoff)) {
+            return;
+        }
+        BooleanSupplier stillCurrent = () -> !isOwnerDisposed() && isCurrentBrowser(owner)
+                && owner.isCurrentPage(owner.browser, generation) && host.isWebviewActive()
+                && !context.isSessionTransitionPending() && transition == context.getSessionTransitionGeneration()
+                && session == context.getSession() && (session == null || Objects.equals(epoch, session.getRuntimeSessionEpoch()));
+        handoff.awaitDraft(this::invokeLaterForToolWindow, token -> {
+            try {
+                if (!stillCurrent.getAsBoolean()) {
+                    return;
+                }
+                if (!handoff.canProceed(manual, this::confirmWithoutDraft)) {
+                    if (manual && handoff.cancelled) {
+                        Messages.showInfoMessage(host.getProject(),
+                                ClaudeCodeGuiBundle.message("action.recoverChatInCompatibilityMode.busy"),
+                                ClaudeCodeGuiBundle.message("action.recoverChatInCompatibilityMode.text"));
+                    }
+                    return;
+                }
+            } finally {
+                pendingHandoff.compareAndSet(handoff, null);
+            }
+            // A native confirmation dialog pumps EDT events. Recheck ownership after it closes.
+            if (stillCurrent.getAsBoolean() && canRecoverWebview()
+                    && (manual || host.getWebviewWatchdog().commitFrameRecovery(action))) {
+                applyFrameRecovery(action, manual, token);
+            }
+        }, error -> {
+            pendingHandoff.compareAndSet(handoff, null);
+            LOG.warn("[WebviewWatchdog] Unable to schedule draft handoff", error);
+        });
+        try {
+            CefBrowser cef = owner.browser.getCefBrowser();
+            cef.executeJavaScript(handoff.script(generation, action == WebviewWatchdog.FrameRecovery.RELOAD), cef.getURL(), 0);
+        } catch (RuntimeException | LinkageError e) {
+            LOG.warn("[WebviewWatchdog] Could not request the live chat draft", e);
+            handoff.ready.complete(null);
+        }
+    }
+
+    private boolean confirmWithoutDraft() {
+        return Messages.showDialog(host.getProject(),
+                ClaudeCodeGuiBundle.message("action.recoverChatInCompatibilityMode.unsaved"),
+                ClaudeCodeGuiBundle.message("action.recoverChatInCompatibilityMode.text"),
+                new String[]{Messages.getYesButton(), Messages.getCancelButton()}, 1, Messages.getWarningIcon()) == 0;
+    }
+
+    private void applyFrameRecovery(WebviewWatchdog.FrameRecovery action, boolean manual, UUID token) {
+        // A failed reload can immediately escalate to a new browser without sessionStorage.
+        recoveryDraftToken = token;
+        if (action == WebviewWatchdog.FrameRecovery.RELOAD) {
+            reloadWebview("watchdog_reload");
+            return;
+        }
+        if (action == WebviewWatchdog.FrameRecovery.COMPATIBILITY) {
+            windowsOsr = true;
+        }
+        recreateWebview(manual ? "manual_osr" : windowsOsr ? "watchdog_osr" : "watchdog_recreate");
+    }
+
+    /** Only an opaque ticket crosses the bridge. A late or foreign acknowledgment cannot win. */
+    static final class RecoveryDraftHandoff {
+        final UUID token = UUID.randomUUID();
+        final CompletableFuture<UUID> ready = new CompletableFuture<>();
+        volatile boolean cancelled;
+
+        void awaitDraft(Consumer<Runnable> scheduler, Consumer<UUID> finish, Consumer<Throwable> failed) {
+            ready.completeOnTimeout(null, 3, TimeUnit.SECONDS)
+                    .thenAccept(result -> scheduler.accept(() -> finish.accept(result)))
+                    .exceptionally(error -> {
+                        failed.accept(error);
+                        return null;
+                    });
+        }
+
+        boolean canProceed(boolean manual, BooleanSupplier confirmWithoutDraft) {
+            if (cancelled || !ready.isDone()) {
+                return false;
+            }
+            // A timeout or a denied cache must never silently discard a live editor.
+            return ready.getNow(null) != null || (manual && confirmWithoutDraft.getAsBoolean() && !cancelled);
+        }
+
+        String script(int generation, boolean reload) {
+            return guardPageScript(generation, "window.__ccguiPrepareRecoveryDraft?.('" + token + "'," + reload + ");");
+        }
+
+        void handleMessage(String message) {
+            if (("recovery_draft_ready:" + token).equals(message)) {
+                ready.complete(token);
+            } else if (("recovery_draft_cancelled:" + token).equals(message)) {
+                // An edit can still arrive after acknowledgement while the EDT is busy.
+                cancelled = true;
+                ready.complete(null);
+            }
+        }
     }
 
     /**
@@ -1721,7 +1886,7 @@ public class WebviewInitializer {
                 session != null ? session.getReasoningEffort() : null,
                 session != null ? session.isClaudeUltracode() : null,
                 session != null ? session.getGeminiSandbox() : null,
-                host.getDraftCacheKey());
+                host.getDraftCacheKey(), recoveryDraftToken);
     }
 
     /**

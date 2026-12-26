@@ -84,6 +84,8 @@ interface BasicConfigSectionProps {
   onBashGroupCollapsedByDefaultChange?: (collapsed: boolean) => void;
   editGroupCollapsedByDefault?: boolean;
   onEditGroupCollapsedByDefaultChange?: (collapsed: boolean) => void;
+  toolActivityExpandedByDefault?: boolean;
+  onToolActivityExpandedByDefaultChange?: (expanded: boolean) => void;
   // AI commit generation configuration
   commitGenerationEnabled?: boolean;
   onCommitGenerationEnabledChange?: (enabled: boolean) => void;
@@ -196,6 +198,8 @@ const BasicConfigSection = (props: BasicConfigSectionProps) => {
           onBashGroupCollapsedByDefaultChange={props.onBashGroupCollapsedByDefaultChange}
           editGroupCollapsedByDefault={props.editGroupCollapsedByDefault}
           onEditGroupCollapsedByDefaultChange={props.onEditGroupCollapsedByDefaultChange}
+          toolActivityExpandedByDefault={props.toolActivityExpandedByDefault}
+          onToolActivityExpandedByDefaultChange={props.onToolActivityExpandedByDefaultChange}
           commitGenerationEnabled={props.commitGenerationEnabled}
           onCommitGenerationEnabledChange={props.onCommitGenerationEnabledChange}
           sessionGitRepositoryMatchingEnabled={props.sessionGitRepositoryMatchingEnabled}

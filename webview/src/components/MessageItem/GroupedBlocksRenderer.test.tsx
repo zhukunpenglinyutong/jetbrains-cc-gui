@@ -15,6 +15,10 @@ import {
   EDIT_GROUP_COLLAPSED_KEY,
   editGroupCollapsePreference,
 } from '../../utils/editGroupCollapsePreference';
+import {
+  TOOL_ACTIVITY_EXPANDED_KEY,
+  toolActivityExpandPreference,
+} from '../../utils/toolActivityExpandPreference';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
@@ -118,6 +122,7 @@ describe('GroupedBlocksRenderer shared CLI collapse preferences', () => {
   beforeEach(() => {
     localStorage.removeItem(BASH_GROUP_COLLAPSED_KEY);
     localStorage.removeItem(EDIT_GROUP_COLLAPSED_KEY);
+    localStorage.removeItem(TOOL_ACTIVITY_EXPANDED_KEY);
   });
 
   const providers = ['claude', 'codex', 'grok', 'kimi', 'opencode', 'pi', 'omp', 'dsh', 'gemini', 'minimax', 'zcode'];
@@ -161,5 +166,41 @@ describe('GroupedBlocksRenderer shared CLI collapse preferences', () => {
     fireEvent.click(getByText('tools.editBatchTitle').closest('.task-header') as HTMLElement);
     expect(container.querySelector('.file-list-container')).toBeNull();
     expect(container.querySelectorAll('.activity-row')).toHaveLength(2);
+  });
+
+  it.each(providers)('expands every group in %s messages when the expand preference is on', (provider) => {
+    toolActivityExpandPreference.set(true);
+    try {
+      const blocks: ClaudeContentBlock[] = [
+        { type: 'tool_use', id: 'bash-1', name: 'Bash', input: { command: 'echo one' } },
+        { type: 'tool_use', id: 'edit-1', name: 'Edit', input: {
+          file_path: '/project/one.ts', old_string: 'old', new_string: 'new',
+        } },
+        { type: 'tool_use', id: 'edit-2', name: 'Edit', input: {
+          file_path: '/project/two.ts', old_string: 'old', new_string: 'new',
+        } },
+      ];
+      const { container } = renderGroups(provider, blocks, { followActivity: false });
+      expect(container.querySelector('.activity-summary')?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.querySelectorAll('.activity-row')).toHaveLength(1);
+      expect(container.querySelector('.task-header')?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+
+      // Each collapse switch still overrides only its own group type.
+      act(() => bashGroupCollapsePreference.set(true));
+      expect(container.querySelector('.activity-summary')?.getAttribute('aria-expanded')).toBe('false');
+      expect(container.querySelector('.task-header')?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+
+      act(() => editGroupCollapsePreference.set(true));
+      expect(container.querySelector('.task-header')?.getAttribute('aria-expanded')).toBe('false');
+      expect(container.querySelector('.file-list-container')).toBeNull();
+    } finally {
+      act(() => {
+        toolActivityExpandPreference.set(false);
+        bashGroupCollapsePreference.set(false);
+        editGroupCollapsePreference.set(false);
+      });
+    }
   });
 });

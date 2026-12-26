@@ -38,6 +38,13 @@ test('a recorded Codex steer is recognised by its attempt id', () => withTempLed
   assert.equal(parsed.text, undefined, 'the prompt text must not be persisted');
 }));
 
+test('an immediate history read observes an in-flight append for this thread', () => withTempLedger(async () => {
+  const writes = ['one', 'two'].map(steerUuid => recordCodexSteer({ threadId: 'thread', steerUuid }));
+  const ids = await readCodexSteerIds('thread');
+  await Promise.all(writes);
+  assert.deepEqual([...ids], ['one', 'two']);
+}));
+
 test('an unusable thread or attempt id records nothing', () => withTempLedger(async () => {
   assert.equal(await recordCodexSteer({ threadId: '', steerUuid: 'attempt-1' }), false);
   assert.equal(await recordCodexSteer({ threadId: 'thread-1', steerUuid: '' }), false);
@@ -80,10 +87,12 @@ test('the projection leaves an unknown or missing client id untouched', () => {
 
 test('the history reader badges the persisted steer row of its own thread', () => withTempLedger(async () => {
   await recordCodexSteer({ threadId: 'thread-1', steerUuid: 'attempt-1' });
+  await recordCodexSteer({ threadId: 'thread-1', steerUuid: 'attempt-2' });
   const turn = { id: 'turn-1', status: 'completed', items: [
     userItem('user-1', 'attempt-1', 'Use B'),
     userItem('user-2', null, 'Run the command'),
     userItem('user-3', 'attempt-other', 'Another prompt'),
+    { id: 'user-4', type: 'user_message', client_id: 'attempt-2', content: [] },
   ] };
   const read = async (method) => method === 'thread/read'
     ? { thread: { id: 'thread-1', turns: [turn] } }
@@ -91,7 +100,9 @@ test('the history reader badges the persisted steer row of its own thread', () =
 
   const page = await readNativeHistoryPage(read, { threadId: 'thread-1', readMode: 'full' });
   const users = page.messages.filter((message) => message.type === 'user');
-  assert.equal(users.length, 3);
+  assert.equal(users.length, 4);
+  assert.equal(users[3].raw.steerId, 'attempt-2');
+  assert.equal(users[3].raw.clientMessageId, 'attempt-2');
   assert.equal(users[0].raw.steered, true, 'the steered row carries the steer badge');
   assert.equal(users[0].raw.steerId, 'attempt-1');
   assert.equal(users[1].raw.steered, undefined, 'a row without a client id is untouched');

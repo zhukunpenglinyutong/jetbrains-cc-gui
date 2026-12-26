@@ -87,6 +87,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "codexImageRequired": "Codex は {{file}} を送信できません。空でない画像を添付するか、ファイルを削除してください。",
     "queueRecovery": {
       "label": "キューの復元",
       "retrying": "バックアップを再試行中…",
@@ -134,6 +135,7 @@
       "reorderHint": "ドラッグで並べ替え、フォーカス後に矢印キーで調整",
       "mergedIntoDraft": "キューのメッセージを現在の下書きに統合しました",
       "attachmentsNotRestored": "キューに入れたメッセージの添付ファイルを復元できませんでした",
+      "skillEditBlocked": "スキルが利用できないか下書きと競合しています。メッセージはキューに残ります。",
       "editBlockedAttachments": "このメッセージの添付ファイルは復元できないため、キューに残したままにします",
       "steerNow": "実行中のターンに挿入",
       "steerLabel": "メッセージ {{position}} をターンに挿入",
@@ -171,6 +173,7 @@
         "unsupported_provider": "このプロバイダーは実行中のターンにメッセージを挿入できません。",
         "duplicate_steer_id": "このメッセージはすでに実行中のターンに挿入されています、重複しないでください。",
         "attachment_failed": "添付ファイルの準備に失敗したため、このメッセージは実行中のターンに挿入されませんでした。",
+        "skill_requires_turn": "スキルは次のターンで送信",
         "codex_runtime_closed": "このメッセージを挿入する前に Codex ランタイムが閉じました。"
       }
     },
@@ -1539,6 +1542,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex からいくつか質問があります",
+    "dshTitle": "DeepSeek Harness からいくつか質問があります",
+    "grokTitle": "Grok からいくつか質問があります",
+    "planDetail": "プランの内容",
+    "loading": "質問を読み込んでいます...",
+    "invalidFormat": "サポートされていない質問形式です。キャンセルして再試行してください。",
     "ompTitle": "OMP からいくつか質問があります",
     "title": "Claudeからの質問があります",
     "progress": "質問 {{current}} / {{total}}",
@@ -1614,8 +1623,10 @@
       "cliMissing": "利用枠を確認するには Antigravity CLI（agy）をインストールしてください。",
       "cliOutdated": "Antigravity CLI {{version}} 以降が必要です。agy update を実行してください。",
       "noQuota": "利用枠が取得できませんでした。agy にログイン中のアカウントを確認してください。",
-      "timeout": "利用枠の取得がタイムアウトしました。このパネルを開き直してください。",
-      "queryFailed": "利用枠の取得に失敗しました。このパネルを開き直してください。",
+      "authRequired": "利用枠の自動確認を停止しました。agy にログインしてから再試行してください。",
+      "timeout": "利用枠の取得がタイムアウトしました。",
+      "queryFailed": "利用枠を取得できません。ネットワーク接続を確認してください。",
+      "retry": "再試行",
       "buckets": {
         "gemini-5h": "Gemini · 5 時間",
         "gemini-weekly": "Gemini · 週間",
@@ -1710,6 +1721,7 @@
     "source": "ソース",
     "sources": "使用元",
     "tokens": "合計トークン",
+    "switchTokenFormat": "トークン数の表示形式を切り替える",
     "estimate": "推定費用",
     "chats": "会話",
     "chatCount": "会話 {{n}} 回",
@@ -2196,6 +2208,7 @@
     "enableSuccess": "Skillを有効化しました: {{name}}",
     "disableSuccess": "Skillを無効化しました: {{name}}",
     "operationFailed": "操作に失敗しました: {{error}}",
+    "missingCatalog": "Codex からスキル一覧が返されませんでした。もう一度お試しください。",
     "operationError": "Skill操作に失敗しました",
     "refreshed": "Skillsリストを更新しました",
     "help": {
@@ -2321,21 +2334,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · デフォルトモデルを使用"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · デフォルトモデルを使用"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · 最新の Sonnet アップグレード"
+        "description": "Sonnet 5.5 · デフォルトモデルを使用"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · 最新の Sonnet アップグレード"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · 最新の Opus アップグレード"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · 最新の Opus アップグレード"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · 前世代の Opus モデル"
+        "description": "Opus 5.5 · 前世代の Opus モデル"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

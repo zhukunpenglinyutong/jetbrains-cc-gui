@@ -1,4 +1,19 @@
 {
+  "codexHistoryTransfer": {
+    "metadata": "Invalid Codex history page metadata",
+    "timeout": "Timed out while loading the Codex history page",
+    "initialize": "Failed to initialize the Codex history page",
+    "complete": "Failed to complete the Codex history page",
+    "changed": "Codex history changed while loading. Please retry.",
+    "mixed": "Mixed Codex history fragment formats",
+    "invalidIndex": "Invalid Codex history batch index",
+    "conflict": "Conflicting Codex history batch",
+    "tooLarge": "Codex history page too large",
+    "parse": "Failed to parse the Codex history page",
+    "invalidFragment": "Invalid Codex history fragment",
+    "fragmentConflict": "Conflicting Codex history fragment",
+    "missing": "Incomplete Codex history page. Please retry."
+  },
   "sessionSupplier": {
     "label": "Supplier",
     "choose": "Select a supplier",
@@ -112,6 +127,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "codexImageRequired": "Codex cannot send {{file}}. Attach a nonempty image or remove the file.",
     "queueRecovery": {
       "label": "Queue recovery",
       "retrying": "Retrying backup…",
@@ -159,6 +175,7 @@
       "reorderHint": "Drag to reorder, or focus and use arrow keys",
       "mergedIntoDraft": "Queued message added to the current draft",
       "attachmentsNotRestored": "Attachments from the queued message were not restored",
+      "skillEditBlocked": "This skill is unavailable or conflicts with the draft. The message stays queued.",
       "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue",
       "steerNow": "Insert into the running turn",
       "steerLabel": "Steer message {{position}}",
@@ -197,6 +214,7 @@
         "unsupported_provider": "This provider cannot insert messages into a running turn.",
         "duplicate_steer_id": "This message was already steered into the running turn.",
         "attachment_failed": "The attachments could not be prepared, so this message was not inserted into the running turn.",
+        "skill_requires_turn": "Skill queued for the next turn",
         "codex_runtime_closed": "The Codex runtime closed before this message could be inserted into the running turn."
       }
     },
@@ -744,6 +762,12 @@
         "autoSummary": "Follows the current chat CLI · currently {{provider}}",
         "autoUnavailable": "No CLI is available right now. Switch to Manual to pick one."
       },
+      "toolActivityExpanded": {
+        "label": "Expand tool groups by default",
+        "enabled": "On",
+        "disabled": "Off",
+        "hint": "Applies to every CLI. When enabled, command, search, file-read, screenshot and batch file-edit groups start expanded in every message, including restored history, instead of only the latest group staying open. The collapse options below still take precedence for their group type. Manual expand or collapse choices also take precedence. Inline diffs stay controlled by 'Expand diffs by default'."
+      },
       "bashGroupCollapsed": {
         "label": "Collapse tool summaries by default",
         "hint": "Applies to every CLI. When off, the latest group stays open until the next one starts. Manual choices take precedence.",
@@ -1027,6 +1051,7 @@
           "checking": "Checking…",
           "notInstalled": "Not installed",
           "notRunning": "Not running",
+          "connectionFailed": "Connection failed",
           "connected": "Connected"
         },
         "adopted": "adopted",
@@ -1969,6 +1994,12 @@
     "codexDeliveryUnconfirmed": "Codex has not confirmed your choice yet ({{error}}). It may still take effect, so do not answer again; if the conversation does not continue, click Stop and send your message again."
   },
   "askUserQuestion": {
+    "codexTitle": "Codex has some questions for you",
+    "dshTitle": "DeepSeek Harness has some questions for you",
+    "grokTitle": "Grok has some questions for you",
+    "planDetail": "Plan details",
+    "loading": "Loading questions...",
+    "invalidFormat": "Unsupported question format. Please cancel and try again.",
     "ompTitle": "OMP has some questions for you",
     "title": "Claude has some questions for you",
     "progress": "Question {{current}} / {{total}}",
@@ -2045,8 +2076,10 @@
       "cliMissing": "Install Antigravity CLI (agy) to view quota.",
       "cliOutdated": "Antigravity CLI {{version}} or later is required. Run agy update.",
       "noQuota": "No quota returned. Check which account is signed in to agy.",
-      "timeout": "Quota query timed out. Reopen this panel to try again.",
-      "queryFailed": "Could not fetch quota. Reopen this panel to try again.",
+      "authRequired": "Sign in to agy, then retry. Automatic quota checks are paused.",
+      "timeout": "Quota query timed out.",
+      "queryFailed": "Could not fetch quota. Check your connection.",
+      "retry": "Retry",
       "buckets": {
         "gemini-5h": "Gemini · 5 hours",
         "gemini-weekly": "Gemini · Weekly",
@@ -2141,6 +2174,7 @@
     "source": "Source",
     "sources": "Sources",
     "tokens": "Total tokens",
+    "switchTokenFormat": "Switch token number format",
     "estimate": "Estimated cost",
     "chats": "Chats",
     "chatCount": "{{n}} chats",
@@ -2231,6 +2265,15 @@
     "firstHint": "History is processed locally. Progress is saved when you leave."
   },
   "mcp": {
+    "syncPending": "Configuration saved. Check settings.json for invalid JSON or conflicting MCP entries before retrying sync.",
+    "retrySync": "Retry sync",
+    "checkResult": "No response. Check the refreshed list before retrying.",
+    "source": "Edit scope",
+    "projectSource": "Project",
+    "globalSource": "Global",
+    "globalEnableRequired": "This server is disabled globally. Enable it in the global Claude configuration first.",
+    "globalDisabled": "Disabled globally",
+    "projectDisabled": "Disabled in this project",
     "nativeToolCount": "{{count}} tools",
     "nativeRuntime": {
       "notStarted": "Not started",
@@ -2655,6 +2698,7 @@
     "enableSuccess": "Successfully enabled Skill: {{name}}",
     "disableSuccess": "Successfully disabled Skill: {{name}}",
     "operationFailed": "Operation failed: {{error}}",
+    "missingCatalog": "Codex did not return a skill list. Please try again.",
     "operationError": "Skill operation failed",
     "refreshed": "Skills list refreshed",
     "help": {
@@ -2803,21 +2847,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Use the default model"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Use the default model"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Latest Sonnet upgrade"
+        "description": "Sonnet 5.5 · Use the default model"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Latest Sonnet upgrade"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Latest Opus upgrade"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Latest Opus upgrade"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Previous Opus generation"
+        "description": "Opus 5.5 · Previous Opus generation"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

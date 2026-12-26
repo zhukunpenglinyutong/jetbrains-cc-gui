@@ -8,6 +8,7 @@ interface SessionTransition {
   completion: (() => void) | null;
   retryable: boolean;
   acknowledged: boolean;
+  preserveDraft: boolean;
 }
 
 interface TranscriptSnapshot {
@@ -19,34 +20,48 @@ let transition: SessionTransition | null = null;
 const pageIdentity = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 let clearCount = 0;
 let transcript: TranscriptSnapshot = { identity: `${pageIdentity}:${clearCount}`, firstSessionId: null };
+// The input can outlive the conversation when the user explicitly switches CLI.
+let draftIdentity = transcript.identity;
 const transcriptListeners = new Set<() => void>();
 const retiredTokens = new Set<string>();
 const listeners = new Set<() => void>();
 
 export const getSessionTransitionPending = (): boolean => transition !== null;
+/** A watchdog reload must receive and commit the Java tab settings before it can route a send. */
+export const isTabRecoveryPending = (committed = window.__CCGUI_RECOVERY_STATE_APPLIED__): boolean =>
+  window.__CCGUI_RECOVERY_RELOAD__ === true && committed !== true;
 /** The first assigned ID owns reviews submitted while this transcript was anonymous. */
 export const getTranscriptSnapshot = () => transcript;
 export const getTranscriptIdentity = (): string => transcript.identity;
+export const getDraftIdentity = (): string => draftIdentity;
 export function subscribeTranscript(listener: () => void): () => void {
   transcriptListeners.add(listener);
   return () => { transcriptListeners.delete(listener); };
 }
-export function noteTranscriptSessionId(sessionId: string | null): void {
-  if (!sessionId || transcript.firstSessionId !== null) return;
-  transcript = { ...transcript, firstSessionId: sessionId };
+export function noteTranscriptSessionId(sessionId: string | null, previousSessionId?: string | null): void {
+  if (!sessionId) return;
+  // The first SDK ID belongs to the open chat. A later ID can replace it
+  // without a preceding clear, in which case pending pastes must retire.
+  const replaced = previousSessionId != null && previousSessionId !== sessionId;
+  if (!replaced && transcript.firstSessionId !== null) return;
+  if (replaced) draftIdentity = `${transcript.identity}:${sessionId}`;
+  if (transcript.firstSessionId === null) transcript = { ...transcript, firstSessionId: sessionId };
   for (const listener of transcriptListeners) listener();
 }
 // Undo and Diff replies can finish after their transcript was cleared.
 const retiredTranscriptSessions = new Map<string, string>();
 /** The session a cleared transcript became, if it got an ID before it was cleared. */
 export const getRetiredTranscriptSessionId = (identity: string): string | undefined => retiredTranscriptSessions.get(identity);
-export function advanceTranscriptIdentity(): void {
+export function advanceTranscriptIdentity(transitionToken?: string): void {
   if (transcript.firstSessionId !== null) {
     retiredTranscriptSessions.set(transcript.identity, transcript.firstSessionId);
     if (retiredTranscriptSessions.size > 32) retiredTranscriptSessions.delete(retiredTranscriptSessions.keys().next().value!);
   }
   clearCount += 1;
   transcript = { identity: `${pageIdentity}:${clearCount}`, firstSessionId: null };
+  if (!transitionToken || transition?.token !== transitionToken || !transition.preserveDraft) {
+    draftIdentity = transcript.identity;
+  }
   for (const listener of transcriptListeners) listener();
 }
 export const getSessionTransitionToken = (): string | null => transition?.token ?? null;
@@ -70,10 +85,12 @@ export function subscribeSessionTransition(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
-export function prepareSessionTransition(nextSessionId: string | null, onCommit: () => void, token?: string | null): void {
+export function prepareSessionTransition(
+  nextSessionId: string | null, onCommit: () => void, token?: string | null, preserveDraft = false,
+): void {
   if (transition?.token !== (token ?? null)) retireCurrentToken();
   transition = { token: token ?? null, targetSessionId: nextSessionId, phase: 'preparing', commit: onCommit, completion: null,
-    retryable: false, acknowledged: token?.startsWith('backend:') === true };
+    retryable: false, acknowledged: token?.startsWith('backend:') === true, preserveDraft };
   for (const listener of listeners) listener();
 }
 

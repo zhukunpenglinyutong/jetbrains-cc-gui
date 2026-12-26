@@ -107,6 +107,23 @@ public class ClaudeSession {
             this(type, content);
             this.raw = raw;
         }
+
+        /**
+         * Creates an error row carrying the submission that failed.
+         *
+         * @param content error text
+         * @param clientMessageId submission identity, when available
+         * @return error message
+         */
+        public static Message error(String content, String clientMessageId) {
+            Message message = new Message(Type.ERROR, content);
+            if (clientMessageId != null) {
+                // A failed startup can reach the page without its user-message prefix.
+                message.raw = new JsonObject();
+                message.raw.addProperty("clientMessageId", clientMessageId);
+            }
+            return message;
+        }
     }
 
     /**
@@ -1058,7 +1075,9 @@ public class ClaudeSession {
         String requestedClientMessageId = effectivePrefs.clientMessageId();
         String clientMessageId = requestedClientMessageId == null || requestedClientMessageId.trim().isEmpty()
                 ? "cm-" + UUID.randomUUID() : requestedClientMessageId;
-        if ("codex".equals(state.getProvider()) && userMessage.raw != null) {
+        // Claude can expand references before the first snapshot, so text alone cannot identify the optimistic send.
+        String provider = this.state.getProvider();
+        if (userMessage.raw != null && ("codex".equals(provider) || "claude".equals(provider))) {
             userMessage.raw.addProperty("clientMessageId", clientMessageId);
         }
         Object turnOwner = sendService.updateSessionStateForSend(userMessage, normalizedInput);

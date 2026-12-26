@@ -50,6 +50,22 @@ afterEach(() => {
   delete window.updateCodexMcpServerStatus;
 });
 
+it('discards stale server definitions and keeps live credentials out of persistent storage', () => {
+  const privateServer = {
+    ...server,
+    server: { command: 'node', env: { TOKEN: 'fixture-only' } },
+    shadowedGlobal: { headers: { Authorization: 'fixture-only' } },
+  };
+  writeCache(cacheKeys.SERVERS, [privateServer]);
+  const hook = renderServerData();
+  expect(hook.result.current.servers).toEqual([]);
+  expect(localStorage.getItem(cacheKeys.SERVERS)).toBeNull();
+  act(() => window.updateMcpServers?.(JSON.stringify([privateServer])));
+  expect(hook.result.current.servers).toEqual([privateServer]);
+  expect(localStorage.getItem(cacheKeys.SERVERS)).toBeNull();
+  hook.unmount();
+});
+
 describe('useServerData terminal MCP status handling', () => {
   it('clears runtime and persisted tools when a matching server fails', () => {
     const hook = renderServerData();
@@ -165,4 +181,11 @@ describe.each([false, true])('refreshing expanded tools (Codex=%s)', isCodexMode
     expect(sendToJavaMock).not.toHaveBeenCalled();
     hook.unmount();
   });
+});
+
+it('falls back to the server id for a malformed stored display name', () => {
+  const hook = renderServerData();
+  act(() => window.updateMcpServers?.(JSON.stringify([{ ...server, name: { x: 1 } }])));
+  expect(hook.result.current.servers[0].name).toBe(server.id);
+  hook.unmount();
 });

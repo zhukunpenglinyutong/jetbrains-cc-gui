@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SessionSupplierContext } from '../../contexts/SessionSupplierContext';
 import { ContextBar } from './ContextBar';
 
 const w = window as unknown as {
@@ -22,17 +23,43 @@ function sentCommands(): string[] {
   return (w.sendToJava as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0] as string);
 }
 
-/**
- * Review round 2: the bar keeps the v0.6.7 plan usage indicator, fed by the
- * account-wide bridge probe. These tests pin the wiring end to end — the
- * gemini gate, the requestId contract and the remaining share by family.
- */
 describe('ContextBar Antigravity quota', () => {
-  it('polls get_gemini_plan_usage with a request id when provider is gemini', () => {
+  it('queries once on selection and again when a turn settles, without clearing the current reading', () => {
     w.sendToJava = vi.fn();
-    render(<ContextBar {...baseProps} currentProvider="gemini" />);
+    const bar = (busy: boolean, chatVisible = true) => (
+      <SessionSupplierContext.Provider value={{
+        provider: 'gemini', suppliers: [], busy, chatVisible, pending: false, error: false, missing: false,
+        deferred: false, refresh: vi.fn(), selectSupplier: vi.fn(), thinkingSettings: null,
+      }}>
+        <ContextBar {...baseProps} currentProvider="gemini" />
+      </SessionSupplierContext.Provider>
+    );
+    const { rerender } = render(bar(false));
 
     expect(sentCommands()).toEqual([expect.stringMatching(/^get_gemini_plan_usage:\d+$/)]);
+    act(() => w.updateGeminiPlanUsage?.(sentCommands()[0].split(':')[1], JSON.stringify({
+      status: 'ok', fetchedAt: Date.now(), windows: [{ id: 'gemini-5h', remainingPercent: 42 }],
+    })));
+    rerender(bar(true));
+    rerender(bar(true));
+    expect(sentCommands()).toHaveLength(1);
+    expect(screen.getByText('42%')).toBeTruthy();
+    rerender(bar(false));
+    rerender(bar(false));
+    expect(sentCommands()).toHaveLength(2);
+    expect(sentCommands()[1]).toMatch(/^get_gemini_plan_usage:\d+$/);
+    expect(sentCommands()[1]).not.toBe(sentCommands()[0]);
+    expect(screen.getByText('42%')).toBeTruthy();
+    act(() => w.updateGeminiPlanUsage?.(sentCommands()[1].split(':')[1], JSON.stringify({
+      status: 'unavailable', reasonCode: 'timeout',
+    })));
+    expect(screen.queryByText('42%')).toBeNull();
+    rerender(bar(true));
+    rerender(bar(true, false));
+    rerender(bar(false, false));
+    expect(sentCommands()).toHaveLength(2);
+    rerender(bar(false, true));
+    expect(sentCommands()).toHaveLength(3);
   });
 
   it('renders the selected model billing family as remaining percent', () => {
@@ -79,7 +106,7 @@ describe('ContextBar Antigravity quota', () => {
     expect(localStorage.getItem('ccgui.planUsage.windowId')).toBeNull();
   });
 
-  it('never polls gemini usage for other providers', () => {
+  it('never requests gemini usage for other providers', () => {
     w.sendToJava = vi.fn();
     render(<ContextBar {...baseProps} currentProvider="claude" />);
 

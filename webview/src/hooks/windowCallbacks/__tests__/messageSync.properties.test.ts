@@ -10,7 +10,7 @@ const answer = (content: string): ClaudeMessage => ({ type: 'assistant', content
 
 describe('transcript invariants', () => {
   it.each(['clientMessageId', 'uuid', 'timestamp'])('retains confirmed files on repeated snapshots by %s', key => {
-    const user = (id: string, file?: string): ClaudeMessage => ({
+    const user = (id: string, file?: string): ClaudeMessage & { timestamp: string } => ({
       type: 'user', content: 'read', timestamp: id,
       raw: {
         ...(key === 'timestamp' ? {} : { [key]: id }),
@@ -197,6 +197,16 @@ describe('transcript invariants', () => {
     const confirmation = { type: 'user', raw: JSON.stringify(raw([text])) };
     const result = appendOptimisticMessageIfMissing([pending], [confirmation]);
     expect(result).toEqual([{ type: 'user', raw: raw([file, text]) }]);
+  });
+
+  it('keeps a confirmed attachment with its UUID when a client ID repeats', () => {
+    const file = { type: 'attachment', fileName: 'one.txt' } as const;
+    const prompt = (uuid: string) => ({ type: 'user', raw: { clientMessageId: 'shared', uuid, content: [] } });
+    const first = prompt('one');
+    const local = { ...first, raw: { ...first.raw, content: [file] } };
+    const second = prompt('two');
+    expect(appendOptimisticMessageIfMissing([local], [second])).toEqual([second]);
+    expect(appendOptimisticMessageIfMissing([local], [answer('older'), first, second])).toEqual([answer('older'), local, second]);
   });
 
   it('does not confirm a pending send with a different client message id', () => {

@@ -89,6 +89,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "codexImageRequired": "Codex ne peut pas envoyer {{file}}. Joignez une image non vide ou retirez le fichier.",
     "queueRecovery": {
       "label": "Récupération de la file d’attente",
       "retrying": "Nouvelle tentative de sauvegarde…",
@@ -136,6 +137,7 @@
       "reorderHint": "Faire glisser pour réordonner, ou utiliser les flèches après avoir mis le focus",
       "mergedIntoDraft": "Le message en file d'attente a été ajouté au brouillon en cours",
       "attachmentsNotRestored": "Les pièces jointes du message en file n ont pas été restaurées",
+      "skillEditBlocked": "Compétence indisponible ou incompatible avec le brouillon. Le message reste en attente.",
       "editBlockedAttachments": "Ses pièces jointes ne peuvent pas être restaurées ici, le message reste dans la file d'attente",
       "steerNow": "Insérer dans le tour en cours",
       "steerLabel": "Insérer le message {{position}} dans le tour",
@@ -173,6 +175,7 @@
         "unsupported_provider": "Ce fournisseur ne peut pas insérer de messages dans un tour en cours.",
         "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas.",
         "attachment_failed": "Les pièces jointes n’ont pas pu être préparées, ce message n’a pas été inséré dans le tour en cours.",
+        "skill_requires_turn": "Compétence au prochain tour",
         "codex_runtime_closed": "L’environnement d’exécution Codex s’est fermé avant que ce message puisse être inséré dans le tour en cours."
       }
     },
@@ -1546,6 +1549,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex a quelques questions à vous poser",
+    "dshTitle": "DeepSeek Harness a quelques questions à vous poser",
+    "grokTitle": "Grok a quelques questions à vous poser",
+    "planDetail": "Détails du plan",
+    "loading": "Chargement des questions...",
+    "invalidFormat": "Format de question non pris en charge. Veuillez annuler et réessayer.",
     "ompTitle": "OMP a quelques questions à vous poser",
     "title": "Claude a quelques questions pour vous",
     "progress": "Question {{current}} / {{total}}",
@@ -1621,8 +1630,10 @@
       "cliMissing": "Installez Antigravity CLI (agy) pour consulter le quota.",
       "cliOutdated": "Antigravity CLI {{version}} ou une version ultérieure est requis. Exécutez agy update.",
       "noQuota": "Aucun quota reçu. Vérifiez le compte connecté à agy.",
-      "timeout": "Délai de consultation du quota dépassé. Rouvrez ce panneau pour réessayer.",
-      "queryFailed": "Impossible de récupérer le quota. Rouvrez ce panneau pour réessayer.",
+      "authRequired": "La vérification automatique du quota est suspendue. Connectez-vous à agy, puis réessayez.",
+      "timeout": "Délai de consultation du quota dépassé.",
+      "queryFailed": "Impossible de récupérer le quota. Vérifiez votre connexion.",
+      "retry": "Réessayer",
       "buckets": {
         "gemini-5h": "Gemini · 5 heures",
         "gemini-weekly": "Gemini · Hebdomadaire",
@@ -1717,6 +1728,7 @@
     "source": "Source",
     "sources": "Sources",
     "tokens": "Total de tokens",
+    "switchTokenFormat": "Changer le format du nombre de tokens",
     "estimate": "Coût estimé",
     "chats": "Chats",
     "chatCount": "{{n}} chats",
@@ -2208,6 +2220,7 @@
     "enableSuccess": "Skill activé avec succès : {{name}}",
     "disableSuccess": "Skill désactivé avec succès : {{name}}",
     "operationFailed": "Échec de l'opération : {{error}}",
+    "missingCatalog": "Codex n’a pas renvoyé la liste des compétences. Réessayez.",
     "operationError": "Échec de l'opération Skill",
     "refreshed": "Liste des Skills actualisée",
     "help": {
@@ -2327,21 +2340,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Modèle recommandé par défaut"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Modèle recommandé par défaut"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Dernière évolution de Sonnet"
+        "description": "Sonnet 5.5 · Modèle recommandé par défaut"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Dernière évolution de Sonnet"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Dernière évolution d’Opus"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Dernière évolution d’Opus"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Génération Opus précédente"
+        "description": "Opus 5.5 · Génération Opus précédente"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

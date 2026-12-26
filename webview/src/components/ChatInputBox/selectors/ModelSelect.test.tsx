@@ -81,13 +81,15 @@ describe('ModelSelect', () => {
     expect(CLAUDE_MODELS.map((model) => model.id)).toEqual([
       'claude-fable-5-2',
       'claude-fable-5-1',
+      'claude-opus-5-6',
       'claude-opus-5-5',
-      'claude-opus-5',
+      'claude-sonnet-5-6',
       'claude-sonnet-5-5',
-      'claude-sonnet-5',
       'claude-haiku-4-5',
     ]);
     const ids = CLAUDE_MODELS.map((model) => model.id);
+    expect(ids).not.toContain('claude-opus-5');
+    expect(ids).not.toContain('claude-sonnet-5');
     expect(ids).not.toContain('claude-fable-5');
     expect(ids).not.toContain('claude-opus-4-8');
     expect(ids).not.toContain('claude-opus-4-7');
@@ -95,6 +97,21 @@ describe('ModelSelect', () => {
     expect(ids).not.toContain('claude-sonnet-4-6');
     expect(ids).not.toContain('claude-sonnet-4-7');
     expect(ids.some((id) => id.endsWith('[1m]'))).toBe(false);
+  });
+
+  it.each(['opus', 'sonnet'])('selects the exact %s 5.6 id after restoring a 5.x selection', (family) => {
+    const onChange = vi.fn();
+    const oldId = `claude-${family}-5`;
+    render(<ModelSelect value={oldId} onChange={onChange} models={CLAUDE_MODELS} />);
+    fireEvent.click(screen.getByRole('button'));
+
+    expect(screen.queryByTestId(`model-option-${oldId}`)).toBeNull();
+    expect(screen.getByTestId(`model-option-${oldId}-5`).className).toContain('selected');
+    const latest = screen.getByTestId(`model-option-${oldId}-6`);
+    expect(latest.textContent).toContain(`models.claude.${family}56.label`);
+    expect(latest.textContent).toContain(`models.claude.${family}56.description`);
+    fireEvent.click(latest);
+    expect(onChange).toHaveBeenCalledWith(`${oldId}-6`);
   });
 
   it('Codex 内置模型列表应与目标设计一致', () => {
@@ -401,7 +418,7 @@ describe('ModelSelect', () => {
   });
 
   describe('自定义模型与已下线迁移表', () => {
-    const opus5: ModelInfo = { id: 'claude-opus-5', label: 'Opus 5' };
+    const opus55: ModelInfo = { id: 'claude-opus-5-5', label: 'Opus 5.5' };
     const customOpus48: ModelInfo = { id: 'claude-opus-4-8', label: 'My Opus 4.8', isCustom: true };
 
     it('选中的自定义模型只勾选自己，不会同时勾选它在迁移表里的替代模型', () => {
@@ -409,29 +426,29 @@ describe('ModelSelect', () => {
         <ModelSelect
           value="claude-opus-4-8"
           onChange={vi.fn()}
-          models={[opus5, customOpus48]}
+          models={[opus55, customOpus48]}
           currentProvider="claude"
         />,
       );
       fireEvent.click(screen.getByRole('button'));
 
       expect(screen.getByTestId('model-option-claude-opus-4-8').className).toContain('selected');
-      expect(screen.getByTestId('model-option-claude-opus-5').className).not.toContain('selected');
+      expect(screen.getByTestId('model-option-claude-opus-5-5').className).not.toContain('selected');
     });
 
     it('自定义模型命中迁移表时显示"已下线"标签，内置模型不显示', () => {
       render(
         <ModelSelect
-          value="claude-opus-5"
+          value="claude-opus-5-5"
           onChange={vi.fn()}
-          models={[opus5, customOpus48]}
+          models={[opus55, customOpus48]}
           currentProvider="claude"
         />,
       );
       fireEvent.click(screen.getByRole('button'));
 
       expect(screen.getByTestId('model-retired-claude-opus-4-8')).toBeTruthy();
-      expect(screen.queryByTestId('model-retired-claude-opus-5')).toBeNull();
+      expect(screen.queryByTestId('model-retired-claude-opus-5-5')).toBeNull();
     });
 
     it('未命中迁移表的自定义模型（如 claude-opus-4-6）不显示标签', () => {
@@ -440,7 +457,7 @@ describe('ModelSelect', () => {
         <ModelSelect
           value="claude-opus-4-6"
           onChange={vi.fn()}
-          models={[opus5, customOpus46]}
+          models={[opus55, customOpus46]}
           currentProvider="claude"
         />,
       );
@@ -448,7 +465,7 @@ describe('ModelSelect', () => {
 
       expect(screen.queryByTestId('model-retired-claude-opus-4-6')).toBeNull();
       expect(screen.getByTestId('model-option-claude-opus-4-6').className).toContain('selected');
-      expect(screen.getByTestId('model-option-claude-opus-5').className).not.toContain('selected');
+      expect(screen.getByTestId('model-option-claude-opus-5-5').className).not.toContain('selected');
     });
   });
 });

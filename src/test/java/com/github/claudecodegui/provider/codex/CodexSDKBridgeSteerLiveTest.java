@@ -253,17 +253,31 @@ public class CodexSDKBridgeSteerLiveTest {
         daemonField.set(coordinator, daemon);
     }
 
-    /**
-     * The selected Codex skill identities travel in the steer params so the
-     * daemon keeps them as native skill items (review item 7).
-     */
     @Test
-    public void steerCarriesSelectedSkills() throws Exception {
+    public void unsupportedAttachmentsRejectTheWholeSetBeforeDispatch() throws Exception {
         CodexSDKBridge bridge = new CodexSDKBridge();
         RecordingDaemon daemon = new RecordingDaemon();
-        JsonObject answer = new JsonObject();
-        answer.addProperty("accepted", true);
-        daemon.answer = answer;
+        install(bridge, daemon, imageFolder.getRoot().toPath());
+        bridge.setSteerChannelIdResolver(() -> "channel-1");
+        ClaudeSession.Attachment image = new ClaudeSession.Attachment("img.png", "image/png", "YWJj");
+        for (var invalid : List.of(new ClaudeSession.Attachment("rules.txt", "text/plain", "YWJj"),
+                new ClaudeSession.Attachment("empty.png", "image/png", ""))) {
+            for (var files : List.of(List.of(invalid), List.of(image, invalid))) {
+                var result = bridge.steerLive("steer-attachment", files.size() == 1 ? "" : "Use it",
+                        files, "epoch-1", "session-1", "session-1", "turn-1").get(5, TimeUnit.SECONDS);
+                assertEquals("attachment_failed", result.get("reason").getAsString());
+                assertNull(daemon.method.get());
+                try (var copies = java.nio.file.Files.list(imageFolder.getRoot().toPath())) {
+                    assertEquals(0, copies.count());
+                }
+            }
+        }
+    }
+
+    @Test
+    public void selectedSkillsRequireAnOrdinaryTurn() throws Exception {
+        CodexSDKBridge bridge = new CodexSDKBridge();
+        RecordingDaemon daemon = new RecordingDaemon();
         install(bridge, daemon);
         bridge.setSteerChannelIdResolver(() -> "channel-1");
         bridge.setSteerEpochResolver(() -> "epoch-1");
@@ -273,14 +287,12 @@ public class CodexSDKBridgeSteerLiveTest {
         skill.addProperty("name", "review");
         skill.addProperty("path", "/repo/SKILL.md");
         skills.add(skill);
-        bridge.steerLive("steer-skills", "Use B", null, "epoch-1", "session-1",
+        var result = bridge.steerLive("steer-skills", "Use B", null, "epoch-1", "session-1",
                 "session-1", "turn-1", skills)
                 .get(5, TimeUnit.SECONDS);
 
-        assertTrue("the steer params must carry the skills array",
-                daemon.params.get().has("skills"));
-        assertEquals("review", daemon.params.get().get("skills").getAsJsonArray().get(0)
-                .getAsJsonObject().get("name").getAsString());
+        assertEquals("skill_requires_turn", result.get("reason").getAsString());
+        assertNull(daemon.method.get());
     }
 
     /** Without skills the steer omits the field entirely. */

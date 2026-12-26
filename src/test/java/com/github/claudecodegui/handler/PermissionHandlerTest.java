@@ -61,7 +61,7 @@ public class PermissionHandlerTest {
         question.complete(new JsonObject());
         assertEquals(0, old.state().snapshot().pendingInteractionCount());
         assertFalse(plan.isDone());
-        CompletableFuture<Integer> permission = configured.showFrontendPermissionDialog("Bash", new JsonObject());
+        CompletableFuture<Integer> permission = configured.showFrontendPermissionDialog("Bash", new JsonObject(), null);
         assertEquals(2, session.getState().getExecutionSnapshot().pendingInteractionCount());
         configured.clearPendingRequests();
         assertTrue(plan.isDone());
@@ -479,6 +479,7 @@ public class PermissionHandlerTest {
         assertTrue("close replay must precede the new show injection", closeIndex < nextShowIndex);
     }
 
+    /** Verifies that decisions still use the dialog token when the tool ID is present. */
     @Test
     public void answeredPermissionDialogIgnoresDuplicateResponses() throws Exception {
         FakeSafetyNetScheduler scheduler = new FakeSafetyNetScheduler();
@@ -486,7 +487,10 @@ public class PermissionHandlerTest {
                 contextStub(), scheduler, new FakeEdtDispatcher(),
                 new FakeAskUserQuestionVisualNotifier(), new FakeAskUserQuestionSoundNotifier());
 
-        configuredHandler.showFrontendPermissionDialog("Bash", new JsonObject());
+        configuredHandler.showFrontendPermissionDialog("Bash", new JsonObject(), "tool-1");
+        String script = this.findScriptContaining("showPermissionDialog");
+        assertNotNull(script);
+        assertTrue(script.contains("\"toolUseId\":\"tool-1\""));
         String channelId = getPermissionMapOf(configuredHandler).keySet().iterator().next();
         PermissionHandler.PendingDialogShow<Integer> pending =
                 getPermissionMapOf(configuredHandler).get(channelId);
@@ -508,7 +512,7 @@ public class PermissionHandlerTest {
                 contextStub(), scheduler, new FakeEdtDispatcher(),
                 new FakeAskUserQuestionVisualNotifier(), new FakeAskUserQuestionSoundNotifier());
 
-        configuredHandler.showFrontendPermissionDialog("Bash", new JsonObject());
+        configuredHandler.showFrontendPermissionDialog("Bash", new JsonObject(), null);
         String channelId = getPermissionMapOf(configuredHandler).keySet().iterator().next();
         PermissionHandler.PendingDialogShow<Integer> pending =
                 getPermissionMapOf(configuredHandler).get(channelId);

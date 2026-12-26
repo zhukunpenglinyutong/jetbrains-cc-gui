@@ -2,6 +2,7 @@ package com.github.claudecodegui.handler;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.github.claudecodegui.session.ClaudeSession;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -17,6 +18,61 @@ import static org.junit.Assert.assertTrue;
 
 /** Native history rows must expose the same writer protection as legacy history. */
 public class CodexNativeDataHandlerTest {
+
+    @Test
+    public void skillScanCannotFollowAChangedRuntimeDirectoryOrSession() {
+        ClaudeSession session = new ClaudeSession(null, null, null, null);
+        session.setProvider("codex");
+        session.setCwd("/a");
+        var scan = new CodexNativeDataHandler.SkillScan(session);
+        assertTrue(scan.isCurrent(session));
+        session.setCwd("/b");
+        assertFalse(scan.isCurrent(session));
+        session.setCwd("/a");
+        session.getState().setRuntimeSessionEpoch("another-runtime");
+        assertFalse(scan.isCurrent(session));
+        assertFalse(new CodexNativeDataHandler.SkillScan(session).isCurrent(null));
+    }
+
+    @Test
+    public void skillReplyIdentifiesTheExplicitSessionDirectoryAtDispatch() {
+        CompletableFuture<JsonObject> pending = new CompletableFuture<>();
+        List<JsonObject> published = new ArrayList<>();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public CompletableFuture<JsonObject> readCodexNative(
+                    String method, String channelId, String cwd, String threadId, JsonObject params) {
+                assertEquals("codex.listSkills", method);
+                assertEquals("/chosen", cwd);
+                return pending;
+            }
+        };
+        try {
+            HandlerContext context = new HandlerContext(null, null, bridge, null, new HandlerContext.JsCallback() {
+                @Override public void callJavaScript(String function, String... args) {
+                    published.add(JsonParser.parseString(args[0]).getAsJsonObject());
+                }
+
+                @Override public String escapeJs(String value) { return value; }
+            });
+            ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+            session.setCwd("/chosen");
+            session.getState().setCodexCwdExplicit(true);
+            context.setSession(session);
+
+            new CodexNativeDataHandler(context).handle("codex_native_list_skills", "{\"requestId\":\"skills-1\"}");
+            session.setCwd("/later");
+            session.getState().setCodexCwdExplicit(false);
+            pending.complete(new JsonObject());
+
+            JsonObject reply = published.get(0);
+            assertEquals("skills-1", reply.get("requestId").getAsString());
+            assertEquals("/chosen", reply.get("cwd").getAsString());
+            assertTrue(reply.get("cwdExplicit").getAsBoolean());
+        } finally {
+            bridge.cleanupAllProcesses();
+        }
+    }
 
     @Test
     public void listedThreadsHeldByAnotherWindowAreMarkedBeforeReachingTheWebview() {

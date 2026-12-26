@@ -58,6 +58,14 @@ final class CodexHistoryPageIndex implements AutoCloseable {
         Path source = reader.resolveSessionFile(sessionId);
         Snapshot snapshot = Snapshot.read(source);
         Entry entry = this.entries.get(source);
+        // The ID ledger can grow after the rollout. Old spooled rows then need reclassification,
+        // even when only an unrelated question has been appended to the source.
+        String threadId = entry != null && entry.metadata.threadId != null ? entry.metadata.threadId : sessionId;
+        Snapshot ledger = Snapshot.readLedger(threadId);
+        if (entry != null && !Objects.equals(entry.ledger, ledger)) {
+            remove(source);
+            entry = null;
+        }
         // Windows replacement can preserve all exposed metadata, so a cache hit still needs content validation.
         // A null snapshot means a half-initialized entry; skip validation and let the indexing branch fill it.
         if (entry != null && entry.snapshot != null
@@ -71,6 +79,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
                 remove(entries.keySet().iterator().next());
             }
             entry = new Entry();
+            entry.ledger = ledger;
             entries.put(source, entry);
         }
         boolean indexingStarted = false;
@@ -175,6 +184,15 @@ final class CodexHistoryPageIndex implements AutoCloseable {
             return new Snapshot(attributes.size(), attributes.lastModifiedTime(), attributes.creationTime(), attributes.fileKey(), changed);
         }
 
+        static Snapshot readLedger(String threadId) {
+            try {
+                Path path = CodexSteerLedger.ledgerPath(threadId, null);
+                return path != null && Files.isRegularFile(path) ? read(path) : null;
+            } catch (IOException | RuntimeException ignored) {
+                return null;
+            }
+        }
+
         boolean sameFile(Snapshot other) {
             return Objects.equals(fileKey, other.fileKey) && created.equals(other.created);
         }
@@ -192,6 +210,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
         private final HistoryMessageInjector.CodexFrontendMessageAccumulator accumulator =
                 new HistoryMessageInjector.CodexFrontendMessageAccumulator(this::append, this::updateUsage);
         private Snapshot snapshot;
+        private Snapshot ledger;
         private byte[] head;
         private byte[] tail;
         private final List<byte[]> blockHashes = new ArrayList<>();

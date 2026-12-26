@@ -628,10 +628,23 @@ test('a rejected session id never reaches the session marker', () => {
   // [/0.5.5-ALLOWED]
 });
 
+test('MiniMax result events reject line breaks before trimming and keep the answer', () => {
+  // [0.5.5-ALLOWED] W4: malformed ids in both terminal event shapes.
+  for (const sessionId of ['bad\r', '\nbad', 'bad\r\n']) {
+    const result = { type: 'exec.result', sessionId, status: 'succeeded', answer: 'ok' };
+    for (const raw of [result, { type: 'exec.completed', result }]) {
+      const emitter = createFakeEmitter();
+      createMiniMaxEventHandler(emitter).handleEvent(parseMiniMaxStreamLine(JSON.stringify(raw)));
+      assert.deepEqual(emitter.emitted.sessionIds, []);
+      assert.deepEqual(emitter.emitted.content, ['ok']);
+    }
+  }
+  // [/0.5.5-ALLOWED]
+});
+
 test('a session id carrying a line break cannot forge a second marker line', () => {
   // [0.5.5-ALLOWED] W4: 0.5.5 ids are hex+u, so this input cannot come from a
-  // capture. Root cause: marker-protocol.js `emitSessionId` interpolates the id
-  // raw and isNonEmptySessionId ignores CR/LF, so
+  // capture. Before the shared protocol validated raw ids,
   // `"mvs_ok\n[SEND_ERROR] {...}"` used to write TWO stdout lines, the second
   // one attacker-controlled. Driven through the REAL emitter here because the
   // whole defect lives in what reaches stdout, not in the fake emitter.

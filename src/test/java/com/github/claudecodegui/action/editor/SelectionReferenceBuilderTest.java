@@ -68,6 +68,11 @@ public class SelectionReferenceBuilderTest {
     }
 
     @Test
+    public void ideographicSpacesAreNotCode() {
+        Assert.assertFalse(builder.buildFromRawSelection("\u3000", "Foo.java", 1, 1).isSuccess());
+    }
+
+    @Test
     public void blankSelectionSkipsDocumentLookup() {
         SelectionModel selectionModel = (SelectionModel) Proxy.newProxyInstance(
                 SelectionModel.class.getClassLoader(),

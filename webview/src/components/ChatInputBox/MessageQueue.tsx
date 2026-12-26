@@ -217,7 +217,8 @@ export function MessageQueue({
         const queuedRow = isQueuedRow(item);
         // Each row states its own steer outcome; a settled or in-flight row
         // keeps it visible instead of looking like an untouched message.
-        const stateLabel = steerStateLabel(item, t);
+        const skillWaits = canSteer && queuedRow && !!item.skills?.length;
+        const stateLabel = skillWaits ? t('chat.steer.rejected.skill_requires_turn') : steerStateLabel(item, t);
         const reasonLabel = steerReasonLabel(item, t);
         const itemClassName = [
           'message-queue-item',
@@ -249,8 +250,8 @@ export function MessageQueue({
             </span>
             {stateLabel && (
               <span
-                className={`message-queue-state message-queue-state-${item.status ?? 'rejected'}`}
-                data-queue-state={item.status ?? 'rejected'}
+                className={`message-queue-state message-queue-state-${skillWaits ? 'queued' : item.status ?? 'rejected'}`}
+                data-queue-state={skillWaits ? 'queued' : item.status ?? 'rejected'}
                 title={reasonLabel ?? stateLabel}
               >
                 {stateLabel}
@@ -279,7 +280,7 @@ export function MessageQueue({
                 <span className="codicon codicon-edit" aria-hidden="true" />
               </button>
             )}
-            {canSteer && onSteer && queuedRow && !item.dispatching && !isSteerBlockedCommand(item.content) && (
+            {canSteer && !skillWaits && onSteer && queuedRow && !item.dispatching && !isSteerBlockedCommand(item.content) && (
               <button
                 type="button"
                 className="message-queue-steer"

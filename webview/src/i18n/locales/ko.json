@@ -87,6 +87,7 @@
     "optional": "선택사항"
   },
   "chat": {
+    "codexImageRequired": "Codex가 {{file}} 파일을 보낼 수 없습니다. 비어 있지 않은 이미지를 첨부하거나 파일을 삭제하세요.",
     "queueRecovery": {
       "label": "대기열 복구",
       "retrying": "백업 재시도 중…",
@@ -134,6 +135,7 @@
       "reorderHint": "드래그로 순서 변경, 포커스 후 화살표 키로 조정",
       "mergedIntoDraft": "대기열 메시지가 현재 초안에 병합되었습니다",
       "attachmentsNotRestored": "대기 중인 메시지의 첨부 파일을 복원하지 못했습니다",
+      "skillEditBlocked": "스킬을 사용할 수 없거나 초안과 충돌하여 메시지를 대기열에 유지합니다.",
       "editBlockedAttachments": "첨부 파일을 복원할 수 없어 메시지를 대기열에 그대로 둡니다",
       "steerNow": "진행 중인 턴에 삽입",
       "steerLabel": "메시지 {{position}}을(를) 턴에 삽입",
@@ -171,6 +173,7 @@
         "unsupported_provider": "이 공급자는 진행 중인 턴에 메시지를 삽입할 수 없습니다.",
         "duplicate_steer_id": "이 메시지는 이미 진행 중인 턴에 삽입되었습니다, 중복하지 마세요.",
         "attachment_failed": "첨부 파일을 준비하지 못해 이 메시지가 진행 중인 턴에 삽입되지 않았습니다.",
+        "skill_requires_turn": "스킬은 다음 턴에 전송",
         "codex_runtime_closed": "이 메시지를 삽입하기 전에 Codex 런타임이 종료되었습니다."
       }
     },
@@ -1629,6 +1632,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex에서 몇 가지 질문이 있습니다",
+    "dshTitle": "DeepSeek Harness에서 몇 가지 질문이 있습니다",
+    "grokTitle": "Grok에서 몇 가지 질문이 있습니다",
+    "planDetail": "계획 내용",
+    "loading": "질문을 불러오는 중...",
+    "invalidFormat": "지원되지 않는 질문 형식입니다. 취소 후 다시 시도해 주세요.",
     "ompTitle": "OMP에서 몇 가지 질문이 있습니다",
     "title": "Claude가 질문이 있습니다",
     "progress": "질문 {{current}} / {{total}}",
@@ -1704,8 +1713,10 @@
       "cliMissing": "할당량을 보려면 Antigravity CLI(agy)를 설치하세요.",
       "cliOutdated": "Antigravity CLI {{version}} 이상이 필요합니다. agy update를 실행하세요.",
       "noQuota": "할당량이 반환되지 않았습니다. agy에 로그인한 계정을 확인하세요.",
-      "timeout": "할당량 조회 시간이 초과되었습니다. 이 패널을 다시 열어 시도하세요.",
-      "queryFailed": "할당량을 가져올 수 없습니다. 이 패널을 다시 열어 시도하세요.",
+      "authRequired": "자동 할당량 확인이 일시 중지되었습니다. agy에 로그인한 후 다시 시도하세요.",
+      "timeout": "할당량 조회 시간이 초과되었습니다.",
+      "queryFailed": "할당량을 가져올 수 없습니다. 네트워크 연결을 확인하세요.",
+      "retry": "다시 시도",
       "buckets": {
         "gemini-5h": "Gemini · 5시간",
         "gemini-weekly": "Gemini · 주간",
@@ -1800,6 +1811,7 @@
     "source": "소스",
     "sources": "사용 소스",
     "tokens": "총 토큰",
+    "switchTokenFormat": "토큰 수 표시 형식 변경",
     "estimate": "예상 비용",
     "chats": "대화",
     "chatCount": "대화 {{n}}회",
@@ -2287,6 +2299,7 @@
     "enableSuccess": "스킬 활성화됨: {{name}}",
     "disableSuccess": "스킬 비활성화됨: {{name}}",
     "operationFailed": "작업 실패: {{error}}",
+    "missingCatalog": "Codex가 스킬 목록을 반환하지 않았습니다. 다시 시도하세요.",
     "operationError": "스킬 작업 실패",
     "refreshed": "스킬 목록 새로고침됨",
     "help": {
@@ -2406,21 +2419,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · 기본 모델 사용"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · 기본 모델 사용"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · 최신 Sonnet 업그레이드"
+        "description": "Sonnet 5.5 · 기본 모델 사용"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · 최신 Sonnet 업그레이드"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · 최신 Opus 업그레이드"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · 최신 Opus 업그레이드"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · 이전 세대 Opus 모델"
+        "description": "Opus 5.5 · 이전 세대 Opus 모델"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

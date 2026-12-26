@@ -65,7 +65,7 @@ describe('AskUserQuestionDialog provider label', () => {
       />,
     );
 
-    expect(screen.getByText('Codex 有一些问题想问你')).toBeTruthy();
+    expect(screen.getByText('Codex has some questions for you')).toBeTruthy();
   });
 
   it('identifies Grok requests without rendering Claude title', () => {

@@ -120,6 +120,7 @@
       "updated": "更新於 {{time}}",
       "stale": "資料可能已過期（重新整理失敗）"
     },
+    "codexImageRequired": "Codex 無法傳送 {{file}}。請改用非空白圖片或移除此檔案。",
     "queueRecovery": {
       "label": "佇列復原",
       "retrying": "正在重試備份…",
@@ -167,6 +168,7 @@
       "reorderHint": "拖曳可排序，聚焦後可用方向鍵調整",
       "mergedIntoDraft": "排隊訊息已合併到目前草稿",
       "attachmentsNotRestored": "排隊訊息的附件未能回填到草稿",
+      "skillEditBlocked": "技能無法使用或與草稿中的選擇衝突，訊息已保留在佇列中。",
       "editBlockedAttachments": "此訊息的附件無法回填，已保留在佇列中",
       "steerNow": "插入目前回合",
       "steerLabel": "將訊息 {{position}} 插入目前回合",
@@ -204,6 +206,7 @@
         "unsupported_provider": "此供應商無法將訊息插入執行中的回合。",
         "duplicate_steer_id": "此訊息已插入執行中的回合，請勿重複操作。",
         "attachment_failed": "附件準備失敗，此訊息未插入執行中的回合。",
+        "skill_requires_turn": "包含技能，等待下一輪傳送",
         "codex_runtime_closed": "插入此訊息前 Codex 執行時已關閉。"
       }
     },
@@ -494,6 +497,12 @@
         "modeManual": "手動",
         "autoSummary": "自動跟隨目前聊天 CLI · 現在解析為 {{provider}}",
         "autoUnavailable": "目前沒有可用的 CLI，請切換到手動並選擇。"
+      },
+      "toolActivityExpanded": {
+        "label": "預設展開工具群組",
+        "enabled": "已開啟",
+        "disabled": "已關閉",
+        "hint": "適用於所有 CLI。開啟後，每則訊息中的命令、搜尋、讀取檔案、截圖和批次編輯檔案群組都會預設展開（包括歷史記錄），不再只展開最新一組。下方的預設收合選項對其對應類型仍然優先。手動展開或收合的選擇同樣優先。行內差異仍由「預設展開差異」控制。"
       },
       "bashGroupCollapsed": {
         "label": "預設收合工具摘要",
@@ -1267,6 +1276,7 @@
           "checking": "檢測中…",
           "notInstalled": "未安裝",
           "notRunning": "未執行",
+          "connectionFailed": "連線失敗",
           "connected": "已連線"
         },
         "adopted": "已接管",
@@ -1569,6 +1579,12 @@
     "codexDeliveryUnconfirmed": "Codex 尚未確認收到你的選擇（{{error}}）。它可能仍會生效，請不要重複作答；如果對話沒有繼續，請點擊停止後重新傳送。"
   },
   "askUserQuestion": {
+    "codexTitle": "Codex 有一些問題想問你",
+    "dshTitle": "DeepSeek Harness 有一些問題想問你",
+    "grokTitle": "Grok 有一些問題想問你",
+    "planDetail": "計畫內容",
+    "loading": "正在載入問題...",
+    "invalidFormat": "問題資料格式不支援，請取消後重試。",
     "ompTitle": "OMP 有一些問題想問你",
     "title": "Claude 有一些問題想問你",
     "progress": "問題 {{current}} / {{total}}",
@@ -1644,8 +1660,10 @@
       "cliMissing": "請安裝 Antigravity CLI（agy）後查看額度。",
       "cliOutdated": "需要 Antigravity CLI {{version}} 或更新版本，請執行 agy update。",
       "noQuota": "未傳回額度，請檢查 agy 目前登入的帳號。",
-      "timeout": "查詢額度逾時，重新開啟此面板可重試。",
-      "queryFailed": "無法取得額度，重新開啟此面板可重試。",
+      "authRequired": "已暫停自動查詢額度。請先登入 agy，再重試。",
+      "timeout": "查詢額度逾時。",
+      "queryFailed": "無法取得額度，請檢查網路連線。",
+      "retry": "重試",
       "buckets": {
         "gemini-5h": "Gemini · 5 小時",
         "gemini-weekly": "Gemini · 每週",
@@ -1740,6 +1758,7 @@
     "source": "來源",
     "sources": "使用來源",
     "tokens": "Token 總數",
+    "switchTokenFormat": "切換 Token 數字格式",
     "estimate": "預估費用",
     "chats": "對話",
     "chatCount": "{{n}} 次對話",
@@ -2226,6 +2245,7 @@
     "enableSuccess": "已成功啟用 Skill: {{name}}",
     "disableSuccess": "已成功停用 Skill: {{name}}",
     "operationFailed": "操作失敗: {{error}}",
+    "missingCatalog": "Codex 未傳回技能清單，請重試。",
     "operationError": "操作 Skill 失敗",
     "refreshed": "已重新整理 Skills 清單",
     "help": {
@@ -2345,21 +2365,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · 預設推薦模型"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · 預設推薦模型"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Sonnet 最新升級模型"
+        "description": "Sonnet 5.5 · 預設推薦模型"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Sonnet 最新升級模型"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Opus 最新升級模型"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Opus 最新升級模型"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · 保留的前代 Opus 模型"
+        "description": "Opus 5.5 · 保留的前代 Opus 模型"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

@@ -184,6 +184,15 @@ export async function negotiateWire(options) {
       ? knownCookie || await acquireCookie({ origin, logFile, dshHome, log, launchTimeoutMs })
       : null;
     if (requiresBrowserSession(pinned) && !cookie) {
+      // A pinned modern host skips the initial probe. On first launch there
+      // is no secret yet, so check for a closed port before reporting auth.
+      try {
+        await new DshHostClient(origin).describe();
+      } catch (error) {
+        if (!(error instanceof DshHttpError) || (error.status !== 401 && error.status !== 404)) {
+          throw error;
+        }
+      }
       throw new DshTransportError(authFailureMessage(origin));
     }
     const client = new DshHostClient(origin, { dialect: pinned, cookie });

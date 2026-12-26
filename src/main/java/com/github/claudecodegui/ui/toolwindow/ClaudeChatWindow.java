@@ -57,6 +57,7 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.util.SystemInfo;
 import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.ui.content.Content;
@@ -403,7 +404,7 @@ public class ClaudeChatWindow {
                 () -> webviewInitializer.reloadWebview("watchdog_reload"),
                 () -> webviewInitializer.recreateWebview("watchdog_recreate"),
                 () -> disposed,
-                () -> streamCoalescer.isStreamActive(),
+                this::needsExtendedWebviewTimeout,
                 () -> frontendReady,
                 () -> webviewInitializer != null && webviewInitializer.canRecoverWebview()
         );
@@ -681,6 +682,23 @@ public class ClaudeChatWindow {
 
     boolean canReloadChatPage() {
         return !disposed && browser != null && webviewInitializer != null && webviewInitializer.canRecoverWebview();
+    }
+
+    private boolean needsExtendedWebviewTimeout() {
+        // A native turn can be busy before its first delta and after the final stream event.
+        ClaudeSession current = session;
+        return streamCoalescer.isStreamActive()
+                || (SystemInfo.isWindows && current != null && (hasTurnInFlight(current) || current.isLoading()));
+    }
+
+    boolean canRecoverChatInCompatibilityMode() {
+        return canReloadChatPage() && webviewInitializer.isLocalWindowsChat();
+    }
+
+    void recoverChatInCompatibilityMode() {
+        if (canRecoverChatInCompatibilityMode()) {
+            webviewInitializer.recoverInCompatibilityMode();
+        }
     }
 
     /** Reload only the selected page. The backend session continues and replays on frontend_ready. */

@@ -89,6 +89,7 @@
     "optional": "Opcional"
   },
   "chat": {
+    "codexImageRequired": "O Codex não pode enviar {{file}}. Anexe uma imagem não vazia ou remova o arquivo.",
     "queueRecovery": {
       "label": "Recuperação da fila",
       "retrying": "Tentando fazer o backup novamente…",
@@ -136,6 +137,7 @@
       "reorderHint": "Arraste para reordenar ou use as setas após focar",
       "mergedIntoDraft": "A mensagem na fila foi adicionada ao rascunho atual",
       "attachmentsNotRestored": "Os anexos da mensagem na fila não foram restaurados",
+      "skillEditBlocked": "A habilidade está indisponível ou em conflito com o rascunho. A mensagem permanece na fila.",
       "editBlockedAttachments": "Seus anexos não podem ser restaurados aqui, a mensagem permanece na fila",
       "steerNow": "Inserir no turno em execução",
       "steerLabel": "Inserir mensagem {{position}} no turno",
@@ -173,6 +175,7 @@
         "unsupported_provider": "Este provedor não pode inserir mensagens em um turno em execução.",
         "duplicate_steer_id": "Esta mensagem já foi inserida no turno em execução, não repita.",
         "attachment_failed": "Os anexos não puderam ser preparados, então esta mensagem não foi inserida no turno em execução.",
+        "skill_requires_turn": "Habilidade no próximo turno",
         "codex_runtime_closed": "O runtime do Codex foi fechado antes que esta mensagem pudesse ser inserida no turno em execução."
       }
     },
@@ -1684,6 +1687,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "O Codex tem algumas perguntas para você",
+    "dshTitle": "O DeepSeek Harness tem algumas perguntas para você",
+    "grokTitle": "O Grok tem algumas perguntas para você",
+    "planDetail": "Detalhes do plano",
+    "loading": "Carregando perguntas...",
+    "invalidFormat": "Formato de pergunta não suportado. Cancele e tente novamente.",
     "ompTitle": "O OMP tem algumas perguntas para você",
     "title": "Claude tem algumas perguntas para você",
     "progress": "Pergunta {{current}} / {{total}}",
@@ -1760,8 +1769,10 @@
       "cliMissing": "Instale o Antigravity CLI (agy) para consultar a cota.",
       "cliOutdated": "É necessário o Antigravity CLI {{version}} ou posterior. Execute agy update.",
       "noQuota": "Nenhuma cota foi retornada. Confira qual conta está conectada ao agy.",
-      "timeout": "A consulta da cota expirou. Reabra este painel para tentar novamente.",
-      "queryFailed": "Não foi possível consultar a cota. Reabra este painel para tentar novamente.",
+      "authRequired": "A consulta automática de cota está pausada. Entre no agy e tente novamente.",
+      "timeout": "A consulta da cota expirou.",
+      "queryFailed": "Não foi possível consultar a cota. Verifique sua conexão.",
+      "retry": "Tentar novamente",
       "buckets": {
         "gemini-5h": "Gemini · 5 horas",
         "gemini-weekly": "Gemini · Semanal",
@@ -1856,6 +1867,7 @@
     "source": "Fonte",
     "sources": "Fontes",
     "tokens": "Total de tokens",
+    "switchTokenFormat": "Alterar o formato do número de tokens",
     "estimate": "Custo estimado",
     "chats": "Chats",
     "chatCount": "{{n}} chats",
@@ -2349,6 +2361,7 @@
     "enableSuccess": "Skill ativada com sucesso: {{name}}",
     "disableSuccess": "Skill desativada com sucesso: {{name}}",
     "operationFailed": "Operação falhou: {{error}}",
+    "missingCatalog": "O Codex não retornou a lista de habilidades. Tente novamente.",
     "operationError": "Falha na operação da Skill",
     "refreshed": "Lista de Skills atualizada",
     "help": {
@@ -2468,21 +2481,21 @@
         "label": "Sonnet 4.6",
         "description": "Sonnet 4.6 · Usar o modelo padrão"
       },
-      "sonnet5": {
-        "label": "Sonnet 5",
-        "description": "Sonnet 5 · Usar o modelo padrão"
-      },
       "sonnet55": {
         "label": "Sonnet 5.5",
-        "description": "Sonnet 5.5 · Upgrade mais recente do Sonnet"
+        "description": "Sonnet 5.5 · Usar o modelo padrão"
+      },
+      "sonnet56": {
+        "label": "Sonnet 5.6",
+        "description": "Sonnet 5.6 · Upgrade mais recente do Sonnet"
+      },
+      "opus56": {
+        "label": "Opus 5.6",
+        "description": "Opus 5.6 · Upgrade mais recente do Opus"
       },
       "opus55": {
         "label": "Opus 5.5",
-        "description": "Opus 5.5 · Upgrade mais recente do Opus"
-      },
-      "opus5": {
-        "label": "Opus 5",
-        "description": "Opus 5 · Geração anterior do Opus"
+        "description": "Opus 5.5 · Geração anterior do Opus"
       },
       "opus46_1m": {
         "label": "Opus 4.6",

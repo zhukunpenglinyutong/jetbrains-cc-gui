@@ -2,7 +2,7 @@ import { bindSideQuestionSession } from '../../../utils/sideQuestionStore';
 import { renderHook } from '@testing-library/react';
 import type { Attachment } from '../types.js';
 import { useSubmitHandler } from './useSubmitHandler.js';
-import { rememberNativeCodexSkill } from '../providers/dollarCommandProvider';
+import { publishNativeCodexSkills, rememberNativeCodexSkill } from '../providers/dollarCommandProvider';
 import { updateCodexReasoningCapabilities } from '../../../utils/codexReasoningCapabilities';
 import { advanceTranscriptIdentity, finishSessionTransition, prepareSessionTransition } from '../../../utils/sessionTransitionState';
 
@@ -37,6 +37,7 @@ describe('useSubmitHandler', () => {
   it('captures the chosen skill before the deferred submit runs, even without file chips', () => {
     vi.useFakeTimers();
     try {
+      publishNativeCodexSkills(['/one/SKILL.md', '/two/SKILL.md'].map(path => ({ name: 'check', path })));
       const select = (path: string) => rememberNativeCodexSkill({
         id: path, label: '$check', nativeSkillPath: path, description: '', contentType: 'skill', category: 'skill',
       });
@@ -70,7 +71,7 @@ describe('useSubmitHandler', () => {
       const onSubmit = vi.fn();
       const addToast = vi.fn();
       const close = vi.fn();
-      const attachments = [createAttachment('a1')];
+      const attachments = [{ ...createAttachment('a1'), fileName: 'a1.png', mediaType: 'image/png' }];
       const { result } = renderHook(() => useSubmitHandler({
         getTextContent: () => 'keep this draft', invalidateCache: vi.fn(), attachments,
         sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'codex',

@@ -390,6 +390,7 @@
   max-width: 45%;
 }
 
+.message-queue-state-queued,
 .message-queue-state-steering {
   border-color: var(--accent-primary);
   color: var(--accent-primary);

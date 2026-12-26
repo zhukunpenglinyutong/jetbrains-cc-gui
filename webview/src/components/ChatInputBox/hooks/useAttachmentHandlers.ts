@@ -1,7 +1,9 @@
-import { useCallback } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { Attachment } from '../types.js';
 import { generateId } from '../utils/generateId.js';
 import { debugError } from '../../../utils/debug.js';
+import { invalidateRecoveryDraft } from '../../../contexts/draftStorage.js';
+import { useRecoveryDraftGuard } from './useAttachmentPersistence.js';
 
 export interface UseAttachmentHandlersOptions {
   externalAttachments: Attachment[] | undefined;
@@ -21,6 +23,12 @@ export function useAttachmentHandlers({
   onRemoveAttachment,
   setInternalAttachments,
 }: UseAttachmentHandlersOptions) {
+  // Count starts immediately, but release each read only after React commits its result.
+  const startedReads = useRef(0);
+  const [committedReads, setCommittedReads] = useState(0);
+  const hasPendingReads = useCallback(() => startedReads.current > committedReads, [committedReads]);
+  useRecoveryDraftGuard(hasPendingReads);
+
   const handleAddAttachment = useCallback(
     (files: FileList) => {
       if (externalAttachments !== undefined) {
@@ -50,7 +58,10 @@ export function useAttachmentHandlers({
         reader.onabort = () => {
           debugError('[useAttachmentHandlers] File read aborted:', file.name);
         };
+        reader.onloadend = () => setCommittedReads(count => count + 1);
         reader.readAsDataURL(file);
+        startedReads.current++;
+        invalidateRecoveryDraft();
       });
     },
     [externalAttachments, onAddAttachment, setInternalAttachments]

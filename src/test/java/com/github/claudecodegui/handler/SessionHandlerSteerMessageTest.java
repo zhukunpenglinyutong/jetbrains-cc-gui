@@ -110,6 +110,20 @@ public class SessionHandlerSteerMessageTest {
         assertNull(fixture.dispatched.get());
     }
 
+    @Test
+    public void malformedAttachmentBlocksTheWholeRequest() {
+        Fixture fixture = new Fixture();
+        JsonObject payload = validPayloadObject("steer-bad-file", "use both files");
+        JsonArray files = attachments(1);
+        files.add("malformed");
+        payload.add("attachments", files);
+
+        assertTrue(fixture.handler.handle("steer_message", payload.toString()));
+
+        assertEquals("attachment_failed", fixture.singleReceipt().get("reason").getAsString());
+        assertNull(fixture.dispatched.get());
+    }
+
     /** Without a bound session there is nothing to steer. */
     @Test
     public void missingSessionIsRejected() {

@@ -28,8 +28,7 @@ import {
   isCommandPlaceholder,
 } from '../utils/commandCompletionUtils.js';
 import { setCursorOffset } from '../utils/selectionUtils.js';
-import { publishNativeCodexSkills, rememberNativeCodexSkill } from '../providers/dollarCommandProvider';
-import { useCodexNativeCatalog } from '../../../hooks/useCodexNativeCatalog';
+import { rememberNativeCodexSkill } from '../providers/dollarCommandProvider';
 
 interface UseChatInputCompletionsCoordinatorOptions {
   editableRef: RefObject<HTMLDivElement | null>;
@@ -84,25 +83,6 @@ export function useChatInputCompletionsCoordinator({
 }: UseChatInputCompletionsCoordinatorOptions) {
   const renderFileTagsRef = useRef<() => void>(() => {});
   const isCodexProvider = currentProvider === 'codex';
-  const nativeSkills = useCodexNativeCatalog(currentProvider, '', isCodexProvider, 'skills');
-  useEffect(() => {
-    // Keep the provider in loading state until the native catalog has actually
-    // answered. Publishing an empty loading snapshot marks it as success and
-    // makes the picker show "no results" before the first RPC completes.
-    // hasPendingRequests covers the activation commit where `loading` still
-    // holds the stale render value while refresh() is already in flight.
-    if (isCodexProvider && !nativeSkills.loading && !nativeSkills.hasPendingRequests()) {
-      // A partial catalog error (one unreadable SKILL.md, a stale skill under
-      // another cwd) must not wipe the whole `$` inventory, so publish whatever
-      // the runtime did return. A failed read that produced no rows proves
-      // nothing: publishing it would both erase every skill and mark the native
-      // catalog authoritative, which permanently discards the backend-scanned
-      // list. Keep that fallback until the runtime answers with real data.
-      if (!nativeSkills.error || nativeSkills.skills.length > 0) {
-        publishNativeCodexSkills(nativeSkills.skills);
-      }
-    }
-  }, [isCodexProvider, nativeSkills.error, nativeSkills.loading, nativeSkills.skills, nativeSkills.hasPendingRequests]);
   const defaultCommandProvider = currentProvider === 'omp'
     ? ompCommandProvider
     : currentProvider === 'claude'
@@ -153,7 +133,7 @@ export function useChatInputCompletionsCoordinator({
     toDropdownItem: commandItemConverter,
     onSelect: (command, query) => {
       if (!editableRef.current || !query || isCommandPlaceholder(command)) return;
-      if (isCodexProvider) rememberNativeCodexSkill(command);
+      if (isCodexProvider && !rememberNativeCodexSkill(command)) return;
       replaceTextAndSync(
         editableRef,
         getTextContent(),
@@ -238,7 +218,7 @@ export function useChatInputCompletionsCoordinator({
     toDropdownItem: dollarItemConverter,
     onSelect: (skill, query) => {
       if (!editableRef.current || !query || isCommandPlaceholder(skill)) return;
-      if (isCodexProvider) rememberNativeCodexSkill(skill);
+      if (isCodexProvider && !rememberNativeCodexSkill(skill)) return;
       replaceTextAndSync(
         editableRef,
         getTextContent(),
@@ -249,6 +229,16 @@ export function useChatInputCompletionsCoordinator({
       );
     },
   });
+
+  useEffect(() => {
+    if (!isCodexProvider) return;
+    const invalidate = () => {
+      commandCompletion.close();
+      dollarCommandCompletion.close();
+    };
+    window.addEventListener('codex-skill-context-reset', invalidate);
+    return () => window.removeEventListener('codex-skill-context-reset', invalidate);
+  }, [isCodexProvider, commandCompletion.close, dollarCommandCompletion.close]);
 
   const closeAllCompletions = useCallback(() => {
     fileCompletion.close();

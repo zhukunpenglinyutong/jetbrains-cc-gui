@@ -24,6 +24,13 @@ export function isUserMessageItemType(type) {
   return type === 'userMessage' || type === 'user_message';
 }
 
+// Live events and persisted items use both spellings. Conflicting IDs cannot prove identity.
+export function codexUserClientId(item) {
+  if (item?.clientId != null && item.client_id != null && item.clientId !== item.client_id) return null;
+  const id = item?.clientId ?? item?.client_id;
+  return typeof id === 'string' && id ? id : null;
+}
+
 /** Shared native item projection for live streaming and persisted history. */
 export function projectCodexItemMessages(item, { threadId = null, turnId = null, authoritative = false, kind = null, steerIds = null } = {}) {
   const messages = [];
@@ -73,7 +80,7 @@ export function projectCodexItemMessages(item, { threadId = null, turnId = null,
       // A steered row is persisted with the attempt id the plugin sent as
       // `clientUserMessageId`. Only a recorded attempt may be badged, so an
       // unknown or missing client id stays an ordinary prompt.
-      const clientId = item.clientId ?? null;
+      const clientId = codexUserClientId(item);
       const steerId = typeof clientId === 'string' && clientId && steerIds?.has?.(clientId)
         ? clientId : null;
       emit( `[MESSAGE] ${JSON.stringify({

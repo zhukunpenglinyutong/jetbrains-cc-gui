@@ -956,12 +956,13 @@ export async function codexSteerPersistent(stdinData) {
       || !stdinData.turnId || stdinData.sessionEpoch !== service.sessionEpoch) {
     throw steerRejected('no_active_turn', 'Incomplete or stale Codex steer target');
   }
-  const attachments = Array.isArray(stdinData?.attachments)
-    ? stdinData.attachments.filter(attachment => attachment?.path).map(attachment => ({
-        type: 'localImage',
-        path: attachment.path,
-      }))
-    : [];
+  if (stdinData.skills != null && (!Array.isArray(stdinData.skills) || stdinData.skills.length)) {
+    throw steerRejected('skill_requires_turn', 'Codex skills require a new turn');
+  }
+  const attachments = stdinData.attachments ?? [];
+  if (!Array.isArray(attachments) || attachments.some(file => typeof file?.path !== 'string' || !file.path.trim())) {
+    throw steerRejected('attachment_failed', 'Invalid Codex image attachment');
+  }
   let steered;
   try {
     steered = await service.steerActiveTurn({
@@ -971,7 +972,6 @@ export async function codexSteerPersistent(stdinData) {
       attachments,
       steerUuid: steerKey,
       sessionId: stdinData?.sessionId,
-      skills: Array.isArray(stdinData?.skills) ? stdinData.skills : [],
     });
   } catch (error) {
     if (error?.phase === 'notWritten' || error?.code === 'RPC_ERROR') {

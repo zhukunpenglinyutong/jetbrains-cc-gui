@@ -31,25 +31,17 @@ public class PricingTableTest {
     }
 
     @Test
-    public void claudeResolvesOpus55AboveTheBareOpus5Prefix() {
-        // "claude-opus-5-5" has its own rate ($4/$20), so it must outrank the shorter
-        // "claude-opus-5" prefix ($5/$25) and survive dated snapshots instead of losing to it.
-        assertEquals(4.0, ClaudePricingTable.resolve("claude-opus-5-5").inputCostPer1M(), 1e-9);
-        assertEquals(20.0, ClaudePricingTable.resolve("claude-opus-5-5").outputCostPer1M(), 1e-9);
-        assertEquals(5.0, ClaudePricingTable.resolve("claude-opus-5-5-2026-03-01").cacheWriteCostPer1M(), 1e-9);
-        assertEquals(0.40, ClaudePricingTable.resolve("claude-opus-5-5").cacheReadCostPer1M(), 1e-9);
+    public void claudePointReleasesOutrankBareModelPrefixes() {
+        for (String minor : new String[]{"5", "6"}) {
+            String opus = "claude-opus-5-" + minor;
+            String sonnet = "claude-sonnet-5-" + minor;
+            assertEquals(new ClaudePricing(4.0, 20.0, 5.0, 0.20), ClaudePricingTable.resolve(opus));
+            assertEquals(new ClaudePricing(2.0, 10.0, 2.5, 0.10), ClaudePricingTable.resolve(sonnet));
+            assertEquals(ClaudePricingTable.resolve(opus), ClaudePricingTable.resolve(opus + "-2026-03-01"));
+            assertEquals(ClaudePricingTable.resolve(sonnet), ClaudePricingTable.resolve(sonnet + "[1m]"));
+        }
         assertEquals(5.0, ClaudePricingTable.resolve("claude-opus-5").inputCostPer1M(), 1e-9);
-    }
-
-    @Test
-    public void claudeResolvesSonnet55AboveTheBareSonnet5Prefix() {
-        // "claude-sonnet-5-5" is the newer point release and keeps the Sonnet 5 default rate
-        // ($3/$15), so it must outrank the shorter "claude-sonnet-5" prefix and survive
-        // dated snapshots instead of losing to it.
-        assertEquals(3.0, ClaudePricingTable.resolve("claude-sonnet-5-5").inputCostPer1M(), 1e-9);
-        assertEquals(15.0, ClaudePricingTable.resolve("claude-sonnet-5-5").outputCostPer1M(), 1e-9);
-        assertEquals(3.0, ClaudePricingTable.resolve("claude-sonnet-5-5-2026-04-01").inputCostPer1M(), 1e-9);
-        assertEquals(3.0, ClaudePricingTable.resolve("claude-sonnet-5").inputCostPer1M(), 1e-9);
+        assertEquals(new ClaudePricing(2.0, 10.0, 2.5, 0.20), ClaudePricingTable.resolve("claude-sonnet-5"));
     }
 
     @Test

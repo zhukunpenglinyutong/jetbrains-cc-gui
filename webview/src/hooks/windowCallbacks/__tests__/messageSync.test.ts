@@ -373,6 +373,27 @@ describe('appendOptimisticMessageIfMissing', () => {
     expect(result[2]).toBe(latestBackend);
   });
 
+  it.each([
+    [{ uuid: 'u1' }, { clientMessageId: 'c2', uuid: 'u1' }],
+    [{ clientMessageId: 'c1' }, { clientMessageId: 'c1', uuid: 'u2' }],
+  ])('keeps a file with its full identity through partial replay %o', (partial, conflict) => {
+    const file = { type: 'attachment' as const, fileName: 'notes.md', mediaType: 'text/markdown' };
+    const ids = { clientMessageId: 'c1', uuid: 'u1' };
+    const original = makeUserMsg('continue', { raw: { ...ids, content: [file] } });
+    const weak = makeUserMsg('continue', { raw: { ...partial, content: [] } });
+    const replay = appendOptimisticMessageIfMissing([original], [weak]);
+    const replacement = makeUserMsg('continue', { raw: { ...conflict, content: [] } });
+    expect(appendOptimisticMessageIfMissing(replay, [replacement])).toEqual([replacement]);
+    const full = makeUserMsg('continue', { raw: { ...ids, content: [] } });
+    const prepended = appendOptimisticMessageIfMissing(replay, [weak, full]);
+    expect(prepended[0]).toBe(weak);
+    expect(prepended[1]).toMatchObject({ raw: { content: [file] } });
+    const pending = { ...original, isOptimistic: true };
+    const confirmed = appendOptimisticMessageIfMissing([pending], [full, weak]);
+    expect(confirmed[0]).toMatchObject({ raw: { content: [file] } });
+    expect(confirmed[1]).toBe(weak);
+  });
+
   it('merges attachment blocks from optimistic message into matched backend message', () => {
     const ts = new Date().toISOString();
     const attachmentBlock = { type: 'attachment', name: 'file.txt', data: 'base64data' };
